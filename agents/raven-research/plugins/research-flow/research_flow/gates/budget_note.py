@@ -124,7 +124,8 @@ class BudgetNoteObserver(Gate):
             # display-only quantity.
             #
             # Still open, and NOT fixed by that change: the numerator. ``usage_tokens``
-            # is prompt + completion, i.e. it counts the turn's own output as context
+            # is prompt + completion (plus prompt cache when the provider reports it
+            # outside ``prompt_tokens``), i.e. it counts the turn's own output as context
             # already consumed, while the loop's pre-call fit trims on prompt tokens
             # alone. Both this note and the spin breaker divide by it, so moving it is
             # a distribution change owed its own label.

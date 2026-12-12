@@ -50,17 +50,23 @@ export function MoreFly(): JSX.Element {
   const panel = useRef<HTMLDivElement>(null)
   const wasOpen = useRef(false)
   useLayoutEffect(() => {
+    const node = panel.current
     if (open) {
       wasOpen.current = true
+      node?.removeAttribute('inert')
       return
     }
-    if (!wasOpen.current) return
-    wasOpen.current = false
-    /* The panel is hidden by the stylesheet rather than unmounted, so a row
-       focused inside it would drop focus to <body>; the row that opened the
-       panel takes it back before the browser does. */
-    const active = document.activeElement
-    if (active instanceof Node && panel.current?.contains(active)) row.current?.focus()
+    if (wasOpen.current) {
+      wasOpen.current = false
+      /* The panel is hidden by the stylesheet rather than unmounted, so a row
+         focused inside it would drop focus to <body>; the row that opened the
+         panel takes it back before the browser does. */
+      const active = document.activeElement
+      if (active instanceof Node && node?.contains(active)) row.current?.focus()
+    }
+    /* After the hand-off: inert first would blur the focused row, and the
+       check above would find nothing to hand the focus back from. */
+    node?.setAttribute('inert', '')
   }, [open])
   const toggle = (): void => {
     if (busy !== null) return

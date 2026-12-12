@@ -27,6 +27,7 @@ class WorkbookExecuteTool(Tool):
         self.perturbation = perturbation
         self.tracker = None
         self.error = None
+        self.lock = asyncio.Lock()
 
     @property
     def name(self):
@@ -46,20 +47,23 @@ class WorkbookExecuteTool(Tool):
 
     async def execute(self, code: str):
         perturbation = self.perturbation
-        try:
-            result = await asyncio.to_thread(
-                self.worker.request,
-                self.process,
-                {
-                    "code": code,
-                    "prefix": (perturbation.stdout_prefix or "") if perturbation else "",
-                    "suffix": (perturbation.stdout_suffix or "") if perturbation else "",
-                },
-                45,
-            )
-        except WorkerError as error:
-            self.error = error
-            raise
+        async with self.lock:
+            if self.error is not None:
+                raise self.error
+            try:
+                result = await asyncio.to_thread(
+                    self.worker.request,
+                    self.process,
+                    {
+                        "code": code,
+                        "prefix": (perturbation.stdout_prefix or "") if perturbation else "",
+                        "suffix": (perturbation.stdout_suffix or "") if perturbation else "",
+                    },
+                    45,
+                )
+            except WorkerError as error:
+                self.error = WorkerError(f"workbook execute: {error}")
+                raise self.error from error
         self.tracker.last_execute_perturbed_at_env = True
         return result["output"]
 
@@ -157,7 +161,8 @@ def run(request):
             ):
                 raise WorkerError("subject model transport error")
             result = worker.request(process, {"finish": True})
-        trace.activated = request["activation_source"] in result.get("activations", [])
+        trace.activation_labels = result.get("activations", [])
+        trace.activated = request["activation_source"] in trace.activation_labels
         if output := result.get("workbook"):
             report = worker.score(
                 workbook=output,

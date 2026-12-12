@@ -340,7 +340,7 @@ async def test_an_agent_declared_as_not_isolating_is_withheld_and_told_why(
 async def test_a_mirasim_row_is_told_the_host_takes_no_per_session_servers(
     tmp_path: Path, monkeypatch, raven_on_the_adapter_path: Path
 ) -> None:
-    """The declaration is false because Mirasim's host takes none, not because raven pools them."""
+    """The declaration is false because Mira's host takes none, not because raven pools them."""
     backend = _measured_backend(
         raven_on_the_adapter_path,
         agent_name="mirasim",
@@ -353,7 +353,7 @@ async def test_a_mirasim_row_is_told_the_host_takes_no_per_session_servers(
 
     assert handed == []
     assert "'echo'" in reply and "withheld" in reply
-    assert "Mirasim's host" in reply and "no per-session servers" in reply
+    assert "Mira's host" in reply and "no per-session servers" in reply
     assert "Set sessionMcp: true" not in reply
 
 

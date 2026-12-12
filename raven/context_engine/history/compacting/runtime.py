@@ -60,6 +60,9 @@ hosts it has to answer both with ``True``.
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import json
 from dataclasses import dataclass, field
 from dataclasses import replace as dataclass_replace
 from datetime import datetime
@@ -75,6 +78,7 @@ from raven.context_engine.history.compacting.pruner import PruneOutcome, ToolRes
 from raven.context_engine.history.compacting.retention import Ranges, RetentionPlanner, Selection
 from raven.context_engine.history.compacting.store import CHECKPOINT_DIR, CheckpointStore, CompactingState
 from raven.context_engine.history.compacting.trigger import CompactionPlan, CompactionTrigger, TriggerPolicy
+from raven.context_engine.history.compacting.window import HistoryWindow, request_from_payload, request_payload
 from raven.context_engine.history.compacting.writer import (
     SYSTEM_KEY,
     USER_KEY,
@@ -110,10 +114,7 @@ SEGMENT_PATH = "compacting"
 _MAX_TRACKED_SESSIONS = 64
 """Sessions whose in-process memo is kept, most recent first.
 
-Bounded because the memo holds the last request verbatim, which keeps that
-session's messages alive for as long as the entry does. Evicting one costs one
-cache reuse on the next summary and nothing else: everything that decides the
-history is on disk.
+Bounded because each memo holds model-facing messages and token prices.
 """
 
 
@@ -121,10 +122,8 @@ history is on disk.
 class _Memo:
     """What this process remembers about a session between turns.
 
-    A cache, never the authority: the history is decided from the state on
-    disk. What lives only here costs at most one prefix reuse and one pricing
-    pass to lose -- the last request as it was sent, the key list that names
-    its messages, and each message's token estimate.
+    The window and last matching request can be restored after the process
+    exits. Token prices and the current assembly's alignment live only here.
     """
 
     scope: str = ""
@@ -140,6 +139,9 @@ class _Memo:
     tell a request that carried it unchanged from one that did not."""
 
     record: RequestRecord | None = None
+    window: HistoryWindow | None = None
+    request_guard: str = ""
+    record_guard: str = ""
     warned: bool = False
     prices: dict[int, tuple[dict[str, Any], int]] = field(default_factory=dict)
     """Each ordinal's estimated tokens, with the message they were taken from."""
@@ -165,6 +167,8 @@ class CompactingHistoryBuilder:
         context_window_tokens: int,
         get_tool_definitions: Callable[[], list[dict[str, Any]]],
         now_fn: Callable[[], datetime] | None = None,
+        *,
+        load_history_window: Callable[[str, SessionRevision, int], dict[str, Any] | None] | None = None,
     ) -> None:
         self.workspace = workspace
         self.config = config
@@ -179,6 +183,7 @@ class CompactingHistoryBuilder:
         self.writer = CheckpointWriter(self.cfg.summary, now_fn=now_fn)
         self._now_fn = now_fn
         self.store = CheckpointStore(workspace / CHECKPOINT_DIR)
+        self._load_history_window = load_history_window
         self._sessions: dict[str, _Memo] = {}
 
     # ------------------------------------------------------------------
@@ -244,7 +249,11 @@ class CompactingHistoryBuilder:
 
         A mid-turn arrival is the one row whose bytes the call seam changes on
         the way out (it folds the run under one header), so that row is matched
-        by its words rather than by equality -- see :func:`_folded_arrival`.
+        by its words rather than by equality -- see :func:`_aligned_request`.
+        A run of adjacent arrivals folds to one sent row where the history
+        holds several; the walk consumes the run against that row and keeps
+        the run's first key, so the record's keys stay aligned with the rows
+        it keeps.
 
         ``model`` is the model the request went out under and ``tools`` the
         tool list it carried; the summary goes out with that list rather than
@@ -254,23 +263,71 @@ class CompactingHistoryBuilder:
         memo = self._sessions.get(session_key)
         if memo is None or not memo.keys:
             return
-        count = len(memo.keys)
-        if len(messages) < count:
+        aligned = _aligned_request(messages, memo)
+        if aligned is None:
             return
-        head = [dict(message) for message in messages[:count]]
-        if head[0].get("role") != "system" or head[-1].get("role") != "user":
-            return
-        for sent, built in zip(head[1:-1], memo.view):
-            if sent == built or comparable(sent) == built:
-                continue
-            if not _folded_arrival(sent, built):
-                return
+        head, keys = aligned
         memo.record = RequestRecord(
-            messages=tuple(head),
-            keys=memo.keys,
+            messages=tuple(dict(message) for message in head),
+            keys=keys,
             model=model or "",
             tools=None if tools is None else tuple(dict(tool) for tool in tools),
         )
+        memo.record_guard = memo.request_guard
+
+    def capture_history_window(
+        self, session_key: str, revision: SessionRevision, session: list[dict[str, Any]]
+    ) -> dict[str, Any] | None:
+        """Extend the assembled window with the just-committed turn's rows."""
+        memo = self._sessions.get(session_key)
+        if memo is None or memo.scope != revision.scope or memo.window is None:
+            return None
+        if len(session) < memo.window.message_count:
+            return None
+        window = memo.window.append(session)
+        memo.window = window
+        return {
+            "history": window.to_payload(),
+            "request": request_payload(memo.record) if memo.record is not None else None,
+            "request_guard": memo.record_guard,
+        }
+
+    async def _restore_window(
+        self, ctx: AssemblyContext, memo: _Memo, revision: SessionRevision, *, lagging: bool
+    ) -> None:
+        if lagging:
+            memo.window = memo.record = None
+            return
+        if memo.record_guard != memo.request_guard:
+            memo.record = None
+        if self._load_history_window is None or memo.window is not None:
+            return
+        count = len(ctx.session_messages)
+        payload = await asyncio.to_thread(self._load_history_window, ctx.session_key, revision, count)
+        if payload is None:
+            return
+        memo.window = HistoryWindow.from_payload(payload.get("history"), message_count=count)
+        if memo.record is None and payload.get("request_guard") == memo.request_guard:
+            memo.record = request_from_payload(payload.get("request"), message_count=count)
+            memo.record_guard = memo.request_guard
+
+    def prompt_generation(self, session_key: str, revision: "SessionRevision", message_count: int) -> int | None:
+        """The compaction generation this revision's store stands behind.
+
+        The durable counterpart of the refresh flag the assembler files on a
+        compaction turn's user row: the checkpoint is committed during phase
+        B, before that row is saved, so a stop in between leaves the store
+        ahead of the log. ``None`` when the store cannot answer for this
+        revision (a lagging reader, or a read that failed) rather than the
+        fresh state's zero, which would read as "no compaction yet".
+        """
+        try:
+            state = self.store.load(session_key, revision, message_count=message_count)
+        except Exception:
+            return None
+        if state.lagging:
+            return None
+        return int(state.generation)
 
     # ------------------------------------------------------------------
     # One turn
@@ -287,19 +344,31 @@ class CompactingHistoryBuilder:
         if ctx.prefix is None:
             raise RuntimeError("CompactingHistoryBuilder requires ctx.prefix (phase B)")
         session = list(ctx.session_messages or [])
+        revision = ctx.session_revision
         if not session:
+            if revision is not None:
+                memo = self._memo(ctx.session_key, revision.scope)
+                binding = resolve(None, self._fallback)
+                gates = replay_gates(binding.provider, binding.model)
+                memo.window = HistoryWindow(0, gates, self.cfg.prune.call_args_max_chars, {})
+                memo.keys, memo.view = (SYSTEM_KEY, USER_KEY), ()
+                memo.record = None
+                memo.request_guard = _request_guard(binding, ctx.prefix, gates)
             return Segment(
                 text="",
                 history=[],
                 meta={"path": SEGMENT_PATH, "compaction_action": "pass", HISTORY_COMPACTED_META: False},
             )
-        revision = ctx.session_revision
         if revision is None:
             return self._unscoped(ctx, ctx.prefix, session)
 
         memo = self._memo(ctx.session_key, revision.scope)
         state = self.store.load(ctx.session_key, revision, message_count=len(session))
         binding = resolve(None, self._fallback)
+        gates = replay_gates(binding.provider, binding.model)
+        memo.request_guard = _request_guard(binding, ctx.prefix, gates)
+        await self._restore_window(ctx, memo, revision, lagging=state.lagging)
+        saved = memo.window
         window = self.context_window_tokens
         headroom_tokens = self._reply_headroom(binding, window)
 
@@ -317,7 +386,7 @@ class CompactingHistoryBuilder:
 
         retired = state.retired
         checkpoint = state.checkpoint
-        checkpoint_message = self._render(checkpoint)
+        checkpoint_message = self._render(checkpoint, saved)
         standing = estimate_message_tokens(checkpoint_message) if checkpoint_message is not None else 0
         generation = state.generation
 
@@ -392,6 +461,9 @@ class CompactingHistoryBuilder:
             ids=list(selection.kept),
             protected_ids=set(ranges.hole_ids),
             reserved_output=headroom_tokens,
+            projected=saved.projected(gates, self.cfg.prune.call_args_max_chars, rewritten)
+            if saved is not None
+            else None,
             # Position inside this callback is arbitrary: the trimmer builds
             # the list only to price it, and a token estimate does not depend
             # on where in the history a message sits. The list that ships is
@@ -439,6 +511,17 @@ class CompactingHistoryBuilder:
         memo.checkpoint_message = checkpoint_message
         memo.keys = self._keys(outcome, checkpoint, checkpoint_at)
         memo.view = tuple(comparable(message) for message in plain) if memo.keys else ()
+        if outcome.rows_aligned and not state.lagging:
+            memo.window = HistoryWindow.from_trim(
+                outcome,
+                message_count=len(session),
+                gates=gates,
+                call_args_limit=self.cfg.prune.call_args_max_chars,
+                rewritten=rewritten,
+                checkpoint_id=checkpoint.checkpoint_id if checkpoint is not None else None,
+                checkpoint_message=checkpoint_message,
+                inline_refs=self.cfg.summary.refs_inline,
+            )
         history = self._marked(outcome, checkpoint_message, checkpoint_at, pinned)
         if memo.keys and not removed and self.config.cache.compaction_breakpoint:
             # Gated on the keys: without them no request of this turn is kept,
@@ -578,9 +661,18 @@ class CompactingHistoryBuilder:
             self._sessions.pop(next(iter(self._sessions)))
         return memo
 
-    def _render(self, checkpoint: CompactionCheckpoint | None) -> dict[str, Any] | None:
+    def _render(
+        self, checkpoint: CompactionCheckpoint | None, saved: HistoryWindow | None = None
+    ) -> dict[str, Any] | None:
         if checkpoint is None:
             return None
+        if (
+            saved is not None
+            and saved.checkpoint_id == checkpoint.checkpoint_id
+            and saved.inline_refs == self.cfg.summary.refs_inline
+            and saved.checkpoint_message is not None
+        ):
+            return saved.checkpoint_message
         return checkpoint.message(inline_refs=self.cfg.summary.refs_inline)
 
     @staticmethod
@@ -778,11 +870,11 @@ class CompactingHistoryBuilder:
             folded_messages=len(removed),
         )
         if wants_summary:
-            keys, fresh = self._summary_input(
+            keys, fresh, folded_rows = self._summary_input(
                 prefix, session, ledger, previous, previous_message, retired, through=max(removed)
             )
         else:
-            keys, fresh = ((), ())
+            keys, fresh, folded_rows = ((), (), frozenset())
         if wants_summary and keys:
             record = self.writer.reusable_record(memo.record, binding.model)
             return await self.writer.compact(
@@ -800,6 +892,7 @@ class CompactingHistoryBuilder:
                 tool_defs=record.tools if record is not None and record.tools is not None else prefix.tool_defs,
                 folded_messages=folded_messages,
                 folded_tokens=folded_tokens,
+                folded_rows=folded_rows,
             )
         if self.cfg.summary.fold:
             return fold_checkpoint(
@@ -827,7 +920,7 @@ class CompactingHistoryBuilder:
         retired: frozenset[int],
         *,
         through: int,
-    ) -> tuple[tuple[MessageKey, ...], tuple[dict[str, Any], ...]]:
+    ) -> "tuple[tuple[MessageKey, ...], tuple[dict[str, Any], ...], frozenset[int]]":
         """The leading messages a summarising request is built from.
 
         Everything the conversation has said up to and including the last
@@ -840,6 +933,13 @@ class CompactingHistoryBuilder:
         also holds is substituted for the recorded bytes before the request goes
         out; this is what the rest is built from, and what the whole request
         falls back to when there is no record to reuse.
+
+        Mid-turn arrivals are folded the way the call seam folded them for the
+        turn: one row per run, under the header, with the run's first key. The
+        summary's prefix replays what the turn sent, and a run is one row
+        there. The third return names those rows' positions: the fold erases
+        the marks that say so, and replay checks them by their words, since a
+        key names only the run's first arrival.
         """
         end = ledger.align_forward(through + 1, self.cfg.boundary)
         ordinals = [index for index in range(end) if index not in retired]
@@ -851,7 +951,7 @@ class CompactingHistoryBuilder:
             tool_images_ok=tool_images_ok,
         )
         if len(set(sources)) != len(ordinals):
-            return ((), ())
+            return ((), (), frozenset())
         keys: list[MessageKey] = [session_message_key(ordinals[source]) for source in sources]
         if previous is not None and previous_message is not None and retired:
             first_retired = min(retired)
@@ -862,8 +962,12 @@ class CompactingHistoryBuilder:
         errors = HistoryTrimmer.structural_errors(leading)
         if errors:
             logger.warning("Compaction skipped a summary whose request would not close: {}", errors)
-            return ((), ())
-        return (SYSTEM_KEY, *keys), tuple(leading)
+            return ((), (), frozenset())
+        # Fold before the walk: the keys read the marks, the fold erases them.
+        folded_keys = _folded_keys((SYSTEM_KEY, *keys), leading)
+        marks = _folded_row_marks(leading)
+        leading = _fold_arrival_runs(leading)
+        return folded_keys, tuple(leading), frozenset(i for i, folded in enumerate(marks) if folded)
 
     @staticmethod
     def _keys(
@@ -1151,18 +1255,150 @@ def _turn_held(history: Sequence[dict[str, Any]]) -> frozenset[int]:
     )
 
 
-def _folded_arrival(sent: dict[str, Any], built: dict[str, Any]) -> bool:
-    """Whether ``sent`` is the call seam's fold of the mid-turn arrival ``built``.
+def _aligned_request(
+    messages: Sequence[dict[str, Any]], memo: "_Memo"
+) -> "tuple[list[dict[str, Any]], tuple[MessageKey, ...]] | None":
+    """The request's leading rows, with the key naming each, or None.
 
-    The seam merges each run of arrivals under one header on the way to the
-    provider, so the row a turn sends is not the row the history holds. The
-    position is the same and the arrival's words are inside it, which is all
-    the record needs: it keeps the bytes that went out, so the next summary
-    replays the prefix the provider cached rather than a re-derived one.
+    The walk pairs the built rows with the rows sent in their place, position
+    by position. Two rows agree on bytes, or the built row is a mid-turn
+    arrival the seam folded: one sent row then stands for the run, and its
+    whole text must be the fold the seam makes of exactly those rows -- the
+    header and the run's words joined in order, wrapped however the cache
+    optimizer wrapped them. A row that only contains the run's words, or one
+    missing the header, is content the seam did not produce. Anything else
+    means the keys no longer name what was sent.
     """
-    if not built.get(STORED_MID_TURN_KEY) or sent.get("role") != "user":
-        return False
-    return _arrival_words(built.get("content")) in _arrival_words(sent.get("content"))
+    keys, view = memo.keys, memo.view
+    if not messages or messages[0].get("role") != "system":
+        return None
+    sent = list(messages[1:])
+    out_keys: list[MessageKey] = [keys[0]]
+    consumed = 0
+    built_index = 0
+    while built_index < len(view):
+        built = view[built_index]
+        if built.get(STORED_MID_TURN_KEY):
+            if consumed >= len(sent) or sent[consumed].get("role") != "user":
+                return None
+            run: list[str] = []
+            first = True
+            while built_index < len(view) and view[built_index].get(STORED_MID_TURN_KEY):
+                words = _arrival_words(view[built_index].get("content"))
+                run.append(words.removeprefix(f"{_MID_TURN_HEADER}\n\n"))
+                if first:
+                    out_keys.append(keys[1 + built_index])
+                    first = False
+                built_index += 1
+            if _arrival_words(sent[consumed].get("content")) != f"{_MID_TURN_HEADER}\n\n" + "\n\n".join(run):
+                return None
+            consumed += 1
+            continue
+        if consumed >= len(sent) or (sent[consumed] != built and comparable(sent[consumed]) != built):
+            return None
+        out_keys.append(keys[1 + built_index])
+        consumed += 1
+        built_index += 1
+    head = list(messages[: 2 + consumed])
+    if len(head) != 2 + consumed or head[-1].get("role") != "user":
+        return None
+    return head, tuple((*out_keys, keys[-1]))
+
+
+def _request_guard(binding: ModelBinding, prefix: AssembledPrefix, gates: tuple[bool, bool]) -> str:
+    provider = binding.provider
+    scope = (
+        type(provider).__module__,
+        type(provider).__qualname__,
+        _wire_model(provider, binding.model),
+        gates,
+        prefix.system_prefix,
+        prefix.tool_defs,
+    )
+    return hashlib.sha256(json.dumps(scope, separators=(",", ":")).encode()).hexdigest()
+
+
+def _folded_keys(keys: Sequence[MessageKey], messages: Sequence[dict[str, Any]]) -> tuple[MessageKey, ...]:
+    """The keys a folded request carries: a run of arrivals keeps its first.
+
+    One key per sent row, so the key list stays aligned with the rows the
+    summary replays even where the fold shortened the list.
+    """
+    out: list[MessageKey] = []
+    run = False
+    for key, message in zip(keys, messages):
+        if message.get(STORED_MID_TURN_KEY):
+            if not run:
+                out.append(key)
+            run = True
+        else:
+            out.append(key)
+            run = False
+    return tuple(out)
+
+
+def _folded_row_marks(messages: Sequence[dict[str, Any]]) -> tuple[bool, ...]:
+    """Per row of the folded list, whether it stands for a run of arrivals.
+
+    Computed with the same walk the fold runs, so the answer survives the fold
+    that erases the marks: replay checks these rows by their full text, the
+    key naming only the run's first arrival.
+    """
+    marks: list[bool] = []
+    run = False
+    for message in messages:
+        if message.get(STORED_MID_TURN_KEY):
+            if not run:
+                marks.append(True)
+            run = True
+            continue
+        marks.append(False)
+        run = False
+    return tuple(marks)
+
+
+#: Spelled here rather than imported because a history strategy must not load
+#: the loop, which owns the name; see the mark spellings above.
+_MID_TURN_HEADER = "[Mid-turn messages — sent by the user while this turn was already running]"
+
+
+def _fold_arrival_runs(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One user row per adjacent run of stored arrivals, under the header.
+
+    The replay half of the call seam's fold: the summary is a different call,
+    but its prefix replays what the turn sent, and a run is one row there.
+    Rows without the stored mark go through untouched.
+    """
+    if not any(message.get(STORED_MID_TURN_KEY) for message in messages):
+        return messages
+    out: list[dict[str, Any]] = []
+    run: list[tuple[str, dict[str, Any] | None]] = []
+
+    def flush() -> None:
+        if not run:
+            return
+        text = f"{_MID_TURN_HEADER}\n\n" + "\n\n".join(words for words, _ in run)
+        tail = run[-1][1]
+        out.append({"role": "user", "content": text if tail is None else [{**tail, "text": text}]})
+        run.clear()
+
+    for message in messages:
+        if message.get(STORED_MID_TURN_KEY):
+            words, tail = _arrival_blocks(message.get("content"))
+            run.append((words.removeprefix(f"{_MID_TURN_HEADER}\n\n"), tail))
+            continue
+        flush()
+        out.append(message)
+    flush()
+    return out
+
+
+def _arrival_blocks(content: Any) -> "tuple[str, dict[str, Any] | None]":
+    """An arrival's words, and the text block they end on when one exists."""
+    if not isinstance(content, list):
+        return str(content or ""), None
+    blocks = [part for part in content if isinstance(part, dict) and part.get("type") == "text"]
+    return "".join(str(part.get("text") or "") for part in blocks), (blocks[-1] if blocks else None)
 
 
 def _arrival_words(content: Any) -> str:

@@ -1,18 +1,19 @@
 /* The current run and its observed milestones, including partially completed runs. */
 import { Fragment } from 'react'
-import { t } from '../../i18n/t'
 
-import { HarnessActions } from './HarnessActions'
+import { t } from '../../i18n/t'
 import { evaluationFields } from './evaluation'
+import { HarnessActions } from './HarnessActions'
 import { isRunning, lastWorkingStage, statusKey } from './runState'
 export { isRunning, statusKey } from './runState'
 
-import type { ReactNode } from 'react'
 import type { HarnessRun } from './types'
+import type { ReactNode } from 'react'
 
 const msg = (key: string, args?: Record<string, unknown>) => t('gui.harness.' + key, args)
 const pct = (score: number) => Math.round(score * 1000) / 10 + '%'
-export const runName = (r: HarnessRun) => r.dataset === 'files' ? r.goal || msg('files') : 'AppWorld · ' + msg(r.mode)
+export const runName = (r: HarnessRun) => r.catalog_dataset ? msg(r.catalog_dataset.split('.')[0] ?? r.catalog_dataset) + ' · ' + msg(r.catalog_dataset + '_task')
+  : r.dataset === 'files' ? r.goal || msg('files') : 'AppWorld · ' + msg(r.mode)
 const clock = (seconds: number) => new Date(seconds * 1000).toLocaleTimeString()
 const duration = (seconds: number) => seconds < 60 ? msg('seconds', { n: seconds })
   : msg('minutes', { m: Math.floor(seconds / 60), s: seconds % 60 })
@@ -20,13 +21,13 @@ const duration = (seconds: number) => seconds < 60 ? msg('seconds', { n: seconds
 export function RunOverview({ run: r, busy, replay, children, showActions = true }: { run: HarnessRun; busy: boolean; replay: () => void; children?: ReactNode; showActions?: boolean }) {
   const running = isRunning(r)
   const evaluation = r.evaluation
-  const custom = r.dataset === 'files'
+  const custom = r.dataset === 'files' && !r.physics_mcq && !r.catalog_dataset
   const p = r.progress
   const replaying = r.phase === 'trying' || p?.stage === 'trying'
   const state = statusKey(r)
   const stage = running ? r.phase : lastWorkingStage(r)
   const limit = r.max_rounds ?? (r.mode === 'standard' ? 2 : 1)
-  const round = custom ? r.rounds : p?.round_index ?? r.rounds
+  const round = r.dataset === 'files' ? r.rounds : p?.round_index ?? r.rounds
   const score = r.baseline ?? p?.baseline_score
   const valid = r.valid ?? p?.baseline_valid
   const started = r.attempt_started ?? r.created
@@ -41,7 +42,7 @@ export function RunOverview({ run: r, busy, replay, children, showActions = true
   return <article className="harness-overview">
     <header className="harness-run-head">
       <div><small>{msg(running ? 'current_run' : 'run_result')} · {r.id.slice(0, 8)}</small><h3>{runName(r)}</h3></div>
-      <span data-state={state} data-live={running} className={'harness-state harness-phase ' + (running ? 'active' : r.error && state !== 'stopped' ? 'error' : '')} role="status">
+      <span data-state={state} data-live={running} data-error={Boolean(r.error && state !== 'stopped')} className="harness-state harness-phase" role="status">
         {msg(running ? 'running' : statusKey(r))}
       </span>
     </header>

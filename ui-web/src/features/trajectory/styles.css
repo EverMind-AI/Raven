@@ -907,7 +907,13 @@ html[data-traj] .trajectory-wf-head, html[data-traj] .trajectory-wf-stats, html[
    ground -- under the row, one line per kind of time, each with its key. */
 .trajectory-wf-tip { position: absolute; z-index: 5; width: 262px; padding: 10px 12px; border-radius: 10px;
   background: var(--text); color: var(--paper); font: 400 12px/1.55 var(--sans); pointer-events: none;
-  font-variant-numeric: tabular-nums }
+  font-variant-numeric: tabular-nums;
+  /* Under the row it describes, so it comes from that row: 4px back toward it
+     and a touch small, on the fast curve. No bounce -- a hover card is small
+     and quick. Mounted on hover, so the entrance is a keyframe. */
+  transform-origin: 50% 0; animation: trajectory-wf-tip-in var(--enter-fast) var(--ease-out) both; }
+@keyframes trajectory-wf-tip-in { from { opacity: 0; transform: translateY(-4px) scale(.97); } }
+@media (prefers-reduced-motion: reduce) { .trajectory-wf-tip { animation: none; } }
 .trajectory-wf-tip [data-part] { display: flex; align-items: center; gap: 6px; white-space: nowrap }
 .trajectory-wf-tip [data-part='head'] { font-weight: 600 }
 

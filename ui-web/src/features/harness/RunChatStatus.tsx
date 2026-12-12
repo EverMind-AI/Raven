@@ -1,18 +1,16 @@
-import { useEffect, useId, useState, useSyncExternalStore } from 'react'
-
 import { ArrowDown01Icon, BubbleChatIcon, PencilEdit02Icon } from '@hugeicons/core-free-icons'
+import { useEffect, useId, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 
 import catalog from '../../../../i18n/messages.json'
 import { AgentsGlyph, Icon } from '../../components/Icon'
 import { t } from '../../i18n/t'
+import { observe } from '../../lib/harnessRecovery'
 import { current, onChange } from '../../lib/session'
 import * as page from '../../state/page'
-import { field, fieldInput } from '../composer/store'
 import { HarnessActions } from './HarnessActions'
 import { RunActivity } from './RunActivity'
 import { isRunning, RunOverview, statusKey } from './RunOverview'
-import { observe } from './recovery'
 import { changeGoal, readCoach, tryPackage } from './source'
 import { useHistory } from './store'
 
@@ -20,14 +18,17 @@ import type { HarnessCoachReadResult } from '../../rpc/generated'
 
 const msg = (key: string, args?: Record<string, unknown>) => t('gui.harness.' + key, args)
 
-export function RunChatStatus() {
+type Composer = { field: () => HTMLTextAreaElement | null; fieldInput: () => void }
+
+export function RunChatStatus({ composer }: { composer: Composer }) {
   const session = useSyncExternalStore(onChange, current)
   const module = useSyncExternalStore(page.subscribe, page.get)
   const job = /^tui:harness-([0-9a-f]{32})$/.exec(session ?? '')?.[1]
-  return job && !module ? <RunCard key={job} job={job} /> : null
+  return job && !module ? <RunCard key={job} job={job} composer={composer} /> : null
 }
 
-function RunCard({ job }: { job: string }) {
+function RunCard({ job, composer }: { job: string; composer: Composer }) {
+  const { field, fieldInput } = composer
   const detailsId = useId()
   const [expanded, setExpanded] = useState(false)
   const [revision, setRevision] = useState(0)
@@ -72,7 +73,7 @@ function RunCard({ job }: { job: string }) {
     ta.addEventListener('composer-paint', sync)
     ta.addEventListener('input', sync)
     return () => { ta.removeEventListener('composer-paint', sync); ta.removeEventListener('input', sync) }
-  }, [job])
+  }, [job, field])
   async function saveGoal() {
     if (!goalEdit) return
     setPending(true); setProblem('')
@@ -105,7 +106,7 @@ function RunCard({ job }: { job: string }) {
   const round = run?.progress?.round_index ?? run?.rounds
   const directions = chat?.messages.filter(m => m.kind === 'direction')
   const phase = run ? statusKey(run) : ''
-  const phaseLabel = run?.dataset === 'files' && ['editing', 'evaluating'].includes(phase) ? 'file_' + phase : phase
+  const phaseLabel = run?.dataset === 'files' && !run.physics_mcq && !run.catalog_dataset && ['editing', 'evaluating'].includes(phase) ? 'file_' + phase : phase
   const purpose = <div className="harness-composer-tools">
     <div className="harness-purpose" data-direction={Boolean(prefix)}>
       <span className="harness-purpose-label"><Icon icon={prefix ? PencilEdit02Icon : BubbleChatIcon} size={14} />
@@ -142,7 +143,7 @@ function RunCard({ job }: { job: string }) {
         {run && <RunOverview run={run} showActions={false} busy={busy} replay={() => void replay()} />}
         {!!run?.timeline?.length && <details><summary>{msg('milestones')}</summary><ol className="harness-milestones">{run.timeline.map((e, i) => <li key={i}>
           <time>{new Date(e.at * 1000).toLocaleTimeString()}</time><span>{e.round_index ? msg('numbered_round', { n: e.round_index }) + ' · ' : ''}
-          {msg(run.dataset === 'files' && ['editing', 'evaluating'].includes(e.phase) ? 'file_' + e.phase : e.phase)}</span></li>)}</ol></details>}
+          {msg(run.dataset === 'files' && !run.physics_mcq && !run.catalog_dataset && ['editing', 'evaluating'].includes(e.phase) ? 'file_' + e.phase : e.phase)}</span></li>)}</ol></details>}
         {!!directions?.length && <ul>{directions.map(m => <li key={m.id}>{m.text} · {m.read_round ? msg('was_read', { n: m.read_round })
           : active && run?.phase !== 'trying' ? msg('queued', { n: m.target_round }) : msg('unread')}</li>)}</ul>}
       </div>

@@ -29,7 +29,10 @@ from raven.agent.loop._shared import (
     _SKIP_USER_INBOUND_ORIGINS,
     _STALLED_STATIC_FALLBACK,
     _STALLED_SYNTHESIS_PROMPT,
+    _TOOL_DIFF_KEY,
     _TOOL_DURATION_MS_KEY,
+    _TOOL_FILE_REMOVED_KEY,
+    _TOOL_FILE_WRITTEN_KEY,
     _TOOL_METADATA_KEY,
     _TOOL_PREVIEW_MAX_CHARS,
     _WALL_CLOCK_STATIC_FALLBACK,
@@ -804,6 +807,14 @@ _SAID_LOG_MAX_CHARS = 2000
 # drop them too, or it answers about a message nobody is going to keep.
 _TURN_TRANSIENT_KEYS = ("_recovery_synthetic", ATTACHED_IMAGE_KEY)
 
+# Marks the first synthetic row of a network-cut continuation pair, with the
+# value the pair was given. A key rather than the row's identity: the window
+# passes rewrite a message as a ``dict(m)`` copy, which keeps this mark, and a
+# rollback that could not find the start of the pair would leave the rejected
+# prefix in the re-sample. The value is per continuation chain, so an older
+# chain the model already acted on is not swept in with the current one.
+_CUT_SCAFFOLD_KEY = "_cut_scaffold"
+
 # Tells a wrap-up call that named no cap from one whose turn is explicitly
 # unbounded: both would otherwise arrive as ``None``, and the fallback text has
 # to say which one the reader got.
@@ -853,6 +864,20 @@ def _stamp_context_used_on_kept(
             if parts:
                 message[_CONTEXT_PARTS_KEY] = dict(parts)
             return
+
+
+def _enforced_clock_seconds(one_shot: Any, turn_t0: float, product_clock: float | None) -> int | None:
+    """The window this turn actually ran under, in whole seconds.
+
+    A one-shot budget replaces the product's wall clock with its own work
+    deadline, so reporting the product's would name a bound the loop never
+    used. Zero is the honest reading once that deadline has already passed.
+    """
+    if one_shot is not None:
+        return max(0, int(one_shot.work_until - turn_t0))
+    if product_clock:
+        return int(product_clock)
+    return None
 
 
 # How a turn reports the model saying nothing with no recovery behind it. The
@@ -976,8 +1001,8 @@ def _step_down_synthesis_effort(
     return rung
 
 
-def _file_unanswered(messages: list[dict]) -> None:
-    """Append one notice for questions this turn could not put to anyone.
+def _file_unanswered(messages: list[dict], skip: int) -> None:
+    """Append one notice for unanswered questions with no filed tool result.
 
     A function rather than a method: ``_save_turn`` is borrowed by stubs that
     are not the loop, and a method those stubs do not have would fail the save
@@ -985,10 +1010,20 @@ def _file_unanswered(messages: list[dict]) -> None:
     """
     from raven.permissions.turn import UNANSWERED_KIND, unanswered_filing
 
-    filing = unanswered_filing()
+    turn_rows = messages[skip:]
+    # Incremental writes can put this turn's tool result before skip.
+    reported_by = frozenset(
+        row["tool_call_id"]
+        for row in messages
+        if row.get("role") == "tool"
+        and isinstance(row.get("tool_call_id"), str)
+        and isinstance(row.get(_TOOL_METADATA_KEY), dict)
+        and row[_TOOL_METADATA_KEY].get("ask_user_outcome")
+    )
+    filing = unanswered_filing(reported_by)
     if filing is None:
         return
-    for message in messages:
+    for message in turn_rows:
         notice = message.get(_NOTICE_KEY) or message.get("notice")
         if isinstance(notice, dict) and notice.get("kind") == UNANSWERED_KIND:
             return
@@ -1859,6 +1894,14 @@ class TurnPathMixin:
         # The silence gate of the call a cut answer is being continued from: what it held is not
         # shown at the cut, because the reply the turn ends on may still be a marker.
         carried_gate: SilenceGate | None = None
+        # The mark on the first row of the current network-cut continuation chain.
+        # A rollback after a continuation drops that chain's scaffolding with the
+        # rejected prefix, or the re-sample reads the rejected draft back as
+        # context. The mark, not the row's identity, is what is found: a window
+        # pass that rewrote the row as a copy keeps it. One value per chain, so a
+        # chain the model already acted on keeps its own older mark and is not
+        # swept in with the current one.
+        cut_scaffold_mark: str | None = None
         # The first resend of an empty streamed reply asks without streaming (``unstreamed_next``),
         # once a turn (``unstreamed_spent``): a stream can come back empty where the same call made
         # plainly would not -- a stream wrapper that drops a chunk whose only payload is a refusal, a
@@ -1920,9 +1963,19 @@ class TurnPathMixin:
         # same start to every attempt, so one budget covers the turn instead of
         # each attempt receiving a fresh copy of it.
         turn_t0 = turn_started_at if turn_started_at is not None else monotonic()
+        one_shot_budget = turn_clock.one_shot_budget()
+        wrapping_up = False
+        phase_end = one_shot_budget.wrap_up_at if one_shot_budget is not None else None
         # Every turn sets it, including the unbounded one: a value left by an
         # earlier turn in this task must not shorten this turn's commands.
-        turn_clock.set_deadline(None if budgets.wall_clock_seconds is None else turn_t0 + budgets.wall_clock_seconds)
+        work_deadline = (
+            one_shot_budget.work_until
+            if one_shot_budget is not None
+            else turn_t0 + budgets.wall_clock_seconds
+            if budgets.wall_clock_seconds is not None
+            else None
+        )
+        turn_clock.set_deadline(phase_end if phase_end is not None else work_deadline)
         turn_clock.set_session(session_key or "")
         turn_clock.set_execution_id(report.execution_id if report else None)
         stopped_by: str | None = None
@@ -2100,23 +2153,42 @@ class TurnPathMixin:
         # closes over it: a continuation that raises ends the turn on the cut
         # answer from the iteration before, whose measurement this still holds.
         measured_parts: dict[str, int] | None = None
+        if one_shot_budget is not None:
+            await turn_clock.record_phase("work", turn_t0)
         while iteration_cap is None or iteration < iteration_cap:
             if report and report.requested.is_set():
                 stopped_by = "report_now"
                 break
-            # Checked here and not mid-generation: cancelling a call in flight
-            # discards a finished generation and leaves no answer, and a deadline
-            # landing between a tool result and the model reading it produces a
-            # trajectory nothing can interpret. The cost is an overrun of at most
-            # one iteration, which the budget's own docstring states.
-            if budgets.wall_clock_seconds is not None and (monotonic() - turn_t0) >= budgets.wall_clock_seconds:
+            # Checked here and not mid-generation for the turn's own budget:
+            # cancelling a call in flight discards a finished generation and
+            # leaves no answer, and a deadline landing between a tool result and
+            # the model reading it produces a trajectory nothing can interpret.
+            # The cost is an overrun of at most one iteration. A one-shot budget
+            # is the one exception: its wrap-up moment ends the call in flight
+            # (``call_timeout`` below) so the reserved time is actually left for
+            # reporting and persistence.
+            now = monotonic()
+            if work_deadline is not None and now >= work_deadline:
                 stopped_by = "wall_clock"
-                logger.warning(
-                    "Wall-clock budget {}s reached after {} iterations; wrapping up",
-                    budgets.wall_clock_seconds,
-                    iteration,
-                )
+                logger.warning("Wall-clock budget reached after {} iterations; wrapping up", iteration)
                 break
+            if one_shot_budget is not None and not wrapping_up and now >= one_shot_budget.wrap_up_at:
+                wrapping_up = True
+                phase_end = one_shot_budget.work_until
+                turn_clock.set_deadline(phase_end)
+                await turn_clock.record_phase("wrap_up", turn_t0)
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            "<system-reminder>\nThe turn is nearing its deadline. Finish and save the required deliverables "
+                            "with the tools still available. Run short checks on the files that will be delivered. "
+                            "Avoid starting work that cannot finish in the remaining time. Report any missing deliverables "
+                            "or checks.\n</system-reminder>"
+                        ),
+                        _HOOK_INJECTED_KEY: True,
+                    }
+                )
             iteration += 1
             logger.info(
                 "Iteration {}/{} model={}",
@@ -2343,37 +2415,53 @@ class TurnPathMixin:
                 unstreamed, unstreamed_next = unstreamed_next, False
                 call_fallbacks = [] if unstreamed else list(fallbacks_left)
                 continuing = bool(recovery.parts)
+                call_timeout = asyncio.timeout(max(0.0, phase_end - monotonic())) if phase_end is not None else None
                 try:
-                    response = await self.harness.action.decide(
-                        ActionRequest(
-                            provider=self.provider,
-                            messages=call_messages,
-                            tools=call_tools,
-                            model=call_model,
-                            # An unstreamed resend is still the streamed turn's call: the provider's
-                            # own chain is not walked, and a model switch stays the loop's to make.
-                            fallback_models=call_fallbacks,
-                            # The one streaming call that asks for a cut answer back: a
-                            # continuation (``ReplyKind.NETWORK_CUT``) follows it. The
-                            # wrap-up and the watch-work judgement call the same method
-                            # and have nothing to follow them.
-                            stream_call=functools.partial(
-                                self._llm_call_stream, hand_back_partial=True, fallback_first=bool(call_fallbacks)
-                            ),
-                            # Spliced here rather than inside the module: the gates are
-                            # the shell's own, and which sink a delta reaches is not a
-                            # strategy decision. The module reads the field it is handed,
-                            # so the stream/retry branch stays exactly the one the loop
-                            # took -- no gate is built unless ``on_token_delta``
-                            # already is, so the spliced value is None on exactly the
-                            # turns the raw sink was, and a reasoning sink alone still
-                            # streams.
-                            on_token_delta=None if unstreamed else (draft or gate or downstream),
-                            on_reasoning_delta=None if unstreamed else on_reasoning_delta,
-                            generation_overrides=gen_overrides,
-                        )
+                    request = ActionRequest(
+                        provider=self.provider,
+                        messages=call_messages,
+                        tools=call_tools,
+                        model=call_model,
+                        # An unstreamed resend is still the streamed turn's call: the provider's
+                        # own chain is not walked, and a model switch stays the loop's to make.
+                        fallback_models=call_fallbacks,
+                        # The one streaming call that asks for a cut answer back: a
+                        # continuation (``ReplyKind.NETWORK_CUT``) follows it. The
+                        # wrap-up and the watch-work judgement call the same method
+                        # and have nothing to follow them.
+                        stream_call=functools.partial(
+                            self._llm_call_stream, hand_back_partial=True, fallback_first=bool(call_fallbacks)
+                        ),
+                        # Spliced here rather than inside the module: the gates are
+                        # the shell's own, and which sink a delta reaches is not a
+                        # strategy decision. The module reads the field it is handed,
+                        # so the stream/retry branch stays exactly the one the loop
+                        # took -- no gate is built unless ``on_token_delta``
+                        # already is, so the spliced value is None on exactly the
+                        # turns the raw sink was, and a reasoning sink alone still
+                        # streams.
+                        on_token_delta=None if unstreamed else (draft or gate or downstream),
+                        on_reasoning_delta=None if unstreamed else on_reasoning_delta,
+                        generation_overrides=gen_overrides,
                     )
+                    async with call_timeout or contextlib.nullcontext():
+                        response = await self.harness.action.decide(request)
                 except Exception as exc:
+                    if call_timeout is not None and call_timeout.expired() and isinstance(exc, TimeoutError):
+                        if draft is not None:
+                            draft.discard()
+                        if wrapping_up:
+                            stopped_by = "wall_clock"
+                            break
+                        if continuing:
+                            final_content = await _end_on_the_partial(response)
+                            break
+                        # The cancelled call produced nothing, so it must not spend
+                        # an iteration: the next pass is the one that injects the
+                        # wrap-up reminder, and an iteration cap reached here would
+                        # skip it and report the stop as the cap.
+                        iteration -= 1
+                        continue
                     if not continuing:
                         raise
                     # A continuation can fail by raising rather than by answering with an error
@@ -2593,6 +2681,7 @@ class TurnPathMixin:
                 recovery.empty_streak.clear()
                 recovery.parts.clear()
                 carried_gate = None
+                cut_scaffold_mark = None
                 recovery.step_asks.clear()
                 if hook_ctx is not None:
                     hook_ctx.messages = messages
@@ -2674,12 +2763,18 @@ class TurnPathMixin:
                     on_step()
 
                 for tool_call_index, tool_call in enumerate(response.tool_calls):
-                    if report and report.requested.is_set():
+                    report_requested = report is not None and report.requested.is_set()
+                    phase_ended = phase_end is not None and monotonic() >= phase_end
+                    if report_requested or phase_ended:
                         for skipped in response.tool_calls[tool_call_index:]:
-                            messages = self.context.add_tool_result(
-                                messages, skipped.id, skipped.name, "Skipped because the host requested a final reply."
+                            reason = (
+                                "Skipped because the host requested a final reply."
+                                if report_requested
+                                else "Skipped because the deadline for this phase was reached."
                             )
-                        stopped_by = "report_now"
+                            messages = self.context.add_tool_result(messages, skipped.id, skipped.name, reason)
+                        if report_requested:
+                            stopped_by = "report_now"
                         break
                     tools_used.append(tool_call.name)
                     args_str = json.dumps(tool_call.arguments, ensure_ascii=False)
@@ -2754,24 +2849,50 @@ class TurnPathMixin:
                         from raven.agent.subagent.delegate import current_delegate
 
                         table_before = current_delegate()
-                        result = await self.tools.execute(
-                            tool_call.name, tool_call.arguments, run_meta=tool_call.run_meta
+                        tool_timeout = (
+                            asyncio.timeout(max(0.0, phase_end - monotonic())) if phase_end is not None else None
                         )
+                        try:
+                            async with tool_timeout or contextlib.nullcontext():
+                                result = await self.tools.execute(
+                                    tool_call.name, tool_call.arguments, run_meta=tool_call.run_meta
+                                )
+                        except TimeoutError:
+                            if tool_timeout is None or not tool_timeout.expired():
+                                raise
+                            result = "Error: the tool was stopped at the deadline for this phase."
                         duration_ms = int((time.monotonic() - tool_t0) * 1000)
                         # The result itself is left alone: the note is the
                         # system's own line and is placed by add_tool_result AFTER
                         # the untrusted fence closes, so the model reads it as this
                         # system speaking rather than as data it must not obey.
-                        watch_note = await self._note_watch_work(
-                            watch_state,
-                            tool_call.name,
-                            tool_call.arguments,
-                            _scrubbed_result(
-                                tool_call.arguments, str(result), agent_output=getattr(result, "agent_output", False)
-                            ),
-                            watch_request,
-                            reasoning_effort=turn_effort,
+                        # The judgement can be a model call of its own; bounded by the
+                        # phase like the tool above, so it cannot carry the turn past
+                        # the deadline that is meant to leave room to checkpoint.
+                        note_timeout = (
+                            asyncio.timeout(max(0.0, phase_end - monotonic())) if phase_end is not None else None
                         )
+                        try:
+                            async with note_timeout or contextlib.nullcontext():
+                                watch_note = await self._note_watch_work(
+                                    watch_state,
+                                    tool_call.name,
+                                    tool_call.arguments,
+                                    _scrubbed_result(
+                                        tool_call.arguments,
+                                        str(result),
+                                        agent_output=getattr(result, "agent_output", False),
+                                    ),
+                                    watch_request,
+                                    reasoning_effort=turn_effort,
+                                )
+                        except TimeoutError:
+                            if note_timeout is None or not note_timeout.expired():
+                                raise
+                            logger.warning(
+                                "watch-work judgement stopped at its phase deadline; the turn goes on unjudged"
+                            )
+                            watch_note = ""
                         # A call that bound a Worker Table (load_playbook) moved the
                         # dispatch enums under an identity assembled before it.
                         if (table := current_delegate()) and table is not table_before:
@@ -2833,6 +2954,8 @@ class TurnPathMixin:
                         preview.replace("\n", " ")[:200],
                     )
                     tool_metadata = self.tools.take_metadata(tool_call.name, tool_call.arguments)
+                    if produced_name == "ask_user" and tool_metadata:
+                        tool_metadata = {**tool_metadata, "ask_user_preview": preview}
                     if agent_output:
                         # Overwritten, not merged: the key is derived from the
                         # result's own provenance and the spec it ran under, and
@@ -2932,14 +3055,14 @@ class TurnPathMixin:
                         # to `diff` on the stored entry. Without this the diff
                         # exists only on the live tool event, and a reloaded page
                         # can never number a change it no longer has.
-                        messages[-1]["_diff"] = tool_diff
+                        messages[-1][_TOOL_DIFF_KEY] = tool_diff
                     if tool_removed and messages:
                         # The same underscore-then-rename convention as the diff
                         # above, and line counts rather than bodies: a removed
                         # file's text is what the live event carries, while what
                         # a reloaded page needs is that the file went and how big
                         # the hole is.
-                        messages[-1]["_file_removed"] = [
+                        messages[-1][_TOOL_FILE_REMOVED_KEY] = [
                             {"path": removal.path, "del": len((removal.before or "").splitlines())}
                             for removal in tool_removed
                         ]
@@ -2947,7 +3070,7 @@ class TurnPathMixin:
                         # Same underscore-then-rename convention, and here the
                         # stored shape is the live one: what it carries is already
                         # a count and a size rather than a body.
-                        messages[-1]["_file_written"] = tool_written
+                        messages[-1][_TOOL_FILE_WRITTEN_KEY] = tool_written
                     if attach_blocks:
                         pending_images.extend(attach_blocks)
                         pending_sources.extend(sources)
@@ -3193,6 +3316,7 @@ class TurnPathMixin:
                         clean = None
                         recovery.parts.clear()
                         carried_gate = None
+                        cut_scaffold_mark = None
 
                 if not (clean or "").strip():
                     _stamp_context_used_on_kept(messages, response, measured_parts)
@@ -3401,6 +3525,9 @@ class TurnPathMixin:
                         carried_gate = silence_gate
                     messages = self.context.add_assistant_message(messages, clean)
                     messages[-1]["_recovery_synthetic"] = True
+                    if cut_scaffold_mark is None:
+                        cut_scaffold_mark = uuid4().hex
+                        messages[-1][_CUT_SCAFFOLD_KEY] = cut_scaffold_mark
                     messages.append({"role": "user", "content": NETWORK_CUT_CONTINUATION, "_recovery_synthetic": True})
                     prev_had_tool_calls = False
                     merge_episode = True
@@ -3534,6 +3661,34 @@ class TurnPathMixin:
                     if _hook_rollback(decision):
                         if draft is not None:
                             draft.discard()
+                        # The hook rejected the joined answer: drop the recovery state
+                        # and the cut scaffolding, or the re-sample would join the
+                        # rejected draft back in. Bytes already sent to the stream
+                        # cannot be recalled.
+                        recovery.parts.clear()
+                        carried_gate = None
+                        if cut_scaffold_mark is not None:
+                            # By the row's mark, not its identity: a pass that
+                            # rewrote the row as a dict copy keeps the mark, and
+                            # the rejected prefix has to go with it either way.
+                            at = next(
+                                (i for i, m in enumerate(messages) if m.get(_CUT_SCAFFOLD_KEY) == cut_scaffold_mark),
+                                None,
+                            )
+                            if at is not None and at < iter_msg_base:
+                                # Stop at the iteration base: the rollback's injected
+                                # messages were just appended there and must be kept.
+                                # A mid-turn arrival is a real user message recorded
+                                # inside the range: only the recovery scaffolding
+                                # comes out, as persistence would drop it.
+                                stale = [m for m in messages[at:iter_msg_base] if m.get("_recovery_synthetic")]
+                                if stale:
+                                    log.drop_rows(stale)
+                                    gone = {id(m) for m in stale}
+                                    messages[at:iter_msg_base] = [
+                                        m for m in messages[at:iter_msg_base] if id(m) not in gone
+                                    ]
+                            cut_scaffold_mark = None
                         continue
                     if draft is not None:
                         # A reply a hook replaced reaches the reader as replaced: a streamed
@@ -3624,6 +3779,8 @@ class TurnPathMixin:
             # No ``failure`` to clear: a partial makes ``final_content`` a string, and failure needs a textless reply.
             status = "interrupted"
         elif exhausted:
+            if one_shot_budget is not None:
+                await turn_clock.record_phase("report", turn_t0)
             if reporting:
                 logger.info("The host requested a final reply; synthesizing from completed work")
             elif stalled_tool is not None:
@@ -3670,26 +3827,41 @@ class TurnPathMixin:
                     synthesis_prompt += "\n\nOutput from stopped background commands:\n" + wrap_untrusted(
                         tails, source="tool"
                     )
-            final_content = await self._synthesize_final_on_exhaustion(
-                _model_facing(messages),
-                active_model,
-                list(fallbacks_left),
-                on_token_delta=wrap_up_gate or on_token_delta,
-                on_reasoning_delta=on_reasoning_delta,
-                reasoning_effort=turn_effort,
-                prompt=synthesis_prompt,
-                fallback=(
-                    "The host requested an early reply, but the summary could not be generated."
-                    if reporting
-                    else _STALLED_STATIC_FALLBACK.format(tool=stalled_tool)
-                    if stalled_tool is not None
-                    else _WALL_CLOCK_STATIC_FALLBACK
-                    if stopped_by == "wall_clock"
-                    else _MAX_ITER_STATIC_FALLBACK.format(n=iteration_cap if iteration_cap is not None else "unbounded")
-                ),
-                synthesis_policy=turn_synthesis(turn_meta),
-                iteration_cap=iteration_cap,
+            fallback = (
+                "The host requested an early reply, but the summary could not be generated."
+                if reporting
+                else _STALLED_STATIC_FALLBACK.format(tool=stalled_tool)
+                if stalled_tool is not None
+                else _WALL_CLOCK_STATIC_FALLBACK
+                if stopped_by == "wall_clock"
+                else _MAX_ITER_STATIC_FALLBACK.format(n=iteration_cap if iteration_cap is not None else "unbounded")
             )
+            summary_sink = wrap_up_gate or on_token_delta
+            report_left = one_shot_budget.report_until - monotonic() if one_shot_budget is not None else None
+            if report_left is not None and report_left <= 0:
+                final_content = fallback
+            else:
+                summary_timeout = asyncio.timeout(report_left) if report_left is not None else None
+                try:
+                    async with summary_timeout or contextlib.nullcontext():
+                        final_content = await self._synthesize_final_on_exhaustion(
+                            _model_facing(messages),
+                            active_model,
+                            list(fallbacks_left),
+                            on_token_delta=summary_sink if one_shot_budget is None else None,
+                            on_reasoning_delta=on_reasoning_delta,
+                            reasoning_effort=turn_effort,
+                            prompt=synthesis_prompt,
+                            fallback=fallback,
+                            synthesis_policy=turn_synthesis(turn_meta),
+                            iteration_cap=iteration_cap,
+                        )
+                except TimeoutError:
+                    if summary_timeout is None or not summary_timeout.expired():
+                        raise
+                    final_content = fallback
+            if one_shot_budget is not None and summary_sink is not None:
+                await summary_sink(final_content)
             if reporting and report is not None:
                 report.applied = True
             silent = not reporting and not reply_awaited and is_silence(final_content, origin, taught=silence_taught)
@@ -3742,7 +3914,7 @@ class TurnPathMixin:
                 "iterations": iteration,
                 "stopped_by": stopped_by,
                 "failure": failure,
-                "wall_clock_budget_s": int(budgets.wall_clock_seconds) if budgets.wall_clock_seconds else None,
+                "wall_clock_budget_s": _enforced_clock_seconds(one_shot_budget, turn_t0, budgets.wall_clock_seconds),
                 "turn_elapsed_s": int(monotonic() - turn_t0),
             }
         # An attempt the caller is about to run again is not salvaged first. The gate
@@ -3792,6 +3964,8 @@ class TurnPathMixin:
             last_model=last_model,
             last_effort=last_effort,
         )
+        if one_shot_budget is not None:
+            await turn_clock.record_phase("finish", turn_t0)
         checkpoint = self._turn_checkpoint()
         if checkpoint is not None:
             # Per-turn snapshot: one commit covering all of this turn's edits,
@@ -3960,7 +4134,11 @@ class TurnPathMixin:
         key = session_key or msg_session_key
         session = self.sessions.get_or_create(key)
 
-        if origin is Origin.USER and key.startswith("tui:harness-") and session.metadata.get("harness_run") == key.removeprefix("tui:harness-"):
+        if (
+            origin is Origin.USER
+            and key.startswith("tui:harness-")
+            and session.metadata.get("harness_run") == key.removeprefix("tui:harness-")
+        ):
             from raven.ops.harness_chat import reply
 
             return await reply(self.sessions, session, content, req.turn_id, bool(req.media)), []
@@ -4435,6 +4613,9 @@ class TurnPathMixin:
             return reasons
 
         def _clock_spent() -> bool:
+            one_shot_budget = turn_clock.one_shot_budget()
+            if one_shot_budget is not None:
+                return monotonic() >= one_shot_budget.work_until
             return bool(budgets.wall_clock_seconds) and (monotonic() - turn_t0) >= budgets.wall_clock_seconds
 
         def _rerun_pending(final_content: str | None, msgs: list[dict], status: str) -> bool:
@@ -4747,6 +4928,22 @@ class TurnPathMixin:
         live["filed_ids"].update(self._save_turn(session, turn_msgs, filed_upto))
         turn_entries = session.messages[_turn_start() :]
         self.sessions.save(session)
+        capture_window = getattr(self.context_engine, "capture_history_window", None)
+        if callable(capture_window):
+            try:
+                revision = session.revision
+                message_count = len(session.messages)
+                window = capture_window(key, revision, session.messages)
+                if window is not None:
+                    await asyncio.to_thread(
+                        self.sessions.save_history_window,
+                        session,
+                        window,
+                        revision=revision,
+                        message_count=message_count,
+                    )
+            except Exception:
+                logger.opt(exception=True).warning("Could not capture the history window for {}", key)
         # Filing detail only, and popped after the closing save so the answer
         # is written under the identifier it was filed by: the rest of the
         # turn reads rows without the key the file uses.
@@ -4892,14 +5089,14 @@ class TurnPathMixin:
     ) -> None:
         """Start the host's post-turn task board call for the turn that just ended.
 
-        It sends the tools array, model, effort and tool choice the turn's last call
-        carried, through the same strategies, so it runs at the main model's settings
-        and reads the tools and the system message from that call's cached prefix.
+        It sends the turn's tools array, model and effort through the same strategies
+        to reuse the tools and system message from the turn's cached prefix.
         ``window`` is the turn's own (``TurnLog.cut_to_turn``): with the whole
         conversation in it, the model took earlier turns' events for this one's.
-        Nothing forces the tool: a forced choice voids Anthropic's cached messages
-        and several providers refuse one outright. The dispatches come from what the
-        turn added -- a spawn still in the history belongs to the turn that made it.
+        A retry after a missing call can force the tool. After an argument refusal,
+        a retry replaces just the board tool's schema with one for the requested action.
+        The dispatches come from what the turn added -- a spawn still in the history
+        belongs to the turn that made it.
         ``delegated`` (the request's mark of the result that opened the turn) and
         ``moved_on`` (the groups the notes it was shown named) say what the turn is
         about, when anything does; ``opening`` (the user's words, or the result's) and
@@ -4909,9 +5106,11 @@ class TurnPathMixin:
         from raven.agent.task_board.dispatches import delegated_handle, turn_dispatches
         from raven.agent.task_board.runner import (
             RECALL_SUMMARY_REASONING_EFFORT,
+            PostTurnCallMode,
             run_post_turn,
             should_run,
         )
+        from raven.agent.task_board.tool import TOOL_NAME, repair_tools
 
         board = self.task_board
         if board is None or outcome is None:
@@ -4933,18 +5132,22 @@ class TurnPathMixin:
         effort = outcome.last_effort
         # A turn whose array lacked the tool -- withheld by a deploy's disabledTools --
         # leaves the model nothing to answer the instruction with.
-        if not any((t.get("function") or {}).get("name") == "task_board" for t in tools):
+        if not any((t.get("function") or {}).get("name") == TOOL_NAME for t in tools):
             return
 
-        async def call(rows: list[dict]) -> LLMResponse:
+        async def call(rows: list[dict], mode: PostTurnCallMode) -> LLMResponse:
             with _llm_purpose("task_board"), usage_context.bind(key):
-                call_messages, call_tools, call_model = await self.strategies.before_llm_call(rows, tools, model)
+                request_tools = repair_tools(tools, mode) if mode in ("update", "carry") else tools
+                call_messages, call_tools, call_model = await self.strategies.before_llm_call(
+                    rows, request_tools, model
+                )
                 return await self.provider.chat_with_retry(
                     messages=merge_mid_turn(call_messages, replay=True),
                     tools=call_tools,
                     model=call_model,
                     fallback_models=fallback_models,
                     reasoning_effort=effort,
+                    tool_choice={"type": "function", "function": {"name": TOOL_NAME}} if mode == "named" else None,
                 )
 
         async def summarize(rows: list[dict]) -> str:
@@ -5268,6 +5471,7 @@ class TurnPathMixin:
             RUNTIME_CONTEXT_KEY,
             WIRE_CONTENT_FIELD,
             carries_runtime_context,
+            has_agent_roster_notice,
         )
         from raven.context_engine.scratch import TURN_SCRATCH_KEY
         from raven.utils.image_store import IMAGE_REFS_KEY, capture_images
@@ -5279,7 +5483,7 @@ class TurnPathMixin:
         # session list and the ACP replay take back whole files none: a notice
         # after its marker would outlive the take-back as an orphan.
         if final and not _taken_back_whole(messages, skip):
-            _file_unanswered(messages)
+            _file_unanswered(messages, skip)
         # Read off the list rather than written into it: the rows before ``skip``
         # include the history this turn opened with, which the live window
         # shares with the provider call.
@@ -5391,17 +5595,17 @@ class TurnPathMixin:
                 # Same rename again: a stored reader asks whether the message tool
                 # answered the turn, and only the live turn could tell.
                 entry["replied_via_tool"] = True
-            if tool_diff := entry.pop("_diff", None):
+            if tool_diff := entry.pop(_TOOL_DIFF_KEY, None):
                 # Renamed for storage: the private spelling kept it out of the
                 # live provider payload, the plain one is what session.resume
                 # maps onto the wire so a reloaded page can renumber the change.
                 entry["diff"] = tool_diff
-            if tool_removed := entry.pop("_file_removed", None):
+            if tool_removed := entry.pop(_TOOL_FILE_REMOVED_KEY, None):
                 # Renamed for storage for the same reason as the diff above: the
                 # plain name is what session.resume puts on the wire, so a
                 # reloaded page draws the deletion the live view drew.
                 entry["file_removed"] = tool_removed
-            if tool_written := entry.pop("_file_written", None):
+            if tool_written := entry.pop(_TOOL_FILE_WRITTEN_KEY, None):
                 # Renamed for storage for the reason the removals above are: what
                 # a command wrote has no other record, so without this a reloaded
                 # page shows a turn whose commands changed nothing.
@@ -5499,13 +5703,16 @@ class TurnPathMixin:
             # and the form that will replay does not already carry it. A hook
             # that rewrote the envelope away must not get one invented on the
             # next turn, and a hook that moved it into the wire body already
-            # has it.
+            # has it. A roster notice keeps its record as provenance even when
+            # the wire body already carries the block.
             replayed_form = entry[WIRE_CONTENT_FIELD] if WIRE_CONTENT_FIELD in entry else entry.get("content")
             if (
                 role == "user"
                 and runtime_lines
                 and saw_runtime
-                and not carries_runtime_context(replayed_form, runtime_lines)
+                and (
+                    has_agent_roster_notice(runtime_lines) or not carries_runtime_context(replayed_form, runtime_lines)
+                )
             ):
                 entry[RUNTIME_CONTEXT_FIELD] = runtime_lines
             else:

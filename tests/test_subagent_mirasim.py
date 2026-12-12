@@ -1,4 +1,4 @@
-"""The Mirasim presets end to end: Raven's own ACP client driving the adapter over a stand-in Mirasim host."""
+"""The Mira presets end to end: Raven's own ACP client driving the adapter over a stand-in Mira host."""
 
 from __future__ import annotations
 
@@ -53,7 +53,7 @@ def test_each_row_runs_the_adapter_on_this_interpreter(monkeypatch: pytest.Monke
     monkeypatch.delenv("SUBAGENT_PYTHON", raising=False)
     for key, (agent, label, _) in MIRASIM_AGENTS.items():
         row = third_party_subagent_preset(key)
-        assert row["name"] == f"{label}-Mirasim"
+        assert row["name"] == f"{label}-Mira"
         assert command_argv(row["command"]) == [sys.executable, "-P", "-m", "raven.acp.mirasim", "--agent", agent]
         assert row["sessionMcp"] is False
     # The table itself keeps the template, so nothing machine-specific is shipped.
@@ -80,9 +80,9 @@ async def test_verify_records_a_resumable_agent_with_mirasims_menus(tmp_path: Pa
     assert [(choice.group, choice.value) for choice in snapshot.model_choices] == [
         ("Claude Code", "own:sonnet"),
         ("Claude Code", "own:opus"),
-        ("Mirasim", "platform:sonnet"),
-        ("Mirasim", "platform:opus"),
-        ("Mirasim", "glm-5.3-flash"),
+        ("Mira", "platform:sonnet"),
+        ("Mira", "platform:opus"),
+        ("Mira", "glm-5.3-flash"),
         ("Own key", "profile:abc"),
     ]
     # Effort is a thought_level option now, not a session mode: the adapter
@@ -236,7 +236,10 @@ async def test_closing_the_adapter_waits_for_a_first_prompt_the_host_takes_late_
 
 
 @pytest.mark.slow
-async def test_the_live_preset_fixture_keeps_its_desktop_token_home(tmp_path: Path, monkeypatch) -> None:
+@pytest.mark.parametrize("dual_route", [False, True])
+async def test_the_live_preset_fixture_keeps_its_desktop_token_home(
+    tmp_path: Path, monkeypatch, dual_route: bool
+) -> None:
     import importlib.util
 
     desktop = tmp_path / "desktop profile"
@@ -265,8 +268,12 @@ async def test_the_live_preset_fixture_keeps_its_desktop_token_home(tmp_path: Pa
         workdir = tmp_path / "work"
         workdir.mkdir()
         monkeypatch.setitem(live._RUN, "dir", workdir)
+        if dual_route:
+            host.catalogs["claude"]["routeByModel"].pop(live.MODEL)
         await asyncio.wait_for(live.test_raven_dispatches_to_a_mirasim_preset(tmp_path), 40)
-        assert [(f["prompt"], f["model"]) for f in host.frames("prompt")] == [("Reply with exactly: PONG", live.MODEL)]
+        assert [(f["prompt"], f["model"], f["route"]) for f in host.frames("prompt")] == [
+            ("Reply with exactly: PONG", live.MODEL, "cloud")
+        ]
     finally:
         await host.stop()
 
@@ -378,7 +385,7 @@ def test_the_host_variables_a_row_can_name_are_the_ones_the_adapter_reads() -> N
     assert set(HOST_ENV_KEYS) == {host_mod.HOST_ENV, "MIRASIM_HOME"}
 
 
-# -- whether Mirasim is here: what the probe reads instead of an executable --------
+# -- whether Mira is here: what the probe reads instead of an executable --------
 
 
 def test_the_places_the_presence_check_looks_are_the_adapters(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -432,7 +439,7 @@ def test_the_ports_the_presence_check_tries_are_the_adapters_in_the_same_order(t
 
 @pytest.fixture
 def nowhere(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """A Mirasim home, a PATH and a remote root with nothing of Mirasim in them."""
+    """A Mira home, a PATH and a remote root with nothing of Mira in them."""
     from raven.agent.subagent import mirasim_presets as mp
 
     listening = mp._listening  # the real one, for the test that is about it
@@ -451,7 +458,7 @@ def test_with_nothing_of_mirasim_here_it_is_absent(nowhere: dict[str, Any]) -> N
 def test_the_launcher_under_mirasims_home_or_on_the_path_means_installed_but_no_host(
     tmp_path: Path, nowhere: dict[str, Any]
 ) -> None:
-    """Mirasim writes `bin/mirasim` under its home and puts that directory on no PATH; an owner may."""
+    """Mira writes `bin/mirasim` under its home and puts that directory on no PATH; an owner may."""
     from raven.agent.subagent.mirasim_presets import LAUNCHER, presence
 
     launcher = Path(nowhere["env"]["MIRASIM_HOME"]).joinpath(*LAUNCHER)
@@ -513,7 +520,7 @@ def test_a_host_on_any_port_a_token_file_names_is_running(
 def test_a_listener_on_the_desktop_port_with_no_token_file_is_not_a_host(
     nowhere: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Anything may hold the port; the token file is what makes it Mirasim's, as the adapter reads it."""
+    """Anything may hold the port; the token file is what makes it Mira's, as the adapter reads it."""
     from raven.agent.subagent import mirasim_presets as mp
 
     monkeypatch.setattr(mp, "_listening", lambda port: True)
@@ -589,7 +596,7 @@ def test_a_server_mirasim_installed_over_ssh_and_stopped_is_installed_not_absent
 def test_the_socket_of_a_server_run_over_ssh_is_a_host_only_while_it_answers(
     nowhere: dict[str, Any], remote_root: Path
 ) -> None:
-    """A server that was killed, or whose machine rebooted, leaves `run/server.sock` on disk: Mirasim's own
+    """A server that was killed, or whose machine rebooted, leaves `run/server.sock` on disk: Mira's own
     start script removes it before every start, and so do not read the file as a host."""
     import socket
 

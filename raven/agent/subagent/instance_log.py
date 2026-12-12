@@ -261,6 +261,11 @@ def message_rows(session_dir: Path, agent: str, handle: str) -> list[dict[str, A
     that will not parse is skipped rather than fatal, for the reason
     ``_map_to_wire`` skips a malformed stored message: one bad line must not
     empty a conversation.
+
+    Unlike ``transcript_records``, this reader stays in text mode and is
+    deliberately not part of the shared crash-tolerance grammar: an
+    unterminated tail cut inside a multi-byte character raises
+    ``UnicodeDecodeError`` instead of being dropped.
     """
     rows: list[dict[str, Any]] = []
     try:

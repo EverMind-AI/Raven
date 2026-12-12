@@ -38,13 +38,13 @@ interface CatalogueEntry {
 
 const OWN_BY = 'gui.agent.by_raven'
 
-/* A Mirasim row is the agent of the same name run through Mirasim: its maker is
-   that agent's, and what an absent one lacks is Mirasim itself, which installs
-   from Mirasim's own site rather than by one command. */
+/* A Mira row is the agent of the same name run through Mira: its maker is
+   that agent's, and what an absent one lacks is Mira itself, which installs
+   from Mira's own site rather than by one command. */
 const MIRASIM_SHORT = 'gui.agent.short_mirasim'
-const MIRASIM_SITE = 'mirasim.ai/download'
+const MIRASIM_SITE = 'mira.pro/download'
 
-/* The nine presets that reach an agent through Mirasim, named by the prefix
+/* The nine presets that reach an agent through Mira, named by the prefix
    they share. A family rather than a table of its own: the roster is the
    server's, and a family spelled here would be a second place for it to
    drift -- this one only has to answer which card a row folds into.
@@ -190,14 +190,14 @@ export function isOwnRow(row: ExtAgentRow): boolean {
 
 /* The one line under the name, or '' when the catalogue has nothing to say. */
 export function shortOf(row: ExtAgentRow): string {
-  if (row.rook) return t('gui.harness.rook_origin')
+  if (row.rook) return t('gui.agent.rook_origin')
   const entry = entryOf(row)
   return entry ? t(entry.short) : ''
 }
 
 /* Who makes it, or '' for a row nobody catalogued. */
 export function byOf(row: ExtAgentRow): string {
-  if (row.rook) return t('gui.harness.title')
+  if (row.rook) return t('gui.agent.by_raven_works')
   const entry = entryOf(row)
   if (!entry) return isOwnRow(row) ? t(OWN_BY) : ''
   return entry.by ? t(entry.by) : entry.brand || ''

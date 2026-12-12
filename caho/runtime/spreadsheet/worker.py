@@ -7,9 +7,11 @@ import contextlib
 import datetime
 import io
 import json
+import os
 import re
 import subprocess
 import sys
+import tempfile
 import types
 from pathlib import Path
 from zipfile import ZipFile
@@ -47,8 +49,8 @@ def decode_workbook(value: str) -> bytes:
     return raw
 
 
-def receive() -> dict:
-    line = sys.stdin.buffer.readline(MAX_MESSAGE + 1)
+def receive(protocol_input) -> dict:
+    line = protocol_input.readline(MAX_MESSAGE + 1)
     if not line:
         raise EOFError
     if len(line) > MAX_MESSAGE or not line.endswith(b"\n"):
@@ -59,13 +61,31 @@ def receive() -> dict:
     return value
 
 
-def emit(value: dict) -> None:
-    sys.stdout.write(json.dumps(value, ensure_ascii=True) + "\n")
-    sys.stdout.flush()
+def emit(protocol_output, value: dict) -> None:
+    protocol_output.write(json.dumps(value, ensure_ascii=True) + "\n")
+    protocol_output.flush()
 
 
-def execute() -> None:
-    request = receive()
+@contextlib.contextmanager
+def capture_output():
+    """Collect Python and native output while keeping the protocol FD private."""
+    text = LimitedOutput()
+    with tempfile.TemporaryFile() as native, open(os.devnull, "wb") as discard:
+        fd = native.fileno()
+        os.dup2(fd, 1)
+        os.dup2(fd, 2)
+        try:
+            with contextlib.redirect_stdout(text), contextlib.redirect_stderr(text):
+                yield text
+        finally:
+            os.dup2(discard.fileno(), 1)
+            os.dup2(discard.fileno(), 2)
+            native.seek(0)
+            text.write(native.read(MAX_OUTPUT).decode("utf-8", errors="replace"))
+
+
+def execute(protocol_input, protocol_output) -> None:
+    request = receive(protocol_input)
     Path("input.xlsx").write_bytes(decode_workbook(request["workbook"]))
     sources: set[str] = set()
 
@@ -77,29 +97,32 @@ def execute() -> None:
     ledger.activation_beacon = activation_beacon
     sys.modules[ledger.__name__] = ledger
     harness = {"activation_beacon": activation_beacon}
-    exec(compile(request["harness"], "<workbook harness>", "exec"), harness)  # noqa: S102
+    with capture_output():
+        exec(compile(request["harness"], "<workbook harness>", "exec"), harness)  # noqa: S102
     scope = {"__name__": "__main__"}
-    emit({"ready": True})
+    emit(protocol_output, {"ready": True})
     while True:
-        request = receive()
+        request = receive(protocol_input)
         if request.get("finish"):
             result = Path("output.xlsx")
             if not result.is_file() or result.is_symlink() or result.stat().st_size > MAX_FILE:
-                emit({"workbook": None, "activations": sorted(sources)})
+                emit(protocol_output, {"workbook": None, "activations": sorted(sources)})
             else:
                 emit(
-                    {"workbook": base64.b64encode(result.read_bytes()).decode("ascii"), "activations": sorted(sources)}
+                    protocol_output,
+                    {"workbook": base64.b64encode(result.read_bytes()).decode("ascii"), "activations": sorted(sources)},
                 )
             return
-        stdout = LimitedOutput()
-        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stdout):
+        with capture_output() as stdout:
             try:
                 code = harness["prepare"](request["code"])
                 exec(compile(code, "<spreadsheet execute>", "exec"), scope)  # noqa: S102
             except (Exception, SystemExit) as exc:
                 print(f"{type(exc).__name__}: {exc}")
         observation = request.get("prefix", "") + stdout.getvalue() + request.get("suffix", "")
-        emit({"output": str(harness["observe"](observation))[:MAX_OUTPUT]})
+        with capture_output():
+            output = str(harness["observe"](observation))[:MAX_OUTPUT]
+        emit(protocol_output, {"output": output})
 
 
 def target_ranges(answer: str, sheet_hint: str, sheets: list[str]):
@@ -141,8 +164,8 @@ def normalize(value):
     return value
 
 
-def recalculate() -> None:
-    raw = decode_workbook(receive()["workbook"])
+def recalculate(protocol_input, protocol_output) -> None:
+    raw = decode_workbook(receive(protocol_input)["workbook"])
     path = Path("recalculate/workbook.xlsx")
     path.parent.mkdir(exist_ok=True)
     path.write_bytes(raw)
@@ -162,25 +185,28 @@ def recalculate() -> None:
             path,
         ],
         check=True,
-        timeout=90,
+        timeout=180,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
-    emit({"workbook": base64.b64encode((dest / path.name).read_bytes()).decode("ascii")})
+    emit(protocol_output, {"workbook": base64.b64encode((dest / path.name).read_bytes()).decode("ascii")})
 
 
 def workbook(value: str):
     return load_workbook(io.BytesIO(decode_workbook(value)), data_only=True, keep_links=False)
 
 
-def grade() -> None:
-    request = receive()
+def grade(protocol_input, protocol_output) -> None:
+    request = receive(protocol_input)
     golden = workbook(request["reference"])
     ranges = list(target_ranges(request["range"], request.get("sheet") or "", golden.sheetnames))
     try:
         candidate = workbook(request["workbook"])
     except Exception:
-        emit({"passed": 0, "total": 1, "failures": [{"requirement": "Produce a readable XLSX workbook"}]})
+        emit(
+            protocol_output,
+            {"passed": 0, "total": 1, "failures": [{"requirement": "Produce a readable XLSX workbook"}]},
+        )
         return
     passed = total = 0
     failures = []
@@ -208,19 +234,26 @@ def grade() -> None:
                     failures.append({"requirement": f"Match the expected result at {name}!{target.coordinate}"})
     if not total:
         raise ValueError("scoring range is empty")
-    emit({"passed": passed, "total": total, "failures": failures})
+    emit(protocol_output, {"passed": passed, "total": total, "failures": failures})
+
+
+def main() -> int:
+    # Duplicates are non-inheritable. Generated Python and its children see
+    # only the capture files on stdout/stderr and EOF on stdin.
+    with os.fdopen(os.dup(0), "rb") as source, os.fdopen(os.dup(1), "w", encoding="utf-8") as sink:
+        with open(os.devnull, "rb+") as discard:
+            for fd in (0, 1, 2):
+                os.dup2(discard.fileno(), fd)
+        try:
+            mode = sys.argv[1] if len(sys.argv) > 1 else "execute"
+            {"execute": execute, "recalculate": recalculate, "grade": grade}[mode](source, sink)
+        except EOFError:
+            pass
+        except Exception as error:
+            emit(sink, {"error": type(error).__name__})
+            return 1
+    return 0
 
 
 if __name__ == "__main__":
-    try:
-        if sys.argv[1:] == ["grade"]:
-            grade()
-        elif sys.argv[1:] == ["recalculate"]:
-            recalculate()
-        else:
-            execute()
-    except EOFError:
-        pass
-    except Exception as error:
-        emit({"error": type(error).__name__})
-        sys.exit(1)
+    sys.exit(main())

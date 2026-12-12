@@ -13,13 +13,13 @@ vi.mock('./source', () => ({
 }))
 vi.mock('./store', () => ({ useHistory: () => ({ data: { runs: [{ id: runId, phase: 'editing', dataset: 'files',
   model: 'custom', mode: 'standard', train: [], dev: [], rounds: 1, max_rounds: 2, created: 1 }] } }) }))
-vi.mock('../composer/store', () => ({ field: () => document.querySelector('textarea'), fieldInput: vi.fn() }))
+const composer = { field: () => document.querySelector('textarea'), fieldInput: vi.fn() }
 
 afterEach(() => { cleanup(); setCurrent(null) })
 
 it('uses the main composer for a direction and removes the run card when switching chats', async () => {
   setCurrent('tui:harness-' + runId)
-  const ui = render(<><RunChatStatus /><textarea aria-label="Composer" defaultValue="Keep units" /></>)
+  const ui = render(<><RunChatStatus composer={composer} /><textarea aria-label="Composer" defaultValue="Keep units" /></>)
   await waitFor(() => expect(ui.getByRole('button', { name: /Send an editor requirement/ })).toBeTruthy())
   fireEvent.click(ui.getByRole('button', { name: /Send an editor requirement/ }))
   const field = ui.getByRole('textbox') as HTMLTextAreaElement
@@ -31,7 +31,7 @@ it('uses the main composer for a direction and removes the run card when switchi
 
 it('shows the purpose before sending and keeps the draft when a requirement is cancelled', async () => {
   setCurrent('tui:harness-' + runId)
-  const ui = render(<><div id="harness-purpose" /><RunChatStatus /><textarea aria-label="Composer" defaultValue="Check the totals" /></>)
+  const ui = render(<><div id="harness-purpose" /><RunChatStatus composer={composer} /><textarea aria-label="Composer" defaultValue="Check the totals" /></>)
   await waitFor(() => expect(ui.getByText(/Ask Coach ·/)).toBeTruthy())
   fireEvent.click(await ui.findByRole('button', { name: /Send an editor requirement/ }))
   expect(ui.getByText(/expected in round 2/)).toBeTruthy()
@@ -44,7 +44,7 @@ it('saves an edited goal to the displayed round only after the user submits it',
   const { changeGoal } = await import('./source')
   vi.mocked(changeGoal).mockResolvedValue({ messages: [{ id: 'edit', kind: 'goal', text: 'Count serial numbers', target_round: 2 }], next_round: 2 })
   setCurrent('tui:harness-' + runId)
-  const ui = render(<><RunChatStatus /><textarea aria-label="Composer" /></>)
+  const ui = render(<><RunChatStatus composer={composer} /><textarea aria-label="Composer" /></>)
   fireEvent.click(await ui.findByText('Edit goal'))
   fireEvent.change(ui.getByLabelText('Goal from round 2'), { target: { value: 'Count serial numbers' } })
   expect(changeGoal).not.toHaveBeenCalled()
@@ -60,7 +60,7 @@ it('expands the round evidence without moving the writing field or clearing its 
     { index: 1, outcome: 'ungraded', candidates: 1, version: 'R1', examples: [] },
   ] })
   setCurrent('tui:harness-' + runId)
-  const ui = render(<><div id="harness-purpose" /><RunChatStatus /><textarea aria-label="Composer" defaultValue="Keep units" /></>)
+  const ui = render(<><div id="harness-purpose" /><RunChatStatus composer={composer} /><textarea aria-label="Composer" defaultValue="Keep units" /></>)
   const toggle = await ui.findByRole('button', { name: /Raven Works.*Run details/i })
   expect(toggle.getAttribute('aria-expanded')).toBe('false')
   await ui.findByText('Continue from a round')

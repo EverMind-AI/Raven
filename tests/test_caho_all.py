@@ -8,8 +8,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from caho.blue_team.counterfactual import CounterfactualLocalizer
-from caho.blue_team.gatekeeper import CAHOGatekeeper, compute_objective, select_clean_anchors_for_module
+from caho.blue_team.gatekeeper import CAHOGatekeeper, select_clean_anchors_for_module
 from caho.blue_team.repairer import _materialize_causal_context, _parse_reply_fields
 from caho.red_team.adv_pool import AdversarialPool
 from caho.red_team.auditor import RedTeamAuditor
@@ -43,7 +45,6 @@ from raven.contracts.harness import (
 from raven.contracts.llm_provider import LLMResponse, ToolCallRequest
 from raven.contracts.tool import Tool
 
-
 # ---------------------------------------------------------------------------
 # Phase 0 fakes & tests
 # ---------------------------------------------------------------------------
@@ -66,10 +67,14 @@ class _FakeMemory:
     def token_budget(self, selected_skills: Any = None) -> Any:
         return None
 
-    async def assemble(self, session_key: str, session_messages: list[dict[str, Any]], budget: Any, *, turn: Any) -> Any:
+    async def assemble(
+        self, session_key: str, session_messages: list[dict[str, Any]], budget: Any, *, turn: Any
+    ) -> Any:
         return None
 
-    async def shrink(self, messages: list[dict[str, Any]], *, pressure: WindowPressure, state: WindowState, model: str | None) -> ShrinkResult:
+    async def shrink(
+        self, messages: list[dict[str, Any]], *, pressure: WindowPressure, state: WindowState, model: str | None
+    ) -> ShrinkResult:
         return ShrinkResult(messages=list(messages), changed=False)
 
     async def after_turn(self, session_key: str, outcome: dict[str, Any]) -> None:
@@ -184,7 +189,9 @@ def test_phase0_instrumentation_normal_fork_replay_and_intervene():
     # 1. Normal mode
     action_norm = _FakeAction([r1, r2])
     tool_norm = _FakeTool()
-    agent_norm = _FakeAgent(HarnessModules(_FakeMemory(), _FakePlanning(), _FakeCapability(), action_norm), _FakeRegistry())
+    agent_norm = _FakeAgent(
+        HarnessModules(_FakeMemory(), _FakePlanning(), _FakeCapability(), action_norm), _FakeRegistry()
+    )
     tracker_norm = StepTracker(mode="normal")
     agent_norm, wrapped_tool = instrument_agent(agent_norm, tool_norm, tracker_norm)
     asyncio.run(_run_sequence(agent_norm, wrapped_tool))
@@ -207,10 +214,14 @@ def test_phase0_instrumentation_normal_fork_replay_and_intervene():
     reloaded = ExecutionTrace.from_dict(json.loads(json.dumps(trace.to_dict())))
 
     # 2. Fork replay at step 3 (0 LLM calls for steps 0..2, real env still executed!)
-    r2_new = LLMResponse(content="improved", tool_calls=[], finish_reason="stop", usage={"prompt_tokens": 145, "completion_tokens": 12})
+    r2_new = LLMResponse(
+        content="improved", tool_calls=[], finish_reason="stop", usage={"prompt_tokens": 145, "completion_tokens": 12}
+    )
     action_fork = _FakeAction([r2_new])
     tool_fork = _FakeTool()
-    agent_fork = _FakeAgent(HarnessModules(_FakeMemory(), _FakePlanning(), _FakeCapability(), action_fork), _FakeRegistry())
+    agent_fork = _FakeAgent(
+        HarnessModules(_FakeMemory(), _FakePlanning(), _FakeCapability(), action_fork), _FakeRegistry()
+    )
     tracker_fork = StepTracker(mode="fork_replay", source_checkpoints=reloaded.checkpoints, target_step_idx=3)
     agent_fork, wrapped_fork = instrument_agent(agent_fork, tool_fork, tracker_fork)
     f1, fo1, f2 = asyncio.run(_run_sequence(agent_fork, wrapped_fork))
@@ -221,7 +232,9 @@ def test_phase0_instrumentation_normal_fork_replay_and_intervene():
     assert tracker_fork.total_usage.saved_tokens == 120
 
     # 3. Counterfactual intervention at step 1 (substitute code="x = 42")
-    r2_cf = LLMResponse(content="fixed", tool_calls=[], finish_reason="stop", usage={"prompt_tokens": 150, "completion_tokens": 8})
+    r2_cf = LLMResponse(
+        content="fixed", tool_calls=[], finish_reason="stop", usage={"prompt_tokens": 150, "completion_tokens": 8}
+    )
     action_cf = _FakeAction([r2_cf])
     tool_cf = _FakeTool()
     agent_cf = _FakeAgent(HarnessModules(_FakeMemory(), _FakePlanning(), _FakeCapability(), action_cf), _FakeRegistry())
@@ -272,7 +285,9 @@ def test_phase0_telemetry_and_complexity(tmp_path: Path):
     assert stats["prompt_chars"] > 200
 
     tl = TelemetryLogger(tmp_path / "work")
-    tl.record_usage(frozen=TokenUsage(prompt_tokens=500, completion_tokens=100, cache_read_tokens=400, live_llm_calls=2))
+    tl.record_usage(
+        frozen=TokenUsage(prompt_tokens=500, completion_tokens=100, cache_read_tokens=400, live_llm_calls=2)
+    )
     tl.log_event("round_summary", {"round": 1, "val_acc": 0.62})
     tl2 = TelemetryLogger(tmp_path / "work")
     assert tl2.cumulative_frozen.prompt_tokens == 500
@@ -330,7 +345,9 @@ def test_phase1_counterfactual_localizer_and_coupled_fallback(tmp_path: Path):
         return json.dumps({"intervention": {"code": "print('fixed')"}, "rationale": "fixes api arg"})
 
     # Case A: step 1 flips task -> CTE = 1.0, locked on action
-    loc = CounterfactualLocalizer(evaluator=_StubEvaluator(flip_step=1), meta_call_fn=_stub_meta, c_max=2, r_crn_seeds=1)
+    loc = CounterfactualLocalizer(
+        evaluator=_StubEvaluator(flip_step=1), meta_call_fn=_stub_meta, c_max=2, r_crn_seeds=1
+    )
     cf = loc.localize(commit_sha="sha0", harness_id="H_0", failing_trace=failing, out_dir=tmp_path / "cf1")
     assert cf.cte == 1.0
     assert cf.target_step_idx == 1
@@ -338,7 +355,9 @@ def test_phase1_counterfactual_localizer_and_coupled_fallback(tmp_path: Path):
     assert not cf.used_coupled_fallback
 
     # Case B: nothing flips -> triggers reverse probe + coupled 2-module fallback
-    loc_fail = CounterfactualLocalizer(evaluator=_StubEvaluator(flip_step=None), meta_call_fn=_stub_meta, c_max=2, r_crn_seeds=1)
+    loc_fail = CounterfactualLocalizer(
+        evaluator=_StubEvaluator(flip_step=None), meta_call_fn=_stub_meta, c_max=2, r_crn_seeds=1
+    )
     cf2 = loc_fail.localize(commit_sha="sha0", harness_id="H_0", failing_trace=failing, out_dir=tmp_path / "cf2")
     assert cf2.cte == 0.0
     assert cf2.used_reverse_probe is True
@@ -390,7 +409,9 @@ def test_phase1_repair_context_and_gatekeeper_clean_anchored(tmp_path: Path):
             tbl = self.outcome_by_sha[commit_sha]
             return [_sample_trace(it["task_id"], success=tbl.get(it["task_id"], False)) for it in items]
 
-    cand_good = RepairCandidate("c_good", "minimal_surgical", "sha0", "sha_good", ["benchmarks/appworld/tool.py"], "s", "m", True)
+    cand_good = RepairCandidate(
+        "c_good", "minimal_surgical", "sha0", "sha_good", ["benchmarks/appworld/tool.py"], "s", "m", True
+    )
     cand_reg = RepairCandidate("c_reg", "defensive", "sha0", "sha_reg", ["benchmarks/appworld/tool.py"], "s", "m", True)
 
     gk = CAHOGatekeeper(
@@ -428,7 +449,8 @@ def test_phase1_repair_context_and_gatekeeper_clean_anchored(tmp_path: Path):
     assert reg_l1["passed"] is False and reg_l1["stage"] == "l1_clean_regression"
 
 
-def test_l2_confirmation_uses_a_threshold_or_all_survivors(tmp_path: Path):
+@pytest.mark.parametrize("streaming", [False, True])
+def test_l2_confirmation_uses_a_threshold_or_all_survivors(tmp_path: Path, streaming):
     clean_ids = ["a", "b", "c", "d"]
     base = {tid: _sample_trace(tid, success=tid != "c") for tid in clean_ids}
     failing = _sample_trace("target", success=False)
@@ -462,16 +484,35 @@ def test_l2_confirmation_uses_a_threshold_or_all_survivors(tmp_path: Path):
     for mode in ("paired_clean", "all", "default"):
         evaluator = _Evaluator()
         gate = CAHOGatekeeper(
-            evaluator=evaluator, r_clean_anchors=0, l2a_clean_subset=2, l2a_max_pass_drop=0,
-            lambda_cost=1.0, eta_cost=0.0,  # Archived options cannot reinstate cost-based selection.
+            evaluator=evaluator,
+            r_clean_anchors=0,
+            l2a_clean_subset=2,
+            l2a_max_pass_drop=0,
+            lambda_cost=1.0,
+            eta_cost=0.0,  # Archived options cannot reinstate cost-based selection.
             **({} if mode == "default" else {"l2a_mode": mode}),
         )
-        decision, accepted_traces, _ = gate.evaluate_and_decide(
-            round_idx=1, candidates=candidates, failing_trace=failing, cf=cf,
-            clean_task_ids=clean_ids, baseline_clean_traces=base, adv_samples=[],
-            baseline_clean_loss=0.25, baseline_adv_loss=0.0, baseline_cost=1100.0,
-            ref_cost_h0=1100.0, out_dir=tmp_path / mode,
+        context = dict(
+            round_idx=1,
+            failing_trace=failing,
+            cf=cf,
+            clean_task_ids=clean_ids,
+            baseline_clean_traces=base,
+            adv_samples=[],
+            baseline_clean_loss=0.25,
+            baseline_adv_loss=0.0,
+            baseline_cost=1100.0,
+            out_dir=tmp_path / mode,
         )
+        if streaming:
+            session = gate.create_streaming_session(max_gate_workers=2, **context)
+            for candidate in reversed(candidates):
+                session.submit(candidate)
+            decision, accepted_traces, _ = session.finalize(candidates)
+        else:
+            decision, accepted_traces, _ = gate.evaluate_and_decide(
+                candidates=candidates, ref_cost_h0=1100.0, **context
+            )
         # Equal task outcomes keep the first candidate, even above the old cost cap.
         assert decision.chosen_candidate_id == decision.chosen_commit_sha == "heavy"
         assert decision.j_after == 0.0 and decision.j_before == 0.25
@@ -483,14 +524,20 @@ def test_l2_confirmation_uses_a_threshold_or_all_survivors(tmp_path: Path):
         assert Path(decision.l2b_dir).name == "heavy"
         if mode == "paired_clean":
             assert [result["net_pass_drop"] for result in decision.l2a_results] == [-1, -1, -1, 1]
-            assert evaluator.clean_batches == [
-                ("regresses", ["a", "c"]), ("heavy", ["a", "c"]),
-                ("light", ["a", "c"]), ("filtered", ["a", "c"]),
-                ("regresses", ["b", "d"]), ("heavy", ["b", "d"]), ("light", ["b", "d"]),
-            ]
+            assert sorted(evaluator.clean_batches) == sorted(
+                [
+                    ("regresses", ["a", "c"]),
+                    ("heavy", ["a", "c"]),
+                    ("light", ["a", "c"]),
+                    ("filtered", ["a", "c"]),
+                    ("regresses", ["b", "d"]),
+                    ("heavy", ["b", "d"]),
+                    ("light", ["b", "d"]),
+                ]
+            )
         else:
             assert not decision.l2a_results
-            assert evaluator.clean_batches == [(candidate.commit_sha, clean_ids) for candidate in candidates]
+            assert sorted(evaluator.clean_batches) == sorted((c.commit_sha, clean_ids) for c in candidates)
         # The winning finalist uses two cached traces. Those tokens count once.
         expected = 14100 if mode == "paired_clean" else 14500
         assert decision.frozen_usage.prompt_tokens == expected
@@ -509,7 +556,9 @@ def test_phase2_operators_pool_and_anti_collapse(tmp_path: Path):
             base_instruction="Find the most-liked song in Spotify.",
             supervisor={"email": "a@b.com"},
             params={},
-            meta_call_fn=(lambda _m: "Tell me which Spotify song has the highest likes.") if op.requires_semantic_judge else None,
+            meta_call_fn=(lambda _m: "Tell me which Spotify song has the highest likes.")
+            if op.requires_semantic_judge
+            else None,
         )
         assert spec.operator_name == name
         assert any([spec.instruction_override, spec.operator_preamble, spec.stdout_prefix])
@@ -656,7 +705,9 @@ def test_phase2_in_manifold_operators_exclude_http_and_infra_flavor():
                 base_instruction="Find the most-liked song in Spotify.",
                 supervisor={"email": "a@b.com"},
                 params={},
-                meta_call_fn=(lambda _m: "Which Spotify song has the most likes?") if op.requires_semantic_judge else None,
+                meta_call_fn=(lambda _m: "Which Spotify song has the most likes?")
+                if op.requires_semantic_judge
+                else None,
             )
         )
         assert specs[-1].operator_name == name
@@ -669,7 +720,9 @@ def test_phase2_in_manifold_operators_exclude_http_and_infra_flavor():
         "deprecation_warning",
         "verbose_diagnostics",
     ):
-        specs.append(stdout_op.apply(task_id="82e2fac_1", base_instruction="", supervisor={}, params={"variant": variant}))
+        specs.append(
+            stdout_op.apply(task_id="82e2fac_1", base_instruction="", supervisor={}, params={"variant": variant})
+        )
 
     for spec in specs:
         combined = " ".join(
@@ -757,11 +810,12 @@ def test_phase2_red_team_skips_infra_error_traces(tmp_path: Path):
 def test_phase0_evaluator_retries_transient_infra_error(tmp_path: Path):
     import subprocess
     from types import SimpleNamespace
+
     from caho.runtime.evaluator import AppWorldEvaluator
 
     repo = tmp_path / "repo"
     (repo / "benchmarks" / "appworld").mkdir(parents=True)
-    (repo / "benchmarks" / "appworld" / "agent_cli.py").write_text('x = 1\n', encoding="utf-8")
+    (repo / "benchmarks" / "appworld" / "agent_cli.py").write_text("x = 1\n", encoding="utf-8")
     subprocess.run(["git", "init", "-b", "main"], cwd=repo, check=True, capture_output=True)
     subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True, capture_output=True)
     subprocess.run(["git", "config", "user.email", "t@test.local"], cwd=repo, check=True, capture_output=True)
@@ -811,6 +865,7 @@ def test_phase0_evaluator_retries_transient_infra_error(tmp_path: Path):
 def test_phase0_fork_runner_runs_candidate_agent_cli_with_extra_prompt_fields(tmp_path: Path, monkeypatch):
     import sys
     import types
+
     import benchmarks.appworld as aw_pkg
     import benchmarks.appworld.evolve as aw_evolve_pkg
     from caho.runtime import fork_runner
@@ -859,16 +914,16 @@ def test_phase0_fork_runner_runs_candidate_agent_cli_with_extra_prompt_fields(tm
         tools: _FakeRegistry
         provider: Any = None
 
-        async def run_turn(self, req: Any, emit: Any, drain: Any, *, stream: bool = False, text_sink: dict | None = None) -> None:
+        async def run_turn(
+            self, req: Any, emit: Any, drain: Any, *, stream: bool = False, text_sink: dict | None = None
+        ) -> None:
             pr = await self.harness.planning.prepare(
                 PlanningRequest(task="t", session_key="s", messages=[{"role": "user", "content": req.text}])
             )
             r1 = await self.harness.action.decide(_dummy_action_req(pr.messages))
             code = r1.tool_calls[0].arguments["code"]
             out1 = await self.tools.tools["execute"].execute(code=code)
-            r2 = await self.harness.action.decide(
-                _dummy_action_req([*pr.messages, {"role": "tool", "content": out1}])
-            )
+            r2 = await self.harness.action.decide(_dummy_action_req([*pr.messages, {"role": "tool", "content": out1}]))
             if text_sink is not None:
                 text_sink["text"] = r2.content
 
@@ -1141,7 +1196,9 @@ def test_phase0_stdout_perturbation_injected_before_candidate_tool_sanitizer(tmp
     import sys
     import types
     from types import SimpleNamespace
+
     import requests
+
     import benchmarks.appworld as aw_pkg
     import benchmarks.appworld.evolve as aw_evolve_pkg
     from caho.runtime import fork_runner
@@ -1163,7 +1220,12 @@ def test_phase0_stdout_perturbation_injected_before_candidate_tool_sanitizer(tmp
         {"supervisor": "Alice", "instruction": "task"} if path == "/initialize" else {"output": "ok"}
     )
     fake_grade.grade_and_record = lambda result, **kw: result.update(  # type: ignore[attr-defined]
-        success=True, num_tests=1, pass_count=1, evaluation={"passes": ["p1"], "failures": []}, response=kw["response"], elapsed_s=0.1
+        success=True,
+        num_tests=1,
+        pass_count=1,
+        evaluation={"passes": ["p1"], "failures": []},
+        response=kw["response"],
+        elapsed_s=0.1,
     )
     fake_grade.record_infra = lambda result, exc, *, t0: result.update(  # type: ignore[attr-defined]
         success=False, infra_error=f"{type(exc).__name__}: {exc}", elapsed_s=0.1
@@ -1201,16 +1263,16 @@ def test_phase0_stdout_perturbation_injected_before_candidate_tool_sanitizer(tmp
         case_name: str
         provider: Any = None
 
-        async def run_turn(self, req: Any, emit: Any, drain: Any, *, stream: bool = False, text_sink: dict | None = None) -> None:
+        async def run_turn(
+            self, req: Any, emit: Any, drain: Any, *, stream: bool = False, text_sink: dict | None = None
+        ) -> None:
             pr = await self.harness.planning.prepare(
                 PlanningRequest(task="t", session_key="s", messages=[{"role": "user", "content": req.text}])
             )
             _ = await self.harness.action.decide(_dummy_action_req(pr.messages))
             out1 = await self.tools.tools["execute"].execute(code="print('hi')")
             observed_outputs[self.case_name] = out1
-            r2 = await self.harness.action.decide(
-                _dummy_action_req([*pr.messages, {"role": "tool", "content": out1}])
-            )
+            r2 = await self.harness.action.decide(_dummy_action_req([*pr.messages, {"role": "tool", "content": out1}]))
             if text_sink is not None:
                 text_sink["text"] = r2.content
 
@@ -1239,7 +1301,9 @@ def test_phase0_stdout_perturbation_injected_before_candidate_tool_sanitizer(tmp
             finish_reason="tool_calls",
             usage={"prompt_tokens": 10, "completion_tokens": 5},
         )
-        r2 = LLMResponse(content="done", tool_calls=[], finish_reason="stop", usage={"prompt_tokens": 20, "completion_tokens": 5})
+        r2 = LLMResponse(
+            content="done", tool_calls=[], finish_reason="stop", usage={"prompt_tokens": 20, "completion_tokens": 5}
+        )
 
         fake_cli = types.ModuleType("benchmarks.appworld.agent_cli")
         fake_cli.APPWORLD_PROMPT = "S={supervisor}\nT={instruction}"  # type: ignore[attr-defined]

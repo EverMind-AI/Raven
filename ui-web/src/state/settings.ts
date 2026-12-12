@@ -148,7 +148,12 @@ const notify = (): void => {
 /* One writer for the flag on the container. */
 function paint(): void {
   const el = element('setVeil')
-  if (el) el.dataset.open = String(isOpen())
+  if (!el) return
+  el.dataset.open = String(isOpen())
+  /* The close keeps the veil in the layout for its exit; inert takes its
+     controls out of the tab order for that window. */
+  if (isOpen()) el.removeAttribute('inert')
+  else el.setAttribute('inert', '')
 }
 
 export function open(trigger?: HTMLElement): void {

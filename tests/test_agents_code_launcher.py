@@ -699,6 +699,7 @@ def cli_run(grounded, tmp_path, monkeypatch):
         calls["argv"] = list(argv)
         calls["cwd"] = cwd
         calls["timeout"] = timeout
+        calls["env"] = kwargs.get("env")
         calls["rendered"] = json.loads(Path(argv[argv.index("--config") + 1]).read_text())
         session = argv[argv.index("--session") + 1]
         workspace = Path(argv[argv.index("--workspace") + 1])
@@ -709,11 +710,11 @@ def cli_run(grounded, tmp_path, monkeypatch):
             transcript.parent.mkdir(parents=True, exist_ok=True)
             with transcript.open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps({"role": "assistant", "content": calls["answer"]}) + "\n")
-        if calls["raise_timeout"]:
-            raise subprocess.TimeoutExpired(cmd=argv, timeout=timeout or 0)
         if calls["result"] is not None:
             path = Path(argv[argv.index("--result-json") + 1])
             path.write_text(json.dumps(calls["result"]), encoding="utf-8")
+        if calls["raise_timeout"]:
+            raise subprocess.TimeoutExpired(cmd=argv, timeout=timeout or 0)
         return SimpleNamespace(returncode=calls["rc"], stderr="")
 
     monkeypatch.setattr(grounded.subprocess, "run", fake_run)
@@ -751,8 +752,7 @@ def test_the_cli_lane_is_installed_ravens_agent_turn(cli_run, grounded, tmp_path
 
 
 def test_the_cli_render_enables_the_flow_beside_the_conversation_state(cli_run, tmp_path):
-    """The CLI hosting renders the same flow slice as the ACP hosting, and
-    pins the workspace to the conversation's own state partition."""
+    """The CLI hosting renders the flow and pins the conversation's workspace."""
     invoke, calls = cli_run
     workspace = tmp_path / "repo"
     workspace.mkdir()
@@ -767,6 +767,7 @@ def test_the_cli_render_enables_the_flow_beside_the_conversation_state(cli_run, 
             "exec": {"maxTimeout": 600, "timeout": 120, "pathAppend": "", "sandboxBackend": "none"},
         },
         "projectFiles": ["AGENTS.md", "CLAUDE.md", "CONTEXT.md"],
+        "verifyDeliverables": True,
     }
     assert calls["rendered"]["plugins"]["dirs"] == [str(RUN_PY.parent / "plugins")]
     assert calls["rendered"]["agents"]["defaults"]["workspace"] == str(state_dir)
@@ -877,6 +878,90 @@ def test_a_committed_answer_survives_the_timeout_kill(cli_run, tmp_path, capsys)
     assert "timed out: killed after 5s, after this answer was committed" in out
     record = json.loads(path.read_text(encoding="utf-8"))
     assert (record["status"], record["stopped_by"], record["answer_committed"]) == ("interrupted", "timeout", True)
+
+
+@pytest.mark.parametrize(("status", "category", "code"), [("error", "auth", 10), ("cancelled", None, 130)])
+def test_a_hard_timeout_keeps_the_provisional_error_or_cancelled_result(
+    cli_run, tmp_path, capsys, status, category, code
+):
+    """A child that filed an error or cancellation and then hung in cleanup is
+    still that ending. The launcher's hard kill must not relabel the actionable
+    result it already received as a timeout, in the record or on stdout."""
+    invoke, calls = cli_run
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    calls["raise_timeout"] = True
+    calls["result"] = {"status": status, "error_category": category, "exit_code": code, "elapsed_ms": 0}
+    path = tmp_path / "result.json"
+
+    rc = invoke(_cli_args(workspace, timeout=5, result_json=path))
+
+    assert rc == code
+    out = capsys.readouterr().out
+    assert "TIMEOUT" not in out
+    if status == "error":
+        assert f"FAILED: Raven-Code reported exit code {code} (auth)" in out
+    else:
+        assert "CANCELLED: Raven-Code reported a cancellation" in out
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert (record["status"], record["error_category"], record["exit_code"]) == (status, category, code)
+
+
+def test_a_hard_timeout_keeps_a_refusal_gradeable(cli_run, tmp_path):
+    """A provisional refusal result is relabeled as a deadline stop, but the
+    category that makes it gradeable survives the relabel."""
+    from raven.cli._agent_result import AgentResult
+
+    invoke, calls = cli_run
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    calls["raise_timeout"] = True
+    calls["result"] = {
+        "status": "interrupted",
+        "error_category": "actions_refused",
+        "exit_code": 3,
+        "elapsed_ms": 0,
+    }
+    path = tmp_path / "result.json"
+
+    assert invoke(_cli_args(workspace, timeout=5, result_json=path)) == 124
+    record = AgentResult.model_validate_json(path.read_text(encoding="utf-8"))
+    assert (record.status, record.stopped_by, record.error_category, record.exit_code) == (
+        "interrupted",
+        "timeout",
+        "actions_refused",
+        124,
+    )
+    assert record.can_grade()
+
+
+@pytest.mark.parametrize(
+    ("status", "category", "code", "note"),
+    [
+        ("error", "auth", 10, "failed: Raven-Code reported exit code 10 (auth); this answer was committed"),
+        ("cancelled", None, 130, "cancelled: Raven-Code reported a cancellation; this answer was committed"),
+    ],
+)
+def test_a_committed_answer_reports_the_provisional_ending(cli_run, tmp_path, capsys, status, category, code, note):
+    """A committed reply is still printed after a hard kill, but its note names
+    the error or cancellation the child filed rather than a timeout."""
+    invoke, calls = cli_run
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    calls["answer"] = "Partial evidence."
+    calls["raise_timeout"] = True
+    calls["result"] = {"status": status, "error_category": category, "exit_code": code, "elapsed_ms": 0}
+    path = tmp_path / "result.json"
+
+    rc = invoke(_cli_args(workspace, timeout=5, result_json=path))
+
+    assert rc == code
+    out = capsys.readouterr().out
+    assert "Partial evidence." in out
+    assert note in out
+    assert "timed out" not in out
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert (record["status"], record["exit_code"], record["answer_committed"]) == (status, code, True)
 
 
 def test_a_committed_answer_survives_a_signal_kill(cli_run, tmp_path, capsys):
@@ -1455,6 +1540,23 @@ def test_the_one_shot_render_opens_the_ask_tier_because_nobody_can_answer(ground
 
     rendered = grounded.render_config(RUN_PY.parent / "config.json", tmp_path / "cli", unattended=True)
     assert load_config(rendered).permissions.mode == "full"
+
+
+@pytest.mark.parametrize("setting", ["verifyDeliverables", "verify_deliverables"])
+def test_one_shot_verifies_deliverables_unless_explicitly_disabled(grounded, tmp_path, setting):
+    source = RUN_PY.parent / "config.json"
+    render = grounded.render_config(source, tmp_path / "one-shot", unattended=True)
+    assert json.loads(render.read_text())["plugins"]["config"]["code-flow"]["verifyDeliverables"] is True
+    render = grounded.render_config(source, tmp_path / "acp")
+    assert "verifyDeliverables" not in json.loads(render.read_text())["plugins"]["config"]["code-flow"]
+
+    custom = json.loads(source.read_text())
+    custom["plugins"]["config"]["code-flow"][setting] = False
+    custom_path = tmp_path / "custom.json"
+    custom_path.write_text(json.dumps(custom))
+    render = grounded.render_config(custom_path, tmp_path / "custom", unattended=True)
+    config = json.loads(render.read_text())["plugins"]["config"]["code-flow"]
+    assert {k: config[k] for k in ("verifyDeliverables", "verify_deliverables") if k in config} == {setting: False}
 
 
 def test_an_explicit_permissions_block_wins_over_the_hosting_default(grounded, tmp_path):
@@ -2043,3 +2145,245 @@ def test_run_task_renders_its_timeout_into_the_turn_clock(grounded, tmp_path, mo
     grounded.run_task(args)
 
     assert seen["config"]["plugins"]["config"]["code-flow"]["wallClockSeconds"] == 780
+
+
+@pytest.mark.parametrize("seconds", [30, 900, 1800])
+def test_one_shot_deadline_keeps_time_for_work_report_and_persistence(cli_run, tmp_path, seconds):
+    from raven.agent import turn_clock
+
+    invoke, calls = cli_run
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    calls["answer"] = "Completed"
+    path = tmp_path / "usage"
+    assert invoke(_cli_args(workspace, timeout=seconds, usage_dir=str(path))) == 0
+    env = calls["env"]
+    budget = turn_clock.OneShotBudget.decode(env[turn_clock.ONE_SHOT_BUDGET_ENV])
+    assert 0 < calls["timeout"] <= seconds
+    assert env[turn_clock.ONE_SHOT_USAGE_DIR_ENV] == str(path)
+    assert budget.work_until - budget.wrap_up_at == pytest.approx(90 if seconds >= 900 else 6)
+    assert budget.report_until > budget.work_until
+
+
+def test_soft_deadline_preserves_the_result_and_exit_code(cli_run, tmp_path, capsys):
+    invoke, calls = cli_run
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    calls.update(
+        answer="Partial evidence.",
+        rc=124,
+        result={
+            "schema_version": 1,
+            "status": "interrupted",
+            "stopped_by": "wall_clock",
+            "exit_code": 124,
+            "elapsed_ms": 12,
+        },
+    )
+    path = tmp_path / "result.json"
+    assert invoke(_cli_args(workspace, timeout=900, keep_going=True, result_json=path)) == 124
+    record = json.loads(path.read_text())
+    assert record["stopped_by"] == "wall_clock"
+    assert record["answer_committed"] is True
+    assert "Partial evidence." in capsys.readouterr().out
+
+
+def test_a_soft_deadline_with_no_committed_answer_reports_the_deadline(cli_run, tmp_path, capsys):
+    """A child that stopped itself at the deadline (exit 124) and wrote no reply is a timeout.
+
+    The launcher's own timeout never expired -- the child ended on its own clock -- so
+    the deadline is only visible in the exit code it filed. Without the deadline branch
+    this run fell through to the generic failure report, which named "FAILED ... 124" and
+    hid what happened. It must also keep exit 124 without ``--keep-going``: a deadline is
+    not a task failure a verifier grades.
+    """
+    invoke, calls = cli_run
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    calls.update(
+        rc=124,
+        result={
+            "schema_version": 1,
+            "status": "interrupted",
+            "stopped_by": "wall_clock",
+            "exit_code": 124,
+            "elapsed_ms": 12,
+        },
+    )
+    path = tmp_path / "result.json"
+
+    assert invoke(_cli_args(workspace, timeout=900, result_json=path)) == 124
+
+    out = capsys.readouterr().out
+    log_file = Path(calls["rendered"]["agents"]["defaults"]["workspace"]) / "launcher.log"
+    expected = f"TIMEOUT: Raven-Code reached its deadline before it committed an answer. See {log_file}"
+    assert expected in out
+    assert f"[run] {expected}" in log_file.read_text(encoding="utf-8")
+    assert "FAILED" not in out
+    record = json.loads(path.read_text())
+    assert (record["status"], record["stopped_by"], record["exit_code"]) == ("interrupted", "wall_clock", 124)
+    assert record["answer_committed"] is False
+
+
+def test_a_soft_deadline_without_a_child_result_reports_wall_clock(cli_run, tmp_path, capsys):
+    """A 124 exit with no readable child result is still the one-shot deadline.
+
+    The fallback record must carry the deadline ending, not the generic
+    agent-exit error: the child stopped itself at its budget, and only the
+    launcher's hard kill (no return code) is ``stopped_by: timeout``.
+    """
+    invoke, calls = cli_run
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    calls["rc"] = 124
+    path = tmp_path / "result.json"
+
+    assert invoke(_cli_args(workspace, timeout=900, result_json=path)) == 124
+
+    out = capsys.readouterr().out
+    log_file = Path(calls["rendered"]["agents"]["defaults"]["workspace"]) / "launcher.log"
+    expected = f"TIMEOUT: Raven-Code reached its deadline before it committed an answer. See {log_file}"
+    assert expected in out
+    record = json.loads(path.read_text())
+    assert (record["status"], record["stopped_by"], record["error_category"], record["exit_code"]) == (
+        "interrupted",
+        "wall_clock",
+        None,
+        124,
+    )
+    assert record["answer_committed"] is False
+
+
+def test_hard_deadline_keeps_usage_written_before_shutdown(cli_run, tmp_path):
+    invoke, calls = cli_run
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    calls.update(
+        answer="Partial evidence.",
+        raise_timeout=True,
+        result={
+            "schema_version": 1,
+            "status": "completed",
+            "exit_code": 0,
+            "elapsed_ms": 12,
+            "usage": {
+                "calls": 1,
+                "input_tokens": 42,
+                "output_tokens": 12,
+                "cache_read_tokens": None,
+                "cache_write_tokens": None,
+                "reasoning_tokens": None,
+                "cost_usd": None,
+            },
+        },
+    )
+    path = tmp_path / "result.json"
+    assert invoke(_cli_args(workspace, timeout=900, result_json=path)) == 124
+    record = json.loads(path.read_text())
+    assert (record["status"], record["stopped_by"]) == ("interrupted", "timeout")
+    assert record["usage"]["input_tokens"] == 42
+
+
+def test_an_old_core_without_one_shot_budget_runs_at_the_rendered_clock(cli_run, tmp_path, monkeypatch):
+    from raven.agent import turn_clock
+
+    invoke, calls = cli_run
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    calls.update(
+        answer="Completed",
+        result={"schema_version": 1, "status": "completed", "exit_code": 0, "elapsed_ms": 12},
+    )
+    monkeypatch.delattr(turn_clock, "OneShotBudget")
+    monkeypatch.delenv(turn_clock.ONE_SHOT_BUDGET_ENV, raising=False)
+
+    assert invoke(_cli_args(workspace, timeout=900)) == 0
+
+    env = calls["env"]
+    assert turn_clock.ONE_SHOT_BUDGET_ENV not in env
+    assert calls["rendered"]["plugins"]["config"]["code-flow"]["wallClockSeconds"] == 780
+
+
+def test_an_old_core_without_the_usage_dir_hook_refuses_the_flag(cli_run, tmp_path, monkeypatch, capsys):
+    from raven.agent import turn_clock
+
+    invoke, calls = cli_run
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    monkeypatch.delattr(turn_clock, "ONE_SHOT_USAGE_DIR_ENV")
+
+    assert invoke(_cli_args(workspace, timeout=900, usage_dir=str(tmp_path / "usage"))) == 15
+
+    out = capsys.readouterr().out
+    assert "FAILED: --usage-dir requires a Raven core that supports it" in out
+    assert calls.get("argv") is None
+
+
+def test_a_core_without_the_turn_clock_module_runs_at_the_rendered_clock(cli_run, tmp_path, monkeypatch):
+    """A core older than ``raven.agent.turn_clock`` has no hook to set at all.
+
+    Probing the module's symbols is not enough: the import itself has to be
+    survivable, or ``--timeout`` dies before the task starts on a core whose
+    rendered wall clock is still the only budget it has.
+    """
+    import raven.agent
+    from raven.agent import turn_clock
+
+    invoke, calls = cli_run
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    calls.update(
+        answer="Completed",
+        result={"schema_version": 1, "status": "completed", "exit_code": 0, "elapsed_ms": 12},
+    )
+    # The module attribute is what ``from raven.agent import ...`` reads first,
+    # so both it and the module entry have to go or the import still succeeds.
+    monkeypatch.delattr(raven.agent, "turn_clock", raising=False)
+    monkeypatch.setitem(sys.modules, "raven.agent.turn_clock", None)
+
+    assert invoke(_cli_args(workspace, timeout=900)) == 0
+
+    env = calls["env"]
+    assert turn_clock.ONE_SHOT_BUDGET_ENV not in env
+    assert calls["rendered"]["plugins"]["config"]["code-flow"]["wallClockSeconds"] == 780
+
+
+def test_a_core_without_the_turn_clock_module_refuses_the_usage_dir_flag(cli_run, tmp_path, monkeypatch, capsys):
+    import raven.agent
+
+    invoke, calls = cli_run
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    monkeypatch.delattr(raven.agent, "turn_clock", raising=False)
+    monkeypatch.setitem(sys.modules, "raven.agent.turn_clock", None)
+
+    assert invoke(_cli_args(workspace, timeout=900, usage_dir=str(tmp_path / "usage"))) == 15
+
+    out = capsys.readouterr().out
+    assert "FAILED: --usage-dir requires a Raven core that supports it" in out
+    assert calls.get("argv") is None
+
+
+def test_a_core_module_that_cannot_import_its_dependency_fails_the_run(cli_run, tmp_path, monkeypatch):
+    """A module that is present but cannot import its own dependencies is a
+    broken core, not an older one: reading it as absence would silently drop the
+    deadline and let ``--usage-dir`` fall back, so the fault has to surface
+    before the agent starts rather than after a downgraded run."""
+    import importlib
+
+    real_import = importlib.import_module
+
+    def broken(name, package=None):
+        if name == "raven.agent.turn_clock":
+            raise ModuleNotFoundError("No module named 'raven_missing_dep'", name="raven_missing_dep")
+        return real_import(name, package)
+
+    monkeypatch.setattr(importlib, "import_module", broken)
+
+    invoke, calls = cli_run
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+
+    with pytest.raises(ModuleNotFoundError):
+        invoke(_cli_args(workspace, timeout=900))
+    assert calls.get("argv") is None

@@ -42,6 +42,7 @@ def test_agent_help_works() -> None:
     assert "--workspace" in r.stdout
     assert "--config" in r.stdout
     assert "--markdown" in r.stdout
+    assert "--require-tool" in r.stdout
     assert "--result-json" in r.stdout
 
 
@@ -169,6 +170,7 @@ def _invoke_agent_capturing_session(
             # inside the engine bundle, as the real constructor takes it.
             self.backend = getattr(kwargs.get("engine"), "backend", None)
             self.subagents = _StubSubagents()
+            self.tools = SimpleNamespace(offers_by_name=lambda name: name == captured.get("connected_tool"))
             # The teardown stops the loop's skill watcher, so the double
             # carries the context the real loop always has.
             self.context = SimpleNamespace(skills=SimpleNamespace(stop_file_watcher=lambda: None))
@@ -185,6 +187,15 @@ def _invoke_agent_capturing_session(
             return TurnOutcome(usage=Usage(0, 0, 0), explicit_reply=True, **(turn_fields or {}))
 
         async def await_pending_extractions(self, **_kw) -> None:
+            pass
+
+        async def _start_executor(self) -> None:
+            pass
+
+        async def _connect_mcp(self) -> None:
+            captured["connected_tool"] = "mcp_caho_check_target"
+
+        async def close_executor(self) -> None:
             pass
 
         async def close_mcp(self) -> None:
@@ -1068,6 +1079,1006 @@ def test_result_json_identifies_wall_clock_wrap_up(tmp_config, tmp_path, monkeyp
     assert record["elapsed_ms"] >= 0
 
 
+def test_one_shot_hard_budget_reports_a_gradeable_timeout(tmp_config, tmp_path, monkeypatch):
+    import time
+
+    from raven.agent import turn_clock
+    from raven.token_wise import usage_context
+
+    now = time.monotonic()
+    budget = turn_clock.OneShotBudget(now + 30, now + 60, now + 65)
+    monkeypatch.setenv(turn_clock.ONE_SHOT_BUDGET_ENV, budget.encode())
+    monkeypatch.setenv(turn_clock.ONE_SHOT_USAGE_DIR_ENV, str(tmp_path / "usage"))
+    seen = []
+    path = tmp_path / "result.json"
+
+    def observe():
+        seen.append((turn_clock.one_shot_budget(), usage_context.telemetry_dir()))
+
+    result, _ = _invoke_agent_capturing_session(
+        monkeypatch,
+        tmp_path,
+        ["--result-json", str(path)],
+        during_turn=observe,
+        turn_fields={"status": "interrupted", "stopped_by": "wall_clock"},
+    )
+    assert result.exit_code == 124, result.output
+    assert seen == [(budget, str(tmp_path / "usage"))]
+    assert "stub-response" in result.output
+    assert json.loads(path.read_text(encoding="utf-8"))["exit_code"] == 124
+    assert turn_clock.one_shot_budget() is None
+
+
+def test_a_one_shot_deadline_keeps_a_refusal_gradeable(tmp_config, tmp_path, monkeypatch):
+    """A deadline stop and an unattended refusal can both be true.
+
+    The exit code still says the clock ended the turn, but the category has to
+    keep the refusal: a verifier grading on ``can_grade()`` otherwise sees a
+    plain timeout and loses the one signal that says nothing was done."""
+    import time
+
+    from raven.agent import turn_clock
+    from raven.cli._agent_result import AgentResult
+    from raven.permissions.turn import note_refusal
+
+    now = time.monotonic()
+    budget = turn_clock.OneShotBudget(now + 30, now + 60, now + 65)
+    monkeypatch.setenv(turn_clock.ONE_SHOT_BUDGET_ENV, budget.encode())
+    path = tmp_path / "result.json"
+
+    def refuse() -> None:
+        reason = "This call requires user approval (ask tier), but this turn is not interactive"
+        note_refusal("write_file", "write_file path=report.md", reason, "unattended")
+
+    result, _ = _invoke_agent_capturing_session(
+        monkeypatch,
+        tmp_path,
+        ["--result-json", str(path)],
+        during_turn=refuse,
+        turn_fields={"status": "interrupted", "stopped_by": "wall_clock"},
+    )
+
+    assert result.exit_code == 124, result.output
+    record = AgentResult.model_validate_json(path.read_text(encoding="utf-8"))
+    assert (record.status, record.stopped_by, record.exit_code) == ("interrupted", "wall_clock", 124)
+    assert record.error_category == "actions_refused"
+    assert record.can_grade()
+
+
+def test_the_provisional_result_carries_the_refusal_before_teardown(tmp_config, tmp_path, monkeypatch):
+    """The launcher can kill the child during shutdown.
+
+    The result filed before teardown is the only one a hard kill leaves behind,
+    so it has to carry the refusal the deadline stopped on. The cleanup hook
+    reads that file and aborts the run before the final write."""
+    import time
+
+    from raven.agent import turn_clock
+    from raven.cli import agent_commands
+    from raven.permissions.turn import note_refusal
+
+    now = time.monotonic()
+    budget = turn_clock.OneShotBudget(now + 30, now + 60, now + 65)
+    monkeypatch.setenv(turn_clock.ONE_SHOT_BUDGET_ENV, budget.encode())
+    path = tmp_path / "result.json"
+    filed: list[dict] = []
+
+    async def stop_before_teardown(*_args, **_kwargs):
+        filed.append(json.loads(path.read_text(encoding="utf-8")))
+        raise SystemExit(99)
+
+    monkeypatch.setattr(agent_commands, "_finish_background_work", stop_before_teardown)
+
+    def refuse() -> None:
+        reason = "This call requires user approval (ask tier), but this turn is not interactive"
+        note_refusal("write_file", "write_file path=report.md", reason, "unattended")
+
+    result, _ = _invoke_agent_capturing_session(
+        monkeypatch,
+        tmp_path,
+        ["--result-json", str(path)],
+        during_turn=refuse,
+        turn_fields={"status": "interrupted", "stopped_by": "wall_clock"},
+    )
+
+    assert result.exit_code == 99, result.output
+    assert filed, "the cleanup hook must run after the first checkpoint"
+    record = filed[0]
+    assert (record["status"], record["stopped_by"], record["exit_code"]) == ("interrupted", "wall_clock", 124)
+    assert record["error_category"] == "actions_refused"
+
+
+def test_malformed_one_shot_budget_fails_before_starting_the_agent(tmp_config, tmp_path, monkeypatch):
+    from raven.agent import turn_clock
+
+    monkeypatch.setenv(turn_clock.ONE_SHOT_BUDGET_ENV, "[100,99,101]")
+    path = tmp_path / "result.json"
+    result, _ = _invoke_agent_capturing_session(
+        monkeypatch,
+        tmp_path,
+        ["--result-json", str(path)],
+        during_turn=lambda: pytest.fail("The agent started without a usable deadline"),
+    )
+    assert result.exit_code == 15, result.output
+    assert json.loads(path.read_text())["error_category"] == "configuration"
+
+
+@pytest.mark.asyncio
+async def test_deadline_reaps_only_background_commands_owned_by_the_current_execution(monkeypatch):
+    import asyncio
+    import time
+    from types import SimpleNamespace
+
+    from raven.agent import turn_clock
+    from raven.agent.tools import background_exec
+    from raven.cli import agent_commands
+    from raven.spine import TurnOutcome, Usage
+    from raven.spine.turn import TurnReport
+
+    now = time.monotonic()
+    budget = turn_clock.OneShotBudget(now - 2, now - 1, now + 1)
+    seen = []
+
+    async def wait(*args, **kwargs):
+        await asyncio.Future()
+
+    async def live(session_key, *, execution_id=None):
+        assert session_key == "cli:session"
+        if execution_id is None:
+            return []
+        assert execution_id == "this-run"
+        return [{"task_id": "current-command"}]
+
+    def reap(task_id, *, force, data):
+        seen.append((task_id, force))
+
+    monkeypatch.setattr(agent_commands, "_wait_for_background_work", wait)
+    monkeypatch.setattr(background_exec, "live_records", live)
+    monkeypatch.setattr(background_exec, "reap", reap)
+
+    class Scheduler:
+        def has_inflight(self, lane):
+            return False
+
+        def is_busy(self, lane):
+            return False
+
+        def cancel_conversation(self, lane):
+            raise AssertionError("no lane is busy; the scheduler must not be asked to cancel one")
+
+    saved = []
+    outcome = await agent_commands._settle_one_shot_outcome(
+        SimpleNamespace(subagents=None),
+        Scheduler(),
+        "cli:session",
+        TurnOutcome(usage=Usage(0, 0, 0), explicit_reply=True),
+        budget,
+        TurnReport("this-run"),
+        saved.append,
+    )
+    assert seen == [("current-command", True)]
+    assert [item.status for item in saved] == ["completed", "interrupted"]
+    assert saved[-1] is outcome
+    assert (outcome.status, outcome.stopped_by) == ("interrupted", "wall_clock")
+
+
+@pytest.mark.asyncio
+async def test_the_one_shot_result_is_filed_before_the_background_cleanup(monkeypatch):
+    import time
+    from types import SimpleNamespace
+
+    from raven.agent import turn_clock
+    from raven.cli import agent_commands
+    from raven.spine import TurnOutcome, Usage
+    from raven.spine.turn import TurnReport
+
+    now = time.monotonic()
+    budget = turn_clock.OneShotBudget(now - 2, now - 1, now + 1)
+
+    async def fail(*args, **kwargs):
+        raise RuntimeError("cleanup failed")
+
+    monkeypatch.setattr(agent_commands, "_finish_background_work", fail)
+    saved = []
+    outcome = await agent_commands._settle_one_shot_outcome(
+        SimpleNamespace(subagents=None),
+        None,
+        "cli:session",
+        TurnOutcome(usage=Usage(0, 0, 0), explicit_reply=True),
+        budget,
+        TurnReport("this-run"),
+        saved.append,
+    )
+    assert [item.status for item in saved] == ["completed"]
+    assert outcome is not None and outcome.status == "completed"
+
+
+@pytest.mark.asyncio
+async def test_a_deadline_stops_a_follow_up_turn_that_outlived_the_subagent_count(monkeypatch):
+    """An idle background record set and no running sub-agent do not mean the
+    lane is idle: a sub-agent's completion submits its follow-up turn after the
+    count drops, and the hard deadline has to stop that turn instead of leaving
+    teardown to cancel it unobserved."""
+    import asyncio
+    import time
+    from types import SimpleNamespace
+
+    from raven.agent import turn_clock
+    from raven.agent.tools import background_exec
+    from raven.cli import agent_commands
+
+    now = time.monotonic()
+    budget = turn_clock.OneShotBudget(now - 2, now - 1, now + 1)
+
+    async def wait(*args, **kwargs):
+        await asyncio.Future()
+
+    async def live(*args, **kwargs):
+        return []
+
+    cancelled = []
+
+    class Scheduler:
+        def has_inflight(self, lane):
+            return lane == "cli:direct"
+
+        def is_busy(self, lane):
+            return lane == "cli:direct"
+
+        def cancel_conversation(self, lane):
+            cancelled.append(lane)
+            return 1
+
+    class Subagents:
+        def get_running_count(self):
+            return 0
+
+    monkeypatch.setattr(agent_commands, "_wait_for_background_work", wait)
+    monkeypatch.setattr(background_exec, "live_records", live)
+
+    stopped = await agent_commands._finish_background_work(
+        SimpleNamespace(subagents=Subagents()),
+        Scheduler(),
+        "cli:session",
+        budget=budget,
+        execution_id="this-run",
+    )
+
+    assert stopped is True
+    assert set(cancelled) == {"cli:session", "cli:direct"}
+
+
+@pytest.mark.asyncio
+async def test_a_deadline_reaps_a_follow_up_turns_command_after_the_lanes_are_idle(monkeypatch):
+    """A follow-up turn carries no report, so the command it starts is recorded
+    with no execution id and the execution-scoped reap misses it. The lane check
+    stops that turn only, and an idle lane must not leave the detached command to
+    outlive the launcher's kill at the deadline."""
+    import asyncio
+    import time
+    from types import SimpleNamespace
+
+    from raven.agent import turn_clock
+    from raven.agent.tools import background_exec
+    from raven.cli import agent_commands
+
+    now = time.monotonic()
+    budget = turn_clock.OneShotBudget(now - 2, now - 1, now + 1)
+    reaped = []
+
+    async def wait(*args, **kwargs):
+        await asyncio.Future()
+
+    async def live(session_key, *, execution_id=None):
+        assert session_key == "cli:session"
+        if execution_id is None:
+            return [{"task_id": "follow-up-command", "execution_id": None}]
+        return []
+
+    def reap(task_id, *, force, data):
+        reaped.append((task_id, force))
+
+    class Scheduler:
+        def has_inflight(self, lane):
+            return False
+
+        def is_busy(self, lane):
+            return False
+
+        def cancel_conversation(self, lane):
+            raise AssertionError("no lane is busy; the scheduler must not be asked to cancel one")
+
+    monkeypatch.setattr(agent_commands, "_wait_for_background_work", wait)
+    monkeypatch.setattr(background_exec, "live_records", live)
+    monkeypatch.setattr(background_exec, "reap", reap)
+
+    stopped = await agent_commands._finish_background_work(
+        SimpleNamespace(subagents=None),
+        Scheduler(),
+        "cli:session",
+        budget=budget,
+        execution_id="this-run",
+    )
+
+    assert reaped == [("follow-up-command", True)]
+    # The answer this turn filed is untouched: the command belonged to a turn
+    # that already ended, so killing it does not relabel the run.
+    assert stopped is False
+
+
+@pytest.mark.asyncio
+async def test_a_normal_exit_reaps_a_follow_up_turns_command(monkeypatch):
+    """The wait returning on its own must still reap a follow-up command.
+
+    The production wait returns as soon as the lanes are idle, which is before
+    the deadline when a follow-up turn already ended. Its detached command is
+    invisible to the execution-scoped wait and must not be left to the atexit
+    reaper alone: a shutdown that outlives the launcher's hard kill would leave
+    it running.
+    """
+    import time
+    from types import SimpleNamespace
+
+    from raven.agent import turn_clock
+    from raven.agent.tools import background_exec
+    from raven.cli import agent_commands
+
+    now = time.monotonic()
+    budget = turn_clock.OneShotBudget(now + 60, now + 120, now + 125)
+    reaped = []
+
+    async def wait(*args, **kwargs):
+        return None
+
+    async def live(session_key, *, execution_id=None):
+        assert session_key == "cli:session"
+        if execution_id is None:
+            return [{"task_id": "follow-up-command", "execution_id": None}]
+        return []
+
+    def reap(task_id, *, force, data):
+        reaped.append((task_id, force))
+
+    class Scheduler:
+        def has_inflight(self, lane):
+            return False
+
+        def is_busy(self, lane):
+            return False
+
+        def cancel_conversation(self, lane):
+            raise AssertionError("no lane is busy; the scheduler must not be asked to cancel one")
+
+    monkeypatch.setattr(agent_commands, "_wait_for_background_work", wait)
+    monkeypatch.setattr(background_exec, "live_records", live)
+    monkeypatch.setattr(background_exec, "reap", reap)
+
+    stopped = await agent_commands._finish_background_work(
+        SimpleNamespace(subagents=None),
+        Scheduler(),
+        "cli:session",
+        budget=budget,
+        execution_id="this-run",
+    )
+
+    assert reaped == [("follow-up-command", True)]
+    assert stopped is False
+
+
+@pytest.mark.asyncio
+async def test_a_deadline_cancels_running_subagents_and_reports_the_stop(monkeypatch):
+    import asyncio
+    import time
+    from types import SimpleNamespace
+
+    from raven.agent import turn_clock
+    from raven.agent.tools import background_exec
+    from raven.cli import agent_commands
+
+    now = time.monotonic()
+    budget = turn_clock.OneShotBudget(now - 2, now - 1, now + 1)
+    cancelled = []
+
+    async def wait(*args, **kwargs):
+        await asyncio.Future()
+
+    async def live(*args, **kwargs):
+        return []
+
+    class Subagents:
+        def get_running_count(self):
+            return 1
+
+        async def cancel_by_session(self, session_key, *, reason):
+            cancelled.append((session_key, reason))
+            return 1
+
+    class Scheduler:
+        def has_inflight(self, lane):
+            return False
+
+        def is_busy(self, lane):
+            return False
+
+        def cancel_conversation(self, lane):
+            raise AssertionError("no lane is busy; the scheduler must not be asked to cancel one")
+
+    monkeypatch.setattr(agent_commands, "_wait_for_background_work", wait)
+    monkeypatch.setattr(background_exec, "live_records", live)
+
+    stopped = await agent_commands._finish_background_work(
+        SimpleNamespace(subagents=Subagents()),
+        Scheduler(),
+        "cli:session",
+        budget=budget,
+        execution_id="this-run",
+    )
+
+    assert stopped is True
+    assert cancelled == [("cli:session", "the one-shot deadline was reached")]
+
+
+@pytest.mark.asyncio
+async def test_a_subagent_cancelled_at_the_deadline_relabels_a_completed_outcome(monkeypatch):
+    import asyncio
+    import time
+    from types import SimpleNamespace
+
+    from raven.agent import turn_clock
+    from raven.agent.tools import background_exec
+    from raven.cli import agent_commands
+    from raven.spine import TurnOutcome, Usage
+    from raven.spine.turn import TurnReport
+
+    now = time.monotonic()
+    budget = turn_clock.OneShotBudget(now - 2, now - 1, now + 1)
+    cancelled = []
+
+    async def wait(*args, **kwargs):
+        await asyncio.Future()
+
+    async def live(*args, **kwargs):
+        return []
+
+    class Subagents:
+        def get_running_count(self):
+            return 1
+
+        async def cancel_by_session(self, session_key, *, reason):
+            cancelled.append((session_key, reason))
+            return 1
+
+    class Scheduler:
+        def has_inflight(self, lane):
+            return False
+
+        def is_busy(self, lane):
+            return False
+
+        def cancel_conversation(self, lane):
+            raise AssertionError("no lane is busy; the scheduler must not be asked to cancel one")
+
+    monkeypatch.setattr(agent_commands, "_wait_for_background_work", wait)
+    monkeypatch.setattr(background_exec, "live_records", live)
+
+    saved = []
+    outcome = await agent_commands._settle_one_shot_outcome(
+        SimpleNamespace(subagents=Subagents()),
+        Scheduler(),
+        "cli:session",
+        TurnOutcome(usage=Usage(0, 0, 0), explicit_reply=True),
+        budget,
+        TurnReport("this-run"),
+        saved.append,
+    )
+
+    assert cancelled == [("cli:session", "the one-shot deadline was reached")]
+    assert [item.status for item in saved] == ["completed", "interrupted"]
+    assert saved[-1] is outcome
+    assert (outcome.status, outcome.stopped_by) == ("interrupted", "wall_clock")
+
+
+@pytest.mark.asyncio
+async def test_a_cleanup_fault_after_the_reap_keeps_the_stop_it_observed(monkeypatch):
+    """The reap that found the command is the stop. A later stage failing must
+    not report that run as completed: the deadline did cut work off, and an
+    exit-0 record would tell a verifier the opposite."""
+    import asyncio
+    import time
+    from types import SimpleNamespace
+
+    from raven.agent import turn_clock
+    from raven.agent.tools import background_exec
+    from raven.cli import agent_commands
+    from raven.spine import TurnOutcome, Usage
+    from raven.spine.turn import TurnReport
+
+    now = time.monotonic()
+    budget = turn_clock.OneShotBudget(now - 2, now - 1, now + 1)
+
+    async def wait(*args, **kwargs):
+        await asyncio.Future()
+
+    async def live(session_key, *, execution_id=None):
+        return [] if execution_id is None else [{"task_id": "current-command"}]
+
+    def reap(task_id, *, force, data):
+        return True
+
+    class Subagents:
+        def get_running_count(self):
+            return 1
+
+        async def cancel_by_session(self, session_key, *, reason):
+            raise RuntimeError("the cancel faulted")
+
+    class Scheduler:
+        def has_inflight(self, lane):
+            return False
+
+        def is_busy(self, lane):
+            return False
+
+        def cancel_conversation(self, lane):
+            raise AssertionError("no lane is busy; the scheduler must not be asked to cancel one")
+
+    monkeypatch.setattr(agent_commands, "_wait_for_background_work", wait)
+    monkeypatch.setattr(background_exec, "live_records", live)
+    monkeypatch.setattr(background_exec, "reap", reap)
+
+    saved = []
+    outcome = await agent_commands._settle_one_shot_outcome(
+        SimpleNamespace(subagents=Subagents()),
+        Scheduler(),
+        "cli:session",
+        TurnOutcome(usage=Usage(0, 0, 0), explicit_reply=True),
+        budget,
+        TurnReport("this-run"),
+        saved.append,
+    )
+
+    assert [item.status for item in saved] == ["completed", "interrupted"]
+    assert (outcome.status, outcome.stopped_by) == ("interrupted", "wall_clock")
+
+
+@pytest.mark.asyncio
+async def test_a_scan_fault_after_the_expired_wait_keeps_the_deadline_stop(monkeypatch):
+    """The wait expired, so work was still running at the deadline.
+
+    A failing record scan cannot prove there was none; reporting the run as
+    completed would tell a verifier the deadline interrupted nothing.
+    """
+    import asyncio
+    import time
+    from types import SimpleNamespace
+
+    from raven.agent import turn_clock
+    from raven.agent.tools import background_exec
+    from raven.cli import agent_commands
+    from raven.spine import TurnOutcome, Usage
+    from raven.spine.turn import TurnReport
+
+    now = time.monotonic()
+    budget = turn_clock.OneShotBudget(now - 2, now - 1, now + 1)
+
+    async def wait(*args, **kwargs):
+        await asyncio.Future()
+
+    async def live(*args, **kwargs):
+        raise RuntimeError("the record scan failed")
+
+    class Scheduler:
+        def has_inflight(self, lane):
+            return False
+
+        def is_busy(self, lane):
+            return False
+
+        def cancel_conversation(self, lane):
+            raise AssertionError("no lane is busy; the scheduler must not be asked to cancel one")
+
+    monkeypatch.setattr(agent_commands, "_wait_for_background_work", wait)
+    monkeypatch.setattr(background_exec, "live_records", live)
+
+    saved = []
+    outcome = await agent_commands._settle_one_shot_outcome(
+        SimpleNamespace(subagents=None),
+        Scheduler(),
+        "cli:session",
+        TurnOutcome(usage=Usage(0, 0, 0), explicit_reply=True),
+        budget,
+        TurnReport("this-run"),
+        saved.append,
+    )
+
+    assert [item.status for item in saved] == ["completed", "interrupted"]
+    assert (outcome.status, outcome.stopped_by) == ("interrupted", "wall_clock")
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_fault_after_the_empty_scan_keeps_the_deadline_stop(monkeypatch):
+    """The running count proved a sub-agent was still running at the deadline.
+
+    The command scan found nothing, so the stop was not recorded before the
+    cancel raised. A cleanup that faults cannot prove the deadline cut no work,
+    and reporting the run as completed would tell a verifier the opposite.
+    """
+    import asyncio
+    import time
+    from types import SimpleNamespace
+
+    from raven.agent import turn_clock
+    from raven.agent.tools import background_exec
+    from raven.cli import agent_commands
+    from raven.spine import TurnOutcome, Usage
+    from raven.spine.turn import TurnReport
+
+    now = time.monotonic()
+    budget = turn_clock.OneShotBudget(now - 2, now - 1, now + 1)
+
+    async def wait(*args, **kwargs):
+        await asyncio.Future()
+
+    async def live(*args, **kwargs):
+        return []
+
+    class Subagents:
+        def get_running_count(self):
+            return 1
+
+        async def cancel_by_session(self, session_key, *, reason):
+            raise RuntimeError("the cancel faulted")
+
+    class Scheduler:
+        def has_inflight(self, lane):
+            return False
+
+        def is_busy(self, lane):
+            return False
+
+        def cancel_conversation(self, lane):
+            raise AssertionError("no lane is busy; the scheduler must not be asked to cancel one")
+
+    monkeypatch.setattr(agent_commands, "_wait_for_background_work", wait)
+    monkeypatch.setattr(background_exec, "live_records", live)
+
+    saved = []
+    outcome = await agent_commands._settle_one_shot_outcome(
+        SimpleNamespace(subagents=Subagents()),
+        Scheduler(),
+        "cli:session",
+        TurnOutcome(usage=Usage(0, 0, 0), explicit_reply=True),
+        budget,
+        TurnReport("this-run"),
+        saved.append,
+    )
+
+    assert [item.status for item in saved] == ["completed", "interrupted"]
+    assert (outcome.status, outcome.stopped_by) == ("interrupted", "wall_clock")
+
+
+@pytest.mark.asyncio
+async def test_a_subagent_cancel_past_the_report_deadline_still_stops(monkeypatch):
+    import asyncio
+    import time
+    from types import SimpleNamespace
+
+    from raven.agent import turn_clock
+    from raven.agent.tools import background_exec
+    from raven.cli import agent_commands
+
+    now = time.monotonic()
+    budget = turn_clock.OneShotBudget(now - 3, now - 2, now - 1)
+    cancelled = []
+
+    async def wait(*args, **kwargs):
+        await asyncio.Future()
+
+    async def live(*args, **kwargs):
+        return []
+
+    class Subagents:
+        def get_running_count(self):
+            return 1
+
+        async def cancel_by_session(self, session_key, *, reason):
+            cancelled.append((session_key, reason))
+            await asyncio.Future()
+
+    class Scheduler:
+        def has_inflight(self, lane):
+            return False
+
+        def is_busy(self, lane):
+            return False
+
+        def cancel_conversation(self, lane):
+            raise AssertionError("no lane is busy; the scheduler must not be asked to cancel one")
+
+    monkeypatch.setattr(agent_commands, "_wait_for_background_work", wait)
+    monkeypatch.setattr(background_exec, "live_records", live)
+
+    stopped = await asyncio.wait_for(
+        agent_commands._finish_background_work(
+            SimpleNamespace(subagents=Subagents()),
+            Scheduler(),
+            "cli:session",
+            budget=budget,
+            execution_id="this-run",
+        ),
+        timeout=1,
+    )
+
+    assert stopped is True
+    assert cancelled == [("cli:session", "the one-shot deadline was reached")]
+
+
+@pytest.mark.asyncio
+async def test_a_subagent_that_finished_before_the_cancel_leaves_the_outcome_completed(monkeypatch):
+    """The running count is read before the cancel, so it can name a sub-agent
+    that finished in between. A cancel that stopped nothing must not relabel
+    the turn: the deadline interrupted no work."""
+    import asyncio
+    import time
+    from types import SimpleNamespace
+
+    from raven.agent import turn_clock
+    from raven.agent.tools import background_exec
+    from raven.cli import agent_commands
+    from raven.spine import TurnOutcome, Usage
+    from raven.spine.turn import TurnReport
+
+    now = time.monotonic()
+    budget = turn_clock.OneShotBudget(now - 2, now - 1, now + 1)
+    cancelled = []
+
+    async def wait(*args, **kwargs):
+        await asyncio.Future()
+
+    async def live(*args, **kwargs):
+        return []
+
+    class Subagents:
+        def get_running_count(self):
+            return 1
+
+        async def cancel_by_session(self, session_key, *, reason):
+            cancelled.append((session_key, reason))
+            return 0
+
+    class Scheduler:
+        def has_inflight(self, lane):
+            return False
+
+        def is_busy(self, lane):
+            return False
+
+        def cancel_conversation(self, lane):
+            raise AssertionError("no lane is busy; the scheduler must not be asked to cancel one")
+
+    monkeypatch.setattr(agent_commands, "_wait_for_background_work", wait)
+    monkeypatch.setattr(background_exec, "live_records", live)
+
+    saved = []
+    outcome = await agent_commands._settle_one_shot_outcome(
+        SimpleNamespace(subagents=Subagents()),
+        Scheduler(),
+        "cli:session",
+        TurnOutcome(usage=Usage(0, 0, 0), explicit_reply=True),
+        budget,
+        TurnReport("this-run"),
+        saved.append,
+    )
+
+    assert cancelled == [("cli:session", "the one-shot deadline was reached")]
+    assert [item.status for item in saved] == ["completed", "completed"]
+    assert (outcome.status, outcome.stopped_by) == ("completed", None)
+
+
+def test_a_cleanup_failure_keeps_the_exit_code_aligned_with_the_filed_result(tmp_config, tmp_path, monkeypatch):
+    """The launcher reads a child result only when its exit_code matches the
+    process return code. A cleanup fault after the checkpoint must therefore
+    leave both at 0 rather than fail the process and discard the answer."""
+    import time
+
+    from raven.agent import turn_clock
+    from raven.cli import agent_commands
+
+    now = time.monotonic()
+    monkeypatch.setenv(turn_clock.ONE_SHOT_BUDGET_ENV, turn_clock.OneShotBudget(now - 2, now - 1, now + 1).encode())
+
+    async def fail(*args, **kwargs):
+        raise RuntimeError("cleanup failed")
+
+    monkeypatch.setattr(agent_commands, "_finish_background_work", fail)
+    path = tmp_path / "result.json"
+
+    result, _ = _invoke_agent_capturing_session(monkeypatch, tmp_path, ["--result-json", str(path)])
+
+    assert result.exit_code == 0, result.output
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert (record["status"], record["exit_code"]) == ("completed", 0)
+
+
+def test_a_teardown_failure_after_the_checkpoint_keeps_the_filed_result(tmp_config, tmp_path, monkeypatch):
+    """A shutdown step that raises after the checkpoint must not fail the
+    process: the launcher reads the filed result only when the exit code
+    matches, and the committed answer still has to print."""
+    import time
+
+    from raven.agent import turn_clock
+    from raven.spine.delivery import DeliveryHub
+
+    now = time.monotonic()
+    monkeypatch.setenv(turn_clock.ONE_SHOT_BUDGET_ENV, turn_clock.OneShotBudget(now + 30, now + 60, now + 65).encode())
+
+    async def fail_aclose(self):
+        raise RuntimeError("teardown failed")
+
+    monkeypatch.setattr(DeliveryHub, "aclose", fail_aclose)
+    path = tmp_path / "result.json"
+
+    result, _ = _invoke_agent_capturing_session(monkeypatch, tmp_path, ["--result-json", str(path)])
+
+    assert result.exit_code == 0, result.output
+    assert "stub-response" in result.output
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert (record["status"], record["exit_code"]) == ("completed", 0)
+
+
+def test_a_shutdown_fault_still_reports_an_unattended_refusal(tmp_config, tmp_path, monkeypatch):
+    """teardown hands its refusals over only after the scheduler shuts down.
+
+    A fault in that step skips the hand-over, and the final write must not read
+    the empty copy: that replaced a refused run with a clean one. The filed
+    result is what makes the fault survivable here, so this is a timed run.
+    """
+    import time
+
+    from raven.agent import turn_clock
+    from raven.permissions.turn import note_refusal
+    from raven.spine.scheduler import Scheduler
+
+    now = time.monotonic()
+    monkeypatch.setenv(turn_clock.ONE_SHOT_BUDGET_ENV, turn_clock.OneShotBudget(now + 30, now + 60, now + 65).encode())
+
+    async def fail_shutdown(self, grace):
+        raise RuntimeError("shutdown failed")
+
+    monkeypatch.setattr(Scheduler, "shutdown", fail_shutdown)
+    path = tmp_path / "result.json"
+
+    def refuse() -> None:
+        reason = "This call requires user approval (ask tier), but this turn is not interactive"
+        note_refusal("write_file", "write_file path=report.md", reason, "unattended")
+
+    result, _ = _invoke_agent_capturing_session(monkeypatch, tmp_path, ["--result-json", str(path)], during_turn=refuse)
+
+    assert result.exit_code == 3, result.output
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert (record["status"], record["error_category"], record["exit_code"]) == ("completed", "actions_refused", 3)
+
+
+def test_an_untimed_shutdown_fault_still_fails_the_run(tmp_config, tmp_path, monkeypatch):
+    """With no result filed there is nothing to protect from a shutdown fault.
+
+    An untimed run writes its result after the shutdown, so swallowing the
+    failure would report a clean exit for a run that never filed one; the fault
+    has to reach the caller instead.
+    """
+    from raven.spine.scheduler import Scheduler
+
+    async def fail_shutdown(self, grace):
+        raise RuntimeError("shutdown failed")
+
+    monkeypatch.setattr(Scheduler, "shutdown", fail_shutdown)
+
+    result, _ = _invoke_agent_capturing_session(monkeypatch, tmp_path, [])
+
+    assert isinstance(result.exception, RuntimeError), result.output
+    assert result.exit_code == 1, result.output
+
+
+@pytest.mark.parametrize(("with_result", "filed"), [(False, False), (True, True)])
+def test_a_budget_alone_does_not_mean_a_result_was_filed(tmp_config, tmp_path, monkeypatch, with_result, filed):
+    """The launcher sets the one-shot budget from ``--timeout`` alone.
+
+    A run without ``--result-json`` writes nothing, so reading the budget as a
+    filed result would swallow a shutdown fault and report a clean exit for a
+    run whose teardown failed.
+    """
+    import time
+
+    from raven.agent import turn_clock
+    from raven.cli import agent_commands
+
+    now = time.monotonic()
+    monkeypatch.setenv(turn_clock.ONE_SHOT_BUDGET_ENV, turn_clock.OneShotBudget(now + 30, now + 60, now + 65).encode())
+    seen: list[bool] = []
+
+    async def observe(*_args, **kwargs):
+        seen.append(kwargs["result_filed"])
+        raise SystemExit(99)
+
+    monkeypatch.setattr(agent_commands, "_shutdown_after_one_shot", observe)
+    args = ["--result-json", str(tmp_path / "result.json")] if with_result else []
+
+    result, _ = _invoke_agent_capturing_session(monkeypatch, tmp_path, args)
+
+    assert result.exit_code == 99, result.output
+    assert seen == [filed]
+
+
+def test_a_shutdown_fault_keeps_a_deadline_refusal_gradeable(tmp_config, tmp_path, monkeypatch):
+    """A deadline stop that also refused a call must survive a shutdown fault.
+
+    The provisional result already carries the refusal; the final write must not
+    drop it and turn a gradeable ``124`` into a plain timeout.
+    """
+    import time
+
+    from raven.agent import turn_clock
+    from raven.cli._agent_result import AgentResult
+    from raven.permissions.turn import note_refusal
+    from raven.spine.scheduler import Scheduler
+
+    now = time.monotonic()
+    monkeypatch.setenv(turn_clock.ONE_SHOT_BUDGET_ENV, turn_clock.OneShotBudget(now + 30, now + 60, now + 65).encode())
+
+    async def fail_shutdown(self, grace):
+        raise RuntimeError("shutdown failed")
+
+    monkeypatch.setattr(Scheduler, "shutdown", fail_shutdown)
+    path = tmp_path / "result.json"
+
+    def refuse() -> None:
+        reason = "This call requires user approval (ask tier), but this turn is not interactive"
+        note_refusal("write_file", "write_file path=report.md", reason, "unattended")
+
+    result, _ = _invoke_agent_capturing_session(
+        monkeypatch,
+        tmp_path,
+        ["--result-json", str(path)],
+        during_turn=refuse,
+        turn_fields={"status": "interrupted", "stopped_by": "wall_clock"},
+    )
+
+    assert result.exit_code == 124, result.output
+    record = AgentResult.model_validate_json(path.read_text(encoding="utf-8"))
+    assert (record.status, record.stopped_by, record.error_category) == ("interrupted", "wall_clock", "actions_refused")
+    assert record.can_grade()
+
+
+def test_usage_dir_refuses_a_config_that_records_no_usage(tmp_config, tmp_path, monkeypatch):
+    """``--usage-dir`` promises a usage file, and a config with tracking off writes none.
+
+    Failing beats naming a directory that stays empty.
+    """
+    import raven.config.raven as raven_config_module
+    from raven.agent import turn_clock
+
+    real_loader = raven_config_module.load_raven_config
+
+    def load_without_tracking(*args, **kwargs):
+        loaded = real_loader(*args, **kwargs)
+        loaded.token_wise.usage_tracking = False
+        return loaded
+
+    monkeypatch.setattr(raven_config_module, "load_raven_config", load_without_tracking)
+    monkeypatch.setenv(turn_clock.ONE_SHOT_USAGE_DIR_ENV, str(tmp_path / "usage"))
+    path = tmp_path / "result.json"
+
+    result, _ = _invoke_agent_capturing_session(
+        monkeypatch,
+        tmp_path,
+        ["--result-json", str(path)],
+        during_turn=lambda: pytest.fail("The agent started without a tracker to record"),
+    )
+
+    assert result.exit_code == 15, result.output
+    assert json.loads(path.read_text(encoding="utf-8"))["error_category"] == "configuration"
+
+
 def test_result_json_keeps_failure_class_after_a_salvaged_reply(tmp_config, tmp_path, monkeypatch):
     path = tmp_path / "result.json"
     result, _ = _invoke_agent_capturing_session(
@@ -1446,3 +2457,18 @@ async def test_the_wait_polls_while_the_background_command_is_running(monkeypatc
     elapsed = clock.monotonic() - started
 
     assert elapsed >= 0.15, f"the launcher did not keep polling a running command ({elapsed:.3f}s)"
+
+
+@pytest.mark.parametrize("tool, available", [("mcp_caho_check_target", True), ("missing_tool", False)])
+def test_agent_requires_tool_before_submitting_turn(tmp_config, tmp_path, monkeypatch, tool, available):
+    path = tmp_path / "result.json"
+    result, captured = _invoke_agent_capturing_session(
+        monkeypatch, tmp_path, ["--require-tool", tool, "--result-json", str(path)]
+    )
+    assert captured["connected_tool"] == "mcp_caho_check_target"
+    assert ("session_id" in captured) == available
+    if available:
+        assert result.exit_code == 0
+    else:
+        assert result.exit_code != 0
+        assert json.loads(path.read_text())["error_category"] == "configuration"

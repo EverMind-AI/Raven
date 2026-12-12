@@ -1,11 +1,12 @@
 /* Typed gateway operations used by the workbench. */
-import { setLinkedRun } from './recovery'
+import { setLinkedRun } from '../../lib/harnessRecovery'
 import { gateway } from '../../rpc/gateway'
 
 import type { HarnessRunControlParams, HarnessStartResult } from '../../rpc/generated'
 import type { HarnessStartParams } from './types'
 
 export const history = () => gateway().call('harness.list', {})
+export const downloadDataset = (id: string) => gateway().call('harness.dataset.download', { id })
 export const generate = (params: HarnessStartParams) => gateway().call('harness.start', params)
 export const installAgent = (id: string) => gateway().call('harness.install', { id })
 export const tryPackage = (id: string) => gateway().call('harness.try', { id })

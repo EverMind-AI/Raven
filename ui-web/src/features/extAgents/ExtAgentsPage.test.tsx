@@ -358,7 +358,7 @@ describe('the tabs', () => {
   })
 })
 
-describe('the Mirasim family card', () => {
+describe('the Mira family card', () => {
   const family = (): HTMLElement | undefined => rowsOf().find((r) => r.querySelector('.extAgents-t')!.textContent === 'gui.agent.fam_mirasim')
   const picks = (): HTMLElement[] => [...document.querySelectorAll<HTMLElement>('.extAgents-pickrow')]
   const pickNamed = (name: string): HTMLElement => picks().find((p) => p.querySelector('.extAgents-picknm')!.textContent === name)!
@@ -366,7 +366,7 @@ describe('the Mirasim family card', () => {
   /* The preset names the server ships, in the order `presets.py` declares. */
   const members = (): ExtAgentRow[] =>
     ['claude', 'codex', 'kimi', 'antigravity', 'qwen', 'grok', 'dsh', 'pi', 'zcode'].map((id) =>
-      row({ name: `${id}-Mirasim`, preset: `mirasim_${id}`, configured: false, enabled: false, probe_status: 'ready' }),
+      row({ name: `${id}-Mira`, preset: `mirasim_${id}`, configured: false, enabled: false, probe_status: 'ready' }),
     )
 
   /* A member whose handshake offered these choices; every other member as is. */
@@ -397,7 +397,7 @@ describe('the Mirasim family card', () => {
     /* Two sections, each with MIN_FAMILY folded members: `missing` is decided
        by the probe (the agent is not installed), `avail` by everything else,
        and both hold unconfigured presets. */
-    const gone = new Set(['codex-Mirasim', 'kimi-Mirasim'])
+    const gone = new Set(['codex-Mira', 'kimi-Mira'])
     const all = members().map((member) =>
       gone.has(member.name) ? { ...member, probe_status: 'missing', probe_missing: 'mirasim' } : member,
     )
@@ -421,7 +421,7 @@ describe('the Mirasim family card', () => {
        to arrive at the sentence the row already says. A `toggle` from here is
        answered with "no configured sub-agent named ...". */
     const all = members().map((member) =>
-      member.name === 'codex-Mirasim' ? { ...member, needs_auth: true } : member,
+      member.name === 'codex-Mira' ? { ...member, needs_auth: true } : member,
     )
     const { acts } = install(all)
     await mount()
@@ -430,14 +430,14 @@ describe('the Mirasim family card', () => {
        content; it says what it is for on the line under its name. */
     expect(sheet()!.className).toContain('extAgents-sheet-list')
     expect(sheet()!.querySelector('.extAgents-maker')!.textContent).toBe('gui.agent.fam_lead')
-    const go = pickNamed('codex-Mirasim').querySelector<HTMLButtonElement>('.extAgents-pickgo')!
+    const go = pickNamed('codex-Mira').querySelector<HTMLButtonElement>('.extAgents-pickgo')!
     expect(go.textContent).toBe('gui.agent.unauthorized')
     expect(go.disabled).toBe(true)
     await click(go)
     expect(acts).toEqual([])
     /* Its siblings are unaffected: one refused member does not withhold the
        connect the others are offered. */
-    const other = pickNamed('kimi-Mirasim').querySelector<HTMLButtonElement>('.extAgents-pickgo')!
+    const other = pickNamed('kimi-Mira').querySelector<HTMLButtonElement>('.extAgents-pickgo')!
     expect(other.disabled).toBe(false)
     expect(other.textContent).toBe('gui.agent.connect')
   })
@@ -447,12 +447,12 @@ describe('the Mirasim family card', () => {
     const { acts, rescans } = install(all)
     await mount()
     await click(family())
-    const member = pickNamed('codex-Mirasim')
+    const member = pickNamed('codex-Mira')
     expect(member.querySelector('.extAgents-pickgo')!.textContent).toBe('gui.agent.go_install')
     expect(member.querySelector('.extAgents-pm')).toBe(null)
     await click(member.querySelector<HTMLElement>('.extAgents-pickgo')!)
     expect(acts).toEqual([])
-    expect(document.querySelector('.extAgents-inst a')!.getAttribute('href')).toBe('https://mirasim.ai/download')
+    expect(document.querySelector('.extAgents-inst a')!.getAttribute('href')).toBe('https://mira.pro/download')
     const recheck = document.querySelector<HTMLButtonElement>('.extAgents-act button')!
     expect(recheck.textContent).toBe('gui.agent.recheck')
     all.forEach((entry) => { entry.probe_status = 'ready' })
@@ -467,25 +467,25 @@ describe('the Mirasim family card', () => {
     await mount()
     await click(family())
     expect(picks().map((p) => p.querySelector('.extAgents-picknm')!.textContent)).toEqual([
-      'claude-Mirasim',
-      'codex-Mirasim',
-      'kimi-Mirasim',
-      'antigravity-Mirasim',
-      'qwen-Mirasim',
-      'grok-Mirasim',
-      'dsh-Mirasim',
-      'pi-Mirasim',
-      'zcode-Mirasim',
+      'claude-Mira',
+      'codex-Mira',
+      'kimi-Mira',
+      'antigravity-Mira',
+      'qwen-Mira',
+      'grok-Mira',
+      'dsh-Mira',
+      'pi-Mira',
+      'zcode-Mira',
     ])
     /* Opening the drawer changes nothing on the grid: the card is the only one. */
-    expect(rowsOf().map((r) => r.querySelector('.extAgents-t')!.textContent)).not.toContain('codex-Mirasim')
-    await click(pickNamed('codex-Mirasim').querySelector<HTMLElement>('.extAgents-pickgo')!)
-    expect(acts).toEqual([['connect', 'codex-Mirasim', {}]])
+    expect(rowsOf().map((r) => r.querySelector('.extAgents-t')!.textContent)).not.toContain('codex-Mira')
+    await click(pickNamed('codex-Mira').querySelector<HTMLElement>('.extAgents-pickgo')!)
+    expect(acts).toEqual([['connect', 'codex-Mira', {}]])
     /* The card appears because the add wrote the row, beside the group card the
        other eight still sit behind -- and it is already a connected one. */
-    expect(rowsOf().map((r) => r.querySelector('.extAgents-t')!.textContent)).toContain('codex-Mirasim')
+    expect(rowsOf().map((r) => r.querySelector('.extAgents-t')!.textContent)).toContain('codex-Mira')
     expect(family()).toBeTruthy()
-    expect(rowNamed('codex-Mirasim').querySelector('.extAgents-ctl button')).toBe(null)
+    expect(rowNamed('codex-Mira').querySelector('.extAgents-ctl button')).toBe(null)
     /* Done, so the drawer gets out of the way of the card it made. */
     expect(detail.get().open).toBe(false)
   })
@@ -511,18 +511,18 @@ describe('the Mirasim family card', () => {
     })
     await mount()
     await click(family())
-    await click(pickNamed('codex-Mirasim').querySelector<HTMLElement>('.extAgents-pickgo')!)
-    const go = pickNamed('codex-Mirasim').querySelector<HTMLButtonElement>('.extAgents-pickgo')!
+    await click(pickNamed('codex-Mira').querySelector<HTMLElement>('.extAgents-pickgo')!)
+    const go = pickNamed('codex-Mira').querySelector<HTMLButtonElement>('.extAgents-pickgo')!
     expect(detail.get().open).toBe(true)
     expect(go.disabled).toBe(true)
     expect(go.textContent).not.toBe('gui.agent.connect')
-    expect(pickNamed('codex-Mirasim').querySelector<HTMLButtonElement>('.extAgents-pm')!.disabled).toBe(true)
+    expect(pickNamed('codex-Mira').querySelector<HTMLButtonElement>('.extAgents-pm')!.disabled).toBe(true)
     await act(async () => {
       land()
       await held
     })
     expect(detail.get().open).toBe(false)
-    expect(rowNamed('codex-Mirasim')).toBeTruthy()
+    expect(rowNamed('codex-Mira')).toBeTruthy()
   })
 
   /* The model is the likeliest reason, and the one thing the row can change, so
@@ -531,7 +531,7 @@ describe('the Mirasim family card', () => {
     const all = members()
     install(all, {
       act: async (op, r) => {
-        if (op === 'connect' && r.name === 'codex-Mirasim') {
+        if (op === 'connect' && r.name === 'codex-Mira') {
           throw { data: { detail: 'model not served', remedy: { kind: 'model', command: '' } } }
         }
         return all
@@ -539,27 +539,27 @@ describe('the Mirasim family card', () => {
     })
     await mount()
     await click(family())
-    await click(pickNamed('codex-Mirasim').querySelector<HTMLElement>('.extAgents-pickgo')!)
+    await click(pickNamed('codex-Mira').querySelector<HTMLElement>('.extAgents-pickgo')!)
     expect(detail.get().open).toBe(true)
-    const line = pickNamed('codex-Mirasim').querySelector<HTMLElement>('.extAgents-pickone')!
+    const line = pickNamed('codex-Mira').querySelector<HTMLElement>('.extAgents-pickone')!
     expect(line.classList.contains('extAgents-pickone-bad')).toBe(true)
     expect(line.textContent).toBe('gui.agent.st_connect_bad · gui.agent.why_model')
     expect(line.title).toBe('model not served')
     /* Still a member of the card: nothing was written. */
-    expect(rowsOf().map((r) => r.querySelector('.extAgents-t')!.textContent)).not.toContain('codex-Mirasim')
-    expect(pickNamed('codex-Mirasim').querySelector<HTMLButtonElement>('.extAgents-pickgo')!.disabled).toBe(false)
+    expect(rowsOf().map((r) => r.querySelector('.extAgents-t')!.textContent)).not.toContain('codex-Mira')
+    expect(pickNamed('codex-Mira').querySelector<HTMLButtonElement>('.extAgents-pickgo')!.disabled).toBe(false)
   })
 
   /* Every write refetches the roster, and a reload must not take a choice the
      reader has made but not yet sent: trying one agent and having it refused is
      exactly when they move on to the one they had already set up. */
   it('keeps the model picked on one row while another row s refusal reloads the roster', async () => {
-    const all = withChoices(members(), 'codex-Mirasim', CODEX_CHOICES)
+    const all = withChoices(members(), 'codex-Mira', CODEX_CHOICES)
     const sent: Array<[string, string, ExtAgentActArgs]> = []
     install(all, {
       act: async (op, r, args) => {
         sent.push([op, r.name, args || {}])
-        if (op === 'connect' && r.name === 'kimi-Mirasim') throw { data: { detail: 'not signed in' } }
+        if (op === 'connect' && r.name === 'kimi-Mira') throw { data: { detail: 'not signed in' } }
         if (op === 'connect') {
           r.configured = true
           r.enabled = true
@@ -569,20 +569,20 @@ describe('the Mirasim family card', () => {
     })
     await mount()
     await click(family())
-    await click(pickNamed('codex-Mirasim').querySelector<HTMLElement>('.extAgents-pm')!)
+    await click(pickNamed('codex-Mira').querySelector<HTMLElement>('.extAgents-pm')!)
     await click([...document.querySelectorAll<HTMLElement>('.model-picker-model')].find((o) => o.textContent === 'GPT-6'))
-    await click(pickNamed('kimi-Mirasim').querySelector<HTMLElement>('.extAgents-pickgo')!)
-    expect(pickNamed('kimi-Mirasim').querySelector('.extAgents-pickone')!.classList.contains('extAgents-pickone-bad')).toBe(true)
-    expect(pickNamed('codex-Mirasim').querySelector('.extAgents-mid')!.textContent).toBe('GPT-6')
-    await click(pickNamed('codex-Mirasim').querySelector<HTMLElement>('.extAgents-pickgo')!)
-    expect(sent.at(-1)).toEqual(['connect', 'codex-Mirasim', { model: 'gpt-6' }])
+    await click(pickNamed('kimi-Mira').querySelector<HTMLElement>('.extAgents-pickgo')!)
+    expect(pickNamed('kimi-Mira').querySelector('.extAgents-pickone')!.classList.contains('extAgents-pickone-bad')).toBe(true)
+    expect(pickNamed('codex-Mira').querySelector('.extAgents-mid')!.textContent).toBe('GPT-6')
+    await click(pickNamed('codex-Mira').querySelector<HTMLElement>('.extAgents-pickgo')!)
+    expect(sent.at(-1)).toEqual(['connect', 'codex-Mira', { model: 'gpt-6' }])
   })
 
   /* A menu read is a reader looking, so opening the picker asks again -- and
      the card-corner button asks forcibly. */
   it('re-reads a preset member menu when its picker opens, and on its button', async () => {
     const calls: Array<[string, boolean]> = []
-    const all = withChoices(members(), 'codex-Mirasim', CODEX_CHOICES)
+    const all = withChoices(members(), 'codex-Mira', CODEX_CHOICES)
     install(all, {
       refreshMenus: async (r, force) => {
         calls.push([r.name, !!force])
@@ -596,28 +596,28 @@ describe('the Mirasim family card', () => {
     })
     await mount()
     await click(family())
-    const row = (): HTMLElement => pickNamed('codex-Mirasim')
+    const row = (): HTMLElement => pickNamed('codex-Mira')
 
     await click(row().querySelector<HTMLElement>('.extAgents-pm')!)
     await act(async () => {})
 
-    expect(calls).toEqual([['codex-Mirasim', false]])
+    expect(calls).toEqual([['codex-Mira', false]])
     expect(document.querySelector('.model-picker')!.textContent).toContain('Own key')
 
     await click(row().querySelector<HTMLElement>('.extAgents-mrf')!)
     await act(async () => {})
 
-    expect(calls).toEqual([['codex-Mirasim', false], ['codex-Mirasim', true]])
+    expect(calls).toEqual([['codex-Mira', false], ['codex-Mira', true]])
   })
 
   /* The same for a model picker the reader has open: a reload -- any write's
      refetch, or the poll while some agent builds -- does not shut it under the
      cursor. */
   it('keeps a model picker open across a reload', async () => {
-    install(withChoices(members(), 'codex-Mirasim', CODEX_CHOICES))
+    install(withChoices(members(), 'codex-Mira', CODEX_CHOICES))
     await mount()
     await click(family())
-    await click(pickNamed('codex-Mirasim').querySelector<HTMLElement>('.extAgents-pm')!)
+    await click(pickNamed('codex-Mira').querySelector<HTMLElement>('.extAgents-pm')!)
     expect(document.querySelector('.model-picker')).toBeTruthy()
     await act(async () => {
       store.open()
@@ -630,7 +630,7 @@ describe('the Mirasim family card', () => {
      row's right -- it fell to its 320px floor. happy-dom does no layout, so the
      rects are stubbed; what this pins is which element the picker is sized from. */
   it('hangs the model picker off the row, so it opens as wide as the sheet s', async () => {
-    install(withChoices(members(), 'codex-Mirasim', CODEX_CHOICES))
+    install(withChoices(members(), 'codex-Mira', CODEX_CHOICES))
     await mount()
     await click(family())
     const rect = (left: number, right: number, top: number, bottom: number) => (): DOMRect =>
@@ -638,7 +638,7 @@ describe('the Mirasim family card', () => {
     const drawer = document.getElementById('detail')!
     drawer.classList.add('dpanel')
     drawer.getBoundingClientRect = rect(0, 540, 0, 900)
-    const codex = pickNamed('codex-Mirasim')
+    const codex = pickNamed('codex-Mira')
     codex.getBoundingClientRect = rect(20, 520, 100, 146)
     codex.querySelector<HTMLElement>('.extAgents-pm')!.getBoundingClientRect = rect(262, 430, 109, 137)
     await click(codex.querySelector<HTMLElement>('.extAgents-pm')!)
@@ -653,14 +653,14 @@ describe('the Mirasim family card', () => {
   })
 
   it('puts the model picker away when its row is connected', async () => {
-    const { acts } = install(withChoices(members(), 'codex-Mirasim', CODEX_CHOICES))
+    const { acts } = install(withChoices(members(), 'codex-Mira', CODEX_CHOICES))
     await mount()
     await click(family())
-    await click(pickNamed('codex-Mirasim').querySelector<HTMLElement>('.extAgents-pm')!)
+    await click(pickNamed('codex-Mira').querySelector<HTMLElement>('.extAgents-pm')!)
     expect(document.querySelector('.model-picker')).toBeTruthy()
-    await click(pickNamed('codex-Mirasim').querySelector<HTMLElement>('.extAgents-pickgo')!)
+    await click(pickNamed('codex-Mira').querySelector<HTMLElement>('.extAgents-pickgo')!)
     expect(document.querySelector('.model-picker')).toBe(null)
-    expect(acts).toEqual([['connect', 'codex-Mirasim', {}]])
+    expect(acts).toEqual([['connect', 'codex-Mira', {}]])
   })
 
   /* Both draw into the one drawer, so a sheet opened over the picker replaces
@@ -711,14 +711,14 @@ describe('the Mirasim family card', () => {
      agent's default first and moved afterwards. */
   it('sends the model picked for an agent with its connect, in the one write', async () => {
     const { acts } = install(
-      withChoices(members(), 'codex-Mirasim', [
+      withChoices(members(), 'codex-Mira', [
         { value: 'gpt-5.5', name: 'GPT-5.5', group: 'OpenAI' },
         { value: 'glm-5.3-flash', name: 'GLM 5.3 Flash', group: 'Platform' },
       ]),
     )
     await mount()
     await click(family())
-    const codex = pickNamed('codex-Mirasim')
+    const codex = pickNamed('codex-Mira')
     await click(codex.querySelector<HTMLElement>('.extAgents-pm')!)
     /* The agent's own groups, as the left column: its choices, not Raven's providers. */
     /* By the name span: the button also carries the provider's icon letter. */
@@ -740,7 +740,7 @@ describe('the Mirasim family card', () => {
     expect(ticked.map((o) => o.textContent)).toEqual(['GLM 5.3 Flash✓'])
     await click(ticked[0]!)
     await click(codex.querySelector<HTMLElement>('.extAgents-pickgo')!)
-    expect(acts).toEqual([['connect', 'codex-Mirasim', { model: 'glm-5.3-flash' }]])
+    expect(acts).toEqual([['connect', 'codex-Mira', { model: 'glm-5.3-flash' }]])
   })
 
   /* An agent whose handshake offered no model choices runs on its own default,
@@ -749,35 +749,35 @@ describe('the Mirasim family card', () => {
     install(members())
     await mount()
     await click(family())
-    const pm = pickNamed('claude-Mirasim').querySelector<HTMLButtonElement>('.extAgents-pm')!
+    const pm = pickNamed('claude-Mira').querySelector<HTMLButtonElement>('.extAgents-pm')!
     expect(pm.disabled).toBe(true)
     expect(pm.textContent).toBe('gui.agent.model_managed')
   })
 
-  /* The mark of an agent run through Mirasim is Mirasim's, with the agent's
+  /* The mark of an agent run through Mira is Mira's, with the agent's
      over it -- on its card, not in the picker, where the drawer is already
-     Mirasim's and the agent is what is being chosen. */
+     Mira's and the agent is what is being chosen. */
   it('draws a connected member s mark as the route with the agent over it', async () => {
-    install(members().map((m) => (m.name === 'codex-Mirasim' ? { ...m, configured: true, enabled: true } : m)))
+    install(members().map((m) => (m.name === 'codex-Mira' ? { ...m, configured: true, enabled: true } : m)))
     await mount()
-    const mark = rowNamed('codex-Mirasim').querySelector('.agent-mark')!
+    const mark = rowNamed('codex-Mira').querySelector('.agent-mark')!
     expect(mark.querySelector(':scope > img')!.getAttribute('src')).toBe('assets/agents/mirasim.svg')
     expect(mark.querySelector('.agent-mark-badge img')!.getAttribute('src')).toBe('assets/agents/codex-color.svg')
     await click(family())
-    const plain = pickNamed('claude-Mirasim').querySelector('.agent-mark')!
+    const plain = pickNamed('claude-Mira').querySelector('.agent-mark')!
     expect(plain.querySelector(':scope > img')!.getAttribute('src')).toBe('assets/agents/claudecode-color.svg')
     expect(plain.querySelector('.agent-mark-badge')).toBe(null)
   })
 
   it('never folds a member that is already on the roster', async () => {
     const all = members().map((m) =>
-      m.name === 'codex-Mirasim' ? { ...m, configured: true, enabled: true } : m,
+      m.name === 'codex-Mira' ? { ...m, configured: true, enabled: true } : m,
     )
     install(all)
     await mount()
-    expect(rowNamed('codex-Mirasim')).toBeTruthy()
+    expect(rowNamed('codex-Mira')).toBeTruthy()
     await click(family())
-    expect(picks().map((p) => p.querySelector('.extAgents-picknm')!.textContent)).not.toContain('codex-Mirasim')
+    expect(picks().map((p) => p.querySelector('.extAgents-picknm')!.textContent)).not.toContain('codex-Mira')
     expect(picks().length).toBe(8)
   })
 
@@ -785,7 +785,7 @@ describe('the Mirasim family card', () => {
     install([members()[0]!])
     await mount()
     expect(family()).toBeUndefined()
-    expect(rowNamed('claude-Mirasim')).toBeTruthy()
+    expect(rowNamed('claude-Mira')).toBeTruthy()
   })
 
   it('folds only the presets that share the prefix', async () => {
@@ -1008,7 +1008,7 @@ describe('connecting', () => {
       },
     })
     await mount()
-    /* Twenty-two and not the agent catalogue's thirty: the nine Mirasim presets
+    /* Twenty-two and not the agent catalogue's thirty: the nine Mira presets
        are one card while none of them has been opened out, so the skeleton has
        to draw one cell for them or the grid jumps by eight when the roster
        lands -- which is the whole reason this count is pinned. */
@@ -2347,7 +2347,7 @@ describe('the model pill', () => {
     expect(acts).toEqual([['model', 'claude_code', { model: 'v/sonnet' }]])
   })
 
-  /* An acp agent's menu moves without its launch config moving -- Mirasim adds
+  /* An acp agent's menu moves without its launch config moving -- Mira adds
      the reader's provider profiles to its catalog -- and the row carries only
      the menu its last handshake measured. Opening the picker is the reader
      looking, so that is when it is read again. */
@@ -2411,7 +2411,7 @@ describe('the model pill', () => {
     install([r], {
       refreshMenus: async () => ({
         ok: false,
-        detail: 'the Mirasim host is down',
+        detail: 'the Mira host is down',
         models: choices,
         effortChoices: [],
       }),
@@ -2423,7 +2423,7 @@ describe('the model pill', () => {
     await act(async () => {})
 
     expect(sheet()!.textContent).toContain(
-      'gui.agent.model_refresh_failed ' + JSON.stringify({ detail: 'the Mirasim host is down' }),
+      'gui.agent.model_refresh_failed ' + JSON.stringify({ detail: 'the Mira host is down' }),
     )
     await click(pill())
     expect(picker()!.textContent).toContain('Anthropic')

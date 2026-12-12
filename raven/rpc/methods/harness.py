@@ -4,9 +4,18 @@ import asyncio
 
 from loguru import logger
 
-from raven.ops import harness_coach, harness_control, harness_jobs, harness_rounds
+from raven.ops import harness_catalog, harness_coach, harness_control, harness_jobs, harness_rounds
 from raven.rpc.errors import InvalidParamsError
-from raven.rpc.models import HarnessInspectResult, HarnessControlParams, HarnessForkParams, HarnessCoachSendParams, HarnessListParams, HarnessStartParams, HarnessTryParams
+from raven.rpc.models import (
+    HarnessCoachSendParams,
+    HarnessControlParams,
+    HarnessDatasetParams,
+    HarnessForkParams,
+    HarnessInspectResult,
+    HarnessListParams,
+    HarnessStartParams,
+    HarnessTryParams,
+)
 
 
 def register_harness_methods(dispatcher, *, agent_loop_factory=None):
@@ -38,6 +47,13 @@ def register_harness_methods(dispatcher, *, agent_loop_factory=None):
             # The job is already running. Return its ID so chat.open can retry.
             logger.exception("Could not initialize the Coach session for run {}", record["id"])
         return result
+
+    async def download_dataset(params):
+        try:
+            request = HarnessDatasetParams.model_validate(params)
+            return await asyncio.to_thread(harness_catalog.download, request.id)
+        except (ValueError, OSError) as exc:
+            raise InvalidParamsError(str(exc)) from None
 
     async def list_runs(params):
         HarnessListParams.model_validate(params)
@@ -83,7 +99,9 @@ def register_harness_methods(dispatcher, *, agent_loop_factory=None):
     async def coach_send(params):
         try:
             request = HarnessCoachSendParams.model_validate(params)
-            return await harness_coach.send(request.id, request.kind, request.text, request.request_id, expected_round=request.expected_round)
+            return await harness_coach.send(
+                request.id, request.kind, request.text, request.request_id, expected_round=request.expected_round
+            )
         except ValueError as exc:
             raise InvalidParamsError(str(exc)) from None
 
@@ -124,9 +142,14 @@ def register_harness_methods(dispatcher, *, agent_loop_factory=None):
     async def fork(params):
         try:
             request = HarnessForkParams.model_validate(params)
-            return await asyncio.to_thread(launch_with_chat, session_manager(), parent=request.id,
-                                           start_round=request.round_index, max_rounds=request.max_rounds,
-                                           optimization_goal=request.optimization_goal)
+            return await asyncio.to_thread(
+                launch_with_chat,
+                session_manager(),
+                parent=request.id,
+                start_round=request.round_index,
+                max_rounds=request.max_rounds,
+                optimization_goal=request.optimization_goal,
+            )
         except ValueError as exc:
             raise InvalidParamsError(str(exc)) from None
 
@@ -157,6 +180,7 @@ def register_harness_methods(dispatcher, *, agent_loop_factory=None):
     dispatcher.register("harness.chat.open", open_chat)
     dispatcher.register("harness.coach.read", coach_read)
     dispatcher.register("harness.coach.send", coach_send)
+    dispatcher.register("harness.dataset.download", download_dataset)
     dispatcher.register("harness.list", list_runs)
     dispatcher.register("harness.start", start)
     dispatcher.register("harness.try", try_run)

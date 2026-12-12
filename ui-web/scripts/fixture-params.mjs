@@ -9,6 +9,10 @@
 
 /** One call per method. Anything not named here is called with `{}`. */
 export const PARAMS = {
+  'harness.run.control': { id: 'offline', action: 'after_round' },
+  'harness.chat.open': { id: 'offline' },
+  'harness.goal.preview': { model: 'offline', task: 'Check totals', goal: 'Check totals' },
+  'harness.dataset.download': { id: 'science_physics' },
   'system.hello': { client_version: '0.1.0', surface: 'page' },
   'config.get': { keys: ['language', 'permissions.mode'] },
   'config.set': { key: 'language', value: 'en' },

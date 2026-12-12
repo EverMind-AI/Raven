@@ -266,20 +266,22 @@ class GsmeArchive:
         # screen-pruned or vanilla-losing candidate never enters the archive.
         if not outcome.confirm_evals or outcome.score <= vanilla_train_mean:
             return
-        self.offer(CellElite(
-            cell=key,
-            node_id=node.node_id,
-            git_commit_sha=node.git_commit_sha,
-            score=outcome.score,
-            round_index=round_index,
-            why=why,
-            where=where,
-            credited=bool(outcome.paired and outcome.paired.credited_2sigma),
-            files=changed,
-            deletions=deleted,
-            focused_task_ids=tuple(getattr(cand, "focused_task_ids", None) or ()),
-            summary=str(getattr(cand, "summary", "") or "")[:300],
-        ))
+        self.offer(
+            CellElite(
+                cell=key,
+                node_id=node.node_id,
+                git_commit_sha=node.git_commit_sha,
+                score=outcome.score,
+                round_index=round_index,
+                why=why,
+                where=where,
+                credited=bool(outcome.paired and outcome.paired.credited_2sigma),
+                files=changed,
+                deletions=deleted,
+                focused_task_ids=tuple(getattr(cand, "focused_task_ids", None) or ()),
+                summary=str(getattr(cand, "summary", "") or "")[:300],
+            )
+        )
 
     def record_promotion(self, parent_id: str, node_id: str, cell: str, paths: tuple[str, ...]) -> None:
         """Extend a lineage after the host algorithm accepts a candidate."""
@@ -303,7 +305,11 @@ class GsmeArchive:
     # ---- recombination proposals -------------------------------------------
 
     def eligible_elites(
-        self, parent_id: str, *, limit: int | None = 1, allow_file_overlap: bool = False,
+        self,
+        parent_id: str,
+        *,
+        limit: int | None = 1,
+        allow_file_overlap: bool = False,
     ) -> list[CellElite]:
         """Elites worth stacking onto ``parent_id``, best score first.
 

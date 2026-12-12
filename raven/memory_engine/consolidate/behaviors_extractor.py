@@ -41,6 +41,7 @@ from raven.memory_engine.consolidate.behaviors import (
 from raven.observability.purpose import purpose as _llm_purpose
 from raven.session.manager import SessionManager
 from raven.session.refs import tool_result_view
+from raven.session.transcript import parse_transcript_record, transcript_records
 
 if TYPE_CHECKING:
     from raven.config.raven import BehaviorsExtractConfig
@@ -466,14 +467,13 @@ def _session_key_from_path(path: Path) -> str:
     ``SessionManager.key_from_path``.
     """
     try:
-        with path.open(encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
+        with path.open("rb") as f:
+            for index, line in enumerate(f):
+                if not line.strip():
                     continue
                 try:
-                    meta = json.loads(line)
-                except json.JSONDecodeError:
+                    meta = parse_transcript_record(line, first=index == 0)
+                except (UnicodeDecodeError, json.JSONDecodeError):
                     break
                 if isinstance(meta, dict) and meta.get("_type") == "metadata":
                     key = meta.get("key")
@@ -486,18 +486,18 @@ def _session_key_from_path(path: Path) -> str:
 
 
 def _load_session_messages(path: Path) -> list[dict[str, Any]]:
-    """Return non-metadata message lines as dicts. Skips malformed lines."""
+    """Return non-metadata message records as dicts.
+
+    The shared reader decides what damage is tolerated: an unterminated tail
+    that does not parse is dropped, and a terminated line that decodes but does
+    not parse as JSON is skipped. A terminated line that cannot be decoded is
+    not crash damage: the reader raises ``UnicodeDecodeError`` through this
+    function, which catches only ``OSError``.
+    """
     messages: list[dict[str, Any]] = []
     try:
-        with path.open(encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    data = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
+        with path.open("rb") as f:
+            for data in transcript_records(path, f):
                 if not isinstance(data, dict):
                     continue
                 if data.get("_type"):

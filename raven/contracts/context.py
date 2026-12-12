@@ -156,6 +156,8 @@ class Segment:
     - ``render`` — renders the part from a subset of ``items``, kept in their
       original order; returns ``""`` for an empty subset. ``None`` when the
       segment declares no items.
+    - ``runtime_notices`` — phase-A notices contributed to Runtime Context.
+    - ``prompt_snapshots`` — new phase-A prompt baselines to file by source name.
     """
 
     text: str = ""
@@ -163,6 +165,8 @@ class Segment:
     meta: dict[str, Any] = field(default_factory=dict)
     items: tuple[str, ...] = ()
     render: Callable[[tuple[str, ...]], str] | None = None
+    runtime_notices: tuple[str, ...] = ()
+    prompt_snapshots: dict[str, Any] = field(default_factory=dict)
 
 
 @runtime_checkable

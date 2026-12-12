@@ -35,8 +35,8 @@ beforeEach(() => {
 describe('the agent catalogue', () => {
   it('labels installed Rooks by origin even after a rename', () => {
     const r = row({ name: 'my inventory', preset: undefined, kind: 'cli', rook: true })
-    expect(shortOf(r)).toBe('gui.harness.rook_origin')
-    expect(byOf(r)).toBe('gui.harness.title')
+    expect(shortOf(r)).toBe('gui.agent.rook_origin')
+    expect(byOf(r)).toBe('gui.agent.by_raven_works')
     expect(shortOf({ ...r, name: 'appworld-example', rook: false })).toBe('')
   })
 
@@ -71,17 +71,17 @@ describe('the agent catalogue', () => {
     expect(byOf(row({ preset: 'grok' }))).toBe('xAI')
   })
 
-  it("credits a Mirasim row to its agent's maker and sends an absent one to Mirasim", () => {
-    const r = row({ name: 'Claude Code-Mirasim', preset: 'mirasim_claude' })
+  it("credits a Mira row to its agent's maker and sends an absent one to Mira", () => {
+    const r = row({ name: 'Claude Code-Mira', preset: 'mirasim_claude' })
     expect(shortOf(r)).toBe('gui.agent.short_mirasim')
     expect(byOf(r)).toBe('Anthropic')
-    expect(installOf(r)).toEqual({ site: 'mirasim.ai/download', cmd: undefined })
-    expect(byOf(row({ name: 'DSH-Mirasim', preset: 'mirasim_dsh' }))).toBe('DeepSeek')
+    expect(installOf(r)).toEqual({ site: 'mira.pro/download', cmd: undefined })
+    expect(byOf(row({ name: 'DSH-Mira', preset: 'mirasim_dsh' }))).toBe('DeepSeek')
   })
 
-  it('credits DSH to DeepSeek, who publish it, on its own row and through Mirasim alike', () => {
+  it('credits DSH to DeepSeek, who publish it, on its own row and through Mira alike', () => {
     expect(byOf(row({ name: 'DSH', preset: 'dsh' }))).toBe('DeepSeek')
-    expect(byOf(row({ name: 'DSH-Mirasim', preset: 'mirasim_dsh' }))).toBe(byOf(row({ name: 'DSH', preset: 'dsh' })))
+    expect(byOf(row({ name: 'DSH-Mira', preset: 'mirasim_dsh' }))).toBe(byOf(row({ name: 'DSH', preset: 'dsh' })))
   })
 
   it('tells a desktop-app reader that the CLI is a separate install', () => {

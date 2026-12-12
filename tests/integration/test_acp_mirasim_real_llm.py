@@ -1,19 +1,18 @@
-"""The Mirasim adapter against the Mirasim host running on this machine, with real model turns.
+"""The Mira adapter against the Mira host running on this machine, with real model turns.
 
-Run by hand: ``pytest tests/integration/test_acp_mirasim_real_llm.py -m integration -n 0``. Every
-turn names ``glm-5.3-flash``, the platform model, and checks that it ran on it: the agents' own
-defaults are premium models or the user's own keys. Only claude, codex, pi and zcode offer it, so
-those are the agents covered; they span Mirasim's three kinds of driver.
+Run by hand: ``uv run pytest tests/integration/test_acp_mirasim_real_llm.py -m integration -n 0``.
+Every turn selects ``glm-5.3-flash`` on Mira's platform route. The tests cover Claude Code,
+Codex, Pi and ZCode CLI, which span Mira's three kinds of driver.
 
 The host is the user's own. A run claims a directory of its own, ``slot-<n>`` under
 ``<tmp>/raven-mirasim-it``, by holding that slot's lock for as long as it runs, so runs side by
 side -- two terminals, or xdist workers -- never share one. Its conversations are deleted when
 their test ends, and a sweep before and after deletes whatever an earlier run left in its slot --
 matched on that exact directory, never a prefix -- so nothing outside it, a conversation another
-run holds included, is touched. The turns show in the Mirasim app while they run.
+run holds included, is touched. The turns show in the Mira app while they run.
 
 What a run leaves behind: the slot directories themselves, and the agents' own records of the
-turns, which deleting a Mirasim conversation does not remove -- Claude Code keeps its transcripts
+turns, which deleting a Mira conversation does not remove -- Claude Code keeps its transcripts
 and a ``memory/`` directory under ``~/.claude/projects/`` in a folder named after the slot's path.
 A run interrupted mid-test leaves its conversations until the next run that claims the slot.
 """
@@ -34,6 +33,7 @@ from typing import IO, Any
 
 import pytest
 
+from raven.acp.mirasim.catalog import PLATFORM_ROUTE, AgentCatalog
 from raven.acp.mirasim.host import HostConnection, HostUnavailableError, locate_host, mirasim_home
 from raven.acp.mirasim.server import MirasimAgent
 from raven.acp.mirasim.store import BindingStore
@@ -53,6 +53,23 @@ _RUN: dict[str, Path] = {}
 def workdir() -> Path:
     """The slot this run holds: every conversation it opens works there."""
     return _RUN["dir"]
+
+
+def platform_model(catalog: AgentCatalog) -> str:
+    """The value the menu offers for ``MODEL`` on Mira's platform route.
+
+    ``route_for`` answers where a value runs, and it answers for a route-prefixed
+    copy the menu has dropped as well: that is the route a session still holding
+    the copy continues on. Setting a model asks a different question -- the
+    helper requires a value ``offers_model`` names, so the live turn selects a
+    menu-offered model. Mira names a platform-only model by its bare id, so that
+    is tried first; the prefixed copy is the choice only where the menu offers
+    the model as the agent's own, with a platform copy beside it.
+    """
+    for choice in (MODEL, f"platform:{MODEL}"):
+        if catalog.offers_model(choice) and catalog.route_for(choice) == PLATFORM_ROUTE:
+            return choice
+    raise AssertionError(f"Mira's {catalog.label} offers no {MODEL} on the platform route")
 
 
 def _host_env() -> dict[str, str]:
@@ -161,7 +178,7 @@ def _slot() -> Iterator[Path]:
 @pytest.fixture(scope="module", autouse=True)
 def _live_host() -> Any:
     if not asyncio.run(_host_is_up()):
-        pytest.skip("no Mirasim host is running on this machine")
+        pytest.skip("no Mira host is running on this machine")
     with _slot() as directory:
         _RUN["dir"] = directory
         asyncio.run(_sweep(directory))
@@ -192,8 +209,9 @@ class Live:
     async def session(self) -> str:
         await self.ok("initialize", protocolVersion=1)
         sid = (await self.ok("session/new", cwd=str(workdir()), mcpServers=[]))["sessionId"]
-        await self.ok("session/set_config_option", sessionId=sid, configId="model", value=MODEL)
         self.opened.append(sid)
+        choice = platform_model(await self.agent.catalog())
+        await self.ok("session/set_config_option", sessionId=sid, configId="model", value=choice)
         return sid
 
     def updates(self, sid: str) -> list[dict[str, Any]]:
@@ -363,10 +381,9 @@ async def test_raven_dispatches_to_a_mirasim_preset(tmp_path: Path) -> None:
         agent="claude", store=BindingStore(tmp_path / "menus.json"), emit=lambda frame: None, locate=lambda: HOST
     )
     try:
-        offered = (await menus.catalog()).offers_model(MODEL)
+        choice = platform_model(await menus.catalog())
     finally:
         await menus.close()
-    assert offered, f"Mirasim's Claude Code offers no {MODEL}: the dispatch would run on its default"
     row = third_party_subagent_preset("mirasim_claude")
     cfg = ThirdPartyAcpSubagentConfig.model_validate(
         {**row, "env": {"RAVEN_HOME": str(tmp_path / "home"), **_host_env()}}
@@ -378,7 +395,7 @@ async def test_raven_dispatches_to_a_mirasim_preset(tmp_path: Path) -> None:
                 task_id="t1",
                 workspace=workdir(),
                 executor=None,
-                session_model=MODEL,
+                session_model=choice,
             ),
             TURN_S,
         )

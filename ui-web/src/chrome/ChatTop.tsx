@@ -44,6 +44,7 @@ import { useEffect, useSyncExternalStore } from 'react'
 
 import { Icon } from '../components/Icon'
 import { RavenMark } from '../components/RavenMark'
+import * as composer from '../features/composer/store'
 import { DeskFollowToggle } from '../features/desk/DeskSurface'
 import * as exportWizard from '../features/export/store'
 import { RunChatStatus } from '../features/harness/RunChatStatus'
@@ -236,7 +237,7 @@ export function ChatTop(): JSX.Element {
       >
         <Header />
       </div>
-      {!parked && <RunChatStatus />}
+      {!parked && <RunChatStatus composer={composer} />}
       <div className="scroll" id="scroll" data-parked={parked ? '' : undefined}><Scroll /></div>
       {parked ? null : <Banner floating />}
       {/* The trajectory island's box, handed over empty (features/trajectory/manifest.ts). */}

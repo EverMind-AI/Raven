@@ -1,8 +1,9 @@
-# SpreadsheetBench V1 Verified comparison arm B. Review before launching.
+# SpreadsheetBench V1 Verified comparison arm B.
 repo_root: ../..
 # The workbook backend materializes H0 from this parent and the checked-out harness assets.
 # Expected H0 for this comparison: b0580bd4e60aa750540363bc3c35d04c0a1ba020.
 base_sha: c93d7cce73d5c3e0795e30b59490e39704244fbf
+workbook_base_sha: b0580bd4e60aa750540363bc3c35d04c0a1ba020
 work_dir: ../../work/spreadsheetbench_verified_compare/caho
 
 subject:
@@ -10,7 +11,7 @@ subject:
   # Same deterministic 298/100 split and exclusions as arm A.
   dataset: ../../datasets/spreadsheetbench/hf-KAKA22-SpreadsheetBench/spreadsheetbench_verified_400.tar.gz
   metric: spreadsheet_cells
-  image: sha256:cf75fb4a1929abd8466f378fe1cc372a69d567759355b6f1ac2bb2a31e8ea393
+  image: sha256:69af9ec243990864484af2101a43d39c5b7148d8dc1e693086bc8cbc8ceccded
   runtime_config: ../../state/appworld_subject_deepseek_flash.json
   conc: 4
   task_timeout_s: 600

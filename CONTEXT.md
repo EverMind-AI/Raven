@@ -118,7 +118,7 @@ different things: a new way to produce, or a new rule for adjudicating what the 
 Frozen per Session: the tool array is the prompt-cache prefix, so the set a session
 assembles with does not move between its model calls or between its turns. It is
 captured on the session's first assembly and recaptured only at a refresh point -- a
-new session, a compaction (cashed by the next assembly), a `/clear`, or a release.
+new session, a Prompt Baseline refresh after compaction, a `/clear`, or a release.
 Availability is judged at each refresh point: a tool the operator's switches have off,
 or whose credential or selected base is missing, does not enter the array then. A switch
 flipped after capture changes availability, not the array, and is reported in the
@@ -317,10 +317,10 @@ catalogue's default) is offered to every sub-agent that session dispatches whose
 advertised a mode menu, as the effort level to run it at. An agent that advertises no modes
 is offered no tier and runs on its own default (`TierDecline.NO_SHARED_RUNG`), and its
 instances take no mode override: `subagents.instance.set_mode` refuses, naming the empty
-menu. The Mirasim adapter is such an agent: it advertises its effort rungs as a
+menu. The Mira adapter is such an agent: it advertises its effort rungs as a
 `thought_level` config option rather than as session modes, so once its capability snapshot
-is measured the tier does not reach a Mirasim agent, and a Mirasim turn runs on the
-**Row Effort**, else on Mirasim's own default. `clamp_tier` (`agent/subagent/mode_tiers.py`) is the clamp that lands
+is measured the tier does not reach a Mira agent, and a Mira turn runs on the
+**Row Effort**, else on Mira's own default. `clamp_tier` (`agent/subagent/mode_tiers.py`) is the clamp that lands
 it on one sub-agent: the nearest rung at or below on that agent's own probed menu, or
 `None` -- leave the agent on its own default -- in three cases. A tier outside the ladder
 (another vocabulary, "nearest" undefined); a menu sharing no rung with it at all; and a menu
@@ -351,7 +351,7 @@ draws the control.
 The reasoning effort an operator sets on one acp row, sent to every session that row's
 dispatches open; a spawn, a direct chat and a DAG node all resolve it through
 `session_effort_for`. It travels on the channel the agent advertises effort on: its
-`thought_level` config option (OpenCode 1.19.4, the Mirasim adapter), or, on an agent whose
+`thought_level` config option (OpenCode 1.19.4, the Mira adapter), or, on an agent whose
 mode menu is made only of level names with at least one besides `default` and `none` (Pi,
 Grok, Kimi, DSH; `mode_efforts`), `session/set_mode`, where it is sent in place of the
 **Session Tier** and so outranks it. On that
@@ -1789,9 +1789,20 @@ re-summarises it.
 _Avoid_: confusing it with the in-turn head summary (`agent/window`), which is
 written mid-turn for the working transcript and is never filed.
 
+**History Window** (`context_engine/history/compacting/window.py`):
+The current model-facing history, including the standing History Checkpoint
+and the messages retained around it. After a turn's session log is saved,
+Raven updates `history_window.sqlite` in the session's metadata directory
+with the projected rows, their source ordinals, and the last aligned request
+prefix. A later turn loads these rows for the same Session Revision and
+projects any new or changed rows against the current budget. The original
+JSONL messages still serve transcript readers and Source Refs. A request
+prefix saved with compatible system instructions and tools can also be used
+for the next summarising call, including after a restart.
+
 **Runtime Context** (`context_engine/runtime_context.py`, `segments/render.py:build_runtime_context`):
 The block each turn's user message opens with: the current time, the chat id, and
-any tool or session notices. The channel tag and the surface usually hold for the whole
+any tool, agent roster, or session notices. The channel tag and the surface usually hold for the whole
 conversation, so they close the system prompt instead, under `# This Conversation`
 (`segments/render.py:build_conversation_context`), which writes them only when they are
 names (`spine.message.SOURCE_NAME_RE`), and `turn.send` refuses any other channel; that
@@ -1809,6 +1820,21 @@ differs from what the replayed blocks already say, a plugin no longer noted gets
 line, and a compaction that takes the blocks out has them told again; an overflow reclaim,
 which trims the history after the question was built, puts what it took back into the
 question's block.
+
+**Prompt Baseline** (`context_engine/prompt_baseline.py`):
+A captured input to the prompt prefix. The tool array and the agent roster in
+Delegation share a refresh record filed on the user row of a compaction turn.
+The next assembly reads that record before building the prefix. Undoing the
+turn that filed it can recapture the tool array. Until a refresh,
+sources describe live changes through Runtime Context. Context segments may
+file a baseline by source name, while the tool registry keeps its captured
+array in memory. Dispatch continues to check live availability and turn-level
+restrictions. A baseline records the durable compaction generation it was
+captured at together with the session revision scope it was captured in, so a
+compaction committed before its turn row was filed is recovered on the next
+assembly instead of leaving the prefix on the old baseline, and a generation
+counted again in a new scope after an undo is not mistaken for one the new
+scope already recorded.
 
 **Wire Content** (`context_engine/runtime_context.py`, fields `wire_content` / `wire_after`):
 The form a row was sent in, filed beside the display form when the two differ. `content`
@@ -3744,15 +3770,16 @@ never fetched; its preset names the bare executable (`opencode acp`, `hermes acp
 build that answers is the one the user installed, at the version they chose, holding the login
 they already granted. `SHIM_LAUNCHED_PRESETS` declares that split per preset and a test holds
 every acp command to it. A **bundled shim** (`BUNDLED_SHIM_PRESETS`) is one Raven ships rather
-than fetches: `raven.acp.mirasim` serves an agent Mirasim runs, as one more client of the
-Mirasim host running on the machine (its WebSocket protocol), launched on Raven's own
+than fetches: `raven.acp.mirasim` serves an agent Mira runs, as one more client of the
+Mira host running on the machine (its WebSocket protocol), launched on Raven's own
 interpreter (`{PYTHON}`, expanded when the preset is read), so there is no pin; and its probe asks
-after Mirasim itself rather than an executable (`mirasim_presets.presence`: a host that answers -- the
-desktop port behind a token that is not blank, or the socket of a server run here over ssh -- else the
-launcher Mirasim writes under its home, `mirasim` on the login PATH or a server installed here over ssh,
-Mirasim putting its CLI on no PATH; a file a dead host left behind, token or socket, is an install and
-not a host), since the adapter runs none -- a row with Mirasim installed but not running says to open
-the app, or to let the app on another computer reach this one again.
+after Mira itself rather than an executable (`mirasim_presets.presence`: a host to reach -- one
+named in `RAVEN_MIRASIM_HOST` (answered `running` without a reachability check), a loopback port
+whose non-blank token file is there and where something listens, or the socket of a server run
+here over SSH that accepts a connection -- else the launcher Mira writes under its state
+directory, `mirasim` on the login PATH, an SSH-installed server, or token files a stopped host left
+behind). When Mira is installed and its host is stopped, the row tells users to open the app, start
+`mirasim serve`, or reconnect from the app on another computer.
 _Avoid_: inferring it from the command shape. An agent whose own CLI happens to ship on npm
 (`opencode-ai`) is not a shim, and fetching it would run a second copy beside the user's
 install and report the agent as present on a machine that does not have it - `_probe_acp`

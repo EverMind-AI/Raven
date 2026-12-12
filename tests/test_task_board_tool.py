@@ -84,11 +84,13 @@ def test_every_list_an_entry_carries_is_typed(sessions):
     assert properties["groups"]["items"]["properties"]["questions"] == strings
 
 
-def test_the_description_keeps_the_model_off_update(sessions):
+def test_the_description_reserves_update_and_carry_for_the_post_turn(sessions):
     # A live glm-5.3-flash turn called update mid-turn when the description only
     # said the board was kept for it; the refusal cost an iteration and the reply
     # then claimed the board was updated.
-    assert "never call action=update" in _tool(sessions).description
+    description = _tool(sessions).description
+    assert "During the conversation, use action=recall." in description
+    assert "Use action=update or action=carry only when the host's post-turn instruction" in description
 
 
 def test_the_description_says_recall_lists_the_questions_still_open(sessions):

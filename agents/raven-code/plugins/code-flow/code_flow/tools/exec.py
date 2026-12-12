@@ -70,8 +70,10 @@ from raven.sandbox.interfaces import ExecResult
 DEFAULT_TIMEOUT = 120
 DEFAULT_MAX_TIMEOUT = 600
 #: Seconds a command must leave inside the turn's clock for the turn to finish.
-#: The loop checks the deadline between iterations, so this is the room the last
-#: call and the wrap-up need after the command returns.
+#: The loop checks the turn's own deadline between iterations, so this is the
+#: room the last call and the wrap-up need after the command returns. A one-shot
+#: budget also cuts a running tool at its phase deadline; the reserve keeps the
+#: command ending on its own terms before that backstop, with its output.
 DEADLINE_RESERVE_SECONDS = 20
 MAX_OUTPUT = 30_000
 #: Where an oversized output is saved whole, under Agent home.
@@ -562,10 +564,12 @@ class CodeExecTool(ExecTool):
     def _bounded_timeout(self, timeout: int | None) -> int:
         """The seconds this command may run: the request, the ceiling, and the turn's clock.
 
-        The loop reads its deadline between iterations, never mid-call, so a
-        command allowed to run past it spends the overrun after the turn was
-        supposed to stop. The reserve is what the turn still needs to answer.
-        The five-second floor gives a nearly expired turn one short command
+        The loop reads the turn's own deadline between iterations, so a command
+        allowed to run past it spends the overrun after the turn was supposed to
+        stop. A one-shot budget is the exception: its phase deadline also cuts a
+        running tool, so this bounded timeout is the graceful exit that keeps
+        the command's output, and the reserve is what the turn still needs to
+        answer. The five-second floor gives a nearly expired turn one short command
         instead of nothing, but it may not exceed what is actually left: a
         floor above zero is still a promise the clock does not keep. Zero
         therefore means the turn cannot start a command at all.

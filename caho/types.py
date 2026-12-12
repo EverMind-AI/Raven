@@ -156,6 +156,7 @@ class ExecutionTrace:
     schema_version: int = TRACE_SCHEMA_VERSION
     activation_source: Optional[str] = None
     activated: Optional[bool] = None
+    activation_labels: list[str] = field(default_factory=list)
 
     @property
     def token_cost(self) -> int:
@@ -191,6 +192,7 @@ class ExecutionTrace:
             "schema_version": self.schema_version,
             "activation_source": self.activation_source,
             "activated": self.activated,
+            **({"activation_labels": self.activation_labels} if self.activation_labels else {}),
         }
 
     @classmethod
@@ -221,6 +223,7 @@ class ExecutionTrace:
             schema_version=int(data.get("schema_version", 1)),
             activation_source=data.get("activation_source"),
             activated=data.get("activated"),
+            activation_labels=list(data.get("activation_labels") or []),
         )
 
 

@@ -1,0 +1,47 @@
+{
+  "source_sha256": "74239643ce828d18a106874f61bdd1675923140dde6394d32c740104bec2777d",
+  "source_revision": "5f5f92db129a26aa1d1c94608f88eb7ed9922539",
+  "manual": "Solve the physics question. One or several options may be correct. Evaluate each option independently using the relevant physical principles. Check for negations, assumptions, and units before returning the complete set of correct option letters.",
+  "output_contract": "Return only the final option letter(s) from A-D, in alphabetical order.",
+  "split_row_numbers": {
+    "development": [
+      1,
+      8,
+      9,
+      16,
+      24,
+      26,
+      47,
+      81,
+      85,
+      87,
+      92,
+      100,
+      115,
+      123
+    ],
+    "heldout": [
+      5,
+      6,
+      32,
+      36,
+      37,
+      40,
+      46,
+      50,
+      58,
+      59,
+      68,
+      69,
+      79,
+      86,
+      89,
+      91,
+      93,
+      97,
+      106,
+      111,
+      118
+    ]
+  }
+}

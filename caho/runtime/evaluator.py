@@ -28,9 +28,12 @@ def _write_trace(out_path: Path, trace: ExecutionTrace) -> None:
     os.replace(tmp, out_path)
 
 
-def _cache_matches(cached: ExecutionTrace, *, commit_sha: str, item: dict[str, Any]) -> bool:
+def _cache_matches(
+    cached: ExecutionTrace, *, commit_sha: str, item: dict[str, Any], allow_failed: bool = False,
+) -> bool:
     """Return True only when a cached trace matches this exact commit, task, mode, seed, and perturbation."""
-    if cached.infra_error is not None or cached.harness_violation is not None:
+    failed = cached.infra_error is not None or cached.harness_violation is not None
+    if failed and not allow_failed:
         return False
     if cached.schema_version != TRACE_SCHEMA_VERSION:
         return False
@@ -44,7 +47,7 @@ def _cache_matches(cached: ExecutionTrace, *, commit_sha: str, item: dict[str, A
         return False
     if cached.fork_step_idx != item.get("target_step_idx"):
         return False
-    if item.get("activation_source") and (
+    if not failed and item.get("activation_source") and (
         cached.activation_source != item["activation_source"] or cached.activated is None
     ):
         return False
@@ -52,6 +55,16 @@ def _cache_matches(cached: ExecutionTrace, *, commit_sha: str, item: dict[str, A
     expected_raw = item.get("perturbation")
     expected_pert = expected_raw.to_dict() if isinstance(expected_raw, PerturbationSpec) else expected_raw
     return cached_pert == expected_pert
+
+
+def read_cached_trace(
+    path: Path, *, commit_sha: str, item: dict[str, Any], allow_failed: bool = False,
+) -> ExecutionTrace | None:
+    try:
+        trace = ExecutionTrace.from_dict(json.loads(path.read_text(encoding="utf-8")))
+        return trace if _cache_matches(trace, commit_sha=commit_sha, item=item, allow_failed=allow_failed) else None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
+        return None
 
 
 def _beacon_fired(directory: Path, source: str) -> bool:
@@ -367,14 +380,11 @@ class AppWorldEvaluator:
         for idx, item in enumerate(items):
             tag = str(item.get("tag") or f"{item['task_id']}_{idx}")
             out_path = out_dir / f"{tag}.json"
-            if reuse_existing and out_path.is_file():
-                try:
-                    cached = ExecutionTrace.from_dict(json.loads(out_path.read_text(encoding="utf-8")))
-                    if _cache_matches(cached, commit_sha=commit_sha, item=item):
-                        results[idx] = cached
-                        continue
-                except Exception:
-                    pass
+            if reuse_existing:
+                cached = read_cached_trace(out_path, commit_sha=commit_sha, item=item)
+                if cached is not None:
+                    results[idx] = cached
+                    continue
             todo.append((idx, item, out_path))
 
         report = getattr(self, "batch_progress", None)

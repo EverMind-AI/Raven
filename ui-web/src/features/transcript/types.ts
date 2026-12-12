@@ -62,6 +62,8 @@ export interface SubagentStatusLike {
   tool_call_id?: string | null
 }
 
+export type AskUserOutcome = 'unanswered' | 'timed_out' | 'partial'
+
 export interface CallData {
   v: number
   id: number
@@ -77,6 +79,7 @@ export interface CallData {
   ok: boolean
   ms: number
   res: string
+  askUserOutcome?: AskUserOutcome
   truncated: boolean
   hunk: Hunk | null
   open: boolean
@@ -390,7 +393,10 @@ export interface Lane {
 /* What a caller gets back from newStep()/tool(): a handle that drives the
    store, so the session pipeline never touches the DOM. */
 export interface CallHandle {
-  done(ok: boolean, res: unknown, ms: number, diff?: string | string[] | null, truncated?: boolean): void
+  done(
+    ok: boolean, res: unknown, ms: number, diff?: string | string[] | null, truncated?: boolean,
+    metadata?: Record<string, unknown> | null,
+  ): void
   /* The run a restored spawn call started, from the `spawn_task_id` the server
      stamped on its result row. A live card learns its run from
      `subagent.status`; a restored one saw none of those frames, and this is the

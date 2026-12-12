@@ -518,6 +518,49 @@ describe('the model picker, closing', () => {
     expect(pick()).toBeNull()
   })
 
+  it('keeps a reopened picker when an older exit settles late', async () => {
+    install()
+    mount()
+    openIt()
+    expect(pick()!.hasAttribute('inert')).toBe(false)
+    const settle: Array<() => void> = []
+    ;(pick() as HTMLElement).getAnimations = (() => {
+      let done!: () => void
+      const finished = new Promise<void>((resolve) => { done = resolve })
+      settle.push(done)
+      return [
+        { transitionProperty: 'transform', finished },
+        { transitionProperty: 'opacity', finished },
+      ] as unknown as Animation[]
+    }) as Element['getAnimations']
+
+    act(() => store.close())
+    expect(pick(), 'the closed picker waits for its exit').not.toBeNull()
+    expect(pick()!.hasAttribute('inert'), 'the exiting picker leaves the tab order').toBe(true)
+    expect(settle).toHaveLength(1)
+
+    openIt()
+    expect(pick()!.hasAttribute('inert')).toBe(false)
+    act(() => store.close())
+    expect(pick()!.hasAttribute('inert')).toBe(true)
+    expect(settle).toHaveLength(2)
+
+    await act(async () => { settle[0]!() })
+    expect(pick(), 'the first exit settling must not unmount the second').not.toBeNull()
+
+    await act(async () => { settle[1]!() })
+    expect(pick()).toBeNull()
+  })
+
+  it('removes the picker at once when its close has no transition', () => {
+    install()
+    mount()
+    openIt()
+    ;(pick() as HTMLElement).getAnimations = (() => []) as Element['getAnimations']
+    act(() => store.close())
+    expect(pick()).toBeNull()
+  })
+
   it('stays open when the scroll comes from inside the panel, though the row shifts with it', () => {
     install()
     mount()
@@ -1081,6 +1124,7 @@ describe('the model picker, to a screen reader', () => {
     mount()
     act(() => { store.open(undefined, undefined, undefined, { kind: 'text', title: 'Planner model' }) })
     expect(pick()!.getAttribute('aria-label')).toBe('Planner model')
+    expect(pick()!.dataset.positioned).toBe('true')
   })
 
   it('states the current model as the checked one of a set', () => {

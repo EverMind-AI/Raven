@@ -1,4 +1,5 @@
 """Apply a retained round to a fresh input, independently of generation history."""
+
 from __future__ import annotations
 
 import asyncio
@@ -56,7 +57,11 @@ def start(id, request_id, round_index, task, files, compare):
                 raise ValueError("Supply a new task or upload a new sample.")
             task = task or record["goal"]
         else:
-            if files or not re.fullmatch(r"[a-f0-9]{7}_[0-9]+", task) or not (jobs.environment() / "data/tasks" / task).is_dir():
+            if (
+                files
+                or not re.fullmatch(r"[a-f0-9]{7}_[0-9]+", task)
+                or not (jobs.environment() / "data/tasks" / task).is_dir()
+            ):
                 raise ValueError("Enter an installed AppWorld task ID.")
             if task in record["train"] + record["dev"]:
                 raise ValueError("Choose a task outside this run's training and held-out sets.")
@@ -69,16 +74,30 @@ def start(id, request_id, round_index, task, files, compare):
         try:
             if files:
                 dataset.snapshot_uploads(Path(load_config().workspace_path), files, sample / "inputs")
-            row = dict(id=request_id, phase="running", created=time.time(), round_index=round_index,
-                       version=selected["report"]["version"], task=task, files=[Path(f).name for f in files],
-                       compare=compare, model=jobs.role_models(record)[1])
+            row = dict(
+                id=request_id,
+                phase="running",
+                created=time.time(),
+                round_index=round_index,
+                version=selected["report"]["version"],
+                task=task,
+                files=[Path(f).name for f in files],
+                compare=compare,
+                model=jobs.role_models(record)[1],
+            )
             with (sample / "worker.lock").open("a") as worker_lock:
                 fcntl.flock(worker_lock, fcntl.LOCK_EX)
                 jobs.write(sample / "result.json", row)
-                subprocess.Popen([sys.executable, "-m", __name__, id, request_id], cwd=jobs.ROOT,
-                                 env={**os.environ, "RAVEN_HARNESS_RUNS": str(directory.parent)},
-                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                 start_new_session=True, pass_fds=(lock.fileno(), worker_lock.fileno()))
+                subprocess.Popen(
+                    [sys.executable, "-m", __name__, id, request_id],
+                    cwd=jobs.ROOT,
+                    env={**os.environ, "RAVEN_HARNESS_RUNS": str(directory.parent)},
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                    pass_fds=(lock.fileno(), worker_lock.fileno()),
+                )
         except Exception:
             shutil.rmtree(sample)
             raise
@@ -91,14 +110,21 @@ def execute(directory, sample):
     path = sample / "result.json"
     row = rounds.load(path)
     record = rounds.load(directory / "job.json")
+
     def run(baseline):
         saved = rounds.selected(directory, record, row["round_index"])
         if record.get("dataset") == "files":
             seed = rounds.load(directory / "seed.json", {})
             instructions = seed.get("instructions", "Complete the user's task.") if baseline else saved["instructions"]
             reader = dataset.read_inputs(sample) if row["files"] else dataset.DatasetReader({})
-            return asyncio.run(dataset.run_model(row["model"], instructions, row["task"], reader,
-                                                 tool_iterations=record.get("tool_iterations")))
+            task = row["task"]
+            if record.get("physics_mcq") or record.get("catalog_dataset"):
+                task += "\n" + rounds.load(directory / "physics/protocol.json")["output_contract"]
+            return asyncio.run(
+                dataset.run_model(
+                    row["model"], instructions, task, reader, tool_iterations=record.get("tool_iterations")
+                )
+            )
         sha = record["base"] if baseline else saved["sha"]
         with tempfile.TemporaryDirectory(dir=sample) as tmp:
             stage = Path(tmp)
@@ -106,10 +132,12 @@ def execute(directory, sample):
             digest = record["sha256"] if archive.parent == directory else jobs.package(stage, record, sha)
             trial = dict(record, sha256=digest)
             subject = directory / "subject.json"
-            jobs.try_package(stage, trial, task=row["task"], archive=archive, subject=subject if subject.exists() else None)
+            jobs.try_package(
+                stage, trial, task=row["task"], archive=archive, subject=subject if subject.exists() else None
+            )
             return str(trial["trial"]["passed"]).lower()
 
-    for key in (["output", "baseline"] if row["compare"] else ["output"]):
+    for key in ["output", "baseline"] if row["compare"] else ["output"]:
         try:
             row[key] = run(key == "baseline")
         except Exception as exc:

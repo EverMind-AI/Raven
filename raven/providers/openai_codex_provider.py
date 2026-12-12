@@ -215,7 +215,7 @@ async def _request_codex(
             return await _consume_sse(response, idle_timeout or timeout, usage_sink=usage_sink, first_byte=first_byte)
 
 
-def _convert_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _convert_tools(tools: list[dict[str, Any]], *, default_strict: bool | None = None) -> list[dict[str, Any]]:
     """Convert OpenAI function-calling schema to Codex flat format."""
     converted: list[dict[str, Any]] = []
     for tool in tools:
@@ -224,14 +224,16 @@ def _convert_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if not name:
             continue
         params = fn.get("parameters") or {}
-        converted.append(
-            {
-                "type": "function",
-                "name": name,
-                "description": fn.get("description") or "",
-                "parameters": params if isinstance(params, dict) else {},
-            }
-        )
+        entry: dict[str, Any] = {
+            "type": "function",
+            "name": name,
+            "description": fn.get("description") or "",
+            "parameters": params if isinstance(params, dict) else {},
+        }
+        if default_strict is not None:
+            strict = fn.get("strict")
+            entry["strict"] = strict if isinstance(strict, bool) else default_strict
+        converted.append(entry)
     return converted
 
 

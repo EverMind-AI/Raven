@@ -908,10 +908,42 @@ export const slashDesc = (x: SlashCmd): string => source().slashHelp(x.id)
 
 function popOpen(on: boolean): void {
   const pop = el('slashPop')
-  if (pop) pop.dataset.open = String(on)
+  if (!pop) return
+  pop.dataset.open = String(on)
+  /* `inert` in the same write as the flag: the rows outlive the close for the
+     exit transition, and until then they must already be out of the tab order
+     (the same commit the plus, workdir and permission popovers make). */
+  if (on) pop.removeAttribute('inert')
+  else pop.setAttribute('inert', '')
 }
 
 export const slashIsOpen = (): boolean => get().slashOpen
+
+/* The palette is still on screen for `.pop`'s exit transition after `data-open`
+   goes false, and clearing the rows in the same task left that frame an empty
+   shell. The transition's own length decides how long they outlive the flag,
+   because the dev motion panel's `--speed` scales it; 150ms is page.css's
+   `--exit` at 1x and stays the fallback when no transition is readable. */
+const SLASH_EXIT_MS = 150
+let slashExit: ReturnType<typeof setTimeout> | null = null
+
+function timeMs(value: string): number {
+  const n = Number.parseFloat(value)
+  if (!Number.isFinite(n)) return 0
+  return value.trim().endsWith('ms') ? n : n * 1000
+}
+
+function slashExitMs(pop: HTMLElement): number {
+  const css = getComputedStyle(pop)
+  const durations = (css.transitionDuration || '').split(',').map(timeMs)
+  const delays = (css.transitionDelay || '').split(',').map(timeMs)
+  let longest = 0
+  durations.forEach((duration, i) => {
+    const total = duration + (delays[i % delays.length] || 0)
+    if (total > longest) longest = total
+  })
+  return longest || SLASH_EXIT_MS
+}
 
 export function drawSlash(term: string): void {
   const q = term.slice(1).toLowerCase()
@@ -922,13 +954,21 @@ export function drawSlash(term: string): void {
     closeSlash()
     return
   }
+  if (slashExit) { clearTimeout(slashExit); slashExit = null }
   popOpen(true)
   set({ slashRows: rows, slashSel: 0, slashOpen: true })
 }
 
 export function closeSlash(): void {
   popOpen(false)
-  if (get().slashOpen || get().slashRows.length) set({ slashOpen: false, slashRows: [] })
+  if (!get().slashOpen) return
+  set({ slashOpen: false })
+  if (slashExit) clearTimeout(slashExit)
+  const pop = el('slashPop')
+  slashExit = setTimeout(() => {
+    slashExit = null
+    set({ slashRows: [] })
+  }, pop ? slashExitMs(pop) : SLASH_EXIT_MS)
 }
 
 export function moveSlash(d: number): void {
@@ -1132,10 +1172,12 @@ export function fieldKeydown(e: KeyboardEvent): void {
 export function _resetForTests(): void {
   if (liveTick) clearInterval(liveTick)
   if (draftTick) clearTimeout(draftTick)
+  if (slashExit) clearTimeout(slashExit)
   liveTick = null
   liveT0 = 0
   draftOwner = null
   draftTick = null
+  slashExit = null
   manualHeight = null
   jumpReset()
   trays.clear()

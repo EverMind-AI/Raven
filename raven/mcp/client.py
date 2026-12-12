@@ -54,6 +54,8 @@ class MCPToolWrapper(Tool):
         self._description = tool_def.description or tool_def.name
         self._parameters = tool_def.input_schema or {"type": "object", "properties": {}}
         self._tool_timeout = tool_timeout
+        # Let the MCP call's own deadline expire before the registry backstop.
+        self.timeout_seconds = float(tool_timeout) + 5
 
     @property
     def name(self) -> str:

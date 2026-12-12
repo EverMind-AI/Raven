@@ -314,7 +314,7 @@ export function SearchDialog(): JSX.Element {
   }
 
   return (
-    <div className="veil" id="findVeil" ref={veil} data-open={s.open ? 'true' : 'false'}>
+    <div className="veil" id="findVeil" ref={veil} data-open={s.open ? 'true' : 'false'} inert={!s.open}>
       <div className="chrome-find-card" role="dialog" aria-modal="true" aria-label={lang.attr('gui.search_sessions')} onKeyDown={onTab}>
         <div className="chrome-find-field">
           <span className="chrome-find-ic"><Icon icon={Search01Icon} size={16} /></span>

@@ -834,6 +834,7 @@ class Sandbox:
         env: dict[str, str],
         timeout: float = 420.0,
         cwd: Optional[Path] = None,
+        on_spawn=None,
     ) -> tuple[Optional[int], str, str, bool]:
         """Run an external editor subprocess inside the worktree under the subject-checkout guard.
 
@@ -861,6 +862,8 @@ class Sandbox:
                 start_new_session=(os.name == "posix"),
                 env=clean_env,
             )
+            if on_spawn is not None:
+                on_spawn(proc.pid)
             try:
                 out, err = proc.communicate(timeout=timeout if timeout and timeout > 0 else None)
             except subprocess.TimeoutExpired:

@@ -95,13 +95,16 @@ def _elsewhere(query: str) -> str:
     if not query:
         return ""
     try:
-        from raven.agent.subagent.presets import third_party_subagent_presets
+        from raven.agent.subagent.mirasim_presets import MIRASIM_LEGACY_NAMES
+        from raven.agent.subagent.presets import THIRD_PARTY_SUBAGENT_PRESET_ALIASES, third_party_subagent_presets
 
         for preset in third_party_subagent_presets():
-            if _same(query, preset.get("preset"), preset.get("name")):
+            key = preset.get("preset")
+            legacy = MIRASIM_LEGACY_NAMES.get(key)
+            if _same(query, key, preset.get("name"), legacy, *THIRD_PARTY_SUBAGENT_PRESET_ALIASES.get(key, ())):
                 return (
                     f"{preset.get('name')} is an agent Raven can dispatch work to, not a plugin: connect it with "
-                    f'raven_config add subagents {{"preset": "{preset.get("preset")}"}}. There is nothing more '
+                    f'raven_config add subagents {{"preset": "{key}"}}. There is nothing more '
                     "to check here for it; the plugin list does not hold agents."
                 )
         from raven.config.update_channels import channel_names

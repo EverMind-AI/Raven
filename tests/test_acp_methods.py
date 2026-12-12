@@ -915,6 +915,20 @@ class TestSessionDelete:
         assert response["result"] == {}
         assert heard == [("acp:observed", True)]
 
+    async def test_a_transcript_the_store_kept_is_reported_as_an_error(self, rig, monkeypatch):
+        """A cache row that could not be erased keeps the session, so an empty
+        success would tell the client a conversation it can still open is gone."""
+        session = rig.engine.sessions.get_or_create("acp:kept")
+        session.add_message("user", "hi")
+        rig.engine.sessions.save(session)
+        monkeypatch.setattr(rig.engine.sessions, "delete", lambda key: False)
+        await rig.handshake()
+
+        response = await rig.call("session/delete", {"sessionId": "acp:kept"})
+
+        assert response["error"]["code"] == protocol.INTERNAL_ERROR
+        assert rig.engine.sessions.exists("acp:kept") is True
+
 
 class TestSessionInfoUpdate:
     async def test_a_change_of_title_is_announced_after_the_turn(self, rig):

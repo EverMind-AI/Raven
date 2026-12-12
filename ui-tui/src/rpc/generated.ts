@@ -132,6 +132,7 @@ export type TasksIgnoreQuestionResult = TasksBoardDelta | TasksBoardSnapshot;
  * via the `definition` "BrowserTab".
  */
 export interface BrowserTab {
+  id?: number;
   index: number;
   url: string;
   title: string;
@@ -1104,6 +1105,15 @@ export interface McpToolInfo {
   parameters: {
     [k: string]: JsonValue;
   };
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "SkillListRow".
+ */
+export interface SkillListRow {
+  name: string;
+  source: string;
+  blocked: boolean;
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
@@ -3972,6 +3982,8 @@ export interface HarnessRun {
   previous_attempt?: string;
   evaluation?: HarnessEvaluationSettings;
   installed_agent?: string;
+  physics_mcq?: boolean;
+  catalog_dataset?: string;
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
@@ -4112,6 +4124,21 @@ export interface HarnessSample {
   round_index: number;
   created: number;
   compare: boolean;
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "HarnessDataset".
+ *
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "HarnessDatasetDownloadResult".
+ */
+export interface HarnessDataset {
+  id: string;
+  filename: string;
+  bytes: number;
+  development: number;
+  heldout: number;
+  ready: boolean;
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
@@ -4655,6 +4682,12 @@ export interface ModelOptionsResult {
   model: string;
   provider: string;
   providers: ModelOptionProvider[];
+  /**
+   * Latest successful device sign-in attempt by provider slug.
+   */
+  oauth_completed_attempts?: {
+    [k: string]: string;
+  };
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
@@ -4866,6 +4899,10 @@ export interface ModelOauthLoginResult {
    * Seconds the code stays valid; the gateway polls until then.
    */
   expires_in: number;
+  /**
+   * Appears in oauth_completed_attempts once sign-in succeeds.
+   */
+  attempt_id?: string | null;
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
@@ -8991,6 +9028,10 @@ export interface SkillsManageParams {
    * `project_list` / `inspect` / `open`: project directory to discover `.agents/skills` from.
    */
   project_dir?: string | null;
+  /**
+   * `list`: also return `rows`, the per-skill block state; without it the answer stays inside the previously published shape.
+   */
+  include_rows?: boolean;
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
@@ -8998,10 +9039,16 @@ export interface SkillsManageParams {
  */
 export interface SkillsManageResult {
   /**
-   * `list`: names grouped by source.
+   * `list`: skill names grouped by source; the only `list` field unless the request passes `include_rows`.
    */
   skills?: {
     [k: string]: string[];
+  };
+  /**
+   * `list`: rows with name, source and blocked status grouped by source; sent only when the request passes `include_rows`.
+   */
+  rows?: {
+    [k: string]: SkillListRow[];
   };
   /**
    * `inspect`: one skill's metadata (name, description, category, path, body, files, always, hub, hub_id, install), {} when unknown.
@@ -9771,6 +9818,13 @@ export interface ImportedUploadResult {
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "HarnessDatasetDownloadParams".
+ */
+export interface HarnessDatasetDownloadParams {
+  id: string;
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
  * via the `definition` "HarnessListParams".
  */
 export interface HarnessListParams {}
@@ -9783,6 +9837,7 @@ export interface HarnessListResult {
   runs: HarnessRun[];
   models: string[];
   available?: HarnessCounts;
+  catalog?: HarnessDataset[];
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
@@ -9806,6 +9861,8 @@ export interface HarnessStartParams {
   candidates?: number;
   tool_iterations?: number | null;
   evaluation?: HarnessEvaluationSettings;
+  physics_mcq?: boolean;
+  catalog_dataset?: string;
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
@@ -9997,6 +10054,7 @@ export interface HarnessGoalPreviewResult {
 export type BrowserManageResult = StubResult;
 export type CliDispatchResult = CliResult;
 export type CommandsCatalogResult = CommandsCatalogResponse;
+export type HarnessDatasetDownloadResult = HarnessDataset;
 export type ImageAttachResult = StubResult;
 export type PlaybooksCredentialsClearResult = OkResult;
 export type PlaybooksCredentialsSetResult = OkResult;

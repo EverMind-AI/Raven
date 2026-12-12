@@ -28,10 +28,12 @@ interface Bars {
   v: HTMLElement | null
   h: HTMLElement | null
   timer: number
-  drag: boolean
+  endDrag: (() => void) | null
 }
 
 const AXES: readonly Axis[] = ['v', 'h']
+const SETTINGS_SCROLLERS = '.snavlist, #spanels, .settings-tp-list, .settings-tp-main, .two-pane-list, .two-pane-main'
+const inSettings = (el: HTMLElement): boolean => el.matches(SETTINGS_SCROLLERS) && el.closest('#setModal') !== null
 
 const sbMap = new WeakMap<HTMLElement, Bars>()
 /* Which thumbs already carry their pointerdown listener. A WeakSet rather than
@@ -90,7 +92,7 @@ function root(target: EventTarget | null): HTMLElement | null {
 function bars(el: HTMLElement): Bars {
   let b = sbMap.get(el)
   if (!b) {
-    b = { v: null, h: null, timer: 0, drag: false }
+    b = { v: null, h: null, timer: 0, endDrag: null }
     sbMap.set(el, b)
   }
   return b
@@ -105,6 +107,7 @@ function thumb(el: HTMLElement, b: Bars, axis: Axis): HTMLElement {
   /* The lightbox is the one overlay above this layer that scrolls; page.css
      lifts the layer over it while it is open and shows only these there. */
   if (el.closest('.lightbox')) t.dataset.over = 'lightbox'
+  else if (inSettings(el)) t.dataset.over = 'settings'
   layer().appendChild(t)
   b[axis] = t
   owners.add(el)
@@ -117,9 +120,12 @@ function thumb(el: HTMLElement, b: Bars, axis: Axis): HTMLElement {
 function drop(el: HTMLElement, b: Bars, axis: Axis): void {
   const t = b[axis]
   if (!t) return
+  if (t.dataset.drag === 'true') b.endDrag?.()
   t.remove()
   b[axis] = null
   if (!b.v && !b.h) {
+    live.delete(el)
+    clearTimeout(b.timer)
     owners.delete(el)
     settle()
   }
@@ -179,7 +185,7 @@ interface Geo {
   len: number
   full: number
   size: number
-  /** The fixed edge the thumb is drawn against: 8px in from the scroller's. */
+  /** The far edge of the visible slice. */
   edge: number
 }
 
@@ -206,7 +212,7 @@ function geometry(el: HTMLElement, axis: Axis): Geo | null {
   const track = to - from
   if (track < SB_PAD * 2) return null
   const len = Math.min(track, Math.max(SB_MIN, Math.round(track * (size / full))))
-  const edge = (vert ? Math.min(r.right, box.right) : Math.min(r.bottom, box.bottom)) - 8
+  const edge = vert ? box.right : box.bottom
   return { vert, from, track, len, full, size, edge }
 }
 
@@ -220,9 +226,11 @@ function place(el: HTMLElement, b: Bars, axis: Axis): HTMLElement | undefined {
   const pos = (geo.vert ? el.scrollTop : el.scrollLeft) / (geo.full - geo.size)
   const off = Math.round((geo.track - geo.len) * Math.min(1, Math.max(0, pos)))
   if (geo.vert) {
-    t.style.cssText = `top:${geo.from + off}px;left:${geo.edge}px;width:6px;height:${geo.len}px`
+    const fixedGutter = t.dataset.over === 'settings'
+    t.style.cssText = `top:${geo.from + off}px;left:${geo.edge - (fixedGutter ? 0 : 8)}px;height:${geo.len}px`
+    if (!fixedGutter) t.style.width = '6px'
   } else {
-    t.style.cssText = `left:${geo.from + off}px;top:${geo.edge}px;height:6px;width:${geo.len}px`
+    t.style.cssText = `left:${geo.from + off}px;top:${geo.edge - 8}px;height:6px;width:${geo.len}px`
   }
   wireDrag(t, el, axis)
   return t
@@ -232,7 +240,7 @@ function place(el: HTMLElement, b: Bars, axis: Axis): HTMLElement | undefined {
    trajectory view asks for it -- its bars are how the reader says where in a
    session they are and how they get somewhere else, and a bar that fades out
    after the last scroll is not there when it is wanted. */
-const keeps = (el: HTMLElement): boolean => el.dataset.thumb === 'keep'
+const keeps = (el: HTMLElement): boolean => el.dataset.thumb === 'keep' || inSettings(el)
 
 export function show(el: HTMLElement): void {
   /* Not on a one-line field. A text input scrolls itself to the caret as you
@@ -250,12 +258,13 @@ export function show(el: HTMLElement): void {
     const t = place(el, b, a)
     if (t) t.dataset.on = 'true'
   }
+  if (!b.v && !b.h) return
   live.add(el)
   clearTimeout(b.timer)
   if (keeps(el)) return
   b.timer = setTimeout(() => {
     /* A bar being dragged must not time out from under the pointer. */
-    if (b.drag) return
+    if (b.endDrag) return
     if (!el.isConnected) {
       hide(el)
       return
@@ -288,6 +297,51 @@ export function hide(el: HTMLElement): void {
   for (const a of AXES) drop(el, b, a)
 }
 
+export function watchSettingsScrollbars(veil: HTMLElement): () => void {
+  let scrollers = new Set<HTMLElement>()
+  let observed = new Set<Element>()
+  let frame = 0
+  const schedule = (): void => {
+    if (frame) return
+    frame = requestAnimationFrame(() => {
+      frame = 0
+      scrollers.forEach(show)
+    })
+  }
+  const resize = new ResizeObserver(schedule)
+  const scan = (): void => {
+    const next = new Set(veil.querySelectorAll<HTMLElement>(SETTINGS_SCROLLERS))
+    scrollers.forEach(el => {
+      if (!next.has(el)) {
+        el.removeAttribute('data-scroll-edges')
+        hide(el)
+      }
+    })
+    next.forEach(el => { if (!scrollers.has(el)) el.setAttribute('data-scroll-edges', '') })
+    scrollers = next
+    // A fold can change scrollHeight without resizing its scrollport.
+    const boxes = new Set<Element>([...next].flatMap(el => [el, ...el.children]))
+    observed.forEach(el => { if (!boxes.has(el)) resize.unobserve(el) })
+    boxes.forEach(el => { if (!observed.has(el)) resize.observe(el) })
+    observed = boxes
+    schedule()
+  }
+  const mutations = new MutationObserver(scan)
+  mutations.observe(veil, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-section'] })
+  veil.addEventListener('animationend', schedule)
+  scan()
+  return () => {
+    mutations.disconnect()
+    resize.disconnect()
+    cancelAnimationFrame(frame)
+    veil.removeEventListener('animationend', schedule)
+    scrollers.forEach(el => {
+      el.removeAttribute('data-scroll-edges')
+      hide(el)
+    })
+  }
+}
+
 /* The native bar is gone, so the thumb has to be draggable itself or scrolling
    by grabbing the bar -- the one gesture a trackpad cannot do -- would be lost.
 
@@ -302,6 +356,8 @@ function wireDrag(t: HTMLElement, el: HTMLElement, axis: Axis): void {
   if (dragWired.has(t)) return
   dragWired.add(t)
   t.addEventListener('pointerdown', (e) => {
+    const b = bars(el)
+    if (b.endDrag || e.button !== 0) return
     e.preventDefault()
     e.stopPropagation()
     const start = geometry(el, axis)
@@ -312,8 +368,6 @@ function wireDrag(t: HTMLElement, el: HTMLElement, axis: Axis): void {
     const pos = (start.vert ? el.scrollTop : el.scrollLeft) / (start.full - start.size)
     const shown = Math.round((start.track - start.len) * Math.min(1, Math.max(0, pos)))
     const grab = Math.max(0, Math.min(start.len, pointer - (start.from + shown)))
-    const b = bars(el)
-    b.drag = true
     t.dataset.drag = 'true'
     /* A pointer can be gone by the time this runs (released mid-dispatch, or a
        synthetic event); capture is an optimisation, not the drag itself. */
@@ -322,7 +376,6 @@ function wireDrag(t: HTMLElement, el: HTMLElement, axis: Axis): void {
     } catch {
       /* not capturable */
     }
-    document.body.style.userSelect = 'none'
     const move = (ev: PointerEvent): void => {
       const geo = geometry(el, axis) ?? start
       const at = geo.vert ? ev.clientY : ev.clientX
@@ -332,15 +385,18 @@ function wireDrag(t: HTMLElement, el: HTMLElement, axis: Axis): void {
       if (geo.vert) el.scrollTop = to
       else el.scrollLeft = to
     }
-    const up = (): void => {
+    const end = (): void => {
       window.removeEventListener('pointermove', move, true)
       window.removeEventListener('pointerup', up, true)
       window.removeEventListener('pointercancel', up, true)
       delete t.dataset.drag
-      b.drag = false
-      document.body.style.userSelect = ''
+      b.endDrag = null
+    }
+    const up = (): void => {
+      end()
       show(el)
     }
+    b.endDrag = end
     window.addEventListener('pointermove', move, true)
     window.addEventListener('pointerup', up, true)
     window.addEventListener('pointercancel', up, true)

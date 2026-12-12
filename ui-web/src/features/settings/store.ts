@@ -80,6 +80,8 @@ export interface Oauth {
   code: string
   until: number
   expired: boolean
+  attemptId?: string
+  alreadyAuthorized: boolean
 }
 
 export interface SettingsState {
@@ -517,10 +519,13 @@ export function sheetPatch(patch: Partial<Sheet>): void {
   if (sheet) set({ sheet: { ...sheet, ...patch } })
 }
 
-/* Start a device flow and watch for it to land: the provider turns connected
-   on a later `model.options`, so the page polls that read until it does or the
-   code expires. */
+/* Poll model.options for the flow that issued this code. An existing
+   credential also reads as authorized during re-authorization. An old gateway
+   sends no attempt id, so its fallback is decided here by this pre-request
+   snapshot, not by a later read. */
 export async function oauthStart(slug: string): Promise<void> {
+  const alreadyAuthorized = get().snap.providers.some((p) => p.id === slug && p.on)
+  const restarting = get().oauth !== null
   let r
   try {
     r = await source().oauthLogin(slug)
@@ -533,8 +538,11 @@ export async function oauthStart(slug: string): Promise<void> {
   /* `expires_in` is the time the code has left, and a second start can be
      answered with seconds: watching any longer draws a dead code as live. */
   const until = Date.now() + r.expires_in * 1000
-  set({ oauth: { slug, uri: r.verification_uri, code: r.user_code, until, expired: false } })
+  set({ oauth: { slug, uri: r.verification_uri, code: r.user_code, until, expired: false, attemptId: r.attempt_id ?? undefined, alreadyAuthorized } })
   oauthTimer = setInterval(() => { void oauthPoll() }, OAUTH_POLL_MS)
+  /* A second start can be answered with less time than the first interval
+     waits, so the code would die before its first read. */
+  if (restarting && r.expires_in * 1000 <= OAUTH_POLL_MS) void oauthPoll()
 }
 
 export const OAUTH_POLL_MS = 3000
@@ -542,21 +550,88 @@ export const OAUTH_POLL_MS = 3000
 async function oauthPoll(): Promise<void> {
   const o = get().oauth
   if (!o) { oauthStop(); return }
-  await refresh()
-  const p = get().snap.providers.find((x) => x.id === o.slug)
-  if (p && p.on) {
-    oauthStop()
-    /* The add form that started this flow is done with it: left pointing at a
-       slug that is now connected, it silently redrew itself for the next
-       unconnected vendor. */
-    set({ oauth: null, provAdd: get().provAdd === o.slug ? null : get().provAdd })
-    /* The one provider write that does not go through this store, so no
-       write's reload carries it to the pickers: onboarding's role slots read
-       the provider as signed out and said it had no model added. */
-    reloadOffer()
+  /* A completion another reload already read into the snapshot outranks the
+     clock at the tick boundary. */
+  if (oauthSettle(o)) return
+  /* A read from an earlier tick was started while the code was live and may
+     carry this attempt's completion. Do not start another; if the clock has
+     run out, draw the dead code at once and withdraw the poll, then let that
+     read clear the verdict when it returns. */
+  const read = loading
+  if (read) {
+    if (oauthExpire(o)) watchSettle(o, read)
     return
   }
-  if (Date.now() > o.until) { oauthStop(); set({ oauth: { ...o, expired: true } }) }
+  if (oauthExpire(o)) {
+    /* The clock ran out with no read outstanding: one read after the deadline
+       can still find a completion that landed since the previous tick. */
+    settleOn(o, refresh())
+    return
+  }
+  await refresh()
+  const cur = get().oauth
+  if (!cur) return
+  if (cur !== o) {
+    /* Another tick drew this attempt expired while the read was out; the read
+       may still carry its completion. */
+    if (cur.expired && sameAttempt(cur, o)) oauthSettle(cur)
+    return
+  }
+  if (oauthSettle(o)) return
+  if (oauthExpire(o)) settleOn(o, refresh())
+}
+
+/* Close the prompt on this attempt's own completion. The row must be on and
+   carry this attempt: a credential that was already present reads as `on`
+   from the first read on, and is not a completion of this flow. */
+function oauthSettle(o: Oauth): boolean {
+  const p = get().snap.providers.find((x) => x.id === o.slug)
+  const landed = o.attemptId ? o.attemptId === p?.oauthCompletedAttempt : !o.alreadyAuthorized
+  if (!(p?.on && landed)) return false
+  oauthStop()
+  /* The add form that started this flow is done with it: left pointing at a
+     slug that is now connected, it silently redrew itself for the next
+     unconnected vendor. */
+  set({ oauth: null, provAdd: get().provAdd === o.slug ? null : get().provAdd })
+  /* The one provider write that does not go through this store, so no
+     write's reload carries it to the pickers: onboarding's role slots read
+     the provider as signed out and said it had no model added. */
+  reloadOffer()
+  return true
+}
+
+/* The expiry copy `oauthExpire` writes keeps the attempt's own identity, so a
+   read that returns later can tell it from a newer flow on the same vendor. */
+const sameAttempt = (a: Oauth, b: Oauth): boolean =>
+  a.slug === b.slug && a.until === b.until && a.attemptId === b.attemptId
+
+/* A read that outlived the code may still carry its completion: clear the
+   expiry verdict and close the prompt when it does. A read that answered from
+   a snapshot built before the completion landed closes nothing, so one read
+   after the deadline follows it. */
+function watchSettle(o: Oauth, read: Promise<void>): void {
+  void read.then(() => {
+    const cur = get().oauth
+    if (!cur?.expired || !sameAttempt(cur, o)) return
+    if (oauthSettle(cur)) return
+    settleOn(cur, refresh())
+  })
+}
+
+/* One read past the deadline, for a completion the read before it could not
+   have seen. */
+function settleOn(o: Oauth, read: Promise<void>): void {
+  void read.then(() => {
+    const cur = get().oauth
+    if (cur?.expired && sameAttempt(cur, o)) oauthSettle(cur)
+  })
+}
+
+function oauthExpire(o: Oauth): boolean {
+  if (Date.now() <= o.until) return false
+  oauthStop()
+  set({ oauth: { ...o, expired: true } })
+  return true
 }
 
 function oauthStop(): void {

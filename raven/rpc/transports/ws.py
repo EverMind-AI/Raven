@@ -16,7 +16,9 @@ the request; concurrent-turn conflicts are already guarded by -32003.
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
+import re
 import secrets
 import time
 from collections.abc import Callable
@@ -35,6 +37,13 @@ _PORT_PROBE_SPAN = 20
 # opened later from another device, while the durable session cookie remains
 # the credential used after the one-time exchange.
 _NONCE_TTL_S = 30 * 60.0
+_DEV_ID = re.compile(r"[0-9a-f]{32}")
+
+
+def dev_proof_key(token: str) -> bytes:
+    """Scope developer authentication proofs apart from the shared token."""
+    return hmac.digest(token.encode(), b"raven-web-dev-proof", "sha256")
+
 
 # The page shows whatever the exchange answered, so the gateway is what says
 # why a sign-in was refused; the two refusals below need different remedies.
@@ -167,14 +176,14 @@ class WsGateway:
             if public.isascii() and public.isdecimal() and len(public) <= 5 and 1 <= int(public) <= 65535:
                 self.published_port = int(public)
         self.boot_id = secrets.token_hex(16)
-        self._nonces: dict[str, float] = {}
+        self._nonces: dict[str, tuple[float, str | None]] = {}
         self._sockets: set[web.WebSocketResponse] = set()
         self.dispatcher: Any = None
         self.agent_loop_factory: Any = None
         self.a2a_handler: Any = None
         self.port: int = DEFAULT_PORT
 
-    def mint_nonce(self) -> str:
+    def mint_nonce(self, *, dev_instance: str | None = None) -> str:
         """Issue a one-time sign-in nonce, valid for :data:`_NONCE_TTL_S`.
 
         The TTL limits the window in which an unredeemed nonce can be used. It
@@ -182,14 +191,25 @@ class WsGateway:
         remains the credential used by the page afterward.
         """
         now = time.monotonic()
-        self._nonces = {n: exp for n, exp in self._nonces.items() if exp > now}
+        self._nonces = {n: record for n, record in self._nonces.items() if record[0] > now}
         nonce = secrets.token_urlsafe(24)
-        self._nonces[nonce] = now + _NONCE_TTL_S
+        proof = (
+            hmac.digest(dev_proof_key(self.session_token), f"x:{dev_instance}".encode(), "sha256").hex()
+            if dev_instance
+            else None
+        )
+        self._nonces[nonce] = now + _NONCE_TTL_S, proof
         return nonce
 
-    def burn_nonce(self, nonce: str) -> bool:
-        expiry = self._nonces.pop(nonce, None)
-        return expiry is not None and expiry > time.monotonic()
+    def burn_nonce(self, nonce: str, *, dev_proof: str = "") -> bool:
+        record = self._nonces.get(nonce)
+        if record is None:
+            return False
+        expiry, expected = record
+        if expected is not None and (not dev_proof.isascii() or not hmac.compare_digest(dev_proof, expected)):
+            return False
+        self._nonces.pop(nonce)
+        return expiry > time.monotonic()
 
     # ---- send_frame sink for the RPC stack ---------------------------------
 
@@ -200,6 +220,9 @@ class WsGateway:
         # and base64-inside-JSON costs a third more wire and a decode per frame.
         if isinstance(frame, bytes | bytearray):
             for ws in list(self._sockets):
+                if getattr(ws, "closed", False):
+                    self._sockets.discard(ws)
+                    continue
                 try:
                     await ws.send_bytes(bytes(frame))
                 except Exception:
@@ -207,6 +230,9 @@ class WsGateway:
             return
         data = json.dumps(frame, ensure_ascii=False)
         for ws in list(self._sockets):
+            if getattr(ws, "closed", False):
+                self._sockets.discard(ws)
+                continue
             try:
                 await ws.send_str(data)
             except Exception:
@@ -288,7 +314,7 @@ class WsGateway:
         from raven.rpc.methods.system import SCHEMA_VERSION, SERVER_VERSION
         from raven.trajectory import policy as trajectory_policy
 
-        return web.json_response(
+        response = web.json_response(
             {
                 "ok": True,
                 "service": "raven-serve",
@@ -300,8 +326,16 @@ class WsGateway:
                 # Whether this process serves the trajectory view; on unless
                 # the trajectory policy's source was replaced with one that is off.
                 "trajectory_view": trajectory_policy.current().enabled(),
-            }, headers={"Cache-Control": "no-store"}
+            },
+            headers={"Cache-Control": "no-store"},
         )
+        challenge = request.headers.get("X-Raven-Dev-Challenge", "")
+        if _DEV_ID.fullmatch(challenge):
+            message = f"g:{self.boot_id}:{challenge}".encode()
+            response.headers["X-Raven-Dev-Gateway-Proof"] = hmac.digest(
+                dev_proof_key(self.session_token), message, "sha256"
+            ).hex()
+        return response
 
     async def handle_auth_page(self, request: web.Request) -> web.Response:
         # An already-signed-in browser landing here has no hash to redeem: the
@@ -325,7 +359,9 @@ class WsGateway:
         # A client already holding the shared secret may trade it for the
         # cookie directly (local tooling / e2e); browsers go through the nonce.
         token_ok = isinstance(token, str) and secrets.compare_digest(token, self.session_token)
-        nonce_ok = isinstance(nonce, str) and self.burn_nonce(nonce)
+        nonce_ok = isinstance(nonce, str) and self.burn_nonce(
+            nonce, dev_proof=request.headers.get("X-Raven-Dev-Exchange", "")
+        )
         if not (nonce_ok or token_ok):
             raise web.HTTPForbidden(reason="invalid or used nonce", text=_SPENT_LINK)
         resp = web.json_response({"ok": True})
@@ -350,7 +386,10 @@ class WsGateway:
         header = request.headers.get("X-Raven-Token")
         if header is None or not secrets.compare_digest(header, self.session_token):
             raise web.HTTPUnauthorized(reason="missing or invalid token")
-        return web.json_response({"nonce": self.mint_nonce()})
+        dev_instance = request.headers.get("X-Raven-Dev-Instance")
+        if dev_instance is not None and not _DEV_ID.fullmatch(dev_instance):
+            raise web.HTTPBadRequest(reason="invalid developer server identity")
+        return web.json_response({"nonce": self.mint_nonce(dev_instance=dev_instance)})
 
     async def handle_file(self, request: web.Request) -> web.StreamResponse:
         """Serve one local file for the page's viewer.
@@ -689,7 +728,10 @@ class WsGateway:
         # and it capped them by killing the socket, which reached the page as a
         # reconnect rather than as a reason. Derived so that raising one limit
         # can never again leave the other behind.
-        ws = web.WebSocketResponse(heartbeat=30, max_msg_size=frame_ceiling_for_upload())
+        # Disable permessage-deflate: for frames >4 KiB aiohttp spawns an
+        # unmonitored background compression task that leaks an unretrieved
+        # ClientConnectionResetError if the client disconnects mid-send.
+        ws = web.WebSocketResponse(heartbeat=30, max_msg_size=frame_ceiling_for_upload(), compress=False)
         await ws.prepare(request)
         self._sockets.add(ws)
         logger.info("serve: ws client connected ({} active)", len(self._sockets))
@@ -757,6 +799,8 @@ class WsGateway:
                     "error": {"code": -32603, "message": "internal_error", "data": {"detail": str(e)}},
                 }
             )
+        if getattr(ws, "closed", False):
+            return
         try:
             await ws.send_str(payload)
         except Exception as e:  # noqa: BLE001 — client gone mid-send; nothing to answer
@@ -896,6 +940,7 @@ def build_app(
             raise web.HTTPUnauthorized(reason="missing or invalid session")
 
     add_files_routes(app, deliverables, guard=guard_delivery)
+
     async def harness_download(request: web.Request) -> web.StreamResponse:
         from raven.ops.harness_jobs import lookup, status
 
@@ -906,9 +951,13 @@ def build_app(
             raise web.HTTPNotFound() from None
         if not (await asyncio.to_thread(status, directory)).get("sha256"):
             raise web.HTTPNotFound()
-        return web.FileResponse(directory / "harness.tar.gz", headers={
-            "Content-Disposition": 'attachment; filename="raven-harness.tar.gz"', "Cache-Control": "no-store",
-        })
+        return web.FileResponse(
+            directory / "harness.tar.gz",
+            headers={
+                "Content-Disposition": 'attachment; filename="raven-harness.tar.gz"',
+                "Cache-Control": "no-store",
+            },
+        )
 
     app.router.add_get("/harness/download/{id}", harness_download)
     _mount_trajectory_exports(app, guard_delivery)

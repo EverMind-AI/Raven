@@ -340,6 +340,7 @@ async def test_ignore_question_answers_the_delta(workspace, delta_connection):
     (group,) = answer["upserted_groups"]
     assert group == board_to_dict(Board([load_board(_dir(workspace)).groups[0]], []))["groups"][0]
     assert (group["id"], group["status"]) == (gid, "needs_you")
+    assert group["updated_at"] == board.groups[0].updated_at
     assert group["steps"][-1]["id"] == sid
     assert group["steps"][-1]["summary"] == "Asked which fix and whether to clear the session."
     assert group["steps"][-1]["questions"] == ["Clear the session too?"]

@@ -58,7 +58,7 @@ def is_mutable_raven_path(rel_path: str, whitelist_prefixes: tuple[str, ...] = W
     norm = _normalize_rel_path(rel_path)
     if norm is None:
         return False
-    if not any(norm.startswith(prefix) for prefix in whitelist_prefixes):
+    if not any(norm.startswith(prefix) if prefix.endswith("/") else norm == prefix for prefix in whitelist_prefixes):
         return False
     return not is_immutable(norm)
 

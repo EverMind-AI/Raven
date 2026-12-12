@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import copy
+import dataclasses
 import json
 import shutil
 import sqlite3
 import sys
 import tempfile
 import threading
+from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path, PureWindowsPath
 
@@ -925,7 +927,7 @@ def test_an_undo_does_not_overwrite_a_question_the_reader_set_aside_after():
     narrowed = apply_carry(
         before, {"groups": [{"group": "g_1", "questions": ASKED[:1]}]}, ["g_1"], turn_at="T2", now_ms=9
     )
-    reader = ignore_question(narrowed, "g_1", step_id, ASKED[0], now_ms=10)
+    reader = ignore_question(narrowed, "g_1", step_id, ASKED[0])
 
     undone = drop_turns(reader, {"T2"})
 
@@ -1130,18 +1132,26 @@ def _asking(*questions_per_step: list[str]) -> Board:
 def test_ignoring_a_question_sets_it_aside_and_the_last_one_leaves_the_group_idle():
     board = _asking(["Which fix?", "Clear the session too?"])
 
-    once = ignore_question(board, "g_1", "s_0", "Which fix?", now_ms=9)
+    once = ignore_question(board, "g_1", "s_0", "Which fix?")
     assert (once.groups[0].steps[0].questions, once.groups[0].status) == (["Clear the session too?"], "needs_you")
     assert board.groups[0].steps[0].questions == ["Which fix?", "Clear the session too?"]
 
-    twice = ignore_question(once, "g_1", "s_0", "Clear the session too?", now_ms=10)
-    assert (twice.groups[0].steps[0].questions, twice.groups[0].status, twice.groups[0].updated_at) == ([], "idle", 10)
+    twice = ignore_question(once, "g_1", "s_0", "Clear the session too?")
+    assert (twice.groups[0].steps[0].questions, twice.groups[0].status) == ([], "idle")
+
+
+def test_setting_a_question_aside_leaves_the_group_s_updated_at_where_it_was():
+    board = _asking(["Which fix?"])
+
+    out = ignore_question(board, "g_1", "s_0", "Which fix?")
+
+    assert (out.groups[0].status, out.groups[0].updated_at) == ("idle", 1)
 
 
 def test_a_question_set_aside_on_an_older_step_leaves_the_latest_one_waiting():
     board = _asking(["An older one?"], ["Which fix?"])
 
-    out = ignore_question(board, "g_1", "s_0", "An older one?", now_ms=9)
+    out = ignore_question(board, "g_1", "s_0", "An older one?")
 
     assert [s.questions for s in out.groups[0].steps] == [[], ["Which fix?"]]
     assert out.groups[0].status == "needs_you"
@@ -1150,19 +1160,19 @@ def test_a_question_set_aside_on_an_older_step_leaves_the_latest_one_waiting():
 def test_a_question_the_step_no_longer_lists_changes_nothing():
     board = _asking(["Which fix?"])
 
-    assert ignore_question(board, "g_1", "s_0", "Gone already?", now_ms=9) is board
+    assert ignore_question(board, "g_1", "s_0", "Gone already?") is board
 
 
 @pytest.mark.parametrize(("group", "step"), [("g_x", "s_0"), ("g_1", "s_x")])
 def test_setting_aside_a_question_of_an_unknown_group_or_step_is_a_key_error(group, step):
     with pytest.raises(KeyError):
-        ignore_question(_asking(["Which fix?"]), group, step, "Which fix?", now_ms=9)
+        ignore_question(_asking(["Which fix?"]), group, step, "Which fix?")
 
 
 def test_a_question_asked_twice_is_set_aside_only_on_the_step_named():
     board = _asking(["Which fix?"], ["Which fix?"])
 
-    out = ignore_question(board, "g_1", "s_0", "Which fix?", now_ms=9)
+    out = ignore_question(board, "g_1", "s_0", "Which fix?")
 
     assert [s.questions for s in out.groups[0].steps] == [[], ["Which fix?"]]
     assert out.groups[0].status == "needs_you"
@@ -1392,8 +1402,8 @@ def test_ignore_question_rows_match_the_pure_function(tmp_path):
     board = _one_group(status="needs_you")
     save_board(tmp_path, board)
     gid, sid = board.groups[0].id, board.groups[0].steps[0].id
-    expected = ignore_question(copy.deepcopy(board), gid, sid, "Which fix should I apply?", now_ms=99)
-    result = store.ignore_question(tmp_path, gid, sid, "Which fix should I apply?", now_ms=99)
+    expected = ignore_question(copy.deepcopy(board), gid, sid, "Which fix should I apply?")
+    result = store.ignore_question(tmp_path, gid, sid, "Which fix should I apply?")
     assert result.upserted == (gid,)
     assert board_to_dict(load_board(tmp_path)) == board_to_dict(expected)
 
@@ -1402,16 +1412,16 @@ def test_ignoring_the_last_question_puts_the_group_idle(tmp_path):
     board = _one_group(status="needs_you")
     save_board(tmp_path, board)
     gid, sid = board.groups[0].id, board.groups[0].steps[0].id
-    expected = ignore_question(copy.deepcopy(board), gid, sid, ASKED[0], now_ms=10)
-    expected = ignore_question(expected, gid, sid, ASKED[1], now_ms=11)
+    expected = ignore_question(copy.deepcopy(board), gid, sid, ASKED[0])
+    expected = ignore_question(expected, gid, sid, ASKED[1])
 
-    store.ignore_question(tmp_path, gid, sid, ASKED[0], now_ms=10)
-    result = store.ignore_question(tmp_path, gid, sid, ASKED[1], now_ms=11)
+    store.ignore_question(tmp_path, gid, sid, ASKED[0])
+    result = store.ignore_question(tmp_path, gid, sid, ASKED[1])
 
     assert result.upserted == (gid,)
     assert board_to_dict(load_board(tmp_path)) == board_to_dict(expected)
     group = load_board(tmp_path).groups[0]
-    assert (group.status, group.steps[0].questions, group.updated_at) == ("idle", [], 11)
+    assert (group.status, group.steps[0].questions, group.updated_at) == ("idle", [], 5)
 
 
 def test_set_group_status_rows_match_the_pure_function(tmp_path):
@@ -1445,9 +1455,9 @@ def test_an_unknown_group_or_step_raises_key_error(tmp_path):
     before = board_to_dict(load_board(tmp_path))
 
     with pytest.raises(KeyError):
-        store.ignore_question(tmp_path, "g_x", sid, ASKED[0], now_ms=9)
+        store.ignore_question(tmp_path, "g_x", sid, ASKED[0])
     with pytest.raises(KeyError):
-        store.ignore_question(tmp_path, gid, "s_x", ASKED[0], now_ms=9)
+        store.ignore_question(tmp_path, gid, "s_x", ASKED[0])
     with pytest.raises(KeyError):
         store.set_group_status(tmp_path, "g_x", "completed", now_ms=9)
 
@@ -1460,7 +1470,7 @@ def test_a_no_op_ignore_keeps_the_change_seq(tmp_path):
     save_board(tmp_path, board)
     gid, sid = board.groups[0].id, board.groups[0].steps[0].id
 
-    result = store.ignore_question(tmp_path, gid, sid, "Gone already?", now_ms=9)
+    result = store.ignore_question(tmp_path, gid, sid, "Gone already?")
 
     assert result == WriteResult(1, (), (), False, store.load_board_snapshot(tmp_path)[2])
     loaded, change_seq = load_board_with_seq(tmp_path)
@@ -1473,7 +1483,7 @@ def test_a_no_op_ignore_imports_a_legacy_board_without_a_bump(tmp_path):
     _write_legacy(tmp_path, board)
     gid, sid = board.groups[0].id, board.groups[0].steps[0].id
 
-    result = store.ignore_question(tmp_path, gid, sid, "Gone already?", now_ms=9)
+    result = store.ignore_question(tmp_path, gid, sid, "Gone already?")
 
     assert result == WriteResult(0, (), (), False, store.load_board_snapshot(tmp_path)[2])
     assert (tmp_path / BOARD_DB_FILENAME).is_file()
@@ -1841,12 +1851,114 @@ def test_dirty_detects_same_length_revision_content_change(tmp_path):
     assert load_board(tmp_path).groups[0].revisions == after.groups[0].revisions
 
 
+def _rich_group() -> TaskGroup:
+    """One group carrying a value in every field of every dataclass a write compares."""
+    return TaskGroup(
+        "g_1",
+        "Fix the blank page",
+        "Where the matter stands",
+        "needs_you",
+        1000,
+        2000,
+        steps=[
+            ProgressStep(
+                "s_1",
+                "T1",
+                "turn-1",
+                "Found it",
+                "What this step moved",
+                [TaskLink("spawn", "n_1", "the run it placed")],
+                ["Which fix?"],
+            ),
+            ProgressStep("s_2", "T2", None, "Also this", "And this", [], []),
+        ],
+        revisions=[GroupRevision("T0", {"title": "old"}, {"title": "new"}, {"s_0": (["a"], ["b"])})],
+    )
+
+
+def _mutations() -> dict[str, Callable[[TaskGroup], None]]:
+    """One change per field of every dataclass the write compares, keyed by where it lands.
+
+    Read off ``dataclasses.fields`` rather than listed by hand: a field added to
+    one of these dataclasses later has to be named here, or this test stops
+    covering it and says so.
+    """
+    return {
+        "group.id": lambda g: setattr(g, "id", "g_renamed"),
+        "group.title": lambda g: setattr(g, "title", "another title"),
+        "group.summary": lambda g: setattr(g, "summary", "another summary"),
+        "group.status": lambda g: setattr(g, "status", "completed"),
+        "group.created_at": lambda g: setattr(g, "created_at", 1),
+        "group.updated_at": lambda g: setattr(g, "updated_at", 1),
+        "group.steps": lambda g: setattr(g, "steps", g.steps[:-1]),
+        "group.revisions": lambda g: g.revisions.clear(),
+        "step.id": lambda g: setattr(g.steps[0], "id", "s_renamed"),
+        "step.turn_at": lambda g: setattr(g.steps[0], "turn_at", "T9"),
+        "step.turn_id": lambda g: setattr(g.steps[0], "turn_id", "turn-9"),
+        "step.title": lambda g: setattr(g.steps[0], "title", "another step title"),
+        "step.summary": lambda g: setattr(g.steps[0], "summary", "another step summary"),
+        "step.tasks": lambda g: g.steps[0].tasks.append(TaskLink("dag", "run_1", "another link")),
+        "step.questions": lambda g: g.steps[0].questions.append("And this one?"),
+        "link.kind": lambda g: setattr(g.steps[0].tasks[0], "kind", "dag"),
+        "link.id": lambda g: setattr(g.steps[0].tasks[0], "id", "n_9"),
+        "link.summary": lambda g: setattr(g.steps[0].tasks[0], "summary", "another link summary"),
+        "revision.turn_at": lambda g: setattr(g.revisions[0], "turn_at", "T9"),
+        "revision.before": lambda g: setattr(g.revisions[0], "before", {"title": "other"}),
+        "revision.after": lambda g: setattr(g.revisions[0], "after", {"title": "other"}),
+        "revision.questions": lambda g: setattr(g.revisions[0], "questions", {"s_0": (["x"], ["y"])}),
+    }
+
+
+def _covered_fields() -> set[str]:
+    """Every field name the mutations above touch, as ``<class>.<field>``."""
+    return {
+        f"{cls.__name__}.{field.name}"
+        for cls in (TaskGroup, ProgressStep, TaskLink, GroupRevision)
+        for field in dataclasses.fields(cls)
+    }
+
+
+def test_dirty_names_every_field_of_every_dataclass_it_compares():
+    """A field no mutation names would be a field this test cannot see change.
+
+    ``_dirty`` decides which groups a write rewrites, so a field it stops
+    comparing is a field whose change silently stays off disk.
+    """
+    named = {
+        key.replace("group.", "TaskGroup.")
+        .replace("step.", "ProgressStep.")
+        .replace("link.", "TaskLink.")
+        .replace("revision.", "GroupRevision.")
+        for key in _mutations()
+    }
+    # `steps` and `revisions` are named as the lists they are, and `tasks` and
+    # `questions` likewise; the fields inside them are the per-element ones.
+    assert named == _covered_fields()
+
+
+def test_dirty_is_true_for_a_change_to_any_single_field():
+    for where, mutate in _mutations().items():
+        before = _rich_group()
+        after = copy.deepcopy(before)
+        mutate(after)
+        assert store._dirty(after, before), f"a change to {where} went unnoticed"
+
+
+def test_dirty_is_false_for_a_group_that_is_equal_but_not_the_same_object():
+    before = _rich_group()
+    after = copy.deepcopy(before)
+
+    assert after is not before
+    assert after == before
+    assert not store._dirty(after, before)
+
+
 def test_set_group_status_and_ignore_question_with_group_read_within_one_transaction(tmp_path):
     board = _one_group(status="needs_you")
     save_board(tmp_path, board)
     gid, sid = board.groups[0].id, board.groups[0].steps[0].id
 
-    ignore_res, ignored_group = store.ignore_question_with_group(tmp_path, gid, sid, ASKED[0], now_ms=10)
+    ignore_res, ignored_group = store.ignore_question_with_group(tmp_path, gid, sid, ASKED[0])
     assert ignore_res.upserted == (gid,)
     assert ignored_group is not None
     assert ignored_group.steps[0].questions == [ASKED[1]]
@@ -2101,7 +2213,7 @@ def test_an_unreadable_counter_restarts_under_a_new_identity(tmp_path):
     assert healed.change_seq == 1
     assert healed.board_epoch is not None and healed.board_epoch != written.board_epoch
     assert store.set_group_status(seq_dir, gid, "completed", now_ms=200).change_seq == 2
-    assert store.ignore_question(seq_dir, gid, sid, ASKED[0], now_ms=200).change_seq == 3
+    assert store.ignore_question(seq_dir, gid, sid, ASKED[0]).change_seq == 3
 
     rev_dir = tmp_path / "bad_rev"
     rev_dir.mkdir()
@@ -2113,7 +2225,7 @@ def test_an_unreadable_counter_restarts_under_a_new_identity(tmp_path):
         )
 
     assert store.set_group_status(rev_dir, gid, "completed", now_ms=200).change_seq == 2
-    assert store.ignore_question(rev_dir, gid, sid, ASKED[0], now_ms=200).change_seq == 3
+    assert store.ignore_question(rev_dir, gid, sid, ASKED[0]).change_seq == 3
     with pytest.raises(KeyError):
         store.set_group_status(rev_dir, "missing_group", "completed", now_ms=200)
 
@@ -2205,7 +2317,7 @@ def test_unsupported_schema_version_fails_closed_without_modifying_database(tmp_
     with pytest.raises(OSError, match="schema_version"):
         store.set_group_status(tmp_path, gid, "completed", now_ms=200)
     with pytest.raises(OSError, match="schema_version"):
-        store.ignore_question(tmp_path, gid, sid, ASKED[0], now_ms=200)
+        store.ignore_question(tmp_path, gid, sid, ASKED[0])
     with pytest.raises(OSError, match="schema_version"):
         copy_board(tmp_path, tmp_path / "copy")
 

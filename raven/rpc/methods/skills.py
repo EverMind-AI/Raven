@@ -111,8 +111,9 @@ def _blocklist_names(raw: Any) -> list[str]:
 def _blocklist(agent_loop_factory: "AgentLoopFactory | None") -> frozenset[str]:
     loop = _loop(agent_loop_factory)
     catalog = getattr(getattr(loop, "context", None), "skills", None) if loop is not None else None
-    if catalog is not None and hasattr(catalog, "blocklist"):
-        return frozenset(catalog.blocklist)
+    blocklist = getattr(catalog, "blocklist", None)
+    if blocklist is not None:
+        return frozenset(blocklist)
     from raven.config.loader import get_config_path, read_raw_or_raise
     from raven.skill_hub.policy import normalize_blocklist
 
@@ -239,12 +240,39 @@ async def _action_project_list(project_dir: str, factory: "AgentLoopFactory | No
     }
 
 
-async def _action_list(_query: str, _page: int, factory: "AgentLoopFactory | None") -> dict:
-    """Skill names grouped by origin -- the panel renders one section per group."""
-    grouped: dict[str, list[str]] = {}
+async def _action_list(
+    _query: str,
+    _page: int,
+    factory: "AgentLoopFactory | None",
+    include_rows: bool = False,
+) -> dict:
+    """Skill names grouped by origin, with the block state on request.
+
+    ``skills`` stays the bare-name list deployed TUIs render, and the only
+    field the unqualified answer carries: the previously published result
+    shape forbids extra properties, so ``rows`` rides only behind the
+    ``include_rows`` opt-in a client that reads them sends.
+    """
+    from raven.skill_hub.policy import is_blocked
+
+    blocklist = _blocklist(factory) if include_rows else frozenset()
+    names: dict[str, list[str]] = {}
+    rows: dict[str, list[dict[str, object]]] = {}
     for meta in _all_local(factory):
-        grouped.setdefault(meta.source or "local", []).append(meta.name)
-    return {"skills": {group: sorted(names) for group, names in sorted(grouped.items())}}
+        source = meta.source or "local"
+        names.setdefault(source, []).append(meta.name)
+        if include_rows:
+            rows.setdefault(source, []).append(
+                {"name": meta.name, "source": source, "blocked": is_blocked(blocklist, meta.name)}
+            )
+    answer: dict[str, object] = {
+        "skills": {group: sorted(items) for group, items in sorted(names.items())},
+    }
+    if include_rows:
+        answer["rows"] = {
+            group: sorted(items, key=lambda row: str(row["name"])) for group, items in sorted(rows.items())
+        }
+    return answer
 
 
 async def _action_inspect(
@@ -491,7 +519,6 @@ async def _action_install(query: str, _page: int, factory: "AgentLoopFactory | N
 
 
 _ACTIONS = {
-    "list": _action_list,
     "inspect": _action_inspect,
     "search": _action_search,
     "browse": _action_browse,
@@ -509,6 +536,16 @@ async def skills_manage(
     project_dir = str(params.get("project_dir") or "").strip()
     if action == "project_list":
         return await _action_project_list(project_dir, agent_loop_factory)
+    if action == "list":
+        include_rows = params.get("include_rows", False)
+        if not isinstance(include_rows, bool):
+            raise ConfigValidationError("include_rows must be a boolean")
+        return await _action_list(
+            str(params.get("query") or "").strip(),
+            _page(params),
+            agent_loop_factory,
+            include_rows=include_rows,
+        )
     if action == "inspect":
         return await _action_inspect(
             str(params.get("query") or "").strip(),
@@ -528,12 +565,12 @@ async def skills_manage(
     handler = _ACTIONS.get(action)
     if handler is None:
         raise InternalError(f"unknown skills action: {action or '(missing)'}")
+    return await handler(str(params.get("query") or "").strip(), _page(params), agent_loop_factory)
+
+
+def _page(params: dict) -> int:
     page = params.get("page")
-    return await handler(
-        str(params.get("query") or "").strip(),
-        page if isinstance(page, int) and not isinstance(page, bool) else 1,
-        agent_loop_factory,
-    )
+    return page if isinstance(page, int) and not isinstance(page, bool) else 1
 
 
 def register_skills_methods(

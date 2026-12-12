@@ -6,7 +6,7 @@
  */
 
 import type { FixtureEnv, Fixtures, Wire } from '../fixtureTransport'
-import type { ResultOf } from '../generated'
+import type { ResultOf, SkillListRow } from '../generated'
 import type { ExtFixture } from './ext'
 
 type Item = ResultOf<'skillhub.search'>['items'][number]
@@ -57,6 +57,25 @@ const HUB_FIXTURE: Entry[] = [
     quality_score: 0.85, tags: ['security'],
     description: '按 STRIDE 给新功能画威胁模型' },
 ];
+
+/* The gateway sorts with Python's `sorted`, which compares code points, while
+   `<` and the default `sort` compare UTF-16 code units. The two disagree on a
+   name holding an astral character beside a BMP one in U+E000..U+FFFF, where
+   the high surrogate sorts before that BMP unit but after its code point --
+   and the offline answer is meant to be the order a gateway sends. */
+export const byCodePoint = (a: string, b: string): number => {
+  const left = Array.from(a, (ch) => ch.codePointAt(0) ?? 0)
+  const right = Array.from(b, (ch) => ch.codePointAt(0) ?? 0)
+  const shared = Math.min(left.length, right.length)
+  for (let i = 0; i < shared; i += 1) {
+    const l = left[i] ?? 0
+    const r = right[i] ?? 0
+    if (l !== r) {
+      return l - r
+    }
+  }
+  return left.length - right.length
+}
 
 export interface SkillhubFixture {
   fixtures: Fixtures
@@ -159,7 +178,32 @@ export function createSkillhub(env: FixtureEnv, ext: ExtFixture): SkillhubFixtur
             },
           }
         }
-        return { skills: { workspace: ext.skills.map((x) => x.name) } }
+        /* One registry pass feeds both views: a skill lands in the bucket its
+           own `source` names -- the way the live listing pairs bucket and row
+           -- and both levels are sorted. `rows` rides only behind the
+           `include_rows` opt-in, as the contract's default answer keeps the
+           bare-name shape alone. `__proto__` is a legal directory name, so a
+           bucket cannot be a plain object; a Map keeps every name an ordinary
+           key, and `Object.fromEntries` below writes it as data. */
+        const listed = [...ext.skills].sort((a, b) => byCodePoint(a.name, b.name))
+        const skills = new Map<string, string[]>()
+        const rows = new Map<string, SkillListRow[]>()
+        for (const s of listed) {
+          const names = skills.get(s.source) ?? []
+          names.push(s.name)
+          skills.set(s.source, names)
+          const skillRows = rows.get(s.source) ?? []
+          skillRows.push({ blocked: s.blocked, name: s.name, source: s.source })
+          rows.set(s.source, skillRows)
+        }
+        const sources = [...skills.keys()].sort(byCodePoint)
+        const ordered = <T>(map: Map<string, T[]>): Record<string, T[]> =>
+          Object.fromEntries(sources.map((source) => [source, map.get(source) ?? []]))
+        const answer: ResultOf<'skills.manage'> = { skills: ordered(skills) }
+        if (p.include_rows) {
+          answer.rows = ordered(rows)
+        }
+        return answer
       },
       'skillhub.search': (p) => {
         const params = p as { query?: string; category?: string; page?: number; limit?: number }

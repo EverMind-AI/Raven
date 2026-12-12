@@ -39,6 +39,7 @@ def test_abandoned_job_has_a_terminal_state(tmp_path, monkeypatch):
 async def dispatch_after_restart(name, task):
     """Fresh process: reload the roster and submit a normal parent-agent spawn."""
     import asyncio
+
     from raven.agent.subagent.manager import SubagentManager
     from raven.agent.subagent.spawn_tool import SpawnTool
     from raven.config.loader import load_config
@@ -46,20 +47,25 @@ async def dispatch_after_restart(name, task):
     from raven.sandbox.config import SandboxConfig
 
     config = load_config()
-    manager = SubagentManager(provider=make_provider(config, model="custom/runner"),
-                              workspace=config.workspace_path, model="custom/runner",
-                              agents=config.subagents.agents, sandbox_config=SandboxConfig(backend="none"))
+    manager = SubagentManager(
+        provider=make_provider(config, model="custom/runner"),
+        workspace=config.workspace_path,
+        model="custom/runner",
+        agents=config.subagents.agents,
+        sandbox_config=SandboxConfig(backend="none"),
+    )
     assert name in manager.registry.roster_text()
     tool = SpawnTool(manager)
     key = "tui:harness-reuse-fixture"
     tool.set_context("tui", "harness-reuse-fixture", key)
-    receipt = await tool.execute(task_summary="Use the installed Harness", prompt_template=task,
-                                 subagent=name, node_id="reuse")
+    receipt = await tool.execute(
+        task_summary="Use the installed Harness", prompt_template=task, subagent=name, node_id="reuse"
+    )
     assert "started" in receipt, receipt
     async with asyncio.timeout(60):
         while manager.get_running_count():
             await asyncio.sleep(0.05)
-    output, = manager.session_dir_for(key).rglob("reuse.out.md")
+    (output,) = manager.session_dir_for(key).rglob("reuse.out.md")
     print(output.read_text())
 
 
@@ -88,12 +94,19 @@ def install_and_dispatch(record, directory, task):
     assert jobs.history()["runs"][0]["installed_agent"] == name
     shutil.rmtree(directory)
     assert registry.backend(name) is not None
-    result = subprocess.run([
-        sys.executable, "-c",
-        "import asyncio,sys; from tests.test_harness_workbench import dispatch_after_restart; "
-        "asyncio.run(dispatch_after_restart(*sys.argv[1:]))",
-        name, task,
-    ], capture_output=True, text=True, timeout=90)
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import asyncio,sys; from tests.test_harness_workbench import dispatch_after_restart; "
+            "asyncio.run(dispatch_after_restart(*sys.argv[1:]))",
+            name,
+            task,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=90,
+    )
     assert result.returncode == 0, result.stderr
     return result.stdout.strip()
 
@@ -105,6 +118,7 @@ def test_selected_source_package_is_discovered_and_dispatched(tmp_path, monkeypa
     source = tmp_path / "source"
     source.mkdir()
     subprocess.run(["git", "init", "-q", str(source)], check=True)
+
     def git(*args):
         return subprocess.check_output(["git", "-C", str(source), *args], text=True).strip()
 
@@ -154,12 +168,16 @@ def test_selected_source_package_is_discovered_and_dispatched(tmp_path, monkeypa
     assert (home / "selected.txt").read_text() == "graded"
     manifest = json.loads((home / "harness-version.json").read_text())
     assert (manifest["selected"], manifest["strong_model"], manifest["weak_model"]) == (
-        sha, "tokrouter/gpt-6.2-sol", "custom/runner")
+        sha,
+        "tokrouter/gpt-6.2-sol",
+        "custom/runner",
+    )
     assert manifest["base"] == base != sha
-    row, = discover_product_rows(roster)
+    (row,) = discover_product_rows(roster)
     assert row.enabled and row.kind == "cli"
     assert row.test_prompt == record["train"][0]
     import asyncio
+
     from raven.agent.subagent.probe import run_test
 
     measured = asyncio.run(run_test(row, source="config"))
@@ -183,7 +201,6 @@ def test_selected_source_package_is_discovered_and_dispatched(tmp_path, monkeypa
     assert json.loads(install_and_dispatch(record, directory, "82e2fac_3")) == {"task": "82e2fac_3", "passed": True}
 
 
-
 def test_legacy_appworld_connection_test_uses_training_data_after_run_cleanup(tmp_path, monkeypatch):
     from raven.agent.subagent.probe import PROBE_PROMPT, _cli_test_input
     from raven.config.schema import ThirdPartyCliSubagentConfig
@@ -193,8 +210,13 @@ def test_legacy_appworld_connection_test_uses_training_data_after_run_cleanup(tm
     job = "b" * 32
     name = "appworld-" + job[:12]
     (tmp_path / "train.txt").write_text("82e2fac_1\n")
-    cfg = ThirdPartyCliSubagentConfig(name=name, command="fixture {prompt}", timeout=500,
-                                      cwd=str(install_root(job) / name), env={"RAVEN_HARNESS_APPWORLD": str(tmp_path)})
+    cfg = ThirdPartyCliSubagentConfig(
+        name=name,
+        command="fixture {prompt}",
+        timeout=500,
+        cwd=str(install_root(job) / name),
+        env={"RAVEN_HARNESS_APPWORLD": str(tmp_path)},
+    )
     assert _cli_test_input(cfg, 60) == ("82e2fac_1", 500)
     assert _cli_test_input(cfg.model_copy(update={"cwd": str(tmp_path)}), 60) == (PROBE_PROMPT, 60)
 
@@ -215,8 +237,13 @@ def test_official_splits_and_web_provider_work_on_first_install(tmp_path, monkey
     with pytest.raises(ValueError, match="weak model deepseek/deepseek-flash"):
         freeze_subject(subject_source(checkout), tmp_path / "subject.json")
     host = home / "config.json"
-    jobs.write(host, {"providers": {"deepseek": {"apiKey": "test-key"}, "openai": {"apiKey": "other"}},
-                      "agents": {"defaults": {"model": "another-model"}}})
+    jobs.write(
+        host,
+        {
+            "providers": {"deepseek": {"apiKey": "test-key"}, "openai": {"apiKey": "other"}},
+            "agents": {"defaults": {"model": "another-model"}},
+        },
+    )
     frozen = freeze_subject(subject_source(checkout), tmp_path / "subject.json")
     payload = json.loads(frozen.read_bytes())
     assert payload["agents"]["defaults"]["model"] == "deepseek/deepseek-flash"
@@ -226,25 +253,54 @@ def test_official_splits_and_web_provider_work_on_first_install(tmp_path, monkey
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Worker uses POSIX advisory locks")
-@pytest.mark.parametrize(("params", "strong", "weak"), [
-    ({"model": "mixed"}, "tokrouter/gpt-6.2-sol", "deepseek/deepseek-flash"),
-    ({"strong_model": "deepseek/deepseek-flash", "weak_model": "custom/runner"}, "deepseek/deepseek-flash", "custom/runner"),
-    ({"strong_model": "custom/runner", "weak_model": "tokrouter/gpt-6.2-sol"}, "custom/runner", "tokrouter/gpt-6.2-sol"),
-    ({"model": "deepseek", "evaluation": {"concurrency": 2, "task_timeout_s": 600, "repair_targets_per_round": 1,
-                                         "retest_interval": 2, "retest_trials": 4}}, "deepseek/deepseek-flash", "deepseek/deepseek-flash"),
-])
+@pytest.mark.parametrize(
+    ("params", "strong", "weak"),
+    [
+        ({"model": "mixed"}, "tokrouter/gpt-6.2-sol", "deepseek/deepseek-flash"),
+        (
+            {"strong_model": "deepseek/deepseek-flash", "weak_model": "custom/runner"},
+            "deepseek/deepseek-flash",
+            "custom/runner",
+        ),
+        (
+            {"strong_model": "custom/runner", "weak_model": "tokrouter/gpt-6.2-sol"},
+            "custom/runner",
+            "tokrouter/gpt-6.2-sol",
+        ),
+        (
+            {
+                "model": "deepseek",
+                "evaluation": {
+                    "concurrency": 2,
+                    "task_timeout_s": 600,
+                    "repair_targets_per_round": 1,
+                    "retest_interval": 2,
+                    "retest_trials": 4,
+                },
+            },
+            "deepseek/deepseek-flash",
+            "deepseek/deepseek-flash",
+        ),
+    ],
+)
 def test_selected_roles_reach_native_caho_and_subject(tmp_path, monkeypatch, params, strong, weak):
     from raven.rpc.models import HarnessStartParams
 
     monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
     monkeypatch.setenv("RAVEN_HARNESS_RUNS", str(tmp_path / "runs"))
     monkeypatch.delenv("RAVEN_HARNESS_SUBJECT", raising=False)
-    jobs.write(tmp_path / "config.json", {"providers": {
-        "custom": {"apiBase": "https://tokrouter.ai/api/v1", "apiKey": "test-key", "models": ["runner"]},
-        "deepseek": {"apiKey": "test-key"},
-    }})
+    jobs.write(
+        tmp_path / "config.json",
+        {
+            "providers": {
+                "custom": {"apiBase": "https://tokrouter.ai/api/v1", "apiKey": "test-key", "models": ["runner"]},
+                "deepseek": {"apiKey": "test-key"},
+            }
+        },
+    )
     monkeypatch.setattr(jobs, "environment", lambda: tmp_path)
     from caho.runtime.appworld_host import subject_source
+
     monkeypatch.setattr("caho.runtime.appworld_host.subject_source", lambda _, model: subject_source(tmp_path, model))
     (tmp_path / "train.txt").write_text("a")
     (tmp_path / "dev.txt").write_text("b")
@@ -263,10 +319,12 @@ def test_selected_roles_reach_native_caho_and_subject(tmp_path, monkeypatch, par
     assert list(frozen["providers"]) == [frozen["agents"]["defaults"]["provider"]]
 
     original = subprocess.Popen
+
     def stop_at_caho(argv, *args, **kwargs):
         if "caho.run_caho" in argv:
             raise InterruptedError("native config ready")
         return original(argv, *args, **kwargs)
+
     monkeypatch.setattr(subprocess, "Popen", stop_at_caho)
     with pytest.raises(InterruptedError, match="native config ready"):
         jobs.generate(directory, record)
@@ -303,9 +361,17 @@ def test_selected_roles_require_their_own_connection_and_matching_subject(tmp_pa
     config = Config.model_validate({"providers": {"deepseek": {"apiKey": "test-key"}}})
     with pytest.raises(ValueError, match="strong model tokrouter/gpt-6.2-sol"):
         jobs.role_connection(config, jobs.DEFAULT_STRONG, "strong")
-    routed = Config.model_validate({"providers": {"custom": {"endpoints": [
-        {"label": "gateway", "apiBase": "https://tokrouter.ai/api/v1", "apiKey": "test-key"},
-    ]}}})
+    routed = Config.model_validate(
+        {
+            "providers": {
+                "custom": {
+                    "endpoints": [
+                        {"label": "gateway", "apiBase": "https://tokrouter.ai/api/v1", "apiKey": "test-key"},
+                    ]
+                }
+            }
+        }
+    )
     assert jobs.role_connection(routed, jobs.DEFAULT_STRONG, "weak")[:2] == ("custom/gpt-6.2-sol", "custom")
     pinned = tmp_path / "pinned.json"
     jobs.write(pinned, {"agents": {"defaults": {"model": jobs.DEFAULT_WEAK}}})
@@ -333,6 +399,7 @@ def test_dataset_generation_and_replay_through_model_provider(tmp_path, monkeypa
     import asyncio
     import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
     from raven.ops import harness_dataset
 
     seen = []
@@ -352,16 +419,40 @@ def test_dataset_generation_and_replay_through_model_provider(tmp_path, monkeypa
                 new_input = "fresh-reuse-sample-material" in content
                 if new_input:
                     assert "Summarize the dataset." in messages[0]["content"]
-                message = {"role": "assistant", "content": "Summarize the dataset." if "editor" in model else ("Read fresh input." if new_input else "Read one sample.")}
+                message = {
+                    "role": "assistant",
+                    "content": "Summarize the dataset."
+                    if "editor" in model
+                    else ("Read fresh input." if new_input else "Read one sample."),
+                }
                 finish = "stop"
             else:
-                message = {"role": "assistant", "content": None, "tool_calls": [{
-                    "id": "read1", "type": "function", "function": {"name": "read_dataset",
-                    "arguments": json.dumps({"name": next(iter(json.loads(messages[1]["content"])["files_in_bytes"]))})},
-                }]}
+                message = {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": "read1",
+                            "type": "function",
+                            "function": {
+                                "name": "read_dataset",
+                                "arguments": json.dumps(
+                                    {"name": next(iter(json.loads(messages[1]["content"])["files_in_bytes"]))}
+                                ),
+                            },
+                        }
+                    ],
+                }
                 finish = "tool_calls"
-            response = json.dumps({"id": "fixture", "object": "chat.completion", "created": 1, "model": model,
-                                   "choices": [{"index": 0, "message": message, "finish_reason": finish}]}).encode()
+            response = json.dumps(
+                {
+                    "id": "fixture",
+                    "object": "chat.completion",
+                    "created": 1,
+                    "model": model,
+                    "choices": [{"index": 0, "message": message, "finish_reason": finish}],
+                }
+            ).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(response)))
@@ -378,14 +469,29 @@ def test_dataset_generation_and_replay_through_model_provider(tmp_path, monkeypa
         uploads = workspace / "uploads"
         uploads.mkdir(parents=True)
         (uploads / "sample.records").write_bytes(b"sample-material")
-        jobs.write(tmp_path / "config.json", {"agents": {"defaults": {"workspace": str(workspace)}}, "providers": {
-            "custom": {"apiBase": f"http://127.0.0.1:{server.server_port}/v1", "apiKey": "fixture",
-                       "models": ["editor", "runner"], "protocol": "chat"},
-        }})
+        jobs.write(
+            tmp_path / "config.json",
+            {
+                "agents": {"defaults": {"workspace": str(workspace)}},
+                "providers": {
+                    "custom": {
+                        "apiBase": f"http://127.0.0.1:{server.server_port}/v1",
+                        "apiKey": "fixture",
+                        "models": ["editor", "runner"],
+                        "protocol": "chat",
+                    },
+                },
+            },
+        )
         with monkeypatch.context() as patch:
             patch.setattr(jobs.subprocess, "Popen", lambda *a, **kw: None)
-            record = jobs.launch(strong_model="custom/editor", weak_model="custom/runner",
-                                 files=["uploads/sample.records"], goal="Read the sample", max_rounds=2)
+            record = jobs.launch(
+                strong_model="custom/editor",
+                weak_model="custom/runner",
+                files=["uploads/sample.records"],
+                goal="Read the sample",
+                max_rounds=2,
+            )
         directory = jobs.lookup(record["id"])
         (uploads / "sample.records").write_text("changed after submission")
         assert jobs.worker(record["id"]) == 0, jobs.status(directory)
@@ -398,20 +504,22 @@ def test_dataset_generation_and_replay_through_model_provider(tmp_path, monkeypa
         assert record["output"] == "Read one sample."
         (uploads / "sample.records").write_bytes(b"sample-material")
         request = json.dumps({"files": record["files"], "task": record["goal"]})
-        result = subprocess.run([sys.executable, str(tmp_path / "agent/run.py"), request],
-                                capture_output=True, text=True, timeout=60)
+        result = subprocess.run(
+            [sys.executable, str(tmp_path / "agent/run.py"), request], capture_output=True, text=True, timeout=60
+        )
         assert result.returncode == 0, result.stderr
         assert "Read one sample." in result.stdout
         assert [m.split("/")[-1] for m in seen] == ["editor", "editor", "runner", "runner"] * 2 + ["runner"] * 4
         from raven.ops import harness_samples
         from tests.test_harness_round_controls import eventually
+
         original = (directory / "job.json").read_bytes()
         (uploads / "sample.records").write_bytes(b"new sample-material")
         args = (record["id"], "1" * 32, 1, "Read this new file", ["uploads/sample.records"], True)
         receipt = harness_samples.start(*args)
         assert harness_samples.start(*args) == receipt
         eventually(lambda: harness_samples.history(directory)[0]["phase"] != "running")
-        trial, = harness_samples.history(directory)
+        (trial,) = harness_samples.history(directory)
         assert trial["phase"] == "done", trial
         assert trial["output"] == trial["baseline"] == "Read one sample."
         assert trial["version"] == "R1"
@@ -443,9 +551,10 @@ def test_dataset_snapshots_only_uploaded_regular_files(tmp_path):
 
 @pytest.mark.asyncio
 async def test_dataset_views_cover_spreadsheets_pictures_and_unrecognized_bytes(tmp_path):
-    from tests.test_knowledge_parser_excel import _xlsx
     from PIL import Image
+
     from raven.ops.harness_dataset import DatasetReader
+    from tests.test_knowledge_parser_excel import _xlsx
 
     sheet = tmp_path / "table.xlsx"
     sheet.write_bytes(_xlsx({"Samples": [["Category", "Count"], ["widgets", "12"]]}))
@@ -458,7 +567,7 @@ async def test_dataset_views_cover_spreadsheets_pictures_and_unrecognized_bytes(
     reader = DatasetReader({p.name: p for p in [sheet, photo, binary, note]})
     assert await reader.read(note.name, 3) == "entory"
     assert "widgets" in await reader.read(sheet.name)
-    image, = await reader.read(photo.name, view="image")
+    (image,) = await reader.read(photo.name, view="image")
     assert image["image_url"]["url"].startswith("data:image/jpeg;base64,")
     assert await reader.read(binary.name, 250, view="hex") == "fafbfcfdfeff"
 
@@ -467,16 +576,30 @@ def test_configured_keyless_provider_is_available_to_both_roles(tmp_path, monkey
     from raven.config.loader import load_config
 
     monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
-    jobs.write(tmp_path / "config.json", {
-        "providers": {"ollama": {"apiBase": "http://localhost:11434", "models": ["runner", "editor"]}},
-        "agents": {"defaults": {"provider": "ollama", "model": "ollama/runner"}},
-    })
+    jobs.write(
+        tmp_path / "config.json",
+        {
+            "providers": {"ollama": {"apiBase": "http://localhost:11434", "models": ["runner", "editor"]}},
+            "agents": {"defaults": {"provider": "ollama", "model": "ollama/runner"}},
+        },
+    )
     config = load_config()
     options = jobs.model_options(config)
     assert options[0] == "ollama-chat/runner"
     assert "ollama-chat/editor" in options
     for role in ("strong", "weak"):
         assert jobs.role_connection(config, "runner", role)[:2] == ("ollama-chat/runner", "ollama_chat")
+
+
+def test_default_editor_is_selectable_for_a_tokrouter_connection_without_a_model_list(tmp_path, monkeypatch):
+    from raven.config.loader import load_config
+
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    jobs.write(
+        tmp_path / "config.json", {"providers": {"custom": {"apiBase": "https://tokrouter.ai/v1", "apiKey": "test"}}}
+    )
+    monkeypatch.setattr("raven.rpc.methods.model._provider_models", lambda *args, **kwargs: [])
+    assert "custom/gpt-6.2-sol" in jobs.model_options(load_config())
 
 
 def test_partial_progress_survives_an_editor_failure_in_an_existing_run(tmp_path):
@@ -492,8 +615,15 @@ def test_partial_progress_survives_an_editor_failure_in_an_existing_run(tmp_path
     )
     snapshot = progress(tmp_path, record)
     assert snapshot.pop("updated") > 0
-    assert snapshot == dict(stage="editing", round_index=1, baseline_trials=12, baseline_valid=12,
-                            baseline_score=1, pool_size=1, missing_dependency="pydantic")
+    assert snapshot == dict(
+        stage="editing",
+        round_index=1,
+        baseline_trials=12,
+        baseline_valid=12,
+        baseline_score=1,
+        pool_size=1,
+        missing_dependency="pydantic",
+    )
 
 
 def test_live_baseline_counts_completed_traces_and_keeps_zero_scores(tmp_path):
@@ -515,6 +645,7 @@ def test_cached_editor_runtime_repairs_a_stale_package_path():
     import tempfile
 
     import pydantic
+
     from caho.runtime.privsep import PrivSep, ensure_sandbox_python
 
     with tempfile.TemporaryDirectory(dir="/tmp") as root:
@@ -530,7 +661,9 @@ def test_cached_editor_runtime_repairs_a_stale_package_path():
 
 def test_coach_delivers_at_round_boundary_and_reopens_after_completion(tmp_path, monkeypatch):
     import asyncio
-    from raven.ops import harness_coach as coach, harness_dataset
+
+    from raven.ops import harness_coach as coach
+    from raven.ops import harness_dataset
 
     monkeypatch.setenv("RAVEN_HARNESS_RUNS", str(tmp_path))
     job = "c" * 32
@@ -538,9 +671,21 @@ def test_coach_delivers_at_round_boundary_and_reopens_after_completion(tmp_path,
     directory.mkdir()
     (directory / "inputs").mkdir()
     (directory / "inputs/sample.dat").write_text("example")
-    record = dict(id=job, strong_model="custom/editor", weak_model="custom/runner", train=[], dev=[],
-                  phase="preparing", dataset="files", mode="standard", max_rounds=2,
-                  goal="Summarize", optimization_goal="Use plain language", tool_iterations=5, coach_enabled=True)
+    record = dict(
+        id=job,
+        strong_model="custom/editor",
+        weak_model="custom/runner",
+        train=[],
+        dev=[],
+        phase="preparing",
+        dataset="files",
+        mode="standard",
+        max_rounds=2,
+        goal="Summarize",
+        optimization_goal="Use plain language",
+        tool_iterations=5,
+        coach_enabled=True,
+    )
     jobs.save_job(directory, record)
     requests = []
 
@@ -573,7 +718,12 @@ def test_coach_delivers_at_round_boundary_and_reopens_after_completion(tmp_path,
     assert result["messages"][1]["reply"] == "Two rounds finished."
     assert result["next_round"] is None and coach.read(job) == result
     assert [e["phase"] for e in record["timeline"]] == [
-        "preparing", "editing", "evaluating", "editing", "evaluating", "done",
+        "preparing",
+        "editing",
+        "evaluating",
+        "editing",
+        "evaluating",
+        "done",
     ]
 
 
@@ -593,9 +743,21 @@ def test_native_coach_restores_history_and_routes_normal_chat_turns(tmp_path, mo
     job = "a" * 32
     directory = jobs.runs() / job
     directory.mkdir(parents=True)
-    jobs.save_job(directory, dict(id=job, train=[], dev=[], phase="editing", mode="standard",
-                                  model="custom", strong_model="custom/editor", weak_model="custom/worker",
-                                  max_rounds=2, coach_enabled=True))
+    jobs.save_job(
+        directory,
+        dict(
+            id=job,
+            train=[],
+            dev=[],
+            phase="editing",
+            mode="standard",
+            model="custom",
+            strong_model="custom/editor",
+            weak_model="custom/worker",
+            max_rounds=2,
+            coach_enabled=True,
+        ),
+    )
     manager = SessionManager(tmp_path / "workspace")
     runner = SimpleNamespace(sessions=manager, hooks=[], _now_fn=datetime.now)
 
@@ -604,8 +766,13 @@ def test_native_coach_restores_history_and_routes_normal_chat_turns(tmp_path, mo
         return "The editor is working."
 
     async def turn(text, turn_id):
-        req = TurnRequest(origin=Origin.USER, source=Source("tui", "test", "user", ChatType.DM),
-                          conversation=key, text=text, turn_id=turn_id)
+        req = TurnRequest(
+            origin=Origin.USER,
+            source=Source("tui", "test", "user", ChatType.DM),
+            conversation=key,
+            text=text,
+            turn_id=turn_id,
+        )
         result, _ = await TurnPathMixin._process_message(runner, req, origin=Origin.USER)
         return result
 
@@ -625,14 +792,16 @@ def test_native_coach_restores_history_and_routes_normal_chat_turns(tmp_path, mo
 
 def test_round_goals_replace_at_a_boundary_and_are_frozen_on_retry(tmp_path, monkeypatch):
     import asyncio
+
     from raven.ops import harness_coach as coach
 
     monkeypatch.setenv("RAVEN_HARNESS_RUNS", str(tmp_path))
     job = "4" * 32
     run = tmp_path / job
     run.mkdir()
-    record = dict(id=job, phase="paused", mode="standard", max_rounds=3, coach_enabled=True,
-                  optimization_goal="Original priority")
+    record = dict(
+        id=job, phase="paused", mode="standard", max_rounds=3, coach_enabled=True, optimization_goal="Original priority"
+    )
     jobs.write(run / "job.json", record)
     first = coach.round_input(run, 1, record["optimization_goal"])
     for n, goal in enumerate(("Count rows", "Count unique serial numbers")):
@@ -647,23 +816,48 @@ def test_round_goals_replace_at_a_boundary_and_are_frozen_on_retry(tmp_path, mon
 
 
 def test_new_appworld_sample_uses_same_task_and_versioned_packages(tmp_path, monkeypatch):
-    from raven.ops import harness_samples as samples, harness_rounds as rounds
+    from raven.ops import harness_rounds as rounds
+    from raven.ops import harness_samples as samples
 
     directory = tmp_path / "run"
     directory.mkdir()
-    row = dict(id="f" * 32, train=["old"], dev=[], phase="done", base="initial-sha", selected="selected-sha",
-               sha256="final-digest", strong_model="editor", weak_model="worker")
+    row = dict(
+        id="f" * 32,
+        train=["old"],
+        dev=[],
+        phase="done",
+        base="initial-sha",
+        selected="selected-sha",
+        sha256="final-digest",
+        strong_model="editor",
+        weak_model="worker",
+    )
     jobs.write(directory / "job.json", row)
-    rounds.publish(directory, 1, 1, dict(version="H_1", outcome="accepted", examples=[], candidates=1), sha=row["selected"])
+    rounds.publish(
+        directory, 1, 1, dict(version="H_1", outcome="accepted", examples=[], candidates=1), sha=row["selected"]
+    )
     sample = directory / "samples/test"
     sample.mkdir(parents=True)
-    jobs.write(sample / "result.json", dict(id="test", created=1, phase="running", task="1abcdef_1",
-                                             round_index=1, compare=True, files=[], model="worker"))
+    jobs.write(
+        sample / "result.json",
+        dict(
+            id="test",
+            created=1,
+            phase="running",
+            task="1abcdef_1",
+            round_index=1,
+            compare=True,
+            files=[],
+            model="worker",
+        ),
+    )
     calls = []
     monkeypatch.setattr(jobs, "package", lambda stage, record, sha: "digest-" + sha)
+
     def trial(stage, record, *, task, archive, subject):
         calls.append((task, record["sha256"], archive.parent))
         record["trial"] = dict(task=task, passed=len(calls) == 1)
+
     monkeypatch.setattr(jobs, "try_package", trial)
     samples.execute(directory, sample)
     result = samples.history(directory)[0]
@@ -671,6 +865,7 @@ def test_new_appworld_sample_uses_same_task_and_versioned_packages(tmp_path, mon
     assert calls[0] == ("1abcdef_1", "final-digest", directory)
     assert calls[1][:2] == ("1abcdef_1", "digest-initial-sha")
     assert rounds.load(directory / "job.json") == row
+
 
 @pytest.mark.asyncio
 async def test_started_run_gets_coach_even_if_client_disconnects(tmp_path, monkeypatch):
@@ -709,8 +904,9 @@ async def test_started_run_gets_coach_even_if_client_disconnects(tmp_path, monke
     monkeypatch.setattr(harness_chat, "open_chat", bind)
     dispatcher = Dispatcher()
     register_harness_methods(dispatcher)
-    request = asyncio.create_task(dispatcher.dispatch({"jsonrpc": "2.0", "id": 1, "method": "harness.start",
-                                                       "params": {"mode": "smoke"}}))
+    request = asyncio.create_task(
+        dispatcher.dispatch({"jsonrpc": "2.0", "id": 1, "method": "harness.start", "params": {"mode": "smoke"}})
+    )
     try:
         assert await asyncio.to_thread(launched.wait, 5)
         request.cancel()

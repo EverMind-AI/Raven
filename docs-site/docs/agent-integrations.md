@@ -198,13 +198,13 @@ tokens excluding cached tokens, lists cache counts separately, and uses
 
 | Code | Meaning |
 | --- | --- |
-| `0` | The turn returned, including a partial answer after a turn budget expired. Use `status` and `stopped_by` to identify that case. |
+| `0` | The turn returned, including an interrupted turn that ended on an already-committed partial answer when the one-shot deadline did not cut it (a wrap-up-window cut is `124`), with or without a launcher budget. Use `status` and `stopped_by` to identify that case. |
 | `1` | The turn or agent process failed. See `error_category`. |
 | `2` / `3` | Invalid invocation / actions refused because approval was unavailable. |
 | `10` / `11` | Credentials rejected or missing / billing or quota failure. |
 | `12` | Provider connection, rate limit, or server failure. |
 | `13` / `14` / `15` | Model unavailable / context overflow / configuration failure. |
-| `124` / `130` | Launcher deadline expired / run cancelled. |
+| `124` / `130` | One-shot deadline reached (the agent stopped itself or the launcher killed it) / run cancelled. A child result already filed as `error` or `cancelled` keeps its own code instead of becoming `124`. A `124` whose `error_category` is `actions_refused` stopped on refused actions as well as on the clock, and a verifier may still grade it. |
 | `128 + N` | On POSIX, the launcher saw the agent process killed by signal `N` (for example, `137` after `SIGKILL`). A committed answer is still printed. |
 
 On Windows, the launcher reports console interruption (`0xC000013A`) as
@@ -216,7 +216,15 @@ external termination.
 
 A Raven-Code launcher used with an older Raven core can still serve ACP and
 run ordinary one-shot tasks. Requesting `--result-json` requires a core that
-supports one-shot result records.
+supports one-shot result records. On such a core a `--timeout` budget still
+stops the turn at the rendered wall clock and returns the turn's own result
+(normally `0`) when that rendered wall clock falls earlier than the remaining
+hard timeout; it does not need the launcher's hard kill to enforce the budget
+in that case. When it does not, the launcher's hard kill ends the child first.
+That kill remains the outer bound, and the only source of `124` when the child
+does not exit in time, because the new one-shot soft stop needs that core's
+deadline support. `--usage-dir` has no equivalent fallback and fails
+instead, since the file it names would otherwise stay empty.
 
 Run the launcher with `--keep-going` to hand gradeable outcomes to an external
 verifier. It returns 0 for known answerless turns, context overflow, and
@@ -226,6 +234,37 @@ nonzero code if another turn in the same run has a gradeable failure. A
 launcher deadline also returns a nonzero code. Use a fresh result path for
 each invocation. Argument-parser exits such as `--help` or an unknown option,
 output write failures, and abrupt termination can leave the result unwritten.
+
+When an external runner supplies a time budget, pass the remaining seconds as
+`--timeout` to Raven-Code. The launcher reserves part of that budget for the
+agent to finish and verify the deliverables with tools, then leaves time to
+write the final result. A run that reaches the one-shot deadline returns `124`:
+the agent stops itself inside the budget, or the launcher kills it at the hard
+boundary. If the agent had already filed an `error` or `cancelled` result, that
+result and its code are kept instead. Any other provisional result, a
+`completed` one included, is relabelled `interrupted` with `124`, because the
+turn finished and the run did not. A committed answer does not by itself exempt
+the run: a continuation the wrap-up window cut ends the turn on what streamed,
+and a deadline that stopped background, sub-agent or follow-up work after the
+turn completed relabels it; both land as `interrupted` with `124`. A timed run
+also reaps the detached commands a follow-up turn leaves before it exits,
+whether or not the deadline was reached; an untimed run still waits for them.
+That cleanup alone does not relabel a completed turn; only a deadline that
+stopped work still running does. A deadline stop that also refused unattended
+actions keeps `error_category: actions_refused`, which a verifier may still
+grade. A committed reply is still printed. An interrupted continuation that
+ends on an already-committed partial answer can still return `0` when it was
+cut before the wrap-up reminder was injected, or when the continuation itself
+failed; read `status` (and `answer_committed`; `stopped_by` is null on that
+path) to tell it apart. If the runner has its own hard deadline, leave it time
+to collect the result. Keep `--timeout 0` when the runner provides no budget.
+
+Pass `--usage-dir PATH` to stream token counters to `usage-YYYY-MM-DD.jsonl`
+and, on timed runs, phase timings to `one-shot-timing.jsonl`. The counters come
+from TokenWise usage tracking, which is on by default; a config that turns it
+off refuses the flag instead of leaving the file empty. Give each run its own
+directory. These files preserve records that reached disk before an abrupt
+exit, including when the final result has yet to be written.
 
 ## Connect external agents { #connect-external-agents }
 
@@ -243,63 +282,61 @@ your local installation has passed a live task.
 | `minimax_code` | `mcode acp` | Native ACP server; requires Node.js 22.19-22.x or 24-26.x. Install the CLI with `npm install -g @minimax-ai/code --allow-scripts=@minimax-ai/code,better-sqlite3` (npm 12 blocks install-time scripts without the approval; npm 11 and older run the scripts anyway, and the ones that do not know the flag warn about it and still install) and sign in with `mcode login` -- adding `--region global` (or `--region cn`) when the account is not on the cn region, which is the account site the CLI defaults to. If the desktop app already holds the login, set `MINIMAX_DATA_DIR` to the absolute path of its data directory (the folder `~/.minimax`, e.g. `/Users/<you>/.minimax` or `C:\Users\<you>\.minimax`), either in that agent's `env` map in `~/.raven/config.json`, or in the environment Raven launches agents from (a POSIX login shell is read again when the page's "Check again" runs; a Windows child inherits Raven's own environment, so restart Raven there). |
 | `dsh` | `dsh --profile acp` | DSH installed (`npm install -g @deepseek-ai/dsh`, Node.js 24.9 or newer) and signed in; it declares `session/resume` and no `loadSession`, so Raven continues its sessions with `session/resume` |
 | `mirothinker` | OpenAI-compatible HTTP | Endpoint/model/key; preset opts out of stateful replay |
-| `mirasim_<agent>` | Raven's own ACP adapter over the Mirasim host's protocol | Mirasim installed on this computer and running, and the agent installed inside it. The rows are offered when Raven finds Mirasim: a host to reach (a port a Mirasim host wrote its token for, such as the desktop app's or `mirasim serve`'s, or the socket of a server Mirasim runs here over ssh, either one answering), else the launcher Mirasim writes under its home (`~/.mirasim/bin/mirasim`, which it puts on no PATH), `mirasim` on the login shell's PATH, or a server a Mirasim installed here over ssh (`~/.mirasim-remote`); a row whose Mirasim is installed but not running says to open the app or start `mirasim serve`, or to let the app on another computer reach this one again. Session MCP withheld via `sessionMcp: false` |
+| `mirasim_<agent>` | Raven's ACP adapter over the Mira host's WebSocket protocol | A reachable Mira host and the agent installed in Mira. Session MCP is withheld via `sessionMcp: false`. |
 
 Antigravity, GitHub Copilot, Qwen Code, CodeBuddy, Qoder, Grok Build, Kimi Code,
-Kiro CLI, and Pi also have preset entries. Antigravity's entry runs `agy acp` from
+Kiro, and Pi also have preset entries. Antigravity's entry runs `agy acp` from
 the CLI the user installed; sign in once with `agy acp --login` (Google OAuth)
-before Raven can open a session. Kiro CLI's entry runs
+before Raven can open a session. Kiro's entry runs
 `kiro-cli acp --agent-engine=v3`; install it from https://kiro.dev and sign in
 with `kiro-cli login --use-device-flow`. Adapter versions and exact commands are maintained in
 `raven/agent/subagent/presets.py`, `raven/agent/subagent/acp_registry_presets.py`,
 and `raven/agent/subagent/mirasim_presets.py`.
 Prefer the installed version's preset instead of reconstructing its flags.
 
-The `mirasim_*` presets reach the agents Mirasim runs, one
-row each: Claude Code, Codex, Kimi Code, Antigravity, Qwen Code, Grok Build, DSH,
-Pi and ZCode CLI, named `Claude Code-Mirasim` and so on. Such a row is the agent on
-the accounts and model routes set in Mirasim, which is why it can sit beside the
-same agent's own preset. The adapter ships with Raven (`raven/acp/mirasim/`), so
-nothing is downloaded; the `{PYTHON}` in its command becomes Raven's interpreter
-when the row is written to config; if that interpreter is later gone, as after an
-install moves, the row is pointed at the one serving Raven the next time the config
-is read. Its model list is Mirasim's for that agent,
-grouped under the agent's own name, `Mirasim` (the platform's quota) and `Own key`
-(keys you added to Mirasim). Mirasim's platform also runs the own models of Claude
-Code, Codex, Kimi Code and ZCode CLI, so for those four each such model is listed in
-both of the first two groups: under the agent's name it runs on your own account,
-under `Mirasim` on the platform's quota. Every turn names the route its model
-runs on, so choosing the other one moves an existing session to that route
-from its next turn. A session with no model chosen runs on Mirasim's default for
-the agent, route included.
+### Mira { #mira }
 
-The adapter is one more client of the Mirasim host already running on the
-machine -- the desktop app's, the one `mirasim serve` runs, or the one Mirasim
-keeps on a machine it reaches over SSH -- so it starts nothing of its own, and Raven's turns show in the Mirasim
+The `mirasim_*` presets run Claude Code, Codex, Kimi Code, Antigravity, Qwen
+Code, Grok Build, DSH, Pi and ZCode CLI on the accounts and model routes you
+configure in Mira (formerly Mirasim). New entries use names such as
+`Claude Code-Mira`. Existing entries retain their configured names. Raven ships
+the adapter in `raven/acp/mirasim/` and launches it with its own Python interpreter.
+Start the desktop app or `mirasim serve`, or reconnect from the Mira app that
+installed the host over SSH. Download Mira from https://mira.pro/download.
+
+Raven groups each agent's model menu under the agent's own name (your agent
+account), `Mira` (platform credit), and `Own key` (keys configured in Mira).
+Claude Code, Codex, Kimi Code and ZCode CLI can list the same model under the
+agent's name and under `Mira`. Selecting a model in the `Mira` group uses
+platform credit on the next turn, including when Mira defaults to your own
+account. Sign in to Mira on the host to use platform credit. Without an explicit
+selection, the session uses Mira's defaults for the agent.
+
+The adapter is one more client of the Mira host already running on the
+machine -- the desktop app's, the one `mirasim serve` runs, or the one Mira
+keeps on a machine it reaches over SSH -- so it starts nothing of its own, and Raven's turns show in the Mira
 app as they run. A turn streams: its thinking, text, tool calls, plan and the
 files it delivers reach Raven as they happen, and the context it used is reported
 when it ends. A cancel stops the turn. Text sent to a running turn is taken into
 it for Claude Code, Codex, DSH, Pi and ZCode CLI. Images reach Claude Code
 inline; another agent gets an image linked as a local file as that file's path,
 and refuses one sent inline. Sessions can be listed -- this agent's
-sessions in the given directory, including ones begun in Mirasim itself --
+sessions in the given directory, including ones begun in Mira itself --
 resumed, loaded with their whole history, closed and deleted. Deleting one
-also deletes its Mirasim session; the agent's own transcript files stay
-where it keeps them. A turn Mirasim starts on its own in a session Raven holds,
+also deletes its Mira session; the agent's own transcript files stay
+where it keeps them. A turn Mira starts on its own in a session Raven holds,
 such as a background job's report, is forwarded to Raven too, and what it stops
-to ask is left to the Mirasim app.
+to ask is left to the Mira app.
 
-The adapter looks for the host in this order: the socket of the host Mirasim
+The adapter looks for the host in this order: the socket of the host Mira
 keeps on a machine it reaches over SSH (`~/.mirasim-remote/run/server.sock`,
 Linux and macOS only), then every loopback port a host wrote its token for, as
-`run/local-<port>.token` under Mirasim's state directory (`MIRASIM_HOME`, else
+`run/local-<port>.token` under Mira's state directory (`MIRASIM_HOME`, else
 `~/.mirasim`): the desktop app's `4970` first, then `4939`, where
 `mirasim serve` listens unless told otherwise, then the rest in ascending
-order. The first that answers is the host, and a port with a token file counts
-as answering only when its `/api/health` names a Mirasim host: the token that
-file holds goes only to a host that identified itself, not to whatever else may
-hold the port by then. A host whose health cannot say is still reachable by
-naming it in `RAVEN_MIRASIM_HOST`. A host writes its file for the port
+order. For ports discovered from token files, Raven checks that `/api/health`
+returns `"name": "mirasim"` before sending the token. A host whose health check
+is unavailable can be set in `RAVEN_MIRASIM_HOST`. A host writes its file for the port
 it actually bound, so one that moved on because its own port was taken is still
 found, a file a killed host left behind is passed over, and a host that comes
 back on another port is found there when the adapter reconnects. When the host
@@ -309,13 +346,13 @@ the desktop app's port is the way in), or a loopback port as `<port>`,
 `127.0.0.1:<port>`, `localhost:<port>` or `[::1]:<port>`. On Linux and macOS
 the adapter runs with the login shell's environment plus the row's own `env`,
 not Raven's, so set the variable in your shell profile, or in the `env` of the
-Mirasim rows that should use it; exported only in the shell that starts Raven,
+Mira rows that should use it; exported only in the shell that starts Raven,
 it does not reach them. On Windows the adapter inherits Raven's own
 environment, so setting it where Raven starts is enough.
 
 What a turn Raven started stops to ask is put to Raven while the turn
 waits: a tool approval as a permission request, and a
-question -- Claude Code's `AskUserQuestion` when Mirasim's `askTool` setting is
+question -- Claude Code's `AskUserQuestion` when Mira's `askTool` setting is
 on, or an MCP server's form -- as an elicitation, answered by you or by Raven's
 question autofill. A client without forms has the question skipped and named in
 the reply.

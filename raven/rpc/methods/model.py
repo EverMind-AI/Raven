@@ -567,8 +567,9 @@ async def model_options(params: dict, *, agent_loop_factory: "AgentLoopFactory |
             head, _ = split_model_id(session_model)
             if head:
                 current_provider = canonical_provider_name(head)
-    entries = []
+    result: dict[str, Any] = {"model": current_model, "provider": current_provider or "", "providers": []}
     if parsed.include_providers:
+        from raven.providers.oauth_login import completed_attempts
         from raven.providers.rates import warm_catalog_in_background
 
         # The windows below are read from whatever catalogue is already in hand
@@ -581,12 +582,10 @@ async def model_options(params: dict, *, agent_loop_factory: "AgentLoopFactory |
         # A selection-only read draws no rows, so it has no window to keep fresh:
         # it builds no provider rows and leaves the warm to the full read.
         warm_catalog_in_background()
-        entries = await _entries_off_loop(current_provider)
-    return {
-        "model": current_model,
-        "provider": current_provider or "",
-        "providers": entries,
-    }
+        result["providers"] = await _entries_off_loop(current_provider)
+        if attempts := completed_attempts():
+            result["oauth_completed_attempts"] = attempts
+    return result
 
 
 async def model_set_protocol(params: dict) -> dict:

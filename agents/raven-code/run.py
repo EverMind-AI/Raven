@@ -17,8 +17,9 @@ fork launcher's own pair:
   commitments: a task-first preamble, a transcript verdict (the answer is
   what the agent committed, never a replay of a previous turn's), a
   working-tree footprint footer, a workspace pinned per conversation with
-  a contradicting ``--workspace`` refused, and exit 124 for a launcher
-  kill kept distinct from exit 1.
+  a contradicting ``--workspace`` refused, and exit 124 for the one-shot
+  deadline (the agent's own stop or the launcher's kill), kept distinct
+  from exit 1.
 
 The fork's coding conduct rides the rendered config now, not the process
 environment: ``plugins.dirs`` names the code-flow plugin and its slice flips
@@ -41,6 +42,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib
 import json
 import os
 import shutil
@@ -49,7 +51,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from pydantic import ValidationError
 
@@ -97,9 +99,7 @@ MODES_DIR = HERE / "modes"
 # rank would leave the agent on its default rather than guess. The baseline IS
 # the high profile, so it needs no overlay file; the others do.
 BASELINE_MODE = "high"
-#: Seconds kept back from ``--timeout`` for the turn to stop on its own terms.
-#: The loop checks a wall clock between iterations, never mid-call, so the last
-#: call and the wrap-up still have to fit inside the margin.
+#: Maximum time reserved for deliverables, reporting, and persistence.
 WRAPUP_MARGIN_SECONDS = 120
 # What a client's mode picker shows, and what the dispatching model reads when
 # it chooses a tier for a task. The copy lives here rather than in the overlay
@@ -541,6 +541,10 @@ def render_config(
         flow_slice["projectFiles"] = []
         log(f"[run] project files: off ({PROJECT_FILES_SETTING})")
     if unattended:
+        # FlowConfig accepts either spelling, so a custom config's own false has
+        # to survive: only a slice naming neither is switched on for this render.
+        if "verifyDeliverables" not in flow_slice and "verify_deliverables" not in flow_slice:
+            flow_slice["verifyDeliverables"] = True
         # The ask tier has nobody to ask on this hosting: one CLI turn prints
         # a reply and exits, so the gate refuses every write and every command
         # instead of prompting (measured 2026-09-08: the model could not edit
@@ -791,14 +795,40 @@ def resolve_workspace(state_dir: Path, override: str | None) -> Path:
     return workspace
 
 
-def _read_agent_result(path: Path, returncode: int) -> AgentResult | None:
+def _read_agent_result(path: Path, returncode: int | None) -> AgentResult | None:
     from raven.cli._agent_result import AgentResult
 
     try:
         result = AgentResult.model_validate_json(path.read_bytes())
     except (OSError, ValidationError):
         return None
-    return result if result.exit_code == returncode else None
+    return result if returncode is None or result.exit_code == returncode else None
+
+
+def _read_timeout_result(path: Path | None) -> AgentResult | None:
+    result = _read_agent_result(path, None) if path is not None else None
+    if result is None or result.exit_code == _EXIT_TIMEOUT:
+        return result
+    # An error or cancellation the child filed before it hung is the actionable
+    # ending; the hard kill that follows must not relabel it as a timeout.
+    if result.status in ("error", "cancelled"):
+        return result
+    # Everything else is relabelled, a provisional ``completed`` included: that
+    # status says the turn finished, and it did, but the run had not -- which is
+    # why the launcher killed it. A killed run reported as exit 0 would tell a
+    # verifier the process exited cleanly. The two statuses above are kept
+    # because they are endings a caller acts on; completion is not one here.
+    # A refusal is still the actionable ending, and ``can_grade`` reads it from
+    # the 124 record; the relabel must not erase the category it came with.
+    category = "actions_refused" if result.error_category == "actions_refused" else None
+    return result.model_copy(
+        update={
+            "status": "interrupted",
+            "stopped_by": "timeout",
+            "exit_code": _EXIT_TIMEOUT,
+            "error_category": category,
+        }
+    )
 
 
 class _ProcessResult(NamedTuple):
@@ -815,6 +845,10 @@ def _process_result(returncode: int | None, *, required: bool) -> _ProcessResult
         return _ProcessResult("interrupted", 128 - returncode, stopped_by="signal")
     if returncode == _EXIT_CANCELLED or (sys.platform == "win32" and returncode == _WINDOWS_STATUS_CONTROL_C_EXIT):
         return _ProcessResult("cancelled", _EXIT_CANCELLED, stopped_by="cancelled")
+    if returncode == _EXIT_TIMEOUT:
+        # A child that exits 124 without a readable result still stopped at its
+        # one-shot deadline; the launcher's kill uses ``returncode is None``.
+        return _ProcessResult("interrupted", _EXIT_TIMEOUT, stopped_by="wall_clock")
     if returncode:
         # Windows permits the same status for an ordinary exit and external termination.
         code = _EXIT_FAILED if sys.platform == "win32" else returncode
@@ -822,6 +856,99 @@ def _process_result(returncode: int | None, *, required: bool) -> _ProcessResult
     if required:
         return _ProcessResult("error", _EXIT_FAILED, error_category="missing_result")
     return _ProcessResult("completed", 0)
+
+
+def _turn_clock_module() -> Any:
+    """The core's one-shot clock module, or None when the core predates it.
+
+    A core older than the module itself, not merely older than the hooks in it:
+    it has neither, so both probes at the call site answer as they do for a
+    missing symbol. Only the module's absence means an older core: one that is
+    installed but cannot import its own dependencies is broken, and that error
+    must surface instead of silently downgrading ``--timeout`` and ``--usage-dir``.
+    """
+    try:
+        turn_clock = importlib.import_module("raven.agent.turn_clock")
+    except ModuleNotFoundError as exc:
+        # A halted import (``None`` in ``sys.modules``) raises this too, naming
+        # the module itself: both are the module's absence, not a broken core.
+        if exc.name not in {"raven", "raven.agent", "raven.agent.turn_clock"}:
+            raise
+        return None
+    return turn_clock
+
+
+def _run_agent_process(
+    argv: list[str], *, workspace: Path, started: float, timeout: int, usage_dir: str | None
+) -> subprocess.CompletedProcess[str]:
+    env = None
+    if timeout or usage_dir is not None:
+        turn_clock = _turn_clock_module()
+
+        env = os.environ.copy()
+        # The budget is best effort by design: a core without ``OneShotBudget``
+        # still runs the task, stopping itself at the rendered wall clock as it
+        # always did, and the hard kill below stays its outer bound.
+        # ``--usage-dir`` has no such fallback -- the caller named a file that
+        # would stay empty -- so it fails instead of degrading.
+        if timeout and turn_clock is not None and hasattr(turn_clock, "OneShotBudget"):
+            budget = turn_clock.OneShotBudget.for_timeout(started, timeout, WRAPUP_MARGIN_SECONDS)
+            env[turn_clock.ONE_SHOT_BUDGET_ENV] = budget.encode()
+        if usage_dir is not None:
+            if turn_clock is None or not hasattr(turn_clock, "ONE_SHOT_USAGE_DIR_ENV"):
+                raise ValueError("--usage-dir requires a Raven core that supports it")
+            env[turn_clock.ONE_SHOT_USAGE_DIR_ENV] = str(_expand_path(usage_dir, "--usage-dir", resolve=True))
+    remaining = started + timeout - time.monotonic() if timeout else None
+    if remaining is not None and remaining <= 0:
+        raise subprocess.TimeoutExpired(argv, timeout)
+    return subprocess.run(argv, cwd=str(workspace), timeout=remaining, capture_output=True, text=True, env=env)
+
+
+def _interrupted_answer_note(
+    *,
+    code: int,
+    hard_timeout: int | None,
+    signal_number: int | None,
+    windows_cancelled: bool,
+    preserved_failure: str | None = None,
+    error_category: str | None = None,
+) -> str:
+    if preserved_failure == "error":
+        category = f" ({error_category})" if error_category else ""
+        return (
+            f"failed: Raven-Code reported exit code {code}{category}; "
+            "this answer was committed before the process stopped"
+        )
+    if preserved_failure == "cancelled":
+        return "cancelled: Raven-Code reported a cancellation; this answer was committed before the process stopped"
+    if hard_timeout is not None:
+        return f"timed out: killed after {hard_timeout}s, after this answer was committed"
+    if code == _EXIT_TIMEOUT:
+        return "timed out: Raven-Code reached its deadline after this answer was committed"
+    if signal_number is not None:
+        return f"killed by signal {signal_number}: this answer was committed before the process died"
+    if windows_cancelled:
+        return "cancelled: this answer was committed before the process stopped"
+    return ""
+
+
+def _preserved_failure(result: AgentResult | _ProcessResult, *, timed_out: bool) -> str | None:
+    """The status an error or cancellation filed before a hard kill keeps."""
+    if timed_out and not isinstance(result, _ProcessResult) and result.status in ("error", "cancelled"):
+        return result.status
+    return None
+
+
+def _hard_timeout_line(
+    result: AgentResult | _ProcessResult, code: int, timeout: int, preserved_failure: str | None
+) -> str:
+    """The line a hard-killed run prints when no answer was committed."""
+    if preserved_failure == "error":
+        category = f" ({result.error_category})" if result.error_category else ""
+        return f"FAILED: Raven-Code reported exit code {code}{category}. See {_LOG_FILE}"
+    if preserved_failure == "cancelled":
+        return f"CANCELLED: Raven-Code reported a cancellation before the hard deadline. See {_LOG_FILE}"
+    return f"TIMEOUT: Raven-Code was killed after {timeout}s before it committed an answer. See {_LOG_FILE}"
 
 
 def run_task(args: argparse.Namespace) -> int:
@@ -888,6 +1015,8 @@ def run_task(args: argparse.Namespace) -> int:
 
     if getattr(args, "mode", None) is not None:
         return fail(_EXIT_USAGE, "usage", "--mode applies to --acp only")
+    if args.timeout < 0:
+        return fail(_EXIT_USAGE, "usage", "--timeout must be non-negative")
 
     try:
         task = Path(args.prompt_file).read_text(encoding="utf-8") if args.prompt_file else args.task
@@ -917,12 +1046,16 @@ def run_task(args: argparse.Namespace) -> int:
         return fail(_EXIT_CONFIGURATION, "configuration", str(exc))
 
     resuming = pre_lines > 0
+    required_tool = getattr(args, "require_tool", None)
+    required_tool_args = ["--require-tool", required_tool] if required_tool else []
 
     argv = [
         sys.executable,
+        *(["-P"] if required_tool_args else []),
         "-m",
         "raven",
         "agent",
+        *required_tool_args,
         "--config",
         str(rendered),
         "--workspace",
@@ -944,18 +1077,18 @@ def run_task(args: argparse.Namespace) -> int:
     timed_out = False
     child_outcome = None
     scratch = None
+    child_result = None
     try:
-        child_result = None
         if result_module is not None:
             scratch = tempfile.TemporaryDirectory(dir=state_dir)
             child_result = Path(scratch.name) / "result.json"
             argv.extend(("--result-json", str(child_result)))
-        proc = subprocess.run(
-            [*argv, "-m", build_task(task, workspace, resuming=resuming, sealed=args.sealed)],
-            cwd=str(workspace),
-            timeout=args.timeout or None,
-            capture_output=True,
-            text=True,
+        proc = _run_agent_process(
+            [*argv, "-m", build_task(task, workspace, resuming=resuming, sealed=getattr(args, "sealed", False))],
+            workspace=workspace,
+            timeout=args.timeout,
+            started=started,
+            usage_dir=getattr(args, "usage_dir", None),
         )
         rc = proc.returncode
         if child_result is not None:
@@ -964,8 +1097,11 @@ def run_task(args: argparse.Namespace) -> int:
     except subprocess.TimeoutExpired:
         timed_out = True
         stderr_tail = ["timed out"]
+        child_outcome = _read_timeout_result(child_result)
     except KeyboardInterrupt:
         rc, stderr_tail = _EXIT_CANCELLED, []
+    except (ValueError, SystemExit) as exc:
+        return fail(_EXIT_CONFIGURATION, "configuration", str(exc))
     except OSError as exc:
         return fail(_EXIT_CONFIGURATION, "configuration", f"could not start Raven: {exc}")
     finally:
@@ -1001,11 +1137,13 @@ def run_task(args: argparse.Namespace) -> int:
     if result_module is not None and isinstance(result, _ProcessResult):
         result = result_module.AgentResult(**result._asdict(), elapsed_ms=0)
     code = result.exit_code
+    deadline_reached = timed_out or code == _EXIT_TIMEOUT
     signal_number = -rc if rc is not None and rc < 0 else None
     windows_cancelled = sys.platform == "win32" and result.status == "cancelled"
+    preserved_failure = _preserved_failure(result, timed_out=timed_out)
     if (
         code
-        and not timed_out
+        and not deadline_reached
         and not (committed and (signal_number is not None or windows_cancelled))
         and not (args.keep_going and not isinstance(result, _ProcessResult) and result.can_grade())
     ):
@@ -1018,11 +1156,14 @@ def run_task(args: argparse.Namespace) -> int:
         log(f"[run] {changes.splitlines()[0]}")
 
     if answer is None and timed_out:
-        log(f"[run] TIMEOUT: killed after {args.timeout}s with nothing committed")
-        print(
-            f"TIMEOUT: Raven-Code was killed after {args.timeout}s before it committed an answer. See {_LOG_FILE}",
-            flush=True,
-        )
+        line = _hard_timeout_line(result, code, args.timeout, preserved_failure)
+        log(f"[run] {line}")
+        print(line, flush=True)
+        return finish(result, code)
+    elif answer is None and deadline_reached:
+        line = f"TIMEOUT: Raven-Code reached its deadline before it committed an answer. See {_LOG_FILE}"
+        log(f"[run] {line}")
+        print(line, flush=True)
         return finish(result, code)
     elif answer is None:
         log("[run] FAILED: no answer was committed")
@@ -1037,16 +1178,20 @@ def run_task(args: argparse.Namespace) -> int:
         answer = "(no answer committed)"
 
     out = [answer]
-    if timed_out and committed:
-        out.append(f"\n--- timed out: killed after {args.timeout}s, after this answer was committed")
-    if signal_number is not None and committed:
-        out.append(f"\n--- killed by signal {signal_number}: this answer was committed before the process died")
-    if windows_cancelled and committed:
-        out.append("\n--- cancelled: this answer was committed before the process stopped")
+    note = _interrupted_answer_note(
+        code=code,
+        hard_timeout=args.timeout if timed_out else None,
+        signal_number=signal_number,
+        windows_cancelled=windows_cancelled,
+        preserved_failure=preserved_failure,
+        error_category=result.error_category,
+    )
+    if committed and note:
+        out.append(f"\n--- {note}")
     if changes:
         out.append(f"\n--- {changes}")
     print("\n".join(out), flush=True)
-    final_code = code if timed_out or signal_number is not None or windows_cancelled else 0
+    final_code = code if deadline_reached or signal_number is not None or windows_cancelled else 0
     return finish(result, final_code, committed=committed)
 
 
@@ -1074,13 +1219,16 @@ def main() -> int:
         help="seconds; 0 (default) means no time limit and no tool-iteration cap",
     )
     parser.add_argument("--sealed", action="store_true", help="describe an externally isolated workspace")
+    parser.add_argument("--require-tool", help="wait for a configured tool before a one-turn coding task")
     parser.add_argument("--keep-going", action="store_true", help="exit 0 for task failures so a verifier can grade")
     parser.add_argument("--result-json", type=Path, help="write the one-turn result as JSON")
+    parser.add_argument("--usage-dir", help="write incremental token usage and deadline timing to this directory")
     parser.add_argument("--verbose", action="store_true", help="mirror diagnostics to stderr; never when spawned")
     args = parser.parse_args()
     if args.acp:
-        if args.result_json is not None:
-            parser.error("--result-json applies to one-turn CLI hosting only")
+        if args.result_json is not None or args.usage_dir is not None:
+            option = "--result-json" if args.result_json is not None else "--usage-dir"
+            parser.error(f"{option} applies to one-turn CLI hosting only")
         return serve(args)
     return run_task(args)
 

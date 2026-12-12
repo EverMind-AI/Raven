@@ -3,21 +3,25 @@
 import { cleanup, fireEvent, render, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
-import * as page from '../../state/page'
 import { resetTranslator, setTranslator } from '../../i18n/t'
+import * as page from '../../state/page'
 import { inspectFile } from './DatasetDetails'
 import { HarnessApp } from './HarnessPage'
 import { RunOverview } from './RunOverview'
-import { generate, installAgent, inspectRun, openRunChat, uploadDataset } from './source'
+import { downloadDataset, generate, installAgent, inspectRun, openRunChat, uploadDataset } from './source'
 
 import type { HarnessRun } from './types'
 
 const runs: HarnessRun[] = []
-vi.mock('./store', () => ({ useHistory: () => ({ data: { setup: '', models: ['custom/editor', 'custom/runner'], runs }, error: '' }) }))
-vi.mock('./source', () => ({ generate: vi.fn().mockResolvedValue({ id: 'new-run' }),
+const chemistry = { id: 'science_chemistry', filename: 'molecular_weights_to_formula.jsonl', bytes: 8814,
+  development: 10, heldout: 5, ready: false }
+const redox = { ...chemistry, id: 'science_chemistry.redox_potential', filename: 'redox_potential.jsonl', development: 5, heldout: 3 }
+const catalog = [chemistry, redox]
+vi.mock('./store', () => ({ useHistory: () => ({ data: { setup: '', catalog, models: ['custom/editor', 'custom/runner'], runs }, error: '' }) }))
+vi.mock('./source', () => ({ downloadDataset: vi.fn(), generate: vi.fn().mockResolvedValue({ id: 'new-run' }),
   installAgent: vi.fn(), inspectRun: vi.fn(async () => ({ rounds: [] })), previewGoal: vi.fn(), readCoach: vi.fn().mockResolvedValue({ messages: [], next_round: 2 }), openRunChat: vi.fn(), tryPackage: vi.fn(), uploadDataset: vi.fn().mockResolvedValue(['uploads/raw.unknown']) }))
 
-afterEach(() => { cleanup(); sessionStorage.clear(); runs.length = 0; resetTranslator(); vi.clearAllMocks() })
+afterEach(() => { cleanup(); sessionStorage.clear(); runs.length = 0; chemistry.ready = false; redox.ready = false; resetTranslator(); vi.clearAllMocks() })
 
 it('sends the original files, goal, round limit and selected roles', async () => {
   setTranslator(key => key)
@@ -186,4 +190,62 @@ it('adds a completed Harness to Connections, and restores its installed state fr
   ui.rerender(<RunOverview run={{...run, installed_agent: 'dataset-example'}} busy={false} replay={() => {}} />)
   expect(ui.getByText('View in Connections')).toBeTruthy()
   expect(ui.queryByText('Add as a Rook')).toBeNull()
+})
+
+it('starts graded physics with the selected CSV and model roles', async () => {
+  setTranslator(key => key)
+  const form = render(<HarnessApp />)
+  fireEvent.change(form.getByLabelText('gui.harness.dataset'), { target: { value: 'physics' } })
+  const file = new File(['questions'], 'multiple_choice.csv')
+  fireEvent.change(form.getByLabelText('gui.harness.physics_inputs'), { target: { files: [file] } })
+  fireEvent.change(form.getByLabelText('gui.harness.goal'), { target: { value: 'Solve the questions' } })
+  fireEvent.click(form.getByText('gui.harness.start'))
+  await waitFor(() => expect(generate).toHaveBeenCalledWith(expect.objectContaining({
+    mode: 'standard', physics_mcq: true, goal: 'Solve the questions',
+    strong_model: 'custom/editor', weak_model: 'custom/editor',
+  })))
+  expect(uploadDataset).toHaveBeenCalledWith([file])
+})
+
+it('retries a download and starts a cached science track without an upload or a model-written goal', async () => {
+  vi.mocked(downloadDataset).mockRejectedValueOnce(new Error('Checksum mismatch')).mockImplementationOnce(async () => {
+    chemistry.ready = true
+    return chemistry
+  })
+  const form = render(<HarnessApp />)
+  fireEvent.change(form.getByLabelText('Data source'), { target: { value: 'science_chemistry' } })
+  const start = form.getByRole('button', { name: 'Start generation' }) as HTMLButtonElement
+  expect(start.disabled).toBe(true)
+  expect(form.getByText('10 development questions · 5 held-out questions')).toBeTruthy()
+  fireEvent.click(form.getByRole('button', { name: 'Download task file to Raven' }))
+  expect(await form.findByRole('alert')).toHaveProperty('textContent', 'Error: Checksum mismatch')
+  fireEvent.click(form.getByRole('button', { name: 'Download task file to Raven' }))
+  await form.findByText('Downloaded and verified')
+  expect(downloadDataset).toHaveBeenCalledWith('science_chemistry')
+  fireEvent.click(start)
+  await waitFor(() => expect(generate).toHaveBeenCalledWith({
+    catalog_dataset: 'science_chemistry', strong_model: 'custom/editor', weak_model: 'custom/editor',
+    mode: 'standard', goal: '', max_rounds: 1,
+  }))
+  expect(uploadDataset).not.toHaveBeenCalled()
+})
+
+it('downloads and launches the chosen task within a subject independently of its sibling', async () => {
+  chemistry.ready = true
+  vi.mocked(downloadDataset).mockImplementationOnce(async () => {
+    redox.ready = true
+    return redox
+  })
+  const form = render(<HarnessApp />)
+  fireEvent.change(form.getByLabelText('Data source'), { target: { value: chemistry.id } })
+  expect(form.getByText('Downloaded and verified')).toBeTruthy()
+  fireEvent.change(form.getByLabelText('Task'), { target: { value: redox.id } })
+  expect(form.getByText(redox.filename)).toBeTruthy()
+  const start = form.getByRole('button', { name: 'Start generation' }) as HTMLButtonElement
+  expect(start.disabled).toBe(true)
+  fireEvent.click(form.getByRole('button', { name: 'Download task file to Raven' }))
+  await form.findByText('Downloaded and verified')
+  fireEvent.click(start)
+  await waitFor(() => expect(generate).toHaveBeenCalledWith(expect.objectContaining({ catalog_dataset: redox.id })))
+  expect(downloadDataset).toHaveBeenCalledWith(redox.id)
 })

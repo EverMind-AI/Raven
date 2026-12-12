@@ -5,8 +5,8 @@ it. A page cannot: it needs the verification URL and the user code the moment
 the vendor hands them out, and the polling has to go on after the reply is
 sent. :func:`start` runs the vendor's own flow in a thread, hands the pair back
 as soon as it exists and leaves the thread polling until the token lands or
-the code expires. ``model.options`` reports the outcome the way it always did:
-``authenticated`` flips once the credential file exists.
+the code expires. ``model.options`` identifies the completed attempt even
+when a credential was already present at the start of the flow.
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ import asyncio
 import math
 import time
 from typing import Any, Callable
+from uuid import uuid4
 
 from loguru import logger
 
@@ -29,12 +30,20 @@ DEFAULT_TTL_S = 900
 #: is still valid, a second start answers with that code rather than minting
 #: one the first poller never sees. Once the code has expired a start mints
 #: another, and the attempt it replaces can still be winding down its poll.
-_PENDING: dict[str, asyncio.Task[Any]] = {}
+_PENDING: dict[str, asyncio.Task[None]] = {}
 
 #: What each attempt in ``_PENDING`` answered, or will: its pair, and the
 #: monotonic instant its code stops being valid. A second start that reuses
 #: the attempt answers with it.
 _HANDOFFS: dict[str, asyncio.Future[tuple[dict[str, str], float]]] = {}
+
+#: The newest completed attempt per provider, for the life of this process and
+#: never pruned: after a disconnect or a sign-out a full ``model.options``
+#: read (``include_providers=true``) still reports it. A selection-only read
+#: carries no ``oauth_completed_attempts``. A page only closes its prompt on
+#: the attempt when the same reply also reads the provider as ``on``, and a
+#: new flow mints a new attempt id.
+_COMPLETED: dict[str, str] = {}
 
 #: The handoff wait: how long the vendor gets to answer the device-code request
 #: before the page is told to try again.
@@ -118,8 +127,12 @@ def supports(slug: str) -> bool:
     return slug in _STARTERS
 
 
-def pending() -> dict[str, asyncio.Task[Any]]:
+def pending() -> dict[str, asyncio.Task[None]]:
     return {k: t for k, t in _PENDING.items() if not t.done()}
+
+
+def completed_attempts() -> dict[str, str]:
+    return _COMPLETED.copy()
 
 
 async def start(slug: str) -> dict[str, Any]:
@@ -141,16 +154,22 @@ async def start(slug: str) -> dict[str, Any]:
         return await _answer(_HANDOFFS[slug])
 
     loop = asyncio.get_running_loop()
+    attempt_id = uuid4().hex
     handoff: asyncio.Future[tuple[dict[str, str], float]] = loop.create_future()
 
     def resolve(uri: str, code: str, ttl: int) -> None:
         def _set() -> None:
             if not handoff.done():
-                handoff.set_result(({"verification_uri": uri, "user_code": code}, time.monotonic() + int(ttl)))
+                handoff.set_result(
+                    (
+                        {"verification_uri": uri, "user_code": code, "attempt_id": attempt_id},
+                        time.monotonic() + int(ttl),
+                    )
+                )
 
         loop.call_soon_threadsafe(_set)
 
-    def run() -> None:
+    def run() -> bool:
         try:
             starter(resolve)
         except BaseException as exc:  # noqa: BLE001 -- carried to the waiter, logged after it
@@ -162,8 +181,9 @@ async def start(slug: str) -> dict[str, Any]:
                         handoff.set_exception(e)
 
                 loop.call_soon_threadsafe(_fail)
-                return
-            logger.info("device sign-in for {} ended without a token: {}", slug, err)
+            else:
+                logger.info("device sign-in for {} ended without a token: {}", slug, err)
+            return False
         else:
             # What `provider login` does after every handler: the drivers write
             # these files under the process umask.
@@ -174,8 +194,14 @@ async def start(slug: str) -> dict[str, Any]:
                 restrict_to_owner(*oauth_credential_files(slug))
             except OSError as exc:
                 logger.warning("could not make the {} credential owner-only: {}", slug, exc)
+            return True
 
-    task = asyncio.create_task(asyncio.to_thread(run))
+    async def run_attempt() -> None:
+        succeeded = await asyncio.to_thread(run)
+        if succeeded and _PENDING.get(slug) is asyncio.current_task():
+            _COMPLETED[slug] = attempt_id
+
+    task = asyncio.create_task(run_attempt())
     _PENDING[slug] = task
     _HANDOFFS[slug] = handoff
     task.add_done_callback(lambda done: _forget(slug, done))
@@ -199,7 +225,7 @@ async def _answer(handoff: asyncio.Future[tuple[dict[str, str], float]]) -> dict
     return {**pair, "expires_in": max(1, math.ceil(deadline - time.monotonic()))}
 
 
-def _forget(slug: str, task: asyncio.Task[Any]) -> None:
+def _forget(slug: str, task: asyncio.Task[None]) -> None:
     # A done callback runs after the task has ended, and a new start may hold
     # the slot by then.
     if _PENDING.get(slug) is task:
@@ -207,4 +233,4 @@ def _forget(slug: str, task: asyncio.Task[Any]) -> None:
         _HANDOFFS.pop(slug, None)
 
 
-__all__ = ["DEFAULT_TTL_S", "pending", "start", "supports"]
+__all__ = ["DEFAULT_TTL_S", "completed_attempts", "pending", "start", "supports"]

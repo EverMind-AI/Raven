@@ -422,6 +422,7 @@ def commit_files_as_child(
     deletions: tuple[str, ...] = (),
     author_name: str = "evolver-bot",
     author_email: str = "evolver@raven.local",
+    deterministic: bool = False,
 ) -> tuple[str, list[str]]:
     """Commit a set of edited files as a child of ``parent_sha``.
 
@@ -509,6 +510,9 @@ def commit_files_as_child(
                 "GIT_COMMITTER_NAME": author_name,
                 "GIT_COMMITTER_EMAIL": author_email,
             }
+            if deterministic:
+                # Scratch snapshots with identical parent and tree keep the same cache identity.
+                commit_env.update(GIT_AUTHOR_DATE="2000-01-01T00:00:00Z", GIT_COMMITTER_DATE="2000-01-01T00:00:00Z")
             child_sha = _run(
                 wt,
                 "commit-tree",

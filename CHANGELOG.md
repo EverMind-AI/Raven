@@ -325,7 +325,43 @@ All notable changes to Raven are documented here.
   and a local server that is not running offers a Start button. The same
   section's skills tab is "Skills" instead of "Know-how".
 
+- A Raven-Code launcher run given `--timeout` now hands the agent a deadline
+  that ends the model call and the tools in flight, so the time reserved for
+  finishing and verifying the deliverables, then for reporting and
+  persistence, is actually left. The agent can stop itself inside its budget
+  rather than being killed at the boundary. A run that reaches the deadline
+  reports `124`: `stopped_by: wall_clock` when the agent stops itself,
+  `stopped_by: timeout` when the launcher's hard kill produced the record.
+  A committed answer does not by itself exempt the run: a continuation the
+  wrap-up window cut ends the turn on what streamed, and a deadline that
+  stopped background, sub-agent or follow-up work after the turn completed
+  relabels it; both land as `interrupted` with `124`.
+  A timed run also reaps the detached commands a follow-up turn leaves before
+  it exits, whether or not the deadline was reached; an untimed run still
+  waits for them. That cleanup alone does not relabel a completed turn; only a
+  deadline that stopped work still running does. The child's own `error`
+  or `cancelled` result, if it filed one, keeps its code instead. An
+  interrupted continuation that ends on an already-committed partial answer
+  can still return `0` when it was cut before the wrap-up reminder was
+  injected, or when the continuation itself failed; read `status` and
+  `stopped_by` (null on that path) to tell it apart. A launcher
+  hard kill after that partial still relabels the provisional result to
+  `interrupted` with `stopped_by: timeout` and `124`.
+  A refusal the deadline interrupted keeps `error_category: actions_refused`,
+  so the `124` record stays gradeable; `--keep-going` does not turn a
+  deadline stop into exit 0.
+  `--usage-dir PATH` streams token counts to `usage-YYYY-MM-DD.jsonl` and, on
+  timed runs, phase timings to `one-shot-timing.jsonl`; a config that turns
+  TokenWise usage tracking off refuses the flag rather than leaving the file
+  empty. A core that predates these hooks still runs at the rendered wall
+  clock, and still refuses `--usage-dir`.
+
 ### Changed
+
+- The product formerly shown as Mirasim is now shown as Mira in the Agent Hub,
+  model picker, and adapter messages. New presets use names such as
+  `Claude Code-Mira`. Existing agent entries retain their configured names,
+  preset keys, and descriptions.
 
 - A turn's recalled memory and skill menu are kept in the session and replayed
   exactly as they were sent, so the provider's cached prefix now matches
@@ -605,9 +641,27 @@ All notable changes to Raven are documented here.
   as a cap on the content, and the turn nav no longer moves with the drag; a
   field that was never dragged still fits its content.
 
-- The Mirasim adapter finds a host on whatever port its
+- The Mira adapter sends the platform route when you select a platform-only
+  model, including when the Mira host defaults to your own account.
+
+- The Mira adapter returns a turn to Mira's default route when the model it
+  would name has no route in the menu: the selected model left the menu, the
+  menu does not list its default model, or a restored session whose menu could
+  not be read. A route-prefixed choice the menu no longer lists is sent as the
+  model id behind the prefix. A default the catalog itself marks as a platform
+  model keeps that route. This covers a dropped `own:` choice and a refreshed
+  menu with no relay model at all.
+
+- The Mira adapter finds a host on whatever port its
   `run/local-<port>.token` names, instead of only 4939 and 4970, so a service
   whose default port was taken is reachable again.
+
+- Adding a sub-agent re-reads the roster after the model check, even when
+  `force` skips the readiness check, so another sub-agent write that landed
+  meanwhile is not overwritten. The fresh list also gets the
+  one-preset-per-machine and legacy-name checks again: a concurrent duplicate
+  is refused with the rule it broke, and a hand-written row holding a preset's
+  old name without a `preset` field now counts as that name already taken.
 
 ## v0.2.7 - 2026-11-03
 

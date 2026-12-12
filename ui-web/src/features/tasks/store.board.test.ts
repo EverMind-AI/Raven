@@ -293,15 +293,30 @@ describe('an action drawn before its write answers', () => {
     answers.s1 = answer([g], 1)
     await store.refreshBoard()
 
-    store.applyIgnoreLocally('a', 's_a', 'Which fix?', 99)
+    store.applyIgnoreLocally('a', 's_a', 'Which fix?')
     const once = store.get().board!.groups[0]!
     expect(once.steps[0]!.questions).toEqual(['Which fix?', 'Clear it too?'])
     expect(once.status).toBe('needs_you')
-    expect(once.updated_at).toBe(99)
+    expect(once.updated_at).toBe(1)
 
-    store.applyIgnoreLocally('a', 's_a', 'Which fix?', 100)
-    store.applyIgnoreLocally('a', 's_a', 'Clear it too?', 101)
+    store.applyIgnoreLocally('a', 's_a', 'Which fix?')
+    store.applyIgnoreLocally('a', 's_a', 'Clear it too?')
     expect(store.get().board!.groups[0]!.status).toBe('idle')
+  })
+
+  /* Setting a question aside is the reader putting it down, not the matter
+     moving on: a card that rose to the top for it would lose the reader's place. */
+  it('leaves a set-aside group where it stands in the order', async () => {
+    const older = group('a', 1, 'needs_you')
+    older.steps[0] = { ...older.steps[0]!, questions: ['Which fix?'] }
+    answers.s1 = answer([older, group('b', 2, 'idle')], 1)
+    await store.refreshBoard()
+    expect(store.openGroups(store.get().board!).map((g) => g.id)).toEqual(['b', 'a'])
+
+    store.applyIgnoreLocally('a', 's_a', 'Which fix?')
+
+    expect(store.get().board!.groups.find((g) => g.id === 'a')!.updated_at).toBe(1)
+    expect(store.openGroups(store.get().board!).map((g) => g.id)).toEqual(['b', 'a'])
   })
 
   it('withdraws only the refused edit and leaves an authoritative update intact', async () => {
@@ -310,8 +325,8 @@ describe('an action drawn before its write answers', () => {
     answers.s1 = answer([g], 1)
     await store.refreshBoard()
 
-    const withdrawFirst = store.applyIgnoreLocally('a', 's_a', 'Which fix?', 99)
-    const withdrawSecond = store.applyIgnoreLocally('a', 's_a', 'Clear it too?', 100)
+    const withdrawFirst = store.applyIgnoreLocally('a', 's_a', 'Which fix?')
+    const withdrawSecond = store.applyIgnoreLocally('a', 's_a', 'Clear it too?')
     withdrawFirst()
     expect(store.get().board!.groups[0]!.steps[0]!.questions).toEqual(['Which fix?'])
 
@@ -327,8 +342,8 @@ describe('an action drawn before its write answers', () => {
     answers.s1 = answer([g], 1)
     await store.refreshBoard()
 
-    const withdrawFirst = store.applyIgnoreLocally('a', 's_a', 'Which fix?', 99)
-    const withdrawSecond = store.applyIgnoreLocally('a', 's_a', 'Clear it too?', 100)
+    const withdrawFirst = store.applyIgnoreLocally('a', 's_a', 'Which fix?')
+    const withdrawSecond = store.applyIgnoreLocally('a', 's_a', 'Clear it too?')
 
     const afterFirst = { ...g, updated_at: 101, steps: [{ ...g.steps[0]!, questions: ['Clear it too?'] }] }
     withdrawFirst()
@@ -361,7 +376,7 @@ describe('an action drawn before its write answers', () => {
     answers.s1 = answer([g], 1)
     await store.refreshBoard()
 
-    const withdraw = store.applyIgnoreLocally('a', 's_a', 'Same?', 99)
+    const withdraw = store.applyIgnoreLocally('a', 's_a', 'Same?')
     expect(store.get().board!.groups[0]!.steps[0]!.questions).toEqual(['Same?'])
     expect(store.get().board!.groups[0]!.status).toBe('needs_you')
 
@@ -381,8 +396,8 @@ describe('an action drawn before its write answers', () => {
     const three = { ...g, steps: [{ ...g.steps[0]!, questions: ['Same?', 'Same?', 'Same?'] }] }
     answers.s1 = answer([three], 3)
     await store.refreshBoard()
-    const withdrawFirst = store.applyIgnoreLocally('a', 's_a', 'Same?', 101)
-    const withdrawSecond = store.applyIgnoreLocally('a', 's_a', 'Same?', 102)
+    const withdrawFirst = store.applyIgnoreLocally('a', 's_a', 'Same?')
+    const withdrawSecond = store.applyIgnoreLocally('a', 's_a', 'Same?')
     expect(store.get().board!.groups[0]!.steps[0]!.questions).toEqual(['Same?'])
 
     store.onBoardUpdated(delta(4, [{ ...three, updated_at: 103, steps: [{ ...three.steps[0]!, questions: ['Same?', 'Same?'] }] }]))

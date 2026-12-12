@@ -15,14 +15,14 @@
  */
 
 import { parkDraftNow } from '../features/composer/store'
-import { lastObservation, linkedRun, noteExpiry, signedInKey } from '../features/harness/recovery'
-import { current } from '../lib/session'
-import { lastOpen } from '../state/session/resume'
 import { release as releaseRail } from '../features/rail/store'
 import { status as transcriptStatus } from '../features/transcript/mount'
 import { t } from '../i18n/t'
+import { lastObservation, linkedRun, noteExpiry, signedInKey } from '../lib/harnessRecovery'
+import { current } from '../lib/session'
 import { gateway } from '../rpc/gateway'
 import { show as failureBar } from '../state/failureBar'
+import { lastOpen } from '../state/session/resume'
 import { open as upShade } from '../state/upgradeShade'
 import { hideSplash } from './splash'
 import { distMoved, upMarkClear, upMarkRead, upgradeInFlight, upgradeKind } from './updates'
@@ -116,7 +116,7 @@ export function authFail(): void {
       expired = true
       const command = health.signin_method === 'harness-compose'
         ? 'docker compose -f docker/harness.compose.yml exec workbench sh /opt/raven/docker/entrypoint.sh signin'
-        : 'raven web'
+        : import.meta.env.PROD ? 'raven web' : 'raven web-dev --print-url'
       bar.say(t('gui.harness.signin', { command }) + observed)
     } catch { bar.say(t('gui.auth.dead') + observed) }
   }

@@ -457,7 +457,7 @@ describe('useSessionLifecycle resumeById staleness guard', () => {
       message: 'session_locked'
     })
 
-  const LEFT_BEHIND = 'warning: another process is writing the session you left'
+  const LEFT_BEHIND = 'warning: another process is writing the session you left, or it was deleted'
 
   it('reports a refused close and resolves, so a caller that voids it is covered', async () => {
     const rpc = vi.fn(async (method: string) => {

@@ -2617,6 +2617,9 @@ class ModelOptionsResult(_Strict):
     model: str
     provider: str
     providers: list[ModelOptionProvider]
+    oauth_completed_attempts: dict[str, str] = Field(
+        default_factory=dict, description="Latest successful device sign-in attempt by provider slug."
+    )
 
 
 class ModelSetProtocolParams(_Strict):
@@ -2819,6 +2822,9 @@ class ModelOauthLoginResult(_Strict):
     verification_uri: str
     user_code: str
     expires_in: int = Field(..., description="Seconds the code stays valid; the gateway polls until then.")
+    attempt_id: str | None = Field(
+        default=None, description="Appears in oauth_completed_attempts once sign-in succeeds."
+    )
 
 
 class ModelSetFieldsResult(_Strict):
@@ -3478,7 +3484,14 @@ class SubagentsPresetsResult(_Strict):
 
 class SubagentsAddParams(_Strict):
     preset: str
-    name: str | None = None
+    name: str | None = Field(
+        default=None,
+        description=(
+            "The row's name; without one it defaults to the preset's shipped name, or <preset>@<machine>. "
+            "An add under that default is refused when this computer, or the named machine, already holds "
+            "the preset; give a name to add a second entry on purpose."
+        ),
+    )
     description: str | None = None
     model: str | None = Field(
         default=None,
@@ -5998,6 +6011,10 @@ class BrowserOpenResult(BrowserPageState):
 
 
 class BrowserTab(_Strict):
+    # Stays with the page when a tab below it closes and its index moves, so a
+    # client can tell "same tab, new position" from "another tab took the slot".
+    # Absent on servers that predate it.
+    id: int | None = None
     index: int
     url: str
     title: str
@@ -7354,6 +7371,14 @@ class ProjectSkillRow(_Strict):
     blocked: bool = False
 
 
+class SkillListRow(_Strict):
+    """One `list` row: the skill's name, source and live block state."""
+
+    name: str
+    source: str
+    blocked: bool
+
+
 class SkillsManageParams(_Strict):
     action: str = Field(
         ...,
@@ -7366,10 +7391,21 @@ class SkillsManageParams(_Strict):
         default=None,
         description="`project_list` / `inspect` / `open`: project directory to discover `.agents/skills` from.",
     )
+    include_rows: bool = Field(
+        default=False,
+        description="`list`: also return `rows`, the per-skill block state; without it the answer stays inside the previously published shape.",
+    )
 
 
 class SkillsManageResult(_Strict):
-    skills: dict[str, list[str]] | None = Field(default=None, description="`list`: names grouped by source.")
+    skills: dict[str, list[str]] | None = Field(
+        default=None,
+        description="`list`: skill names grouped by source; the only `list` field unless the request passes `include_rows`.",
+    )
+    rows: dict[str, list[SkillListRow]] | None = Field(
+        default=None,
+        description="`list`: rows with name, source and blocked status grouped by source; sent only when the request passes `include_rows`.",
+    )
     info: dict[str, JsonValue] | None = Field(
         default=None, description="`inspect`: one skill's metadata, {} when unknown."
     )
@@ -7844,9 +7880,21 @@ class ImportedUploadResult(_Strict):
     imported_at: str = Field(..., description="When it was imported, ISO 8601 in UTC.")
 
 
-
 class HarnessListParams(_StrictParams):
     pass
+
+
+class HarnessDatasetParams(_StrictParams):
+    id: str
+
+
+class HarnessDataset(_Strict):
+    id: str
+    filename: str
+    bytes: int
+    development: int
+    heldout: int
+    ready: bool
 
 
 class HarnessEvaluationSettings(_Strict):
@@ -7858,6 +7906,8 @@ class HarnessEvaluationSettings(_Strict):
 
 
 class HarnessStartParams(_StrictParams):
+    catalog_dataset: str | None = None
+    physics_mcq: bool = False
     evaluation: HarnessEvaluationSettings | None = None
     model: Literal["deepseek", "mixed"] | None = None
     strong_model: str | None = None
@@ -8046,6 +8096,8 @@ class HarnessProgress(_Strict):
 
 
 class HarnessRun(_Strict):
+    catalog_dataset: str | None = None
+    physics_mcq: bool = False
     evaluation: HarnessEvaluationSettings | None = None
     controls: bool = False
     parent_run: str | None = None
@@ -8090,6 +8142,7 @@ class HarnessRun(_Strict):
 
 
 class HarnessListResult(_Strict):
+    catalog: list[HarnessDataset] = Field(default_factory=list)
     available: HarnessCounts | None = None
     setup: str
     models: list[str]
@@ -8245,6 +8298,7 @@ METHOD_MODELS: dict[str, tuple[type[BaseModel], type[BaseModel]]] = {
     "trajectory.changes": (TrajectoryChangesParams, TrajectoryChangesResult),
     "trajectory.detail": (TrajectoryDetailParams, TrajectoryDetailResult),
     "trajectory.block": (TrajectoryBlockParams, TrajectoryBlockResult),
+    "harness.dataset.download": (HarnessDatasetParams, HarnessDataset),
     "harness.list": (HarnessListParams, HarnessListResult),
     "harness.start": (HarnessStartParams, HarnessLaunchResult),
     "harness.goal.preview": (HarnessGoalPreviewParams, HarnessGoalPreviewResult),

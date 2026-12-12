@@ -1,4 +1,5 @@
 """Bind one native Raven conversation to a workbench run."""
+
 from __future__ import annotations
 
 from uuid import uuid4
@@ -47,14 +48,21 @@ def sync_reports(manager, session, reports):
         elif outcome == "accepted":
             text = t("Selected {version} from {n} candidates.", version=report["version"], n=report["candidates"])
         else:
-            text = t("No candidate was adopted. Kept {version} after reviewing {n} candidates.",
-                     version=report["version"], n=report["candidates"])
+            text = t(
+                "No candidate was adopted. Kept {version} after reviewing {n} candidates.",
+                version=report["version"],
+                n=report["candidates"],
+            )
         if report.get("before") is not None and report.get("after") is not None:
-            text += " " + t("Training score: {before} → {after}.", before=f"{report['before']:.1%}",
-                            after=f"{report['after']:.1%}")
+            text += " " + t(
+                "Training score: {before} → {after}.", before=f"{report['before']:.1%}", after=f"{report['after']:.1%}"
+            )
         if outcome != "ungraded":
-            text += " " + (t("No held-out score for this round.") if report.get("heldout") is None
-                           else t("Held-out score: {score}.", score=f"{report['heldout']:.1%}"))
+            text += " " + (
+                t("No held-out score for this round.")
+                if report.get("heldout") is None
+                else t("Held-out score: {score}.", score=f"{report['heldout']:.1%}")
+            )
         stamp = {"timestamp": datetime.fromtimestamp(report["finished"]).isoformat()} if report.get("finished") else {}
         session.add_message("assistant", t("Round {n}: {summary}", n=index, summary=text), harness_round=index, **stamp)
         added = True
@@ -73,7 +81,9 @@ def open_chat(manager, job):
         name = record.get("goal") or "AppWorld"
         session.metadata.update(harness_run=job, model=role_models(record)[0])
         session.set_title(f"Coach · {name[:65]} · {job[:8]}")
-        session.add_message("assistant", t("Ask me about this Harness run or send a requirement for an upcoming round."))
+        session.add_message(
+            "assistant", t("Ask me about this Harness run or send a requirement for an upcoming round.")
+        )
     # Older workbench versions kept the conversation in the run directory.
     known = {m.get("harness_message_id") for m in session.messages}
     missing = [m for m in harness_coach.read(job)["messages"] if m["id"] not in known]
@@ -95,11 +105,16 @@ async def reply(manager, session, content, request_id, has_media=False):
         body = content.lstrip()
         prefixes = [t_in(lang, "Next round: {text}", text="").strip() for lang in ("en", "zh")]
         direction = next((p for p in prefixes if body.casefold().startswith(p.casefold())), None)
-        text = body[len(direction):].strip() if direction else content
+        text = body[len(direction) :].strip() if direction else content
         request_id = request_id or uuid4().hex
         try:
-            result = await harness_coach.send(session.metadata["harness_run"], "direction" if direction else "question",
-                                              text, request_id, model=session.metadata.get("model"))
+            result = await harness_coach.send(
+                session.metadata["harness_run"],
+                "direction" if direction else "question",
+                text,
+                request_id,
+                model=session.metadata.get("model"),
+            )
         except ValueError as exc:
             response = str(exc)
         else:

@@ -33,8 +33,10 @@ def milestone(line: str) -> dict:
         match = re.search(r"\bpool=(\d+)", line)
         if match:
             return {"stage": "analyzing", "pool_size": int(match[1])}
-    if "Raven-Code editor" in line and "pydantic" in line and (
-        "ModuleNotFoundError" in line or "cannot import pydantic" in line
+    if (
+        "Raven-Code editor" in line
+        and "pydantic" in line
+        and ("ModuleNotFoundError" in line or "cannot import pydantic" in line)
     ):
         return {"missing_dependency": "pydantic"}
     for prefix, stage in _STAGE.items():
@@ -87,12 +89,23 @@ def progress(directory: Path, record: dict) -> dict:
     if phase not in ("done", "failed", "paused", "stopped"):
         snapshot["stage"] = phase
     if record.get("dataset") != "files":
-        path = directory / (record.get("attempt_name", directory.name) + ("_smoke" if record.get("mode") == "smoke" else "")) / "telemetry.jsonl"
+        path = (
+            directory
+            / (record.get("attempt_name", directory.name) + ("_smoke" if record.get("mode") == "smoke" else ""))
+            / "telemetry.jsonl"
+        )
         if path.is_file():
             stat = path.stat()
             snapshot["round_scores"] = _round_scores(path, stat.st_mtime_ns, stat.st_size)
     if phase == "baseline" and "baseline_trials" not in snapshot:
-        work = directory / (record.get("attempt_name", directory.name) + ("_smoke" if record.get("mode") == "smoke" else ""))
-        snapshot["baseline_trials"] = sum(1 for _ in (work / "clean_anchors/H_0").glob("clean_*_k0.json"))
+        work = directory / (
+            record.get("attempt_name", directory.name) + ("_smoke" if record.get("mode") == "smoke" else "")
+        )
+        anchors = (
+            directory / "graded/baseline"
+            if record.get("physics_mcq") or record.get("catalog_dataset")
+            else work / "clean_anchors/H_0"
+        )
+        snapshot["baseline_trials"] = sum(1 for _ in anchors.glob("clean_*_k0.json"))
     snapshot["updated"] = updated
     return snapshot

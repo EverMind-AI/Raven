@@ -27,6 +27,7 @@ export interface Provider {
   /* Authenticated. A provider without an account is not offered: picking one of
      its models would fail on the next turn rather than at the click. */
   on: boolean
+  oauthCompletedAttempt?: string
   kind?: string
   /* Resells other vendors' models under vendor/model ids (the registry's
      `is_gateway`). The settings catalogue filters on it. */

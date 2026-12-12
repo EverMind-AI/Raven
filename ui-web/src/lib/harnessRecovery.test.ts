@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { expect, it } from 'vitest'
-import { lastObservation, noteExpiry, observe, returnAfterSignin, signedInKey } from './recovery'
-import { landing } from '../../state/session/resume'
+
+import { landing } from '../state/session/resume'
+import { lastObservation, noteExpiry, observe, returnAfterSignin, signedInKey } from './harnessRecovery'
 
 it('restores the affected Coach only on fresh sign-in and keeps other new tabs on their usual landing', () => {
   const id = 'tui:harness-' + 'a'.repeat(32)

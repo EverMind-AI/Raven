@@ -21,6 +21,7 @@ import type {
 import type { PanelSection } from '../../../types.js'
 import type { SlashCommand } from '../types.js'
 
+import { skillLabel, skillRows } from '../../../domain/skills.js'
 import { applyDelegationStatus, getDelegationState } from '../../delegationStore.js'
 import { patchOverlayState } from '../../overlayStore.js'
 import { getSpawnHistory, pushDiskSnapshot, setDiffPair, type SpawnSnapshot } from '../../spawnHistoryStore.js'
@@ -33,7 +34,8 @@ interface SkillInfo {
 }
 
 interface SkillsListResponse {
-  skills?: Record<string, string[]>
+  rows?: unknown
+  skills?: unknown
 }
 
 interface SkillsInspectResponse {
@@ -556,10 +558,10 @@ export const opsCommands: SlashCommand[] = [
       }
 
       if (sub === 'list') {
-        rpc<SkillsListResponse>('skills.manage', { action: 'list' })
+        rpc<SkillsListResponse>('skills.manage', { action: 'list', include_rows: true })
           .then(
             ctx.guarded<SkillsListResponse>(r => {
-              const cats = Object.entries(r.skills ?? {}).sort()
+              const cats = Object.entries(skillRows(r.rows ?? r.skills)).sort()
 
               if (!cats.length) {
                 return sys('no skills available')
@@ -567,7 +569,10 @@ export const opsCommands: SlashCommand[] = [
 
               panel(
                 'Skills',
-                cats.map<PanelSection>(([title, items]) => ({ items, title }))
+                cats.map<PanelSection>(([title, rows]) => ({
+                  items: rows.map(skillLabel),
+                  title
+                }))
               )
             })
           )

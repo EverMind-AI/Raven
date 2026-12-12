@@ -48,6 +48,7 @@ def _prepare_isolated_raven_code(
     host_config_path: Optional[Path] = None,
     temperature: Optional[float] = None,
     skills_dir: Optional[Path] = None,
+    extra_mcp_servers: Optional[dict[str, Any]] = None,
 ) -> tuple[Path, Path, dict[str, str]]:
     """Build an isolated ``RAVEN_HOME``, fenced ``raven-code`` config, and scrubbed env.
 
@@ -120,6 +121,8 @@ def _prepare_isolated_raven_code(
     src_cfg_path = raven_code_dir / "config.json"
     agent_cfg = json.loads(src_cfg_path.read_text(encoding="utf-8"))
     agent_cfg.setdefault("tools", {})["restrictToWorkspace"] = True
+    if extra_mcp_servers:
+        agent_cfg["tools"].setdefault("mcpServers", {}).update(extra_mcp_servers)
     agent_cfg.setdefault("memory", {})["backend"] = None
     agent_cfg["permissions"] = {"mode": "full"}
     flow_cfg = agent_cfg.setdefault("plugins", {}).setdefault("config", {}).setdefault("code-flow", {})

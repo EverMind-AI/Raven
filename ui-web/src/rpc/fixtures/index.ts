@@ -68,17 +68,31 @@ export function demoFixtures(env: FixtureEnv): Fixtures {
     finished: (id, preview) => sessions.setPreview(id, preview),
   }, ext.websearchOn)
 
+  const offlineRun = { id: 'offline', chat: { id: 'tui:harness-offline', title: 'Coach' } }
+  const physics = { id: 'science_physics', filename: 'multiple_choice.csv', bytes: 43173, development: 14, heldout: 21, ready: false }
   return {
-    'harness.list': () => ({ setup: 'Open the live gateway to generate a harness.', models: [], runs: [] }),
-    'harness.run.inspect': () => ({ rounds: [] }),
+    'harness.list': () => ({
+      setup: 'Open the live gateway to generate a harness.', models: [], runs: [],
+      available: { train: 0, dev: 0 }, catalog: [{ ...physics }],
+    }),
+    'harness.dataset.download': () => {
+      physics.ready = true
+      return { ...physics }
+    },
+    'harness.install': () => ({ name: 'Rook-offline' }),
+    'harness.run.inspect': () => ({
+      rounds: [], samples: [], command: 'after_round', stop_after: 1,
+      eta: { low: 10, high: 30, basis: 'offline' },
+      batch: { name: 'baseline', completed: 1, total: 3, round: 1, updated: 1 },
+    }),
     'harness.run.control': p => ({ id: p.id }),
     'harness.goal.preview': p => ({ goal: p.goal || p.task }),
     'harness.sample.start': () => ({ id: 'offline' }),
-    'harness.run.fork': () => ({ id: 'offline' }),
+    'harness.run.fork': () => offlineRun,
     'harness.chat.open': p => ({ id: 'tui:harness-' + p.id, title: 'Coach' }),
-    'harness.coach.read': () => ({ messages: [], next_round: null }),
-    'harness.coach.send': () => ({ messages: [], next_round: null }),
-    'harness.start': () => ({ id: 'offline' }),
+    'harness.coach.read': () => ({ messages: [], next_round: 2 }),
+    'harness.coach.send': () => ({ messages: [], next_round: 2 }),
+    'harness.start': () => offlineRun,
     'harness.try': () => ({ id: 'offline' }),
     ...createSettings(env, ext).fixtures,
     ...createModel(env).fixtures,

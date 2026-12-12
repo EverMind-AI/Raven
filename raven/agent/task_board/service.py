@@ -268,10 +268,9 @@ class TaskBoardService:
         """The reader sets one question aside; nothing is written when the step no longer lists it."""
         async with self.lock(session_key):
             session_dir = self.session_dir(session_key)
-            now_ms = self.now_ms()
 
             def change() -> tuple[WriteResult, TaskGroup | None, str | None]:
-                result, group = ignore_question_with_group(session_dir, group_id, step_id, question, now_ms=now_ms)
+                result, group = ignore_question_with_group(session_dir, group_id, step_id, question)
                 return result, group, group.title if group is not None else None
 
             return await _finish_write(self._apply_reader_change(session_key, session_dir, change, question))

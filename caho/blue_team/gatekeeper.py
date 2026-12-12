@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+import json
+import threading
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Literal, Optional
 
 from caho.blue_team.slots import alternative_runtime_evidence, rotating_family_subset
+from caho.blue_team.target_probability import TargetProbabilityConfig, evaluate_l1_target_probability
 from caho.runtime.evaluator import AppWorldEvaluator
+from caho.runtime.target_trial import l1_fork_step, target_trial_args
 from caho.types import (
     AdversarialSample,
     CounterfactualResult,
@@ -16,6 +22,13 @@ from caho.types import (
     RepairCandidate,
     TokenUsage,
 )
+
+
+def _write_gate_artifact(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(payload, ensure_ascii=False) + "\n", encoding="utf-8")
+    temporary.replace(path)
 
 
 def _mean_loss(traces: list[ExecutionTrace]) -> float:
@@ -40,6 +53,18 @@ def _infra_tasks(trials: dict[str, list[ExecutionTrace]]) -> list[str]:
 
 def _valid_traces(traces: list[ExecutionTrace]) -> list[ExecutionTrace]:
     return [t for t in traces if t.infra_error is None]
+
+
+def _can_compare_finalist(
+    trials: dict[str, list[ExecutionTrace]], clean_task_ids: list[str],
+    adv_traces: list[ExecutionTrace], adv_samples: list[AdversarialSample],
+) -> bool:
+    clean_traces = _flatten(trials, clean_task_ids)
+    return (
+        (not clean_task_ids or any(t.infra_error is None for t in clean_traces))
+        and (not adv_samples or any(t.infra_error is None for t in adv_traces))
+        and all(t.harness_violation is None for t in (*clean_traces, *adv_traces))
+    )
 
 
 def _paired_clean_trials(
@@ -151,7 +176,7 @@ def select_clean_anchors_for_module(
 
 
 class CAHOGatekeeper:
-    """Four-stage acceptance funnel: L0 -> L1 (fork replay) -> L2a (fast rank) -> L2b (90-task confirm)."""
+    """Four-stage acceptance funnel: L0 -> L1 target and anchors -> L2a -> L2b."""
 
     def __init__(
         self,
@@ -161,12 +186,14 @@ class CAHOGatekeeper:
         epsilon_clean: float = 0.0,
         r_clean_anchors: int = 5,
         l1_max_clean_regressions: int = 1,
+        l1_target_probability: TargetProbabilityConfig | None = None,
         l2a_clean_subset: int = 30,
         l2a_mode: Literal["all", "paired_clean"] = "all",
         l2a_max_pass_drop: int = 1,
         l2b_k_val: int = 1,
         use_fork_replay: bool = True,
         rotate_screen_variants: bool = False,
+        gsme_score_uses_h0_lift: bool = False,
         # Older launchers may still supply these obsolete keywords.
         lambda_cost: Optional[float] = None,
         eta_cost: Optional[float] = None,
@@ -176,6 +203,7 @@ class CAHOGatekeeper:
         self.epsilon_clean = float(epsilon_clean)
         self.r_clean_anchors = int(r_clean_anchors)
         self.l1_max_clean_regressions = max(0, int(l1_max_clean_regressions))
+        self.l1_target_probability = l1_target_probability
         self.l2a_clean_subset = int(l2a_clean_subset)
         if l2a_mode not in ("all", "paired_clean"):
             raise ValueError("l2a_mode must be 'all' or 'paired_clean'")
@@ -186,6 +214,86 @@ class CAHOGatekeeper:
         self.l2b_k_val = max(1, int(l2b_k_val))
         self.use_fork_replay = bool(use_fork_replay)
         self.rotate_screen_variants = bool(rotate_screen_variants)
+        self.gsme_score_uses_h0_lift = gsme_score_uses_h0_lift
+
+    def _run_l1_target(
+        self,
+        *,
+        cand: RepairCandidate,
+        failing_trace: ExecutionTrace,
+        cf: CounterfactualResult,
+        out_dir: Path,
+        baseline_commit_sha: Optional[str],
+    ) -> tuple[bool, dict[str, Any], TokenUsage]:
+        """Screen the frozen patch on the chosen target before checking anchors."""
+        if cand.commit_sha is None:
+            raise ValueError("L1 target candidate has no commit")
+        target_k = l1_fork_step(cf.target_step_idx, self.use_fork_replay)
+        info: dict[str, Any] = {"candidate_id": cand.candidate_id}
+        usage = TokenUsage()
+        probability = self.l1_target_probability
+        if probability:
+            if not baseline_commit_sha:
+                raise ValueError("probability L1 requires a parent commit")
+            evidence, usage = evaluate_l1_target_probability(
+                evaluator=self.evaluator, candidate=cand, target=failing_trace,
+                parent_sha=baseline_commit_sha, out_dir=out_dir, config=probability,
+            )
+            observed = evidence["activation_observed"]
+            info.update(
+                mode="normal", target_probability=evidence, target_success=evidence["candidate_passes"] > 0,
+                target_activated=bool(evidence["activation_fired"]) if observed else None,
+            )
+            rejection_stages = {
+                "regresses": "l1_target_probability_regression",
+                "insufficient_valid_pairs": "l1_target_infra",
+                "harness_violation": "l1_harness_violation",
+            }
+            if stage := rejection_stages.get(evidence["outcome"]):
+                return False, {**info, "passed": False, "stage": stage}, usage
+            if target_k is None:
+                return True, info, usage
+
+        target_item = target_trial_args(failing_trace, target_k, cand.activation_source)
+        [fail_replay] = self.evaluator.evaluate_batch(
+            commit_sha=cand.commit_sha,
+            harness_id=cand.candidate_id,
+            items=[{**target_item, "tag": f"{cand.candidate_id}_l1_target"}],
+            out_dir=out_dir / "l1",
+            experiment=f"{cand.candidate_id}_l1t",
+            **({"reuse_existing": True} if probability else {}),
+        )
+        usage.add(fail_replay.usage)
+        replay = {
+            "target_success": fail_replay.success,
+            "target_partial_loss": fail_replay.partial_loss,
+            "target_infra_error": fail_replay.infra_error,
+            "target_activated": fail_replay.activated,
+            "prefix_diverged_at": fail_replay.prefix_diverged_at,
+            "mode": target_item["mode"],
+        }
+        if probability:
+            info["target_replay"] = {
+                **replay, "fork_step_idx": target_k, "replayed_llm_calls": fail_replay.usage.replayed_llm_calls,
+                "checks_passed": fail_replay.pass_count, "checks_total": fail_replay.num_tests,
+            }
+            if fail_replay.harness_violation is not None:
+                return False, {**info, "passed": False, "stage": "l1_harness_violation"}, usage
+            return True, info, usage
+
+        info.update(replay)
+        if not fail_replay.success:
+            if fail_replay.harness_violation is not None:
+                stage = "l1_harness_violation"
+            elif fail_replay.infra_error is not None:
+                stage = "l1_target_infra"
+            else:
+                stage = "l1_target_fail"
+            return False, {**info, "passed": False, "stage": stage}, usage
+
+        if cand.activation_source and fail_replay.activated is not True:
+            return False, {**info, "passed": False, "stage": "l1_runtime_not_activated"}, usage
+        return True, info, usage
 
     def _run_l1_filter(
         self,
@@ -198,77 +306,21 @@ class CAHOGatekeeper:
         round_idx: int = 0,
         baseline_commit_sha: Optional[str] = None,
     ) -> tuple[bool, dict[str, Any], TokenUsage]:
-        """L1: fork-replay on target failing snapshot + r clean anchor snapshots."""
-        assert cand.commit_sha is not None
-        usage = TokenUsage()
-
-        # Fork replay is safe for any candidate change: the prefix runs the
-        # candidate's own code and reuses a cached LLM response only for a
-        # byte-identical request, so a changed prompt simply goes live early.
-        mode = "fork_replay" if (self.use_fork_replay and cf.target_step_idx > 0) else "normal"
-        target_k = None if mode == "normal" else cf.target_step_idx
-
-        # 1. Target failure verification
-        [fail_replay] = self.evaluator.evaluate_batch(
-            commit_sha=cand.commit_sha,
-            harness_id=cand.candidate_id,
-            items=[
-                {
-                    "task_id": failing_trace.task_id,
-                    "tag": f"{cand.candidate_id}_l1_target",
-                    "mode": mode,
-                    "source_trace": failing_trace if mode == "fork_replay" else None,
-                    "target_step_idx": target_k,
-                    "perturbation": failing_trace.perturbation,
-                    "rng_seed": failing_trace.rng_seed,
-                    **({"activation_source": cand.activation_source} if cand.activation_source else {}),
-                }
-            ],
-            out_dir=out_dir / "l1",
-            experiment=f"{cand.candidate_id}_l1t",
+        target_ok, info, usage = self._run_l1_target(
+            cand=cand, failing_trace=failing_trace, cf=cf, out_dir=out_dir,
+            baseline_commit_sha=baseline_commit_sha,
         )
-        usage.add(fail_replay.usage)
-        if not fail_replay.success:
-            if fail_replay.harness_violation is not None:
-                stage = "l1_harness_violation"
-            elif fail_replay.infra_error is not None:
-                stage = "l1_target_infra"
-            else:
-                stage = "l1_target_fail"
-            return (
-                False,
-                {
-                    "candidate_id": cand.candidate_id,
-                    "passed": False,
-                    "stage": stage,
-                    "target_success": False,
-                    "target_partial_loss": fail_replay.partial_loss,
-                    "target_infra_error": fail_replay.infra_error,
-                    "target_activated": fail_replay.activated,
-                    "prefix_diverged_at": fail_replay.prefix_diverged_at,
-                    "mode": mode,
-                },
-                usage,
-            )
+        if not target_ok:
+            return False, info, usage
+        pass_stage = (
+            "l1_pass_inconclusive"
+            if info.get("target_probability", {}).get("outcome") == "inconclusive"
+            else "l1_pass"
+        )
 
-        if cand.activation_source and fail_replay.activated is not True:
-            return False, {
-                "candidate_id": cand.candidate_id,
-                "passed": False,
-                "stage": "l1_runtime_not_activated",
-                "target_success": True,
-                "target_activated": fail_replay.activated,
-                "mode": mode,
-            }, usage
-
-        # 2. Clean anchor regression check (r = 5 snapshots touching m*)
+        # Clean anchor regression check (r = 5 snapshots touching m*)
         if not clean_anchors:
-            return (
-                True,
-                {"candidate_id": cand.candidate_id, "passed": True, "stage": "l1_pass",
-                 "clean_anchors_checked": 0, "target_activated": fail_replay.activated},
-                usage,
-            )
+            return True, {**info, "passed": True, "stage": pass_stage, "clean_anchors_checked": 0}, usage
 
         anchor_items: list[dict[str, Any]] = []
         anchor_meta: list[tuple[ExecutionTrace, int, str]] = []
@@ -301,10 +353,9 @@ class CAHOGatekeeper:
             return (
                 False,
                 {
-                    "candidate_id": cand.candidate_id,
+                    **info,
                     "passed": False,
                     "stage": "l1_harness_violation",
-                    "target_success": True,
                     "clean_anchors_checked": len(anchor_traces),
                     "broken_clean_anchors": [tr.task_id for tr in anchor_traces if not tr.success],
                     "violation_clean_anchors": violation_anchors,
@@ -312,8 +363,6 @@ class CAHOGatekeeper:
                     "flaky_clean_anchors": [],
                     "infra_broken_anchors": [],
                     "allowed_clean_regressions": min(self.l1_max_clean_regressions, len(anchor_traces) // 3),
-                    "prefix_diverged_at": fail_replay.prefix_diverged_at,
-                    "mode": mode,
                 },
                 usage,
             )
@@ -364,20 +413,16 @@ class CAHOGatekeeper:
         return (
             passed,
             {
-                "candidate_id": cand.candidate_id,
+                **info,
                 "passed": passed,
-                "stage": "l1_pass" if passed else "l1_clean_regression",
-                "target_success": True,
+                "stage": pass_stage if passed else "l1_clean_regression",
                 "clean_anchors_checked": len(anchor_traces),
                 "broken_clean_anchors": broken,
                 "confirmed_broken_anchors": confirmed_broken,
                 "flaky_clean_anchors": flaky_clean,
                 "infra_broken_anchors": infra_broken,
                 "allowed_clean_regressions": allowed_regressions,
-                "target_activated": fail_replay.activated,
                 "activated_clean_anchors": sum(tr.activated is True for tr in anchor_traces),
-                "prefix_diverged_at": fail_replay.prefix_diverged_at,
-                "mode": mode,
             },
             usage,
         )
@@ -437,6 +482,55 @@ class CAHOGatekeeper:
         primary = {tid: runs[0] for tid, runs in trials.items()}
         return primary, trials, list(traces[len(keys):]), usage
 
+    def _l2a_subset_ids(self, clean_task_ids: list[str], round_idx: int) -> list[str]:
+        if self.l2a_mode == "all" or len(clean_task_ids) <= self.l2a_clean_subset:
+            return []
+        if self.rotate_screen_variants:
+            return rotating_family_subset(clean_task_ids, self.l2a_clean_subset, round_idx)
+        stride = max(1, len(clean_task_ids) // self.l2a_clean_subset)
+        return clean_task_ids[::stride][: self.l2a_clean_subset]
+
+    def _screen_one_candidate(
+        self,
+        candidate: RepairCandidate,
+        *,
+        round_idx: int,
+        subset_ids: list[str],
+        base: dict[str, list[ExecutionTrace]],
+        out_dir: Path,
+    ) -> tuple[bool, dict[str, Any], Optional[dict[str, ExecutionTrace]], TokenUsage]:
+        if candidate.commit_sha is None:
+            raise ValueError(f"L2a candidate {candidate.candidate_id} has no commit")
+        primary, trials, _, cost = self._eval_clean_and_adv(
+            commit_sha=candidate.commit_sha,
+            harness_id=candidate.candidate_id,
+            clean_task_ids=subset_ids,
+            adv_samples=[],
+            k_val=1,
+            out_dir=out_dir / "l2b" / candidate.candidate_id,
+            tag_prefix=f"r{round_idx}_l2b_{candidate.candidate_id}",
+            activation_source=candidate.activation_source,
+        )
+        paired_base, paired_cand, _ = _paired_clean_trials(base, trials, subset_ids)
+        has_violation = any(tr.harness_violation is not None for tr in primary.values())
+        pass_drop = sum(tr.success for tr in paired_base) - sum(tr.success for tr in paired_cand)
+        # Without a usable pair the coarse screen has no evidence to reject.
+        passed = not has_violation and (not paired_cand or pass_drop <= self.l2a_max_pass_drop)
+        info = {
+            "candidate_id": candidate.candidate_id,
+            "clean_subset_loss": round(_mean_loss(paired_cand), 4) if paired_cand else None,
+            "valid_clean_count": len(paired_cand),
+            "net_pass_drop": pass_drop if paired_cand else None,
+            "harness_violation": has_violation,
+            "passed": passed,
+        }
+        cached = (
+            {f"clean_{tid}_k0": trace for tid, trace in primary.items() if trace.infra_error is None}
+            if passed
+            else None
+        )
+        return passed, info, cached, cost
+
     def _screen_candidates(
         self,
         candidates: list[RepairCandidate],
@@ -446,51 +540,27 @@ class CAHOGatekeeper:
         baseline_clean_traces: dict[str, ExecutionTrace],
         out_dir: Path,
     ) -> tuple[list[RepairCandidate], list[dict[str, Any]], dict[str, dict[str, ExecutionTrace]], TokenUsage]:
-        if self.l2a_mode == "all" or len(clean_task_ids) <= self.l2a_clean_subset:
+        subset_ids = self._l2a_subset_ids(clean_task_ids, round_idx)
+        if not subset_ids:
             return candidates, [], {}, TokenUsage()
-
-        if self.rotate_screen_variants:
-            subset_ids = rotating_family_subset(clean_task_ids, self.l2a_clean_subset, round_idx)
-        else:
-            stride = max(1, len(clean_task_ids) // self.l2a_clean_subset)
-            subset_ids = clean_task_ids[::stride][: self.l2a_clean_subset]
         base = {tid: [baseline_clean_traces[tid]] for tid in subset_ids if tid in baseline_clean_traces}
         finalists: list[RepairCandidate] = []
         results: list[dict[str, Any]] = []
         cached: dict[str, dict[str, ExecutionTrace]] = {}
         usage = TokenUsage()
         for candidate in candidates:
-            if candidate.commit_sha is None:
-                raise ValueError(f"L2a candidate {candidate.candidate_id} has no commit")
-            primary, trials, _, cost = self._eval_clean_and_adv(
-                commit_sha=candidate.commit_sha,
-                harness_id=candidate.candidate_id,
-                clean_task_ids=subset_ids,
-                adv_samples=[],
-                k_val=1,
-                out_dir=out_dir / "l2b" / candidate.candidate_id,
-                tag_prefix=f"r{round_idx}_l2b_{candidate.candidate_id}",
-                activation_source=candidate.activation_source,
+            passed, info, cand_cached, cost = self._screen_one_candidate(
+                candidate,
+                round_idx=round_idx,
+                subset_ids=subset_ids,
+                base=base,
+                out_dir=out_dir,
             )
             usage.add(cost)
-            paired_base, paired_cand, _ = _paired_clean_trials(base, trials, subset_ids)
-            has_violation = any(tr.harness_violation is not None for tr in primary.values())
-            pass_drop = sum(tr.success for tr in paired_base) - sum(tr.success for tr in paired_cand)
-            # Without a usable pair the coarse screen has no evidence to reject.
-            passed = not has_violation and (not paired_cand or pass_drop <= self.l2a_max_pass_drop)
-            results.append({
-                "candidate_id": candidate.candidate_id,
-                "clean_subset_loss": round(_mean_loss(paired_cand), 4) if paired_cand else None,
-                "valid_clean_count": len(paired_cand),
-                "net_pass_drop": pass_drop if paired_cand else None,
-                "harness_violation": has_violation,
-                "passed": passed,
-            })
-            if passed:
+            results.append(info)
+            if passed and cand_cached is not None:
                 finalists.append(candidate)
-                cached[candidate.candidate_id] = {
-                    f"clean_{tid}_k0": trace for tid, trace in primary.items() if trace.infra_error is None
-                }
+                cached[candidate.candidate_id] = cand_cached
         return finalists, results, cached, usage
 
     def _baseline_trials(
@@ -595,33 +665,11 @@ class CAHOGatekeeper:
         l1_survivors: list[RepairCandidate] = []
         target_overrides = l1_target_overrides or {}
         for cand in valid_l0:
-            override = target_overrides.get(cand.candidate_id)
-            if cand.recombination_of and (override is None or override[0].infra_error is not None):
-                l1_results.append({
-                    "candidate_id": cand.candidate_id,
-                    "passed": False,
-                    "stage": "l1_donor_target_unavailable" if override is None else "l1_donor_target_infra",
-                })
-                continue
-            target_trace, target_cf = override or (failing_trace, cf)
-            if cand.edit_slot == "runtime_alternative":
-                target_cf = alternative_runtime_evidence(target_cf)
-            clean_anchors = select_clean_anchors_for_module(
-                baseline_clean_traces, target_cf.target_module, r_anchors=self.r_clean_anchors
+            ok, info, u = self._run_l1_for_candidate(
+                cand, round_idx=round_idx, failing_trace=failing_trace, cf=cf,
+                baseline_clean_traces=baseline_clean_traces, out_dir=out_dir,
+                baseline_commit_sha=baseline_commit_sha, target_overrides=target_overrides,
             )
-            ok, info, u = self._run_l1_filter(
-                cand=cand,
-                failing_trace=target_trace,
-                cf=target_cf,
-                clean_anchors=clean_anchors,
-                out_dir=out_dir,
-                round_idx=round_idx,
-                baseline_commit_sha=baseline_commit_sha,
-            )
-            info["target_task_id"] = target_trace.task_id
-            info["target_key"] = cand.target_key or target_trace.task_id
-            info["target_module"] = target_cf.target_module
-            info["target_step_idx"] = target_cf.target_step_idx
             frozen_usage.add(u)
             l1_results.append(info)
             if ok:
@@ -633,7 +681,7 @@ class CAHOGatekeeper:
                     accepted=False,
                     chosen_candidate_id=None,
                     chosen_commit_sha=None,
-                    reason="all L0 candidates eliminated by L1 fork-replay filter",
+                    reason="all L0 candidates eliminated by L1 target or anchor checks",
                     clean_loss_before=baseline_clean_loss,
                     clean_loss_after=baseline_clean_loss,
                     adv_loss_before=baseline_adv_loss,
@@ -679,15 +727,8 @@ class CAHOGatekeeper:
 
         # Confirm every finalist against the same parent and keep the best promotion.
         k = self.l2b_k_val if k_val is None else max(1, int(k_val))
-        base_trials, bu = self._baseline_trials(
-            baseline_clean_traces=baseline_clean_traces,
-            baseline_commit_sha=baseline_commit_sha,
-            clean_task_ids=clean_task_ids,
-            k_val=k,
-            out_dir=baseline_trials_dir or (out_dir / "l2b" / "_baseline"),
-            experiment=f"r{round_idx}_l2b_base_k{k}",
-        )
-        frozen_usage.add(bu)
+        base_trials: Optional[dict[str, list[ExecutionTrace]]] = None
+        seed_zero = {tid: [baseline_clean_traces[tid]] for tid in clean_task_ids if tid in baseline_clean_traces}
 
         l2b_results: list[L2bResult] = []
         best_result: Optional[L2bResult] = None
@@ -712,12 +753,26 @@ class CAHOGatekeeper:
                 cached_traces=screened_traces.pop(candidate_id, None),
             )
             frozen_usage.add(usage)
+            # An invalid candidate cannot be promoted regardless of the parent score.
+            if base_trials is None and _can_compare_finalist(new_trials, clean_task_ids, new_adv, adv_samples):
+                base_trials, parent_usage = self._baseline_trials(
+                    baseline_clean_traces=baseline_clean_traces,
+                    baseline_commit_sha=baseline_commit_sha,
+                    clean_task_ids=clean_task_ids,
+                    k_val=k,
+                    out_dir=baseline_trials_dir or (out_dir / "l2b" / "_baseline"),
+                    experiment=f"r{round_idx}_l2b_base_k{k}",
+                )
+                frozen_usage.add(parent_usage)
             result = self._score_finalist(
-                candidate, l2b_dir=l2b_dir, clean_task_ids=clean_task_ids, base_trials=base_trials,
+                candidate, l2b_dir=l2b_dir, clean_task_ids=clean_task_ids,
+                base_trials=base_trials if base_trials is not None else seed_zero,
                 new_trials=new_trials, new_clean_map=new_clean, new_adv_traces=new_adv, adv_samples=adv_samples,
                 baseline_clean_loss=baseline_clean_loss, baseline_adv_loss=baseline_adv_loss,
                 baseline_cost=baseline_cost, gsme_h0_outcomes=gsme_h0_outcomes,
             )
+            payload = {**asdict(result), "commit_sha": candidate.commit_sha}
+            _write_gate_artifact(l2b_dir / "l2b_result.json", payload)
             l2b_results.append(result)
             # Gains are paired against each candidate's available parent trials.
             rank = (not result.passed, result.j_after - result.j_before)
@@ -754,6 +809,100 @@ class CAHOGatekeeper:
             l2b_results=l2b_results,
         )
         return decision, best_clean, best_adv
+
+    def _run_l1_for_candidate(
+        self,
+        cand: RepairCandidate,
+        *,
+        round_idx: int,
+        failing_trace: ExecutionTrace,
+        cf: CounterfactualResult,
+        baseline_clean_traces: dict[str, ExecutionTrace],
+        out_dir: Path,
+        baseline_commit_sha: Optional[str],
+        target_overrides: dict[str, tuple[ExecutionTrace, CounterfactualResult]],
+    ) -> tuple[bool, dict[str, Any], TokenUsage]:
+        override = target_overrides.get(cand.candidate_id)
+        if cand.recombination_of and (override is None or override[0].infra_error is not None):
+            return (
+                False,
+                {
+                    "candidate_id": cand.candidate_id,
+                    "passed": False,
+                    "stage": "l1_donor_target_unavailable" if override is None else "l1_donor_target_infra",
+                },
+                TokenUsage(),
+            )
+        target_trace, target_cf = override or (failing_trace, cf)
+        if cand.edit_slot == "runtime_alternative":
+            target_cf = alternative_runtime_evidence(target_cf)
+        clean_anchors = select_clean_anchors_for_module(
+            baseline_clean_traces, target_cf.target_module, r_anchors=self.r_clean_anchors
+        )
+        if self.l1_target_probability is not None:
+            _write_gate_artifact(out_dir / "l1" / f"{cand.candidate_id}_l1_plan.json", {
+                "candidate_id": cand.candidate_id,
+                "commit_sha": cand.commit_sha,
+                "target_task_id": target_trace.task_id,
+            })
+        ok, info, u = self._run_l1_filter(
+            cand=cand,
+            failing_trace=target_trace,
+            cf=target_cf,
+            clean_anchors=clean_anchors,
+            out_dir=out_dir,
+            round_idx=round_idx,
+            baseline_commit_sha=baseline_commit_sha,
+        )
+        info["target_task_id"] = target_trace.task_id
+        info["target_key"] = cand.target_key or target_trace.task_id
+        info["target_module"] = target_cf.target_module
+        info["target_step_idx"] = target_cf.target_step_idx
+        if self.l1_target_probability is not None:
+            _write_gate_artifact(
+                out_dir / "l1" / f"{cand.candidate_id}_l1_result.json",
+                {**info, "commit_sha": cand.commit_sha},
+            )
+        return ok, info, u
+
+    def create_streaming_session(
+        self,
+        *,
+        round_idx: int,
+        failing_trace: ExecutionTrace,
+        cf: CounterfactualResult,
+        clean_task_ids: list[str],
+        baseline_clean_traces: dict[str, ExecutionTrace],
+        adv_samples: list[AdversarialSample],
+        baseline_clean_loss: float,
+        baseline_adv_loss: float,
+        baseline_cost: float,
+        out_dir: Path,
+        baseline_commit_sha: Optional[str] = None,
+        k_val: Optional[int] = None,
+        baseline_trials_dir: Optional[Path] = None,
+        gsme_h0_outcomes: Optional[dict[str, bool]] = None,
+        max_gate_workers: int = 2,
+    ) -> "StreamingGateSession":
+        """Create a per-candidate streaming L0 -> L1 -> L2a -> L2b pipeline."""
+        return StreamingGateSession(
+            gatekeeper=self,
+            round_idx=round_idx,
+            failing_trace=failing_trace,
+            cf=cf,
+            clean_task_ids=clean_task_ids,
+            baseline_clean_traces=baseline_clean_traces,
+            adv_samples=adv_samples,
+            baseline_clean_loss=baseline_clean_loss,
+            baseline_adv_loss=baseline_adv_loss,
+            baseline_cost=baseline_cost,
+            out_dir=out_dir,
+            baseline_commit_sha=baseline_commit_sha,
+            k_val=k_val,
+            baseline_trials_dir=baseline_trials_dir,
+            gsme_h0_outcomes=gsme_h0_outcomes,
+            max_gate_workers=max_gate_workers,
+        )
 
     def _score_finalist(
         self,
@@ -822,6 +971,7 @@ class CAHOGatekeeper:
             "adv_infra": excluded_adv,
             "excluded_paired_clean_tasks": excluded_paired_clean_tasks,
             "valid_paired_clean_trials": len(paired_cand),
+            "valid_paired_adv_trials": len(valid_adv_pairs),
             "total_clean_trials": len(cand_flat),
             "candidate_harness_violation": has_violation,
         }
@@ -836,8 +986,9 @@ class CAHOGatekeeper:
             cohort = [new_clean_map.get(tid) for tid in gsme_h0_outcomes]
             if all(tr is not None and tr.infra_error is None for tr in cohort):
                 passes = sum(tr.success for tr in cohort if tr is not None)
-                if passes > sum(gsme_h0_outcomes.values()):
-                    gsme_score = passes / len(cohort)
+                gain = passes - sum(gsme_h0_outcomes.values())
+                if gain > 0:
+                    gsme_score = (gain if self.gsme_score_uses_h0_lift else passes) / len(cohort)
         if accepted:
             reason = (
                 f"accepted {chosen.candidate_id}: clean_loss {baseline_clean_loss:.4f}->{clean_after:.4f}, "
@@ -872,3 +1023,301 @@ class CAHOGatekeeper:
             gsme_score=gsme_score,
             activated_clean_trials=sum(tr.activated is True for tr in paired_cand) if chosen.activation_source else None,
         )
+
+
+class StreamingGateSession:
+    """Per-candidate streaming pipeline: each candidate advances L0 -> L1 -> L2a -> L2b independently."""
+
+    def __init__(
+        self,
+        *,
+        gatekeeper: CAHOGatekeeper,
+        round_idx: int,
+        failing_trace: ExecutionTrace,
+        cf: CounterfactualResult,
+        clean_task_ids: list[str],
+        baseline_clean_traces: dict[str, ExecutionTrace],
+        adv_samples: list[AdversarialSample],
+        baseline_clean_loss: float,
+        baseline_adv_loss: float,
+        baseline_cost: float,
+        out_dir: Path,
+        baseline_commit_sha: Optional[str] = None,
+        k_val: Optional[int] = None,
+        baseline_trials_dir: Optional[Path] = None,
+        gsme_h0_outcomes: Optional[dict[str, bool]] = None,
+        max_gate_workers: int = 2,
+    ) -> None:
+        self.gk = gatekeeper
+        self.round_idx = round_idx
+        self.failing_trace = failing_trace
+        self.cf = cf
+        self.clean_task_ids = clean_task_ids
+        self.baseline_clean_traces = baseline_clean_traces
+        self.adv_samples = adv_samples
+        self.baseline_clean_loss = baseline_clean_loss
+        self.baseline_adv_loss = baseline_adv_loss
+        self.baseline_cost = baseline_cost
+        self.out_dir = out_dir
+        self.baseline_commit_sha = baseline_commit_sha
+        self.k_val = gatekeeper.l2b_k_val if k_val is None else max(1, int(k_val))
+        self.baseline_trials_dir = baseline_trials_dir
+        self.gsme_h0_outcomes = gsme_h0_outcomes
+
+        self._subset_ids = gatekeeper._l2a_subset_ids(clean_task_ids, round_idx)
+        self._l2a_base = {
+            tid: [baseline_clean_traces[tid]] for tid in self._subset_ids if tid in baseline_clean_traces
+        }
+        self._seed_zero = {
+            tid: [baseline_clean_traces[tid]] for tid in clean_task_ids if tid in baseline_clean_traces
+        }
+
+        self._lock = threading.Lock()
+        self._base_trials_lock = threading.Lock()
+        self._base_trials: Optional[dict[str, list[ExecutionTrace]]] = None
+
+        self._pool = ThreadPoolExecutor(max_workers=max(1, max_gate_workers))
+        self._futures: list[Future[None]] = []
+        self._all_candidates: list[RepairCandidate] = []
+        self._valid_l0: list[RepairCandidate] = []
+        self._l1_results: list[dict[str, Any]] = []
+        self._l1_survivors: list[RepairCandidate] = []
+        self._l2a_results: list[dict[str, Any]] = []
+        self._finalists: list[RepairCandidate] = []
+        self._l2b_results: list[L2bResult] = []
+        self._candidate_shas: dict[str, str] = {}
+        self._best_rank: Optional[tuple[bool, float]] = None
+        self._winning_traces: dict[str, tuple[dict[str, ExecutionTrace], list[ExecutionTrace]]] = {}
+        self._frozen_usage = TokenUsage()
+
+    def submit(
+        self,
+        cand: RepairCandidate,
+        target_overrides: Optional[dict[str, tuple[ExecutionTrace, CounterfactualResult]]] = None,
+    ) -> None:
+        with self._lock:
+            self._all_candidates.append(cand)
+            if not (cand.l0_passed and cand.commit_sha):
+                return
+            self._valid_l0.append(cand)
+            self._candidate_shas[cand.candidate_id] = cand.commit_sha
+        fut = self._pool.submit(self._run_candidate_pipeline, cand, target_overrides or {})
+        with self._lock:
+            self._futures.append(fut)
+
+    def _get_base_trials(self) -> tuple[dict[str, list[ExecutionTrace]], TokenUsage]:
+        with self._base_trials_lock:
+            if self._base_trials is not None:
+                return self._base_trials, TokenUsage()
+            trials, parent_usage = self.gk._baseline_trials(
+                baseline_clean_traces=self.baseline_clean_traces,
+                baseline_commit_sha=self.baseline_commit_sha,
+                clean_task_ids=self.clean_task_ids,
+                k_val=self.k_val,
+                out_dir=self.baseline_trials_dir or (self.out_dir / "l2b" / "_baseline"),
+                experiment=f"r{self.round_idx}_l2b_base_k{self.k_val}",
+            )
+            self._base_trials = trials
+            return trials, parent_usage
+
+    def _run_candidate_pipeline(
+        self,
+        cand: RepairCandidate,
+        target_overrides: dict[str, tuple[ExecutionTrace, CounterfactualResult]],
+    ) -> None:
+        # Stage L1
+        ok_l1, l1_info, l1_usage = self.gk._run_l1_for_candidate(
+            cand,
+            round_idx=self.round_idx,
+            failing_trace=self.failing_trace,
+            cf=self.cf,
+            baseline_clean_traces=self.baseline_clean_traces,
+            out_dir=self.out_dir,
+            baseline_commit_sha=self.baseline_commit_sha,
+            target_overrides=target_overrides,
+        )
+        with self._lock:
+            self._frozen_usage.add(l1_usage)
+            self._l1_results.append(l1_info)
+            if ok_l1:
+                self._l1_survivors.append(cand)
+        if not ok_l1:
+            return
+
+        # The default policy and small training splits bypass the coarse screen.
+        cand_cached = None
+        if self._subset_ids:
+            passed, info, cand_cached, usage = self.gk._screen_one_candidate(
+                cand, round_idx=self.round_idx, subset_ids=self._subset_ids,
+                base=self._l2a_base, out_dir=self.out_dir,
+            )
+            with self._lock:
+                self._frozen_usage.add(usage)
+                self._l2a_results.append(info)
+            if not passed:
+                return
+        with self._lock:
+            self._finalists.append(cand)
+
+        # Stage L2b
+        if cand.commit_sha is None:
+            raise ValueError(f"L2b candidate {cand.candidate_id} has no commit")
+        l2b_dir = self.out_dir / "l2b" / cand.candidate_id
+        new_clean, new_trials, new_adv, l2b_usage = self.gk._eval_clean_and_adv(
+            commit_sha=cand.commit_sha,
+            harness_id=cand.candidate_id,
+            clean_task_ids=self.clean_task_ids,
+            adv_samples=self.adv_samples,
+            k_val=self.k_val,
+            out_dir=l2b_dir,
+            tag_prefix=f"r{self.round_idx}_l2b_{cand.candidate_id}",
+            activation_source=cand.activation_source,
+            cached_traces=cand_cached,
+        )
+        parent_usage = TokenUsage()
+        base_trials: Optional[dict[str, list[ExecutionTrace]]] = None
+        if _can_compare_finalist(new_trials, self.clean_task_ids, new_adv, self.adv_samples):
+            base_trials, parent_usage = self._get_base_trials()
+
+        result = self.gk._score_finalist(
+            cand,
+            l2b_dir=l2b_dir,
+            clean_task_ids=self.clean_task_ids,
+            base_trials=base_trials if base_trials is not None else self._seed_zero,
+            new_trials=new_trials,
+            new_clean_map=new_clean,
+            new_adv_traces=new_adv,
+            adv_samples=self.adv_samples,
+            baseline_clean_loss=self.baseline_clean_loss,
+            baseline_adv_loss=self.baseline_adv_loss,
+            baseline_cost=self.baseline_cost,
+            gsme_h0_outcomes=self.gsme_h0_outcomes,
+        )
+        payload = {**asdict(result), "commit_sha": cand.commit_sha}
+        _write_gate_artifact(l2b_dir / "l2b_result.json", payload)
+
+        with self._lock:
+            self._frozen_usage.add(l2b_usage)
+            self._frozen_usage.add(parent_usage)
+            self._l2b_results.append(result)
+            rank = (not result.passed, result.j_after - result.j_before)
+            if self._best_rank is None or rank < self._best_rank:
+                self._best_rank = rank
+                self._winning_traces.clear()
+            if result.passed and rank == self._best_rank:
+                self._winning_traces[result.candidate_id] = new_clean, new_adv
+
+    def close(self) -> None:
+        self._pool.shutdown(wait=True, cancel_futures=True)
+
+    def finalize(
+        self, candidates: Optional[list[RepairCandidate]] = None,
+    ) -> tuple[GateDecision, Optional[dict[str, ExecutionTrace]], Optional[list[ExecutionTrace]]]:
+        try:
+            for fut in self._futures:
+                fut.result()
+        finally:
+            self.close()
+
+        # Preserve the planned order for equal gains even if edits and trials finish out of order.
+        order = {c.candidate_id: i for i, c in enumerate(candidates or self._all_candidates)}
+        self._all_candidates.sort(key=lambda c: order[c.candidate_id])
+        self._l1_results.sort(key=lambda row: order[row["candidate_id"]])
+        self._l2a_results.sort(key=lambda row: order[row["candidate_id"]])
+        self._l2b_results.sort(key=lambda result: order[result.candidate_id])
+        j_before = compute_objective(
+            clean_loss=self.baseline_clean_loss,
+            adv_loss=self.baseline_adv_loss,
+            beta_adv=self.gk.beta_adv,
+        )
+        if not self._valid_l0:
+            reasons = "; ".join(f"{c.candidate_id}: {c.l0_reason}" for c in self._all_candidates)
+            return (
+                GateDecision(
+                    accepted=False,
+                    chosen_candidate_id=None,
+                    chosen_commit_sha=None,
+                    reason=f"all candidates failed L0 static gate ({reasons})",
+                    clean_loss_before=self.baseline_clean_loss,
+                    clean_loss_after=self.baseline_clean_loss,
+                    adv_loss_before=self.baseline_adv_loss,
+                    adv_loss_after=self.baseline_adv_loss,
+                    cost_before=self.baseline_cost,
+                    cost_after=self.baseline_cost,
+                    j_before=j_before,
+                    j_after=j_before,
+                    frozen_usage=self._frozen_usage,
+                ),
+                None,
+                None,
+            )
+        if not self._l1_survivors:
+            return (
+                GateDecision(
+                    accepted=False,
+                    chosen_candidate_id=None,
+                    chosen_commit_sha=None,
+                    reason="all L0 candidates eliminated by L1 target or anchor checks",
+                    clean_loss_before=self.baseline_clean_loss,
+                    clean_loss_after=self.baseline_clean_loss,
+                    adv_loss_before=self.baseline_adv_loss,
+                    adv_loss_after=self.baseline_adv_loss,
+                    cost_before=self.baseline_cost,
+                    cost_after=self.baseline_cost,
+                    j_before=j_before,
+                    j_after=j_before,
+                    l1_results=self._l1_results,
+                    frozen_usage=self._frozen_usage,
+                ),
+                None,
+                None,
+            )
+        if not self._finalists:
+            return (
+                GateDecision(
+                    accepted=False,
+                    chosen_candidate_id=None,
+                    chosen_commit_sha=None,
+                    reason="no candidate met the L2a clean threshold and integrity check",
+                    clean_loss_before=self.baseline_clean_loss,
+                    clean_loss_after=self.baseline_clean_loss,
+                    adv_loss_before=self.baseline_adv_loss,
+                    adv_loss_after=self.baseline_adv_loss,
+                    cost_before=self.baseline_cost,
+                    cost_after=self.baseline_cost,
+                    j_before=j_before,
+                    j_after=j_before,
+                    l1_results=self._l1_results,
+                    l2a_results=self._l2a_results,
+                    frozen_usage=self._frozen_usage,
+                ),
+                None,
+                None,
+            )
+        best = min(self._l2b_results, key=lambda result: (not result.passed, result.j_after - result.j_before))
+        decision = GateDecision(
+            accepted=best.passed,
+            chosen_candidate_id=best.candidate_id if best.passed else None,
+            chosen_commit_sha=self._candidate_shas[best.candidate_id] if best.passed else None,
+            reason=best.reason,
+            clean_loss_before=round(best.clean_loss_before, 4),
+            clean_loss_after=round(best.clean_loss_after, 4),
+            adv_loss_before=round(best.adv_loss_before, 4),
+            adv_loss_after=round(best.adv_loss_after, 4),
+            cost_before=round(best.cost_before, 1),
+            cost_after=round(best.cost_after, 1),
+            j_before=round(best.j_before, 4),
+            j_after=round(best.j_after, 4),
+            l1_results=self._l1_results,
+            l2a_results=self._l2a_results,
+            frozen_usage=self._frozen_usage,
+            k_val=self.k_val,
+            infra_report=best.infra_report,
+            l2b_dir=best.l2b_dir,
+            l2b_candidate_id=best.candidate_id,
+            gsme_score=best.gsme_score,
+            activated_clean_trials=best.activated_clean_trials,
+            l2b_results=self._l2b_results,
+        )
+        clean, adversarial = self._winning_traces.get(best.candidate_id, (None, None))
+        return decision, clean, adversarial

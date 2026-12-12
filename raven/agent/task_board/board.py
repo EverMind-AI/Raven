@@ -579,10 +579,12 @@ def set_group_status(board: Board, group_id: str, status: str, *, now_ms: int) -
     raise KeyError(group_id)
 
 
-def ignore_question(board: Board, group_id: str, step_id: str, question: str, *, now_ms: int) -> Board:
+def ignore_question(board: Board, group_id: str, step_id: str, question: str) -> Board:
     """The board with one question the reader set aside, gone from its step.
 
     A group that waits on the user goes idle once its latest step asks nothing more.
+    Its ``updated_at`` stays where it was: putting a question down is not the matter
+    moving on, and the board orders its cards by that time.
     ``KeyError`` for a group or step the board does not hold; a question the step no
     longer lists changes nothing, and the board handed in comes back as it was.
     """
@@ -599,7 +601,6 @@ def ignore_question(board: Board, group_id: str, step_id: str, question: str, *,
     next(s for s in group.steps if s.id == step_id).questions.remove(question)
     if group.status == "needs_you" and not group.steps[-1].questions:
         group.status = "idle"
-    group.updated_at = now_ms
     return out
 
 

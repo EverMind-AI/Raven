@@ -1,4 +1,4 @@
-"""What a Mirasim turn stops to ask, put to an ACP client, and the reply read back as an answer.
+"""What a Mira turn stops to ask, put to an ACP client, and the reply read back as an answer.
 
 A turn that needs a person -- a question the agent asks, or a tool it wants
 approved -- shows up in the turn's snapshot as an *interaction* and waits there
@@ -112,7 +112,7 @@ def elicitation_request(session_id: str, interaction: dict[str, Any]) -> dict[st
 def read_elicitation(interaction: dict[str, Any], result: Any) -> Reply:
     """The answer a client's ``elicitation/create`` reply stands for.
 
-    ``decline`` is a person choosing not to answer, which Mirasim calls a skip,
+    ``decline`` is a person choosing not to answer, which Mira calls a skip,
     and so is a form accepted with nothing in it. ``cancel`` -- and a reply in
     no shape at all -- dismisses the question.
     """

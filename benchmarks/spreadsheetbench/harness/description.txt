@@ -1,0 +1,1 @@
+Execute Python with openpyxl in the workbook workspace. State persists across calls. Print anything you want to inspect. Read input.xlsx and save the edited workbook as output.xlsx.

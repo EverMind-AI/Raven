@@ -500,6 +500,7 @@ class AgentLoop(TurnPathMixin, WiringMixin, McpGlueMixin, OrganGlueMixin):
                 # switched off -- or back on -- reaches the next turn.
                 blocklist_reader=lambda: skill_blocklist(self._live_config),
                 task_board=self._task_board_config.enabled,
+                load_history_window=self.sessions.load_history_window,
             )
 
         # The four strategy roles this generation runs on. Assembled here

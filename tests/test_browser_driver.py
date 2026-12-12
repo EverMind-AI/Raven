@@ -13,6 +13,7 @@ import base64
 import shlex
 import sys
 import time
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
 
@@ -891,6 +892,18 @@ class _FakeContext:
         return page
 
 
+class _OpeningContext(_FakeContext):
+    """A context whose next new_page returns the page the test already made."""
+
+    def __init__(self, pages: list[Any], opened: Any) -> None:
+        super().__init__(pages)
+        self._opened = opened
+
+    async def new_page(self) -> Any:
+        self.pages.append(self._opened)
+        return self._opened
+
+
 def _with_pages(b: Browser, pages: list[_FakePage], active: int = 0) -> None:
     b._s.context = _FakeContext(pages)
     b._s.page = pages[active]
@@ -908,6 +921,30 @@ async def test_tabs_lists_every_open_page_with_the_active_flag() -> None:
         ("https://a.test", False, False),
         ("https://b.test", True, True),
     ]
+
+
+async def test_a_tab_keeps_its_id_when_its_index_moves() -> None:
+    """The id names the page, the index names a slot.
+
+    A client reading only the strip cannot tell "the active tab was closed and
+    a same-url neighbour took its slot" from "a background tab was closed":
+    the active row's index and url are the same in both. The id is what
+    separates them.
+    """
+    b = get_browser()
+    p1, p2 = _FakePage("https://same.test", "A"), _FakePage("https://same.test", "A")
+    _with_pages(b, [p1, p2], active=0)
+
+    first = await b.tabs()
+    second = await b.tabs()
+    assert [t["id"] for t in first] == [t["id"] for t in second], "a listing must not renumber the strip"
+    assert first[0]["id"] != first[1]["id"], "two tabs of one url are still two tabs"
+
+    _with_pages(b, [p2], active=0)
+    after = await b.tabs()
+
+    assert after[0]["id"] == first[1]["id"], "the surviving page keeps the id it was listed with"
+    assert after[0]["index"] == 0
 
 
 async def test_tab_activate_switches_the_shared_page_and_restreams(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1175,6 +1212,633 @@ async def test_a_refusal_is_reported_on_the_page_it_happened_to() -> None:
     assert "error" not in await b._state(page=page_a), "a refusal describes one navigation, not a condition"
 
 
+async def test_a_caller_that_waits_too_long_is_told_the_page_is_busy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The queue and the work are told apart.
+
+    One page's lock serialises its own navigation and actions, so a caller
+    that waits is queued rather than slow -- and the tool's ceiling counts the
+    wait together with the work. A queued caller used to be cancelled with
+    nothing said while the holder carried on; now the wait ends in a sentence
+    that names what it was waiting for.
+    """
+    from raven.browser.driver import BrowserBusyError
+
+    b = get_browser()
+    page = _ActingPage()
+    _driving(b, [page])
+    monkeypatch.setattr(driver_module, "LOCK_WAIT_TIMEOUT_S", 0.05)
+    lock = driver_module._act_lock(page)
+
+    await lock.acquire()
+    try:
+        with pytest.raises(BrowserBusyError) as caught:
+            await asyncio.wait_for(b.goto("https://busy.test/", owner="run:a"), timeout=1.0)
+    finally:
+        lock.release()
+
+    assert type(caught.value) is BrowserBusyError
+    assert str(caught.value) == "the browser page is busy: waited 0.05s for the page lock"
+
+
+async def test_a_wait_that_gave_up_leaves_the_page_lock_free(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A caller that walked away from the queue must not take the lock with it.
+
+    The wait is bounded, so a caller can now leave the queue while the lock is
+    held. If the abandoned wait kept the lock, every later call would queue
+    behind a caller that was never going to come.
+    """
+    from raven.browser.driver import BrowserBusyError
+
+    b = get_browser()
+    page = _ActingPage()
+    _driving(b, [page])
+    monkeypatch.setattr(driver_module, "LOCK_WAIT_TIMEOUT_S", 0.05)
+    lock = driver_module._act_lock(page)
+
+    await lock.acquire()
+    try:
+        with pytest.raises(BrowserBusyError):
+            await asyncio.wait_for(b.goto("https://busy.test/", owner="run:a"), timeout=1.0)
+    finally:
+        lock.release()
+
+    out = await b.goto("https://ok.test/", owner="run:a")
+
+    assert "error" not in out
+    assert page.acts == [("goto", "https://ok.test/")]
+
+
+async def test_a_timed_out_waiter_does_not_block_the_next_caller(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(driver_module, "LOCK_WAIT_TIMEOUT_S", 0.05)
+    lock = asyncio.Lock()
+    acquired = asyncio.Event()
+    release = asyncio.Event()
+
+    async def holder() -> None:
+        async with driver_module._locked(lock):
+            acquired.set()
+            await release.wait()
+
+    async def waiter() -> None:
+        async with driver_module._locked(lock):
+            pass
+
+    task = asyncio.create_task(holder())
+    try:
+        await asyncio.wait_for(acquired.wait(), timeout=1.0)
+        with pytest.raises(driver_module.BrowserBusyError):
+            await asyncio.wait_for(waiter(), timeout=1.0)
+    finally:
+        release.set()
+        await asyncio.wait_for(task, timeout=1.0)
+    await asyncio.wait_for(waiter(), timeout=1.0)
+    assert not lock.locked()
+
+
+async def test_the_wait_for_the_page_lock_is_written_down(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A queue nobody can see is a queue nobody can explain.
+
+    The wait and the work it delayed are the two halves of a slow call, so
+    both go to the log: the wait says the page was held by somebody else, the
+    hold says how long the holder kept it.
+    """
+    from loguru import logger
+
+    lines: list[str] = []
+    sink = logger.add(lambda message: lines.append(message.record["message"]), level="INFO")
+    try:
+        b = get_browser()
+        page = _ActingPage()
+        _driving(b, [page])
+        monkeypatch.setattr(driver_module, "LOCK_WAIT_LOG_S", 0.0)
+
+        await b.goto("https://ok.test/", owner="run:a")
+    finally:
+        logger.remove(sink)
+
+    assert any(
+        line.startswith("browser: waited ")
+        and "s for the page lock and held it for " in line
+        and line.endswith("(tab 0)")
+        for line in lines
+    ), lines
+
+
+class _ScriptedClock:
+    """A monotonic clock the test advances by hand, one call at a time."""
+
+    def __init__(self, *values: float) -> None:
+        self._values = list(values)
+
+    def monotonic(self) -> float:
+        return self._values.pop(0)
+
+
+async def test_the_completed_wait_logs_the_two_durations_from_one_clock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The wait and the hold are one clock's two readings, not wall time.
+
+    Pinning both numbers here keeps the log honest about which side was slow;
+    a test that sleeps cannot tell a formatting change from a scheduling
+    delay.
+    """
+    from loguru import logger
+
+    lines: list[str] = []
+    sink = logger.add(lambda message: lines.append(message.record["message"]), level="INFO")
+    try:
+        clock = _ScriptedClock(100.0, 100.4, 102.9)
+        monkeypatch.setattr(driver_module, "time", SimpleNamespace(monotonic=clock.monotonic))
+        monkeypatch.setattr(driver_module, "LOCK_WAIT_LOG_S", 0.0)
+        async with driver_module._locked(asyncio.Lock(), tab=3):
+            pass
+    finally:
+        logger.remove(sink)
+
+    assert "browser: waited 0.4s for the page lock and held it for 2.5s (tab 3)" in lines, lines
+
+
+async def test_the_abandoned_wait_logs_its_duration_from_the_same_clock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A timed-out queue is a failure, so its wait is always worth a line.
+
+    The elapsed value comes from the clock the bound was measured with; the
+    exception keeps the configured bound in its sentence, not the elapsed one.
+    """
+    from loguru import logger
+
+    lines: list[str] = []
+    sink = logger.add(lambda message: lines.append(message.record["message"]), level="INFO")
+    lock = asyncio.Lock()
+    await lock.acquire()
+    try:
+        clock = _ScriptedClock(200.0, 200.3)
+        monkeypatch.setattr(driver_module, "time", SimpleNamespace(monotonic=clock.monotonic))
+        monkeypatch.setattr(driver_module, "LOCK_WAIT_TIMEOUT_S", 0.01)
+
+        async def wait() -> None:
+            async with driver_module._locked(lock, tab=2):
+                pass
+
+        with pytest.raises(driver_module.BrowserBusyError) as caught:
+            await asyncio.wait_for(wait(), timeout=1.0)
+    finally:
+        lock.release()
+        logger.remove(sink)
+
+    assert "browser: waited 0.3s for the page lock and gave up (tab 2)" in lines, lines
+    assert str(caught.value) == "the browser page is busy: waited 0.01s for the page lock"
+
+
+async def test_a_caller_that_waits_for_the_page_lock_then_completes() -> None:
+    """A real wait is only a delay; the bound is not a refusal of every wait.
+
+    Once the holder lets go, the queued call owns the page and runs to the
+    end. A caller turned away after a successful wait would make the queue
+    unusable for exactly the callers it is supposed to serve.
+    """
+    b = get_browser()
+    page = _ActingPage()
+    _driving(b, [page])
+    waited = asyncio.Event()
+
+    class _ObservedLock(asyncio.Lock):
+        async def acquire(self) -> bool:
+            if self.locked():
+                waited.set()
+            return await super().acquire()
+
+    lock = _ObservedLock()
+    page._raven_act_lock = lock
+    await lock.acquire()
+    call = asyncio.create_task(b.goto("https://after-wait.test/", owner="run:a"))
+    try:
+        await asyncio.wait_for(waited.wait(), timeout=1.0)
+    finally:
+        lock.release()
+
+    out = await asyncio.wait_for(call, timeout=1.0)
+
+    assert waited.is_set(), "the call must have queued behind the held lock"
+    assert "error" not in out
+    assert page.acts == [("goto", "https://after-wait.test/")]
+
+
+async def test_the_abandoned_wait_is_written_down(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A caller that walked away from the queue is queue evidence too.
+
+    The completed wait is logged beside the hold it delayed; the wait that
+    never became a turn must not vanish, or a saturated page leaves no record
+    of the callers it refused.
+    """
+    from loguru import logger
+
+    lines: list[str] = []
+    sink = logger.add(lambda message: lines.append(message.record["message"]), level="INFO")
+    try:
+        b = get_browser()
+        page = _ActingPage()
+        _driving(b, [page])
+        monkeypatch.setattr(driver_module, "LOCK_WAIT_TIMEOUT_S", 0.05)
+        lock = driver_module._act_lock(page)
+        await lock.acquire()
+        try:
+            with pytest.raises(driver_module.BrowserBusyError):
+                await asyncio.wait_for(b.goto("https://busy.test/", owner="run:a"), timeout=1.0)
+        finally:
+            lock.release()
+    finally:
+        logger.remove(sink)
+
+    assert any(
+        line.startswith("browser: waited ") and "for the page lock and gave up" in line and line.endswith("(tab 0)")
+        for line in lines
+    ), lines
+
+
+async def test_a_busy_popup_after_an_act_is_told_apart_from_a_busy_queue(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The second lock is taken after the action, so the error says so.
+
+    A first acquisition can fail with nothing run; a popup settle cannot.
+    The distinct type is what lets the tool stop a retry that would repeat
+    the click, key or submit.
+    """
+    b = get_browser()
+    page = _ActingPage()
+    _driving(b, [page])
+    monkeypatch.setattr(driver_module, "LOCK_WAIT_TIMEOUT_S", 0.05)
+    lock = driver_module._act_lock(page)
+
+    await lock.acquire()
+    try:
+        with pytest.raises(driver_module.BrowserBusyAfterActError) as caught:
+            await asyncio.wait_for(b._landed_state(page), timeout=1.0)
+    finally:
+        lock.release()
+
+    assert isinstance(caught.value, driver_module.BrowserBusyError)
+    assert str(caught.value) == "the browser page is busy: waited 0.05s for the page lock"
+
+
+async def test_a_new_tab_created_before_a_busy_navigation_is_named_as_such(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``tab_new`` creates the tab before the navigation takes its lock.
+
+    A first acquisition that times out therefore leaves an open tab.
+    Reporting it as "before the action" would invite a retry of the tab call,
+    which opens a second tab; the error has to name both phases instead.
+    """
+    b = get_browser()
+    page = _ActingPage()
+    created = _ActingPage("about:blank", "new")
+    lock = driver_module._act_lock(created)
+    calls: list[str] = []
+
+    class _CreatingContext(_FakeContext):
+        async def new_page(self) -> _ActingPage:
+            calls.append("new")
+            await lock.acquire()
+            self.pages.append(created)
+            return created
+
+    _driving(b, [page])
+    b._s.context = _CreatingContext([page])
+    monkeypatch.setattr(driver_module, "LOCK_WAIT_TIMEOUT_S", 0.05)
+    try:
+        with pytest.raises(driver_module.BrowserBusyTabCreatedError) as caught:
+            await asyncio.wait_for(b.tab_new("https://busy.test/", owner="run:a"), timeout=1.0)
+    finally:
+        lock.release()
+
+    assert calls == ["new"]
+    assert b._s.context.pages == [page, created]
+    assert created.acts == []
+    assert created.url == "about:blank"
+    assert b._s.owners["run:a"].page is created
+    assert isinstance(caught.value, driver_module.BrowserBusyError)
+    assert "new tab was created" in str(caught.value)
+    assert "navigation requested by this call has not started" in str(caught.value)
+
+
+async def test_a_new_tab_is_navigated_after_the_panel_moves_to_another(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The navigation follows the page this call created, not the new front tab.
+
+    ``tab_new`` focuses the new tab, and focusing yields. A panel switch that
+    lands in that gap must not move the navigation that follows to the page
+    the reader is now looking at.
+    """
+    b = get_browser()
+    first = _ActingPage("https://a.test", "A")
+    created = _ActingPage("about:blank", "new")
+    _driving(b, [first])
+    b._s.context = _OpeningContext([first], created)
+    focus = b._focus
+
+    async def focus_then_switch(page: Any) -> None:
+        await focus(page)
+        b._s.page = first
+
+    monkeypatch.setattr(b, "_focus", focus_then_switch)
+
+    out = await b.tab_new("https://new.test/", owner=None)
+
+    assert created.acts == [("goto", "https://new.test/")]
+    assert first.acts == []
+    assert b._s.page is first, "the concurrent switch is not undone"
+    assert out["url"] == "https://new.test/"
+
+
+async def test_a_new_tab_is_navigated_after_its_owner_is_rebound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A rebind in the focus gap must not redirect the navigation that follows.
+
+    The created page stays this call's target even when another call has
+    already moved the owner's binding; the binding is left where that call
+    put it, not silently taken back.
+    """
+    b = get_browser()
+    first = _ActingPage("https://a.test", "A")
+    created = _ActingPage("about:blank", "new")
+    _driving(b, [first])
+    b._s.context = _OpeningContext([first], created)
+    focus = b._focus
+
+    async def focus_then_rebind(page: Any) -> None:
+        await focus(page)
+        b._s.owners["run:a"] = _Owner(first, time.monotonic())
+
+    monkeypatch.setattr(b, "_focus", focus_then_rebind)
+
+    out = await b.tab_new("https://new.test/", owner="run:a")
+
+    assert created.acts == [("goto", "https://new.test/")]
+    assert first.acts == []
+    assert b._s.owners["run:a"].page is first
+    assert out["url"] == "https://new.test/"
+
+
+async def test_a_new_tab_created_after_a_switch_still_reports_the_created_tab(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A switch or rebind during focus must not hide the created tab on failure.
+
+    The navigation still targets the page this call created. When its lock
+    wait then times out, the error names the created tab; it does not claim
+    the whole operation did not start, and the recovery prompt is separate.
+    """
+    b = get_browser()
+    first = _ActingPage("https://a.test", "A")
+    created = _ActingPage("about:blank", "new")
+    _driving(b, [first])
+    b._s.context = _OpeningContext([first], created)
+    lock = driver_module._act_lock(created)
+    await lock.acquire()
+    focus = b._focus
+
+    async def focus_then_switch(new_page: Any) -> None:
+        await focus(new_page)
+        b._s.page = first
+        b._s.owners["run:a"] = _Owner(first, time.monotonic())
+
+    monkeypatch.setattr(b, "_focus", focus_then_switch)
+    monkeypatch.setattr(driver_module, "LOCK_WAIT_TIMEOUT_S", 0.05)
+    try:
+        with pytest.raises(driver_module.BrowserBusyTabCreatedError) as caught:
+            await asyncio.wait_for(b.tab_new("https://busy.test/", owner="run:a"), timeout=1.0)
+    finally:
+        lock.release()
+
+    assert b._s.context.pages == [first, created]
+    assert created.acts == []
+    assert first.acts == []
+    assert b._s.page is first
+    assert b._s.owners["run:a"].page is first
+    assert "new tab was created" in str(caught.value)
+    assert "navigation requested by this call has not started" in str(caught.value)
+
+
+def test_the_lock_wait_bound_is_one_acquisition_below_the_tool_ceiling() -> None:
+    """45 s bounds one acquisition, not the whole call.
+
+    A popup settle takes a second lock after the opener's, and both waits are
+    drawn from that one 45 s share, so a call's queueing cannot spend the
+    tool's 90 s ceiling by itself; the ceiling still applies to the whole call.
+    The bound must stay 45 s and below that ceiling, or a single queue ends as
+    the generic timeout this bound exists to replace.
+    """
+    from raven.agent.tools.browser import BrowserNavigateTool
+
+    assert driver_module.LOCK_WAIT_TIMEOUT_S == 45.0
+    assert driver_module.LOCK_WAIT_LOG_S == 1.0
+    assert BrowserNavigateTool.timeout_seconds == 90.0
+    assert driver_module.LOCK_WAIT_TIMEOUT_S < BrowserNavigateTool.timeout_seconds
+
+
+async def test_a_second_acquisition_waits_only_what_the_call_has_left() -> None:
+    """One call draws every wait from one share, not one share per lock.
+
+    A popup settle takes a second lock after the opener's. A fresh bound there
+    would let a call spend the tool's ceiling on queueing alone, and the
+    cancellation it ends in says nothing about the action that already ran.
+    The deadline handed in is what bounds the second wait.
+    """
+    from raven.browser.driver import BrowserBusyError
+
+    lock = asyncio.Lock()
+    await lock.acquire()
+    try:
+        deadline = time.monotonic() + 0.02
+        with pytest.raises(BrowserBusyError) as caught:
+            async with driver_module._locked(lock, tab=0, deadline=deadline):
+                pass
+    finally:
+        lock.release()
+
+    text = str(caught.value)
+    assert not lock.locked()
+    assert text.startswith("the browser page is busy: waited ")
+    assert text.endswith("s for the page lock")
+    assert "waited 45s" not in text, "the share left, not the configured bound"
+
+
+async def test_a_call_whose_share_is_spent_still_takes_a_free_lock() -> None:
+    """An exhausted share must not refuse a lock nobody holds.
+
+    The settle of an act that queued away its whole share arrives with no time
+    left. A free page must still be read back rather than reported as held by
+    a call that does not exist.
+    """
+    lock = asyncio.Lock()
+
+    async with driver_module._locked(lock, deadline=time.monotonic() - 1.0):
+        assert lock.locked()
+
+    assert not lock.locked()
+
+
+async def test_a_spent_share_does_not_queue_behind_a_woken_waiter() -> None:
+    """A released lock with a woken waiter must not absorb a spent share.
+
+    ``Lock.release`` clears the held flag before the woken waiter resumes, so
+    ``locked()`` is false while that waiter is still queued. A spent share must
+    not enter an unbounded acquire behind it: the settle after an act reports
+    the after-act busy at once instead of waiting for the tool ceiling.
+
+    The window is reached with real tasks rather than by writing the lock's
+    internals: a second caller queues behind the holder, the holder releases
+    without yielding, and the spent share then arrives in that gap.
+    """
+    from raven.browser.driver import BrowserBusyAfterActError
+
+    b = get_browser()
+    page = _ActingPage()
+    _driving(b, [page])
+    lock = driver_module._act_lock(page)
+
+    await lock.acquire()
+    inside: asyncio.Event = asyncio.Event()
+
+    async def queued() -> None:
+        async with driver_module._locked(lock):
+            inside.set()
+            await asyncio.sleep(0)
+
+    waiter = asyncio.create_task(queued())
+    # One yield lets the waiter reach its acquire and join the queue; it cannot
+    # take the lock, which this task holds.
+    await asyncio.sleep(0)
+    # Released here, with no yield in between: the waiter is woken but has not
+    # resumed, which is exactly the state the spend must not be queued behind.
+    lock.release()
+
+    started = time.monotonic()
+    with pytest.raises(BrowserBusyAfterActError) as caught:
+        await asyncio.wait_for(b._landed_state(page, deadline=started - 1.0), timeout=0.5)
+
+    assert "queue share is spent" in str(caught.value)
+    assert time.monotonic() - started < 0.5
+    await asyncio.wait_for(waiter, timeout=1.0)
+    assert inside.is_set(), "the woken waiter must still get the lock"
+    assert not lock.locked()
+
+
+async def test_a_spent_share_reports_the_settle_as_after_the_act() -> None:
+    """What runs out on the settle is after the action, and says so.
+
+    ``click`` hands ``_landed_state`` the share it has left. When that is spent
+    and the landed page is held, the answer is the after-act error -- the one
+    that stops a retry -- not the pre-action busy error.
+    """
+    from raven.browser.driver import BrowserBusyAfterActError
+
+    b = get_browser()
+    page = _ActingPage()
+    _driving(b, [page])
+    lock = driver_module._act_lock(page)
+
+    await lock.acquire()
+    try:
+        with pytest.raises(BrowserBusyAfterActError) as caught:
+            await b._landed_state(page, deadline=time.monotonic() - 1.0)
+        assert "queue share is spent" in str(caught.value)
+    finally:
+        lock.release()
+
+    assert "error" not in await b._landed_state(page, deadline=time.monotonic() - 1.0)
+
+
+async def test_a_spent_share_logs_the_reason_instead_of_a_zero_wait() -> None:
+    """A queue that ran out is not a wait of 0 s, and the log says which.
+
+    The model-facing sentence already names the spent share; the same give-up
+    used to be logged as ``waited 0.0s`` because the second acquisition had no
+    time left to wait.
+    """
+    from loguru import logger
+
+    from raven.browser.driver import BrowserBusyAfterActError
+
+    lines: list[str] = []
+    sink = logger.add(lambda message: lines.append(message.record["message"]), level="INFO")
+    b = get_browser()
+    page = _ActingPage()
+    _driving(b, [page])
+    lock = driver_module._act_lock(page)
+    await lock.acquire()
+    try:
+        with pytest.raises(BrowserBusyAfterActError):
+            await b._landed_state(page, deadline=time.monotonic() - 1.0)
+    finally:
+        lock.release()
+        logger.remove(sink)
+
+    assert any("queue share is spent" in line for line in lines), lines
+    assert not any("waited 0.0s" in line for line in lines), lines
+
+
+async def test_a_popup_click_draws_both_waits_from_one_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The click and the settle after it share the call's one share.
+
+    Two independent bounds would let a popup call queue for twice the share and
+    be cancelled as a generic timeout with the click already sent.
+    """
+    seen: list[float | None] = []
+    real = driver_module._locked
+
+    @asynccontextmanager
+    async def recording(lock: Any, *, tab: int | None = None, deadline: float | None = None) -> Any:
+        seen.append(deadline)
+        async with real(lock, tab=tab, deadline=deadline):
+            yield
+
+    b = get_browser()
+    opener = _ActingPage("https://a.test", "A")
+    popup = _ActingPage("https://b.test", "B")
+    _driving(b, [opener])
+    b._s.context.pages.append(popup)
+    b._s.owners["run:a"] = _Owner(opener, time.monotonic())
+
+    async def adopt() -> None:
+        b._s.owners["run:a"] = _Owner(popup, time.monotonic())
+
+    b._settle = adopt  # type: ignore[method-assign]
+    monkeypatch.setattr(driver_module, "_locked", recording)
+
+    await b.click(x=1, y=1, owner="run:a")
+
+    assert len(seen) == 2, seen
+    assert seen[0] is not None
+    assert seen[1] == seen[0], "the settle starts from the opener's share, not a new one"
+
+
+async def test_open_rpc_reports_a_busy_page_as_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A queue timeout is the panel's error too, not a crashed call.
+
+    ``browser.open`` is the reader's door to the same page; a held lock that
+    outlasts the wait must come back as the same sentence the agent gets.
+    """
+    b = get_browser()
+    page = _ActingPage()
+    _driving(b, [page])
+    monkeypatch.setattr(driver_module, "LOCK_WAIT_TIMEOUT_S", 0.05)
+    lock = driver_module._act_lock(page)
+    await lock.acquire()
+    try:
+        out = await asyncio.wait_for(rpc_browser.browser_open({"url": "https://busy.test/"}), timeout=1.0)
+    finally:
+        lock.release()
+
+    assert out == {"ok": False, "error": "the browser page is busy: waited 0.05s for the page lock"}
+
+
 async def test_history_moves_go_where_they_are_asked() -> None:
     b = get_browser()
     page = _ActingPage()
@@ -1333,7 +1997,7 @@ async def test_a_tab_whose_title_cannot_be_read_is_still_listed() -> None:
 
     tabs = await b.tabs()
 
-    assert tabs == [{"index": 0, "url": "https://a.test", "title": "", "active": True, "loading": False}]
+    assert tabs == [{"id": 0, "index": 0, "url": "https://a.test", "title": "", "active": True, "loading": False}]
 
 
 async def test_the_tab_verbs_open_switch_and_close(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1371,6 +2035,31 @@ async def test_the_tab_limit_answers_rather_than_opening_the_twenty_first() -> N
     out = await b.tab_new()
 
     assert "tab limit reached" in out["error"]
+
+
+async def test_a_refused_tab_action_answers_ok_false_but_a_page_refusal_does_not() -> None:
+    """The panel reads an ok:false tab answer as the transient note.
+
+    ``browser.tabs`` used to answer ok:true with the driver's state error, so
+    the panel dropped a tab-limit, invalid-index, held-tab or user's-tab
+    refusal. The driver marks only its own tab-action refusals; a page-level
+    refused navigation on a successful action stays ok:true and is not folded
+    into the tab answer.
+    """
+    b = get_browser()
+    pages = [_ActingPage(f"https://{i}.test") for i in range(driver_module.MAX_TABS)]
+    _driving(b, pages)
+
+    refused = await rpc_browser.browser_tabs({"action": "new"})
+
+    assert refused["ok"] is False
+    assert "tab limit reached" in refused["error"]
+
+    pages[0]._raven_refused = "the page refused a navigation"
+    activated = await rpc_browser.browser_tabs({"action": "activate", "index": 0})
+
+    assert activated["ok"] is True
+    assert activated["error"] == "the page refused a navigation"
 
 
 async def test_a_stream_that_cannot_restart_after_a_tab_switch_says_so_and_carries_on() -> None:
@@ -1681,6 +2370,41 @@ async def test_a_popup_settle_does_not_hold_the_openers_lock() -> None:
     popup.settle_hold.set()
     await asyncio.wait({clicked}, timeout=2)
     assert clicked.done()
+
+
+async def test_a_tool_reports_a_busy_popup_settle_as_not_retryable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The tool's guard must see the driver's real after-act error.
+
+    A real click lands on the popup whose lock is held, so the driver raises
+    the after-act busy error and the tool must not offer the retry that would
+    repeat the click.
+    """
+    from raven.agent.tools import browser as tools_mod
+    from raven.agent.tools.browser import BrowserClickTool
+
+    b = get_browser()
+    opener = _ActingPage("https://a.test", "A")
+    popup = _SettleGatedPage()
+    _driving(b, [opener])
+    b._s.context.pages.append(popup)
+    b._s.owners["run:a"] = _Owner(opener, time.monotonic())
+    monkeypatch.setattr(driver_module, "LOCK_WAIT_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(tools_mod, "current_owner", lambda: "run:a")
+
+    async def adopt() -> None:
+        b._s.owners["run:a"] = _Owner(popup, time.monotonic())
+
+    b._settle = adopt  # type: ignore[method-assign]
+    lock = driver_module._act_lock(popup)
+    await lock.acquire()
+    try:
+        out = await BrowserClickTool().execute(x=1, y=1)
+    finally:
+        lock.release()
+
+    assert out.ok is False
+    assert out.retryable is False
+    assert "already ran" in out.model_text
 
 
 class _TornFrame:

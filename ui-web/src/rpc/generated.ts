@@ -3,7 +3,7 @@
 // Source of truth: rpc-schema/openrpc.json (OpenRPC 1.2.6).
 // Drift check: `npm run gen:check` (CI runs this; a stale file fails the build).
 //
-// 276 methods, 170 component schemas.
+// 277 methods, 172 component schemas.
 
 /* eslint-disable */
 /**
@@ -94,6 +94,7 @@ export type TasksSetGroupStatusResult = TasksBoardDelta | TasksBoardSnapshot;
 export type TasksIgnoreQuestionResult = TasksBoardDelta | TasksBoardSnapshot;
 
 export interface BrowserTab {
+  id?: number;
   index: number;
   url: string;
   title: string;
@@ -909,6 +910,11 @@ export interface McpToolInfo {
   parameters: {
     [k: string]: JsonValue;
   };
+}
+export interface SkillListRow {
+  name: string;
+  source: string;
+  blocked: boolean;
 }
 export interface SkillInfo {
   name: string;
@@ -3333,6 +3339,8 @@ export interface HarnessRun {
   previous_attempt?: string;
   evaluation?: HarnessEvaluationSettings;
   installed_agent?: string;
+  physics_mcq?: boolean;
+  catalog_dataset?: string;
 }
 export interface HarnessTrial {
   task: string;
@@ -3425,6 +3433,14 @@ export interface HarnessSample {
   round_index: number;
   created: number;
   compare: boolean;
+}
+export interface HarnessDataset {
+  id: string;
+  filename: string;
+  bytes: number;
+  development: number;
+  heldout: number;
+  ready: boolean;
 }
 export interface SessionListParams {
   /**
@@ -3769,6 +3785,12 @@ export interface ModelOptionsResult {
   model: string;
   provider: string;
   providers: ModelOptionProvider[];
+  /**
+   * Latest successful device sign-in attempt by provider slug.
+   */
+  oauth_completed_attempts?: {
+    [k: string]: string;
+  };
 }
 export interface ModelSetProtocolParams {
   slug: string;
@@ -3900,6 +3922,10 @@ export interface ModelOauthLoginResult {
    * Seconds the code stays valid; the gateway polls until then.
    */
   expires_in: number;
+  /**
+   * Appears in oauth_completed_attempts once sign-in succeeds.
+   */
+  attempt_id?: string | null;
 }
 export interface ModelRemoveModelParams {
   slug: string;
@@ -6866,13 +6892,23 @@ export interface SkillsManageParams {
    * `project_list` / `inspect` / `open`: project directory to discover `.agents/skills` from.
    */
   project_dir?: string | null;
+  /**
+   * `list`: also return `rows`, the per-skill block state; without it the answer stays inside the previously published shape.
+   */
+  include_rows?: boolean;
 }
 export interface SkillsManageResult {
   /**
-   * `list`: names grouped by source.
+   * `list`: skill names grouped by source; the only `list` field unless the request passes `include_rows`.
    */
   skills?: {
     [k: string]: string[];
+  };
+  /**
+   * `list`: rows with name, source and blocked status grouped by source; sent only when the request passes `include_rows`.
+   */
+  rows?: {
+    [k: string]: SkillListRow[];
   };
   /**
    * `inspect`: one skill's metadata (name, description, category, path, body, files, always, hub, hub_id, install), {} when unknown.
@@ -7427,12 +7463,24 @@ export interface ImportedUploadResult {
    */
   imported_at: string;
 }
+export interface HarnessDatasetDownloadParams {
+  id: string;
+}
+export interface HarnessDatasetDownloadResult {
+  id: string;
+  filename: string;
+  bytes: number;
+  development: number;
+  heldout: number;
+  ready: boolean;
+}
 export interface HarnessListParams {}
 export interface HarnessListResult {
   setup: string;
   runs: HarnessRun[];
   models: string[];
   available?: HarnessCounts;
+  catalog?: HarnessDataset[];
 }
 export interface HarnessStartParams {
   model?: 'deepseek' | 'mixed';
@@ -7452,6 +7500,8 @@ export interface HarnessStartParams {
   candidates?: number;
   tool_iterations?: number | null;
   evaluation?: HarnessEvaluationSettings;
+  physics_mcq?: boolean;
+  catalog_dataset?: string;
 }
 export interface HarnessStartResult {
   id: string;
@@ -7825,6 +7875,7 @@ export interface RpcMethods {
   'bugreport.retry_upload': { params: BugreportRetryUploadParams; result: BugreportRetryUploadResult };
   'bugreport.cancel': { params: BugreportCancelParams; result: BugreportCancelResult };
   'imported.upload': { params: ImportedUploadParams; result: ImportedUploadResult };
+  'harness.dataset.download': { params: HarnessDatasetDownloadParams; result: HarnessDatasetDownloadResult };
   'harness.list': { params: HarnessListParams; result: HarnessListResult };
   'harness.start': { params: HarnessStartParams; result: HarnessStartResult };
   'harness.try': { params: HarnessTryParams; result: HarnessTryResult };
@@ -7912,6 +7963,7 @@ export const RPC_METHODS = [
   "harness.chat.open",
   "harness.coach.read",
   "harness.coach.send",
+  "harness.dataset.download",
   "harness.goal.preview",
   "harness.install",
   "harness.list",

@@ -33,10 +33,13 @@ After at most **3-4 read-only calls**, commit to one concrete root-cause hypothe
 - Never embed a Python helper or code template into `APPWORLD_PROMPT` or tool descriptions unless you state its exact call signature/usage example AND verify natural caller invocations with `python -c`.
 - Prefer brief natural-language rules or a narrow runtime tool guard over brittle helper snippets in the prompt.
 
-## 5. Healthy-Task Non-Regression First
+## 5. Trigger Reach and Healthy-Task Non-Regression
 
+- Design the patch to fire when the failure condition occurs in the target class of tasks. Put the mechanism on a call path those tasks routinely reach, at a point where its inputs are already available and before the faulty decision or action.
+- Base the trigger on stable signals such as tool names, structured arguments, or observable state. Keep it effective across equivalent wording and valid differences in tool-call order. If reaching the mechanism depends on the model using an optional helper or emitting a specific phrase, choose an existing call path or a trigger the Harness can evaluate directly.
 - Any runtime guard (`tool.py`) or lifecycle hook must use a **narrow, high-precision trigger** and **bounded intervention** (such as a one-shot hold or capped note) so healthy passing tasks proceed untouched.
 - Whenever passing contrast evidence is available, run a quick `python -c` check verifying that any trigger regex or predicate matches the failing evidence with **0 false triggers** on the passing contrast files.
+- In `MECHANISM:` when requested, describe the call path and the observable condition that makes the patch fire.
 
 ## 6. Wire First & Mandatory 4-Point Pre-Finish Checklist
 

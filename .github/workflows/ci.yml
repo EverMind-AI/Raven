@@ -522,10 +522,10 @@ jobs:
       - name: Test managed tool output DACLs
         run: uv run --frozen --python 3.13 --no-sync pytest tests/test_tool_output_store.py -q -n 0 --tb=short
 
-      # On Windows the Mirasim desktop host is reached over the loopback port
+      # On Windows the Mira desktop host is reached over the loopback port
       # and its token file, never a unix socket, and the unit shards run on
       # Linux only -- so the adapter's own road is exercised natively here.
-      - name: Test the Mirasim adapter over the loopback port
+      - name: Test the Mira adapter over the loopback port
         run: uv run --frozen --python 3.13 --no-sync pytest tests/test_acp_mirasim_host.py tests/test_acp_mirasim_server.py tests/test_acp_mirasim_store.py tests/test_subagent_mirasim.py tests/test_acp_client_teardown.py -q -n 0 --tb=short
 
       - name: Test Raven-Code file diagnostics and worker limits on Windows
@@ -657,7 +657,7 @@ jobs:
       # shards leave tests/integration out, and happy-dom lays nothing out, so
       # this is the only place these layout facts are measured.
       - name: Measure the page's layout facts in Chromium
-        run: uv run --frozen --python 3.12 --no-sync pytest tests/integration/test_web_task_card_real_browser.py tests/integration/test_web_skills_page_real_browser.py tests/integration/test_web_memory_page_real_browser.py -m integration -q -n 0 --tb=short
+        run: uv run --frozen --python 3.12 --no-sync pytest tests/integration/test_web_task_card_real_browser.py tests/integration/test_web_skills_page_real_browser.py tests/integration/test_web_memory_page_real_browser.py tests/integration/test_web_overlay_focus_real_browser.py tests/integration/test_web_prose_link_tip_real_browser.py -m integration -q -n 0 --tb=short
 
   page:
     name: page checks

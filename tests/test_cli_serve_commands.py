@@ -11,8 +11,11 @@ indistinguishable from a developer who simply never ran the build.
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import re
+import secrets
+import subprocess
 import sys
 from contextlib import suppress
 from pathlib import Path
@@ -283,6 +286,68 @@ class TestAttaching:
                     pass
                 async with session.post(server.make_url("/auth/exchange"), json={"nonce": nonce}) as again:
                     assert again.status != 200
+        finally:
+            await server.close()
+
+    async def test_a_dev_link_is_minted_by_the_recorded_gateway(self, home: Path) -> None:
+        import aiohttp
+
+        from raven.rpc.transports.ws import dev_proof_key
+
+        server = await _live_gateway(home)
+        try:
+            target = serve_commands._read_serve_state()
+            assert target is not None
+            port, token, _, boot = target
+            instance = "a" * 32
+            assert await serve_commands._attach(port, token, "stale-boot", dev_instance=instance) is None
+            url = await serve_commands._attach(port, token, boot, dev_instance=instance)
+            assert url is not None
+            assert url.startswith(f"http://127.0.0.1:{port}/auth#")
+            proof = hmac.digest(dev_proof_key(token), f"x:{instance}".encode(), "sha256").hex()
+            async with aiohttp.ClientSession() as session:
+                async with session.post(
+                    server.make_url("/auth/exchange"),
+                    json={"nonce": url.split("#", 1)[1]},
+                    headers={"X-Raven-Dev-Exchange": proof},
+                ) as exchanged:
+                    assert exchanged.status == 200
+                    assert exchanged.cookies
+        finally:
+            await server.close()
+
+    async def test_a_dropped_verified_connection_is_reported_as_actionable(self, home: Path) -> None:
+        """The gateway answers health and then closes that connection before the
+        nonce is minted. aiohttp rewrites an OSError raised there into a
+        ClientOSError, so the refusal has to be a type of its own for the
+        operator's next step to survive as something better than "did not
+        answer"."""
+        from aiohttp import web as aiohttp_web
+        from aiohttp.test_utils import TestServer
+
+        from raven.rpc.transports.ws import dev_proof_key
+
+        key = dev_proof_key("t")
+        app = aiohttp_web.Application()
+
+        async def _health(request):
+            challenge = request.headers["X-Raven-Dev-Challenge"]
+            proof = hmac.digest(key, f"g:boot:{challenge}".encode(), "sha256").hex()
+            response = aiohttp_web.json_response({"service": "raven-serve", "boot_id": "boot"})
+            response.headers["X-Raven-Dev-Gateway-Proof"] = proof
+            response.force_close()
+            return response
+
+        async def _minted(_request):
+            return aiohttp_web.json_response({"nonce": "unreached"})
+
+        app.router.add_get("/health", _health)
+        app.router.add_post("/auth/nonce", _minted)
+        server = TestServer(app)
+        await server.start_server()
+        try:
+            with pytest.raises(serve_commands._DevAttachRefusedError):
+                await serve_commands._attach(server.port, "t", "boot", dev_instance="a" * 32)
         finally:
             await server.close()
 
@@ -855,6 +920,248 @@ class TestTheCommand:
 
         assert exit_info.value.exit_code == 1
         assert started == [] and supervised == [] and opened == []
+
+
+class TestTheWebDevCommand:
+    """`raven web-dev` serves the page from source against the gateway already up."""
+
+    @pytest.fixture
+    def ran(self, monkeypatch) -> list[list[str]]:
+        """Every command the dev mode ran in ui-web, instead of running one."""
+        commands: list[list[str]] = []
+        monkeypatch.setattr(serve_commands.shutil, "which", lambda _name: "/usr/bin/npm")
+
+        def _run(argv, **_kwargs):
+            commands.append(argv)
+            return subprocess.CompletedProcess(argv, 0)
+
+        monkeypatch.setattr(serve_commands.subprocess, "run", _run)
+        return commands
+
+    @pytest.fixture
+    def a_source_tree(self, monkeypatch, tmp_path: Path) -> Path:
+        """A ui-web with its dependencies already installed."""
+        ui = tmp_path / "ui-web"
+        (ui / "node_modules").mkdir(parents=True)
+        (ui / "package.json").write_text("{}", encoding="utf-8")
+        monkeypatch.setattr(serve_commands, "_UI_DIR", ui)
+
+        async def attach(port, _token, _boot_id, *, _retry, dev_instance):
+            assert not _retry
+            assert dev_instance == "a" * 32
+            return f"http://127.0.0.1:{port}/auth#dev-nonce"
+
+        async def verify(_key):
+            return "a" * 32
+
+        monkeypatch.setattr(serve_commands, "_attach", attach)
+        monkeypatch.setattr(serve_commands, "_verify_web_dev", verify)
+        return ui
+
+    def test_it_runs_vite_in_the_source_tree(
+        self, home: Path, a_source_tree: Path, ran: list[list[str]], capsys, monkeypatch
+    ) -> None:
+        """The dev page is the same source the build reads, so the server has to
+        start where vite.config.ts is."""
+        monkeypatch.setattr(serve_commands, "_read_serve_state", lambda: (18792, "t", 4321, "boot"))
+
+        serve_commands._web_dev()
+
+        assert ran == [["/usr/bin/npm", "run", "dev"]]
+        output = capsys.readouterr().out
+        assert "raven web-dev --print-url" in output
+        assert "/auth#" not in output
+
+    def test_vite_uses_the_gateway_port_from_the_active_raven_home(
+        self, home: Path, a_source_tree: Path, ran: list[list[str]], monkeypatch
+    ) -> None:
+        monkeypatch.setattr(serve_commands, "_read_serve_state", lambda: (23145, "t", 4321, "boot"))
+        run = serve_commands.subprocess.run
+
+        def verify(argv, **kwargs):
+            assert kwargs["env"]["RAVEN_WEB_DEV_GATEWAY_PORT"] == "23145"
+            assert kwargs["env"]["RAVEN_WEB_DEV_BOOT_ID"] == "boot"
+            assert len(kwargs["env"]["RAVEN_WEB_DEV_PROOF_KEY"]) == 64
+            assert kwargs["cwd"] == a_source_tree
+            return run(argv, **kwargs)
+
+        monkeypatch.setattr(serve_commands.subprocess, "run", verify)
+        serve_commands._web_dev()
+        assert ran == [["/usr/bin/npm", "run", "dev"]]
+
+    def test_print_url_mints_a_dev_link_without_starting_vite(
+        self, home: Path, a_source_tree: Path, ran: list[list[str]], monkeypatch
+    ) -> None:
+        from typer.testing import CliRunner
+
+        monkeypatch.setattr(serve_commands, "_read_serve_state", lambda: (18792, "t", 4321, "boot"))
+        app = typer.Typer()
+        serve_commands.register(app)
+
+        result = CliRunner().invoke(app, ["web-dev", "--print-url"])
+
+        assert result.exit_code == 0
+        assert result.stdout == "http://127.0.0.1:5173/auth#dev-nonce\n"
+        assert ran == []
+
+    @pytest.mark.parametrize(
+        "status, valid_instance, valid_proof",
+        [(204, True, True), (200, True, True), (204, False, True), (204, True, False)],
+    )
+    async def test_the_dev_probe_requires_a_signed_instance(
+        self, status, valid_instance, valid_proof, monkeypatch
+    ) -> None:
+        from aiohttp import web
+        from aiohttp.test_utils import TestServer
+
+        key = secrets.token_bytes(32)
+        instance = "a" * (32 if valid_instance else 31)
+
+        async def proof(request: web.Request) -> web.Response:
+            challenge = request.query_string
+            assert re.fullmatch(r"[0-9a-f]{32}", challenge)
+            signature = hmac.digest(key, f"v:{instance}:{challenge}".encode(), "sha256").hex()
+            return web.Response(
+                status=status,
+                headers={"X-Raven-Dev-Instance": instance, "X-Raven-Dev-Proof": signature if valid_proof else ""},
+            )
+
+        app = web.Application()
+        app.router.add_get("/__raven_dev_proof", proof)
+        async with TestServer(app) as server:
+            monkeypatch.setattr(serve_commands, "_WEB_DEV_ORIGIN", str(server.make_url("/")).rstrip("/"))
+            verified = await serve_commands._verify_web_dev(key)
+            assert verified == (instance if status == 204 and valid_instance and valid_proof else None)
+
+    @pytest.mark.parametrize("refused", [False, True])
+    def test_print_url_reports_a_failed_nonce_request(
+        self, a_source_tree: Path, capsys, monkeypatch, refused: bool
+    ) -> None:
+        monkeypatch.setattr(serve_commands, "_read_serve_state", lambda: (18792, "t", 4321, "boot"))
+
+        async def mint(*_args, **_kwargs):
+            if refused:
+                raise PermissionError("the gateway refused the recorded token")
+            return None
+
+        monkeypatch.setattr(serve_commands, "_attach", mint)
+        with pytest.raises(typer.Exit) as exit_info:
+            serve_commands._web_dev(print_url=True)
+
+        assert exit_info.value.exit_code == 1
+        output = capsys.readouterr()
+        assert output.out == ""
+        assert ("refused the recorded token" if refused else "did not answer") in output.err
+
+    def test_print_url_does_not_mint_a_link_for_an_unverified_listener(
+        self, home: Path, a_source_tree: Path, capsys, monkeypatch
+    ) -> None:
+        monkeypatch.setattr(serve_commands, "_read_serve_state", lambda: (18792, "t", 4321, "boot"))
+
+        async def refuse(_key):
+            return None
+
+        async def mint(*_args, **_kwargs):
+            pytest.fail("minted a nonce before verifying the developer server")
+
+        monkeypatch.setattr(serve_commands, "_verify_web_dev", refuse)
+        monkeypatch.setattr(serve_commands, "_attach", mint)
+        with pytest.raises(typer.Exit) as exit_info:
+            serve_commands._web_dev(print_url=True)
+
+        assert exit_info.value.exit_code == 1
+        assert capsys.readouterr().out == ""
+
+    def test_it_needs_no_built_page(self, home: Path, a_source_tree: Path, ran: list[list[str]], monkeypatch) -> None:
+        """Every other mode refuses without a built page; this one builds nothing
+        and reads nothing from dist, so the refusal must not reach it."""
+        monkeypatch.setattr(serve_commands, "_read_serve_state", lambda: (18792, "t", 4321, "boot"))
+        monkeypatch.setattr(serve_commands, "resolve_ui_dist", lambda: None)
+
+        serve_commands._web_dev()
+
+        assert ran == [["/usr/bin/npm", "run", "dev"]]
+
+    def test_no_gateway_is_an_error_rather_than_a_page_with_no_backend(
+        self, home: Path, a_source_tree: Path, ran: list[list[str]], capsys, monkeypatch
+    ) -> None:
+        """The dev server proxies the page's backend routes to a live gateway. A
+        tab opened with nothing behind it looks alive and every send fails."""
+        monkeypatch.setattr(serve_commands, "_read_serve_state", lambda: None)
+
+        with pytest.raises(typer.Exit) as exit_info:
+            serve_commands._web_dev()
+
+        assert exit_info.value.exit_code == 1
+        assert ran == []
+        assert "no gateway is running" in capsys.readouterr().out
+
+    def test_missing_dependencies_are_installed_before_the_server_starts(
+        self, home: Path, a_source_tree: Path, ran: list[list[str]], monkeypatch
+    ) -> None:
+        """A fresh worktree has no node_modules, and `vite` is not a global."""
+        (a_source_tree / "node_modules").rmdir()
+        monkeypatch.setattr(serve_commands, "_read_serve_state", lambda: (18792, "t", 4321, "boot"))
+
+        serve_commands._web_dev()
+
+        assert ran == [["/usr/bin/npm", "ci"], ["/usr/bin/npm", "run", "dev"]]
+
+    def test_a_wheel_with_no_source_tree_says_so(self, home: Path, ran: list[list[str]], monkeypatch, tmp_path) -> None:
+        """An installed wheel carries the built page, not ui-web/src."""
+        monkeypatch.setattr(serve_commands, "_UI_DIR", tmp_path / "absent")
+
+        with pytest.raises(typer.Exit) as exit_info:
+            serve_commands._web_dev()
+
+        assert exit_info.value.exit_code == 1
+        assert ran == []
+
+    def test_it_starts_no_engine_and_opens_no_tab(
+        self,
+        home: Path,
+        a_source_tree: Path,
+        ran: list[list[str]],
+        opened: list[str],
+        started: list[int],
+        supervised: list[int],
+        monkeypatch,
+    ) -> None:
+        """The gateway is the one already running: a second engine would race it
+        for the same sessions, and the dev server's own port is the tab."""
+        monkeypatch.setattr(serve_commands, "_read_serve_state", lambda: (18792, "t", 4321, "boot"))
+
+        serve_commands._web_dev()
+
+        assert started == [] and supervised == [] and opened == []
+
+    def test_a_failed_server_run_keeps_its_exit_code(self, home: Path, a_source_tree: Path, monkeypatch) -> None:
+        """A dev server that dies on a bad import should say so with the code it
+        died on, not look like a clean stop."""
+        monkeypatch.setattr(serve_commands, "_read_serve_state", lambda: (18792, "t", 4321, "boot"))
+        monkeypatch.setattr(serve_commands.shutil, "which", lambda _name: "/usr/bin/npm")
+
+        def _fail(argv, **_kwargs):
+            raise subprocess.CalledProcessError(3, argv)
+
+        monkeypatch.setattr(serve_commands.subprocess, "run", _fail)
+
+        with pytest.raises(typer.Exit) as exit_info:
+            serve_commands._web_dev()
+
+        assert exit_info.value.exit_code == 3
+
+    def test_ctrl_c_is_a_clean_stop(self, home: Path, a_source_tree: Path, monkeypatch) -> None:
+        """Ctrl-C is how a dev server is meant to end; it is not a crash to report."""
+        monkeypatch.setattr(serve_commands, "_read_serve_state", lambda: (18792, "t", 4321, "boot"))
+        monkeypatch.setattr(serve_commands.shutil, "which", lambda _name: "/usr/bin/npm")
+
+        def _interrupt(argv, **_kwargs):
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(serve_commands.subprocess, "run", _interrupt)
+
+        serve_commands._web_dev()
 
 
 class TestThePrintUrlMode:
@@ -2385,7 +2692,7 @@ def test_web_is_registered_as_its_own_command() -> None:
     app = typer.Typer()
     serve_commands.register(app)
 
-    assert {c.name for c in app.registered_commands} == {"serve", "web"}
+    assert {c.name for c in app.registered_commands} == {"serve", "web", "web-dev"}
 
 
 @pytest.mark.parametrize("unreadable", [{111, 222}, {111}, {222}])

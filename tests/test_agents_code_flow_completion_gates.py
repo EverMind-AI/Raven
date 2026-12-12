@@ -16,11 +16,105 @@ from pathlib import Path
 
 import pytest
 
+from raven.contracts.llm_provider import LLMResponse, ToolCallRequest
+from raven.contracts.loop_hooks import AgentHookContext
+
 REPO = Path(__file__).resolve().parent.parent
 PLUGIN_DIR = REPO / "agents" / "raven-code" / "plugins" / "code-flow"
 sys.path.insert(0, str(PLUGIN_DIR))
 
 from code_flow import completion_gates as cg  # noqa: E402
+from code_flow.flow import CodeFlowHook  # noqa: E402
+from code_flow.sessions import SessionLedger  # noqa: E402
+from code_flow.tools.todo import TodoStore  # noqa: E402
+
+
+def _tool_step(ctx, name, **change):
+    ctx.response = LLMResponse(content="", tool_calls=[ToolCallRequest(id="tool", name=name, arguments={})])
+    ctx.messages = [
+        {"role": "assistant", "tool_calls": [{"id": "tool"}]},
+        {"role": "tool", "tool_call_id": "tool", **change},
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("edit_after_verification", [False, True])
+async def test_deliverable_checks_expire_after_a_new_file_change(edit_after_verification):
+    todos = TodoStore()
+    hook = CodeFlowHook(ledger=SessionLedger(), todos=todos, verify_deliverables=True)
+    ctx = AgentHookContext(session_key="cli:deliverable", iteration=1)
+    await hook.before_user_inbound(ctx)
+
+    _tool_step(ctx, "edit_file", _diff="a file edit")
+    assert not (await hook.after_iteration(ctx)).rollback
+    todos.replace([{"content": "Check the delivered report", "status": "completed"}])
+    _tool_step(ctx, "todo")
+    assert not (await hook.after_iteration(ctx)).rollback
+    if edit_after_verification:
+        _tool_step(ctx, "exec", _file_written=[{"path": "report.csv"}])
+        assert not (await hook.after_iteration(ctx)).rollback
+        # A read-only batch must not clear the review the new file change made due.
+        _tool_step(ctx, "read_file", content="The report is unchanged.")
+        assert not (await hook.after_iteration(ctx)).rollback
+
+    ctx.response = LLMResponse(content="The report is ready.")
+    outcome = await hook.after_iteration(ctx)
+    assert outcome.rollback is edit_after_verification
+    assert not (await hook.after_iteration(ctx)).rollback
+
+
+@pytest.mark.asyncio
+async def test_a_removed_file_alone_makes_the_deliverable_review_due():
+    """A deletion with no diff or write is the third change signal, and counts.
+
+    ``tool_result_changed_files`` has to read ``_file_removed`` on its own, or a
+    batch that only deleted stale output finishes without the review the other
+    two signals earn.
+    """
+    todos = TodoStore()
+    hook = CodeFlowHook(ledger=SessionLedger(), todos=todos, verify_deliverables=True)
+    ctx = AgentHookContext(session_key="cli:deliverable", iteration=1)
+    await hook.before_user_inbound(ctx)
+
+    _tool_step(ctx, "exec", _file_removed=[{"path": "stale.csv", "del": 2}])
+    assert not (await hook.after_iteration(ctx)).rollback
+    ctx.response = LLMResponse(content="The stale report is gone.")
+    assert (await hook.after_iteration(ctx)).rollback
+    assert not (await hook.after_iteration(ctx)).rollback
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("remaining", "cap", "expected"), [(None, None, True), (59, None, False), (65, 2, False)])
+async def test_open_checklist_gets_one_review_when_budget_allows(monkeypatch, remaining, cap, expected):
+    from raven.agent import turn_clock
+
+    monkeypatch.setattr(turn_clock, "remaining", lambda: remaining)
+    todos = TodoStore()
+    hook = CodeFlowHook(ledger=SessionLedger(), todos=todos, verify_deliverables=True)
+    ctx = AgentHookContext(session_key="cli:deliverable", iteration=2, max_iterations=cap)
+    await hook.before_user_inbound(ctx)
+    todos.replace([{"content": "Run the command against two inputs", "status": "pending"}])
+    _tool_step(ctx, "todo")
+    assert not (await hook.after_iteration(ctx)).rollback
+    ctx.response = LLMResponse(content="Done.")
+    assert (await hook.after_iteration(ctx)).rollback is expected
+    assert not (await hook.after_iteration(ctx)).rollback
+
+
+@pytest.mark.asyncio
+async def test_read_only_answer_ignores_a_checklist_inherited_from_an_earlier_turn(tmp_path):
+    session = "cli:deliverable"
+    todos = TodoStore(tmp_path)
+    todos.bind(session, None)
+    todos.replace([{"content": "Verify a previous deliverable", "status": "pending", "priority": "medium"}])
+    hook = CodeFlowHook(ledger=SessionLedger(), todos=todos, verify_deliverables=True)
+    ctx = AgentHookContext(session_key=session, iteration=1)
+    await hook.before_user_inbound(ctx)
+    _tool_step(ctx, "read_file", content="A string that looks like an edit result")
+    assert not (await hook.after_iteration(ctx)).rollback
+    ctx.response = LLMResponse(content="Here is the explanation.")
+    assert not (await hook.after_iteration(ctx)).rollback
+
 
 # ---------------------------------------------------------------- empty-diff gate
 

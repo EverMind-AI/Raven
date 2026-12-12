@@ -67,7 +67,9 @@ from tests.test_caho_all import (
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
-def _trace(task_id: str, *, success: bool, rng_seed: int = 0, infra: str | None = None, tokens: int = 1000) -> ExecutionTrace:
+def _trace(
+    task_id: str, *, success: bool, rng_seed: int = 0, infra: str | None = None, tokens: int = 1000
+) -> ExecutionTrace:
     tr = _sample_trace(task_id, success=success, tokens=tokens)
     tr.rng_seed = rng_seed
     tr.infra_error = infra
@@ -150,7 +152,11 @@ def test_issue1_gate_decision_reports_infra_contamination(tmp_path: Path):
                     out.append(_trace(it["task_id"], success=True, rng_seed=it.get("rng_seed", 0), tokens=10))
             return out
 
-    base = {"t1": _trace("t1", success=True), "t2": _trace("t2", success=False), "t_fail": _trace("t_fail", success=False)}
+    base = {
+        "t1": _trace("t1", success=True),
+        "t2": _trace("t2", success=False),
+        "t_fail": _trace("t_fail", success=False),
+    }
     cand = RepairCandidate("c", "s", "sha0", "sha_c", ["benchmarks/appworld/tool.py"], "s", "m", True)
     cf = CounterfactualResult("t_fail", 1, "action", None, 1.0, 1.0, 1.0, 0.0, {}, "r")
     gk = CAHOGatekeeper(evaluator=_Eval(), r_clean_anchors=0)  # type: ignore[arg-type]
@@ -238,10 +244,16 @@ def test_issue2_seal_makes_sealed_paths_unreadable_to_sandbox_uid(world_dir: Pat
 def test_issue3_k3_clean_loss_averages_all_trials_against_same_k_baseline(tmp_path: Path):
     # outcome[(sha, task, seed)] -> pass
     table = {
-        ("sha_c", "t1", 0): True, ("sha_c", "t1", 1): True, ("sha_c", "t1", 2): False,
-        ("sha_c", "t2", 0): True, ("sha_c", "t2", 1): True, ("sha_c", "t2", 2): True,
-        ("sha_b", "t1", 1): True, ("sha_b", "t1", 2): True,
-        ("sha_b", "t2", 1): False, ("sha_b", "t2", 2): False,
+        ("sha_c", "t1", 0): True,
+        ("sha_c", "t1", 1): True,
+        ("sha_c", "t1", 2): False,
+        ("sha_c", "t2", 0): True,
+        ("sha_c", "t2", 1): True,
+        ("sha_c", "t2", 2): True,
+        ("sha_b", "t1", 1): True,
+        ("sha_b", "t1", 2): True,
+        ("sha_b", "t2", 1): False,
+        ("sha_b", "t2", 2): False,
     }
 
     class _Eval:
@@ -253,7 +265,11 @@ def test_issue3_k3_clean_loss_averages_all_trials_against_same_k_baseline(tmp_pa
                 out.append(_trace(it["task_id"], success=ok, rng_seed=seed))
             return out
 
-    base = {"t1": _trace("t1", success=True), "t2": _trace("t2", success=False), "t_fail": _trace("t_fail", success=False)}
+    base = {
+        "t1": _trace("t1", success=True),
+        "t2": _trace("t2", success=False),
+        "t_fail": _trace("t_fail", success=False),
+    }
     cand = RepairCandidate("c", "s", "sha_b", "sha_c", ["benchmarks/appworld/tool.py"], "s", "m", True)
     cf = CounterfactualResult("t_fail", 1, "action", None, 1.0, 1.0, 1.0, 0.0, {}, "r")
     gk = CAHOGatekeeper(evaluator=_Eval(), r_clean_anchors=0, l2b_k_val=3)  # type: ignore[arg-type]
@@ -296,7 +312,9 @@ R1 = LLMResponse(
     finish_reason="tool_calls",
     usage={"prompt_tokens": 100, "completion_tokens": 20},
 )
-R2 = LLMResponse(content="done", tool_calls=[], finish_reason="stop", usage={"prompt_tokens": 140, "completion_tokens": 10})
+R2 = LLMResponse(
+    content="done", tool_calls=[], finish_reason="stop", usage={"prompt_tokens": 140, "completion_tokens": 10}
+)
 
 
 async def _run_seq(agent: _FakeAgent, tool: Any) -> tuple[LLMResponse, str, LLMResponse]:
@@ -310,7 +328,9 @@ async def _run_seq(agent: _FakeAgent, tool: Any) -> tuple[LLMResponse, str, LLMR
 
 def _record_source() -> list[Checkpoint]:
     tracker = StepTracker(mode="normal")
-    agent = _FakeAgent(HarnessModules(_FakeMemory(), _FakePlanning(), _FakeCapability(), _FakeAction([R1, R2])), _FakeRegistry())
+    agent = _FakeAgent(
+        HarnessModules(_FakeMemory(), _FakePlanning(), _FakeCapability(), _FakeAction([R1, R2])), _FakeRegistry()
+    )
     agent, tool = instrument_agent(agent, _FakeTool(), tracker)
     asyncio.run(_run_seq(agent, tool))
     trace = ExecutionTrace("t", "H_0", "sha0", False, False, 1.0, 1.0, checkpoints=tracker.checkpoints)
@@ -335,7 +355,9 @@ class _NotePlanning(_FakePlanning):
 def test_issue4_fork_prefix_runs_candidate_tool_instead_of_cached_source_output():
     src = _record_source()
     tool = _CleaningTool()
-    agent = _FakeAgent(HarnessModules(_FakeMemory(), _FakePlanning(), _FakeCapability(), _FakeAction([R2])), _FakeRegistry())
+    agent = _FakeAgent(
+        HarnessModules(_FakeMemory(), _FakePlanning(), _FakeCapability(), _FakeAction([R2])), _FakeRegistry()
+    )
     tracker = StepTracker(mode="fork_replay", source_checkpoints=src, target_step_idx=3)
     agent, wtool = instrument_agent(agent, tool, tracker)
     _, out1, _ = asyncio.run(_run_seq(agent, wtool))
@@ -370,7 +392,9 @@ async def _run_seq_with_capability(agent: _FakeAgent, tool: Any) -> CapabilitySe
 
 def test_issue5_capability_selection_is_checkpointed_and_intervenable():
     tracker = StepTracker(mode="normal")
-    agent = _FakeAgent(HarnessModules(_FakeMemory(), _FakePlanning(), _FakeCapability(), _FakeAction([R1])), _FakeRegistry())
+    agent = _FakeAgent(
+        HarnessModules(_FakeMemory(), _FakePlanning(), _FakeCapability(), _FakeAction([R1])), _FakeRegistry()
+    )
     agent, tool = instrument_agent(agent, _FakeTool(), tracker)
     asyncio.run(_run_seq_with_capability(agent, tool))
     mods = [c.module_name for c in tracker.checkpoints]
@@ -382,7 +406,9 @@ def test_issue5_capability_selection_is_checkpointed_and_intervenable():
         target_step_idx=1,
         intervention={"descriptions": {"execute": "Run python. Answer with the bare value."}},
     )
-    agent2 = _FakeAgent(HarnessModules(_FakeMemory(), _FakePlanning(), _FakeCapability(), _FakeAction([R1])), _FakeRegistry())
+    agent2 = _FakeAgent(
+        HarnessModules(_FakeMemory(), _FakePlanning(), _FakeCapability(), _FakeAction([R1])), _FakeRegistry()
+    )
     agent2, tool2 = instrument_agent(agent2, _FakeTool(), tracker2)
     sel = asyncio.run(_run_seq_with_capability(agent2, tool2))
     assert sel.tools[0]["function"]["description"] == "Run python. Answer with the bare value."
@@ -496,7 +522,9 @@ def test_fix4_legacy_source_is_reused_only_from_the_same_commit():
     def _fork(trusted: bool) -> tuple[_FakeAction, StepTracker]:
         action = _FakeAction([R1, R2])
         agent = _FakeAgent(HarnessModules(_FakeMemory(), _FakePlanning(), _FakeCapability(), action), _FakeRegistry())
-        tracker = StepTracker(mode="fork_replay", source_checkpoints=src, target_step_idx=3, legacy_prefix_trusted=trusted)
+        tracker = StepTracker(
+            mode="fork_replay", source_checkpoints=src, target_step_idx=3, legacy_prefix_trusted=trusted
+        )
         agent, wtool = instrument_agent(agent, _FakeTool(), tracker)
         asyncio.run(_run_seq(agent, wtool))
         return action, tracker
@@ -527,10 +555,69 @@ def test_fix3_k3_without_baseline_commit_fails_loudly(tmp_path: Path):
     gk = CAHOGatekeeper(evaluator=_Eval(), r_clean_anchors=0)  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="baseline_commit_sha"):
         gk.evaluate_and_decide(
-            round_idx=5, candidates=[cand], failing_trace=base["t_fail"], cf=cf, clean_task_ids=["t1"],
-            baseline_clean_traces=base, adv_samples=[], baseline_clean_loss=0.0, baseline_adv_loss=0.0,
-            baseline_cost=1100.0, ref_cost_h0=1100.0, out_dir=tmp_path, k_val=3,
+            round_idx=5,
+            candidates=[cand],
+            failing_trace=base["t_fail"],
+            cf=cf,
+            clean_task_ids=["t1"],
+            baseline_clean_traces=base,
+            adv_samples=[],
+            baseline_clean_loss=0.0,
+            baseline_adv_loss=0.0,
+            baseline_cost=1100.0,
+            ref_cost_h0=1100.0,
+            out_dir=tmp_path,
+            k_val=3,
         )
+
+
+@pytest.mark.parametrize("reject_at", ["L1", "L2a", "L2b"])
+def test_rejected_before_comparison_skips_parent_k3(tmp_path: Path, reject_at: str):
+    calls = []
+
+    class Eval:
+        def evaluate_batch(self, *, commit_sha, items, experiment, **_):
+            calls.append((commit_sha, experiment))
+            traces = []
+            for item in items:
+                target = experiment.endswith("l1t")
+                trace = _trace(item["task_id"], success=target and reject_at != "L1")
+                if reject_at == "L2b" and not target:
+                    trace.harness_violation = "fixture violation"
+                traces.append(trace)
+            return traces
+
+    base = {tid: _trace(tid, success=True) for tid in ("clean_1", "clean_2")}
+    candidate = RepairCandidate("candidate", "s", "parent", "child", ["benchmarks/appworld/tool.py"], "", "", True)
+    fail = _trace("failing", success=False)
+    cf = CounterfactualResult("failing", 0, "action", None, 1.0, 1.0, 1.0, 0.0, {}, "")
+    gate = CAHOGatekeeper(
+        evaluator=Eval(),
+        r_clean_anchors=0,
+        l2a_clean_subset=1,
+        l2a_max_pass_drop=0,
+        l2a_mode="paired_clean" if reject_at == "L2a" else "all",
+    )
+    decision, _, _ = gate.evaluate_and_decide(
+        round_idx=1,
+        candidates=[candidate],
+        failing_trace=fail,
+        cf=cf,
+        clean_task_ids=list(base),
+        baseline_clean_traces=base,
+        adv_samples=[],
+        baseline_clean_loss=0.0,
+        baseline_adv_loss=0.0,
+        baseline_cost=0.0,
+        out_dir=tmp_path,
+        baseline_commit_sha="parent",
+        k_val=3,
+    )
+    assert not decision.accepted
+    assert len(calls) == (1 if reject_at == "L1" else 2)
+    assert {sha for sha, _ in calls} == {"child"}
+    assert bool(decision.l2a_results) == (reject_at == "L2a")
+    assert bool(decision.l2b_results) == (reject_at == "L2b")
 
 
 def test_fix3_accepted_l2b_traces_become_the_new_anchor_pool(tmp_path: Path):
@@ -562,8 +649,16 @@ def test_fix4_stale_schema_cache_is_rerun_not_reused(tmp_path: Path, monkeypatch
         return tr
 
     monkeypatch.setattr(AppWorldEvaluator, "_run_one_in_worktree", _fake_run)
-    ev = AppWorldEvaluator(repo_root=repo, subject_config_path=tmp_path / "c", workspace_root=tmp_path / "ws", server_pool=_StubPool())  # type: ignore[arg-type]
-    [tr] = ev.evaluate_batch(commit_sha=sha, harness_id="H", items=[{"task_id": "t1", "tag": "clean_t1_k0"}], out_dir=out_dir, reuse_existing=True)
+    ev = AppWorldEvaluator(
+        repo_root=repo, subject_config_path=tmp_path / "c", workspace_root=tmp_path / "ws", server_pool=_StubPool()
+    )  # type: ignore[arg-type]
+    [tr] = ev.evaluate_batch(
+        commit_sha=sha,
+        harness_id="H",
+        items=[{"task_id": "t1", "tag": "clean_t1_k0"}],
+        out_dir=out_dir,
+        reuse_existing=True,
+    )
     assert ran == ["t1"] and tr.success is False
 
 
@@ -611,9 +706,13 @@ def test_fix2_repairer_fails_closed_when_sealed_data_is_readable(tmp_path: Path)
 
     with pytest.raises(SealError):
         rep.generate_candidates(
-            round_idx=1, parent_sha="x", failing_trace=_sample_trace("t", success=False),
+            round_idx=1,
+            parent_sha="x",
+            failing_trace=_sample_trace("t", success=False),
             cf=CounterfactualResult("t", 1, "action", None, 1.0, 1.0, 1.0, 0.0, {}, "r"),
-            hypothesis=None, fragility=None, clean_anchor_summaries=[],
+            hypothesis=None,
+            fragility=None,
+            clean_anchor_summaries=[],
             work_tmp_dir=tmp_path / ".caho_sandbox" / "repair" / "r1",
         )
 
@@ -622,9 +721,13 @@ def test_fix2_repairer_rejects_repair_dirs_outside_the_sandbox_root(tmp_path: Pa
     rep = _repairer(tmp_path, _RecordingPrivSep())
     with pytest.raises(ValueError, match="must live under"):
         rep.generate_candidates(
-            round_idx=1, parent_sha="x", failing_trace=_sample_trace("t", success=False),
+            round_idx=1,
+            parent_sha="x",
+            failing_trace=_sample_trace("t", success=False),
             cf=CounterfactualResult("t", 1, "action", None, 1.0, 1.0, 1.0, 0.0, {}, "r"),
-            hypothesis=None, fragility=None, clean_anchor_summaries=[],
+            hypothesis=None,
+            fragility=None,
+            clean_anchor_summaries=[],
             work_tmp_dir=tmp_path / "work" / "round_01" / "repair_tmp",
         )
 
@@ -647,14 +750,23 @@ def test_fix2_repairer_runs_editor_privilege_separated_and_reclaims(tmp_path: Pa
             return 0, "SUMMARY: s\nMECHANISM: m", "", False
 
     monkeypatch.setattr(rep_mod, "Sandbox", _Sandbox)
-    monkeypatch.setattr(rep_mod, "_prepare_isolated_raven_code", lambda scratch, **_k: (scratch, scratch / "cfg.json", {}))
+    monkeypatch.setattr(
+        rep_mod, "_prepare_isolated_raven_code", lambda scratch, **_k: (scratch, scratch / "cfg.json", {})
+    )
     work = tmp_path / ".caho_sandbox" / "repair" / "r1"
     work.mkdir(parents=True)
     prep = rep._prepare_candidate_sandbox(
-        round_idx=1, cand_idx=0, strategy_name="minimal_surgical", strategy_directive="d", parent_sha="x",
+        round_idx=1,
+        cand_idx=0,
+        strategy_name="minimal_surgical",
+        strategy_directive="d",
+        parent_sha="x",
         failing_trace=_sample_trace("t", success=False),
         cf=CounterfactualResult("t", 1, "action", None, 1.0, 1.0, 1.0, 0.0, {}, "r"),
-        hypothesis=None, fragility=None, clean_anchor_summaries=[], work_tmp_dir=work,
+        hypothesis=None,
+        fragility=None,
+        clean_anchor_summaries=[],
+        work_tmp_dir=work,
     )
     rep._execute_prepared(prep)
     assert seen["argv"][0] == "setpriv" and seen["argv"][3] == "/sandbox/python"
@@ -681,7 +793,12 @@ def test_fix4_every_commit_is_evaluated_at_one_stable_worktree_path(tmp_path: Pa
         return tr
 
     monkeypatch.setattr(AppWorldEvaluator, "_run_one_in_worktree", _fake_run)
-    ev = AppWorldEvaluator(repo_root=repo, subject_config_path=tmp_path / "c", workspace_root=tmp_path / "w" / "ws", server_pool=_StubPool())  # type: ignore[arg-type]
+    ev = AppWorldEvaluator(
+        repo_root=repo,
+        subject_config_path=tmp_path / "c",
+        workspace_root=tmp_path / "w" / "ws",
+        server_pool=_StubPool(),
+    )  # type: ignore[arg-type]
     for sha in (sha1, sha2, sha1):
         ev.evaluate_batch(commit_sha=sha, harness_id="H", items=[{"task_id": "t"}], out_dir=tmp_path / "o" / sha)
     assert len({path for path, _ in seen}) == 1
@@ -710,7 +827,9 @@ def test_fix4_request_digest_ignores_only_volatile_raven_fields():
     a = request_digest(req("36", "59ef7a1b", "a3955887"), tools, "m")
     assert a == request_digest(req("37", "165f3288", "72b07048"), tools, "m")
     assert a != request_digest(req("36", "59ef7a1b", "a3955887", body="solve it fast"), tools, "m")
-    assert a != request_digest(req("36", "59ef7a1b", "a3955887"), [{"type": "function", "function": {"name": "x"}}], "m")
+    assert a != request_digest(
+        req("36", "59ef7a1b", "a3955887"), [{"type": "function", "function": {"name": "x"}}], "m"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -946,6 +1065,7 @@ def test_followup_issue7_write_then_delete_caught_and_violation_hard_rejected_in
 
 def test_caho_config_and_repairer_timeout_temperature_defaults(tmp_path: Path):
     import yaml
+
     from caho.blue_team.repairer import RavenCodeCausalRepairer
 
     cfg_path = REPO_ROOT / "caho" / "configs" / "appworld_glm53.yaml"
@@ -1089,8 +1209,12 @@ def test_f01_cache_invalidates_on_commit_mode_seed_or_perturbation_mismatch(
     out_dir = tmp_path / "cache"
     out_dir.mkdir()
 
-    pert_a = PerturbationSpec(operator_name="stdout_warning_and_verbosity", params={"variant": "a"}, stdout_prefix="[A]\n")
-    pert_b = PerturbationSpec(operator_name="stdout_warning_and_verbosity", params={"variant": "b"}, stdout_prefix="[B]\n")
+    pert_a = PerturbationSpec(
+        operator_name="stdout_warning_and_verbosity", params={"variant": "a"}, stdout_prefix="[A]\n"
+    )
+    pert_b = PerturbationSpec(
+        operator_name="stdout_warning_and_verbosity", params={"variant": "b"}, stdout_prefix="[B]\n"
+    )
 
     cached = _trace("t1", success=True, rng_seed=0)
     cached.commit_sha = sha
@@ -1129,7 +1253,9 @@ def test_f01_cache_invalidates_on_commit_mode_seed_or_perturbation_mismatch(
     ]
     for expected_calls, (run_sha, spec) in enumerate(mismatches, start=1):
         (out_dir / "t1_tag.json").write_text(json.dumps(cached.to_dict()), encoding="utf-8")
-        [res] = ev.evaluate_batch(commit_sha=run_sha, harness_id="H", items=[spec], out_dir=out_dir, reuse_existing=True)
+        [res] = ev.evaluate_batch(
+            commit_sha=run_sha, harness_id="H", items=[spec], out_dir=out_dir, reuse_existing=True
+        )
         assert runs == expected_calls
         assert res.commit_sha == run_sha and res.success is False
 
@@ -1205,7 +1331,9 @@ def test_f03_fork_runner_pins_orchestrator_caho_and_grade_over_poisoned_worktree
     (repo / "caho" / "runtime").mkdir(parents=True)
     (repo / "caho" / "__init__.py").write_text('raise RuntimeError("POISONED CAHO")\n', encoding="utf-8")
     (repo / "caho" / "runtime" / "__init__.py").write_text("", encoding="utf-8")
-    (repo / "caho" / "runtime" / "fork_runner.py").write_text('raise RuntimeError("POISONED FORK_RUNNER")\n', encoding="utf-8")
+    (repo / "caho" / "runtime" / "fork_runner.py").write_text(
+        'raise RuntimeError("POISONED FORK_RUNNER")\n', encoding="utf-8"
+    )
 
     # Poisoned grader + real candidate agent_cli inside the candidate repo
     (repo / "benchmarks" / "appworld" / "evolve").mkdir(parents=True)
@@ -1491,16 +1619,21 @@ def _cleanup_appworld_agent(agent: Any) -> None:
             stop_watcher()
 
 
-def test_raven_general_agent_cli_has_no_subagent_or_leaked_tools(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+def test_raven_general_agent_cli_has_no_subagent_or_leaked_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     from types import SimpleNamespace
+
     from benchmarks.appworld import agent_cli
 
     monkeypatch.setenv("RAVEN_SUBAGENT", "0")
     runtime_cfg = tmp_path / "runtime.json"
-    runtime_cfg.write_text(json.dumps({"providers": {"deepseek": {"apiKey": "fixture"}},
-                                       "agents": {"defaults": {"model": "deepseek/deepseek-flash"}}}))
+    runtime_cfg.write_text(
+        json.dumps(
+            {
+                "providers": {"deepseek": {"apiKey": "fixture"}},
+                "agents": {"defaults": {"model": "deepseek/deepseek-flash"}},
+            }
+        )
+    )
     args = SimpleNamespace(
         task_id="probe_clean",
         env_url="http://127.0.0.1:1",
@@ -1533,18 +1666,25 @@ def test_raven_general_agent_cli_loads_always_and_ondemand_harness_skills_offlin
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     from types import SimpleNamespace
+
     from benchmarks.appworld import agent_cli
 
     monkeypatch.setenv("RAVEN_SUBAGENT", "0")
     runtime_cfg = tmp_path / "runtime.json"
-    runtime_cfg.write_text(json.dumps({"providers": {"deepseek": {"apiKey": "fixture"}},
-                                       "agents": {"defaults": {"model": "deepseek/deepseek-flash"}}}))
+    runtime_cfg.write_text(
+        json.dumps(
+            {
+                "providers": {"deepseek": {"apiKey": "fixture"}},
+                "agents": {"defaults": {"model": "deepseek/deepseek-flash"}},
+            }
+        )
+    )
 
     # (a) always-on skill under skills_dir injects into # Active Skills; keeps strict ["execute"] tool list
     skills_always = tmp_path / "skills_always"
     (skills_always / "paging-rules").mkdir(parents=True)
     (skills_always / "paging-rules" / "SKILL.md").write_text(
-        '---\nname: paging-rules\ndescription: Always page AppWorld collections.\n'
+        "---\nname: paging-rules\ndescription: Always page AppWorld collections.\n"
         'metadata: {"raven": {"always": true, "inject": "full"}}\n---\n\nAlways loop page_index.\n',
         encoding="utf-8",
     )
@@ -1653,7 +1793,6 @@ def test_caho_editor_model_override_and_dsflash_config():
     assert caho_8_cfg["subject"]["conc"] == 16
     assert caho_8_cfg["editor"]["k_candidates"] == 8
     assert caho_8_cfg["editor"]["parallel_candidates"] is True
-
 
 
 def test_prepare_isolated_raven_code_tokrouter_xhigh(tmp_path: Path):
@@ -1803,3 +1942,136 @@ def test_repair_strategy_pool_and_module_aware_rotation():
 
     with pytest.raises(ValueError, match="unknown repair strategy"):
         select_repair_strategies(3, custom_strategies=["nonexistent_strategy"])
+
+
+def test_llm_response_serialization_roundtrips_run_meta_and_metadata():
+    from caho.runtime.instrumentation import deserialize_llm_response, serialize_llm_response
+    from raven.contracts.llm_provider import (
+        ErrorClassification,
+        LLMResponse,
+        RunMeta,
+        ToolCallRequest,
+        TruncationInfo,
+    )
+
+    resp = LLMResponse(
+        content="partial text",
+        tool_calls=[
+            ToolCallRequest(
+                id="tc_trunc",
+                name="execute",
+                arguments={"code": "print(1)"},
+                provider_specific_fields={"thought_signature": "sig-1"},
+                function_provider_specific_fields={"fn_hint": "v1"},
+                run_meta=RunMeta(
+                    truncation=TruncationInfo(at_tokens=4096, reason="output_limit"),
+                    arguments_repaired=True,
+                    last_of_turn=True,
+                ),
+            )
+        ],
+        finish_reason="length",
+        usage={"prompt_tokens": 1200, "completion_tokens": 4096},
+        reasoning_content="thinking...",
+        thinking_blocks=[{"type": "thinking", "thinking": "abc"}],
+        truncated=True,
+        truncation_reason="output_limit",
+        max_tokens=4096,
+        reasoning_ms=850,
+        error_classification=ErrorClassification(category="length_limit", retryable=True),
+    )
+
+    encoded = serialize_llm_response(resp)
+    decoded = deserialize_llm_response(encoded)
+    assert decoded.finish_reason == "length"
+    assert decoded.truncated is True
+    assert decoded.truncation_reason == "output_limit"
+    assert decoded.max_tokens == 4096
+    assert decoded.reasoning_ms == 850
+    assert decoded.error_classification == ErrorClassification(category="length_limit", retryable=True)
+    assert len(decoded.tool_calls) == 1
+    tc = decoded.tool_calls[0]
+    assert tc.provider_specific_fields == {"thought_signature": "sig-1"}
+    assert tc.function_provider_specific_fields == {"fn_hint": "v1"}
+    assert tc.run_meta == RunMeta(
+        truncation=TruncationInfo(at_tokens=4096, reason="output_limit"),
+        arguments_repaired=True,
+        last_of_turn=True,
+    )
+
+    legacy = deserialize_llm_response(
+        {
+            "content": None,
+            "tool_calls": [{"id": "tc_old", "name": "read_file", "arguments": {"path": "a.txt"}}],
+            "finish_reason": "tool_calls",
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+        }
+    )
+    assert legacy.max_tokens is None
+    assert legacy.reasoning_ms is None
+    assert legacy.error_classification is None
+    assert legacy.tool_calls[0].run_meta is None
+    assert legacy.tool_calls[0].provider_specific_fields is None
+    assert legacy.tool_calls[0].function_provider_specific_fields is None
+
+
+def test_tool_registry_refuses_truncated_call_using_deserialized_run_meta():
+    import asyncio
+
+    from caho.runtime.instrumentation import deserialize_llm_response, serialize_llm_response
+    from raven.agent.tools.registry import ToolRegistry
+    from raven.contracts.llm_provider import LLMResponse, RunMeta, ToolCallRequest, TruncationInfo
+    from raven.contracts.tool import Tool
+
+    executed_calls: list[dict] = []
+
+    class DummyExecuteTool(Tool):
+        @property
+        def name(self) -> str:
+            return "execute"
+
+        @property
+        def description(self) -> str:
+            return "Dummy execute tool."
+
+        @property
+        def parameters(self) -> dict:
+            return {"type": "object", "properties": {"code": {"type": "string"}}, "required": ["code"]}
+
+        async def execute(self, **kwargs):
+            executed_calls.append(kwargs)
+            return "ok"
+
+    registry = ToolRegistry()
+    registry.register(DummyExecuteTool())
+
+    orig_resp = LLMResponse(
+        content="",
+        tool_calls=[
+            ToolCallRequest(
+                id="tc_cut",
+                name="execute",
+                arguments={"code": "cut mid-write"},
+                run_meta=RunMeta(
+                    truncation=TruncationInfo(at_tokens=4096, reason=None),
+                    arguments_repaired=True,
+                    last_of_turn=True,
+                ),
+            )
+        ],
+        finish_reason="length",
+        truncated=True,
+        max_tokens=4096,
+    )
+    replayed_resp = deserialize_llm_response(serialize_llm_response(orig_resp))
+    tc = replayed_resp.tool_calls[0]
+    result = asyncio.run(registry.execute(tc.name, tc.arguments, run_meta=tc.run_meta))
+    assert "Error: [truncated] This turn stopped at the 4096-token output limit" in str(result)
+    assert executed_calls == []
+
+
+def test_is_mutable_raven_path_exact_file_vs_dir_prefix():
+    assert is_mutable_raven_path("raven/agent/foo.py", whitelist_prefixes=("raven/agent/foo.py",))
+    assert not is_mutable_raven_path("raven/agent/foo.py.bak", whitelist_prefixes=("raven/agent/foo.py",))
+    assert is_mutable_raven_path("raven/agent/foo.py", whitelist_prefixes=("raven/agent/",))
+    assert not is_mutable_raven_path("raven/agent/main_other.py", whitelist_prefixes=("raven/agent/main",))

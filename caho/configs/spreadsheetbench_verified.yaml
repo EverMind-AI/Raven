@@ -1,5 +1,5 @@
 repo_root: ../..
-base_sha: c93d7cce73d5c3e0795e30b59490e39704244fbf
+base_sha: HEAD
 work_dir: ../../work/spreadsheetbench_verified_dsflash_gpt62
 
 subject:
@@ -11,7 +11,7 @@ subject:
   # train_task_file: train.txt
   # test_task_file: test.txt
   metric: spreadsheet_cells
-  image: caho-spreadsheet:verified
+  image: caho-spreadsheet:verified-recalc180
   runtime_config: ../../state/appworld_subject_deepseek_flash.json
   conc: 4
   task_timeout_s: 600
@@ -27,10 +27,13 @@ editor:
   parallel_candidates: true
   mechanism_slots: true
   adaptive_slots: true
-  timeout_s: 1800
+  timeout_s: 8400  # Minimum editor lifetime. The runner reserves additional time for paired checks when needed.
   temperature: 0.2
+  target_check_budget: 5
 
 caho:
+  round_sample_size: 100
+  round_sample_seed: 20261211
   max_rounds: 15
   repair_targets_per_round: 3
   recombinations_per_round: 1

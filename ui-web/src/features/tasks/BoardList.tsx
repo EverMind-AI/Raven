@@ -141,7 +141,7 @@ async function setAside(group: TaskGroup, step: ProgressStep, question: string):
   const src = store.source()
   const key = sessionCurrent()
   if (!src?.ignoreQuestion || !key) return
-  const withdraw = store.applyIgnoreLocally(group.id, step.id, question, Date.now())
+  const withdraw = store.applyIgnoreLocally(group.id, step.id, question)
   try {
     const delta = await src.ignoreQuestion(key, group.id, step.id, question)
     if (store.onBoardUpdated(delta)) withdraw()
@@ -253,9 +253,13 @@ function Ask({ group }: { group: TaskGroup }): JSX.Element {
 /* A group's events in time order, each opening the reply of its turn, then the
    questions it waits on and the group's own buttons. Its Tasks are named only
    where a Task's pane can be opened (`openTask`); they still mark each event. */
-export function Thread({ id, group, linked, now, verbs, openTask }: {
+export function Thread({ id, group, linked, now, verbs, openTask, folded }: {
   id: string; group: TaskGroup; linked: (step: ProgressStep) => LinkedRow[]; now: number
   verbs: ThreadVerbs; openTask?: OpenTask
+  /** Mounted but folded to zero height: the card's own folded `Ask` block is
+   * already showing the questions, so a folded thread leaves them out rather
+   * than carrying a second copy of the same list in the markup. */
+  folded?: boolean
 }): JSX.Element {
   const asking = group.status === 'needs_you'
   return (
@@ -285,7 +289,7 @@ export function Thread({ id, group, linked, now, verbs, openTask }: {
           )
         })}
       </ul>
-      {asking ? <Questions group={group} verbs={verbs} /> : null}
+      {asking && !folded ? <Questions group={group} verbs={verbs} /> : null}
       <div className="tkthreadacts">
         <button
           type="button"
@@ -296,7 +300,7 @@ export function Thread({ id, group, linked, now, verbs, openTask }: {
           <span>{group.status === 'completed' ? t('gui.tasks.board.reopen') : t('gui.tasks.board.mark_completed')}</span>
         </button>
         {verbs.moveOn ? <MoveOnButton onClick={() => verbs.moveOn?.(group)} /> : null}
-        {asking ? <span className="tkaskpair"><AskButtons group={group} verbs={verbs} /></span> : null}
+        {asking && !folded ? <span className="tkaskpair"><AskButtons group={group} verbs={verbs} /></span> : null}
       </div>
     </div>
   )
@@ -351,12 +355,16 @@ function GroupRows({ groups, rows, lineage, now, openIds, onToggle, done, openTa
               {open ? null : <MoveOnButton onClick={() => HERE.moveOn?.(group)} />}
             </div>
             {group.status === 'needs_you' && !open ? <Ask group={group} /> : null}
-            {open ? (
+            {/* Always mounted, folded to zero height: a card that opens moves
+                the cards under it with its own height, which a thread that
+                only exists while open cannot do. `inert` while folded keeps
+                its buttons out of the tab order and out of reach. */}
+            <div className="tkthreadfold" data-open={open || undefined} inert={!open}>
               <Thread
                 id={`tkthread-${group.id}`} group={group} now={now} verbs={HERE} openTask={openTask}
-                linked={(step) => store.linkedRows(step, rows, lineage)}
+                linked={(step) => store.linkedRows(step, rows, lineage)} folded={!open}
               />
-            ) : null}
+            </div>
           </div>
         )
       })}

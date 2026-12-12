@@ -317,10 +317,11 @@ export function onBoardUpdated(p: TasksBoardUpdatedPayload): boolean {
 
 /* The reader's own action, drawn before its write answers: the question leaves
    its step and, on a needs_you group whose latest step now asks nothing, the
-   group goes idle. The write's delta replaces the group whole. A refusal
+   group goes idle. Its `updated_at` stays, so setting a question aside cannot
+   reorder the cards. The write's delta replaces the group whole. A refusal
    withdraws its edit and re-reads the board. Only server updates advance
    `appliedSeq`. */
-export function applyIgnoreLocally(groupId: string, stepId: string, question: string, nowMs: number): () => void {
+export function applyIgnoreLocally(groupId: string, stepId: string, question: string): () => void {
   const before = store.get().board?.groups.find((g) => g.id === groupId)?.steps.find((s) => s.id === stepId)
   const countBefore = before ? before.questions.filter((q) => q === question).length : 0
   if (countBefore === 0) return () => {}
@@ -333,7 +334,7 @@ export function applyIgnoreLocally(groupId: string, stepId: string, question: st
       ? { ...s, questions: [...s.questions.slice(0, at), ...s.questions.slice(at + 1)] }
       : s))
     const waits = (steps[steps.length - 1]?.questions.length ?? 0) > 0
-    return { ...g, steps, status: g.status === 'needs_you' && !waits ? 'idle' : g.status, updated_at: nowMs }
+    return { ...g, steps, status: g.status === 'needs_you' && !waits ? 'idle' : g.status }
   })
 }
 

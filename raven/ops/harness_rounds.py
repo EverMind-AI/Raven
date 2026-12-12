@@ -77,7 +77,7 @@ def _sample(trace):
     return result + (" · " + excerpt[:300] if excerpt else "")
 
 
-def native_round(directory, work, index, started, state, before, after, decision, candidates, heldout, previous_score):
+def graded_report(before, after, decision, candidates, version, previous_score, score, heldout):
     examples = []
     compared_candidate = None
     if decision and not decision.accepted and decision.l2b_dir:
@@ -101,16 +101,22 @@ def native_round(directory, work, index, started, state, before, after, decision
         examples.append(dict(task=tid, before=_sample(old), after=_sample(new), result=result))
     priority = ["regressed", "fixed", "still_fail", "previous_fail", "unavailable", "still_pass", "previous_pass"]
     examples.sort(key=lambda e: priority.index(e["result"]))
-    report = dict(
+    return dict(
         outcome=("accepted" if decision.accepted else "retained") if decision else "no_target",
         candidates=len(candidates),
-        version=state.current_harness_id,
+        version=version,
         before=previous_score,
-        after=1 - state.clean_loss,
+        after=score,
         heldout=heldout,
         reason=decision.reason if decision else "",
         examples=examples,
         compared_candidate=compared_candidate,
+    )
+
+
+def native_round(directory, work, index, started, state, before, after, decision, candidates, heldout, previous_score):
+    report = graded_report(
+        before, after, decision, candidates, state.current_harness_id, previous_score, 1 - state.clean_loss, heldout
     )
     publish(
         directory,
@@ -307,7 +313,7 @@ def restore_native(directory, record, work):
     snapshot = load(saved[-1]) if saved else {}
     if snapshot.get("native_state"):
         state = snapshot["native_state"]
-        if snapshot["report"].get("outcome") == "no_target":
+        if "failed_round_attempts" not in state and snapshot["report"].get("outcome") == "no_target":
             state["current_round"] = snapshot["report"]["index"]
         write(work / "state.json", state)
     if snapshot.get("pool") is not None:

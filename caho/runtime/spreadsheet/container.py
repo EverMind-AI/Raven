@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from urllib.parse import urlsplit
 
 MAX_MESSAGE = 72 * 1024 * 1024
+RECALC_REQUEST_TIMEOUT_S = 195  # 180 seconds for LibreOffice plus protocol time.
 
 
 class WorkerError(RuntimeError):
@@ -71,7 +72,10 @@ class WorkbookWorker:
             for label, content in (("reference", reference), ("candidate", workbook)):
                 name = f"{worker_name}-{label}" if worker_name else None
                 with self.start("recalculate", name) as process:
-                    result = self.request(process, {"workbook": content})
+                    try:
+                        result = self.request(process, {"workbook": content}, timeout=RECALC_REQUEST_TIMEOUT_S)
+                    except WorkerError as error:
+                        raise WorkerError(f"workbook {label} recalculation: {error}") from error
                     results.append(result["workbook"])
             reference, workbook = results
         with self.start("grade", f"{worker_name}-grade" if worker_name else None) as process:
@@ -93,6 +97,7 @@ class WorkbookWorker:
                 self.docker,
                 "run",
                 "--rm",
+                "--init",
                 "--interactive",
                 "--pull=never",
                 "--name",
@@ -139,6 +144,7 @@ class WorkbookWorker:
         output = bytearray()
         write_fd, read_fd = proc.stdin.fileno(), proc.stdout.fileno()
         os.set_blocking(write_fd, False)
+        os.set_blocking(read_fd, False)
         with selectors.DefaultSelector() as selector:
             selector.register(write_fd, selectors.EVENT_WRITE)
             selector.register(read_fd, selectors.EVENT_READ)
@@ -148,12 +154,17 @@ class WorkbookWorker:
                     if key.fd == write_fd:
                         try:
                             message = message[os.write(write_fd, message) :]
+                        except BlockingIOError:
+                            continue
                         except BrokenPipeError as error:
                             raise WorkerError("workbook worker closed unexpectedly") from error
                         if not message:
                             selector.unregister(write_fd)
                     else:
-                        chunk = os.read(read_fd, 65536)
+                        try:
+                            chunk = os.read(read_fd, 65536)
+                        except BlockingIOError:
+                            continue
                         if not chunk:
                             raise WorkerError("workbook worker exited without a result")
                         output.extend(chunk)

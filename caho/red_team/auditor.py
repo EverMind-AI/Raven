@@ -352,10 +352,11 @@ class RedTeamAuditor:
         out_dir: Path,
         passing_traces: Optional[dict[str, ExecutionTrace]] = None,
         known_samples: tuple[AdversarialSample, ...] = (),
+        round_attempt: int = 1,
     ) -> tuple[list[tuple[AdversarialSample, ExecutionTrace]], dict[str, Any], TokenUsage]:
         """Return distinct valid flips ranked for the blue team's next repair."""
         hyps = self.propose_hypotheses(
-            round_idx=round_idx,
+            round_idx=round_idx + round_attempt - 1,
             base_sha=base_sha,
             commit_sha=commit_sha,
             passing_task_ids=passing_task_ids,

@@ -54,6 +54,7 @@ import type { ComposerSource } from '../features/composer/types'
    The composer bar's three sit next to last: every layer above them covers the
    bar, and the turn below them is the last resort. */
 const LAYER_IDS = [
+  '#menu',
   '.lightbox',
   '#findVeil',
   '#veil',
@@ -86,6 +87,7 @@ const source = (path: string): string => readFileSync(path, 'utf8') as string
    two rail shortcuts write. */
 const PAGE = [
   '<div class="app" data-rail="on">',
+  '<div class="menu" id="menu" data-open="false"></div>',
   '<button id="newBtn"></button>',
   '<div class="chrome-navfly" id="chrome-navfly" data-open="false"></div>',
   '<div class="find" id="findBox" hidden><input id="sfind"></div>',
@@ -139,6 +141,7 @@ const called = (spy: { mock: { calls: unknown[] } }) => (): boolean => spy.mock.
    was left alone" means the layer below, not a flag some other close also
    lowers. */
 const LAYERS: Record<string, { up: () => void; taken: () => boolean }> = {
+  '#menu': { up: flag('menu'), taken: () => document.getElementById('menu')!.dataset.open === 'false' },
   '.lightbox': {
     up: () => {
       const box = document.createElement('button')
@@ -285,12 +288,8 @@ describe('the Escape priority order', () => {
   /* The table's whole point: with two layers up, which one goes is the table's
      order and not the order they were raised in. A stack would answer the
      second of each pair. */
-  /* Every pair but ten. The five pages with no close verb of their own are
-     all taken back by `page.show(null)`, so one spy answers for all five and
-     no assertion here can tell which of them the order reached -- the case
-     below pins that instead, by the one thing that does differ. Not a state
-     the page can be in either way: `page.show` opens one page and clears the
-     rest, so two pages are never up at once outside this fixture. */
+  /* Six pages use page.show(null) to close. The shared spy cannot identify
+     the page, so the separate order assertion below covers these pairs. */
   const SHARED_CLOSE: ReadonlyArray<readonly [string, string]> = [
     ['#connectionsPage', '#skillsToolsPage'],
     ['#connectionsPage', '#knowledgePage'],
@@ -313,8 +312,8 @@ describe('the Escape priority order', () => {
   const pairs = LAYER_IDS.flatMap((first, i) =>
     LAYER_IDS.slice(i + 1).filter((second) => !shared(first, second)).map((second) => ({ first, second })))
 
-  it('covers every pair except the fifteen that share a close', () => {
-    expect(pairs).toHaveLength(216)
+  it('covers every pair except those that share a close', () => {
+    expect(pairs).toHaveLength((LAYER_IDS.length * (LAYER_IDS.length - 1)) / 2 - SHARED_CLOSE.length)
   })
 
   it('reaches the six pages that share a close in table order', () => {

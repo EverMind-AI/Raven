@@ -26,9 +26,11 @@ from pydantic import ValidationError
 
 from raven.agent.subagent.backends import acp_menus, acp_snapshot_for, agent_meta
 from raven.agent.subagent.backends.env import refresh_login_shell_env
+from raven.agent.subagent.mirasim_presets import MIRASIM_LEGACY_NAMES, holds_legacy_name
 from raven.agent.subagent.presets import (
     BUNDLED_SHIM_PRESETS,
     THIRD_PARTY_SUBAGENT_PRESETS,
+    preset_key_for,
     third_party_subagent_preset,
     third_party_subagent_presets,
 )
@@ -66,6 +68,29 @@ if TYPE_CHECKING:
 
 def _as_configs(entries: list[dict]) -> list[Any]:
     return list(SubagentsConfig(agents=entries).agents)
+
+
+def _legacy_taken_names(configured: list[Any]) -> set[str]:
+    """The old and current names of every preset a configured row holds by its legacy name.
+
+    A hand-written row may carry a preset's old shipped name without naming the
+    preset. The add refuses a second row under that name, so a name-keyed listing
+    must treat the preset as taken; a row under the name with another preset is a
+    different agent, which the add lets through. The name the preset ships under
+    today is returned beside the old one, so the listing withholds the preset by
+    whichever name it compares.
+    """
+    held: set[str] = set()
+    for key, legacy in MIRASIM_LEGACY_NAMES.items():
+        if not any(
+            holds_legacy_name(getattr(cfg, "name", ""), getattr(cfg, "preset", None), key) for cfg in configured
+        ):
+            continue
+        held.add(legacy)
+        name = THIRD_PARTY_SUBAGENT_PRESETS.get(key, {}).get("name")
+        if isinstance(name, str):
+            held.add(name)
+    return held
 
 
 def _upgrade_transport(cfg: Any, source: str) -> str | None:
@@ -239,7 +264,6 @@ async def _rows(*, probe: bool = True) -> list[dict]:
     from raven.ops.harness_install import is_installed_rook
 
     configured = _as_configs(configured_raw)
-    claimed = {getattr(c, "preset", None) for c in configured}
     # A preset is also withheld when a configured row already occupies the name it
     # ships under, which a hand-written row may do without being that preset at
     # all. Two rows of one name is unusable: every verb here addresses a row by
@@ -251,9 +275,21 @@ async def _rows(*, probe: bool = True) -> list[dict]:
     # policy to a row that only shares its label -- and a name is the field the
     # overlay lets its owner edit. What is a presentation collision stays a
     # presentation rule.
-    taken_names = {getattr(c, "name", "") for c in configured}
+    taken_names = {getattr(c, "name", "") for c in configured} | _legacy_taken_names(configured)
+    # A row holds a preset through `_holds_preset` -- its `preset` field, or its
+    # name resolved the way an add resolves a selector (the shipped display name,
+    # a former one such as ``Kiro CLI``, or the key itself; a Mira preset's
+    # pre-rename name counts only for a row that records that preset or none) --
+    # so the offer cannot promise a Connect the add would refuse. A row that runs
+    # on a registered machine holds the preset there, not here, which is why the
+    # local add's guard skips it too; its NAME still counts above, because two
+    # rows of one name are unusable on any machine.
+    local_rows = [c for c in configured if not str(getattr(c, "machine", "") or "").strip()]
+    taken_presets = _held_preset_keys(local_rows)
     presets = [
-        p for p in third_party_subagent_presets() if p.get("preset") not in claimed and p.get("name") not in taken_names
+        p
+        for p in third_party_subagent_presets()
+        if p.get("preset") not in taken_presets and p.get("name") not in taken_names
     ]
     preset_cfgs = _as_configs(presets)
 
@@ -582,8 +618,13 @@ async def subagents_add(params: dict, *, agent_loop_factory: "AgentLoopFactory |
     # would run against the *stored* row of that name, because the schema keeps
     # the first of two, so it would prove a row this call is not writing.
     existing = _read_agents()
-    if machine and not name:
-        _refuse_a_second_entry_there(existing, preset_name, machine)
+    legacy_name = MIRASIM_LEGACY_NAMES.get(preset_name) if not name else None
+    # The legacy-name refusal runs first: it answers with the fixed
+    # `already configured as '<legacy>'` wording that existing tests pin for a
+    # hand-written row under the preset's former name.
+    _refuse_mira_name_collision(existing, preset_name, legacy_name)
+    if not name:
+        _refuse_a_second_entry_there(existing, preset_name, machine or "")
     try:
         reject_unsupported_openai_fields([entry])
         reject_unsupported_acp_fields([entry])
@@ -598,10 +639,17 @@ async def subagents_add(params: dict, *, agent_loop_factory: "AgentLoopFactory |
     # while reading as a refusal to whoever sent them.
     if entry.get("enabled") and params.get("force") is not True:
         await _refuse_unless_it_answers(entries, str(entry["name"]), refusal="so it was not added")
-        # Re-read over the ping, the same way the switch does: the list read
-        # before it would revert every other `subagents.*` write that landed
-        # during it. Only this call's own entry is carried across.
-        entries = [*_read_agents(), entry]
+    # Re-read after every await above -- the model check, and the readiness
+    # ping when it ran -- and before the write: the list read before them
+    # would revert every other `subagents.*` write that landed meanwhile. Only
+    # this call's own entry is carried across; `force` skips the ping, not this.
+    # Both duplicate checks run against this list, so a concurrent add that
+    # broke either rule is refused with that rule's own reason.
+    existing = _read_agents()
+    _refuse_mira_name_collision(existing, preset_name, legacy_name)
+    if not name:
+        _refuse_a_second_entry_there(existing, preset_name, machine or "")
+    entries = [*existing, entry]
     try:
         set_agents(entries, config_path=get_config_path())
     except (ValueError, ValidationError) as exc:
@@ -610,32 +658,63 @@ async def subagents_add(params: dict, *, agent_loop_factory: "AgentLoopFactory |
     return {"added": True, "name": entry["name"]}
 
 
-def _refuse_a_second_entry_there(existing: list[dict], preset_name: str, machine: str) -> None:
-    """Refuse a default-named add of a preset the machine already carries.
+def _refuse_mira_name_collision(existing: list[dict], preset: str, legacy_name: str | None) -> None:
+    # A hand-written row may hold the legacy name without naming the preset.
+    # The roster withholds that preset by the same rule (`_legacy_taken_names`);
+    # this check keeps the add in step for a direct RPC caller.
+    if legacy_name and any(row.get("name") == legacy_name and row.get("preset") in (None, preset) for row in existing):
+        raise ConfigValidationError(
+            f"preset {preset!r} is already configured as {legacy_name!r}",
+            data={"field": "name", "existing": legacy_name},
+        )
 
-    One preset is added once per machine -- that is what the default name
-    says -- and the machine is reached by more than one route: the chat's
-    ``raven_config``, the preset's own sheet, the machine's sheet. Seen live
-    (2026-10-19): one route had put Claude Code on a machine under one name,
-    and the next would have put it there again under the default, two rows of
-    one agent on one machine with nothing to tell them apart. Judged on the
-    preset and the machine, not the name, since the routes spell the name
-    differently; judged before the ping, so no prompt is spent on it; and
-    only under the default name -- a caller that names the new entry means a
-    second one (two working directories, say), and is allowed it. The entry
-    the machine has is named, switched off or not: switched off, the fix is
-    to switch it back on rather than to make another.
+
+def _refuse_a_second_entry_there(existing: list[dict], preset_name: str, machine: str) -> None:
+    """Refuse a default-named add of a preset the target already carries.
+
+    One preset is added once per target -- this computer, or a registered
+    machine, which is what the default name says -- and a target is reached by
+    more than one route: the chat's ``raven_config``, the preset's own sheet, the
+    machine's sheet. Seen live (2026-10-19): one route had put Claude Code on a
+    machine under one name, and the next would have put it there again under the
+    default, two rows of one agent on one target with nothing to tell them
+    apart. Judged on the preset and where it runs, not the literal entry name,
+    since the routes spell the name differently; judged before the ping, so no
+    prompt is spent on it; and only under the default name -- a caller that names
+    the new entry means a second one (two working directories, say), and is
+    allowed it. The entry the target has is named, switched off or not: switched
+    off, the fix is to switch it back on rather than to make another.
+
+    The rows are judged through :func:`_holds_preset`, the same predicate the
+    roster and the machines sheet read: a row's `preset` field names the preset,
+    or its name resolves to one the way an add resolves a selector -- the display
+    name the preset ships under, a former one (``Kiro CLI``), or the key itself,
+    each read case- and space-insensitively. A Mira preset's pre-rename name
+    counts only for a row that records that preset or none, so a row under the
+    old name naming another preset is a different agent and does not hold this
+    one. Only the rows on the target are judged: a local add reads the rows that
+    run here, and a machine add the rows on that machine, so one target's entry
+    never refuses the other's. The sheet and the add therefore agree on which
+    target holds the preset.
     """
     for row in existing:
-        if str(row.get("preset") or "") != preset_name or str(row.get("machine") or "").strip() != machine:
+        if str(row.get("machine") or "").strip() != machine:
+            continue
+        if not _holds_preset(row, preset_name):
             continue
         held = str(row.get("name") or "")
         on = row.get("enabled", True)
+        where = f"on machine {machine!r}" if machine else "on this computer"
+        data = (
+            {"field": "machine", "machine": machine, "existing": held}
+            if machine
+            else {"field": "name", "existing": held}
+        )
         raise ConfigValidationError(
-            f"preset {preset_name!r} is already on machine {machine!r} as {held!r} "
+            f"preset {preset_name!r} is already {where} as {held!r} "
             + ("(connected); use that entry" if on else "(switched off); switch that entry back on")
             + ", or give this one a name of its own",
-            data={"field": "machine", "machine": machine, "existing": held},
+            data=data,
         )
 
 
@@ -663,7 +742,7 @@ def _refuse_unless_it_can_run_there(entry: dict, machine: str, *, remote_cwd: st
         )
     if entry.get("preset") in BUNDLED_SHIM_PRESETS:
         raise ConfigValidationError(
-            f"preset {shown!r} is served by Raven's own Mirasim adapter, started on this host's interpreter, which "
+            f"preset {shown!r} is served by Raven's own Mira adapter, started on this host's interpreter, which "
             "runs on no other machine",
             data={"field": "machine", "machine": machine},
         )
@@ -706,18 +785,54 @@ def _lend_keys(preset: Any, providers: list[Any]) -> list[str]:
 
 
 def _preset_key(asked: Any) -> Any:
-    """The preset a caller named, by its key or by the name it is shown under ("CodeBuddy").
+    """The preset a caller named, by its key, display name or a former display name.
 
     Seen live: `{"preset": "CodeBuddy"}` was refused as an unknown preset, and
-    the caller went looking for the agent elsewhere.
+    the caller went looking for the agent elsewhere. The resolution itself lives
+    beside the preset table so the agent side can read it too.
     """
-    if not isinstance(asked, str) or asked in THIRD_PARTY_SUBAGENT_PRESETS:
-        return asked
+    key = preset_key_for(asked)
+    if key != asked or not isinstance(asked, str):
+        return key
     wanted = asked.strip().lower()
-    for key, preset in THIRD_PARTY_SUBAGENT_PRESETS.items():
-        if wanted in (key.lower(), str(preset.get("name") or "").lower()):
-            return key
-    return asked
+    return next((key for key, name in MIRASIM_LEGACY_NAMES.items() if name.lower() == wanted), asked)
+
+
+def _preset_by_key(asked: Any) -> dict[str, Any] | None:
+    """The shipped preset a selector names, or None when no preset answers to it."""
+    key = _preset_key(asked)
+    return THIRD_PARTY_SUBAGENT_PRESETS.get(key) if isinstance(key, str) else None
+
+
+def _row_field(row: Any, key: str) -> Any:
+    """One field of a stored row, read as written or as a loaded config object."""
+    if isinstance(row, dict):
+        return row.get(key)
+    return getattr(row, key, None)
+
+
+def _holds_preset(row: Any, preset_key: str) -> bool:
+    """Whether this stored row already occupies the preset ``preset_key``.
+
+    Whichever spelling a selector brings, one rule answers: the row's `preset`
+    field names the preset, or its name resolves to it the way an add resolves a
+    selector -- the display name the preset ships under, a former one
+    (``Kiro CLI``), or the key itself, each read case- and space-insensitively
+    (``kiro``, ``KIRO``, `` Kiro ``). A Mira preset's pre-rename name counts only
+    when the row records that preset or none at all: a row under that name that
+    names another preset is a different agent, which the add lets through. The
+    roster, the add's duplicate guard (local and on a machine) and the machines
+    sheet read this predicate, so a row cannot be offered while an add refuses
+    it, or be marked differently by the sheet.
+    """
+    preset = _row_field(row, "preset")
+    name = _row_field(row, "name")
+    return preset == preset_key or preset_key_for(name) == preset_key or holds_legacy_name(name, preset, preset_key)
+
+
+def _held_preset_keys(rows: list[Any]) -> set[Any]:
+    """Every shipped preset key one of these rows occupies, through `_holds_preset`."""
+    return {key for key in THIRD_PARTY_SUBAGENT_PRESETS if any(_holds_preset(row, key) for row in rows)}
 
 
 def _factory_description(name: str, preset_name: str | None) -> str:
@@ -1754,6 +1869,10 @@ def _find(name: str, source: str) -> Any:
 
     A discovered row lives in neither pool: its folder is the only place it
     exists, and it is already a config object.
+
+    A preset is resolved through the same selector alias an add uses, so a
+    client that still lists the former display name reaches it; a configured
+    row is matched by its exact name.
     """
     if source == "vendored":
         from raven.agent.subagent.vendored_agents import discover_product_rows
@@ -1762,11 +1881,15 @@ def _find(name: str, source: str) -> Any:
         if cfg is None:
             raise SubagentNotFoundError(f"no {source} sub-agent named {name!r}", data={"name": name})
         return cfg
+    wanted = _preset_key(name) if source == "preset" else name
     try:
         pool = third_party_subagent_presets() if source == "preset" else get_agents(config_path=get_config_path())
     except ValidationError as exc:
         _raise_config_error(exc)
-    entry = next((e for e in pool if e.get("name") == name), None)
+    entry = next(
+        (e for e in pool if e.get("name") == name or (source == "preset" and e.get("preset") == wanted)),
+        None,
+    )
     if entry is None:
         raise SubagentNotFoundError(f"no {source} sub-agent named {name!r}", data={"name": name})
     return _as_configs([entry])[0]
@@ -1781,6 +1904,15 @@ async def subagents_test(params: dict, *, agent_loop_factory: "AgentLoopFactory 
     """
     name = params.get("name", "")
     source = params.get("source", "config")
+    # A preset's run is tracked under the name the preset ships under, whichever
+    # spelling its selector used (key, current display name or a former one), so a
+    # Test, its cancel and the connect proving the same row (`_run_once`) address
+    # one entry. A configured or discovered row keeps its exact name. Resolved
+    # before the lookup: a connect holds the preset's name from before its write,
+    # so a row that does not exist yet is a run already in flight, not a name
+    # nobody has.
+    preset = _preset_by_key(name) if source == "preset" else None
+    run_key = str(preset.get("name") or name) if preset is not None else name
 
     # A second call for a name already running is refused rather than started: a
     # concurrent `_RUNNING[name] = task` would silently overwrite the first task's
@@ -1789,11 +1921,11 @@ async def subagents_test(params: dict, *, agent_loop_factory: "AgentLoopFactory 
     # uncancellable for up to the full test timeout. Refusing keeps one running
     # test per name, which keeps `subagents.test_cancel` able to reach it. The
     # run in flight may be a connect's proof (`_run_once`) rather than a test.
-    existing = _RUNNING.get(name)
+    existing = _RUNNING.get(run_key)
     if existing is not None and not existing.done():
         return {
             "ok": False,
-            "detail": f"{name!r} is already running (a test, or a connect proving it)",
+            "detail": f"{run_key!r} is already running (a test, or a connect proving it)",
             "elapsed_ms": 0,
             "reply": None,
             "cancelled": False,
@@ -1808,7 +1940,7 @@ async def subagents_test(params: dict, *, agent_loop_factory: "AgentLoopFactory 
         return await run_test(cfg, source=source)
 
     task = asyncio.ensure_future(_test())
-    _RUNNING[name] = task
+    _RUNNING[run_key] = task
     try:
         result = await task
     except asyncio.CancelledError:
@@ -1820,8 +1952,8 @@ async def subagents_test(params: dict, *, agent_loop_factory: "AgentLoopFactory 
         # Identity-checked: only remove this call's own entry, so a future
         # change to this map cannot resurrect the same class of bug where one
         # run's cleanup deletes a different run's still-live task.
-        if _RUNNING.get(name) is task:
-            _RUNNING.pop(name, None)
+        if _RUNNING.get(run_key) is task:
+            _RUNNING.pop(run_key, None)
 
     TestStateStore().record(
         cfg,
@@ -1870,7 +2002,17 @@ async def subagents_test_cancel(params: dict) -> dict:
     ping each hold, and each of those ends the child it launched, on this
     computer or through the machine's node. Neither leaves a process behind.
     """
-    task = _RUNNING.get(params.get("name", ""))
+    name = params.get("name", "")
+    task = _RUNNING.get(name)
+    if task is None or task.done():
+        # The same key derivation the Test uses (`_preset_by_key`): a preset's run
+        # is tracked under the name it ships under, so a cancel spelling the key or
+        # a former display name reaches the run a Test started under the current
+        # one. The exact name is read first, so a configured row of that name is
+        # not shadowed by a preset's run.
+        preset = _preset_by_key(name)
+        if preset is not None:
+            task = _RUNNING.get(str(preset.get("name") or name))
     if task is None or task.done():
         return {"cancelled": False}
     task.cancel()
@@ -1907,7 +2049,7 @@ because that press means the menu itself moved."""
 _MENU_REFRESH_TIMEOUT_S = 60.0
 """How long a menu read may take before the caller is told it did not answer.
 
-Under the Mirasim presets' own 150 s start budget and over the adapter's 30 s
+Under the Mira presets' own 150 s start budget and over the adapter's 30 s
 catalog read, so a slow host still answers where an agent that hung is reported."""
 
 
@@ -2014,7 +2156,7 @@ async def subagents_refresh_models(params: dict, *, agent_loop_factory: "AgentLo
 
     An acp row's menu is a capability snapshot: a launch-config change invalidates
     it, and a Test or a session response re-learns it. But the agent's own menu can
-    move while its launch stays identical -- Mirasim adds the user's provider
+    move while its launch stays identical -- Mira adds the user's provider
     profiles to the catalog it answers with -- and then nothing marks the snapshot
     stale. The picker goes on drawing yesterday's menu until someone runs a whole
     Test, which spends a prompt, or starts a turn through the agent.
@@ -2049,6 +2191,9 @@ async def subagents_refresh_models(params: dict, *, agent_loop_factory: "AgentLo
     source = params.get("source", "config")
     force = bool(params.get("force", False))
     cfg = _find(name, source)
+    # Tracked under the name the preset ships under, so two spellings of the
+    # same selector share one read and one cooldown.
+    name = str(getattr(cfg, "name", "") or name)
     if getattr(cfg, "kind", None) != "acp":
         raise ConfigFieldReadonlyError(
             f"sub-agent {name!r} has no model menu to re-read: only an acp agent advertises one",
@@ -2129,7 +2274,7 @@ async def subagents_presets(params: dict) -> dict:
     the add's default ``<preset>@<machine id>`` -- the roster withholds it only because two
     rows of one NAME would be unusable there. Only the kinds a machine's node
     starts are listed (acp, cli): a built-in agent is this process's own loop,
-    a Mirasim shim runs on this host's interpreter, and an openai endpoint
+    a Mira shim runs on this host's interpreter, and an openai endpoint
     takes a key this form does not. The page greys a preset the machine
     already has connected (``on_machines``), offers one it has switched off
     back under its entry's name (``off_on_machines``), and says when this
@@ -2144,7 +2289,10 @@ async def subagents_presets(params: dict) -> dict:
         if kind not in ("acp", "cli") or key in BUNDLED_SHIM_PRESETS:
             continue
         name = str(preset.get("name") or key)
-        holders = [c for c in configured if getattr(c, "preset", None) == key or getattr(c, "name", "") == name]
+        # The roster's own predicate, so a row saved under a former display name is
+        # reported as holding the preset here too, and the add -- local or on a
+        # machine -- refuses the same row.
+        holders = [c for c in configured if _holds_preset(c, key)]
         # (machine, switched on, entry name) per holder: a machine's entry that
         # is switched off still holds the machine for the add's duplicate rule,
         # so the form has to see it -- as something to switch back on, by name

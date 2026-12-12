@@ -32,7 +32,9 @@ def role_connection(config, model: str, role: str):
     name = name or routed.split("/", 1)[0]
     section = config.providers.get(name)
     if section is None or not credential_status(name, section, include_external=True).ok:
-        raise ValueError(f"Configure a provider connection for the {role} model {model} in Raven model provider settings.")
+        raise ValueError(
+            f"Configure a provider connection for the {role} model {model} in Raven model provider settings."
+        )
     return routed, name, section
 
 
@@ -47,6 +49,8 @@ def model_options(config) -> list[str]:
     from raven.providers.wire import stored_model_id, stored_provider_name
     from raven.rpc.methods.model import _model_labels, _provider_models
 
+    default_editor = resolve_host_model(DEFAULT_STRONG, config.providers.model_dump(exclude_unset=True))
+    editor_provider, editor_id = default_editor.split("/", 1)
     options = []
     for row in list_providers():
         if not row["configured"]:
@@ -56,6 +60,8 @@ def model_options(config) -> list[str]:
         models = list(section.models or []) if section else []
         if not models:
             models = _provider_models(name, configured=True, section=section)
+            if name == editor_provider and editor_id not in models:
+                models = [*models, editor_id]
         if config.get_provider_name() == name and config.agents.defaults.model not in models:
             models = [config.agents.defaults.model, *models]
         labels = _model_labels(name, models, section=section)

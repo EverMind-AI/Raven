@@ -1164,6 +1164,13 @@
               "items": {
                 "$ref": "#/components/schemas/ModelOptionProvider"
               }
+            },
+            "oauth_completed_attempts": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "Latest successful device sign-in attempt by provider slug."
             }
           }
         }
@@ -1714,6 +1721,13 @@
             "expires_in": {
               "type": "integer",
               "description": "Seconds the code stays valid; the gateway polls until then."
+            },
+            "attempt_id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Appears in oauth_completed_attempts once sign-in succeeds."
             }
           }
         }
@@ -2294,7 +2308,7 @@
     {
       "name": "subagents.presets",
       "summary": "The presets an agent entry can be made from on a registered machine, whether or not one already holds them, and where each already runs.",
-      "description": "What the machines tab's connect form chooses from. A preset connected on this computer is listed too: an entry is one preset on one machine, so it is still to be had on each machine, under the add's default <preset>@<machine id> (claude_code@gpu1). Only the kinds a machine's node starts (acp, cli): no built-in agent, no Mirasim shim, no openai endpoint.",
+      "description": "What the machines tab's connect form chooses from. A preset connected on this computer is listed too: an entry is one preset on one machine, so it is still to be had on each machine, under the add's default <preset>@<machine id> (claude_code@gpu1). Only the kinds a machine's node starts (acp, cli): no built-in agent, no Mira adapter, no openai endpoint.",
       "params": [],
       "result": {
         "name": "SubagentsPresetsResult",
@@ -2388,6 +2402,7 @@
         {
           "name": "name",
           "required": false,
+          "description": "The row's name; without one it defaults to the preset's shipped name, or <preset>@<machine>. An add under that default is refused when this computer, or the named machine, already holds the preset; give a name to add a second entry on purpose.",
           "schema": {
             "type": "string"
           }
@@ -2876,7 +2891,7 @@
     },
     {
       "name": "subagents.refresh_models",
-      "summary": "Re-read an acp agent's model menu from its handshake, free of prompts. The menu can move while the agent's launch config stays identical (Mirasim adds the user's provider profiles to its catalog), which nothing marks stale: this opens the agent's session once, reads the choices it advertises, records them, and returns the menu now in force. A failed read keeps the recorded menu and answers ok: false with the reason, so a picker can show the old list rather than emptying. force reads even when the menu was just read; an automatic ask skips a handshake for a menu read moments ago.",
+      "summary": "Re-read an acp agent's model menu from its handshake, free of prompts. The menu can move while the agent's launch config stays identical (Mira adds the user's provider profiles to its catalog), which nothing marks stale: this opens the agent's session once, reads the choices it advertises, records them, and returns the menu now in force. A failed read keeps the recorded menu and answers ok: false with the reason, so a picker can show the old list rather than emptying. force reads even when the menu was just read; an automatic ask skips a handshake for a menu read moments ago.",
       "params": [
         {
           "name": "name",
@@ -10938,6 +10953,14 @@
             ],
             "description": "`project_list` / `inspect` / `open`: project directory to discover `.agents/skills` from."
           }
+        },
+        {
+          "name": "include_rows",
+          "required": false,
+          "schema": {
+            "type": "boolean",
+            "description": "`list`: also return `rows`, the per-skill block state; without it the answer stays inside the previously published shape."
+          }
         }
       ],
       "result": {
@@ -10952,7 +10975,17 @@
                 },
                 "type": "array"
               },
-              "description": "`list`: names grouped by source.",
+              "description": "`list`: skill names grouped by source; the only `list` field unless the request passes `include_rows`.",
+              "type": "object"
+            },
+            "rows": {
+              "additionalProperties": {
+                "items": {
+                  "$ref": "#/components/schemas/SkillListRow"
+                },
+                "type": "array"
+              },
+              "description": "`list`: rows with name, source and blocked status grouped by source; sent only when the request passes `include_rows`.",
               "type": "object"
             },
             "info": {
@@ -13105,6 +13138,26 @@
       ]
     },
     {
+      "name": "harness.dataset.download",
+      "summary": "Download and verify a pinned DeepPrinciple task file on the Raven worker.",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "HarnessDataset",
+        "schema": {
+          "$ref": "#/components/schemas/HarnessDataset"
+        }
+      },
+      "errors": []
+    },
+    {
       "name": "harness.list",
       "summary": "List durable AppWorld harness runs.",
       "params": [],
@@ -13130,6 +13183,12 @@
             },
             "available": {
               "$ref": "#/components/schemas/HarnessCounts"
+            },
+            "catalog": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/HarnessDataset"
+              }
             }
           },
           "required": [
@@ -13270,6 +13329,20 @@
           "required": false,
           "schema": {
             "$ref": "#/components/schemas/HarnessEvaluationSettings"
+          }
+        },
+        {
+          "name": "physics_mcq",
+          "required": false,
+          "schema": {
+            "type": "boolean"
+          }
+        },
+        {
+          "name": "catalog_dataset",
+          "required": false,
+          "schema": {
+            "type": "string"
           }
         }
       ],
@@ -13809,6 +13882,9 @@
       "BrowserTab": {
         "additionalProperties": false,
         "properties": {
+          "id": {
+            "type": "integer"
+          },
           "index": {
             "type": "integer"
           },
@@ -15586,6 +15662,26 @@
               "$ref": "#/components/schemas/JsonValue"
             },
             "description": "JSON Schema for the tool's input arguments."
+          }
+        }
+      },
+      "SkillListRow": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "source",
+          "blocked"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "blocked": {
+            "type": "boolean"
           }
         }
       },
@@ -21383,6 +21479,12 @@
           },
           "installed_agent": {
             "type": "string"
+          },
+          "physics_mcq": {
+            "type": "boolean"
+          },
+          "catalog_dataset": {
+            "type": "string"
           }
         },
         "required": [
@@ -21770,6 +21872,38 @@
           "repair_targets_per_round",
           "retest_interval",
           "retest_trials"
+        ]
+      },
+      "HarnessDataset": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "bytes": {
+            "type": "integer"
+          },
+          "development": {
+            "type": "integer"
+          },
+          "heldout": {
+            "type": "integer"
+          },
+          "ready": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "filename",
+          "bytes",
+          "development",
+          "heldout",
+          "ready"
         ]
       }
     },

@@ -2305,7 +2305,7 @@ class AcpAgentBackend:
             names = ", ".join(repr(server.name) for server in grant.granted)
             if not self.session_mcp and self.preset in MIRASIM_SHIM_PRESETS:
                 notes.append(
-                    f"MCP servers {names} were withheld because acp agent {self.name!r} runs on Mirasim's host, "
+                    f"MCP servers {names} were withheld because acp agent {self.name!r} runs on Mira's host, "
                     f"which takes no per-session servers: nothing handed over could reach the agent"
                 )
             elif not self.session_mcp:

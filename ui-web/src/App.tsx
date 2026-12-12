@@ -48,9 +48,10 @@
  * after #noJs instead of between the two.
  */
 import { LayoutAlignLeftIcon } from '@hugeicons/core-free-icons'
-import { useEffect, useRef, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 
+import { watchSettingsScrollbars } from './chrome/behaviour/scrollbars'
 import { ChatTop } from './chrome/ChatTop'
 import { Dock } from './chrome/Dock'
 import { FailureBars } from './chrome/FailureBar'
@@ -197,8 +198,13 @@ function keepSettingsFocus(event: KeyboardEvent<HTMLDivElement>): void {
 
 function SettingsModal(): JSX.Element {
   useSyncExternalStore(lang.subscribe, lang.get)
+  const open = useSyncExternalStore(settings.subscribeOpen, settings.isOpen)
+  const veil = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (open && veil.current) return watchSettingsScrollbars(veil.current)
+  }, [open])
   return (
-    <div className="veil setveil" id="setVeil" onClick={onScrim(settings.close)} data-open="false" data-section="usage">
+    <div ref={veil} className="veil setveil" id="setVeil" onClick={onScrim(settings.close)} data-open="false" data-section="usage">
       <div
         className="smodal"
         id="setModal"
@@ -214,14 +220,12 @@ function SettingsModal(): JSX.Element {
             <p className="sub" id="setSub" />
           </div>
           <button
-            className="icb"
             id="setClose"
             type="button"
             aria-label={t('gui.close')}
             onClick={settings.close}
           >
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
-            <span className="chrome-settings-close-label">{t('gui.close')}</span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
           </button>
         </header>
         <nav className="snav" id="snav" aria-label={t('gui.settings.nav.sections')}>
@@ -326,9 +330,9 @@ function ContextMenu(): JSX.Element | null {
 /* One notice (state/toast.ts). A notice offering an action carries the button
    that takes it; a plain one is one span, and the difference is what the two
    lifetimes are for. */
-function Notice({ t }: { t: toast.Toast }): JSX.Element {
+function Notice({ t, elementRef }: { t: toast.Toast; elementRef(el: HTMLDivElement | null): void }): JSX.Element {
   return (
-    <div className="toast">
+    <div className="toast" ref={elementRef}>
       <span className="t">{t.text}</span>
       {t.action ? <button onClick={() => toast.run(t.id)}>{t.action.label}</button> : null}
     </div>
@@ -340,7 +344,42 @@ function Notice({ t }: { t: toast.Toast }): JSX.Element {
    call, so a page that replaced the host cannot move a notice already up. */
 function Toasts(): JSX.Element {
   const live = useSyncExternalStore(toast.subscribe, toast.get)
-  return <>{live.map((t) => createPortal(<Notice t={t} />, t.host, String(t.id)))}</>
+  const slots = useRef(new Map<number, HTMLDivElement>())
+  const positions = useRef(new Map<number, { top: number; motion?: Animation }>())
+
+  useLayoutEffect(() => {
+    const next = new Map<number, { top: number; motion?: Animation }>()
+    const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+      || document.documentElement.dataset.motion === 'off'
+    for (const [id, slot] of slots.current) {
+      const old = positions.current.get(id)
+      const carried = old?.motion ? parseFloat(getComputedStyle(slot).translate.split(' ')[1] ?? '') || 0 : 0
+      old?.motion?.cancel()
+      // The host is bottom-aligned, so its height is part of each notice's movement.
+      const top = slot.offsetTop - (slot.parentElement?.offsetHeight ?? 0)
+      const offset = old ? old.top + carried - top : 0
+      if (!reduce && Math.abs(offset) >= 0.5 && slot.animate) {
+        const { animationDuration, animationTimingFunction } = getComputedStyle(slot)
+        const motion = slot.animate([{ translate: `0 ${offset}px` }, { translate: '0 0' }], {
+          duration: parseFloat(animationDuration) * 1000,
+          easing: animationTimingFunction,
+        })
+        next.set(id, { top, motion })
+      } else {
+        next.set(id, { top })
+      }
+    }
+    positions.current = next
+  }, [live])
+
+  return <>{live.map((t) => createPortal(
+    <Notice t={t} elementRef={(el) => {
+      if (el) slots.current.set(t.id, el)
+      else slots.current.delete(t.id)
+    }} />,
+    t.host,
+    String(t.id),
+  ))}</>
 }
 
 /* The way back when the rail is collapsed. It sits out here rather than in the

@@ -540,6 +540,23 @@ async def test_named_tool_choice_reaches_the_codex_request_in_responses_shape(
     assert bodies[0]["tool_choice"] == {"type": "function", "name": "emit_worker_table"}
 
 
+async def test_the_codex_request_omits_strict_whatever_the_tool_declares(monkeypatch: pytest.MonkeyPatch) -> None:
+    bodies = _capture_body(monkeypatch)
+    parameters = {"type": "object", "properties": {}}
+    tools = [
+        {"type": "function", "function": {"name": "undeclared", "parameters": parameters}},
+        {"type": "function", "function": {"name": "strict", "strict": True, "parameters": parameters}},
+        {"type": "function", "function": {"name": "non_strict", "strict": False, "parameters": parameters}},
+    ]
+
+    await OpenAICodexProvider(default_model="openai-codex/gpt-5.6-sol").chat(
+        [{"role": "user", "content": "x"}], tools=tools
+    )
+
+    assert [tool["name"] for tool in bodies[0]["tools"]] == ["undeclared", "strict", "non_strict"]
+    assert all("strict" not in tool for tool in bodies[0]["tools"])
+
+
 async def test_the_cache_key_is_stable_while_the_conversation_grows(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keyed on the transcript, it changed every turn -- so requests sharing a
     cached prefix never landed on the same cache, which is the only thing the key

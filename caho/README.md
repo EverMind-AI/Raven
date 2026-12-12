@@ -4,6 +4,8 @@ CAHO 是构建在本仓库原生 Raven AppWorld Harness 之上的因果对抗演
 
 在这个 Raven 分支中，从网页侧栏的「更多 → 鸦作坊」进入。工坊会固定当前 Raven 基线、选择 AppWorld 训练题并生成实验配置。下文保留原始 CAHO 实验配置的说明；其中的提交号和数据路径属于原实验仓库。新版网页的环境要求、产物格式和安装步骤见 [鸦作坊指南](../docs/harness-workbench.md)。
 
+接入自己的任务时，从 [CAHO 使用指南](USAGE_GUIDE.md) 开始。指南覆盖数据划分、评测后端、编辑期试跑接口与运行验收。
+
 ---
 
 ## 一、核心流程与关键机制
@@ -20,9 +22,11 @@ CAHO 是构建在本仓库原生 Raven AppWorld Harness 之上的因果对抗演
    - `RavenCodeCausalRepairer` 复用编辑适配器生成隔离配置，在独立 worktree 中并行编辑同一父版本。它加载 `harness-evolving` Skill，默认单次编辑超时 1800 秒，温度 0.2。
 4. **L0 / L1 / L2a / L2b 四阶段门控与周期性盲测（`gatekeeper.py` & `run_caho.py`）**
    - **L0 (`static_gate.py`)**：先规范化相对路径防 `..` 绕过，校验严格落在 `benchmarks/appworld/` 与 `raven/agent/` 之内（排除 `evolve/` 等不可变核），并做语法/导入检查。
-   - **L1**：按 15%–85% 步数分位抽取洁净锚点，配合配对基线对照识别波动锚点，同时校验目标失败任务是否被真实修复。
+   - **L1**：默认对冻结父版和候选的同一目标题做整题配对试验，在 `l1_target_looks: [3, 5, 9]` 的复核点估计通过率差和改善概率。默认改善概率达到 0.8 时放行，低至 0.2 时淘汰。用尽预算且证据不足时，候选仍可经干净锚点进入后续门控。分叉诊断单独记录，完整性违规仍会淘汰。可用 `caho.l1_target_mode: single_replay` 复现实验旧口径。
    - **L2a / L2b**：`caho.l2a_mode: all`（默认）将通过 L1 的候选全部送入 L2b。`paired_clean` 先在同一批 `l2a_clean_subset` 道训练题上与父版本配对，只用净少通过数过滤，至多允许 `l2a_max_pass_drop`（默认 1）次。无有效配对时交给 L2b 判断。训练集小于或等于初筛规模时直接全量确认。所有入围候选都补齐 L2b，复用同轮初筛的有效试验。晋级要求干净集零净退化且任务损失 `J = L_clean + beta_adv × L_adv` 严格下降，合格候选中取相对父版本 `J` 降幅最大者。Token 用量仅用于遥测，所有结果记录在 `gate.l2b_results`。
-   - **周期确认和盲测**：每 `periodic_k3_every`（默认 5）轮及最终轮，候选与父版本均用 `K=3` 做 L2b 对照，并对当轮保留的 Harness 跑 `dev(57) × K=3` 盲测。`--smoke` 使用 `K=1` 并跳过盲测。
+   - **轮内重试**：没有候选晋级时，复用同一父版本的有效训练轨迹，带着对抗池和门控反馈从红队重新搜索本轮。 `caho.max_round_attempts` 默认允许 3 次尝试，用尽后保留当前父版本和未完成轮次。
+   - **按轮抽样**：设置 `caho.round_sample_size` 和 `round_sample_seed` 后，每轮从训练集无放回抽取固定数量的题。同轮父子确认、目标选择和重试共用落盘的子集。对抗比较仅使用该子集内的样本，GSME 按同子集相对 H₀ 的增益排序。SpreadsheetBench 标准配置每轮取 100 题。
+   - **周期确认和盲测**：每 `periodic_k3_every`（默认 5）轮及最终轮，候选与父版本均用 `K=3` 做 L2b 对照，晋级后在封存集上盲测。`--smoke` 使用 `K=1`，每轮试一次并跳过盲测。
    - **Option A 持久 infra 配对剔除**：`fork_runner` 未写出结果时亦落盘带 `infra_error` 的审计轨迹，但持久 infra 失败不计入 `clean_loss`/`adv_loss` 错题分母，而在基线与候选间配对剔除，并在 `GateDecision.infra_report` 记录 `baseline_infra_tasks` / `candidate_infra_tasks` / `adv_infra` / `excluded_paired_clean_tasks`、在 `telemetry.jsonl` 记录 `clean_infra_tasks` / `blind_infra_tasks`；此外，批次执行后通过 `git status` 与树状 `(mtime_ns, ctime_ns, size) stat` 快照校验 `worktree` 写篡改，任何跑批改文件的候选在 L1 / L2a / L2b 均被硬拒收。
 
 ---
@@ -101,12 +105,14 @@ uv run --frozen python -m caho.runtime.privsep --config caho/configs/appworld_gl
 
 使用 [SpreadsheetBench Verified 配置](configs/spreadsheetbench_verified.yaml)，模型与 AppWorld 分组相同。默认按任务 ID 的 SHA-256 顺序划分 298 道训练题和 100 道留出题，排除发布方在清单中标记的 2 道题。使用 `subject.dataset` 和可选的 `subject.test_dataset` 指向同格式工作簿归档。也可通过 `train_task_file` 和 `test_task_file` 指定题号。新划分或新指标使用独立的 `work_dir`。
 
-主指标为任务级通过率。`spreadsheet_cells` 使用 LibreOffice 重算工作簿，再比较指定区域中的单元格值，整个区域完全匹配才通过。`spreadsheet_cached_cells` 直接比较已有缓存值，适用于不依赖公式重算的调试。封存集默认每题重复 3 次，报告有效试验的平均单次通过率。
+主指标为任务级通过率。`spreadsheet_cells` 使用 LibreOffice 重算工作簿，再比较指定区域中的单元格值，整个区域完全匹配才通过。每份工作簿的重算上限为 180 秒，外层等待为 195 秒。`spreadsheet_cached_cells` 直接比较已有缓存值，适用于不依赖公式重算的调试。封存集默认每题重复 3 次，报告有效试验的平均单次通过率。
 
 工作簿输入、执行和评分使用离线 Docker 容器。Raven 只能调用工作簿执行工具，模型生成的 Python 与可演化的执行包装器在容器中运行。候选文件与参考文件各自在独立容器重算，评分器随后比较缓存值。编辑器的可改范围为 `benchmarks/spreadsheetbench/harness/`，并沿用 CAHO 的训练目标、分叉、晋级和 GSME 流程。
 
+`editor.target_check_budget` 控制每个普通候选的编辑期检查次数，SpreadsheetBench 标准配置为 5。概率 L1 模式下，每次 `mcp_caho_check_target` 冻结当前文件，以正式 L1 首档收集父版和候选的有效整题配对，默认 3 对。结果包含逐对评分计数、错误诊断、激活和改善概率。有可用分叉点时，单独补充候选重放诊断。同一快照复用配对记录，正式门控独立执行。工具按单题时限和并发计算独立截止时间，编辑器保留 30 分钟编辑时间和各次工具预算。截止时返回已完成配对及不足原因。试跑记录写入 `editor_target_checks/`。
+
 ```bash
-docker build -t caho-spreadsheet:verified caho/runtime/spreadsheet
+docker build -t caho-spreadsheet:verified-recalc180 caho/runtime/spreadsheet
 uv run --frozen python -m caho.run_caho --config caho/configs/spreadsheetbench_verified.yaml --phase0-check 1
 uv run --frozen python -m caho.run_caho --config caho/configs/spreadsheetbench_verified.yaml --smoke
 uv run --frozen python -m caho.run_caho --config caho/configs/spreadsheetbench_verified.yaml

@@ -226,7 +226,8 @@ async def test_iteration_hook_preserves_the_host_prefix_and_never_duplicates_its
 
 
 @pytest.mark.asyncio
-async def test_hook_truncates_only_its_addition_and_reserves_tools_and_reply_headroom(tmp_path):
+@pytest.mark.parametrize("verify_deliverables", [False, True])
+async def test_hook_truncates_only_its_addition_and_reserves_tools_and_reply_headroom(tmp_path, verify_deliverables):
     root = _checkout(tmp_path, **{"AGENTS.md": "repository rule " * 6000})
     provider = SimpleNamespace()
     ctx = AgentHookContext(
@@ -236,12 +237,13 @@ async def test_hook_truncates_only_its_addition_and_reserves_tools_and_reply_hea
         context_window_tokens=100_000,
     )
     original_history = deepcopy(ctx.messages[1:])
-    hook = _hook()
+    hook = CodeFlowHook(SessionLedger(), project_files=["AGENTS.md"], verify_deliverables=verify_deliverables)
     with workdir.bind(root), use_binding(ModelBinding(provider, "test-model", configured_window=2048)):
         decision = await hook.before_iteration(ctx)
     assert decision.short_circuit_result is None
     assert "Repository instructions truncated" in ctx.messages[0]["content"]
     assert WORKSPACE_SAFETY in ctx.messages[0]["content"], "the guidance is kept whole"
+    assert "Verify the deliverables" not in ctx.messages[0]["content"]
     assert ctx.messages[0]["content"].startswith("HOST_PREFIX")
     assert ctx.messages[1:] == original_history
     assert estimate_prompt_tokens(ctx.messages, ctx.tools) + 1024 <= 2048

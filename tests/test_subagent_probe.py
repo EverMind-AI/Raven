@@ -1104,7 +1104,7 @@ class TestAutomaticSnapshotVerification:
         # This one pins the registry half. The preset half reads the machine's
         # own PATH, so leaving it live would make the assertions below depend on
         # which agents happen to be installed here.
-        monkeypatch.setattr(probe_mod, "_unconfigured_acp_preset_rows", lambda configured, path=None: [])
+        monkeypatch.setattr(probe_mod, "_unconfigured_acp_preset_rows", lambda configured, path=None, **_: [])
         monkeypatch.setattr(probe_mod, "_SCHEDULED", False)
 
         manager = _FakeManager([fresh, missing, stale], with_refresh=True)
@@ -1149,11 +1149,62 @@ class TestAutomaticSnapshotVerification:
             "raven.acp_client.capabilities.SnapshotStore",
             lambda: type("S", (), {"record": staticmethod(lambda s: recorded.append(s.status))})(),
         )
-        monkeypatch.setattr(probe_mod, "_unconfigured_acp_preset_rows", lambda configured, path=None: [])
+        monkeypatch.setattr(probe_mod, "_unconfigured_acp_preset_rows", lambda configured, path=None, **_: [])
         monkeypatch.setattr(probe_mod, "_SCHEDULED", False)
 
         await schedule_snapshot_verification(_FakeManager([_FakeRow("refused"), _FakeRow("wedged"), _FakeRow("fine")]))
         assert sorted(recorded) == ["attention", "ready"]
+
+    async def test_a_machine_rows_former_name_keeps_the_local_preset_in_the_handshake(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A row on a registered machine holds its preset there, not here.
+
+        The boot-time key exclusion resolves a stored row's name the way an add
+        resolves a selector, so a machine row still named ``Kiro CLI`` used to
+        resolve to the Kiro key and drop the preset from this computer's
+        handshake -- while the roster, which reads only local rows, went on
+        offering it. The row's NAME still hides a preset of that exact name: two
+        rows of one name are unusable on any computer.
+        """
+        from raven.agent.subagent.probe import schedule_snapshot_verification
+
+        verified: list[str] = []
+
+        async def fake_verify(cfg: object) -> object:
+            verified.append(cfg.name)
+            return type("S", (), {"status": "ready", "needs_auth": False})()
+
+        async def fake_path() -> str:
+            return "/login/bin"
+
+        def kiro_only(exe: str, path: str | None = None) -> str | None:
+            return "/bin/kiro-cli" if exe == "kiro-cli" else None
+
+        monkeypatch.setattr(probe_mod, "acp_snapshot_for", lambda cfg: None)
+        monkeypatch.setattr(probe_mod, "_captured_login_path", fake_path)
+        monkeypatch.setattr(probe_mod.shutil, "which", kiro_only)
+        monkeypatch.setattr("raven.acp_client.capabilities.verify_agent", fake_verify)
+        monkeypatch.setattr(
+            "raven.acp_client.capabilities.SnapshotStore",
+            lambda: type("S", (), {"record": staticmethod(lambda s: None)})(),
+        )
+
+        on_machine = _FakeRow("Kiro CLI", config=type("C", (), {"name": "Kiro CLI", "machine": "gpu-box"})())
+        monkeypatch.setattr(probe_mod, "_SCHEDULED", False)
+        await schedule_snapshot_verification(_FakeManager([on_machine]))
+        assert "Kiro" in verified, "the preset this computer still offers must be handshaken"
+
+        verified.clear()
+        monkeypatch.setattr(probe_mod, "_SCHEDULED", False)
+        await schedule_snapshot_verification(_FakeManager([_FakeRow("Kiro CLI")]))
+        assert "Kiro" not in verified, "a local row of that former name is the preset, not a second row"
+
+        verified.clear()
+        monkeypatch.setattr(probe_mod, "_SCHEDULED", False)
+        recorded_preset = _FakeRow("My Kiro", config=type("C", (), {"name": "My Kiro", "preset": "kiro"})())
+        await schedule_snapshot_verification(_FakeManager([recorded_preset]))
+        assert "Kiro" not in verified, "a local row that records the preset holds it under any name"
 
     @staticmethod
     def _mirasim_boot(
@@ -1193,7 +1244,7 @@ class TestAutomaticSnapshotVerification:
         monkeypatch.setattr(
             probe_mod,
             "_unconfigured_acp_preset_rows",
-            lambda configured, path=None: [*(probe_mod._PresetRow(cfg) for cfg in configs), _FakeRow("a-preset")],
+            lambda configured, path=None, **_: [*(probe_mod._PresetRow(cfg) for cfg in configs), _FakeRow("a-preset")],
         )
         monkeypatch.setattr(mirasim_presets, "installed_agents", fake_installed, raising=False)
         monkeypatch.setattr(probe_mod, "_SCHEDULED", False)
@@ -1209,7 +1260,7 @@ class TestAutomaticSnapshotVerification:
 
         verified, asked = self._mirasim_boot(monkeypatch, None, frozenset({"claude", "qwen"}))
         await schedule_snapshot_verification(_FakeManager([]))
-        assert verified == ["Claude Code-Mirasim", "Qwen Code-Mirasim", "a-preset"]
+        assert verified == ["Claude Code-Mira", "Qwen Code-Mira", "a-preset"]
         assert len(asked) == 1
 
     async def test_with_no_mirasim_host_running_only_a_row_that_names_its_own_host_is_handshaken(
@@ -1220,7 +1271,7 @@ class TestAutomaticSnapshotVerification:
 
         verified, asked = self._mirasim_boot(monkeypatch, None, frozenset(), own_host="mirasim_qwen")
         await schedule_snapshot_verification(_FakeManager([]))
-        assert verified == ["Qwen Code-Mirasim", "a-preset"]
+        assert verified == ["Qwen Code-Mira", "a-preset"]
         assert len(asked) == 1
 
     async def test_mirasim_is_asked_only_when_one_of_its_presets_is_to_be_handshaken(
@@ -1259,7 +1310,7 @@ class TestAutomaticSnapshotVerification:
         monkeypatch.setattr(
             probe_mod,
             "_unconfigured_acp_preset_rows",
-            lambda configured, path=None: [_FakeRow("a-preset")] if configured else [],
+            lambda configured, path=None, **_: [_FakeRow("a-preset")] if configured else [],
         )
         monkeypatch.setattr(probe_mod, "_SCHEDULED", False)
 
@@ -1310,7 +1361,7 @@ class TestAutomaticSnapshotVerification:
         # This one pins the registry half. The preset half reads the machine's
         # own PATH, so leaving it live would make the assertions below depend on
         # which agents happen to be installed here.
-        monkeypatch.setattr(probe_mod, "_unconfigured_acp_preset_rows", lambda configured, path=None: [])
+        monkeypatch.setattr(probe_mod, "_unconfigured_acp_preset_rows", lambda configured, path=None, **_: [])
         monkeypatch.setattr(probe_mod, "_SCHEDULED", False)
 
         await schedule_snapshot_verification(_FakeManager([fine, refused]))
@@ -1354,7 +1405,7 @@ class TestAutomaticSnapshotVerification:
             "raven.acp_client.capabilities.SnapshotStore",
             lambda: type("S", (), {"record": staticmethod(lambda s: None)})(),
         )
-        monkeypatch.setattr(probe_mod, "_unconfigured_acp_preset_rows", lambda configured, path=None: [])
+        monkeypatch.setattr(probe_mod, "_unconfigured_acp_preset_rows", lambda configured, path=None, **_: [])
         monkeypatch.setattr(probe_mod, "_SCHEDULED", False)
 
         await schedule_snapshot_verification(_FakeManager([minted, complete]))
@@ -1386,7 +1437,7 @@ class TestAutomaticSnapshotVerification:
         # This one pins the registry half. The preset half reads the machine's
         # own PATH, so leaving it live would make the assertions below depend on
         # which agents happen to be installed here.
-        monkeypatch.setattr(probe_mod, "_unconfigured_acp_preset_rows", lambda configured, path=None: [])
+        monkeypatch.setattr(probe_mod, "_unconfigured_acp_preset_rows", lambda configured, path=None, **_: [])
         monkeypatch.setattr(probe_mod, "_SCHEDULED", False)
 
         task = schedule_snapshot_verification(_FakeManager([make("boom"), make("after")]))
@@ -1445,7 +1496,7 @@ class TestAutomaticSnapshotVerification:
         # This one pins the registry half. The preset half reads the machine's
         # own PATH, so leaving it live would make the assertions below depend on
         # which agents happen to be installed here.
-        monkeypatch.setattr(probe_mod, "_unconfigured_acp_preset_rows", lambda configured, path=None: [])
+        monkeypatch.setattr(probe_mod, "_unconfigured_acp_preset_rows", lambda configured, path=None, **_: [])
         monkeypatch.setattr(probe_mod, "_SCHEDULED", False)
 
         rows = [
@@ -1487,7 +1538,7 @@ class TestAutomaticSnapshotVerification:
             "raven.acp_client.capabilities.SnapshotStore",
             lambda: type("S", (), {"record": staticmethod(lambda s: None)})(),
         )
-        monkeypatch.setattr(probe_mod, "_unconfigured_acp_preset_rows", lambda configured, path=None: [])
+        monkeypatch.setattr(probe_mod, "_unconfigured_acp_preset_rows", lambda configured, path=None, **_: [])
         monkeypatch.setattr(probe_mod, "_SCHEDULED", False)
 
         task = schedule_snapshot_verification(_FakeManager([row]))
@@ -1531,7 +1582,7 @@ class TestAutomaticSnapshotVerification:
                 },
             )(),
         )
-        monkeypatch.setattr(probe_mod, "_unconfigured_acp_preset_rows", lambda configured, path=None: [])
+        monkeypatch.setattr(probe_mod, "_unconfigured_acp_preset_rows", lambda configured, path=None, **_: [])
         monkeypatch.setattr(probe_mod, "_SCHEDULED", False)
 
         task = schedule_snapshot_verification(_FakeManager([row]))
@@ -1580,7 +1631,7 @@ class TestAutomaticSnapshotVerification:
                 {"record": staticmethod(lambda s: None), "has_model_menu": staticmethod(lambda agent: True)},
             )(),
         )
-        monkeypatch.setattr(probe_mod, "_unconfigured_acp_preset_rows", lambda configured, path=None: [])
+        monkeypatch.setattr(probe_mod, "_unconfigured_acp_preset_rows", lambda configured, path=None, **_: [])
         monkeypatch.setattr(probe_mod, "_SCHEDULED", False)
 
         await schedule_snapshot_verification(_FakeManager([own, third_party]))
@@ -1633,7 +1684,7 @@ class TestAutomaticSnapshotVerification:
                 {"record": staticmethod(lambda s: None), "has_model_menu": staticmethod(lambda agent: True)},
             )(),
         )
-        monkeypatch.setattr(probe_mod, "_unconfigured_acp_preset_rows", lambda configured, path=None: [])
+        monkeypatch.setattr(probe_mod, "_unconfigured_acp_preset_rows", lambda configured, path=None, **_: [])
         monkeypatch.setattr(probe_mod, "_SCHEDULED", False)
 
         await schedule_snapshot_verification(_FakeManager([own]))
@@ -1680,7 +1731,7 @@ class TestAutomaticSnapshotVerification:
                 {"record": staticmethod(lambda s: None), "has_model_menu": staticmethod(lambda agent: True)},
             )(),
         )
-        monkeypatch.setattr(probe_mod, "_unconfigured_acp_preset_rows", lambda configured, path=None: [])
+        monkeypatch.setattr(probe_mod, "_unconfigured_acp_preset_rows", lambda configured, path=None, **_: [])
         monkeypatch.setattr(probe_mod, "_SCHEDULED", False)
 
         await schedule_snapshot_verification(_FakeManager([own]))
@@ -1796,7 +1847,7 @@ def test_only_resolvable_unconfigured_acp_presets_are_offered_for_verification(
     monkeypatch.setattr(probe_mod, "third_party_subagent_presets", lambda: presets)
     monkeypatch.setattr(probe_mod.shutil, "which", fake_which)
 
-    rows = probe_mod._unconfigured_acp_preset_rows({"Mine"}, path="/login/shell/bin")
+    rows = probe_mod._unconfigured_acp_preset_rows({("Mine", "opencode")}, path="/login/shell/bin")
 
     assert [row.name for row in rows] == ["Here"]
     assert isinstance(rows[0].config, ThirdPartyAcpSubagentConfig)
@@ -1805,6 +1856,24 @@ def test_only_resolvable_unconfigured_acp_presets_are_offered_for_verification(
     # would skip an agent the page is reporting as installed.
     assert set(seen_paths) == {"/login/shell/bin"}
 
+    # The key clause, against the shipped table: a row saved under a preset's
+    # former display name is that preset, so the boot does not handshake it a
+    # second time. The substituted table above cannot show this -- `preset_key_for`
+    # reads the shipped names, so only a real preset answers the resolution.
+    from raven.agent.subagent.presets import third_party_subagent_presets as shipped_presets
+
+    def kiro_only(exe: str, path: str | None = None) -> str | None:
+        return "/bin/kiro-cli" if exe == "kiro-cli" else None
+
+    with pytest.MonkeyPatch.context() as real_table:
+        real_table.setattr(probe_mod, "third_party_subagent_presets", shipped_presets)
+        real_table.setattr(probe_mod.shutil, "which", kiro_only)
+        assert probe_mod._unconfigured_acp_preset_rows({"Kiro CLI"}, path="/login/shell/bin") == []
+        # The control: with nothing configured the row is offered, so the empty
+        # answer above is the former name and not a table that resolves nothing.
+        here = [row.name for row in probe_mod._unconfigured_acp_preset_rows(set(), path="/login/shell/bin")]
+        assert here == ["Kiro"]
+
 
 def test_a_shim_preset_whose_agent_is_absent_is_not_offered_for_verification(
     monkeypatch: pytest.MonkeyPatch,
@@ -1812,12 +1881,12 @@ def test_a_shim_preset_whose_agent_is_absent_is_not_offered_for_verification(
     """A shim's command resolves on any machine; the agent it drives may not.
 
     ``_probe_acp`` reads such a row as missing, so handshaking it at boot would
-    pay to learn what the free probe already said. Sharpest for a Mirasim row,
+    pay to learn what the free probe already said. Sharpest for a Mira row,
     whose command is Raven's own interpreter.
     """
     presets = [
         {
-            "name": "Claude Code-Mirasim",
+            "name": "Claude Code-Mira",
             "preset": "mirasim_claude",
             "kind": "acp",
             "command": "/venv/bin/python -P -m raven.acp.mirasim --agent claude",
@@ -1841,9 +1910,97 @@ def test_a_shim_preset_whose_agent_is_absent_is_not_offered_for_verification(
     assert [row.name for row in probe_mod._unconfigured_acp_preset_rows(set(), path="/login/bin")] == ["Pi"]
     state = "running"
     rows = probe_mod._unconfigured_acp_preset_rows(set(), path="/login/bin")
-    assert [row.name for row in rows] == ["Claude Code-Mirasim", "Pi"]
-    # Asked in the login shell's environment, against its PATH, once per boot however many Mirasim rows.
-    assert asked == [({"MIRASIM_HOME": "/mirasim"}, "/login/bin")] * 2
+    assert [row.name for row in rows] == ["Claude Code-Mira", "Pi"]
+    rows = probe_mod._unconfigured_acp_preset_rows({("Claude Code-Mirasim", None)}, path="/login/bin")
+    assert [row.name for row in rows] == ["Pi"]
+    # A row under the old name that records another preset is that preset, not
+    # Mira: the old name holds Mira only for a row that names Mira or nothing,
+    # and the recorded preset holds Pi, so neither is handshaken twice.
+    rows = probe_mod._unconfigured_acp_preset_rows({("Claude Code-Mirasim", "pi")}, path="/login/bin")
+    names = [row.name for row in rows]
+    assert names == ["Claude Code-Mira"]
+    assert "Pi" not in names
+    # A row saved under a name of its own still holds the preset it records, and
+    # the boot offers only the presets it does not already answer. Without the
+    # recorded preset, the name alone would leave Mira on the list.
+    rows = probe_mod._unconfigured_acp_preset_rows({("My Mira", "mirasim_claude")}, path="/login/bin")
+    assert [row.name for row in rows] == ["Pi"]
+    # Asked in the login shell's environment, against its PATH, once per boot however many Mira rows.
+    assert asked == [({"MIRASIM_HOME": "/mirasim"}, "/login/bin")] * 3
+
+
+async def test_the_boot_hands_each_live_rows_preset_to_the_preset_filter(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A live row's preset reaches the filter beside its name, which is how it decides.
+
+    ``_unconfigured_acp_preset_rows`` withholds a Mira preset only for a row that
+    is that preset, so a hand-written row under its old shipped name must not
+    skip the handshake of an agent the roster and the add both let through. The
+    tests above hand the pairs in themselves; this drives the extraction the boot
+    does, which a row type that stops carrying ``preset`` would break silently:
+    every row would read as hand-written and the preset would be matched by name
+    alone.
+    """
+    from raven.agent.subagent.probe import schedule_snapshot_verification
+
+    presets = [
+        {
+            "name": "Claude Code-Mira",
+            "preset": "mirasim_claude",
+            "kind": "acp",
+            "command": "/venv/bin/python -P -m raven.acp.mirasim --agent claude",
+        },
+    ]
+    verified: list[str] = []
+
+    async def fake_verify(cfg: object) -> object:
+        verified.append(cfg.name)
+        return type("S", (), {"status": "ready", "needs_auth": False})()
+
+    async def fake_installed(*, path: str | None) -> frozenset[str]:
+        return frozenset({"claude"})
+
+    def fake_presence(env: dict[str, str], *, path: str | None) -> tuple[str, str]:
+        return "running", "/mirasim/bin/mirasim"
+
+    monkeypatch.setattr(probe_mod, "third_party_subagent_presets", lambda: presets)
+    monkeypatch.setattr(probe_mod.shutil, "which", lambda exe, path=None: f"/bin/{exe}")
+    monkeypatch.setattr(probe_mod, "_login_path", lambda: "/login/bin")
+    monkeypatch.setattr(probe_mod.mirasim_presets, "presence", fake_presence)
+    monkeypatch.setattr(probe_mod.mirasim_presets, "installed_agents", fake_installed, raising=False)
+    monkeypatch.setattr(probe_mod, "acp_snapshot_for", lambda cfg: None)
+    monkeypatch.setattr("raven.acp_client.capabilities.verify_agent", fake_verify)
+    monkeypatch.setattr(
+        "raven.acp_client.capabilities.SnapshotStore",
+        lambda: type("S", (), {"record": staticmethod(lambda s: None)})(),
+    )
+
+    def live(preset: str | None) -> _FakeRow:
+        """Switched off, so the row counts as configured without being verified itself."""
+        config = type("C", (), {"name": "Claude Code-Mirasim", "preset": preset})()
+        return _FakeRow("Claude Code-Mirasim", enabled=False, config=config)
+
+    async def boot(rows: list[_FakeRow]) -> None:
+        monkeypatch.setattr(probe_mod, "_SCHEDULED", False)
+        task = schedule_snapshot_verification(_FakeManager(rows))
+        assert task is not None
+        await task
+
+    # A row under the old name that names another preset is a different agent:
+    # the add writes this preset beside it, so the boot must still verify it.
+    await boot([live("pi")])
+    assert verified == ["Claude Code-Mira"]
+
+    # Nothing holds it at all: verified too, so the case above cannot be passing
+    # by accident through a name-only match.
+    verified.clear()
+    await boot([])
+    assert verified == ["Claude Code-Mira"]
+
+    # The preset itself, under its old name: withheld by the same rule the add
+    # refuses the second row by.
+    verified.clear()
+    await boot([live("mirasim_claude")])
+    assert verified == []
 
 
 async def test_a_mirasim_row_is_read_by_whether_mirasim_is_here_not_by_an_executable(
@@ -1870,8 +2027,8 @@ async def test_a_mirasim_row_is_read_by_whether_mirasim_is_here_not_by_an_execut
     assert res.status == "missing"
     assert res.absent == "mirasim" and res.target == "mirasim", "what the page offers to install is read from this"
     assert res.detail == (
-        "Mirasim is not installed on this computer; install the Mirasim app from https://mirasim.ai/download "
-        "and open it, or let the Mirasim app on another computer reach this one over ssh"
+        "Mira is not installed on this computer; install the Mira app from https://mira.pro/download "
+        "and open it, or let the Mira app on another computer reach this one over ssh"
     )
 
     launcher = home.joinpath(*mp.LAUNCHER)
@@ -1880,8 +2037,8 @@ async def test_a_mirasim_row_is_read_by_whether_mirasim_is_here_not_by_an_execut
     res = await probe_one(cfg, source="preset", path=str(tmp_path / "bin"))
     assert res.status == "attention" and res.absent is None
     assert res.detail == (
-        f"Mirasim is installed ({launcher}) but no host of it is running: open the Mirasim app or start "
-        "`mirasim serve`, or let the Mirasim app on another computer reach this one again, then check again"
+        f"Mira is installed ({launcher}) but no host of it is running: open the Mira app or start "
+        "`mirasim serve`, or let the Mira app on another computer reach this one again, then check again"
     )
     assert res.target == str(launcher)
 

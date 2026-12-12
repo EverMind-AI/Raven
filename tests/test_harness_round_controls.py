@@ -268,7 +268,9 @@ def test_native_fork_uses_checkpoint_commit_and_restores_completed_state(tmp_pat
             train=["a"],
             dev=["b"],
             mode="standard",
-            evaluation=dict(concurrency=2, task_timeout_s=600, repair_targets_per_round=2, retest_interval=3, retest_trials=4),
+            evaluation=dict(
+                concurrency=2, task_timeout_s=600, repair_targets_per_round=2, retest_interval=3, retest_trials=4
+            ),
         ),
     )
     (directory / "subject.json").write_text("{}")
@@ -337,3 +339,20 @@ def test_boundary_cannot_be_withdrawn_after_worker_has_committed_to_finishing(tm
         assert not control.begin(directory, 2)
         with pytest.raises(ValueError, match="already reached"):
             control.request(directory.name, "undo_after")
+
+
+def test_no_target_checkpoint_preserves_promotion_count_on_resume(tmp_path):
+    source = tmp_path / "attempt"
+    source.mkdir()
+    rounds.publish(
+        tmp_path,
+        1,
+        time.time(),
+        dict(version="H_0", outcome="no_target"),
+        work=source.name,
+        native_state={"current_round": 0, "failed_round_attempts": 1},
+        pool={"samples": []},
+    )
+    destination = tmp_path / "resumed"
+    rounds.restore_native(tmp_path, {"previous_attempt": "attempt", "mode": "full"}, destination)
+    assert rounds.load(destination / "state.json") == {"current_round": 0, "failed_round_attempts": 1}

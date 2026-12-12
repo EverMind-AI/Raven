@@ -29,6 +29,7 @@ class WorkbookRedTeam:
         out_dir,
         passing_traces=None,
         known_samples=(),
+        round_attempt=1,
     ):
         ordered = sorted(passing_task_ids, key=lambda task_id: self.family_attempts.get(task_id, 0))
         seen = {perturbation_key(s.base_task_id, s.perturbation) for s in known_samples}
@@ -37,7 +38,9 @@ class WorkbookRedTeam:
         for index, task_id in enumerate(proposed):
             self.family_attempts[task_id] = self.family_attempts.get(task_id, 0) + 1
             instruction = self.evaluator.dataset.cases[task_id].instruction
-            operator = "workbook_stdout_notice" if (round_idx + index) % 2 else "workbook_paraphrase"
+            operator = (
+                "workbook_stdout_notice" if (round_idx + round_attempt - 1 + index) % 2 else "workbook_paraphrase"
+            )
             if operator == "workbook_paraphrase":
                 paraphrase = self.meta_call_fn(
                     [

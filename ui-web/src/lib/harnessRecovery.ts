@@ -1,4 +1,4 @@
-import { only } from '../../lib/persist'
+import { only } from './persist'
 
 type Observation = { id: string; at: number; status: string }
 const observed = only<Observation>('harness-observed', 1)

@@ -160,7 +160,7 @@ function scopeOf(scope: string | null, entries: readonly TrajectoryEntry[], now:
 /* What a worker is called as an agent. The instance when the door names one --
    the same instance run twice is one agent, not two. ACP runs record their
    instance on the external span rather than on the run the door is, so the
-   agent's own name is the next best identity: every run of `Claude Code-Mirasim`
+   agent's own name is the next best identity: every run of `Claude Code-Mira`
    is that agent even when the instance id never reaches this page. Only a door
    with neither keeps a lane of its own. `byName` says the name was all the
    door had, which `foldAgents` treats as a guess rather than an identity. */

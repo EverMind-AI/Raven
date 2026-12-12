@@ -5,6 +5,7 @@ from contextvars import ContextVar
 
 _session = ContextVar("usage_session", default=None)
 _owner = ContextVar("usage_owner", default=None)
+_telemetry_override: ContextVar[str | None] = ContextVar("usage_telemetry_override", default=None)
 
 
 def session_key():
@@ -16,7 +17,16 @@ def root_session_key(session=None):
 
 
 def telemetry_dir():
-    return (_owner.get() or {}).get("telemetry_dir")
+    return _telemetry_override.get() or (_owner.get() or {}).get("telemetry_dir")
+
+
+@contextmanager
+def bind_telemetry_dir(directory: str | None):
+    token = _telemetry_override.set(directory)
+    try:
+        yield
+    finally:
+        _telemetry_override.reset(token)
 
 
 def delegation(session=None):

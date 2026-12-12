@@ -183,6 +183,7 @@ class _BrowserTool(Tool):
     """What every browser tool shares: the driver, the owner, the readback."""
 
     timeout_seconds = 90.0
+    reads_only = False
 
     # The last time this owner acted, so a readback can say whether a hand
     # other than the model's touched the browser in between. Bounded by
@@ -218,7 +219,13 @@ class _BrowserTool(Tool):
 
     async def _readback(self, owner: str, state: dict[str, Any], *, acted: bool) -> ToolResult:
         """State plus a compact snapshot; the snapshot is skipped on an error
-        so a failure reads as one and not as a page description."""
+        so a failure reads as one and not as a page description.
+
+        A busy browser at readback is not a busy one before the act: the
+        action already ran, so the answer says so and offers no retry.
+        """
+        from raven.browser import BrowserBusyError
+
         touched = self._touched(owner)
         if acted:
             self._mark(owner)
@@ -226,22 +233,62 @@ class _BrowserTool(Tool):
             text = render_state(state, touched=touched)
             return ToolResult(model_text=f"Error: {state['error']}\n{text}", ok=False, display_text=state["error"])
         b = _browser()
-        snap = await b.snapshot(owner=owner)
+        try:
+            snap = await b.snapshot(owner=owner)
+        except BrowserBusyError as exc:
+            text = render_state(state, touched=touched)
+            return ToolResult(
+                model_text=(
+                    f"Error: the action already ran, but the page could not be read back: {exc}. "
+                    'Do not repeat the action; call browser_tabs with action="list" first, then use '
+                    'action="activate" with the index of the tab you want to read, '
+                    'or action="close" with the index of a tab you hold to free one, then read the page again.\n'
+                    f"{text}"
+                ),
+                ok=False,
+                retryable=False,
+                display_text=state.get("title") or state.get("url") or "",
+            )
         merged = {**state, **{k: v for k, v in snap.items() if k not in ("error",)}}
         text = render_snapshot(merged, text_chars=ACTION_TEXT_CHARS, touched=touched)
         if snap.get("error"):
             text += f"\n(snapshot failed: {snap['error']})"
         return ToolResult(model_text=text, display_text=merged.get("title") or merged.get("url") or "")
 
-    async def _guard(self, coro):
-        from raven.browser import BrowserBusyError, BrowserUnavailableError
+    async def _guard(self, coro, *, reads_only: bool | None = None):
+        from raven.browser import (
+            BrowserBusyAfterActError,
+            BrowserBusyError,
+            BrowserBusyTabCreatedError,
+            BrowserUnavailableError,
+        )
 
         try:
             return await coro
+        except BrowserBusyTabCreatedError as exc:
+            return ToolResult(
+                model_text=(
+                    f'Error: {exc}. Do not open another tab; call browser_tabs with action="list" first, '
+                    'then use action="activate" with the new tab\'s index, then browser_navigate.'
+                ),
+                ok=False,
+                retryable=False,
+            )
+        except BrowserBusyAfterActError as exc:
+            return ToolResult(
+                model_text=(
+                    f"Error: the action already ran, but the page this call landed on could not be read back: {exc}. "
+                    "Do not repeat the action; call browser_snapshot to read the page instead."
+                ),
+                ok=False,
+                retryable=False,
+            )
         except BrowserUnavailableError as exc:
             return ToolResult(model_text=f"Error: the browser is unavailable: {exc}", ok=False, retryable=False)
         except BrowserBusyError as exc:
-            return ToolResult(model_text=f"Error: {exc}", ok=False)
+            reads = self.reads_only if reads_only is None else reads_only
+            before = "" if reads else " (before the action)"
+            return ToolResult(model_text=f"Error{before}: {exc}", ok=False)
 
 
 class _ActingTool(_BrowserTool):
@@ -307,6 +354,8 @@ class BrowserNavigateTool(_BrowserTool):
 
 
 class BrowserSnapshotTool(_BrowserTool):
+    reads_only = True
+
     @property
     def name(self) -> str:
         return "browser_snapshot"
@@ -356,6 +405,8 @@ class BrowserSnapshotTool(_BrowserTool):
 
 
 class BrowserScreenshotTool(_BrowserTool):
+    reads_only = True
+
     @property
     def name(self) -> str:
         return "browser_screenshot"
@@ -631,7 +682,7 @@ class BrowserTabsTool(_BrowserTool):
                 lines.append(f"{t['index']}: {t['title'] or '(untitled)'} - {t['url']}{tag}")
             return ToolResult(model_text="\n".join(lines), display_text=f"{len(tabs)} tab(s)")
 
-        return await self._guard(run())
+        return await self._guard(run(), reads_only=action not in ("new", "activate", "close"))
 
 
 def browser_tools() -> list[Tool]:

@@ -416,7 +416,7 @@ function GeneratedShot({ path, size, ratio, batch }: MediaImage & { ratio?: numb
           height={frameSize?.height}
           decoding="async"
           loading="lazy"
-          onClick={() => lightbox.open(src, name)}
+          onClick={(event) => lightbox.open(src, name, { x: event.clientX, y: event.clientY })}
           onError={() => setState('error')}
           onLoad={(event) => {
             const measured = imageSize(event.currentTarget.naturalWidth, event.currentTarget.naturalHeight)
@@ -432,11 +432,34 @@ function GeneratedShot({ path, size, ratio, batch }: MediaImage & { ratio?: numb
   )
 }
 
+function askUserQuestionText(value: unknown): string {
+  let parsed = value
+  for (let i = 0; i < 3 && typeof parsed === 'string'; i += 1) {
+    try { parsed = JSON.parse(parsed) } catch { return '' }
+  }
+  if (!parsed || typeof parsed !== 'object') return ''
+  const questions: unknown[] = Array.isArray(parsed) ? parsed : [parsed]
+  const entries = questions.filter((q): q is { question?: unknown } =>
+    q !== null && typeof q === 'object' && !Array.isArray(q))
+  return (entries.length ? entries.map((entry) => entry.question) : questions)
+    .filter((q): q is string => typeof q === 'string')
+    .map((q) => q.trim())
+    .filter(Boolean)
+    .join('\n\n')
+}
+
 function Dtl({ c, open }: { c: CallData; open: boolean }): ReactElement | null {
   const body: ReactNode[] = []
   const media = MEDIA_TOOLS.has(c.name) ? mediaResult(c.res) : null
+  const question = c.name === 'ask_user' ? askUserQuestionText(c.args.questions) || c.display : ''
   let head: ReactNode = null
-  if (c.name === 'edit_file' || c.name === 'write_file') {
+  if (question) {
+    head = <DtlHead name={t('gui.qa.q')} copyText={question} />
+    body.push(<pre key="question">{question}</pre>)
+    if (c.res) {
+      body.push(<div key="output-label" className="hd">{t('gui.dtl.output')}</div>, dtlPre(c.res, 'out'))
+    }
+  } else if (c.name === 'edit_file' || c.name === 'write_file') {
     if (c.hunk && c.hunk.rows.length) {
       const rows = c.hunk.rows.slice(0, 120)
       const fp = store.argPath(c.args)
@@ -619,6 +642,7 @@ function PlainCallRow({ lane, c }: { lane: Lane; c: CallData }): ReactElement {
           {c.done ? store.verbOf(store.actName(c.name, c.args)) : store.verbIngOf(store.actName(c.name, c.args))}
         </span>
         {c.done && !c.ok ? <span className="chip bad">{t('gui.fail')}</span> : null}
+        {c.askUserOutcome ? <span className="ar">{t(`gui.qa.${c.askUserOutcome}`)}</span> : null}
         {c.done && c.hunk && (c.hunk.add || c.hunk.del) ? (
           <span className="diffn"><span className="a">+{c.hunk.add}</span> <span className="d">-{c.hunk.del}</span></span>
         ) : null}
@@ -1114,7 +1138,7 @@ function AskShot({ path, live, size, square }: MediaImage & { live: boolean; squ
         setState('ready')
       }}
       onDragStart={(e) => e.dataTransfer.setData('text/uri-list', new URL(fileURL(String(path)), location.href).href)}
-      {...(live ? { title: t('gui.img.open', { name }), onClick: () => lightbox.open(src, name) } : {})}
+      {...(live ? { title: t('gui.img.open', { name }), onClick: (e: React.MouseEvent) => lightbox.open(src, name, { x: e.clientX, y: e.clientY }) } : {})}
     />
   )
   return (

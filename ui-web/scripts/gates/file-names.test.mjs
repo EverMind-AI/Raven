@@ -36,6 +36,7 @@ const NOT_COMPONENTS = {
   'features/composer/mount.tsx': 'the dock\'s four roots and the verbs the page\'s machinery calls',
   'features/subagents/mount.tsx': 'the agents view\'s root handling, the browser view\'s twin',
   'features/transcript/mount.tsx': 'one root per conversation lane, and the lane bookkeeping',
+  'dev/mount.tsx': 'the dev tuning panel\'s root -- it holds one element and exports the verb that mounts it',
 }
 
 /* A test that is about the whole assembled page rather than one module, so

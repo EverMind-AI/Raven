@@ -27,6 +27,7 @@ from pathlib import Path
 import typer
 from rich.console import Console
 from rich.table import Table
+from rich.text import Text
 
 console = Console()
 
@@ -910,7 +911,7 @@ def sentinel_attention(
     ws = Path(workspace) if workspace else get_workspace_path()
     path = ws / "user_memory" / "attention.md"
     if not path.exists():
-        console.print(f"[yellow]No attention.md at {path}[/yellow]")
+        console.print(f"No attention.md at {path}", style="yellow", markup=False, emoji=False, highlight=False)
         raise typer.Exit(code=1)
     text = path.read_text(encoding="utf-8")
     if section:
@@ -918,14 +919,20 @@ def sentinel_attention(
         body = sections.get(section, "").strip()
         if not body:
             console.print(
-                f"[yellow]Section {section!r} absent or empty in {path}[/yellow]",
+                f"Section {section!r} absent or empty in {path}",
+                style="yellow",
+                markup=False,
+                emoji=False,
+                highlight=False,
             )
             raise typer.Exit(code=1)
-        console.print(f"[bold cyan]{section}[/bold cyan]\n")
-        console.print(body)
+        console.print(Text(section, style="bold cyan"), end="\n\n")
+        console.print(body, markup=False, emoji=False)
         return
-    console.print(f"[dim]{path}[/dim]\n")
-    console.print(text)
+    header = console.render_str(str(path), markup=False, emoji=False)
+    header.stylize("dim")
+    console.print(header, end="\n\n")
+    console.print(text, markup=False, emoji=False)
 
 
 @sentinel_app.command("behaviors")
@@ -965,12 +972,14 @@ def sentinel_behaviors(
     ws = Path(workspace) if workspace else get_workspace_path()
     path = ws / "user_memory" / "behaviors.md"
     if not path.exists():
-        console.print(f"[yellow]No behaviors.md at {path}[/yellow]")
+        console.print(f"No behaviors.md at {path}", style="yellow", markup=False, emoji=False, highlight=False)
         raise typer.Exit(code=1)
     text = path.read_text(encoding="utf-8")
     if not since and not session_key and not folded:
-        console.print(f"[dim]{path}[/dim]\n")
-        console.print(text)
+        header = console.render_str(str(path), markup=False, emoji=False)
+        header.stylize("dim")
+        console.print(header, end="\n\n")
+        console.print(text, markup=False, emoji=False)
         return
 
     events = parse_behaviors(text)
@@ -982,7 +991,11 @@ def sentinel_behaviors(
             events = [e for e in events if e.day >= since_date.isoformat()]
         except ValueError:
             console.print(
-                f"[red]Bad --since {since!r}, expected YYYY-MM-DD[/red]",
+                f"Bad --since {since!r}, expected YYYY-MM-DD",
+                style="red",
+                markup=False,
+                emoji=False,
+                highlight=False,
             )
             raise typer.Exit(code=2)
     if session_key:
@@ -992,20 +1005,28 @@ def sentinel_behaviors(
         console.print("[yellow]No events match the filter.[/yellow]")
         return
     if folded:
-        console.print(render_folded_block(events, max_events=10_000))
+        console.print(render_folded_block(events, max_events=10_000), markup=False, emoji=False)
         return
-    console.print(
-        f"[dim]{path}[/dim] — {len(events)} event(s) after filter\n",
-    )
+    path_str = str(path)
+    banner = Text(f"{path_str} — {len(events)} event(s) after filter\n")
+    if console._highlight:
+        banner = console.highlighter(banner)
+    banner.stylize("dim", 0, len(path_str))
+    console.print(banner)
     for ev in events:
-        console.print(
-            f"[bold cyan]### {ev.id}[/bold cyan] — "
-            f"{ev.day} {ev.start}-{ev.end} · session "
+        # Plain Text instead of markup: escape() doubles a trailing backslash.
+        title = f"### {ev.id}"
+        header = Text(
+            f"{title} — {ev.day} {ev.start}-{ev.end} · session "
             f"`{ev.session}` · {ev.intent}→{ev.outcome} · "
             f"{ev.topic}{' #' + ev.project if ev.project else ''}"
         )
+        if console._highlight:
+            header = console.highlighter(header)
+        header.stylize("bold cyan", 0, len(title))
+        console.print(header)
         if ev.summary:
-            console.print(f"  {ev.summary}\n")
+            console.print(f"  {ev.summary}\n", markup=False, emoji=False)
         else:
             console.print("")
 

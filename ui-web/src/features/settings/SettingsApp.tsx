@@ -1,9 +1,9 @@
 /* The settings dialog's root: the section nav, portalled into the shell's
    #snavList, and the open section's page in #spanels. The shell (App.tsx)
    owns the veil, the modal and the two columns; this island renders into them
-   and writes the section's name to #setTitle on every draw. */
+   and writes the section's title and description on every draw. */
 import {
-  ArrowDown01Icon, InformationCircleIcon, Settings03Icon, Settings05Icon, TimeQuarter02Icon,
+  ArrowDown01Icon, InformationCircleIcon, Search01Icon, Settings03Icon, Settings05Icon, TimeQuarter02Icon,
 } from '@hugeicons/core-free-icons'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
@@ -42,26 +42,40 @@ const ICON: Record<SectionId, JSX.Element> = {
 }
 
 /* Literal keys, so the i18n gate can read each one. */
-const NAV: Record<SectionId, string> = {
-  general: 'gui.settings.nav.general',
-  usage: 'gui.settings.nav.usage',
-  provider: 'gui.settings.nav.provider',
-  model: 'gui.settings.nav.model',
-  cron: 'gui.settings.nav.cron',
-  archive: 'gui.settings.nav.archive',
-  about: 'gui.settings.nav.about',
+const GROUPS = [
+  'gui.settings.nav.preferences',
+  'gui.settings.nav.capabilities',
+  'gui.settings.nav.maintenance',
+] as const
+
+const NAV: Record<SectionId, { label: string; description: string; group: typeof GROUPS[number] }> = {
+  general: { label: 'gui.settings.nav.general', description: 'gui.settings.nav.general_desc', group: GROUPS[0] },
+  usage: { label: 'gui.settings.nav.usage', description: 'gui.settings.nav.usage_desc', group: GROUPS[0] },
+  provider: { label: 'gui.settings.nav.provider', description: 'gui.settings.nav.provider_desc', group: GROUPS[1] },
+  model: { label: 'gui.settings.nav.model', description: 'gui.settings.nav.model_desc', group: GROUPS[1] },
+  cron: { label: 'gui.settings.nav.cron', description: 'gui.settings.nav.cron_desc', group: GROUPS[1] },
+  archive: { label: 'gui.settings.nav.archive', description: 'gui.settings.nav.archive_desc', group: GROUPS[2] },
+  about: { label: 'gui.settings.nav.about', description: 'gui.settings.nav.about_desc', group: GROUPS[2] },
 }
 
-export const navLabel = (id: SectionId): string => t(NAV[id])
+export const navLabel = (id: SectionId): string => t(NAV[id].label)
 
 function Nav({ tab }: { tab: SectionId }): JSX.Element {
   const open = useSyncExternalStore(subscribeOpen, isOpen)
   const [expanded, setExpanded] = useState(false)
+  const [query, setQuery] = useState('')
   const toggle = useRef<HTMLButtonElement>(null)
   useEffect(() => {
-    if (!open) setExpanded(false)
+    if (!open) {
+      setExpanded(false)
+      setQuery('')
+    }
   }, [open])
 
+  const needle = query.trim().toLocaleLowerCase()
+  const matches = SECTIONS.filter(id =>
+    `${navLabel(id)} ${t(NAV[id].description)} ${t(NAV[id].group)}`.toLocaleLowerCase().includes(needle))
+  const searchLabel = t('gui.settings.nav.search')
   return (
     <>
       <button
@@ -77,22 +91,44 @@ function Nav({ tab }: { tab: SectionId }): JSX.Element {
         <Icon icon={ArrowDown01Icon} />
       </button>
       <div id="settings-nav-items" className="settings-nav-items" data-expanded={expanded}>
-        {SECTIONS.map((id) => (
-          <button
-            key={id}
-            type="button"
-            className="settings-nitem"
-            aria-current={id === tab}
-            onClick={() => {
-              if (expanded) toggle.current?.focus()
-              setExpanded(false)
-              store.setTab(id)
-            }}
-          >
-            {ICON[id]}
-            <span>{navLabel(id)}</span>
-          </button>
-        ))}
+        <label className="settings-nav-find">
+          <Icon icon={Search01Icon} />
+          <input
+            type="search"
+            aria-label={searchLabel}
+            placeholder={searchLabel}
+            value={query}
+            autoComplete="off"
+            spellCheck={false}
+            onChange={event => setQuery(event.currentTarget.value)}
+          />
+        </label>
+        {matches.length === 0 && <div className="settings-nav-empty" role="status">{t('gui.settings.nav.no_matches')}</div>}
+        {GROUPS.map(group => {
+          const sections = matches.filter(id => NAV[id].group === group)
+          return sections.length > 0 && (
+            <div key={group} className="settings-nav-group" role="group" aria-label={t(group)}>
+              <div className="settings-nav-heading" aria-hidden="true">{t(group)}</div>
+              {sections.map(id => (
+                <button
+                  key={id}
+                  type="button"
+                  className="settings-nitem"
+                  aria-current={id === tab}
+                  onClick={() => {
+                    if (expanded) toggle.current?.focus()
+                    setExpanded(false)
+                    setQuery('')
+                    store.setTab(id)
+                  }}
+                >
+                  {ICON[id]}
+                  <span>{navLabel(id)}</span>
+                </button>
+              ))}
+            </div>
+          )
+        })}
       </div>
     </>
   )
@@ -110,6 +146,7 @@ export function SettingsApp(): JSX.Element {
   const s = useSyncExternalStore(store.subscribe, store.get)
   useSyncExternalStore(lang.subscribe, lang.get)
   const title = navLabel(s.tab)
+  const description = t(NAV[s.tab].description)
   /* The heading is the shell's element; the island writes the section's name
      there rather than rendering a heading of its own -- and the flag the
      stylesheet picks a hosted pane off is the same write (src/App.tsx lists
@@ -118,10 +155,10 @@ export function SettingsApp(): JSX.Element {
     const el = document.getElementById('setTitle')
     if (el) el.textContent = title
     const sub = document.getElementById('setSub')
-    if (sub) sub.textContent = ''
+    if (sub) sub.textContent = description
     const veil = document.getElementById('setVeil')
     if (veil) veil.dataset.section = s.tab
-  }, [title, s.tab])
+  }, [title, description, s.tab])
   const navHost = document.getElementById('snavList')
   const Page = PAGE[s.tab]
   return (

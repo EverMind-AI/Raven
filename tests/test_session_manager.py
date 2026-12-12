@@ -4,22 +4,32 @@ import gc
 import json
 import os
 import re
+import sqlite3
 import threading
 import time
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from loguru import logger
 
 import raven.session.manager as manager_mod
+from raven.context_engine.history_trimmer import HistoryTrimmer
+from raven.session import history_window
 from raven.session.manager import (
+    SYNTHETIC_INTERRUPTED_KEY,
     Session,
     SessionManager,
     SessionWriterConflictError,
     new_chat_id,
     read_session_file,
+    repair_dangling_tool_calls,
 )
 from raven.session.title import TITLE_STORAGE_MAX
+
+_ROOT = hasattr(os, "geteuid") and os.geteuid() == 0
+"""Root writes through a read-only mode bit, so the permission tests are not its."""
 
 
 def test_new_chat_id_shape():
@@ -48,6 +58,156 @@ def test_save_writes_nested_channel_path(tmp_path: Path):
     session.add_message("user", "hi")
     mgr.save(session)
     assert (tmp_path / "sessions" / "tui" / "20260610_143052_a1b2c3.jsonl").exists()
+
+
+@pytest.mark.parametrize("rewrite", ["clear", "undo"])
+def test_history_window_follows_the_durable_session_revision(tmp_path: Path, rewrite: str):
+    manager = SessionManager(tmp_path)
+    session = manager.get_or_create("tui:history_window")
+    session.add_message("user", "original")
+    manager.save(session)
+    original = session.revision
+    manager.save_history_window(session, {"turn": "original"}, revision=original, message_count=1)
+    assert manager.load_history_window(session.key, original, 1) == {"turn": "original"}
+
+    other = SessionManager(tmp_path)
+    current = other.get_or_create(session.key)
+    if rewrite == "clear":
+        current.clear()
+    else:
+        assert current.undo_last_turn() == 1
+    current.add_message("user", "new log")
+    other.save(current)
+    other.save_history_window(current, {"turn": "new"}, revision=current.revision, message_count=1)
+
+    manager.save_history_window(session, {"turn": "late stale write"}, revision=original, message_count=1)
+    assert manager.load_history_window(session.key, original, 1) is None
+    assert manager.load_history_window(session.key, current.revision, 1) == {"turn": "new"}
+    assert other.delete(session.key)
+    assert other.load_history_window(session.key, current.revision, 1) is None
+
+
+def test_a_rewrite_save_discards_the_window_without_waiting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """The save-path discard runs on the event loop, so it must not wait on a lock.
+
+    The rewrite save passes ``timeout=0`` and the window store forwards it to
+    SQLite. Recording the value at the connection is what fails if either half
+    falls back to the 0.5 s default and stalls a turn over a cache lock.
+    """
+    manager = SessionManager(tmp_path)
+    session = manager.get_or_create("tui:rewrite_window")
+    session.add_message("user", "original")
+    manager.save(session)
+    manager.save_history_window(session, {"turn": "original"}, revision=session.revision, message_count=1)
+
+    timeouts: list[object] = []
+    connect = sqlite3.connect
+
+    def record(*args, **kwargs):
+        timeouts.append(kwargs.get("timeout"))
+        return connect(*args, **kwargs)
+
+    monkeypatch.setattr(history_window.sqlite3, "connect", record)
+
+    session.clear()
+    session.add_message("user", "rewritten")
+    manager.save(session)
+
+    assert timeouts == [0], "the rewrite save must not wait on the cache lock"
+
+
+def test_an_unreadable_history_window_file_is_replaced_on_the_next_save(tmp_path: Path):
+    """A file SQLite cannot open must not disable the window for good."""
+    manager = SessionManager(tmp_path)
+    session = manager.get_or_create("tui:history_window")
+    session.add_message("user", "original")
+    manager.save(session)
+    manager.save_history_window(session, {"turn": "original"}, revision=session.revision, message_count=1)
+    assert manager.load_history_window(session.key, session.revision, 1) == {"turn": "original"}
+
+    path = manager.session_dir(session.key) / history_window.HISTORY_WINDOW_FILENAME
+    path.write_bytes(b"not a sqlite database")
+
+    assert manager.load_history_window(session.key, session.revision, 1) is None
+    assert not path.exists()
+    manager.save_history_window(session, {"turn": "rebuilt"}, revision=session.revision, message_count=1)
+    assert manager.load_history_window(session.key, session.revision, 1) == {"turn": "rebuilt"}
+
+
+@pytest.mark.parametrize("payload", [None, 7])
+def test_a_window_row_whose_payload_is_not_json_text_is_a_cache_miss(tmp_path: Path, payload: object):
+    """A NULL or non-text payload raises TypeError on decode: a miss, not a crash."""
+    manager = SessionManager(tmp_path)
+    session = manager.get_or_create("tui:history_window")
+    session.add_message("user", "x")
+    manager.save(session)
+    manager.save_history_window(session, {"turn": "original"}, revision=session.revision, message_count=1)
+    directory = manager.session_dir(session.key)
+    cache = directory / history_window.HISTORY_WINDOW_FILENAME
+
+    connection = sqlite3.connect(cache)
+    try:
+        connection.execute("DROP TABLE history_window")
+        connection.execute(
+            "CREATE TABLE history_window ("
+            "session_key TEXT PRIMARY KEY, version INTEGER, scope TEXT, message_count INTEGER, payload BLOB)"
+        )
+        connection.execute(
+            "INSERT INTO history_window VALUES (?, ?, ?, ?, ?)",
+            (session.key, history_window._VERSION, session.revision.scope, 1, payload),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    assert manager.load_history_window(session.key, session.revision, 1) is None
+    assert cache.exists(), "a payload this build cannot decode is a miss, not a file to clear"
+
+
+def _narrow_layout(path: Path) -> None:
+    """Leave a readable file whose history_window table is missing columns."""
+    with closing(sqlite3.connect(path)) as connection, connection:
+        connection.execute("DROP TABLE history_window")
+        connection.execute("CREATE TABLE history_window (session_key TEXT PRIMARY KEY, payload TEXT)")
+
+
+class _ReadOnlyError(sqlite3.OperationalError):
+    """A SQLite write that can never succeed until an operator acts on the file."""
+
+    sqlite_errorcode = getattr(sqlite3, "SQLITE_READONLY", 8)
+
+
+def test_a_history_window_with_an_incomplete_layout_is_cleared_on_load(tmp_path: Path):
+    """A readable but narrower table cannot be read: recover as for an unreadable file."""
+    manager = SessionManager(tmp_path)
+    session = manager.get_or_create("tui:history_window")
+    session.add_message("user", "original")
+    manager.save(session)
+    manager.save_history_window(session, {"turn": "original"}, revision=session.revision, message_count=1)
+    path = manager.session_dir(session.key) / history_window.HISTORY_WINDOW_FILENAME
+
+    _narrow_layout(path)
+
+    assert manager.load_history_window(session.key, session.revision, 1) is None
+    assert not path.exists()
+    manager.save_history_window(session, {"turn": "rebuilt"}, revision=session.revision, message_count=1)
+    assert manager.load_history_window(session.key, session.revision, 1) == {"turn": "rebuilt"}
+
+
+def test_an_incomplete_layout_is_rebuilt_by_saves_that_never_load(tmp_path: Path):
+    """A warm builder never loads again, so the write path must clear the narrow table."""
+    manager = SessionManager(tmp_path)
+    session = manager.get_or_create("tui:history_window")
+    session.add_message("user", "original")
+    manager.save(session)
+    manager.save_history_window(session, {"turn": "original"}, revision=session.revision, message_count=1)
+    path = manager.session_dir(session.key) / history_window.HISTORY_WINDOW_FILENAME
+
+    _narrow_layout(path)
+
+    manager.save_history_window(session, {"turn": "first"}, revision=session.revision, message_count=1)
+    manager.save_history_window(session, {"turn": "second"}, revision=session.revision, message_count=1)
+    assert manager.load_history_window(session.key, session.revision, 1) == {"turn": "second"}
 
 
 def _last_metadata(path: Path) -> dict:
@@ -769,6 +929,60 @@ def test_a_refused_save_hands_the_next_load_the_file_not_the_stale_copy(tmp_path
     ], "the reloaded copy could not save the session the conflict released"
 
 
+@pytest.mark.parametrize("has_messages", [False, True])
+def test_a_stale_copy_cannot_recreate_a_deleted_transcript(tmp_path: Path, has_messages: bool):
+    key = "tui:deleted"
+    manager = SessionManager(tmp_path)
+    stale = manager.get_or_create(key)
+    if has_messages:
+        stale.add_message("user", "before deletion")
+    manager.save(stale)
+    path = manager.session_path(key)
+    assert SessionManager(tmp_path).delete(key)
+
+    stale.add_message("assistant", "finished after deletion")
+    with pytest.raises(SessionWriterConflictError, match="was deleted"):
+        manager.save(stale)
+
+    assert not path.exists()
+    fresh = manager.get_or_create(key)
+    assert fresh is not stale
+    assert fresh.messages == []
+    fresh.add_message("user", "fresh start")
+    manager.save(fresh)
+    assert [row["content"] for row in SessionManager(tmp_path).get_or_create(key).messages] == ["fresh start"]
+
+
+def test_a_transient_open_failure_is_not_a_deleted_transcript(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """EACCES and EMFILE must surface as themselves, not as the deletion conflict.
+
+    ``_stamp`` returning None is the save's evidence that the transcript is
+    gone: the deletion guard drops the cached copy and the rows it has not
+    saved on that reading. An open that fails for another reason is not that
+    evidence, so it propagates and the copy stays where it is.
+    """
+    key = "tui:20260610_100000_transient"
+    manager = SessionManager(tmp_path)
+    stale = manager.get_or_create(key)
+    stale.add_message("user", "written before the failure")
+    manager.save(stale)
+    stamp = stale._file_stamp
+    assert stamp is not None
+
+    stale.add_message("assistant", "held in memory")
+
+    def _denied(*_args: object, **_kwargs: object) -> None:
+        raise PermissionError("permission denied")
+
+    monkeypatch.setattr(manager_mod, "open", _denied, raising=False)
+    with pytest.raises(PermissionError):
+        manager.save(stale)
+
+    assert manager.get_or_create(key) is stale, "the guard dropped a copy whose file was never deleted"
+    assert stale._file_stamp == stamp
+    assert manager.session_path(key).exists()
+
+
 def _a_same_length_rewrite(tmp_path: Path, key: str) -> tuple[SessionManager, Session, Path, tuple]:
     """Let a second writer replace one turn with another of exactly the same length.
 
@@ -933,6 +1147,8 @@ def test_a_turn_meta_leaves_another_clients_metadata_record_for_the_next_save(tm
     manager, session, path = _a_saved_turn(tmp_path, key)
 
     assert SessionManager(tmp_path).append_metadata_patch(key, {"archived": True})
+    with path.open("ab") as f:
+        f.write(b'{"role":"assistant","content":"price \xe2\x82')
     append_turn_meta(path, [{"row_id": "r1", "keys": {"duration_ms": 3}}], session=session)
     session.add_message("user", "next")
     manager.save(session)
@@ -953,6 +1169,8 @@ def test_a_metadata_patch_leaves_the_stamp_behind_another_clients_record(tmp_pat
     manager, session, path = _a_saved_turn(tmp_path, key)
 
     assert SessionManager(tmp_path).append_metadata_patch(key, {"pinned": True})
+    with path.open("ab") as f:
+        f.write(b'{"role":"assistant","content":"price \xe2\x82')
     assert manager.append_metadata_patch(key, {"archived": True})
     session.add_message("user", "next")
     manager.save(session)
@@ -987,6 +1205,55 @@ def test_a_turn_meta_is_not_filed_over_rows_another_writer_added(tmp_path: Path)
     session.add_message("assistant", "the first terminal's answer")
     with pytest.raises(SessionWriterConflictError):
         manager.save(session)
+
+
+def test_a_turn_meta_does_not_recreate_a_deleted_transcript(tmp_path: Path):
+    """A late stamp for rows that are gone leaves the deleted file deleted.
+
+    The record names rows of a transcript somebody removed. Appended anyway,
+    it would bring the file back holding that record alone, so a later load
+    would read the deleted session as a live one with no messages.
+    """
+    from raven.session.manager import append_turn_meta
+
+    key = "tui:20260610_100000_latemeta"
+    manager, session, path = _a_saved_turn(tmp_path, key)
+    assert manager.delete(key)
+
+    append_turn_meta(path, [{"row_id": "r1", "keys": {"duration_ms": 3}}], session=session)
+
+    assert not path.exists(), "a late stamp recreated the transcript a client deleted"
+
+
+def test_a_turn_meta_checks_presence_inside_the_write_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A delete between a stale presence check and the lock must not revive it.
+
+    The outside-lock check passed here because the file was still there when the
+    call started; deleting from inside the write transaction, before the lock is
+    taken, distinguishes the two placements. An outside check appends and
+    recreates the file, while the in-lock check leaves it gone.
+    """
+    from contextlib import contextmanager
+
+    from raven.session.manager import append_turn_meta
+
+    key = "tui:20260610_100000_latemeta_lock"
+    _manager, _session, path = _a_saved_turn(tmp_path, key)
+    real_write_transaction = manager_mod.write_transaction
+    deleted: list[Path] = []
+
+    @contextmanager
+    def delete_before_locking(target: Path):
+        if not deleted:
+            deleted.append(target)
+            target.unlink()
+        with real_write_transaction(target):
+            yield
+
+    monkeypatch.setattr(manager_mod, "write_transaction", delete_before_locking)
+    append_turn_meta(path, [{"row_id": "r1", "keys": {"duration_ms": 3}}], session=None)
+
+    assert not path.exists(), "the append recreated a transcript deleted under the lock"
 
 
 def test_a_cut_that_could_not_be_written_leaves_the_copy_as_it_was(tmp_path: Path, monkeypatch):
@@ -1270,22 +1537,95 @@ def test_find_most_recent_falls_back_to_empty_when_all_empty(tmp_path: Path):
     assert mgr.find_most_recent_chat_id("cli") == "newer"
 
 
-def test_loader_skips_partial_trailing_line(tmp_path: Path):
-    """A crash mid-append leaves a partial trailing line; loader skips it."""
-    session_dir = tmp_path / "sessions" / "tui"
+@pytest.mark.parametrize("partial_text", [b"tru", b"price \xe2\x82"])
+def test_loader_skips_partial_trailing_line(tmp_path: Path, partial_text: bytes):
+    key = "tui:crash01"
+    session_dir = tmp_path / "sessions" / "-project"
     session_dir.mkdir(parents=True)
-    full = json.dumps({"role": "user", "content": "full"})
-    (session_dir / "crash01.jsonl").write_text(
-        json.dumps({"_type": "metadata", "key": "tui:crash01", "metadata": {}})
-        + "\n"
-        + full
-        + "\n"
-        + '{"role": "assistant", "content": "tru',
-        encoding="utf-8",
-    )
+    path = session_dir / "crash01.jsonl"
+    rows = [{"_type": "metadata", "key": key, "metadata": {}}, {"role": "user", "content": "full"}]
+    intact = b"".join(json.dumps(row).encode("utf-8") + b"\n" for row in rows)
+    path.write_bytes(intact + b'{"role": "assistant", "content": "' + partial_text)
 
-    loaded = SessionManager(tmp_path).get_or_create("tui:crash01")
+    manager = SessionManager(tmp_path)
+    [listed] = manager.list_sessions()
+    assert listed["key"] == key
+    assert listed["message_count"] == 1
+    assert manager_mod._stored_key(path) == key
+    loaded = manager.get_or_create(key)
     assert [m["content"] for m in loaded.messages] == ["full"]
+    loaded.add_message("assistant", "recovered")
+    manager.save(loaded)
+    saved = path.read_bytes()
+    assert saved.startswith(intact)
+    assert saved.endswith(b"\n")
+    records = [json.loads(line) for line in saved.splitlines()]
+    assert [row["content"] for row in records if "role" in row] == ["full", "recovered"]
+    assert [m["content"] for m in SessionManager(tmp_path).get_or_create(key).messages] == ["full", "recovered"]
+
+
+def test_loader_skips_a_torn_tail_spanning_scan_blocks(tmp_path: Path):
+    key = "tui:crash02"
+    session_dir = tmp_path / "sessions" / "-project"
+    session_dir.mkdir(parents=True)
+    path = session_dir / "crash02.jsonl"
+    rows = [{"_type": "metadata", "key": key, "metadata": {}}, {"role": "user", "content": "full"}]
+    intact = b"".join(json.dumps(row).encode("utf-8") + b"\n" for row in rows)
+    fragment = b'{"role": "assistant", "content": "' + b"x" * 5000
+    path.write_bytes(intact + fragment)
+
+    manager = SessionManager(tmp_path)
+    [listed] = manager.list_sessions()
+    assert listed["key"] == key
+    assert listed["message_count"] == 1
+    loaded = manager.get_or_create(key)
+    assert [m["content"] for m in loaded.messages] == ["full"]
+    loaded.add_message("assistant", "recovered")
+    manager.save(loaded)
+    saved = path.read_bytes()
+    assert saved.startswith(intact)
+    assert saved.endswith(b"\n")
+    records = [json.loads(line) for line in saved.splitlines()]
+    assert [row["content"] for row in records if "role" in row] == ["full", "recovered"]
+
+
+def test_complete_record_with_invalid_utf8_is_refused(tmp_path: Path):
+    key = "tui:bad_utf8"
+    manager = SessionManager(tmp_path)
+    session = manager.get_or_create(key)
+    session.add_message("user", "full")
+    manager.save(session)
+    path = manager.session_path(key)
+    corrupt = path.read_bytes() + b'{"role": "assistant", "content": "price \xe2\x82"}\n'
+    path.write_bytes(corrupt)
+
+    assert manager.list_sessions() == []
+    assert read_session_file(path, key) is None
+    session.add_message("assistant", "unsaved")
+    with pytest.raises(UnicodeDecodeError):
+        manager.save(session)
+    assert path.read_bytes() == corrupt
+
+
+def test_save_keeps_a_valid_unterminated_last_line(tmp_path: Path):
+    key = "tui:unterminated"
+    manager = SessionManager(tmp_path)
+    session = manager.get_or_create(key)
+    content = "hello " * 1000
+    session.add_message("user", content)
+    manager.save(session)
+    path = manager.session_path(key)
+    intact = path.read_bytes()
+    path.write_bytes(intact.removesuffix(b"\n"))
+
+    manager = SessionManager(tmp_path)
+    assert manager.list_sessions()[0]["message_count"] == 1
+    reopened = manager.get_or_create(key)
+    assert [row["content"] for row in reopened.messages] == [content]
+    reopened.add_message("assistant", "next")
+    manager.save(reopened)
+    assert path.read_bytes().startswith(intact)
+    assert [row["content"] for row in SessionManager(tmp_path).get_or_create(key).messages] == [content, "next"]
 
 
 def test_legacy_global_sessions_shim_removed(tmp_path: Path, monkeypatch):
@@ -1369,6 +1709,255 @@ def test_delete_does_not_touch_other_sessions(tmp_path: Path):
     mgr.delete("tui:del03")
     assert (tmp_path / "sessions" / "tui" / "keep01.jsonl").exists()
     assert not (tmp_path / "sessions" / "tui" / "del03.jsonl").exists()
+
+
+def test_delete_reports_failure_when_the_cached_window_cannot_be_erased(tmp_path: Path):
+    """A transcript removed over a cache row that survived is not a successful delete.
+
+    A transient SQLite writer lock makes the row erasure fail; the call must say
+    so and keep the session, so a retry can clear both. The file holds other keys
+    too, and the failed attempt must leave them alone.
+    """
+    mgr = SessionManager(tmp_path)
+    session = mgr.get_or_create("tui:del05")
+    session.add_message("user", "x")
+    mgr.save(session)
+    mgr.save_history_window(session, {"turn": "x"}, revision=session.revision, message_count=1)
+    directory = mgr.session_dir(session.key)
+    history_window.save(directory, "tui:bystander", session.revision, 1, {"turn": "other"})
+    path = directory / history_window.HISTORY_WINDOW_FILENAME
+
+    holder = sqlite3.connect(path)
+    holder.execute("BEGIN IMMEDIATE")
+    try:
+        assert mgr.delete(session.key) is False
+    finally:
+        holder.rollback()
+        holder.close()
+
+    assert mgr.session_path(session.key).exists(), "a row it could not erase must leave the session whole"
+    assert mgr.load_history_window(session.key, session.revision, 1) == {"turn": "x"}
+
+    assert mgr.delete(session.key) is True
+    assert not mgr.session_path(session.key).exists()
+    assert mgr.load_history_window(session.key, session.revision, 1) is None
+    assert history_window.load(directory, "tui:bystander", session.revision, 1) == {"turn": "other"}
+
+
+def test_delete_clears_a_corrupt_window_file_and_removes_the_session(tmp_path: Path):
+    """A cache file SQLite cannot read must not make deletion fail forever.
+
+    The row is unreachable, so erasing it can never succeed, and keeping the
+    session for a retry would keep it forever. The file is cleared the way load
+    and save clear the same file, and the delete then removes the transcript.
+    """
+    mgr = SessionManager(tmp_path)
+    session = mgr.get_or_create("tui:del06")
+    session.add_message("user", "x")
+    mgr.save(session)
+    cache = mgr.session_dir(session.key) / history_window.HISTORY_WINDOW_FILENAME
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_bytes(b"not a sqlite database")
+
+    assert mgr.delete(session.key) is True
+    assert not mgr.session_path(session.key).exists()
+    assert not cache.exists()
+
+
+def test_delete_clears_a_window_file_without_its_table_and_removes_the_session(tmp_path: Path):
+    """A cache file whose first write never built the table holds no row to erase.
+
+    An interrupted first save leaves a readable SQLite file with no
+    ``history_window`` table. Reporting the missing table as a transient lock
+    would make deletion fail on it forever, so it takes the unreadable-file
+    recovery and the transcript goes with it.
+    """
+    mgr = SessionManager(tmp_path)
+    session = mgr.get_or_create("tui:del08")
+    session.add_message("user", "x")
+    mgr.save(session)
+    cache = mgr.session_dir(session.key) / history_window.HISTORY_WINDOW_FILENAME
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    sqlite3.connect(cache).close()
+
+    assert mgr.delete(session.key) is True
+    assert not mgr.session_path(session.key).exists()
+    assert not cache.exists()
+
+
+def test_delete_clears_an_incomplete_window_layout_and_removes_the_session(tmp_path: Path):
+    """A narrower table no reader can use must not block the delete either."""
+    mgr = SessionManager(tmp_path)
+    session = mgr.get_or_create("tui:del07")
+    session.add_message("user", "x")
+    mgr.save(session)
+    mgr.save_history_window(session, {"turn": "x"}, revision=session.revision, message_count=1)
+    cache = mgr.session_dir(session.key) / history_window.HISTORY_WINDOW_FILENAME
+    _narrow_layout(cache)
+
+    assert mgr.delete(session.key) is True
+    assert not mgr.session_path(session.key).exists()
+    assert not cache.exists()
+
+
+@pytest.mark.skipif(_ROOT or os.name == "nt", reason="only a POSIX non-root can make a file unwritable")
+def test_delete_clears_a_read_only_window_file_and_removes_the_session(tmp_path: Path):
+    """A cache no write can ever land in must not keep its session alive.
+
+    Read-only is not a lock: the mode bit does not change on its own, so waiting
+    for a retry waits forever, and the transcript itself can still be unlinked.
+    """
+    mgr = SessionManager(tmp_path)
+    session = mgr.get_or_create("tui:del09")
+    session.add_message("user", "x")
+    mgr.save(session)
+    mgr.save_history_window(session, {"turn": "x"}, revision=session.revision, message_count=1)
+    cache = mgr.session_dir(session.key) / history_window.HISTORY_WINDOW_FILENAME
+
+    cache.chmod(0o444)
+    try:
+        assert mgr.delete(session.key) is True
+    finally:
+        if cache.exists():
+            cache.chmod(0o644)
+
+    assert not mgr.session_path(session.key).exists()
+    assert not cache.exists()
+
+
+@pytest.mark.skipif(_ROOT or os.name == "nt", reason="only a POSIX non-root can make a file unopenable")
+def test_delete_clears_a_window_file_it_cannot_open_and_removes_the_session(tmp_path: Path):
+    """A cache file the process cannot open denies every retry as well, so
+    keeping the session for one would keep it forever; clearing it is safe
+    because the window is rebuilt by the next save."""
+    mgr = SessionManager(tmp_path)
+    session = mgr.get_or_create("tui:del11")
+    session.add_message("user", "x")
+    mgr.save(session)
+    mgr.save_history_window(session, {"turn": "x"}, revision=session.revision, message_count=1)
+    cache = mgr.session_dir(session.key) / history_window.HISTORY_WINDOW_FILENAME
+
+    cache.chmod(0o000)
+    try:
+        assert mgr.delete(session.key) is True
+    finally:
+        if cache.exists():
+            cache.chmod(0o644)
+
+    assert not mgr.session_path(session.key).exists()
+    assert not cache.exists()
+
+
+def test_a_permanently_unwritable_window_save_clears_the_file_and_writes_again(tmp_path: Path, monkeypatch) -> None:
+    """A save that can never land on its file clears it and builds a new one."""
+    mgr = SessionManager(tmp_path)
+    session = mgr.get_or_create("tui:del12")
+    session.add_message("user", "x")
+    mgr.save(session)
+    mgr.save_history_window(session, {"turn": "original"}, revision=session.revision, message_count=1)
+    directory = mgr.session_dir(session.key)
+
+    real_check = history_window._check_layout
+    calls = 0
+
+    def refuse_once(connection):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise _ReadOnlyError("attempt to write a readonly database")
+        return real_check(connection)
+
+    monkeypatch.setattr(history_window, "_check_layout", refuse_once)
+
+    history_window.save(directory, session.key, session.revision, 1, {"turn": "rebuilt"})
+
+    assert calls == 2, "the failed write must be retried on a new file"
+    assert history_window.load(directory, session.key, session.revision, 1) == {"turn": "rebuilt"}
+
+
+def test_a_read_only_window_write_failure_is_cleared_rather_than_kept(tmp_path: Path, monkeypatch) -> None:
+    """A read-only failure is classified apart from a lock, whatever the platform."""
+    mgr = SessionManager(tmp_path)
+    session = mgr.get_or_create("tui:del10")
+    session.add_message("user", "x")
+    mgr.save(session)
+    mgr.save_history_window(session, {"turn": "x"}, revision=session.revision, message_count=1)
+    directory = mgr.session_dir(session.key)
+    cache = directory / history_window.HISTORY_WINDOW_FILENAME
+
+    def refuse(*_args, **_kwargs):
+        raise _ReadOnlyError("attempt to write a readonly database")
+
+    monkeypatch.setattr(history_window, "_check_layout", refuse)
+
+    messages: list[str] = []
+    sink = logger.add(lambda message: messages.append(message.record["message"]), level="WARNING")
+    try:
+        assert history_window.discard(directory, session.key) is True
+    finally:
+        logger.remove(sink)
+
+    assert not cache.exists()
+    assert any("history window was unwritable" in message and "cleared the file" in message for message in messages)
+
+
+def test_a_discard_that_cannot_remove_the_unwritable_window_reports_the_failure(tmp_path: Path, monkeypatch) -> None:
+    """The report follows the attempt, so a clear that failed is not called done."""
+    mgr = SessionManager(tmp_path)
+    session = mgr.get_or_create("tui:del13")
+    session.add_message("user", "x")
+    mgr.save(session)
+    mgr.save_history_window(session, {"turn": "x"}, revision=session.revision, message_count=1)
+    directory = mgr.session_dir(session.key)
+    cache = directory / history_window.HISTORY_WINDOW_FILENAME
+
+    def refuse(*_args, **_kwargs):
+        raise _ReadOnlyError("attempt to write a readonly database")
+
+    monkeypatch.setattr(history_window, "_check_layout", refuse)
+    monkeypatch.setattr(history_window, "_clear_unreadable", lambda _path: False)
+
+    messages: list[str] = []
+    sink = logger.add(lambda message: messages.append(message.record["message"]), level="WARNING")
+    try:
+        assert history_window.discard(directory, session.key) is False
+    finally:
+        logger.remove(sink)
+
+    assert cache.exists()
+    assert any("Could not remove the unwritable history window file" in message for message in messages)
+
+
+def test_a_session_repaired_on_load_still_saves_its_history_window(tmp_path: Path):
+    """A repair row never reaches the file, so the two counts legitimately differ.
+
+    Requiring them equal kept the window from ever being written again for any
+    session a restart had repaired.
+    """
+    mgr = SessionManager(tmp_path)
+    session = mgr.get_or_create("tui:del11")
+    session.add_message("user", "ask")
+    session.add_message(
+        "assistant",
+        "",
+        tool_calls=[{"id": "c1", "type": "function", "function": {"name": "x", "arguments": "{}"}}],
+    )
+    mgr.save(session)
+    mgr.invalidate(session.key)
+
+    repaired = mgr.get_or_create(session.key)
+    assert repaired._persisted_count == 3
+    assert repaired._persisted_file_count == 2, "the synthetic result is not on disk"
+    assert repaired.messages[-1]["role"] == "tool"
+
+    mgr.save_history_window(
+        repaired,
+        {"turn": "x"},
+        revision=repaired.revision,
+        message_count=len(repaired.messages),
+    )
+
+    assert mgr.load_history_window(session.key, repaired.revision, len(repaired.messages)) == {"turn": "x"}
 
 
 class _DeleteProbe:
@@ -1887,6 +2476,39 @@ def _seed_dangling_call(mgr: SessionManager, key: str) -> None:
         }
     )
     mgr.save(session)
+
+
+def test_repair_pairs_reused_tool_call_ids_with_their_own_assistant_rows(tmp_path: Path):
+    call = {"id": "call_0", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}
+    parallel_call = {**call, "id": "call_1"}
+    completed = {"role": "tool", "tool_call_id": "call_0", "content": "first result"}
+    parallel_result = {"role": "tool", "tool_call_id": "call_1", "content": "second result"}
+    messages = [
+        {"role": "user", "content": "first turn"},
+        {"role": "assistant", "tool_calls": [call]},
+        completed,
+        {"role": "assistant", "content": "done"},
+        {"role": "user", "content": "second turn"},
+        {"role": "assistant", "tool_calls": [call, parallel_call]},
+        parallel_result,
+    ]
+
+    manager = SessionManager(tmp_path)
+    session = manager.get_or_create("tui:reused_call")
+    session.messages = messages
+    manager.save(session)
+    repaired = SessionManager(tmp_path).get_or_create(session.key).messages
+
+    assert repaired[:-1] == messages
+    assert repaired[-1] == {
+        "role": "tool",
+        "tool_call_id": "call_0",
+        "name": "lookup",
+        "content": "[interrupted] this call never returned",
+        SYNTHETIC_INTERRUPTED_KEY: True,
+    }
+    assert repair_dangling_tool_calls(repaired, mark_synthetic=True) == repaired
+    assert HistoryTrimmer.structural_errors(repaired) == []
 
 
 def test_the_readers_repair_is_not_counted_as_a_file_row(tmp_path: Path):

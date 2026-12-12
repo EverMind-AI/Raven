@@ -33,7 +33,7 @@ const ROSTER: Row[] = [
      row means running the product's installer, not writing a config entry from a
      preset it does not have. A fixture missing it read as a preset nobody could
      add. */
-  { name: 'Raven-Research', kind: 'cli', configured: false, builtin: false, vendored: true,
+  { name: 'Raven-Research', kind: 'cli', configured: false, builtin: false, vendored: true, rook: false,
     enabled: true, group: 'uninstalled', probe_status: 'ready', probe_detail: '', has_api_key: false, needs_auth: false,
     mcps: [], allow_mcp_secrets: false, test_running: false, last_test_detail: '',
     own: true, model_source: 'fixed', model_choices: [],

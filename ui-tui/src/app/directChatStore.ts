@@ -55,7 +55,17 @@ export const getDirectChat = () => $directChat.get()
 
 export const patchDirectChat = (next: Partial<DirectChatState>) => $directChat.set({ ...$directChat.get(), ...next })
 
-export const resetDirectChat = () => $directChat.set(buildState())
+// Bumped by every rebuild of one transcript, so a caller that appended a row can
+// tell whether a read has taken that row over since; see `removeDirectMessage`.
+const transcriptRevisions = new Map<string, number>()
+
+/** How many times a read has rebuilt this transcript; see `removeDirectMessage`. */
+export const transcriptRevision = (key: string): number => transcriptRevisions.get(key) ?? 0
+
+export const resetDirectChat = () => {
+  transcriptRevisions.clear()
+  $directChat.set(buildState())
+}
 
 /**
  * The map key for one instance.
@@ -166,6 +176,7 @@ export const cycleTarget = (
 }
 
 export const setDirectTranscript = (key: string, msgs: Msg[]) => {
+  transcriptRevisions.set(key, transcriptRevision(key) + 1)
   const transcripts = new Map($directChat.get().transcripts)
   transcripts.set(key, msgs)
   patchDirectChat({ transcripts })
@@ -176,6 +187,34 @@ export const getDirectTranscript = (key: string): Msg[] => $directChat.get().tra
 export const appendDirectMessage = (key: string, msg: Msg) => {
   const transcripts = new Map($directChat.get().transcripts)
   transcripts.set(key, [...(transcripts.get(key) ?? []), msg])
+  patchDirectChat({ transcripts })
+}
+
+/**
+ * Remove the exact row the caller appended; identity, not content.
+ *
+ * Only while it is still the last row and no read has rebuilt the transcript
+ * since it was appended. A read that landed in between rebuilds the transcript
+ * and keeps the same object for any row whose content matches, so a caller's row
+ * can now stand for a row the record owns -- and a running turn that has
+ * reported only its prompt ends on that very object, which the last-row check
+ * alone cannot tell from the caller's own row. The revision the caller appended
+ * at is what separates the two: removing after a rebuild would delete a row the
+ * conversation really has.
+ */
+export const removeDirectMessage = (key: string, msg: Msg, appendRevision: number) => {
+  const rows = $directChat.get().transcripts.get(key)
+
+  if (rows === undefined || rows[rows.length - 1] !== msg) {
+    return
+  }
+
+  if (transcriptRevision(key) !== appendRevision) {
+    return
+  }
+
+  const transcripts = new Map($directChat.get().transcripts)
+  transcripts.set(key, rows.slice(0, -1))
   patchDirectChat({ transcripts })
 }
 

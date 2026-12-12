@@ -404,10 +404,9 @@ div#setVeil.veil.setveil[data-open=false][data-section=usage]
         h3#setTitle
         h3#settingsHeading.chrome-settings-title
         p#setSub.sub
-      button#setClose.icb
+      button#setClose
         svg
           path
-        span.chrome-settings-close-label
     nav#snav.snav
       div.brandrow
         span.wm

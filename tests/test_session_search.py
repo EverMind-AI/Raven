@@ -221,9 +221,10 @@ def test_invalidation_discards_a_pending_read(tmp_path: Path, monkeypatch: pytes
 
 
 def test_an_undecodable_transcript_is_left_out_not_raised(tmp_path: Path) -> None:
-    """A crash can cut a multi-byte character in half. The listing reader drops
-    such a transcript and a resume cannot open it, so the scan leaves it out --
-    and one torn file must not fail the call for every other session."""
+    """A terminated line of invalid UTF-8 is damage before the tail, not a
+    crash-cut record. The shared reader raises rather than skipping it, and a
+    resume refuses the file, so the scan leaves it out -- one such file must not
+    fail the call for every other session."""
     good = tmp_path / "tui_good.jsonl"
     torn = tmp_path / "tui_torn.jsonl"
     _write(good, _conversation([{"role": "user", "content": "the good needle"}]))
@@ -240,6 +241,22 @@ def test_an_undecodable_transcript_is_left_out_not_raised(tmp_path: Path) -> Non
 
     hits, _, _ = search_sessions([_entry(good, "tui:good", "2026-12-03T11:00:00"), _entry(torn, "tui:torn")], "needle")
     assert [(h.session_id, h.message_index) for h in hits] == [("tui:good", 0)]
+
+
+def test_an_unterminated_torn_tail_does_not_hide_the_transcript(tmp_path: Path) -> None:
+    """A crash-cut tail is dropped record by record, as the resume reader drops it.
+
+    Text mode failed the whole file when the cut landed inside a multi-byte
+    character, so a transcript a resume could open was missing from search
+    until the next write.
+    """
+    path = tmp_path / "tui_torn_tail.jsonl"
+    _write(path, _conversation([{"role": "user", "content": "the alpha question"}]))
+    with path.open("ab") as f:
+        f.write(b'{"role": "assistant", "content": "price \xe2\x82')
+
+    hits, _, _ = search_sessions([_entry(path)], "alpha")
+    assert [(hit.session_id, hit.message_index, hit.role) for hit in hits] == [("tui:test", 0, "user")]
 
 
 def test_scanned_names_the_sessions_the_scan_read(tmp_path: Path) -> None:

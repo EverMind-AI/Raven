@@ -214,6 +214,18 @@
   border: 1px solid var(--line); border-radius: 12px;
   background: var(--paper);
   box-shadow: 0 8px 24px color-mix(in srgb, var(--text) 13%, transparent);
+  transform-origin: 100% 0;
+}
+.workspace-md-menu[open] > .workspace-md-pop {
+  /* Transform the menu itself so it stays positioned against the header. */
+  animation: fadein var(--enter-fade) ease,
+             workspace-md-pop-in var(--enter-slow) var(--ease-bounce);
+}
+@keyframes workspace-md-pop-in {
+  from { transform: translateY(calc(-1 * var(--offset))) scale(var(--squash-across), var(--squash)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .workspace-md-menu[open] > .workspace-md-pop { animation: none; }
 }
 
 /* The outline column. */

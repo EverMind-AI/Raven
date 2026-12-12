@@ -109,7 +109,7 @@ async def test_the_startup_backfill_measures_statefulness_by_itself(tmp_path: Pa
     monkeypatch.setattr(probe, "_SCHEDULED", False)
     # Nothing here is about the shipped presets: on a machine with Mirasim
     # installed, leaving them in the backfill would handshake the real host.
-    monkeypatch.setattr(probe, "_unconfigured_acp_preset_rows", lambda configured, path=None: [])
+    monkeypatch.setattr(probe, "_unconfigured_acp_preset_rows", lambda configured, path=None, **_: [])
 
     # The row discovery would build, resolved by hand: the suite's autouse
     # ``no_discovered_products`` pin points discovery at nothing, deliberately.

@@ -213,6 +213,52 @@ describe('the picker floats against the row that opened it', () => {
     expect(pop.style.top).toBe('236px')
   })
 
+  /* The entrance is live on the frame `anchorRow` settles the panel, and its
+     first keyframe draws the panel above where it will sit. A rect read through
+     that transform adds its shift to the inline top, which outlives the
+     animation -- the panel then settles low (or high) for the rest of its life.
+     `shift` is that frame's displacement, in the direction the keyframe draws. */
+  function animating(shift: number): void {
+    Object.defineProperty(HTMLDivElement.prototype, 'getBoundingClientRect', {
+      configurable: true,
+      writable: true,
+      value(this: HTMLDivElement) {
+        if (!this.classList.contains('model-picker')) return { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0, x: 0, y: 0, toJSON: () => ({}) } as DOMRect
+        const top = parseFloat(this.style.top || '0')
+        const left = parseFloat(this.style.left || '0')
+        /* Taken out of the reading only when the sample suppresses the
+           animation, which is what `parkedAt` marks with an important
+           transform. */
+        const drawn = this.style.getPropertyPriority('transform') === 'important' ? 0 : shift
+        const at = top + drawn
+        return { top: at, bottom: at + 400, left, right: left + 560, width: 560, height: 400, x: left, y: at, toJSON: () => ({}) } as DOMRect
+      },
+    })
+  }
+
+  it('settles below the row without the entrance transform it is wearing', () => {
+    animating(-8)
+    windowed()
+    const row = anchored(200)
+    draw({ anchor: row })
+    const pop = screen.getByRole('dialog') as HTMLDivElement
+    /* The 8px the first keyframe draws above the settled box is not a
+       correction for the panel's own placement. */
+    expect(pop.style.top).toBe('236px')
+    expect(pop.style.getPropertyValue('transform'), 'the sample leaves the panel its animation').toBe('')
+  })
+
+  it('settles above the row without the entrance transform it is wearing', () => {
+    animating(8)
+    windowed()
+    /* The same row as the flip test: the shelf below is too short, so the
+       panel opens upward. */
+    const row = anchored(700)
+    draw({ anchor: row })
+    const pop = screen.getByRole('dialog') as HTMLDivElement
+    expect(pop.style.top).toBe('294px')
+  })
+
   it('flips above a row the panel would overrun', () => {
     sized()
     windowed()

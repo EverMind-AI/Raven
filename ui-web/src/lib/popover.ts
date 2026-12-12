@@ -9,11 +9,12 @@
  */
 
 /* The settings dialog, which is the box a panel opened from a settings row has
-   to stay inside. `.smodal` is `position: relative` and carries a transform of
-   its own, so it is the containing block a `position: fixed` child resolves
-   against as well as the box that clips it -- the same arrangement page.css
-   records for the add-model drawer, "clipped by this dialog rather than
-   floating over the whole window". */
+   to stay inside. `.smodal` is `position: relative` and wears a transform only
+   while its entrance or exit runs -- not once it has settled. The dialog is
+   the box the width is measured against, and while it animates it is also the
+   containing block a `position: fixed` child resolves against. Measuring the
+   landing spot below is right in whichever state the panel opens in; the
+   arrangement is the one page.css records for the add-model drawer. */
 /* Two boxes, not one. The settings dialog is where this started; the agents
    page opens the same picker from a detail sheet of its own (`.dpanel`), and a
    panel that only knew about `.smodal` fell through to the window and ran off
@@ -53,17 +54,33 @@ function bounds(anchor: Element): { top: number; left: number; right: number; bo
  * Fixed rather than absolute because the row may live inside a scroller
  * (`.spanels`, `overflow-y: auto`), which clips an absolutely positioned child:
  * a 400px popover opened from a row in the lower half lost up to 333 of those
- * pixels. A fixed child resolves against `.smodal` instead, which is above the
- * scroller, so the scroller has nothing to clip.
+ * pixels. A fixed child leaves the scroller instead -- the dialog is its
+ * containing block while that dialog animates, the window once it settles --
+ * so the scroller has nothing to clip either way.
  *
  * The origin is measured rather than assumed. Which element a fixed box
- * resolves against depends on an ancestor having a transform, and `.smodal`'s
- * comes from an entry animation; reading where `top: 0` actually lands keeps
- * the arithmetic right whether that stays true or not.
+ * resolves against depends on an ancestor having a transform, and `.smodal`
+ * wears one only while it enters or leaves; reading where `top: 0` actually
+ * lands keeps the arithmetic right in whichever state it is read.
  */
 /* The panel's full height, and the shelf below which it would rather go up. */
 const TALL = 400
 const SHALLOW = 0.65
+
+/* Where `top: 0; left: 0` lands. The panel's own entrance is running on the
+ * frame this is read, and a rect taken through that scale and shift folds the
+ * frame's correction into the inline offsets below, which outlive the
+ * animation; `!important` is what takes the animation's transform out of the
+ * reading -- author-important outranks the animation origin, so only the sample
+ * changes and the panel still animates from its first frame. The dialog's own
+ * transform is deliberately left in: while the dialog's entrance runs it is
+ * what makes a fixed box resolve against the card rather than the window. */
+function parkedAt(pop: HTMLElement): { top: number; left: number } {
+  pop.style.setProperty('transform', 'none', 'important')
+  const rect = pop.getBoundingClientRect()
+  pop.style.removeProperty('transform')
+  return { top: rect.top, left: rect.left }
+}
 
 export function anchorRow(pop: HTMLElement, anchor: HTMLElement): void {
   const at = anchor.getBoundingClientRect()
@@ -75,7 +92,7 @@ export function anchorRow(pop: HTMLElement, anchor: HTMLElement): void {
   pop.style.bottom = 'auto'
   pop.style.top = '0'
   pop.style.left = '0'
-  const origin = pop.getBoundingClientRect()
+  const origin = parkedAt(pop)
   const w = Math.max(320, Math.min(560, box.right - 20 - at.left))
   const below = vh - at.bottom - 14
   const above = at.top - 14
@@ -85,6 +102,13 @@ export function anchorRow(pop: HTMLElement, anchor: HTMLElement): void {
   pop.style.height = `${h}px`
   pop.style.left = `${Math.max(8, Math.min(at.left, vw - w - 12)) - origin.left}px`
   pop.style.top = `${(down ? at.bottom + 6 : at.top - 6 - h) - origin.top}px`
+  /* Which side of the row it ended up on, so the entrance comes from that
+     side: a panel flipped above its row opens downward from its own top.
+     Written on the first placement only. A later resize that flips the panel
+     would swap `animation-name` in page.css and replay the entrance under a
+     reader who is already choosing; after it has run, the side only fed
+     `transform-origin`, which no longer applies. */
+  if (!pop.dataset.side) pop.dataset.side = down ? 'below' : 'above'
   /* Over the panel it hangs off, and under nothing else in the dialog: the same
      step page.css gives the add-model drawer. */
   pop.style.zIndex = '3'

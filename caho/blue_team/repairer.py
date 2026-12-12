@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import threading
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import ExitStack
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from benchmarks.appworld.evolve.raven_code_editor import _prepare_isolated_raven_code
 from benchmarks.appworld.evolve.sandbox import WHITELIST_PREFIXES, Sandbox, SubjectCheckoutWriteError
@@ -26,6 +30,8 @@ from caho.blue_team.slots import (
 from caho.runtime.instrumentation import format_trace_summary
 from caho.runtime.privsep import SANDBOX_DIR_NAME, PrivSep
 from caho.runtime.static_gate import is_mutable_raven_path, run_l0_static_gate
+from caho.runtime.target_check import TOOL_NAME, EvaluatePairedTarget, EvaluateTarget, TargetCheck, TargetDiagnostics
+from caho.runtime.target_trial import l1_fork_step
 from caho.types import (
     CounterfactualResult,
     ExecutionTrace,
@@ -424,6 +430,13 @@ class RavenCodeCausalRepairer:
         workbook: bool = False,
         python_exe: Optional[str] = None,
         privsep: Optional[PrivSep] = None,
+        evaluate_target: EvaluateTarget | None = None,
+        evaluate_paired_target: EvaluatePairedTarget | None = None,
+        target_diagnostics: TargetDiagnostics | None = None,
+        target_check_budget: int = 0,
+        target_check_timeout_s: int = 1290,
+        target_check_log_dir: Path | None = None,
+        target_check_use_fork_replay: bool = True,
     ) -> None:
         self.repo_root = Path(repo_root).resolve()
         self.raven_code_dir = Path(raven_code_dir).resolve()
@@ -454,6 +467,15 @@ class RavenCodeCausalRepairer:
         self.privsep = privsep
         if privsep is not None and not privsep.python_exe:
             raise ValueError("privsep needs a sandbox python_exe the unprivileged uid can execute")
+        self.evaluate_target = evaluate_target
+        self.evaluate_paired_target = evaluate_paired_target
+        self.target_diagnostics = target_diagnostics
+        self.target_check_budget = target_check_budget
+        self.target_check_timeout_s = target_check_timeout_s
+        self.target_check_log_dir = target_check_log_dir
+        self.target_check_use_fork_replay = target_check_use_fork_replay
+        if evaluate_paired_target is not None:
+            self.timeout_s = max(self.timeout_s, 1800 + target_check_budget * target_check_timeout_s)
 
     def _prepare_candidate_sandbox(
         self,
@@ -471,8 +493,10 @@ class RavenCodeCausalRepairer:
         work_tmp_dir: Path,
         donor_options: Optional[dict[str, DonorReference]] = None,
         edit_slot: Optional[str] = None,
+        round_attempt: int = 1,
     ) -> dict[str, Any]:
-        cand_id = f"r{round_idx}_k{cand_idx}_{strategy_name}"
+        round_label = f"r{round_idx}" if round_attempt == 1 else f"r{round_idx}a{round_attempt}"
+        cand_id = f"{round_label}_k{cand_idx}_{strategy_name}"
         activation_source = f"caho_runtime_{cand_id}" if edit_slot in RUNTIME_SLOTS else None
         wt_path = work_tmp_dir / f"wt_{cand_id}"
         scratch_dir = work_tmp_dir / f"scratch_{cand_id}"
@@ -523,6 +547,54 @@ class RavenCodeCausalRepairer:
                 )
         if self.user_requirements:
             prompt += "\n\nUser requirements for the harness, within the existing edit scope:\n" + self.user_requirements
+        check = None
+        socket_dir = None
+        config_options = {}
+        if self.target_check_budget and donor_options is None:
+            if (self.privsep is None or self.privsep.python_exe is None
+                    or (self.evaluate_target is None and self.evaluate_paired_target is None)
+                    or self.target_check_log_dir is None):
+                raise ValueError("target checks need a sealed editor, an evaluator, and a private log path")
+            if self.evaluate_paired_target is not None and failing_trace.commit_sha != parent_sha:
+                raise ValueError("editor target does not belong to the current parent")
+            socket_dir = tempfile.TemporaryDirectory(prefix="caho-check-")
+            path = Path(socket_dir.name)
+            os.chmod(path, 0o711)
+            check = TargetCheck(
+                evaluate=self.evaluate_target, evaluate_paired=self.evaluate_paired_target,
+                worktree=wt_path, prefixes=self.whitelist_prefixes,
+                target=failing_trace, candidate=cand_id, log_dir=self.target_check_log_dir,
+                budget=self.target_check_budget, uid=self.privsep.uid, gid=self.privsep.gid,
+                timeout_s=self.target_check_timeout_s,
+                activation_source=activation_source, diagnostics=self.target_diagnostics,
+                l1_fork_step_idx=l1_fork_step(cf.target_step_idx, self.target_check_use_fork_replay),
+            )
+            config_options["extra_mcp_servers"] = {
+                "caho": check.configuration(self.privsep.python_exe, path / "check.sock")
+            }
+            if self.evaluate_paired_target is not None:
+                prompt += (
+                    f"\n\nAfter editing, call {TOOL_NAME} with no arguments to evaluate the assigned training target "
+                    "on the parent and your current snapshot using the first look of formal probability L1. "
+                    f"Up to {self.target_check_budget} snapshot checks are available. "
+                    "Read the paired results, failure diagnostics and mechanism observations. "
+                    "A separate fork replay, when available, is diagnostic. "
+                    "Use another call on unchanged files only to retry an infrastructure error. "
+                    "Formal L1 runs independent trials."
+                )
+            else:
+                prompt += (
+                    f"\n\nAfter editing, call {TOOL_NAME} with no arguments to check the assigned training target "
+                    "against the same snapshot in two ways, from scratch and under the L1 replay plan. "
+                    f"Up to {self.target_check_budget} paired checks are available. "
+                    "Use the failure diagnostics to refine the patch, then check the new version while calls remain. "
+                    "Check the outcome and mechanism in each result. A runtime repair should pass and trigger in the L1 replay. "
+                    "If it reports not_triggered, investigate why the intended path or beacon was not reached. "
+                    "When both executions pass and the required mechanism triggers, finish unless you change the tested patch. "
+                    "Use another call on unchanged files only to retry an infrastructure error. "
+                    "The formal gate runs its own trials."
+                )
+
         prompt_file = scratch_dir / "repair_prompt.md"
         prompt_file.write_text(prompt, encoding="utf-8")
 
@@ -533,6 +605,7 @@ class RavenCodeCausalRepairer:
             design_model_spec=self.design_model_spec,
             temperature=self.temperature,
             skills_dir=self.skills_dir,
+            **config_options,
         )
         run_py = self.raven_code_dir / "run.py"
         argv = [
@@ -549,10 +622,11 @@ class RavenCodeCausalRepairer:
             "--timeout",
             str(self.timeout_s),
             "--keep-going",
-            "--verbose",
         ]
         if self.privsep is not None:
             argv.append("--sealed")
+            if check is not None:
+                argv.extend(["--require-tool", TOOL_NAME])
             env = self.privsep.sandbox_env(env, home=scratch_dir)
             argv = self.privsep.wrap(argv)
             # Last, after every root-side write into the worktree and scratch dir.
@@ -570,18 +644,27 @@ class RavenCodeCausalRepairer:
             "donor_options": donor_options,
             "edit_slot": edit_slot,
             "activation_source": activation_source,
+            "target_check": check,
+            "target_socket_dir": socket_dir,
         }
 
     def _execute_prepared(self, prep: dict[str, Any]) -> dict[str, Any]:
         sandbox: Sandbox = prep["sandbox"]
         wt_path: Path = prep["wt_path"]
         try:
-            rc, stdout, stderr, timed_out = sandbox.run_guarded(
-                prep["argv"],
-                env=prep["env"],
-                timeout=self.timeout_s + 45,
-                cwd=wt_path,
-            )
+            with ExitStack() as stack:
+                options = {}
+                if (check := prep.get("target_check")) is not None:
+                    directory = stack.enter_context(prep["target_socket_dir"])
+                    server = stack.enter_context(check.serve(Path(directory) / "check.sock"))
+                    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1})
+                    thread.start()
+                    stack.callback(thread.join)
+                    stack.callback(server.shutdown)
+                    options["on_spawn"] = server.bind_editor
+                rc, stdout, stderr, timed_out = sandbox.run_guarded(
+                    prep["argv"], env=prep["env"], timeout=self.timeout_s + 45, cwd=wt_path, **options,
+                )
             return {**prep, "rc": rc, "stdout": stdout, "stderr": stderr, "timed_out": timed_out, "guard_err": None}
         except SubjectCheckoutWriteError as exc:
             return {**prep, "rc": -1, "stdout": "", "stderr": "", "timed_out": False, "guard_err": str(exc)}
@@ -638,10 +721,6 @@ class RavenCodeCausalRepairer:
 
             summary, mechanism = _parse_reply_fields(res["stdout"], strategy_name)
             if not changed_paths:
-                from raven.providers.call_record import scrub_credentials
-
-                diagnostic = res["stderr"].strip() or res["stdout"].strip()
-                detail = scrub_credentials(diagnostic)[-800:]
                 return RepairCandidate(
                     candidate_id=cand_id,
                     strategy_name=strategy_name,
@@ -651,7 +730,7 @@ class RavenCodeCausalRepairer:
                     summary=summary,
                     mechanism=mechanism,
                     l0_passed=False,
-                    l0_reason=f"no mutable files modified (rc={res['rc']}, timeout={res['timed_out']}, detail={detail!r})",
+                    l0_reason=f"no mutable files modified (rc={res['rc']}, stderr_tail={res['stderr'][-200:]!r})",
                 )
 
             if self.workbook and any(
@@ -770,6 +849,8 @@ class RavenCodeCausalRepairer:
         self, *, targets: list[RepairTarget], round_idx: int, parent_sha: str,
         clean_anchor_summaries: list[str], work_tmp_dir: Path, bloat_signal: bool = False,
         recombination_donors: Optional[dict[str, DonorReference]] = None, recombinations_per_round: int = 0,
+        round_attempt: int = 1,
+        on_candidate: Optional[Callable[[RepairCandidate], None]] = None,
     ) -> list[RepairCandidate]:
         if not targets:
             return []
@@ -796,7 +877,7 @@ class RavenCodeCausalRepairer:
         if len(targets) > budget:
             raise ValueError("each selected repair target needs at least one ordinary edit slot")
 
-        offset = (round_idx - 1) % len(targets)
+        offset = (round_idx + round_attempt - 2) % len(targets)
         assigned = targets[offset:] + targets[:offset]
         extras = strong if self.adaptive_slots and budget > 3 else assigned.copy()
         assigned.extend(extras[i % len(extras)] for i in range(budget - len(targets)))
@@ -847,32 +928,37 @@ class RavenCodeCausalRepairer:
                 work_tmp_dir=work_tmp_dir,
                 donor_options=donors,
                 edit_slot=slot,
+                round_attempt=round_attempt,
             )
             prep["target_key"] = target.key if donors is None else None
             prepared.append(prep)
 
-        # Phase 2: execute raven-code in parallel (2A)
+        # Phase 2 & 3: execute raven-code in parallel and finalize each candidate as soon as it finishes.
         if not self.parallel or len(prepared) == 1:
-            executed = [self._execute_prepared(p) for p in prepared]
-        else:
-            exec_map: dict[int, dict[str, Any]] = {}
-            with ThreadPoolExecutor(max_workers=len(prepared)) as pool:
-                futs = {pool.submit(self._execute_prepared, p): i for i, p in enumerate(prepared)}
-                for fut in as_completed(futs):
-                    exec_map[futs[fut]] = fut.result()
-            executed = [exec_map[i] for i in range(len(prepared))]
+            candidates = []
+            for p in prepared:
+                res = self._execute_prepared(p)
+                candidate = self._finalize_candidate(res)
+                candidate.edit_slot = res.get("edit_slot")
+                candidate.target_key = res["target_key"]
+                candidates.append(candidate)
+                if on_candidate is not None:
+                    on_candidate(candidate)
+            return candidates
 
-        # Phase 3: capture diffs, run L0, commit child SHAs, and clean worktrees sequentially.
-        candidates = []
-        for res in executed:
-            candidate = self._finalize_candidate(res)
-            candidate.edit_slot = res.get("edit_slot")
-            candidate.target_key = res["target_key"]
-            candidates.append(candidate)
-        if candidates and all(
-            res.get("rc") == 1 and not candidate.changed_files and not res.get("guard_err")
-            for res, candidate in zip(executed, candidates)
-        ):
-            details = "; ".join(f"{c.candidate_id}: {c.l0_reason}" for c in candidates)
-            raise RuntimeError(f"All Raven-Code editors exited 1 without a patch: {details}")
-        return candidates
+        import threading
+        finalize_lock = threading.Lock()
+        cand_map: dict[int, RepairCandidate] = {}
+        with ThreadPoolExecutor(max_workers=len(prepared)) as pool:
+            futs = {pool.submit(self._execute_prepared, p): i for i, p in enumerate(prepared)}
+            for fut in as_completed(futs):
+                idx = futs[fut]
+                res = fut.result()
+                with finalize_lock:
+                    candidate = self._finalize_candidate(res)
+                candidate.edit_slot = res.get("edit_slot")
+                candidate.target_key = res["target_key"]
+                cand_map[idx] = candidate
+                if on_candidate is not None:
+                    on_candidate(candidate)
+        return [cand_map[i] for i in range(len(prepared))]

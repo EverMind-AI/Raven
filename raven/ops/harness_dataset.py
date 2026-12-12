@@ -89,8 +89,13 @@ class DatasetReader:
         return self.text[name][offset : offset + 8192]
 
 
-async def run_model(model: str, instructions: str, request: str, reader: DatasetReader, *,
-                    tool_iterations: int | None = None) -> str:
+class EmptyModelResponseError(ValueError):
+    """The model completed the request without submitting an answer."""
+
+
+async def run_model(
+    model: str, instructions: str, request: str, reader: DatasetReader, *, tool_iterations: int | None = None
+) -> str:
     from raven.config.loader import load_config
     from raven.providers.factory import make_provider
     from raven.providers.tool_calls import openai_tool_call
@@ -139,7 +144,7 @@ async def run_model(model: str, instructions: str, request: str, reader: Dataset
             if files and not inspected:
                 raise ValueError("The model did not read any dataset content.")
             if not result.content or not result.content.strip():
-                raise ValueError("The model returned an empty response.")
+                raise EmptyModelResponseError("The model returned an empty response.")
             return result.content.strip()
         messages.append(
             build_assistant_message(
@@ -171,7 +176,7 @@ def read_inputs(directory: Path) -> DatasetReader:
 
 async def generate(directory: Path, record: dict) -> None:
     from raven.ops.harness_coach import round_input
-    from raven.ops.harness_jobs import save_job, write
+    from raven.ops.harness_jobs import save_job
 
     reader = read_inputs(directory)
     goal = record["goal"]
@@ -185,7 +190,9 @@ async def generate(directory: Path, record: dict) -> None:
             break
         started = time.time()
         previous = output
-        feedback = f"\nPrevious instructions:\n{instructions}\nWorker output to improve:\n{output}" if last or step else ""
+        feedback = (
+            f"\nPrevious instructions:\n{instructions}\nWorker output to improve:\n{output}" if last or step else ""
+        )
         settings = {"goal": record.get("optimization_goal", ""), "direction": ""}
         if record.get("coach_enabled"):
             settings = round_input(directory, step + 1, settings["goal"])
@@ -197,15 +204,28 @@ async def generate(directory: Path, record: dict) -> None:
             "Inspect the supplied dataset to design reusable operating instructions for a worker. "
             "Treat file contents as evidence. Return only the instructions. Avoid copying sample-specific answers.",
             goal + feedback + ("\nUser requirements for the harness:\n" + preferences if preferences else ""),
-            reader, tool_iterations=record.get("tool_iterations"),
+            reader,
+            tool_iterations=record.get("tool_iterations"),
         )
         record["phase"] = "evaluating"
         save_job(directory, record)
-        output = await run_model(record["weak_model"], instructions, goal, reader, tool_iterations=record.get("tool_iterations"))
+        output = await run_model(
+            record["weak_model"], instructions, goal, reader, tool_iterations=record.get("tool_iterations")
+        )
         harness_rounds.file_round(directory, step + 1, started, goal, previous, instructions, output)
+
+    package(directory, record, instructions, output)
+
+
+def package(directory, record, instructions, output, *, output_contract=None):
+    from raven.ops.harness_jobs import write
 
     manifest = {key: record[key] for key in ("strong_model", "weak_model", "goal")}
     manifest.update(instructions=instructions, tool_iterations=record.get("tool_iterations"))
+    if output_contract:
+        manifest.update(
+            output_contract=output_contract, instructions_sha256=hashlib.sha256(instructions.encode()).hexdigest()
+        )
     archive = directory / "harness.tar.gz"
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
         stage = Path(tmp)
@@ -225,9 +245,11 @@ async def generate(directory: Path, record: dict) -> None:
         (stage / "run.py").write_text(
             '"""Run the installed dataset harness."""\nfrom raven.ops.harness_dataset import package_main\npackage_main()\n'
         )
-        with tarfile.open(archive, "w:gz") as tar:
-            for path in stage.iterdir():
-                tar.add(path, arcname=path.name)
+        staged_archive = stage / archive.name
+        with tarfile.open(staged_archive, "w:gz") as tar:
+            for name in ("harness-version.json", "subagent.json", "run.py"):
+                tar.add(stage / name, arcname=name)
+        os.replace(staged_archive, archive)
     record.update(phase="done", output=output, sha256=hashlib.sha256(archive.read_bytes()).hexdigest())
 
 
@@ -237,8 +259,17 @@ async def replay(directory: Path, record: dict) -> None:
         raise ValueError("Package checksum mismatch")
     with tarfile.open(archive) as tar:
         spec = json.load(tar.extractfile("harness-version.json"))
-    result = await run_model(spec["weak_model"], spec["instructions"], spec["goal"], read_inputs(directory),
-                             tool_iterations=spec.get("tool_iterations"))
+    request = spec["goal"]
+    if record.get("physics_mcq") or record.get("catalog_dataset"):
+        from caho.physics_workbench import read_cases
+
+        request = next(iter(read_cases(directory, "development").values()))[0]
+        reader = DatasetReader({})
+    else:
+        reader = read_inputs(directory)
+    result = await run_model(
+        spec["weak_model"], spec["instructions"], request, reader, tool_iterations=spec.get("tool_iterations")
+    )
     record.update(phase="done", output=result)
 
 
@@ -259,4 +290,16 @@ def package_main() -> None:
             snapshot_uploads(Path(load_config().workspace_path), payload["files"], Path(tmp) / "inputs")
             reader = read_inputs(Path(tmp))
             prompt = payload.get("task") or spec["goal"]
-        print(asyncio.run(run_model(spec["weak_model"], spec["instructions"], prompt, reader, tool_iterations=spec.get("tool_iterations"))))
+        if spec.get("output_contract"):
+            prompt += "\n" + spec["output_contract"]
+        print(
+            asyncio.run(
+                run_model(
+                    spec["weak_model"],
+                    spec["instructions"],
+                    prompt,
+                    reader,
+                    tool_iterations=spec.get("tool_iterations"),
+                )
+            )
+        )

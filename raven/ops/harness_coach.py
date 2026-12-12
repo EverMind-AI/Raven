@@ -1,4 +1,5 @@
 """Durable run conversations and atomic delivery of editor guidance at round boundaries."""
+
 from __future__ import annotations
 
 import json
@@ -55,7 +56,11 @@ def begin_round(directory: Path, index: int) -> str:
 def _next(record, state):
     limit = record.get("max_rounds", 1 if record["mode"] == "smoke" else 2)
     index = state["round"] + 1
-    if record.get("coach_enabled") and record["phase"] not in ("done", "failed", "trying", "stopped") and index <= limit:
+    if (
+        record.get("coach_enabled")
+        and record["phase"] not in ("done", "failed", "trying", "stopped")
+        and index <= limit
+    ):
         return index
     return None
 
@@ -103,11 +108,30 @@ async def send(job, kind, text, request_id, *, model=None, expected_round=None):
         snapshot = read(job)
         if any(m["id"] == request_id for m in snapshot["messages"]):
             return snapshot
-        evidence = {k: record[k] for k in ("phase", "mode", "goal", "optimization_goal", "max_rounds",
-                    "rounds", "baseline", "score", "heldout", "timeline", "error") if k in record}
+        evidence = {
+            k: record[k]
+            for k in (
+                "phase",
+                "mode",
+                "goal",
+                "optimization_goal",
+                "max_rounds",
+                "rounds",
+                "baseline",
+                "score",
+                "heldout",
+                "timeline",
+                "error",
+            )
+            if k in record
+        }
         evidence["optimization_goal"] = goal_at(directory, record)
-        evidence.update(progress=progress(directory, record), training=len(record["train"]),
-                        held_out=len(record["dev"]), files=len(record.get("files", [])))
+        evidence.update(
+            progress=progress(directory, record),
+            training=len(record["train"]),
+            held_out=len(record["dev"]),
+            files=len(record.get("files", [])),
+        )
         from raven.ops.harness_rounds import inspect
 
         details = inspect(directory, record)
@@ -117,11 +141,14 @@ async def send(job, kind, text, request_id, *, model=None, expected_round=None):
             evidence["worker_output_excerpt"] = record["output"][:8000]
         prompt = json.dumps(dict(run=evidence, history=snapshot["messages"][-12:], question=text), ensure_ascii=False)
         try:
-            message["reply"] = await run_model(model or role_models(record)[0],
+            message["reply"] = await run_model(
+                model or role_models(record)[0],
                 "You are the Coach for this Harness run. Answer in the user's language, using the supplied "
                 "run evidence. Distinguish measured results from suggestions. Explain unknowns. "
                 "Questions cannot change the run. Only a separately submitted direction reaches the editor.",
-                prompt, DatasetReader({}))
+                prompt,
+                DatasetReader({}),
+            )
         except Exception as exc:
             raise ValueError(scrub_credentials(str(exc))[:300]) from None
         with _locked(directory) as state:
@@ -137,11 +164,15 @@ async def preview_goal(model, task, goal, files):
     if not task.strip() and not goal.strip():
         raise ValueError("Describe the task or goal first.")
     try:
-        result = await run_model(model, "Help the user clarify their Harness goal before generation. In the user's "
-                                 "language, restate their intended outcome as a short editable goal. Preserve "
-                                 "their priorities. Only use the supplied task, goal and filenames. Do not claim "
-                                 "to have inspected files or verified answers. Return only the proposed goal.",
-                                 json.dumps(dict(task=task, goal=goal, files=files), ensure_ascii=False), DatasetReader({}))
+        result = await run_model(
+            model,
+            "Help the user clarify their Harness goal before generation. In the user's "
+            "language, restate their intended outcome as a short editable goal. Preserve "
+            "their priorities. Only use the supplied task, goal and filenames. Do not claim "
+            "to have inspected files or verified answers. Return only the proposed goal.",
+            json.dumps(dict(task=task, goal=goal, files=files), ensure_ascii=False),
+            DatasetReader({}),
+        )
         return {"goal": result[:4000]}
     except Exception as exc:
         raise ValueError(scrub_credentials(str(exc))[:300]) from None

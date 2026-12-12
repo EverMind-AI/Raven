@@ -28,10 +28,12 @@ from caho.blue_team.counterfactual import CounterfactualLocalizer
 from caho.blue_team.gatekeeper import CAHOGatekeeper, _mean_cost, _mean_loss
 from caho.blue_team.gsme import collect_donor_references, observe_round, resolve_recombination_targets
 from caho.blue_team.repairer import RavenCodeCausalRepairer
+from caho.blue_team.target_probability import TargetProbabilityConfig
 from caho.blue_team.targets import localize_targets, recheck_pool_failures, record_repair_feedback, select_failures
 from caho.red_team.adv_pool import AdversarialPool
 from caho.red_team.auditor import RedTeamAuditor
 from caho.red_team.validity_gate import AppWorldValidityGate
+from caho.round_sampling import pair_cohort_adversarials, pin_training_cohort
 from caho.runtime.appworld_pool import AppWorldServerPool
 from caho.runtime.evaluator import AppWorldEvaluator
 from caho.runtime.privsep import SANDBOX_DIR_NAME, PrivSep, ensure_sandbox_python
@@ -41,6 +43,7 @@ from caho.types import (
     AdversarialSample,
     ExecutionTrace,
     FragilityEntry,
+    GateDecision,
     TokenUsage,
 )
 from evolver.launch.models import make_raven_call_fn
@@ -147,7 +150,8 @@ def _workbook_base(cfg, dataset, work_dir):
     digest = hashlib.sha256()
     for name, content in files.items():
         digest.update(name.encode() + b"\0" + hashlib.sha256(content).digest())
-    ref = f"refs/caho/workbook-bases/{cfg['base_sha']}-{digest.hexdigest()}"
+    parent = git_ops.get_current_sha(repo) if cfg["base_sha"] == "HEAD" else cfg["base_sha"]
+    ref = f"refs/caho/workbook-bases/{parent}-{digest.hexdigest()}"
     if git_ops.commit_exists(repo, ref):
         # Return the actual immutable commit (not its ref name).
         git = shutil.which("git")
@@ -155,8 +159,10 @@ def _workbook_base(cfg, dataset, work_dir):
             raise RuntimeError("Git is required for a workbook baseline")
         existing = subprocess.check_output([git, "-C", str(repo), "rev-parse", ref], text=True, timeout=30).strip()
     else:
-        existing, _ = git_ops.commit_files_as_child(repo, cfg["base_sha"], files, "CAHO workbook baseline")
+        existing, _ = git_ops.commit_files_as_child(repo, parent, files, "CAHO workbook baseline")
         git_ops.create_ref(repo, ref, existing)
+    if cfg.get("workbook_base_sha", existing) != existing:
+        raise ValueError("workbook baseline does not match the pinned comparison commit")
     manifest = work_dir / "workbook_base.txt"
     if manifest.exists() and manifest.read_text().strip() != existing:
         raise ValueError("workbook baseline changed; use a new work_dir")
@@ -255,6 +261,7 @@ class CAHOState:
         self.path = Path(path)
         self.base_sha = base_sha
         self.current_round: int = 0
+        self.failed_round_attempts: int = 0
         self.current_commit_sha: str = base_sha
         self.current_harness_id: str = "H_0"
         self.ref_cost_h0: float = 0.0
@@ -280,6 +287,7 @@ class CAHOState:
             return
         data = json.loads(self.path.read_text(encoding="utf-8"))
         self.current_round = int(data.get("current_round", 0))
+        self.failed_round_attempts = int(data.get("failed_round_attempts", 0))
         self.current_commit_sha = str(data.get("current_commit_sha") or self.base_sha)
         self.current_harness_id = str(data.get("current_harness_id") or "H_0")
         self.ref_cost_h0 = float(data.get("ref_cost_h0", 0.0))
@@ -309,6 +317,7 @@ class CAHOState:
         payload = {
             "base_sha": self.base_sha,
             "current_round": self.current_round,
+            "failed_round_attempts": self.failed_round_attempts,
             "current_commit_sha": self.current_commit_sha,
             "current_harness_id": self.current_harness_id,
             "ref_cost_h0": self.ref_cost_h0,
@@ -331,6 +340,50 @@ class CAHOState:
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
         tmp.replace(self.path)
+
+
+def _record_rejected_attempt(
+    state: CAHOState, telemetry: TelemetryLogger, round_idx: int, attempt: int,
+    usage: TokenUsage, **details: Any,
+) -> None:
+    state.failed_round_attempts = attempt
+    state.save()
+    telemetry.log_event("round_attempt_rejected", {
+        "round": round_idx,
+        "attempt": attempt,
+        "harness_id": state.current_harness_id,
+        "commit_sha": state.current_commit_sha,
+        "round_frozen_usage": usage.to_dict(),
+        **details,
+    })
+
+
+def _promote_candidate(
+    state: CAHOState, decision: GateDecision, round_idx: int, repo_root: Path, work_dir: Path,
+    adv_pool: AdversarialPool, adv_samples: list[AdversarialSample],
+    clean_traces: Optional[dict[str, ExecutionTrace]], adv_traces: Optional[list[ExecutionTrace]],
+) -> dict[str, ExecutionTrace]:
+    if decision.chosen_commit_sha is None or clean_traces is None:
+        raise RuntimeError("accepted CAHO candidate has no commit or clean traces")
+    state.current_commit_sha = decision.chosen_commit_sha
+    state.current_harness_id = f"H_{round_idx}"
+    _adopt_l2b_traces(decision.l2b_dir, work_dir / "clean_anchors" / state.current_harness_id)
+    state.clean_loss = decision.clean_loss_after
+    state.clean_loss_k = max(1, int(decision.k_val))
+    state.adv_loss = decision.adv_loss_after
+    state.cost = decision.cost_after
+    if adv_traces is not None:
+        adv_pool.update_losses({
+            sample.adv_id: (trace.loss, trace.partial_loss)
+            for sample, trace in zip(adv_samples, adv_traces)
+            if trace.infra_error is None
+        })
+    # Persist accepted snapshot reference under refs/caho/<harness_id>
+    try:
+        git_ops.create_ref(repo_root, f"refs/caho/{work_dir.name}/{state.current_harness_id}", state.current_commit_sha)
+    except Exception:
+        pass
+    return clean_traces
 
 
 def _compute_bloat_signal(state: CAHOState) -> bool:
@@ -361,6 +414,79 @@ def _load_or_run_clean_traces(
         experiment=experiment,
     )
     return {tid: runs[0] for tid, runs in trials.items()}, usage
+
+
+def _prepare_training_baseline(
+    state: CAHOState, evaluator: AppWorldEvaluator, telemetry: TelemetryLogger, *,
+    train_ids: list[str], boot_k: int, work_dir: Path, repo_root: Path, base_sha: str,
+    scope: dict[str, Any], archive_enabled: bool, sampled: bool, require_valid: bool,
+) -> dict[str, ExecutionTrace]:
+    """Collect only the active parent's current cohort and retain matching H0 receipts."""
+    print(
+        f"[caho] bootstrapping clean anchor pool for {state.current_harness_id} "
+        f"({state.current_commit_sha[:12]}) on {len(train_ids)} tasks (K={boot_k}) …",
+        flush=True,
+    )
+    boot_trials, init_usage = _run_trials(
+        evaluator=evaluator,
+        commit_sha=state.current_commit_sha,
+        harness_id=state.current_harness_id,
+        task_ids=train_ids,
+        k=boot_k,
+        out_dir=work_dir / "clean_anchors" / state.current_harness_id,
+        experiment=f"clean_{state.current_harness_id}",
+    )
+    clean_traces = {tid: runs[0] for tid, runs in boot_trials.items() if runs}
+    telemetry.record_usage(frozen=init_usage)
+    if archive_enabled and (sampled or state.gsme_h0_outcomes is None):
+        h0_outcomes = state.gsme_h0_outcomes or {}
+        missing = [tid for tid in train_ids if tid not in h0_outcomes]
+        if missing:
+            h0_traces = clean_traces
+            if state.current_commit_sha != base_sha:
+                h0_traces, h0_usage = _load_or_run_clean_traces(
+                    evaluator=evaluator, commit_sha=base_sha, harness_id="H_0", task_ids=missing,
+                    out_dir=work_dir / "clean_anchors" / "H_0", experiment="clean_H_0",
+                )
+                telemetry.record_usage(frozen=h0_usage)
+            h0_outcomes.update({
+                tid: trace.success for tid, trace in h0_traces.items()
+                if tid in missing and trace.infra_error is None and trace.harness_violation is None
+            })
+        state.gsme_h0_outcomes = h0_outcomes
+    boot_flat = [tr for runs in boot_trials.values() for tr in runs]
+    valid_boot = [tr for tr in boot_flat if tr.infra_error is None]
+    if require_valid and not valid_boot:
+        raise RuntimeError("workbook baseline produced no valid trials; inspect the clean_anchors traces")
+    state.clean_loss = _mean_loss(valid_boot) if valid_boot else 1.0
+    state.cost = _mean_cost(valid_boot) if valid_boot else 0.0
+    if state.ref_cost_h0 <= 0:
+        state.ref_cost_h0 = max(1.0, state.cost)
+    if state.ref_code_loc_h0 <= 0 or state.current_code_loc <= 0:
+        if state.ref_code_loc_h0 <= 0:
+            with git_ops.worktree_at(repo_root, base_sha) as base_wt:
+                base_comp = audit_harness_complexity(base_wt, files=None, **scope)
+            state.ref_code_loc_h0 = int(base_comp["code_loc"])
+            state.ref_prompt_chars_h0 = int(base_comp["prompt_chars"])
+        if state.current_commit_sha == base_sha:
+            state.current_code_loc = state.ref_code_loc_h0
+            state.current_prompt_chars = state.ref_prompt_chars_h0
+        else:
+            with git_ops.worktree_at(repo_root, state.current_commit_sha) as cur_wt:
+                cur_comp = audit_harness_complexity(cur_wt, files=None, **scope)
+            state.current_code_loc = int(cur_comp["code_loc"])
+            state.current_prompt_chars = int(cur_comp["prompt_chars"])
+    state.clean_loss_k = boot_k
+    state.save()
+    boot_infra = sorted(tid for tid, runs in boot_trials.items() if any(tr.infra_error is not None for tr in runs))
+    print(
+        f"[caho] baseline {state.current_harness_id}: clean_acc={(1 - state.clean_loss) * 100:.1f}% "
+        f"(K={boot_k}, valid={len(valid_boot)}/{len(boot_flat)}, infra_excluded={len(boot_infra)}) "
+        f"mean_tokens={state.cost:.0f}"
+        + (f" infra={boot_infra}" if boot_infra else ""),
+        flush=True,
+    )
+    return clean_traces
 
 
 def _run_phase0_check(cfg: dict[str, Any], n_tasks: int) -> int:
@@ -424,6 +550,66 @@ def _run_phase0_check(cfg: dict[str, Any], n_tasks: int) -> int:
     return 0 if rate >= 0.99 else 1
 
 
+def _target_check_options(editor, evaluator, train_ids, work_dir, *, probability=None, fork_replay=True):
+    budget = editor.get("target_check_budget", 0)
+    if type(budget) is not int or budget < 0:
+        raise ValueError("editor.target_check_budget must be a nonnegative integer")
+    if not budget:
+        return {}
+    permitted_targets = frozenset(train_ids)
+    options = {"target_check_budget": budget, "target_check_log_dir": work_dir / "editor_target_checks"}
+    evaluate_paired = getattr(evaluator, "evaluate_paired_repair_target", None)
+    if probability is not None and evaluate_paired is not None:
+        from caho.runtime.paired_target import paired_check_timeout_s
+
+        first_look = TargetProbabilityConfig(
+            looks=(probability.looks[0],), advance_probability=probability.advance_probability,
+            reject_probability=probability.reject_probability,
+        )
+
+        def evaluate_bound_pairs(snapshot, target, output, candidate, activation_source, fork_step, deadline):
+            if target.task_id not in permitted_targets:
+                raise ValueError("editor target must be in this run's training split")
+            return evaluate_paired(snapshot, target, output, candidate, activation_source, fork_step, deadline,
+                                   config=first_look)
+
+        return {
+            **options, "evaluate_paired_target": evaluate_bound_pairs,
+            "target_check_timeout_s": paired_check_timeout_s(
+                first_look.looks[0], evaluator.server_pool.conc, evaluator.task_timeout_s + 15, replay=fork_replay,
+            ),
+        }
+
+    evaluate_repair_target = getattr(evaluator, "evaluate_repair_target", None)
+    if evaluate_repair_target is None:
+        raise ValueError("this dataset backend does not support editor target checks")
+
+    def evaluate_bound_target(snapshot, target, output, candidate, activation_source, fork_step_idx):
+        if target.task_id not in permitted_targets:
+            raise ValueError("editor target must be in this run's training split")
+        return evaluate_repair_target(snapshot, target, output, candidate, activation_source, fork_step_idx)
+
+    return {
+        **options,
+        "evaluate_target": evaluate_bound_target,
+        "target_diagnostics": getattr(evaluator, "repair_target_diagnostics", None),
+        "target_check_timeout_s": 2 * max(60, int(evaluator.task_timeout_s) + 45),
+    }
+
+
+def _target_probability_policy(hp: dict[str, Any]) -> TargetProbabilityConfig | None:
+    mode = hp.get("l1_target_mode", "probability")
+    if mode == "single_replay":
+        return None
+    if mode != "probability":
+        raise ValueError("caho.l1_target_mode must be probability or single_replay")
+    return TargetProbabilityConfig(
+        looks=tuple(hp.get("l1_target_looks", (3, 5, 9))),
+        advance_probability=float(hp.get("l1_target_advance_probability", 0.8)),
+        reject_probability=float(hp.get("l1_target_reject_probability", 0.2)),
+    )
+
+
 def run_caho(
     config_path: Path,
     *,
@@ -437,11 +623,15 @@ def run_caho(
     sub = cfg["subject"]
     ed = cfg["editor"]
     hp = cfg["caho"]
+    target_probability = _target_probability_policy(hp)
     gsme_limit = 0 if smoke else max(0, int(hp.get("recombinations_per_round", 1)))
     mechanism_slots = not smoke and bool(ed.get("mechanism_slots", True))
     target_limit = int(hp.get("repair_targets_per_round", 3))
     if target_limit < 1:
         raise ValueError("repair_targets_per_round must be positive")
+    max_round_attempts = 1 if smoke else hp.get("max_round_attempts", 3)
+    if type(max_round_attempts) is not int or max_round_attempts < 1:
+        raise ValueError("max_round_attempts must be a positive integer")
 
     work_dir = Path(cfg["work_dir"])
     if ablation != "none":
@@ -468,9 +658,16 @@ def run_caho(
     if smoke:
         train_ids = train_ids[:3]
         test_ids = []
+    training_pool = train_ids
+    sample_size = None if smoke else hp.get("round_sample_size")
+    sample_seed = hp.get("round_sample_seed", 0)
+    if sample_size is not None:
+        if type(sample_size) is not int or not 1 <= sample_size <= len(set(training_pool)):
+            raise ValueError("round_sample_size must fit the training split")
+        if type(sample_seed) is not int:
+            raise ValueError("round_sample_seed must be an integer")
 
-    default_port = sub.get("smoke_base_port", 8670) if smoke else sub.get("base_port", 0)
-    base_port = int(port_override if port_override is not None else default_port)
+    base_port = int(port_override if port_override is not None else (8670 if smoke else sub.get("base_port", 0)))
     conc = min(int(sub["conc"]), max(1, len(train_ids)))
     max_rounds = int(max_rounds_override if max_rounds_override is not None else (1 if smoke else hp["max_rounds"]))
 
@@ -486,15 +683,24 @@ def run_caho(
     )
 
     def meta_call_fn(messages: list[dict[str, str]]) -> str:
-        try:
-            return raw_meta_call_fn(messages)
-        except RuntimeError as exc:
-            if str(exc) != "raven provider returned empty content":
-                raise
-        # Retry an empty answer once so max-effort reasoning leaves room for JSON.
-        return raw_meta_call_fn([*messages, {
-            "role": "user", "content": "Be concise in your reasoning and output the required JSON object immediately.",
-        }])
+        last_err: Exception | None = None
+        for attempt in range(2):
+            try:
+                return raw_meta_call_fn(messages)
+            except RuntimeError as exc:
+                last_err = exc
+                if "empty content" not in str(exc).lower() or attempt == 1:
+                    break
+                # Retry once with an explicit brevity nudge so max-effort reasoning leaves room for JSON.
+                messages = [
+                    *messages,
+                    {
+                        "role": "user",
+                        "content": "Be concise in your reasoning and output the required JSON object immediately.",
+                    },
+                ]
+        print(f"[caho:meta] warning: meta_call_fn failed after retry ({last_err}); returning empty JSON", flush=True)
+        return "{}"
 
     # The repair editor runs as an unprivileged uid; its worktrees live under
     # the repo's .caho_sandbox (never inside the sealed work tree) and every
@@ -579,6 +785,9 @@ def run_caho(
             mechanism_slots=mechanism_slots,
             adaptive_slots=bool(ed.get("adaptive_slots", False)),
             privsep=privsep,
+            target_check_use_fork_replay=use_forking,
+            **_target_check_options(ed, evaluator, train_ids, work_dir,
+                                    probability=target_probability, fork_replay=use_forking),
             **scope, **({"workbook": True} if dataset is not None else {}),
         )
         gatekeeper = CAHOGatekeeper(
@@ -587,96 +796,72 @@ def run_caho(
             epsilon_clean=float(hp.get("epsilon_clean", 0.0)),
             r_clean_anchors=1 if smoke else int(hp.get("r_clean_anchors", 5)),
             l1_max_clean_regressions=int(hp.get("l1_max_clean_regressions", 1)),
+            l1_target_probability=target_probability,
             l2a_clean_subset=int(hp.get("l2a_clean_subset", 30)),
             l2a_mode=hp.get("l2a_mode", "all"),
             l2a_max_pass_drop=int(hp.get("l2a_max_pass_drop", 1)),
             l2b_k_val=int(hp.get("l2b_k_val", 1)),
             use_fork_replay=use_forking,
             rotate_screen_variants=mechanism_slots,
+            gsme_score_uses_h0_lift=sample_size is not None,
         )
         target_limit = min(target_limit, repairer.k_candidates)
         if repairer.adaptive_slots:
             target_limit = min(target_limit, 5)
 
-        # Phase 0 seed: collect clean checkpoint pool (resume-safe; preserves clean_loss_k on resume).
-        boot_k = state.clean_loss_k if state.current_round > 0 else 1
-        print(
-            f"[caho] bootstrapping clean anchor pool for {state.current_harness_id} "
-            f"({state.current_commit_sha[:12]}) on {len(train_ids)} tasks (K={boot_k}) …",
-            flush=True,
-        )
-        boot_trials, init_usage = _run_trials(
-            evaluator=evaluator,
-            commit_sha=state.current_commit_sha,
-            harness_id=state.current_harness_id,
-            task_ids=train_ids,
-            k=boot_k,
-            out_dir=work_dir / "clean_anchors" / state.current_harness_id,
-            experiment=f"clean_{state.current_harness_id}",
-        )
-        clean_traces = {tid: runs[0] for tid, runs in boot_trials.items() if runs}
-        telemetry.record_usage(frozen=init_usage)
-        if gsme_limit and state.gsme_h0_outcomes is None:
-            h0_traces = clean_traces
-            if state.current_commit_sha != base_sha:
-                h0_traces, h0_usage = _load_or_run_clean_traces(
-                    evaluator=evaluator, commit_sha=base_sha, harness_id="H_0", task_ids=train_ids,
-                    out_dir=work_dir / "clean_anchors" / "H_0", experiment="clean_H_0",
-                )
-                telemetry.record_usage(frozen=h0_usage)
-            state.gsme_h0_outcomes = {
-                tid: trace.success for tid, trace in h0_traces.items()
-                if trace.infra_error is None and trace.harness_violation is None
-            }
-        boot_flat = [tr for runs in boot_trials.values() for tr in runs]
-        valid_boot = [tr for tr in boot_flat if tr.infra_error is None]
-        if dataset is not None and not valid_boot:
-            raise RuntimeError("workbook baseline produced no valid trials; inspect the clean_anchors traces")
-        state.clean_loss = _mean_loss(valid_boot) if valid_boot else 1.0
-        state.cost = _mean_cost(valid_boot) if valid_boot else 0.0
-        if state.ref_cost_h0 <= 0:
-            state.ref_cost_h0 = max(1.0, state.cost)
-        if state.ref_code_loc_h0 <= 0 or state.current_code_loc <= 0:
-            if state.ref_code_loc_h0 <= 0:
-                with git_ops.worktree_at(repo_root, base_sha) as base_wt:
-                    base_comp = audit_harness_complexity(base_wt, files=None, **scope)
-                state.ref_code_loc_h0 = int(base_comp["code_loc"])
-                state.ref_prompt_chars_h0 = int(base_comp["prompt_chars"])
-            if state.current_commit_sha == base_sha:
-                state.current_code_loc = state.ref_code_loc_h0
-                state.current_prompt_chars = state.ref_prompt_chars_h0
-            else:
-                with git_ops.worktree_at(repo_root, state.current_commit_sha) as cur_wt:
-                    cur_comp = audit_harness_complexity(cur_wt, files=None, **scope)
-                state.current_code_loc = int(cur_comp["code_loc"])
-                state.current_prompt_chars = int(cur_comp["prompt_chars"])
-        state.save()
-        boot_infra = sorted(tid for tid, runs in boot_trials.items() if any(tr.infra_error is not None for tr in runs))
-        print(
-            f"[caho] baseline {state.current_harness_id}: clean_acc={(1 - state.clean_loss) * 100:.1f}% "
-            f"(K={boot_k}, valid={len(valid_boot)}/{len(boot_flat)}, infra_excluded={len(boot_infra)}) "
-            f"mean_tokens={state.cost:.0f}"
-            + (f" infra={boot_infra}" if boot_infra else ""),
-            flush=True,
-        )
+        def prepare_baseline(ids: list[str], k: int) -> dict[str, ExecutionTrace]:
+            return _prepare_training_baseline(
+                state, evaluator, telemetry, train_ids=ids, boot_k=k, work_dir=work_dir, repo_root=repo_root,
+                base_sha=base_sha, scope=scope, archive_enabled=bool(gsme_limit),
+                sampled=sample_size is not None, require_valid=dataset is not None,
+            )
+
+        prepared_round = None
+        if sample_size is None:
+            clean_traces = prepare_baseline(train_ids, state.clean_loss_k if state.current_round > 0 else 1)
 
         # Main Red/Blue evolution loop
-        for round_idx in range(state.current_round + 1, max_rounds + 1):
-            if coach_dir and not harness_control.begin(coach_dir, round_idx):
+        coach_round = None
+        while state.current_round < max_rounds:
+            round_idx = state.current_round + 1
+            attempt = state.failed_round_attempts + 1
+            if attempt > max_round_attempts:
+                print(
+                    f"[caho] round {round_idx} exhausted {state.failed_round_attempts} attempts; "
+                    f"retaining {state.current_harness_id} without advancing the round.",
+                    flush=True,
+                )
                 break
-            if coach_dir:
-                round_started = time.time()
-                previous_traces, previous_score = clean_traces.copy(), 1 - state.clean_loss
-            print(f"\n[caho] ===== ROUND {round_idx}/{max_rounds} (ablation={ablation}, H={state.current_harness_id}) =====", flush=True)
-            if hp.get("coach_directory"):
+            print(
+                f"\n[caho] ===== ROUND {round_idx}/{max_rounds} "
+                f"(attempt={attempt}, ablation={ablation}, H={state.current_harness_id}) =====",
+                flush=True,
+            )
+            if coach_dir and coach_round != round_idx:
+                if not harness_control.begin(coach_dir, round_idx):
+                    break
                 from raven.ops.harness_coach import round_input
 
-                settings = round_input(Path(hp["coach_directory"]), round_idx, hp.get("optimization_goal", ""))
+                coach_round = round_idx
+                first_coach_attempt = attempt
+                round_started = time.time()
+                settings = round_input(coach_dir, round_idx, hp.get("optimization_goal", ""))
                 repairer.user_requirements = "\n".join(filter(None, (settings["goal"], settings["direction"])))
             round_dir = work_dir / f"round_{round_idx:02d}"
-            round_dir.mkdir(parents=True, exist_ok=True)
+            attempt_dir = round_dir if attempt == 1 else round_dir / f"attempt_{attempt:02d}"
+            attempt_dir.mkdir(parents=True, exist_ok=True)
             round_frozen = TokenUsage()
 
+            if sample_size is not None and prepared_round != round_idx:
+                train_ids = pin_training_cohort(
+                    work_dir, round_idx, training_pool, sample_size, sample_seed, state.current_commit_sha,
+                )
+                print(f"[caho:cohort] round {round_idx}: {len(train_ids)}/{len(training_pool)} training tasks",
+                      flush=True)
+                clean_traces = prepare_baseline(train_ids, 1)
+                prepared_round = round_idx
+            if coach_dir and attempt == first_coach_attempt:
+                previous_traces, previous_score = clean_traces.copy(), 1 - state.clean_loss
             passing_ids, failing_ids, infra_ids = partition_clean_outcomes(train_ids, clean_traces)
             periodic_every = int(hp.get("periodic_k3_every", 5))
             effective_every = 0 if smoke else periodic_every
@@ -692,17 +877,19 @@ def run_caho(
 
             flips: list[tuple[AdversarialSample, ExecutionTrace]] = []
             red_stats: dict[str, Any] = {}
+            can_run_red = use_red_team and bool(passing_ids) and red_budget > 0
 
             # Inner Max: White-Box In-Manifold Red Team
-            if use_red_team and passing_ids:
+            if can_run_red:
                 flips, red_stats, red_usage = red_team.generate_and_attack(
                     round_idx=round_idx,
+                    round_attempt=attempt,
                     base_sha=base_sha,
                     commit_sha=state.current_commit_sha,
                     harness_id=state.current_harness_id,
                     passing_task_ids=passing_ids,
                     fragility_map=state.fragility_map,
-                    out_dir=round_dir / "red_team",
+                    out_dir=attempt_dir / "red_team",
                     passing_traces=clean_traces,
                     known_samples=tuple(adv_pool.samples),
                 )
@@ -722,8 +909,8 @@ def run_caho(
             if use_red_team and pool_needed > 0:
                 old_flips, replay_usage = recheck_pool_failures(
                     adv_pool, evaluator, parent_sha=state.current_commit_sha, harness_id=state.current_harness_id,
-                    covered=covered, limit=pool_needed, out_dir=round_dir / "pool_targets",
-                    training_ids=set(train_ids), round_idx=round_idx,
+                    covered=covered, limit=pool_needed, out_dir=attempt_dir / "pool_targets",
+                    training_ids=set(train_ids), round_idx=round_idx + attempt - 1,
                 )
                 round_frozen.add(replay_usage)
                 flips.extend(old_flips)
@@ -732,14 +919,21 @@ def run_caho(
                 attempts=state.repair_task_attempts,
             )
             if not failures:
-                if coach_dir:
+                telemetry.record_usage(frozen=round_frozen)
+                reason = "no verified failing training targets"
+                print(f"[caho] round {round_idx} attempt {attempt}: {reason}.", flush=True)
+                _record_rejected_attempt(
+                    state, telemetry, round_idx, attempt, round_frozen, reason=reason, red_team=red_stats,
+                )
+                if coach_dir and (not can_run_red or attempt == max_round_attempts):
                     harness_rounds.native_round(coach_dir, work_dir, round_idx, round_started, state,
                                                 previous_traces, {}, None, [], None, previous_score)
-                print("[caho] no verified failing training targets available; stopping early.", flush=True)
+                if can_run_red:
+                    continue
                 break
             targets = localize_targets(
                 failures, localizer=localizer if use_forking else None, parent_sha=state.current_commit_sha,
-                harness_id=state.current_harness_id, out_dir=round_dir / "counterfactual",
+                harness_id=state.current_harness_id, out_dir=attempt_dir / "counterfactual",
                 adaptive_slots=repairer.adaptive_slots, fragility_map=state.fragility_map,
             )
             state.failed_task_cursor += sum(target.hypothesis is None for target in targets)
@@ -755,53 +949,29 @@ def run_caho(
                 for tid in passing_ids[:6]
             ]
             bloat_signal = _compute_bloat_signal(state)
-            adv_list = list(adv_pool.samples)
+            if sample_size is None:
+                adv_list = list(adv_pool.samples)
+            else:
+                adv_list, adv_usage = pair_cohort_adversarials(
+                    adv_pool, evaluator, training_ids=set(train_ids), parent_sha=state.current_commit_sha,
+                    harness_id=state.current_harness_id, current_flips=flips, out_dir=round_dir / "adv_parent",
+                )
+                round_frozen.add(adv_usage)
+            h0_cohort = {
+                tid: state.gsme_h0_outcomes[tid] for tid in train_ids
+                if state.gsme_h0_outcomes and tid in state.gsme_h0_outcomes
+            } if gsme_limit else None
             donor_references = collect_donor_references(
                 state.gsme_archive, repo_root=repo_root, parent_sha=state.current_commit_sha,
                 clean_traces=clean_traces, adv_samples=adv_list,
                 **scope,
             ) if gsme_limit else {}
-            candidates = repairer.generate_for_targets(
-                round_idx=round_idx,
-                parent_sha=state.current_commit_sha,
-                targets=targets,
-                clean_anchor_summaries=clean_anchor_summaries,
-                work_tmp_dir=repair_root / f"round_{round_idx:02d}",
-                bloat_signal=bloat_signal,
-                recombination_donors=donor_references,
-                recombinations_per_round=gsme_limit,
-            )
-            print(
-                "[caho:repair] candidates: "
-                + ", ".join(f"{c.candidate_id}(l0={c.l0_passed}, files={len(c.changed_files)})" for c in candidates),
-                flush=True,
-            )
-
             # Update baseline adv_loss over current D_adv before gating
             state.adv_loss = (
                 sum(s.last_loss for s in adv_list) / len(adv_list) if adv_list else 0.0
             )
-            l1_targets = {
-                cand.candidate_id: (by_key[cand.target_key].trace, by_key[cand.target_key].cf)
-                for cand in candidates if cand.target_key is not None
-            }
-            if donor_references:
-                donor_targets, gsme_usage = resolve_recombination_targets(
-                    candidates, donor_references, parent_sha=state.current_commit_sha,
-                    parent_id=state.current_harness_id,
-                    clean_traces=clean_traces, adv_samples=adv_list, cf=primary.cf, evaluator=evaluator,
-                    out_dir=round_dir / "gsme",
-                )
-                l1_targets.update(donor_targets)
-                round_frozen.add(gsme_usage)
-                for candidate in candidates:
-                    if candidate.recombination_of:
-                        print(f"[caho:gsme] {candidate.candidate_id} from {candidate.archive_cell}", flush=True)
-
-            # Outer Min Step 3: Four-stage Gatekeeper (L0 -> L1 -> L2a -> L2b)
-            decision, new_clean_map, new_adv_traces = gatekeeper.evaluate_and_decide(
+            gate_session = gatekeeper.create_streaming_session(
                 round_idx=round_idx,
-                candidates=candidates,
                 failing_trace=primary.trace,
                 cf=primary.cf,
                 clean_task_ids=train_ids,
@@ -810,13 +980,60 @@ def run_caho(
                 baseline_clean_loss=state.clean_loss,
                 baseline_adv_loss=state.adv_loss,
                 baseline_cost=state.cost,
-                out_dir=round_dir / "gatekeeper",
+                out_dir=attempt_dir / "gatekeeper",
                 baseline_commit_sha=state.current_commit_sha,
                 k_val=round_k,
                 baseline_trials_dir=work_dir / "clean_anchors" / state.current_harness_id,
-                l1_target_overrides=l1_targets,
-                gsme_h0_outcomes=state.gsme_h0_outcomes if gsme_limit else None,
+                gsme_h0_outcomes=h0_cohort,
+                max_gate_workers=max(1, min(len(targets) + gsme_limit, int(hp.get("max_streaming_gate_workers", 2)))),
             )
+            submitted_ids: set[str] = set()
+
+            def _on_candidate(cand: Any) -> None:
+                submitted_ids.add(cand.candidate_id)
+                cand_overrides: dict[str, tuple[Any, Any]] = {}
+                if cand.target_key is not None:
+                    cand_overrides[cand.candidate_id] = (by_key[cand.target_key].trace, by_key[cand.target_key].cf)
+                elif donor_references and cand.recombination_of:
+                    donor_targets, gsme_usage = resolve_recombination_targets(
+                        [cand], donor_references, parent_sha=state.current_commit_sha,
+                        parent_id=state.current_harness_id,
+                        clean_traces=clean_traces, adv_samples=adv_list, cf=primary.cf, evaluator=evaluator,
+                        out_dir=attempt_dir / "gsme",
+                    )
+                    cand_overrides.update(donor_targets)
+                    round_frozen.add(gsme_usage)
+                if cand.recombination_of:
+                    print(f"[caho:gsme] {cand.candidate_id} from {cand.archive_cell}", flush=True)
+                gate_session.submit(cand, target_overrides=cand_overrides)
+
+            try:
+                candidates = repairer.generate_for_targets(
+                    round_idx=round_idx,
+                    round_attempt=attempt,
+                    parent_sha=state.current_commit_sha,
+                    targets=targets,
+                    clean_anchor_summaries=clean_anchor_summaries,
+                    work_tmp_dir=repair_root / f"round_{round_idx:02d}",
+                    bloat_signal=bloat_signal,
+                    recombination_donors=donor_references,
+                    recombinations_per_round=gsme_limit,
+                    on_candidate=_on_candidate,
+                )
+                for cand in candidates:
+                    if cand.candidate_id not in submitted_ids:
+                        _on_candidate(cand)
+            except BaseException:
+                gate_session.close()
+                raise
+            print(
+                "[caho:repair] candidates: "
+                + ", ".join(f"{c.candidate_id}(l0={c.l0_passed}, files={len(c.changed_files)})" for c in candidates),
+                flush=True,
+            )
+
+            # Outer Min Step 3: Four-stage Gatekeeper (L0 -> L1 -> L2a -> L2b)
+            decision, new_clean_map, new_adv_traces = gate_session.finalize(candidates)
             round_frozen.add(decision.frozen_usage)
             telemetry.record_usage(frozen=round_frozen)
             if decision.l2b_results:
@@ -832,40 +1049,36 @@ def run_caho(
                     candidates=candidates, decision=decision, round_idx=round_idx,
                     target_module=primary.cf.target_module, target_key=primary.key,
                 )
+            record_repair_feedback(state.fragility_map, by_key, candidates, decision, round_idx)
+            if not decision.accepted:
+                _record_rejected_attempt(
+                    state, telemetry, round_idx, attempt, round_frozen,
+                    reason=decision.reason, red_team=red_stats, gate=decision.to_dict(),
+                    candidates=[
+                        {"candidate_id": cand.candidate_id, "target_key": cand.target_key,
+                         "l0": cand.l0_passed, "l0_reason": cand.l0_reason}
+                        for cand in candidates
+                    ],
+                )
+                if coach_dir and attempt == max_round_attempts:
+                    harness_rounds.native_round(coach_dir, work_dir, round_idx, round_started, state,
+                                                previous_traces, clean_traces, decision, candidates,
+                                                None, previous_score)
+                continue
 
             # Outer Min Step 4: State Refresh
-            if decision.accepted and decision.chosen_commit_sha and new_clean_map is not None:
-                state.current_commit_sha = decision.chosen_commit_sha
-                state.current_harness_id = f"H_{round_idx}"
-                _adopt_l2b_traces(decision.l2b_dir, work_dir / "clean_anchors" / state.current_harness_id)
-                state.clean_loss = decision.clean_loss_after
-                state.clean_loss_k = max(1, int(decision.k_val))
-                state.adv_loss = decision.adv_loss_after
-                state.cost = decision.cost_after
-                clean_traces = new_clean_map
-                if new_adv_traces is not None:
-                    adv_pool.update_losses(
-                        {
-                            sample.adv_id: (tr.loss, tr.partial_loss)
-                            for sample, tr in zip(adv_list, new_adv_traces)
-                            if tr.infra_error is None
-                        }
-                    )
-                # Persist accepted snapshot reference under refs/caho/<harness_id>
-                try:
-                    git_ops.create_ref(repo_root, f"refs/caho/{work_dir.name}/{state.current_harness_id}", state.current_commit_sha)
-                except Exception:
-                    pass
-            record_repair_feedback(state.fragility_map, by_key, candidates, decision, round_idx)
+            clean_traces = _promote_candidate(
+                state, decision, round_idx, repo_root, work_dir, adv_pool, adv_list,
+                new_clean_map, new_adv_traces,
+            )
 
             # Structural complexity audit on current commit
             changed_since_h0 = diff_changed_mutable_files(repo_root, base_sha, state.current_commit_sha, **scope)
             with git_ops.worktree_at(repo_root, state.current_commit_sha) as wt:
                 complexity = audit_harness_complexity(wt, files=changed_since_h0 or None, **scope)
-                if decision.accepted:
-                    core_complexity = audit_harness_complexity(wt, files=None, **scope)
-                    state.current_code_loc = int(core_complexity["code_loc"])
-                    state.current_prompt_chars = int(core_complexity["prompt_chars"])
+                core_complexity = audit_harness_complexity(wt, files=None, **scope)
+                state.current_code_loc = int(core_complexity["code_loc"])
+                state.current_prompt_chars = int(core_complexity["prompt_chars"])
 
             # Periodic blind test evaluation on dev.txt (every 5 rounds or final round; NEVER fed back).
             blind_test_acc: Optional[float] = None
@@ -897,20 +1110,24 @@ def run_caho(
                 )
 
             state.current_round = round_idx
+            state.failed_round_attempts = 0
             state.save()
 
             telemetry.log_event(
                 "round_summary",
                 {
                     "round": round_idx,
+                    "attempt": attempt,
                     "ablation": ablation,
                     "harness_id": state.current_harness_id,
                     "commit_sha": state.current_commit_sha,
                     "val_acc": round(1.0 - state.clean_loss, 4),
-                    "adv_acc": round(1.0 - state.adv_loss, 4) if adv_pool.samples else None,
+                    "adv_acc": round(1.0 - state.adv_loss, 4) if adv_list else None,
                     "test_acc": blind_test_acc,
                     "val_test_gap": round((1.0 - state.clean_loss) - blind_test_acc, 4) if blind_test_acc is not None else None,
                     "l2b_k": round_k,
+                    "training_count": len(train_ids),
+                    "training_pool_count": len(training_pool),
                     "clean_infra_tasks": infra_ids,
                     "blind_infra_tasks": blind_infra,
                     "red_team": red_stats,
@@ -930,7 +1147,7 @@ def run_caho(
                     "gsme": {
                         "archive_cells": len(state.gsme_archive.cells),
                         "available_donors": len(donor_references),
-                        "h0_cohort_size": len(state.gsme_h0_outcomes or {}),
+                        "h0_cohort_size": len(h0_cohort or {}),
                         "candidates": [
                             {"candidate_id": c.candidate_id, "donor_sha": c.recombination_of, "cell": c.archive_cell}
                             for c in candidates if c.recombination_of

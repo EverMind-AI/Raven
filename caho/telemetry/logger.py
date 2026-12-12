@@ -35,7 +35,7 @@ class TelemetryLogger:
                 rec = json.loads(line)
             except ValueError:
                 continue
-            if rec.get("event") == "round_summary":
+            if rec.get("event") in ("round_summary", "round_attempt_rejected"):
                 if fu := rec.get("cumulative_frozen_usage"):
                     self.cumulative_frozen = TokenUsage.from_dict(fu)
                 if mu := rec.get("cumulative_meta_usage"):

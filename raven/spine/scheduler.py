@@ -209,10 +209,7 @@ class Lane:
         self._worker: asyncio.Task | None = None
         self._run_task: asyncio.Task | None = None
         self._running_fut: asyncio.Future | None = None
-        # The running turn's id, set and cleared with ``_running_fut``: a caller
-        # that names a turn (turn.cancel's ``turn_id``) has nothing else to
-        # match against, since the request itself lives only in the task.
-        self._running_turn_id: str | None = None
+        self._running_request: TurnRequest | None = None
         self._idle_since: float | None = None  # set when the worker drains; the reaper's clock
         # Whether the running turn's payload has already emitted its own terminal
         # event. Deliberately not "did the payload start": a cancel can land while
@@ -344,9 +341,19 @@ class Lane:
         cancelled, else None -- idle, or between the task ending and the worker
         resolving it, when a cancel could only arrive after the answer.
         """
-        if self._running_fut is None or self._run_task is None or self._run_task.done():
+        req = self._running_request
+        if req is None or self._running_fut is None or self._run_task is None or self._run_task.done():
             return None
-        return self._running_turn_id or "", self._running_fut
+        return req.turn_id or "", self._running_fut
+
+    def running_session_key(self) -> str | None:
+        """The original session key of the running turn, lane suffix undone."""
+        req = self._running_request
+        return session_key_for(req) if req is not None else None
+
+    def queued_session_keys(self) -> set[str]:
+        """Session keys of the turns waiting in this lane's queue."""
+        return {session_key_for(req) for req, _fut in self._pending}
 
     def busy(self) -> bool:
         """Whether a turn is still to run here: the running one while it can
@@ -398,7 +405,7 @@ class Lane:
         while self._pending:
             req, fut = self._pending.popleft()
             self._running_fut = fut
-            self._running_turn_id = req.turn_id
+            self._running_request = req
             # Create the task synchronously (no await before this) so the turn is
             # cancel-visible via _run_task the moment it leaves the queue. Which is
             # also why the flag is armed here: from this line until the payload's
@@ -479,7 +486,7 @@ class Lane:
                     self._enqueue(inject_req, inject_fut)
                 self._run_task = None
                 self._running_fut = None
-                self._running_turn_id = None
+                self._running_request = None
         # Idle exit: stamp the reaper's silence clock, with no await between the
         # queue check and return — a submit racing the exit must not be lost
         # (lost-wakeup), and the same gap keeps the stamp atomic against submit
@@ -759,6 +766,15 @@ class Scheduler:
         """
         lane = self._lanes.get(conversation_id)
         return lane is not None and lane.running_future() is not None
+
+    def has_session_inflight(self, session_key: str) -> bool:
+        """True if any lane of this session holds a turn: running, or queued and
+        not yet started by its worker, which lags a submit by one loop tick.
+        """
+        return any(
+            lane.running_session_key() == session_key or session_key in lane.queued_session_keys()
+            for lane in self._lanes.values()
+        )
 
     def is_busy(self, conversation_id: str) -> bool:
         """True while a conversation's lane still has a turn to run: one running,

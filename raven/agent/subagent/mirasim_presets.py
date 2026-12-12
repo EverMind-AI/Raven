@@ -1,9 +1,9 @@
-"""Presets for the agents Mirasim runs, one row per agent, each reached through Raven's own shim.
+"""Presets for the agents Mira runs, one row per agent, each reached through Raven's own shim.
 
-Mirasim (https://mirasim.ai) launches third-party coding agents on the accounts
-and model routes its user configured, from the Mirasim host running on the
-machine. A row here is that agent as Mirasim runs it -- its model menu is
-Mirasim's for that agent, the platform's models and the user's own keys beside
+Mira (https://mira.pro) launches third-party coding agents on the accounts
+and model routes its user configured, from the Mira host running on the
+machine. A row here is that agent as Mira runs it -- its model menu is
+Mira's for that agent, the platform's models and the user's own keys beside
 the agent's own -- which is a different agent to delegate to than the same
 agent's own row in :mod:`raven.agent.subagent.presets`, launched on its own login.
 That is why the two coexist: not two transports for one install, which the preset
@@ -20,7 +20,7 @@ Measured 2026-10-12 against Mirasim 0.0.465, which listed these nine as
 installed, beside ``echo``: a stub that answers with its prompt, which is not an
 agent to delegate to. The labels are the ones it reports -- 0.0.537's host lists
 the same nine under the same labels, plus OpenCode, which Raven already offers
-on its own -- so a row reads the way the agent does in Mirasim.
+on its own -- so a row reads the way the agent does in Mira.
 """
 
 from __future__ import annotations
@@ -52,21 +52,21 @@ MIRASIM_AGENTS: dict[str, tuple[str, str, str]] = {
     "mirasim_pi": ("pi", "Pi", "A coding agent CLI with read, bash, edit and write tools"),
     "mirasim_zcode": ("zcode", "ZCode CLI", "Z.ai's ZCode coding agent"),
 }
-"""Preset key -> (Mirasim agent id, Mirasim's label for it, what it is)."""
+"""Preset key -> (Mira agent id, Mira's label for it, what it is)."""
 
 MIRASIM_SHIM_PRESETS = frozenset(MIRASIM_AGENTS)
 
 MIRASIM_EXECUTABLE = "mirasim"
-"""Mirasim's CLI, as it is named on a PATH the owner put it on; the adapter never runs it (see :func:`presence`)."""
-MIRASIM_INSTALL_HINT = "the Mirasim app from https://mirasim.ai/download"
+"""Mira's CLI, as it is named on a PATH the owner put it on; the adapter never runs it (see :func:`presence`)."""
+MIRASIM_INSTALL_HINT = "the Mira app from https://mira.pro/download"
 
 
 def _row(key: str, agent: str, label: str, what: str) -> dict[str, Any]:
     return {
-        "name": f"{label}-Mirasim",
+        "name": f"{label}-Mira",
         "preset": key,
         "kind": "acp",
-        "description": f"{what}, run through Mirasim.",
+        "description": f"{what}, run through Mira.",
         "command": f"{{PYTHON}} -P -m raven.acp.mirasim --agent {agent}",
         # The first session waits on the host listing its agents, which it
         # answers progressively: measured at about two seconds, with the rows
@@ -78,7 +78,7 @@ def _row(key: str, agent: str, label: str, what: str) -> dict[str, Any]:
         # is refused by the adapter, saying why, rather than timed out as an
         # agent that hung.
         "readyTimeoutMs": 150000,
-        # The Mirasim host takes no MCP servers for one session, so nothing
+        # The Mira host takes no MCP servers for one session, so nothing
         # handed over could reach the agent. False is the one declaration that
         # withholds them and also tells the roster none arrive, so a DAG node's
         # `mcps` is reported as ignored rather than assumed. The withheld note,
@@ -91,11 +91,12 @@ def _row(key: str, agent: str, label: str, what: str) -> dict[str, Any]:
 MIRASIM_PRESETS: dict[str, dict[str, Any]] = {
     key: _row(key, agent, label, what) for key, (agent, label, what) in MIRASIM_AGENTS.items()
 }
+MIRASIM_LEGACY_NAMES = {key: f"{label}-Mirasim" for key, (_, label, _) in MIRASIM_AGENTS.items()}
 
 INSTALLED_QUERY = "{PYTHON} -P -m raven.acp.mirasim --installed"
 
 INSTALLED_NO_HOST_EXIT = 3
-"""The exit status of ``--installed`` when no Mirasim host could be reached to ask."""
+"""The exit status of ``--installed`` when no Mira host could be reached to ask."""
 
 HOST_ENV = "RAVEN_MIRASIM_HOST"
 HOST_ENV_KEYS = (HOST_ENV, "MIRASIM_HOME")
@@ -122,18 +123,18 @@ TOKEN_FILE = re.compile(r"local-([1-9][0-9]{0,4})\.token")
 """The name a host gives the file it writes its token in, under ``run/``, after the port it bound."""
 
 LAUNCHER = ("bin", "mirasim")
-"""Where Mirasim writes its CLI under its state directory, at every start of its host.
+"""Where Mira writes its CLI under its state directory, at every start of its host.
 
 It puts that directory on no PATH (measured on macOS against 0.0.571 to 0.0.585: nothing in the shell rc
 files, nothing under ``/etc/paths.d``, no command of its own that would), so the launcher is the sign that
-Mirasim is installed when no host is up, and ``mirasim`` on the login shell's PATH is one the owner made."""
+Mira is installed when no host is up, and ``mirasim`` on the login shell's PATH is one the owner made."""
 
 LAUNCHER_SUFFIXES = ("", ".cmd", ".exe")
 """The names the launcher may go by: bare on POSIX, and with the extension a Windows command carries."""
 
 REMOTE_SERVERS = ("servers",)
 REMOTE_START = ("current", "start.sh")
-"""What a Mirasim server installed on this machine over ssh leaves under :func:`remote_root` while it is
+"""What a Mira server installed on this machine over ssh leaves under :func:`remote_root` while it is
 installed: the versions delivered, and the start script of the one in use. The desktop client that
 delivers it (read off its 0.0.587 bundle) runs the server from there, keeps ``run/server.pid``,
 ``run/server.sock`` and ``run/server.version`` while it is up, and removes those three when it stops it;
@@ -142,24 +143,39 @@ a server that is killed, or loses its machine to a reboot, leaves them behind.""
 Presence = Literal["running", "installed", "absent"]
 
 
+def holds_legacy_name(name: str, preset: str | None, key: str) -> bool:
+    """Whether a row under ``name`` and ``preset`` holds ``key``'s old shipped name.
+
+    A hand-written row may carry the old name and no ``preset`` at all; a row
+    under that name with another preset is a different agent, and this answers
+    no for it. The roster withholds a preset by this rule, and the boot's
+    capability backfill skips one by the same rule, so a name alone never
+    settles whether a row is that preset.
+    """
+    legacy = MIRASIM_LEGACY_NAMES.get(key)
+    if legacy is None or preset not in (None, key):
+        return False
+    return name == legacy
+
+
 def mirasim_home(env: Mapping[str, str]) -> Path:
-    """Mirasim's state directory as the adapter reads it: ``MIRASIM_HOME``, else ``~/.mirasim``."""
+    """Mira's state directory as the adapter reads it: ``MIRASIM_HOME``, else ``~/.mirasim``."""
     named = env.get("MIRASIM_HOME", "").strip()
     return Path(named).expanduser() if named else Path.home() / ".mirasim"
 
 
 def remote_root() -> Path:
-    """Where Mirasim's desktop client installs and runs its server on a machine it reaches over ssh."""
+    """Where Mira's desktop client installs and runs its server on a machine it reaches over ssh."""
     return Path.home() / ".mirasim-remote"
 
 
 def remote_socket() -> Path:
-    """Where the host Mirasim runs on a machine it reaches over ssh listens, as the adapter looks for it."""
+    """Where the host Mira runs on a machine it reaches over ssh listens, as the adapter looks for it."""
     return remote_root() / "run" / "server.sock"
 
 
 def remote_install() -> Path | None:
-    """A sign that a Mirasim server was installed on this machine over ssh, or ``None``.
+    """A sign that a Mira server was installed on this machine over ssh, or ``None``.
 
     The start script of the server in use, else a delivered version, else what a server that died left
     under ``run/`` (:data:`REMOTE_START`, :data:`REMOTE_SERVERS`); none of it is a host to reach.
@@ -178,7 +194,7 @@ def remote_install() -> Path | None:
 
 
 def launcher(home: Path) -> Path | None:
-    """The CLI Mirasim wrote under ``home``, by whichever name this platform gives it, or ``None``."""
+    """The CLI Mira wrote under ``home``, by whichever name this platform gives it, or ``None``."""
     base = home.joinpath(*LAUNCHER)
     for suffix in LAUNCHER_SUFFIXES:
         candidate = base.with_name(base.name + suffix)
@@ -237,7 +253,7 @@ def _answers(sock: Path) -> bool:
     """Whether a host answers at the unix socket ``sock``: a bounded connect, as :func:`_listening` for the port.
 
     The file alone cannot say here either: a server that is killed, or loses its machine to a reboot,
-    leaves its socket on disk, and Mirasim's own start script treats that as the ordinary case -- it
+    leaves its socket on disk, and Mira's own start script treats that as the ordinary case -- it
     removes the socket before every start and counts the server running only with its pid alive beside
     one. So the file is evidence of an install, and only a connect that is accepted is a host.
     """
@@ -254,12 +270,12 @@ def _answers(sock: Path) -> bool:
 
 
 def presence(env: Mapping[str, str], *, path: str | None) -> tuple[Presence, str]:
-    """Whether Mirasim is on this computer, as the adapter would find its host, and where.
+    """Whether Mira is on this computer, as the adapter would find its host, and where.
 
     ``running`` when there is a host to reach, in the order the adapter looks: one named in
-    ``RAVEN_MIRASIM_HOST``, the socket of a server Mirasim runs here over ssh when it answers, or the
+    ``RAVEN_MIRASIM_HOST``, the socket of a server Mira runs here over ssh when it answers, or the
     first port with its token written that something listens on (:func:`token_ports`). ``installed``
-    when Mirasim is here but no host is up: the launcher under its home, ``mirasim`` on ``path`` (the
+    when Mira is here but no host is up: the launcher under its home, ``mirasim`` on ``path`` (the
     login shell's PATH), a server installed over ssh, or token files nothing answers behind. ``absent``
     otherwise.
     The adapter itself runs no executable, so none is asked after: what a row needs is the host, and what
@@ -289,10 +305,10 @@ def presence(env: Mapping[str, str], *, path: str | None) -> tuple[Presence, str
 
 
 async def installed_agents(*, path: str | None) -> frozenset[str] | None:
-    """The agents Mirasim has installed, asked once through the adapter; ``None`` when it could not say.
+    """The agents Mira has installed, asked once through the adapter; ``None`` when it could not say.
 
     Asked before the boot handshakes the presets nobody has connected yet. One
-    whose agent Mirasim lacks refuses its session, the boot keeps no preset's
+    whose agent Mira lacks refuses its session, the boot keeps no preset's
     failure, and so it was handshaken again at every start for nothing. With no
     host running at all, none is installed as far as a handshake could tell --
     each would fail on that same missing host -- so the answer is empty. A host
@@ -318,20 +334,20 @@ async def installed_agents(*, path: str | None) -> frozenset[str] | None:
             env=env,
         )
     except OSError as exc:
-        logger.debug("Mirasim was not asked which agents it has: {}", exc)
+        logger.debug("Mira was not asked which agents it has: {}", exc)
         return None
     try:
         out, err = await asyncio.wait_for(proc.communicate(), INSTALLED_TIMEOUT_S)
     except TimeoutError:
         proc.kill()
         await proc.wait()
-        logger.debug("Mirasim did not say which agents it has within {:.0f}s", INSTALLED_TIMEOUT_S)
+        logger.debug("Mira did not say which agents it has within {:.0f}s", INSTALLED_TIMEOUT_S)
         return None
     if proc.returncode == INSTALLED_NO_HOST_EXIT:
-        logger.debug("Mirasim lists no agents: {}", err.decode("utf-8", "replace").strip())
+        logger.debug("Mira lists no agents: {}", err.decode("utf-8", "replace").strip())
         return frozenset()
     if proc.returncode != 0:
-        logger.debug("Mirasim did not say which agents it has: {}", err.decode("utf-8", "replace").strip())
+        logger.debug("Mira did not say which agents it has: {}", err.decode("utf-8", "replace").strip())
         return None
     try:
         listed = json.loads(out)
@@ -352,12 +368,14 @@ __all__ = [
     "MIRASIM_AGENTS",
     "MIRASIM_EXECUTABLE",
     "MIRASIM_INSTALL_HINT",
+    "MIRASIM_LEGACY_NAMES",
     "MIRASIM_PRESETS",
     "MIRASIM_SHIM_PRESETS",
     "REMOTE_SERVERS",
     "REMOTE_START",
     "SERVE_PORT",
     "TOKEN_FILE",
+    "holds_legacy_name",
     "installed_agents",
     "launcher",
     "mirasim_home",

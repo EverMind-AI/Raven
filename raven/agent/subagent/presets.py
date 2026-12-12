@@ -65,12 +65,12 @@ well (:data:`SHIM_REQUIRED_EXECUTABLES`), so a machine without ``pi`` reads Pi a
 absent rather than as connectable. :data:`SHIM_LAUNCHED_PRESETS` is that split,
 declared; a test holds every command to it.
 
-One shim is not fetched at all, because Raven ships it: the agents Mirasim runs
+One shim is not fetched at all, because Raven ships it: the agents Mira runs
 (:mod:`raven.agent.subagent.mirasim_presets`) are reached through
 :mod:`raven.acp.mirasim`, launched on Raven's own interpreter, so its version is
 Raven's and there is nothing to pin (:data:`BUNDLED_SHIM_PRESETS`). Those rows
 are the one place an agent has a second preset. That is not a second transport
-for one install: a Mirasim row is the agent as Mirasim runs it, on Mirasim's
+for one install: a Mira row is the agent as Mira runs it, on Mira's
 accounts and model routes, which is a different thing to delegate to and to pay
 for than the same agent on its own login.
 
@@ -185,11 +185,11 @@ executable as well, so a machine without it reports the row absent with the
 install beside it, instead of offering a connect that fails a minute later
 inside the adapter with the same sentence. Listed only where the shim really
 does reach for a local install: ``pi-acp`` launches ``pi`` and fails with
-"executable not found" without it. A Mirasim row is not here: its adapter runs
-no executable, it reaches the Mirasim host running on the machine, and Mirasim
+"executable not found" without it. A Mira row is not here: its adapter runs
+no executable, it reaches the Mira host running on the machine, and Mira
 puts its own CLI on no PATH -- so ``_probe_acp`` asks
 :func:`raven.agent.subagent.mirasim_presets.presence` after the host, or the
-launcher under Mirasim's home, instead. The
+launcher under Mira's home, instead. The
 other two shims bring their agent along -- ``codex-acp`` ships it as its own binary, and ``claude-agent-acp``
 runs the CLI its ``@anthropic-ai/claude-agent-sdk`` pin carries as a
 per-platform optional dependency (read from the 0.66.0, 0.79.0, 0.81.1, 0.94.0,
@@ -337,6 +337,10 @@ THIRD_PARTY_SUBAGENT_PRESETS: dict[str, dict[str, Any]] = {
     **MIRASIM_PRESETS,
 }
 
+THIRD_PARTY_SUBAGENT_PRESET_ALIASES: dict[str, tuple[str, ...]] = {
+    "kiro": ("Kiro CLI",),
+}
+
 
 def _launchable(entry: dict[str, Any]) -> dict[str, Any]:
     """``entry`` with this install's interpreter written into a bundled shim's command.
@@ -377,6 +381,27 @@ def _normalized(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def third_party_subagent_presets() -> list[dict[str, Any]]:
     """Return all built-in third-party subagent presets as wire-shaped config dicts."""
     return _normalized(list(THIRD_PARTY_SUBAGENT_PRESETS.values()))
+
+
+def preset_key_for(asked: Any) -> Any:
+    """The key of the preset a caller named, by key, display name or a former name.
+
+    One resolution for every selector path -- the add, the duplicate guard, the
+    Test and cancel lookups, the roster and the background verification -- so a
+    selector that still spells a preset's former display name addresses the
+    preset it renamed from. A name no preset answers to is returned unchanged,
+    and the caller refuses it as unknown the way it already did.
+    """
+    if not isinstance(asked, str) or asked in THIRD_PARTY_SUBAGENT_PRESETS:
+        return asked
+    wanted = asked.strip().lower()
+    for key, preset in THIRD_PARTY_SUBAGENT_PRESETS.items():
+        if wanted in (key.lower(), str(preset.get("name") or "").lower()):
+            return key
+    for key, aliases in THIRD_PARTY_SUBAGENT_PRESET_ALIASES.items():
+        if any(wanted == alias.lower() for alias in aliases):
+            return key
+    return asked
 
 
 def third_party_subagent_preset(name: str) -> dict[str, Any]:
@@ -951,8 +976,10 @@ __all__ = [
     "VersionFloor",
     "install_hint_for",
     "lendable_keys",
+    "preset_key_for",
     "shim_requirement_for",
     "sign_in_hint_for",
+    "THIRD_PARTY_SUBAGENT_PRESET_ALIASES",
     "THIRD_PARTY_SUBAGENT_PRESETS",
     "session_mcp_for",
     "third_party_subagent_presets",

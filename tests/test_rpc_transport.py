@@ -233,6 +233,24 @@ async def test_a_nonce_signs_in_once_and_only_once(gateway_client) -> None:
     assert second.status == 403, "a redeemed nonce must not sign anyone in a second time"
 
 
+async def test_developer_nonce_requires_the_launch_proof(gateway_client) -> None:
+    from hmac import digest
+
+    from raven.rpc.transports.ws import dev_proof_key
+
+    gateway, client = gateway_client
+    instance = "a" * 32
+    minted = await client.post(
+        "/auth/nonce", headers={"X-Raven-Token": gateway.session_token, "X-Raven-Dev-Instance": instance}
+    )
+    assert minted.status == 200
+    body = {"nonce": (await minted.json())["nonce"]}
+    assert (await client.post("/auth/exchange", json=body)).status == 403
+    proof = digest(dev_proof_key(gateway.session_token), f"x:{instance}".encode(), "sha256").hex()
+    assert (await client.post("/auth/exchange", json=body, headers={"X-Raven-Dev-Exchange": proof})).status == 200
+    assert (await client.post("/auth/exchange", json=body, headers={"X-Raven-Dev-Exchange": proof})).status == 403
+
+
 async def test_an_expired_nonce_is_refused(gateway_client, monkeypatch: pytest.MonkeyPatch) -> None:
     """An unredeemed nonce is a live credential; it must not stay live forever.
 
@@ -1173,6 +1191,7 @@ async def test_the_app_sweeps_import_staging_and_stops_the_runner(tmp_path, monk
 
 def test_harness_proxy_cookie_uses_published_port(monkeypatch):
     from aiohttp.test_utils import make_mocked_request
+
     from raven.rpc.transports.ws import WsGateway, cookie_name
 
     monkeypatch.setenv("RAVEN_WEB_SIGNIN_METHOD", "harness-compose")
@@ -1182,3 +1201,129 @@ def test_harness_proxy_cookie_uses_published_port(monkeypatch):
         gateway = WsGateway()
         gateway.port = 18792
         assert gateway._cookie_name(proxied) == cookie_name(published)
+
+
+async def test_disconnecting_mid_large_response_leaves_no_unretrieved_task_exception(
+    gateway_client, monkeypatch
+) -> None:
+    """Client disconnect during a >4 KiB WS response must not leak an unretrieved
+    aiohttp writer task exception (`ClientConnectionResetError: Cannot write to closing transport`)."""
+    import asyncio
+    import gc
+
+    from aiohttp.web_protocol import RequestHandler
+
+    from raven.rpc.dispatcher import Dispatcher
+
+    gateway, client = gateway_client
+    gateway.dispatcher = Dispatcher()
+    big_payload = "x" * 65_536
+
+    async def large_response(_params: dict) -> dict[str, str]:
+        return {"blob": big_payload}
+
+    gateway.dispatcher.register("test.large_response", large_response)
+    in_flight = asyncio.Event()
+    interrupted = asyncio.Event()
+    writer_ready = asyncio.Event()
+    drain_helper = RequestHandler._drain_helper
+
+    loop = asyncio.get_running_loop()
+    loop_errors: list[dict] = []
+    prev_handler = loop.get_exception_handler()
+
+    def capture_handler(cur_loop: asyncio.AbstractEventLoop, context: dict) -> None:
+        loop_errors.append(context)
+        if prev_handler is not None:
+            prev_handler(cur_loop, context)
+
+    loop.set_exception_handler(capture_handler)
+    try:
+        ws = await client.ws_connect(
+            "/rpc",
+            headers={"X-Raven-Token": gateway.session_token},
+            compress=15,
+        )
+        assert ws.compress == 0, "Expected WS server to disable permessage-deflate compression"
+        server_ws = next(iter(gateway._sockets))
+        writer = server_ws._writer
+        assert writer is not None
+        monkeypatch.setattr(writer, "_limit", len(big_payload))
+        write = writer.transport.write
+
+        def write_then_pause(data: bytes) -> None:
+            write(data)
+            if len(data) >= len(big_payload) and not writer.protocol._paused:
+                writer.protocol.pause_writing()
+
+        async def blocked_drain(protocol: RequestHandler) -> None:
+            if protocol is writer.protocol:
+                in_flight.set()
+                try:
+                    await writer_ready.wait()
+                except asyncio.CancelledError:
+                    interrupted.set()
+                    raise
+            await drain_helper(protocol)
+
+        monkeypatch.setattr(writer.transport, "write", write_then_pause)
+        monkeypatch.setattr(RequestHandler, "_drain_helper", blocked_drain)
+        await ws.send_json({"jsonrpc": "2.0", "id": 1, "method": "test.large_response", "params": {}})
+        await asyncio.wait_for(in_flight.wait(), timeout=2.0)
+        assert not interrupted.is_set()
+        assert ws._response.connection is not None
+        transport = ws._response.connection.transport
+        assert transport is not None
+        transport.abort()
+        ws._response.close()
+        await asyncio.wait_for(interrupted.wait(), timeout=2.0)
+        gc.collect()
+        await asyncio.sleep(0)
+    finally:
+        writer_ready.set()
+        loop.set_exception_handler(prev_handler)
+
+    assert loop_errors == [], f"Unexpected unretrieved asyncio loop errors: {loop_errors!r}"
+
+
+async def test_broadcast_and_dispatch_skip_closed_sockets() -> None:
+    """Already-closed sockets are skipped and pruned instead of calling send_* on a closing transport."""
+    from raven.rpc.dispatcher import Dispatcher
+
+    class ClosedSocket:
+        closed = True
+
+        def __init__(self) -> None:
+            self.send_calls = 0
+
+        async def send_str(self, _data: str) -> None:
+            self.send_calls += 1
+
+        async def send_bytes(self, _data: bytes) -> None:
+            self.send_calls += 1
+
+    gateway = WsGateway()
+    gateway.dispatcher = Dispatcher()
+
+    async def echo(params: dict) -> dict:
+        return {"echo": params}
+
+    gateway.dispatcher.register("test.echo", echo)
+
+    text_ws = ClosedSocket()
+    bin_ws = ClosedSocket()
+    gateway._sockets.update({text_ws, bin_ws})
+    await gateway.broadcast({"event": "ping"})
+    assert text_ws.send_calls == 0
+    assert bin_ws.send_calls == 0
+    assert text_ws not in gateway._sockets
+    assert bin_ws not in gateway._sockets
+
+    gateway._sockets.add(bin_ws)
+    await gateway.broadcast(b"\x01\x02")
+    assert bin_ws.send_calls == 0
+    assert bin_ws not in gateway._sockets
+
+    dispatch_ws = ClosedSocket()
+    await gateway._dispatch_one(dispatch_ws, {"jsonrpc": "2.0", "id": 1, "method": "test.echo", "params": {"a": 1}})
+    assert dispatch_ws.send_calls == 0

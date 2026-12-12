@@ -81,8 +81,31 @@ describe('prose renderer, typed values', () => {
   it('keeps the bare-url pass out of an href it just built', () => {
     wire()
     expect(md('[x](https://example.com/a) done')).toBe(
-      '<p><a href="https://example.com/a" target="_blank" rel="noreferrer noopener">x</a> done</p>',
+      '<p><a href="https://example.com/a" data-tip="https://example.com/a" title="https://example.com/a" target="_blank" rel="noreferrer noopener">x</a> done</p>',
     )
+  })
+
+  it('puts the destination in the hover pill only when the label hides it', () => {
+    wire()
+    /* A numbered reference shows "#1504" on screen; the pill is where the
+       address is read. The shared pill (state/tooltip.ts) is driven by
+       data-tip, so that attribute is the whole contract here. */
+    expect(md('[#1504](https://github.com/EverMind-AI/Raven/pull/1504)'))
+      .toContain('data-tip="https://github.com/EverMind-AI/Raven/pull/1504"')
+    /* The pill clamps a long address to one line; the title carries the whole
+       address to the browser's own tooltip, so the tail stays reachable. */
+    expect(md('[#1504](https://github.com/EverMind-AI/Raven/pull/1504)'))
+      .toContain('title="https://github.com/EverMind-AI/Raven/pull/1504"')
+    /* The pointer's pill stays one line; the keyboard gets the whole address
+       from the pill's own focus marker, not from a wrap variant on the
+       control. */
+    expect(md('[#1504](https://github.com/EverMind-AI/Raven/pull/1504)'))
+      .not.toContain('data-tip-wrap')
+    /* A bare url, and a label that already is the address, say it in the
+       open: a pill repeating the visible text would only cover it. */
+    expect(md('see https://example.com/x')).not.toContain('data-tip=')
+    expect(md('[https://example.com/x](https://example.com/x)')).not.toContain('data-tip=')
+    expect(md('[https://example.com/x](https://example.com/x)')).not.toContain('title=')
   })
 })
 

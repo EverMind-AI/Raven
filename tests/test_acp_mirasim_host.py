@@ -1,4 +1,4 @@
-"""Where the Mirasim host listens, and the one WebSocket the adapter keeps to it."""
+"""Where the Mira host listens, and the one WebSocket the adapter keeps to it."""
 
 from __future__ import annotations
 
@@ -236,7 +236,7 @@ async def test_an_address_nothing_listens_on_is_unavailable_and_says_where() -> 
     conn = HostConnection(on_frame=lambda f: None, locate=lambda: HostAddress(port=port, token="t"))
     with pytest.raises(HostUnavailableError) as raised:
         await conn.connect()
-    assert str(raised.value) == f"cannot reach the Mirasim host at 127.0.0.1:{port}: nothing listens there"
+    assert str(raised.value) == f"cannot reach the Mira host at 127.0.0.1:{port}: nothing listens there"
     assert not conn.connected
 
 
@@ -274,7 +274,7 @@ async def test_a_host_that_answers_its_health_but_holds_the_websocket_is_given_u
     port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
     try:
         conn = HostConnection(on_frame=lambda f: None, locate=lambda: HostAddress(port=port))
-        with pytest.raises(HostUnavailableError, match=f"cannot reach the Mirasim host at 127.0.0.1:{port}"):
+        with pytest.raises(HostUnavailableError, match=f"cannot reach the Mira host at 127.0.0.1:{port}"):
             await asyncio.wait_for(conn.connect(), 5)
         assert held.is_set() and opened and all(session.closed for session in opened)
         # A connect given up from outside while the upgrade hangs closes what it opened as well.
@@ -298,7 +298,7 @@ async def test_a_socket_its_host_left_behind_is_unavailable(socket_dir: Path) ->
     with socket_mod.socket(socket_mod.AF_UNIX) as gone:
         gone.bind(str(path))
     conn = HostConnection(on_frame=lambda f: None, locate=lambda: HostAddress(socket=str(path)))
-    with pytest.raises(HostUnavailableError, match=f"cannot reach the Mirasim host at unix socket {path}"):
+    with pytest.raises(HostUnavailableError, match=f"cannot reach the Mira host at unix socket {path}"):
         await conn.connect()
 
 
@@ -314,7 +314,7 @@ async def test_a_socket_nothing_listens_on_says_so(socket_dir: Path, left: str) 
     conn = HostConnection(on_frame=lambda f: None, locate=lambda: HostAddress(socket=str(path)))
     with pytest.raises(HostUnavailableError) as raised:
         await conn.connect()
-    assert str(raised.value) == f"cannot reach the Mirasim host at unix socket {path}: nothing listens there"
+    assert str(raised.value) == f"cannot reach the Mira host at unix socket {path}: nothing listens there"
 
 
 @pytest.mark.parametrize("token_in", ["query", "header"])
@@ -322,7 +322,7 @@ async def test_the_token_goes_in_the_upgrades_query_as_the_host_reads_it_and_in_
     token_in: str,
 ) -> None:
     """A host from 0.0.571 on reads the token off the upgrade's query and answers a header alone with 401
-    (measured against 0.0.571, 0.0.576 and 0.0.585, and how Mirasim's own clients send it); the hosts this
+    (measured against 0.0.571, 0.0.576 and 0.0.585, and how Mira's own clients send it); the hosts this
     adapter was written against read the header. One request satisfies both."""
     host = FakeHost(token="local-secret", token_in=token_in)
     address = await host.start()
@@ -352,9 +352,9 @@ async def test_a_refused_upgrade_names_the_token_file_and_never_the_token_or_the
         await conn.connect()
     said = str(raised.value)
     assert said.startswith(
-        f"cannot reach the Mirasim host at 127.0.0.1:{fake.address.port}: it turned this connection away"
+        f"cannot reach the Mira host at 127.0.0.1:{fake.address.port}: it turned this connection away"
     )
-    assert f"run/local-{fake.address.port}.token" in said and "Start Mirasim again" in said
+    assert f"run/local-{fake.address.port}.token" in said and "Start Mira again" in said
     assert "wrong" not in said and "url=" not in said and "/ws" not in said
     # Not in the chain either: the refused upgrade's own exception holds the request, URL and token
     # included, and a formatted traceback prints a cause and a context.
@@ -403,7 +403,7 @@ async def test_another_refusal_of_the_upgrade_is_worded_from_its_status_without_
 async def test_a_wrong_token_or_no_host_is_unavailable(fake: FakeHost, tmp_path: Path) -> None:
     assert fake.address is not None
     conn = HostConnection(on_frame=lambda f: None, locate=lambda: HostAddress(port=fake.address.port, token="wrong"))
-    with pytest.raises(HostUnavailableError, match="cannot reach the Mirasim host at 127.0.0.1"):
+    with pytest.raises(HostUnavailableError, match="cannot reach the Mira host at 127.0.0.1"):
         await conn.connect()
     nowhere = HostConnection(on_frame=lambda f: None, locate=lambda: None)
     with pytest.raises(HostUnavailableError) as raised:
@@ -523,7 +523,7 @@ async def test_a_place_a_token_file_names_is_left_alone_unless_its_health_names_
         with pytest.raises(HostUnavailableError) as raised:
             await conn.connect()
         assert str(raised.value) == (
-            f"cannot reach the Mirasim host at 127.0.0.1:{port}: it did not identify itself as a Mirasim host"
+            f"cannot reach the Mira host at 127.0.0.1:{port}: it did not identify itself as a Mira host"
         )
         assert seen == ["/api/health"]
         assert not conn.connected
@@ -561,8 +561,7 @@ async def test_a_place_whose_health_names_another_service_is_not_a_mirasim_host_
         with pytest.raises(HostUnavailableError) as raised:
             await alone.connect()
         assert str(raised.value) == (
-            f"cannot reach the Mirasim host at 127.0.0.1:{port}: it is not a Mirasim host: "
-            "its /api/health names 'grafana'"
+            f"cannot reach the Mira host at 127.0.0.1:{port}: it is not a Mira host: its /api/health names 'grafana'"
         )
         conn = HostConnection(on_frame=lambda f: None, locate=lambda: [other, fake.address])
         try:
@@ -583,7 +582,7 @@ async def test_when_no_place_answers_each_is_named_with_why_and_never_with_its_t
     with pytest.raises(HostUnavailableError) as raised:
         await conn.connect()
     said = str(raised.value)
-    assert said.startswith("cannot reach a Mirasim host at any of the 2 places it may listen: ")
+    assert said.startswith("cannot reach a Mira host at any of the 2 places it may listen: ")
     assert f"127.0.0.1:{gone.port} (nothing listens there); 127.0.0.1:{refused.port} (it turned this connection" in said
     assert said.endswith(f"or name where the host listens in {HOST_ENV}")
     assert raised.value.__cause__ is None and raised.value.__context__ is None

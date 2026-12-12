@@ -27,7 +27,9 @@
 .harness-run-head { justify-content: space-between; }
 .harness-run-head h3 { margin: 5px 0 0; }
 .harness-state { font: 600 13px var(--sans); }
-.harness-state.active, .harness-state.error, .harness-failure, .harness-workbench [role=alert] { color: var(--clay); }
+.harness-stage { line-height: 1.5; }
+.harness-retest-plan { color: var(--muted); font: 13px/1.5 var(--sans); overflow-wrap: anywhere; }
+.harness-state[data-live=true], .harness-state[data-error=true], .harness-failure, .harness-workbench [role=alert] { color: var(--clay); }
 .harness-run-time, .harness-overview dt, .harness-overview small { color: var(--muted); font-size: 12px; }
 .harness-overview p, .harness-overview dd, .harness-overview dl { margin: 0; }
 .harness-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(125px, 100%), 1fr)); gap: 12px; padding: 12px 0; border-block: 1px solid var(--line-soft); }

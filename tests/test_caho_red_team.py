@@ -24,17 +24,34 @@ def test_red_team_covers_less_tested_families_and_reserves_combinations(tmp_path
         return json.dumps({"hypotheses": [repeated] * 8})
 
     auditor = red.RedTeamAuditor(
-        repo_root=tmp_path, appworld_root=tmp_path, evaluator=None, validity_gate=None, meta_call_fn=suggest,
+        repo_root=tmp_path,
+        appworld_root=tmp_path,
+        evaluator=None,
+        validity_gate=None,
+        meta_call_fn=suggest,
     )
     auditor.family_attempts["family_0"] = 5
     monkeypatch.setattr(auditor, "_collect_harness_code_snapshot", lambda *_: "")
     monkeypatch.setattr(red, "_read_task_spec", lambda _root, task: (f"Review collection {task}", {}))
-    trace = ExecutionTrace(passing[2], "H_0", "base", False, True, 0, 0, checkpoints=[
-        Checkpoint(0, "tool_execute", {"code": "apis.spotify.show_library(token=example)"}, "snapshot"),
-    ])
+    trace = ExecutionTrace(
+        passing[2],
+        "H_0",
+        "base",
+        False,
+        True,
+        0,
+        0,
+        checkpoints=[
+            Checkpoint(0, "tool_execute", {"code": "apis.spotify.show_library(token=example)"}, "snapshot"),
+        ],
+    )
 
     proposed = auditor.propose_hypotheses(
-        round_idx=1, base_sha="base", commit_sha="base", passing_task_ids=passing, fragility_map={},
+        round_idx=1,
+        base_sha="base",
+        commit_sha="base",
+        passing_task_ids=passing,
+        fragility_map={},
         passing_traces={passing[2]: trace},
     )
 
@@ -56,7 +73,9 @@ def test_composed_variants_use_each_surface_and_keep_equivalence_checks():
     assert "_caho_show_apps" in preamble and "_caho_reorder" in preamble
     compile(preamble, "<compound perturbation>", "exec")
     valid, _ = _verify_bidirectional_semantics(
-        "original", "rewritten", lambda _: '{"a_implies_b": "false", "b_implies_a": true}',
+        "original",
+        "rewritten",
+        lambda _: '{"a_implies_b": "false", "b_implies_a": true}',
     )
     assert valid is False
 
@@ -71,7 +90,13 @@ def test_valid_flips_all_reach_pool_and_duplicate_or_invalid_samples_are_skipped
         batch.extend(item["task_id"] for item in kwargs["items"])
         return [
             ExecutionTrace(
-                task, "H_0", "base", True, task == "pass", float(task != "pass"), outcomes[task],
+                task,
+                "H_0",
+                "base",
+                True,
+                task == "pass",
+                float(task != "pass"),
+                outcomes[task],
                 infra_error="transport error" if task == "infra" else None,
                 harness_violation="mutated worktree" if task == "violation" else None,
             )
@@ -82,14 +107,22 @@ def test_valid_flips_all_reach_pool_and_duplicate_or_invalid_samples_are_skipped
         return task_id != "invalid", "fixture"
 
     auditor = red.RedTeamAuditor(
-        repo_root=tmp_path, appworld_root=tmp_path, evaluator=SimpleNamespace(evaluate_batch=evaluate_batch),
-        validity_gate=SimpleNamespace(verify=verify), meta_call_fn=lambda _: "Do work",
+        repo_root=tmp_path,
+        appworld_root=tmp_path,
+        evaluator=SimpleNamespace(evaluate_batch=evaluate_batch),
+        validity_gate=SimpleNamespace(verify=verify),
+        meta_call_fn=lambda _: "Do work",
     )
     monkeypatch.setattr(auditor, "propose_hypotheses", lambda **_: hypotheses)
     monkeypatch.setattr(red, "_read_task_spec", lambda *_: ("Do work", {}))
     flips, stats, _ = auditor.generate_and_attack(
-        round_idx=1, base_sha="base", commit_sha="base", harness_id="H_0",
-        passing_task_ids=[h.base_task_id for h in hypotheses], fragility_map={}, out_dir=tmp_path / "attack",
+        round_idx=1,
+        base_sha="base",
+        commit_sha="base",
+        harness_id="H_0",
+        passing_task_ids=[h.base_task_id for h in hypotheses],
+        fragility_map={},
+        out_dir=tmp_path / "attack",
     )
 
     assert [sample.base_task_id for sample, _ in flips] == ["t2", "t1"]

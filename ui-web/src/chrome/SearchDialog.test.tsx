@@ -199,15 +199,18 @@ describe('the search dialog', () => {
 
   it('empties the field when it closes and focuses it when it opens', () => {
     mount([{ id: 'a', title: 'alpha' }])
+    expect(veil().hasAttribute('inert')).toBe(false)
     fireEvent.input(field(), { target: { value: 'gtm' } })
     expect(field().value).toBe('gtm')
     fireEvent.click(veil())
     expect(field().value).toBe('')
     expect(find.get().query).toBe('')
+    expect(veil().hasAttribute('inert')).toBe(true)
     act(() => {
       find.toggle(true)
     })
     expect(document.activeElement).toBe(field())
+    expect(veil().hasAttribute('inert')).toBe(false)
   })
 })
 

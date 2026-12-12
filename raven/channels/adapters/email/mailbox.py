@@ -1,8 +1,8 @@
 """IMAP/SMTP transport for the email adapter.
 
-Connects, searches, fetches raw message bytes (and marks them seen), and sends
-replies over SMTP. No parsing — that's :mod:`.parsing`. Live network flows,
-exercised by integration/manual testing.
+Connects, searches, fetches raw message bytes, optionally marks messages seen
+after fetching the batch, and sends replies over SMTP. No parsing — that's
+:mod:`.parsing`. Live network flows, exercised by integration/manual testing.
 """
 
 from __future__ import annotations
@@ -11,6 +11,8 @@ import imaplib
 import smtplib
 import ssl
 from email.message import EmailMessage
+
+from loguru import logger
 
 from raven.channels.adapters.email import parsing
 
@@ -23,9 +25,16 @@ class EmailMailbox:
 
     def search_fetch(self, search_criteria: tuple[str, ...], *, mark_seen: bool, limit: int) -> list[tuple[str, bytes]]:
         """Search the mailbox and return ``(uid, raw_bytes)`` per match, newest
-        ``limit`` only when ``limit > 0``. Marks fetched messages seen when
-        ``mark_seen`` is set. Dedup/parsing are the caller's concern."""
+        ``limit`` only when ``limit > 0``. Once the fetch loop completes, attempt
+        to mark seen every message whose body was fetched and extracted when
+        ``mark_seen`` is set; an IMAP abort (including a read-only refusal) ends
+        the remaining attempts. Log marking failures and still return the batch.
+        Marking reuses the SEARCH sequence numbers, so it assumes no concurrent
+        EXPUNGE renumbers the mailbox between SEARCH and STORE. Dedup/parsing are
+        the caller's concern.
+        """
         results: list[tuple[str, bytes]] = []
+        ids_to_mark: list[bytes] = []
         mailbox = self.config.imap_mailbox or "INBOX"
         client = (
             imaplib.IMAP4_SSL(self.config.imap_host, self.config.imap_port)
@@ -52,7 +61,25 @@ class EmailMailbox:
                     continue
                 results.append((parsing.extract_uid(fetched), raw))
                 if mark_seen:
-                    client.store(imap_id, "+FLAGS", "\\Seen")
+                    ids_to_mark.append(imap_id)
+
+            for imap_id in ids_to_mark:
+                try:
+                    status, _ = client.store(imap_id, "+FLAGS", "\\Seen")
+                except imaplib.IMAP4.abort as e:
+                    logger.warning(
+                        "Stopped marking IMAP messages as seen at {}: {}", imap_id.decode(errors="replace"), e
+                    )
+                    break
+                except Exception as e:
+                    logger.warning("Failed to mark IMAP message {} as seen: {}", imap_id.decode(errors="replace"), e)
+                    continue
+                if status != "OK":
+                    logger.warning(
+                        "Failed to mark IMAP message {} as seen: STORE returned {}",
+                        imap_id.decode(errors="replace"),
+                        status,
+                    )
         finally:
             try:
                 client.logout()

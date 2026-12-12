@@ -19,7 +19,6 @@ MESSAGES: dict[str, str] = {
     "Next round: {text}": "下一轮：{text}",
     "Ask me about this Harness run or send a requirement for an upcoming round.": "可以问我本次运行的进展，或给下一轮提出修改要求。",
     "Coach can discuss the files selected for this run. Please send your question as text.": "Coach 可以讨论本次运行已选的文件。请以文字发送问题。",
-
     "Saved. Applies after the next gateway reload or restart.": "已保存。下次网关重载或重启后生效。",
     # Skill Hub search: what turning it on sends.
     # A memory-backend switch that waits for the running turn.

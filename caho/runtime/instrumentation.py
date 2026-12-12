@@ -29,6 +29,7 @@ own formatting before ``target_k``), so those always run live.
 from __future__ import annotations
 
 import copy
+import dataclasses
 import hashlib
 import json
 import re
@@ -51,7 +52,13 @@ from raven.contracts.harness import (
     WindowPressure,
     WindowState,
 )
-from raven.contracts.llm_provider import LLMResponse, ToolCallRequest
+from raven.contracts.llm_provider import (
+    ErrorClassification,
+    LLMResponse,
+    RunMeta,
+    ToolCallRequest,
+    TruncationInfo,
+)
 from raven.contracts.tool import Tool
 
 # Mapping from CAHO boundary module names to Raven mutable file areas (for FragilityMap & repair prompts).
@@ -189,17 +196,76 @@ def _usage_from_llm_dict(usage: dict[str, Any] | None, *, live: bool = True) -> 
     )
 
 
-def serialize_llm_response(resp: LLMResponse) -> dict[str, Any]:
+_ERROR_CLASSIFICATION_FIELDS = frozenset(f.name for f in dataclasses.fields(ErrorClassification))
+
+
+def _serialize_run_meta(rm: RunMeta | None) -> dict[str, Any] | None:
+    if rm is None:
+        return None
+    trunc = (
+        {"at_tokens": rm.truncation.at_tokens, "reason": rm.truncation.reason}
+        if rm.truncation is not None
+        else None
+    )
     return {
+        "truncation": trunc,
+        "arguments_repaired": bool(rm.arguments_repaired),
+        "last_of_turn": bool(rm.last_of_turn),
+    }
+
+
+def _deserialize_run_meta(data: dict[str, Any] | None) -> RunMeta | None:
+    if not isinstance(data, dict):
+        return None
+    trunc_raw = data.get("truncation")
+    trunc = (
+        TruncationInfo(at_tokens=trunc_raw.get("at_tokens"), reason=trunc_raw.get("reason"))
+        if isinstance(trunc_raw, dict)
+        else None
+    )
+    return RunMeta(
+        truncation=trunc,
+        arguments_repaired=bool(data.get("arguments_repaired", False)),
+        last_of_turn=bool(data.get("last_of_turn", False)),
+    )
+
+
+def _serialize_error_classification(ec: ErrorClassification | None) -> dict[str, Any] | None:
+    if ec is None:
+        return None
+    return dataclasses.asdict(ec)
+
+
+def _deserialize_error_classification(data: dict[str, Any] | None) -> ErrorClassification | None:
+    if not isinstance(data, dict):
+        return None
+    kwargs = {k: v for k, v in data.items() if k in _ERROR_CLASSIFICATION_FIELDS}
+    if "category" not in kwargs:
+        return None
+    return ErrorClassification(**kwargs)
+
+
+def serialize_llm_response(resp: LLMResponse) -> dict[str, Any]:
+    tool_calls: list[dict[str, Any]] = []
+    for tc in (resp.tool_calls or []):
+        tc_dict: dict[str, Any] = {
+            "id": tc.id,
+            "name": tc.name,
+            "arguments": copy.deepcopy(tc.arguments),
+        }
+        psf = getattr(tc, "provider_specific_fields", None)
+        if psf is not None:
+            tc_dict["provider_specific_fields"] = copy.deepcopy(psf)
+        fpsf = getattr(tc, "function_provider_specific_fields", None)
+        if fpsf is not None:
+            tc_dict["function_provider_specific_fields"] = copy.deepcopy(fpsf)
+        rm = _serialize_run_meta(getattr(tc, "run_meta", None))
+        if rm is not None:
+            tc_dict["run_meta"] = rm
+        tool_calls.append(tc_dict)
+    out: dict[str, Any] = {
         "content": resp.content,
-        "tool_calls": [
-            {
-                "id": tc.id,
-                "name": tc.name,
-                "arguments": copy.deepcopy(tc.arguments),
-            }
-            for tc in (resp.tool_calls or [])
-        ],
+        "tool_calls": tool_calls,
         "finish_reason": resp.finish_reason,
         "usage": dict(resp.usage or {}),
         "reasoning_content": resp.reasoning_content,
@@ -207,6 +273,14 @@ def serialize_llm_response(resp: LLMResponse) -> dict[str, Any]:
         "truncated": bool(resp.truncated),
         "truncation_reason": resp.truncation_reason,
     }
+    if getattr(resp, "max_tokens", None) is not None:
+        out["max_tokens"] = resp.max_tokens
+    if getattr(resp, "reasoning_ms", None) is not None:
+        out["reasoning_ms"] = resp.reasoning_ms
+    ec = _serialize_error_classification(getattr(resp, "error_classification", None))
+    if ec is not None:
+        out["error_classification"] = ec
+    return out
 
 
 def deserialize_llm_response(data: dict[str, Any]) -> LLMResponse:
@@ -215,6 +289,17 @@ def deserialize_llm_response(data: dict[str, Any]) -> LLMResponse:
             id=str(tc.get("id") or f"caho_tc_{i}"),
             name=str(tc["name"]),
             arguments=copy.deepcopy(tc.get("arguments") or {}),
+            provider_specific_fields=(
+                copy.deepcopy(tc.get("provider_specific_fields"))
+                if tc.get("provider_specific_fields") is not None
+                else None
+            ),
+            function_provider_specific_fields=(
+                copy.deepcopy(tc.get("function_provider_specific_fields"))
+                if tc.get("function_provider_specific_fields") is not None
+                else None
+            ),
+            run_meta=_deserialize_run_meta(tc.get("run_meta")),
         )
         for i, tc in enumerate(data.get("tool_calls") or [])
     ]
@@ -227,6 +312,9 @@ def deserialize_llm_response(data: dict[str, Any]) -> LLMResponse:
         thinking_blocks=copy.deepcopy(data.get("thinking_blocks")) if data.get("thinking_blocks") is not None else None,
         truncated=bool(data.get("truncated", False)),
         truncation_reason=data.get("truncation_reason"),
+        max_tokens=data.get("max_tokens"),
+        reasoning_ms=data.get("reasoning_ms"),
+        error_classification=_deserialize_error_classification(data.get("error_classification")),
     )
 
 
