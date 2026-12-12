@@ -77,7 +77,7 @@ from raven.providers.base import (
     ToolCallRequest,
 )
 from raven.providers.litellm_provider import LiteLLMProvider
-from raven.providers.reasoning_loop import LOOP_REDIRECT_NOTE
+from raven.providers.reasoning_loop import LOOP_REDIRECT_NOTE, REASONING_LOOP
 from raven.providers.streaming import STREAM_CUT
 from raven.spine.events import NoticeKind
 from raven.spine.message import ChatType, Source
@@ -296,6 +296,16 @@ def _kind(
 )
 def test_reply_kind(content, finish, extra, origin, streamed, kind):
     assert _kind(content, finish, origin=origin, streamed=streamed, **extra) is kind
+
+
+def test_a_looped_finish_is_thinking_only_whatever_the_leftover_inline_text():
+    """The loop stop's finish is our verdict, not the model's: the unpaired inline
+    thought left in the content is the dropped thought, so the reply reads
+    thinking-only instead of the text it would otherwise classify as."""
+    loop = "Need maybe mention X.\n" * 800
+    assert _kind(f"<think>\n{loop}", REASONING_LOOP) is ReplyKind.THINKING_ONLY
+    assert _kind("", REASONING_LOOP) is ReplyKind.THINKING_ONLY
+    assert _kind("<think>\n" + loop, REASONING_LOOP, prev_had_tool_calls=True) is ReplyKind.THINKING_ONLY
 
 
 @pytest.mark.parametrize("origin", [Origin.CRON, Origin.HEARTBEAT, Origin.SENTINEL, Origin.SUBAGENT])
@@ -1691,6 +1701,34 @@ async def test_a_looping_thought_is_dropped_and_the_step_asked_again_with_a_note
     loop = "".join(f'Need maybe mention "section {i}" from shattered.io. Good.\n' for i in range(1600))
     looping = _Stream(
         [*(_thought_chunk(loop[i : i + 200]) for i in range(0, len(loop), 200)), _chunk(finish_reason="length")],
+        received_finish_reason="length",
+    )
+    calls = _served(monkeypatch, [looping, _finished_stream("the answer")])
+    _recorded_sleeps(monkeypatch)
+    sink = _Sink()
+
+    final, _used, _messages, outcome = await _litellm_agent(workspace)._run_agent_loop(
+        _seed(), on_token_delta=sink.delta
+    )
+
+    assert final == "the answer" and outcome.status == "completed"
+    assert next(looping._chunks, None) is not None, "the looping stream was read to its end"
+    assert len(calls) == 2
+    placeholder, note = calls[1]["messages"][-2:]
+    assert (placeholder["role"], placeholder["content"]) == ("assistant", "(empty)")
+    assert (note["role"], note["content"]) == ("user", LOOP_REDIRECT_NOTE)
+    assert "shattered.io" not in str(calls[1]["messages"]), "the looping thought was carried into the re-ask"
+
+
+@pytest.mark.asyncio
+async def test_an_inline_looping_thought_is_dropped_and_the_step_asked_again_with_a_note(workspace, monkeypatch):
+    """The same loop stop for a model that thinks inline: the `<think>` half it
+    streamed before the stop must not read as the answer (an unpaired block
+    survives the strip), so the loop redirect asks the step again without it."""
+    loop = "".join(f'Need maybe mention "section {i}" from shattered.io. Good.\n' for i in range(1600))
+    body = "<think>\n" + loop
+    looping = _Stream(
+        [*(_chunk(body[i : i + 200]) for i in range(0, len(body), 200)), _chunk(finish_reason="length")],
         received_finish_reason="length",
     )
     calls = _served(monkeypatch, [looping, _finished_stream("the answer")])
