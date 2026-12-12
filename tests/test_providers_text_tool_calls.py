@@ -714,3 +714,54 @@ async def test_the_loop_runs_the_call_a_reply_wrote_as_text(tmp_path):
     assistant = [m for m in provider.seen[-1] if m.get("role") == "assistant"][-1]
     assert assistant["tool_calls"][0]["function"]["name"] == "web_search"
     assert "<use_mcp_tool>" not in (assistant.get("content") or "")
+
+
+def test_a_fence_marker_indented_past_the_quote_prefix_is_literal_code():
+    from raven.providers.text_tool_calls import _fenced_spans as spans
+
+    example = ">     ```xml\n> " + _BLOCK + "\n>     ```\n"
+    assert spans(example) == []
+
+    real = ">     ```xml\n> ```\nafter " + _BLOCK + "\n"
+    recovered = recover_text_tool_calls(_reply(real), _OFFERED)
+    assert recovered is not None
+    assert [c.name for c in recovered.tool_calls] == ["web_search"]
+
+
+def test_a_prefixed_fence_ends_when_the_list_container_dedents():
+    from raven.providers.text_tool_calls import _fenced_spans as spans
+
+    text = "> - ```xml\n>   example\n> plain call\nafter " + _BLOCK + "\n"
+    assert spans(text)[0] == (0, len("> - ```xml\n>   example\n"))
+
+    recovered = recover_text_tool_calls(_reply(text), _OFFERED)
+    assert recovered is not None
+    assert [c.name for c in recovered.tool_calls] == ["web_search"]
+
+
+def test_an_unprefixed_blank_line_ends_a_prefixed_fence():
+    from raven.providers.text_tool_calls import _fenced_spans as spans
+
+    text = "> ```xml\n> example\n\n> " + _BLOCK + "\n> ```\nafter\n"
+    assert spans(text)[0] == (0, len("> ```xml\n> example\n"))
+
+    recovered = recover_text_tool_calls(_reply(text), _OFFERED)
+    assert recovered is not None
+    assert [c.name for c in recovered.tool_calls] == ["web_search"]
+
+
+def test_malformed_fence_scanning_is_bounded_for_repeated_openers(monkeypatch):
+    import raven.providers.text_tool_calls as module
+
+    text = "".join("> ```xml\nno-prefix content line\n" for _ in range(256))
+    assert len(text.splitlines()) == 512
+    checks = {"n": 0}
+    real = module._line_has_quote_prefix
+
+    def counting(line, prefix):
+        checks["n"] += 1
+        return real(line, prefix)
+
+    monkeypatch.setattr(module, "_line_has_quote_prefix", counting)
+    module._fenced_spans(text)
+    assert checks["n"] <= 4 * len(text.splitlines())

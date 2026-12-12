@@ -375,6 +375,10 @@ def _fence_marker(line: str, *, quote_prefix: str = "") -> tuple[str, int, str] 
         return None
     content = _strip_quote_prefix(line, quote_prefix) if quote_prefix else line
     indent = len(content) - len(content.lstrip(" "))
+    if quote_prefix and indent > 3:
+        # A marker indented four or more columns past the container is an
+        # indented code block, not a fence.
+        return None
     match = _FENCE_MARKER_RE.match(content.lstrip(" "))
     if match is not None:
         marker = match.group("fence")
@@ -383,13 +387,31 @@ def _fence_marker(line: str, *, quote_prefix: str = "") -> tuple[str, int, str] 
     return None
 
 
-def _has_matching_closer(lines: list[str], start: int, *, fence_len: int, fence_char: str, prefix: str) -> int:
+def _has_matching_closer(
+    lines: list[str],
+    start: int,
+    *,
+    fence_len: int,
+    fence_char: str,
+    prefix: str,
+    memo: dict[tuple[int, str, str], tuple[int, int]] | None = None,
+) -> int:
     """Index of a matching fence closer after *start*, or -1.
 
     For container-prefixed fences this tolerates malformed content lines that
     dropped the prefix, but only when a later line still closes the fence in
     the same container. An unprefixed blank line ends the container.
+
+    *memo* records where a failed scan stopped so a later opener of the same
+    fence shape does not rescan the covered stretch again (O(n^2) otherwise).
     """
+    key = (fence_len, fence_char, prefix)
+    if memo is not None and key in memo:
+        covered_start, stop = memo[key]
+        if covered_start <= start < stop:
+            return -1
+    stop = len(lines)
+    result = -1
     for i in range(start, len(lines)):
         line = lines[i]
         if prefix and not _line_has_quote_prefix(line, prefix):
@@ -398,15 +420,23 @@ def _has_matching_closer(lines: list[str], start: int, *, fence_len: int, fence_
             # a properly prefixed closer, but never accept an unprefixed line as
             # the closer of a prefixed fence.
             if line.strip() == "":
-                return -1
+                stop = i
+                break
             continue
         mark = _fence_marker(line, quote_prefix=prefix)
         if mark is None:
             continue
         marker, _, info = mark
         if marker[0] == fence_char and len(marker) >= fence_len and not info.strip(" \t"):
-            return i
-    return -1
+            result = i
+            break
+    if result < 0 and memo is not None:
+        prev = memo.get(key)
+        if prev is None:
+            memo[key] = (start, stop)
+        else:
+            memo[key] = (min(prev[0], start), max(prev[1], stop))
+    return result
 
 
 def _fenced_spans(text: str) -> list[tuple[int, int]]:
@@ -422,6 +452,7 @@ def _fenced_spans(text: str) -> list[tuple[int, int]]:
     offset = 0
     lines = text.splitlines(keepends=True)
     index = 0
+    memo: dict[tuple[int, str, str], tuple[int, int]] = {}
     while index < len(lines):
         line = lines[index]
         if opened is None:
@@ -436,8 +467,24 @@ def _fenced_spans(text: str) -> list[tuple[int, int]]:
             continue
 
         start, fence_len, fence_char, prefix = opened
+        line_stack = _parse_container_markers(line)
+        if prefix and (
+            (line.strip() == "" and not line.startswith(prefix))
+            or (
+                not _line_has_quote_prefix(line, prefix) and 0 < len(line_stack) < len(_parse_container_markers(prefix))
+            )
+        ):
+            # The container ends here: an unprefixed blank line, or a line
+            # whose own container stack is shallower than the opener's (a
+            # dedent out of the list or quote the fence lives in).
+            spans.append((start, offset))
+            opened = None
+            # Reprocess this line as a potential new opener.
+            continue
         if prefix and not _line_has_quote_prefix(line, prefix):
-            closer = _has_matching_closer(lines, index + 1, fence_len=fence_len, fence_char=fence_char, prefix=prefix)
+            closer = _has_matching_closer(
+                lines, index + 1, fence_len=fence_len, fence_char=fence_char, prefix=prefix, memo=memo
+            )
             if closer >= 0:
                 # A malformed line dropped its container prefix but a matching
                 # closer still exists in this container; skip to that closer.
@@ -547,8 +594,15 @@ def _thinking_spans(content: str) -> list[tuple[int, int]]:
             prefix = opened[4]
             fence_char = opened[2]
             fence_len = opened[3]
-            if prefix and not _line_has_quote_prefix(line, prefix):
-                # Quote container ended: the fence closes before this line.
+            line_stack = _parse_container_markers(line)
+            if prefix and (
+                (line.strip() == "" and not line.startswith(prefix))
+                or (
+                    not _line_has_quote_prefix(line, prefix)
+                    and 0 < len(line_stack) < len(_parse_container_markers(prefix))
+                )
+            ):
+                # The container ends here: the fence closes before this line.
                 opened = None
                 # Reprocess this line below.
             else:

@@ -9,7 +9,7 @@ all must pass through untouched for the existing complete-block handlers.
 
 from __future__ import annotations
 
-from raven.providers.reasoning import split_orphan_think
+from raven.providers.reasoning import split_orphan_think, think_blocks
 
 
 def test_orphan_close_tag_splits_reasoning_from_content():
@@ -389,6 +389,65 @@ def test_reasoning_fence_helpers_cover_quote_prefix_variants():
     text = ">\n> ```xml\n> </think>\nnot quoted\n> ```\n"
     spans = _fenced_spans(text)
     assert spans and text[spans[0][0] : spans[0][1]].startswith("> ```xml")
+
+
+def test_a_thought_closes_even_when_it_holds_an_unterminated_fence_marker():
+    joined = "<think>reasoning\n```xml\nexample\n</think>\nanswer"
+    spans, has_open = think_blocks(joined)
+    assert has_open is False
+    assert len(spans) == 1
+    assert joined[spans[0][0] : spans[0][1]] == "<think>reasoning\n```xml\nexample\n</think>"
+    assert split_orphan_think(joined) == (None, joined)
+
+
+def test_a_prefixed_fence_ends_when_the_list_container_dedents():
+    from raven.providers.reasoning import _fenced_spans as spans
+
+    text = "> - ```xml\n>   <think>example</think>\n> plain call\n"
+    assert spans(text) == [(0, len("> - ```xml\n>   <think>example</think>\n"))]
+
+
+def test_an_unprefixed_blank_line_ends_a_prefixed_fence():
+    from raven.providers.reasoning import _fenced_spans as spans
+
+    text = "> ```xml\n> <think>example</think>\n\n> <think>real</think>\ntail"
+    assert spans(text)[0] == (0, len("> ```xml\n> <think>example</think>\n"))
+
+
+def test_a_fence_marker_indented_past_the_quote_prefix_is_literal_code():
+    from raven.providers.reasoning import _fenced_spans as spans
+
+    example = ">     ```xml\n> <think>example</think>\n>     ```\n"
+    assert spans(example) == []
+    # The paired think tags in the example are left alone; split_orphan_think only
+    # reacts to an orphan closer.
+    text = ">     ```xml\n> <think>keep</think>\nreal </think> tail"
+    assert split_orphan_think(text) == (None, text)
+
+
+def test_malformed_fence_scanning_is_bounded_for_repeated_openers(monkeypatch):
+    import raven.providers.reasoning as module
+
+    text = "".join("> ```xml\nno-prefix content line\n" for _ in range(256))
+    assert len(text.splitlines()) == 512
+    checks = {"n": 0}
+    real = module._line_has_quote_prefix
+
+    def counting(line, prefix):
+        checks["n"] += 1
+        return real(line, prefix)
+
+    monkeypatch.setattr(module, "_line_has_quote_prefix", counting)
+    module._fenced_spans(text)
+    assert checks["n"] <= 4 * len(text.splitlines())
+
+
+def test_a_tilde_fence_keeps_think_tags_literal_for_reasoning_normalization():
+    text = "~~~xml\n<think>example</think>\n~~~\nAnswer follows"
+    assert split_orphan_think(text) == (None, text)
+    spans, has_open = think_blocks(text)
+    assert spans == []
+    assert has_open is False
 
 
 def test_list_item_fenced_think_tags_are_ignored_by_split_and_blocks():
