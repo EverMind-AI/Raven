@@ -7,7 +7,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::protocol::{
     Approval, CronJob, Decision, FsEntry, ModelOptions, SearchHit, Session, SettingsUsage,
-    SkillInfo, StoredMessage, TurnEvent,
+    SkillInfo, StoredMessage, TaskBoards, TurnEvent,
 };
 
 pub enum Action {
@@ -61,6 +61,12 @@ pub enum Action {
     },
     ReadFile {
         path: String,
+    },
+    LoadBoards,
+    SetGroupStatus {
+        session: String,
+        group: String,
+        completed: bool,
     },
     LoadModels,
     ChooseModel {
@@ -141,6 +147,8 @@ pub enum Update {
         content: String,
         truncated: bool,
     },
+    Boards(TaskBoards),
+    BoardsStatus(String),
     Models(ModelOptions),
     ModelChosen {
         model: String,
@@ -253,6 +261,11 @@ pub struct State {
     pub workspace_busy: bool,
     pub workspace_preview: Option<(String, String)>,
     pub workspace_status: Option<String>,
+    pub tasks_open: bool,
+    pub boards: Option<TaskBoards>,
+    pub boards_busy: bool,
+    pub boards_status: Option<String>,
+    pub tasks_filter: String,
     pub models: Option<ModelOptions>,
     pub model_busy: bool,
     pub provider: Option<String>,
@@ -320,6 +333,11 @@ impl Default for State {
             workspace_busy: false,
             workspace_preview: None,
             workspace_status: None,
+            tasks_open: false,
+            boards: None,
+            boards_busy: false,
+            boards_status: None,
+            tasks_filter: "all".into(),
             models: None,
             model_busy: false,
             provider: None,
@@ -476,6 +494,7 @@ impl State {
         self.settings_open = true;
         self.skills_open = false;
         self.workspace_open = false;
+        self.tasks_open = false;
         self.model_busy = true;
         self.general_busy = true;
         if !self.dispatch(Action::LoadGeneral) {
@@ -650,6 +669,7 @@ impl State {
         self.skills_open = true;
         self.settings_open = false;
         self.workspace_open = false;
+        self.tasks_open = false;
         if self.skills.is_none() && !self.skills_busy {
             self.load_skills();
         }
@@ -686,6 +706,7 @@ impl State {
         self.workspace_open = true;
         self.settings_open = false;
         self.skills_open = false;
+        self.tasks_open = false;
         if self.workspace_entries.is_none() && !self.workspace_busy {
             self.load_workspace(String::new());
         }
@@ -723,6 +744,52 @@ impl State {
             return;
         }
         self.workspace_busy = self.dispatch(Action::ReadFile { path });
+    }
+
+    pub fn open_tasks(&mut self) {
+        self.tasks_open = true;
+        self.settings_open = false;
+        self.skills_open = false;
+        self.workspace_open = false;
+        if self.boards.is_none() && !self.boards_busy {
+            self.load_boards();
+        }
+    }
+
+    pub fn close_tasks(&mut self) {
+        self.tasks_open = false;
+        self.boards_busy = false;
+    }
+
+    fn load_boards(&mut self) {
+        if self.boards_busy {
+            return;
+        }
+        self.boards_busy = self.dispatch(Action::LoadBoards);
+    }
+
+    pub fn refresh_boards(&mut self) {
+        self.load_boards();
+    }
+
+    pub fn set_tasks_filter(&mut self, filter: &str) {
+        self.tasks_filter = filter.to_owned();
+    }
+
+    pub fn set_group_status(&mut self, session: &str, group: &str, completed: bool) {
+        if self.boards_busy {
+            return;
+        }
+        self.boards_status = Some(if completed {
+            "Completing task group...".into()
+        } else {
+            "Reopening task group...".into()
+        });
+        self.boards_busy = self.dispatch(Action::SetGroupStatus {
+            session: session.to_owned(),
+            group: group.to_owned(),
+            completed,
+        });
     }
 
     pub fn use_dark(&mut self) {
@@ -847,6 +914,7 @@ impl State {
                 self.version_busy = false;
                 self.skills_busy = false;
                 self.workspace_busy = false;
+                self.boards_busy = false;
                 self.error = Some(message);
             }
             Update::Sessions(sessions) => {
@@ -979,6 +1047,14 @@ impl State {
                     None
                 };
                 self.workspace_busy = false;
+            }
+            Update::Boards(boards) => {
+                self.boards = Some(boards);
+                self.boards_busy = false;
+            }
+            Update::BoardsStatus(message) => {
+                self.boards_status = Some(message);
+                self.boards_busy = false;
             }
             Update::Models(options) => {
                 self.models = Some(options);
