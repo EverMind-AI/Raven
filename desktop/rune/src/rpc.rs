@@ -8,7 +8,7 @@ use crate::app::{Action, Update};
 use crate::protocol::{
     ApprovalList, ApprovalResult, Cancelled, ConfigGet, ConfigSet, ModelCheckKey, ModelDisconnect,
     ModelOptions, ModelSaveKey, Push, Sent, Session, SessionDelete, SessionList, SessionOpen,
-    SessionSearch, SessionTitle, Subscription,
+    SessionSearch, SessionTitle, SettingsUsage, Subscription,
 };
 
 #[derive(Debug)]
@@ -341,6 +341,13 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                         "The gateway refused this language change.".into(),
                     ));
                 }
+            }
+            Action::LoadUsage { days } => {
+                let usage: SettingsUsage = self
+                    .rpc
+                    .call("settings.usage", json!({"days": days}))
+                    .await?;
+                (self.notify)(Update::Usage(usage));
             }
             Action::LoadModels => self.load_models().await?,
             Action::ChooseModel { model, provider } => {
