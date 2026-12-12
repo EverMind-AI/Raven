@@ -186,6 +186,35 @@ pub struct ToolUsage {
 }
 
 #[derive(Clone, Deserialize)]
+pub struct FsEntry {
+    pub name: String,
+    #[serde(default)]
+    pub dir: bool,
+    #[serde(default)]
+    pub size: u64,
+}
+
+#[derive(Deserialize)]
+pub struct FsList {
+    #[serde(default)]
+    pub root: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub entries: Vec<FsEntry>,
+}
+
+#[derive(Deserialize)]
+pub struct FsRead {
+    #[serde(default)]
+    pub content: String,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default)]
+    pub size: u64,
+}
+
+#[derive(Clone, Deserialize)]
 pub struct SkillInfo {
     pub name: String,
     #[serde(default)]

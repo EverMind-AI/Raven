@@ -7,9 +7,9 @@ use tokio::sync::mpsc;
 use crate::app::{Action, Update};
 use crate::protocol::{
     ApprovalList, ApprovalResult, Cancelled, ConfigGet, ConfigSet, CronDeleted, CronEnabled,
-    CronList, CronRun, ModelCheckKey, ModelDisconnect, ModelOptions, ModelSaveKey, Push, Sent,
-    Session, SessionDelete, SessionList, SessionOpen, SessionSearch, SessionTitle, SettingsUsage,
-    SkillList, Subscription, SystemVersion,
+    CronList, CronRun, FsList, FsRead, ModelCheckKey, ModelDisconnect, ModelOptions, ModelSaveKey,
+    Push, Sent, Session, SessionDelete, SessionList, SessionOpen, SessionSearch, SessionTitle,
+    SettingsUsage, SkillList, Subscription, SystemVersion,
 };
 
 #[derive(Debug)]
@@ -43,6 +43,13 @@ impl Failure {
                 code: -32601,
             } => {
                 "Skills are not available in this gateway. Enable the skills plugin and reopen this page."
+                    .into()
+            }
+            Self::Rejected {
+                method: "fs.list" | "fs.read",
+                code: -32011,
+            } => {
+                "The workspace folder is not ready yet. Run a turn in this session, then reopen Workspace."
                     .into()
             }
             Self::Rejected { method, code } => format!("The gateway refused {method} ({code})."),
@@ -454,6 +461,35 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     "Skill unpinned.".into()
                 }));
                 self.load_skills().await?;
+            }
+            Action::LoadWorkspace { path } => {
+                let session = self.current.as_ref().map(|entry| entry.id.clone());
+                let mut params = json!({});
+                if !path.is_empty() {
+                    params["path"] = json!(path);
+                }
+                if let Some(id) = session {
+                    params["session"] = json!(id);
+                }
+                let reply: FsList = self.rpc.call("fs.list", params).await?;
+                (self.notify)(Update::Workspace {
+                    root: reply.root,
+                    path: reply.path,
+                    entries: reply.entries,
+                });
+            }
+            Action::ReadFile { path } => {
+                let session = self.current.as_ref().map(|entry| entry.id.clone());
+                let mut params = json!({"path": path.clone(), "max_bytes": 20_000});
+                if let Some(id) = session {
+                    params["session"] = json!(id);
+                }
+                let reply: FsRead = self.rpc.call("fs.read", params).await?;
+                (self.notify)(Update::WorkspaceFile {
+                    path,
+                    content: reply.content,
+                    truncated: reply.truncated,
+                });
             }
             Action::LoadModels => self.load_models().await?,
             Action::ChooseModel { model, provider } => {
