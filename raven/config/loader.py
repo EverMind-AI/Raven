@@ -23,7 +23,7 @@ from raven.utils.atomic_io import atomic_read_text, atomic_replace, atomic_updat
 # than on every load -- the watermark is what lets a user re-set by hand
 # whatever a migration cleared. Kept out of the schema on purpose: see
 # ``_stamp_path``.
-CURRENT_CONFIG_VERSION = 21
+CURRENT_CONFIG_VERSION = 22
 
 # The generation that introduced each run-once migration. Each is gated on its
 # own floor rather than on "is this config current", because those are not the
@@ -59,6 +59,7 @@ _RETIRED_PUSH_DISCOVERY_MIGRATION = 18
 _SHIM_PIN_REFRESH_2_MIGRATION = 19
 _RETIRED_CURATOR_MIGRATION = 20
 _SHIM_PIN_REFRESH_3_MIGRATION = 21
+_SHIM_PIN_REFRESH_4_MIGRATION = 22
 
 # The context window every pre-0.1.11 bootstrap wrote to disk verbatim: back
 # then ``AgentDefaults.context_window_tokens`` defaulted to this number and
@@ -461,6 +462,11 @@ def _persist_migrations(path: Path, from_version: int = 0, *, refresh_interprete
                 changed = _migrate_retired_shim_pins(raw, retired, final) or changed
                 if _shim_pins_waiting(raw, retired, final):
                     pins_waiting = min(pins_waiting or _SHIM_PIN_REFRESH_3_MIGRATION, _SHIM_PIN_REFRESH_3_MIGRATION)
+            if from_version < _SHIM_PIN_REFRESH_4_MIGRATION:
+                retired = _RETIRED_SHIM_COMMANDS[_SHIM_PIN_REFRESH_4_MIGRATION]
+                changed = _migrate_retired_shim_pins(raw, retired, final) or changed
+                if _shim_pins_waiting(raw, retired, final):
+                    pins_waiting = min(pins_waiting or _SHIM_PIN_REFRESH_4_MIGRATION, _SHIM_PIN_REFRESH_4_MIGRATION)
             if from_version < _RETIRED_CURATOR_MIGRATION:
                 changed = _migrate_retired_curator(raw) or changed
             # Ungated like the interpreter refresh below: a relation, not a
@@ -1539,9 +1545,9 @@ def _migrate_retired_deep_research(data: dict[str, Any], *, notify: bool = False
 # (``raven.config.agent_names`` says why); tests/test_config_loader.py pins each
 # to the preset's own, so the two spellings cannot drift.
 _SHIM_COMMANDS: dict[str, str] = {
-    "claude_code": "npx -y @agentclientprotocol/claude-agent-acp@0.113.0",
-    "codex": "npx -y @agentclientprotocol/codex-acp@2.12.1",
-    "pi": "npx -y pi-acp@0.0.35",
+    "claude_code": "npx -y @agentclientprotocol/claude-agent-acp@0.117.1",
+    "codex": "npx -y @agentclientprotocol/codex-acp@2.14.1",
+    "pi": "npx -y pi-acp@0.0.36",
 }
 
 # Where each retired-pin floor moves its rows, by floor. Its own table, not read
@@ -1550,13 +1556,12 @@ _SHIM_COMMANDS: dict[str, str] = {
 # those floors carry. Keyed by floor. A destination a later floor retires is a
 # chain link, not a destination of its own: _shim_pin_final_destinations chains
 # a row forward through the floors it passes, so floor 11's 0.66.0 row lands on
-# floor 21's 0.113.0. A destination no later floor retires -- floor 21's pins
-# and floor 15's pi pin -- is final, and needs a measured edge from each of that
-# floor's own sources; a chain link only has to be a command a later floor
-# retires.
-# The pi floor takes the new pin because 0.0.35 was
-# measured against a session written before 0.0.34 shipped; the claude and codex
-# floors reach a new pin only through a new floor added beside its measurement in
+# floor 22's 0.117.1. A destination no later floor retires -- floor 22's pins --
+# is final, and needs a measured edge from each source an earlier floor carries;
+# a chain link only has to be a command a later floor retires.
+# The pi floor takes the new pin because 0.0.36 was measured against sessions
+# 0.0.33, 0.0.34 and 0.0.35 wrote; the claude and codex floors reach a new pin
+# only through a new floor added beside its measurement in
 # _SHIM_REOPENS_MEASURED.
 _SHIM_MIGRATION_COMMANDS: dict[int, dict[str, str]] = {
     _SHIM_PIN_MIGRATION: {
@@ -1576,6 +1581,11 @@ _SHIM_MIGRATION_COMMANDS: dict[int, dict[str, str]] = {
         "claude_code": "npx -y @agentclientprotocol/claude-agent-acp@0.113.0",
         "codex": "npx -y @agentclientprotocol/codex-acp@2.12.1",
         "pi": "npx -y pi-acp@0.0.35",
+    },
+    _SHIM_PIN_REFRESH_4_MIGRATION: {
+        "claude_code": "npx -y @agentclientprotocol/claude-agent-acp@0.117.1",
+        "codex": "npx -y @agentclientprotocol/codex-acp@2.14.1",
+        "pi": "npx -y pi-acp@0.0.36",
     },
 }
 
@@ -1623,6 +1633,26 @@ _SHIM_REOPENS_MEASURED: dict[str, frozenset[str]] = {
     ),
     "npx -y pi-acp@0.0.34": frozenset({"npx -y pi-acp@0.0.33"}),
     "npx -y pi-acp@0.0.35": frozenset({"npx -y pi-acp@0.0.33", "npx -y pi-acp@0.0.34"}),
+    "npx -y @agentclientprotocol/claude-agent-acp@0.117.1": frozenset(
+        {
+            "npx -y @agentclientprotocol/claude-agent-acp@0.66.0",
+            "npx -y @agentclientprotocol/claude-agent-acp@0.79.0",
+            "npx -y @agentclientprotocol/claude-agent-acp@0.81.1",
+            "npx -y @agentclientprotocol/claude-agent-acp@0.94.0",
+            "npx -y @agentclientprotocol/claude-agent-acp@0.108.0",
+            "npx -y @agentclientprotocol/claude-agent-acp@0.113.0",
+        }
+    ),
+    "npx -y @agentclientprotocol/codex-acp@2.14.1": frozenset(
+        {
+            "npx -y @agentclientprotocol/codex-acp@1.1.14",
+            "npx -y @agentclientprotocol/codex-acp@1.13.1",
+            "npx -y @agentclientprotocol/codex-acp@2.2.2",
+            "npx -y @agentclientprotocol/codex-acp@2.7.0",
+            "npx -y @agentclientprotocol/codex-acp@2.12.1",
+        }
+    ),
+    "npx -y pi-acp@0.0.36": frozenset({"npx -y pi-acp@0.0.33", "npx -y pi-acp@0.0.34", "npx -y pi-acp@0.0.35"}),
 }
 
 # What each measurement into a build the presets ship was, as data: the edge,
@@ -1670,6 +1700,53 @@ _SHIM_REOPEN_MEASUREMENTS: dict[tuple[str, str], tuple[str, str]] = {
     ): ("2026-11-30", "session/load after a turn in the old build"),
     ("npx -y pi-acp@0.0.35", "npx -y pi-acp@0.0.33"): ("2026-11-29", "session/load"),
     ("npx -y pi-acp@0.0.35", "npx -y pi-acp@0.0.34"): ("2026-11-30", "session/load after a turn in the old build"),
+    (
+        "npx -y @agentclientprotocol/claude-agent-acp@0.117.1",
+        "npx -y @agentclientprotocol/claude-agent-acp@0.66.0",
+    ): ("2026-12-12", "session/load after a turn in the old build"),
+    (
+        "npx -y @agentclientprotocol/claude-agent-acp@0.117.1",
+        "npx -y @agentclientprotocol/claude-agent-acp@0.79.0",
+    ): ("2026-12-12", "session/load after a turn in the old build"),
+    (
+        "npx -y @agentclientprotocol/claude-agent-acp@0.117.1",
+        "npx -y @agentclientprotocol/claude-agent-acp@0.81.1",
+    ): ("2026-12-12", "session/load after a turn in the old build"),
+    (
+        "npx -y @agentclientprotocol/claude-agent-acp@0.117.1",
+        "npx -y @agentclientprotocol/claude-agent-acp@0.94.0",
+    ): ("2026-12-12", "session/load after a turn in the old build"),
+    (
+        "npx -y @agentclientprotocol/claude-agent-acp@0.117.1",
+        "npx -y @agentclientprotocol/claude-agent-acp@0.108.0",
+    ): ("2026-12-12", "session/load after a turn in the old build"),
+    (
+        "npx -y @agentclientprotocol/claude-agent-acp@0.117.1",
+        "npx -y @agentclientprotocol/claude-agent-acp@0.113.0",
+    ): ("2026-12-12", "session/load after a turn in the old build"),
+    (
+        "npx -y @agentclientprotocol/codex-acp@2.14.1",
+        "npx -y @agentclientprotocol/codex-acp@1.1.14",
+    ): ("2026-12-12", "session/load after a turn in the old build"),
+    (
+        "npx -y @agentclientprotocol/codex-acp@2.14.1",
+        "npx -y @agentclientprotocol/codex-acp@1.13.1",
+    ): ("2026-12-12", "session/load after a turn in the old build"),
+    (
+        "npx -y @agentclientprotocol/codex-acp@2.14.1",
+        "npx -y @agentclientprotocol/codex-acp@2.2.2",
+    ): ("2026-12-12", "session/load after a turn in the old build"),
+    (
+        "npx -y @agentclientprotocol/codex-acp@2.14.1",
+        "npx -y @agentclientprotocol/codex-acp@2.7.0",
+    ): ("2026-12-12", "session/load after a turn in the old build"),
+    (
+        "npx -y @agentclientprotocol/codex-acp@2.14.1",
+        "npx -y @agentclientprotocol/codex-acp@2.12.1",
+    ): ("2026-12-12", "session/load after a turn in the old build"),
+    ("npx -y pi-acp@0.0.36", "npx -y pi-acp@0.0.33"): ("2026-12-12", "session/load"),
+    ("npx -y pi-acp@0.0.36", "npx -y pi-acp@0.0.34"): ("2026-12-12", "session/load"),
+    ("npx -y pi-acp@0.0.36", "npx -y pi-acp@0.0.35"): ("2026-12-12", "session/load"),
 }
 
 # The stock commands each floor retired, by preset key -- each for a pin whose
@@ -1678,7 +1755,9 @@ _SHIM_REOPEN_MEASUREMENTS: dict[tuple[str, str], tuple[str, str]] = {
 # retired itself: a config already past an earlier floor had those moved once,
 # and an older stock pin on it now is one its owner put back. Floor 21 also
 # carries pi-acp 0.0.33, which floor 15 could leave in place beside a pi too old
-# to move; floor 21 reads the pi again, so an old pi keeps it once more. The
+# to move; floor 21 reads the pi again, so an old pi keeps it once more. Floor 22
+# carries 0.0.35 under the 0.99.0 pi floor, so a pi between the two floors keeps
+# the build that still works. The
 # destination is ``_SHIM_MIGRATION_COMMANDS``, the floor's own targets rather
 # than the preset's current pin; ``_SHIM_REOPENS_MEASURED`` records the measured
 # reopen edges, and the test pins these sets and requires a direct edge from
@@ -1707,6 +1786,11 @@ _RETIRED_SHIM_COMMANDS: dict[int, dict[str, frozenset[str]]] = {
         "codex": frozenset({"npx -y @agentclientprotocol/codex-acp@2.7.0"}),
         "pi": frozenset({"npx -y pi-acp@0.0.33", "npx -y pi-acp@0.0.34"}),
     },
+    _SHIM_PIN_REFRESH_4_MIGRATION: {
+        "claude_code": frozenset({"npx -y @agentclientprotocol/claude-agent-acp@0.113.0"}),
+        "codex": frozenset({"npx -y @agentclientprotocol/codex-acp@2.12.1"}),
+        "pi": frozenset({"npx -y pi-acp@0.0.35"}),
+    },
 }
 
 
@@ -1727,15 +1811,16 @@ class AgentFloor(NamedTuple):
 # Spelled out for the reason ``_SHIM_COMMANDS`` is, and held to the preset's own
 # executable and upgrade by tests/test_config_loader.py.
 _SHIM_COMMAND_NEEDS: dict[str, AgentFloor] = {
-    # The build asks pi for its model's thinking levels as a session opens, an
-    # RPC pi answers from 0.81.0; an older pi refuses it by name (measured
-    # 2026-10-23 on pi 0.80.10), and no session opens. 0.0.35 keeps the ask
-    # 0.0.34 made (read from its dist 2026-11-28), so the floor carries over.
-    # Keyed by the command that ships now: a row on an older pi pin moves under
-    # the floor that retires it (floor 21 carries 0.0.34), and a row on a pin no
-    # floor retires keeps the pin its owner left it on.
-    "npx -y pi-acp@0.0.35": AgentFloor(
-        "pi", "@earendil-works/pi-coding-agent", (0, 81, 0), "npm install -g @earendil-works/pi-coding-agent@latest"
+    # 0.0.36 ends the turn of an extension command that starts no model run
+    # through pi's prompt disposition, which pi answers from 0.99.0; on an older
+    # pi that turn never ends (read from the commit that raised the requirement,
+    # 2026-12-09). It still asks pi for its model's thinking levels as a session
+    # opens, so the older 0.81.0 floor is below the one that matters. Keyed by
+    # the command that ships now: a row on an older pi pin moves under the floor
+    # that retires it (floor 22 carries 0.0.35), and a row on a pin no floor
+    # retires keeps the pin its owner left it on.
+    "npx -y pi-acp@0.0.36": AgentFloor(
+        "pi", "@earendil-works/pi-coding-agent", (0, 99, 0), "npm install -g @earendil-works/pi-coding-agent@latest"
     ),
 }
 
@@ -2149,6 +2234,13 @@ def _migrate_config(  # noqa: C901 (cc 45: pre-existing, above the ceiling)
         _migrate_retired_shim_pins(
             data,
             _RETIRED_SHIM_COMMANDS[_SHIM_PIN_REFRESH_3_MIGRATION],
+            final,
+            notify=True,
+        )
+    if from_version < _SHIM_PIN_REFRESH_4_MIGRATION:
+        _migrate_retired_shim_pins(
+            data,
+            _RETIRED_SHIM_COMMANDS[_SHIM_PIN_REFRESH_4_MIGRATION],
             final,
             notify=True,
         )
