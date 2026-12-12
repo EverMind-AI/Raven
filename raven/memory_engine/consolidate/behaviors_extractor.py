@@ -490,9 +490,12 @@ def _load_session_messages(path: Path) -> list[dict[str, Any]]:
 
     The shared reader decides what damage is tolerated: an unterminated tail
     that does not parse is dropped, and a terminated line that decodes but does
-    not parse as JSON is skipped. A terminated line that cannot be decoded is
-    not crash damage: the reader raises ``UnicodeDecodeError`` through this
-    function, which catches only ``OSError``.
+    not parse as JSON is skipped. A terminated line that cannot be decoded
+    raises ``UnicodeDecodeError`` unless the next non-empty line starts with
+    a repair marker (``{"_type": "repair"``). That torn line is then skipped.
+    Any other follower, or none, still raises through this function, which
+    catches only ``OSError``. This reader ignores every record that carries
+    ``_type``, including the marker.
     """
     messages: list[dict[str, Any]] = []
     try:
