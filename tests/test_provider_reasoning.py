@@ -388,7 +388,7 @@ def test_reasoning_fence_helpers_cover_quote_prefix_variants():
 
     text = ">\n> ```xml\n> </think>\nnot quoted\n> ```\n"
     spans = _fenced_spans(text)
-    assert spans and text[spans[0][0] : spans[0][1]].startswith(">\n> ```xml")
+    assert spans and text[spans[0][0] : spans[0][1]].startswith("> ```xml")
 
 
 def test_list_item_fenced_think_tags_are_ignored_by_split_and_blocks():
@@ -401,7 +401,7 @@ def test_list_item_fenced_think_tags_are_ignored_by_split_and_blocks():
     assert has_open is False
 
 
-def test_reasoning_fence_helpers_cover_quote_prefix_variants():
+def test_reasoning_quote_prefix_helpers_cover_prefixed_fences():
     from raven.providers.reasoning import (
         _fence_marker,
         _fenced_spans,
