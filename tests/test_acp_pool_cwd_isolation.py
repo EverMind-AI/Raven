@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import pytest
@@ -512,7 +512,7 @@ def test_cwd_key_rejects_bytes_and_keeps_documented_over_open_spellings() -> Non
         _cwd_key(b"/tmp/x")
     with pytest.raises(TypeError):
         _cwd_key(b"/tmp/x", machine="box")
-    assert _cwd_key(Path("/srv/app"), machine="box") == "/srv/app"
+    assert _cwd_key(PurePosixPath("/srv/app"), machine="box") == "/srv/app"
     assert _cwd_key("//srv/app", machine="box") != _cwd_key("/srv/app", machine="box")
     assert _cwd_key(r"C:\repo", machine="box") != _cwd_key("C:/repo", machine="box")
     if os.name != "nt":

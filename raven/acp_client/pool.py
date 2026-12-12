@@ -634,6 +634,17 @@ def _on(connections: Any, loop: asyncio.AbstractEventLoop) -> bool:
     return any(connection.loop is None or connection.loop is loop for connection in connections)
 
 
+_LEASE_SEQ = itertools.count(1)
+"""Strictly increasing order of handouts, for the slot cap's LRU eviction.
+
+``leased_at`` cannot order two handouts that landed in the same clock tick --
+on Windows ``time.monotonic`` steps in 15.6 ms -- and a stable sort then falls
+back to creation order, making the slot that was just handed out the first
+victim. The counter is what the eviction order reads; ``leased_at`` stays for
+the idle-time math.
+"""
+
+
 class _Connection:
     """A client, the router whose lifetime is tied to it, and one lock per session."""
 
@@ -678,6 +689,8 @@ class _Connection:
         """When the pool last handed this connection out. A caller sends its
         request right after taking it, so the idle check leaves a connection
         alone for a full budget after a lease even if the agent has said nothing."""
+        self.lease_seq = next(_LEASE_SEQ)
+        """The lease's place in the handout order (see ``_LEASE_SEQ``)."""
 
     @property
     def alive(self) -> bool:
@@ -785,6 +798,19 @@ class AcpConnectionPool:
             return
         with self._registry_lock:
             self._session_owners.pop((name, session_key, session_id), None)
+
+    def _owner_slots_of(self, name: str, session_id: str, session_key: str) -> set[tuple[str, ...]]:
+        """Every slot the ownership index names for this id and raven session, possibly none.
+
+        Unlike ``_owner_slot_of`` this keeps the empty answer apart from the
+        ambiguous one: a caller that is about to act on one slot -- send a
+        delete, clear a record -- has to refuse when more than one slot names
+        the id, and fall back to the connections when none does.
+        """
+        if not session_key:
+            return set()
+        with self._registry_lock:
+            return set(self._session_owners.get((name, session_key, session_id), ()))
 
     def _owner_slot_of(self, name: str, session_id: str, session_key: str) -> tuple[str, ...] | None:
         """The slot a forgotten session's id was opened on, when exactly one matches."""
@@ -990,6 +1016,7 @@ class AcpConnectionPool:
                 if existing.alive and existing.launch_key == key and _usable_by(existing, loop):
                     if await self._responsive(existing):
                         existing.leased_at = time.monotonic()
+                        existing.lease_seq = next(_LEASE_SEQ)
                         return existing
                     # Alive by its process and unchanged by its key, yet not answering:
                     # a wedged worker is replaced rather than hit again (see _responsive).
@@ -1199,7 +1226,7 @@ class AcpConnectionPool:
             return
         candidates = sorted(
             ((slot, conn) for slot, conn in live if _usable_by(conn, loop)),
-            key=lambda item: item[1].leased_at,
+            key=lambda item: item[1].lease_seq,
         )
         closed = 0
         for slot, connection in candidates:
@@ -1718,8 +1745,36 @@ class AcpConnectionPool:
         baseline again. Left behind they keep the slot's bookkeeping non-empty,
         which is what holds a closed slot in ``_loop_slots`` for the life of the
         process.
+
+        The ownership index is consulted before either action: an id the same
+        raven session opened on two slots cannot be attributed to the forgotten
+        instance's one, and a live owner outside the indexed slots is a sibling
+        instance numbering its id alike, so neither the delete nor the record
+        clearing may go ahead on a guess.
         """
+        known = self._owner_slots_of(name, session_id, session_key)
+        if len(known) > 1:
+            logger.warning(
+                "acp agent {!r}: session {!r} was opened on {} slots for {!r}; not sending session/delete or "
+                "clearing any slot's records, because the forgotten instance cannot be told from its siblings",
+                name,
+                session_id,
+                len(known),
+                session_key,
+            )
+            return False
         connection = self._holder_of(name, session_id, asyncio.get_running_loop(), session_key)
+        if connection is not None and known:
+            holder = getattr(connection.client, "session_identity", None)
+            if holder is not None and holder not in known:
+                logger.warning(
+                    "acp agent {!r}: session {!r} is held live for {!r} by a slot the forgotten instance never "
+                    "opened it on; not sending session/delete",
+                    name,
+                    session_id,
+                    session_key,
+                )
+                connection = None
         if connection is None:
             self._release_retired_session(name, session_id, session_key)
             self._forget_session_owner(name, session_id, session_key)
