@@ -6,7 +6,7 @@ use rune::{TextEdit, Tx};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::protocol::{
-    Approval, Decision, ModelOptions, SearchHit, Session, StoredMessage, TurnEvent,
+    Approval, Decision, ModelOptions, SearchHit, Session, SettingsUsage, StoredMessage, TurnEvent,
 };
 
 pub enum Action {
@@ -27,6 +27,9 @@ pub enum Action {
     LoadGeneral,
     SetLanguage {
         language: String,
+    },
+    LoadUsage {
+        days: u64,
     },
     LoadModels,
     ChooseModel {
@@ -85,6 +88,7 @@ pub enum Update {
     LanguageSet {
         language: String,
     },
+    Usage(SettingsUsage),
     Models(ModelOptions),
     ModelChosen {
         model: String,
@@ -108,6 +112,7 @@ pub enum Update {
 #[derive(Clone, Copy, PartialEq)]
 pub enum SettingsTab {
     General,
+    Usage,
     Model,
     Providers,
 }
@@ -168,6 +173,9 @@ pub struct State {
     pub theme: Theme,
     pub language: String,
     pub general_busy: bool,
+    pub usage: Option<SettingsUsage>,
+    pub usage_days: u64,
+    pub usage_busy: bool,
     pub models: Option<ModelOptions>,
     pub model_busy: bool,
     pub provider: Option<String>,
@@ -210,6 +218,9 @@ impl Default for State {
             theme: Theme::Dark,
             language: "en".into(),
             general_busy: false,
+            usage: None,
+            usage_days: 30,
+            usage_busy: false,
             models: None,
             model_busy: false,
             provider: None,
@@ -384,6 +395,30 @@ impl State {
         self.settings_tab = SettingsTab::General;
     }
 
+    pub fn show_usage(&mut self) {
+        self.settings_tab = SettingsTab::Usage;
+        if self.usage.is_none() && !self.usage_busy {
+            self.load_usage();
+        }
+    }
+
+    pub fn set_usage_days(&mut self, days: u64) {
+        if self.usage_days == days {
+            return;
+        }
+        self.usage_days = days;
+        self.load_usage();
+    }
+
+    fn load_usage(&mut self) {
+        if self.usage_busy {
+            return;
+        }
+        self.usage_busy = self.dispatch(Action::LoadUsage {
+            days: self.usage_days,
+        });
+    }
+
     pub fn use_dark(&mut self) {
         self.theme = Theme::Dark;
     }
@@ -500,6 +535,7 @@ impl State {
                 self.model_busy = false;
                 self.provider_busy = false;
                 self.general_busy = false;
+                self.usage_busy = false;
                 self.error = Some(message);
             }
             Update::Sessions(sessions) => {
@@ -566,6 +602,10 @@ impl State {
             Update::General { language } | Update::LanguageSet { language } => {
                 self.language = language;
                 self.general_busy = false;
+            }
+            Update::Usage(usage) => {
+                self.usage = Some(usage);
+                self.usage_busy = false;
             }
             Update::Models(options) => {
                 self.models = Some(options);

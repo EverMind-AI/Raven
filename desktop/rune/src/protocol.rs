@@ -128,6 +128,74 @@ pub struct ModelDisconnect {
     pub disconnected: bool,
 }
 
+#[derive(Clone, Deserialize)]
+pub struct UsageTotals {
+    pub calls: u64,
+    #[serde(default)]
+    pub input_tokens: Option<u64>,
+    #[serde(default)]
+    pub output_tokens: Option<u64>,
+    #[serde(default)]
+    pub cache_read_tokens: Option<u64>,
+    #[serde(default)]
+    pub cost_usd: Option<f64>,
+    #[serde(default)]
+    pub cost_missing_calls: u64,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct UsageModel {
+    pub model: String,
+    pub calls: u64,
+    #[serde(default)]
+    pub input_tokens: Option<u64>,
+    #[serde(default)]
+    pub output_tokens: Option<u64>,
+    #[serde(default)]
+    pub cache_read_tokens: Option<u64>,
+    #[serde(default)]
+    pub cost_usd: Option<f64>,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct DailyUsage {
+    pub date: String,
+    pub calls: u64,
+    #[serde(default)]
+    pub cost_usd: Option<f64>,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct ToolCount {
+    pub name: String,
+    pub count: u64,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct LlmUsage {
+    pub total: UsageTotals,
+    #[serde(default)]
+    pub models: Vec<UsageModel>,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct ToolUsage {
+    pub total: u64,
+    #[serde(default)]
+    pub counts: Vec<ToolCount>,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct SettingsUsage {
+    pub days: u64,
+    pub from: String,
+    pub to: String,
+    #[serde(default)]
+    pub daily: Vec<DailyUsage>,
+    pub llm: LlmUsage,
+    pub tools: ToolUsage,
+}
+
 #[derive(Default, Deserialize)]
 pub struct SessionInfo {
     #[serde(default)]
