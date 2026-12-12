@@ -6,7 +6,8 @@ use rune::{TextEdit, Tx};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::protocol::{
-    Approval, Decision, ModelOptions, SearchHit, Session, SettingsUsage, StoredMessage, TurnEvent,
+    Approval, CronJob, Decision, ModelOptions, SearchHit, Session, SettingsUsage, StoredMessage,
+    TurnEvent,
 };
 
 pub enum Action {
@@ -30,6 +31,17 @@ pub enum Action {
     },
     LoadUsage {
         days: u64,
+    },
+    LoadCron,
+    SetCronEnabled {
+        id: String,
+        enabled: bool,
+    },
+    RunCron {
+        id: String,
+    },
+    DeleteCron {
+        id: String,
     },
     LoadModels,
     ChooseModel {
@@ -89,6 +101,8 @@ pub enum Update {
         language: String,
     },
     Usage(SettingsUsage),
+    Cron(Vec<CronJob>),
+    CronStatus(String),
     Models(ModelOptions),
     ModelChosen {
         model: String,
@@ -113,6 +127,7 @@ pub enum Update {
 pub enum SettingsTab {
     General,
     Usage,
+    Cron,
     Model,
     Providers,
 }
@@ -176,6 +191,11 @@ pub struct State {
     pub usage: Option<SettingsUsage>,
     pub usage_days: u64,
     pub usage_busy: bool,
+    pub cron: Option<Vec<CronJob>>,
+    pub cron_busy: bool,
+    pub cron_selected: Option<String>,
+    pub cron_confirm: bool,
+    pub cron_status: Option<String>,
     pub models: Option<ModelOptions>,
     pub model_busy: bool,
     pub provider: Option<String>,
@@ -221,6 +241,11 @@ impl Default for State {
             usage: None,
             usage_days: 30,
             usage_busy: false,
+            cron: None,
+            cron_busy: false,
+            cron_selected: None,
+            cron_confirm: false,
+            cron_status: None,
             models: None,
             model_busy: false,
             provider: None,
@@ -419,6 +444,77 @@ impl State {
         });
     }
 
+    pub fn show_cron(&mut self) {
+        self.settings_tab = SettingsTab::Cron;
+        if self.cron.is_none() && !self.cron_busy {
+            self.load_cron();
+        }
+    }
+
+    fn load_cron(&mut self) {
+        if self.cron_busy {
+            return;
+        }
+        self.cron_busy = self.dispatch(Action::LoadCron);
+    }
+
+    pub fn select_cron(&mut self, id: &str) {
+        self.cron_selected = Some(id.to_owned());
+        self.cron_status = None;
+        self.cron_confirm = false;
+    }
+
+    fn selected_cron(&self) -> Option<&CronJob> {
+        let id = self.cron_selected.as_ref()?;
+        self.cron.as_ref()?.iter().find(|job| &job.id == id)
+    }
+
+    pub fn toggle_cron(&mut self) {
+        let (id, enabled) = match self.selected_cron() {
+            Some(job) => (job.id.clone(), !job.enabled),
+            None => return,
+        };
+        if self.cron_busy {
+            return;
+        }
+        self.cron_status = Some(if enabled {
+            "Enabling job...".into()
+        } else {
+            "Disabling job...".into()
+        });
+        self.cron_busy = self.dispatch(Action::SetCronEnabled { id, enabled });
+    }
+
+    pub fn run_cron(&mut self) {
+        let Some(id) = self.cron_selected.clone() else {
+            return;
+        };
+        if self.cron_busy {
+            return;
+        }
+        self.cron_status = Some("Running job...".into());
+        self.cron_busy = self.dispatch(Action::RunCron { id });
+    }
+
+    pub fn ask_delete_cron(&mut self) {
+        self.cron_confirm = self.selected_cron().is_some() && !self.cron_busy;
+    }
+
+    pub fn confirm_delete_cron(&mut self) {
+        let Some(id) = self.cron_selected.clone() else {
+            return;
+        };
+        if self.cron_busy {
+            return;
+        }
+        self.cron_status = Some("Deleting job...".into());
+        self.cron_busy = self.dispatch(Action::DeleteCron { id });
+    }
+
+    pub fn cancel_delete_cron(&mut self) {
+        self.cron_confirm = false;
+    }
+
     pub fn use_dark(&mut self) {
         self.theme = Theme::Dark;
     }
@@ -536,6 +632,7 @@ impl State {
                 self.provider_busy = false;
                 self.general_busy = false;
                 self.usage_busy = false;
+                self.cron_busy = false;
                 self.error = Some(message);
             }
             Update::Sessions(sessions) => {
@@ -606,6 +703,20 @@ impl State {
             Update::Usage(usage) => {
                 self.usage = Some(usage);
                 self.usage_busy = false;
+            }
+            Update::Cron(jobs) => {
+                if let Some(selected) = &self.cron_selected
+                    && !jobs.iter().any(|job| &job.id == selected)
+                {
+                    self.cron_selected = None;
+                }
+                self.cron = Some(jobs);
+                self.cron_busy = false;
+                self.cron_confirm = false;
+            }
+            Update::CronStatus(message) => {
+                self.cron_status = Some(message);
+                self.cron_busy = false;
             }
             Update::Models(options) => {
                 self.models = Some(options);

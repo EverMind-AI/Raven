@@ -2681,6 +2681,7 @@ dependencies = [
  "futures-util",
  "gloo-net",
  "gloo-timers",
+ "js-sys",
  "reqwest",
  "rune",
  "rune-kit",

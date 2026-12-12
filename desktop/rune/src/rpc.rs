@@ -6,9 +6,10 @@ use tokio::sync::mpsc;
 
 use crate::app::{Action, Update};
 use crate::protocol::{
-    ApprovalList, ApprovalResult, Cancelled, ConfigGet, ConfigSet, ModelCheckKey, ModelDisconnect,
-    ModelOptions, ModelSaveKey, Push, Sent, Session, SessionDelete, SessionList, SessionOpen,
-    SessionSearch, SessionTitle, SettingsUsage, Subscription,
+    ApprovalList, ApprovalResult, Cancelled, ConfigGet, ConfigSet, CronDeleted, CronEnabled,
+    CronList, CronRun, ModelCheckKey, ModelDisconnect, ModelOptions, ModelSaveKey, Push, Sent,
+    Session, SessionDelete, SessionList, SessionOpen, SessionSearch, SessionTitle, SettingsUsage,
+    Subscription,
 };
 
 #[derive(Debug)]
@@ -201,6 +202,12 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             .await
     }
 
+    async fn load_cron(&mut self) -> Result<()> {
+        let reply: CronList = self.rpc.call("cron.list", json!({})).await?;
+        (self.notify)(Update::Cron(reply.jobs));
+        Ok(())
+    }
+
     async fn load_models(&mut self) -> Result<()> {
         let current = self.current.as_ref().map(|session| session.id.clone());
         let params = match current {
@@ -348,6 +355,37 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     .call("settings.usage", json!({"days": days}))
                     .await?;
                 (self.notify)(Update::Usage(usage));
+            }
+            Action::LoadCron => self.load_cron().await?,
+            Action::SetCronEnabled { id, enabled } => {
+                let reply: CronEnabled = self
+                    .rpc
+                    .call("cron.set_enabled", json!({"id": id, "enabled": enabled}))
+                    .await?;
+                (self.notify)(Update::CronStatus(if reply.enabled {
+                    "Job enabled.".into()
+                } else {
+                    "Job disabled.".into()
+                }));
+                self.load_cron().await?;
+            }
+            Action::RunCron { id } => {
+                let reply: CronRun = self.rpc.call("cron.run_now", json!({"id": id})).await?;
+                (self.notify)(Update::CronStatus(if reply.ok {
+                    "Job started.".into()
+                } else {
+                    "The gateway refused to run this job.".into()
+                }));
+                self.load_cron().await?;
+            }
+            Action::DeleteCron { id } => {
+                let reply: CronDeleted = self.rpc.call("cron.delete", json!({"id": id})).await?;
+                (self.notify)(Update::CronStatus(if reply.deleted {
+                    "Job deleted.".into()
+                } else {
+                    "The job was already gone.".into()
+                }));
+                self.load_cron().await?;
             }
             Action::LoadModels => self.load_models().await?,
             Action::ChooseModel { model, provider } => {

@@ -8,7 +8,7 @@ use rune_kit::{Kit, Markdown};
 
 use crate::app::{Action, Connection, Role, SettingsTab, State, Theme};
 use crate::protocol::{
-    Approval, Decision, ProviderModels, SearchHit, Session, UsageModel, UsageTotals,
+    Approval, CronJob, Decision, ProviderModels, SearchHit, Session, UsageModel, UsageTotals,
 };
 
 const BASE: &str = "#1a1713";
@@ -686,6 +686,7 @@ pub fn build(state: &State, _: &mut Cx<State>) -> El {
         return match state.settings_tab {
             SettingsTab::General => general_page(state),
             SettingsTab::Usage => usage_page(state),
+            SettingsTab::Cron => cron_page(state),
             SettingsTab::Model => settings(state),
             SettingsTab::Providers => providers_page(state),
         };
@@ -1086,6 +1087,13 @@ fn settings_header(state: &State) -> El {
                     State::show_usage,
                 ))
                 .child(button(
+                    "settings-cron-tab",
+                    "Cron",
+                    tab == SettingsTab::Cron,
+                    true,
+                    State::show_cron,
+                ))
+                .child(button(
                     "settings-models-tab",
                     "Models",
                     tab == SettingsTab::Model,
@@ -1381,4 +1389,270 @@ fn usage_page(state: &State) -> El {
         }
     }
     panel.child(content)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn now_ms() -> u64 {
+    js_sys::Date::now() as u64
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn relative_time(ms: u64) -> String {
+    let now = now_ms();
+    if ms <= now {
+        return "due".into();
+    }
+    let seconds = (ms - now) / 1_000;
+    if seconds < 60 {
+        format!("in {seconds}s")
+    } else if seconds < 3_600 {
+        format!("in {}m", seconds / 60)
+    } else if seconds < 86_400 {
+        format!("in {}h", seconds / 3_600)
+    } else {
+        format!("in {}d", seconds / 86_400)
+    }
+}
+
+fn schedule_label(job: &CronJob) -> String {
+    match job.kind.as_str() {
+        "cron" => {
+            if job.tz.is_empty() {
+                job.expr.clone()
+            } else {
+                format!("{} ({})", job.expr, job.tz)
+            }
+        }
+        "every" => format!("every {}s", job.every_ms.unwrap_or(0) / 1_000),
+        "at" => match job.at_ms {
+            Some(ms) => format!("at {}", relative_time(ms)),
+            None => "at -".into(),
+        },
+        other => other.into(),
+    }
+}
+
+fn cron_row(state: &State, job: &CronJob) -> El {
+    let selected = state.cron_selected.as_deref() == Some(job.id.as_str());
+    let id = job.id.clone();
+    let mut item = row()
+        .key(format!("cron-{}", job.id))
+        .role("button")
+        .label(job.name.as_str())
+        .focusable(true)
+        .h(46.0)
+        .center_y()
+        .gap(8.0)
+        .px(9.0)
+        .w_full()
+        .radius(7.0)
+        .fill(if selected {
+            color(WASH)
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover_fill(color(WASH))
+        .child(
+            el().size(6.0, 6.0)
+                .radius(3.0)
+                .fill(color(if job.enabled { GREEN } else { RULE })),
+        )
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(1.0)
+                .child(
+                    label(
+                        job.name.as_str(),
+                        13.0,
+                        if selected { 600.0 } else { 450.0 },
+                        if selected { TEXT } else { MUTED },
+                    )
+                    .truncate(),
+                )
+                .child(label(schedule_label(job), 11.0, 450.0, MUTED).truncate()),
+        )
+        .child(label(
+            if job.enabled { "on" } else { "off" },
+            11.0,
+            500.0,
+            MUTED,
+        ));
+    item = item.on_press(move |s: &mut State| s.select_cron(&id));
+    item
+}
+
+fn cron_detail(state: &State, job: &CronJob) -> El {
+    let mut panel = col()
+        .w_full()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(10.0)
+        .child(label(job.name.as_str(), 18.0, 620.0, TEXT))
+        .child(label(schedule_label(job), 13.0, 500.0, MUTED))
+        .child(label(
+            if job.enabled { "Enabled" } else { "Disabled" },
+            12.5,
+            500.0,
+            if job.enabled { GREEN } else { MUTED },
+        ));
+    if !job.message.is_empty() {
+        panel = panel
+            .child(label("Message", 12.0, 600.0, MUTED))
+            .child(label(job.message.as_str(), 13.0, 450.0, TEXT).wrap_anywhere());
+    }
+    if let Some(next) = job.next_run_at_ms {
+        panel = panel.child(label(
+            format!("Next run {}", relative_time(next)),
+            12.0,
+            450.0,
+            MUTED,
+        ));
+    }
+    if let Some(status) = &job.last_status {
+        let ink = if status == "ok" {
+            GREEN
+        } else if status == "error" {
+            ERROR
+        } else {
+            MUTED
+        };
+        panel = panel.child(label(format!("Last run: {status}"), 12.0, 500.0, ink));
+    }
+    if let Some(error) = &job.last_error {
+        panel = panel.child(label(error.as_str(), 12.0, 450.0, ERROR).wrap_anywhere());
+    }
+    panel = panel.child(
+        row()
+            .w_full()
+            .gap(8.0)
+            .child(button(
+                "cron-toggle",
+                if job.enabled { "Disable" } else { "Enable" },
+                false,
+                !state.cron_busy,
+                State::toggle_cron,
+            ))
+            .child(button(
+                "cron-run",
+                "Run now",
+                false,
+                !state.cron_busy,
+                State::run_cron,
+            ))
+            .child(button(
+                "cron-delete",
+                "Delete",
+                false,
+                !state.cron_busy,
+                State::ask_delete_cron,
+            )),
+    );
+    if state.cron_confirm {
+        panel = panel.child(
+            col()
+                .w_full()
+                .padding(8.0)
+                .gap(6.0)
+                .radius(7.0)
+                .fill(color(PANEL))
+                .border_sides([1.0; 4], color(RULE))
+                .child(label("Delete this job?", 12.0, 600.0, TEXT))
+                .child(
+                    row()
+                        .w_full()
+                        .gap(6.0)
+                        .child(
+                            button(
+                                "cron-delete-cancel",
+                                "Cancel",
+                                false,
+                                true,
+                                State::cancel_delete_cron,
+                            )
+                            .grow(1.0),
+                        )
+                        .child(
+                            button(
+                                "cron-delete-confirm",
+                                "Delete",
+                                false,
+                                !state.cron_busy,
+                                State::confirm_delete_cron,
+                            )
+                            .grow(1.0),
+                        ),
+                ),
+        );
+    }
+    if let Some(status) = &state.cron_status {
+        panel = panel.child(label(status.as_str(), 12.5, 500.0, MUTED).wrap_anywhere());
+    }
+    panel
+}
+
+fn cron_page(state: &State) -> El {
+    let mut panel = col()
+        .key("settings-cron-page")
+        .w_full()
+        .h_full()
+        .padding(28.0)
+        .gap(14.0)
+        .fill(color(BASE));
+    panel = panel.child(settings_header(state));
+    if let Some(error) = &state.error {
+        panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
+    }
+    panel = panel.child(label("Cron", 15.0, 600.0, MUTED));
+    let Some(jobs) = &state.cron else {
+        return panel.child(label(
+            if state.cron_busy {
+                "Loading jobs..."
+            } else {
+                "No jobs loaded."
+            },
+            14.0,
+            500.0,
+            MUTED,
+        ));
+    };
+    if jobs.is_empty() {
+        return panel.child(label("No scheduled jobs.", 13.0, 500.0, MUTED));
+    }
+    let list = col()
+        .key("cron-list")
+        .w(300.0)
+        .h_full()
+        .scroll(ScrollSpec::default())
+        .gap(3.0)
+        .children(jobs.iter().map(|job| cron_row(state, job)));
+    let detail = match state
+        .cron_selected
+        .as_deref()
+        .and_then(|id| jobs.iter().find(|job| job.id.as_str() == id))
+    {
+        Some(job) => cron_detail(state, job),
+        None => col()
+            .grow(1.0)
+            .center()
+            .child(label("Select a job", 14.0, 500.0, MUTED)),
+    };
+    panel.child(
+        row()
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .gap(18.0)
+            .child(list)
+            .child(el().w(1.0).h_full().fill(color(RULE)))
+            .child(detail),
+    )
 }
