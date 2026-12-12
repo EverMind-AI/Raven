@@ -50,7 +50,7 @@ import {
   onBoardUpdating, onNodeUpdated, onRunCompleted, onRunReplanned, onRunStarted, onSubagentStatus,
   refresh as refreshTasks,
   refreshBoard as refreshTaskBoard, reset as resetTasks, running as runningTasks,
-  subscribe as subscribeTasks, takeMoveOn,
+  settleSwitch as settleTaskSwitch, subscribe as subscribeTasks, takeMoveOn,
 } from '../features/tasks/store'
 import * as trajectoryDetails from '../features/trajectory/detailStore'
 import * as trajectoryPoll from '../features/trajectory/poll'
@@ -68,7 +68,7 @@ import { $ } from '../lib/dom'
 import { hostPlatform } from '../lib/platform'
 import { current as sessionCurrent, onChange as onSessionChange } from '../lib/session'
 import { refusal as uploadRefusal } from '../lib/upload'
-import { forget as forgetAbsent, servesTrajectory } from '../rpc/capabilities'
+import { forget as forgetAbsent, servesTrajectory, TASK_BOARD_DELTA_CAPABILITY } from '../rpc/capabilities'
 import { gateway } from '../rpc/gateway'
 import { setFault as setMemFault } from '../state/banner'
 import * as detail from '../state/detail'
@@ -85,7 +85,7 @@ import { ds, sources } from '../state/sources'
 import { show as toast } from '../state/toast'
 import * as visibility from '../state/visibility'
 import { redraw as redrawWorkdir, staged as stagedWorkdir } from '../state/workdir'
-import { onReset as onWsReset } from '../state/ws'
+import { onReset as onWsReset, onSettle as onWsSettle } from '../state/ws'
 import { installConnectionUI, onReconnect, surface } from './connection'
 import { orbsOf } from './subagentOrbs'
 import { showUpNote } from './updates'
@@ -417,7 +417,9 @@ export function installSubagentRuns(): () => void {
 
 /** What has to happen again once a dropped connection is back. */
 async function afterReconnect(): Promise<void> {
-  await gateway().call('system.hello', { client_version: '0.1.0', surface: surface() }).catch(() => {})
+  await gateway().call('system.hello', {
+    client_version: '0.1.0', surface: surface(), client_capabilities: [TASK_BOARD_DELTA_CAPABILITY],
+  }).catch(() => {})
   redrawWorkdir()
   await reconnect()
   /* A gateway that comes back said nothing about the runs it lost while it
@@ -482,13 +484,13 @@ export function installActions(): void {
   /* The bars' one verb: a view asks for its bar at the size its content has
      now, not at whatever size the last scroll left it drawn for. */
   scrollbars.onShowBar(showScrollbar)
-  /* What raises the settings dialog for the two domains that are sections of
-     it (schedules, memory). Registered here for the same reason the slot above
-     is: state/settings.ts declares it and does not import the island that
-     fills it. What arriving at one of those two sections costs, and what
-     leaving it costs, each domain registers at its own module evaluation --
-     two island stores in the page's wiring for two lines is two island graphs
-     it does not otherwise carry. */
+  /* What raises the settings dialog for the domain that is a section of it
+     (schedules). Registered here for the same reason the slot above is:
+     state/settings.ts declares it and does not import the island that fills
+     it. What arriving at that section costs, and what leaving it costs, the
+     domain registers at its own module evaluation -- an island store in the
+     page's wiring for two lines is an island graph it does not otherwise
+     carry. */
   settingsDialog.onOpen(() => { void settingsStore.open() })
   /* A different conversation is a different set of tasks: carrying them across
      would attribute one conversation's background work to another, and the
@@ -496,6 +498,10 @@ export function installActions(): void {
      count would keep it alive. Registered here for the same reason the
      three slots above are: state/ws.ts does not import features/. */
   onWsReset('tasks', resetTasks)
+  /* And the switch that never lands: its reset marked the conversation being
+     left, and the pointer never moved, so the mark has to be spent here or the
+     conversation still on screen stays unreadable. */
+  onWsSettle('tasks', settleTaskSwitch)
   /* And the read for the conversation arrived at: the reset above runs before
      the pointer moves (state/session/registry.ts's switchTo), so the panel's
      own "not loaded yet" effect would otherwise fire under the session being

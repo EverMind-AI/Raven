@@ -50,8 +50,57 @@ describe('the at menu', () => {
     render(<At />)
 
     expect(document.getElementById('atPop')?.getAttribute('data-open')).toBe('false')
-    /* A closed popover has no rows, so nothing under it can take a click. */
+    /* Before the first open the popover holds no rows, so nothing under it can
+       take a click; an opened one keeps its last rows through the exit. */
     expect(document.querySelectorAll('#atPop .prow')).toHaveLength(0)
+  })
+
+  it('keeps the rows through the close, out of reach at once, and back on the next open', async () => {
+    render(<At />)
+    const names = (): (string | null)[] =>
+      [...document.querySelectorAll('#atPop .prow .nm')].map((n) => n.textContent)
+
+    await act(async () => {
+      ;(document.getElementById('atBtn') as HTMLButtonElement).click()
+    })
+    expect(names()).toEqual(['Folder', 'Knowledge bases'])
+    expect(document.getElementById('atPop')!.hasAttribute('inert')).toBe(false)
+
+    await act(async () => {
+      ;(document.getElementById('atBtn') as HTMLButtonElement).click()
+    })
+    /* The rows stay for the stylesheet's exit, and inert takes them out of
+       reach in the same commit the close lands. */
+    expect(document.getElementById('atPop')!.dataset.open).toBe('false')
+    expect(document.getElementById('atPop')!.hasAttribute('inert')).toBe(true)
+    expect(names()).toEqual(['Folder', 'Knowledge bases'])
+
+    await act(async () => {
+      ;(document.getElementById('atBtn') as HTMLButtonElement).click()
+    })
+    expect(document.getElementById('atPop')!.hasAttribute('inert')).toBe(false)
+    expect(names()).toEqual(['Folder', 'Knowledge bases'])
+  })
+
+  it('keeps the bases panel it was closed on, and reopens on the two rows', async () => {
+    render(<At />)
+    await openBases()
+    expect(screen.getByText('handbook')).toBeTruthy()
+
+    await act(async () => {
+      ;(document.getElementById('atBtn') as HTMLButtonElement).click()
+    })
+    expect(mentions.get().open).toBe(false)
+    expect(document.getElementById('atPop')!.hasAttribute('inert')).toBe(true)
+    expect(screen.getByText('handbook')).toBeTruthy()
+
+    await act(async () => {
+      ;(document.getElementById('atBtn') as HTMLButtonElement).click()
+    })
+    expect(document.getElementById('atPop')!.hasAttribute('inert')).toBe(false)
+    expect(screen.queryByText('handbook')).toBeNull()
+    expect([...document.querySelectorAll('#atPop .prow .nm')].map((n) => n.textContent))
+      .toEqual(['Folder', 'Knowledge bases'])
   })
 
   it('offers the folder and the bases, in that order', async () => {

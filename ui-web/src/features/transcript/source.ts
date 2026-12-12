@@ -14,6 +14,7 @@ import { current as sessionCurrent, setCurrent as sessionSet } from '../../lib/s
 import { has } from '../../rpc/capabilities'
 import { gateway } from '../../rpc/gateway'
 import { unpitch } from '../../state/session/conversation'
+import * as jump from '../../state/session/jump'
 import { open as sessionOpen, rows as sessionRows } from '../../state/session/rows'
 import { ds } from '../../state/sources'
 import { show as toast } from '../../state/toast'
@@ -21,10 +22,14 @@ import { openDeskTab, openDeskTask } from '../desk/store'
 import { draw as sessionDraw } from '../rail/store'
 import { opens } from './laneWindow'
 import { agentStage, history as drawHistory, reveal, shownLane } from './mount'
+import { toggleFold, windowToTail } from './store'
+import { setStuck } from './tail'
 import { bringUp } from './TurnNav'
 
 import type { SessRow } from '../rail/types'
-import type { AnswerData, AskData, DeliveredData, HistoryMessage, Seg, StageCtx, StageOpts } from './types'
+import type {
+  AnswerData, AskData, DeliveredData, FoldData, HistoryMessage, Seg, StageCtx, StageOpts,
+} from './types'
 
 /* Every delegation verb here is addressed to the conversation on screen, and
    the card that offers it only exists inside one. */
@@ -67,6 +72,63 @@ export function renderHistory(messages: HistoryMessage[]): void {
      conversation without leaving it. */
   unpitch()
   drawHistory(messages)
+}
+
+/* Scroll the row a search hit named, in the transcript now on the stage.
+   `index` is the wire index the hit carried; a resume whose repair inserted a
+   synthetic tool row may have shifted it, so the history read also keeps the
+   stored message list and resolves the hit by timestamp and role first. False
+   when that message drew no row (an assistant answer folded behind its work,
+   for one); the caller can replay the transcript rather than scroll to a
+   guess. */
+export function revealHistoryMessage(index: number, at?: string, role?: string): boolean {
+  const lane = shownLane()
+  if (!lane) return false
+  const resolved = lane.histRows
+    ? jump.indexOf(lane.histRows, {
+        sessionId: '',
+        index,
+        ...(at ? { at } : {}),
+        ...(role ? { role } : {}),
+      })
+    : index
+  const id = lane.hist?.get(resolved)
+  if (id == null) return false
+  /* A step is folded into its turn's card as soon as that turn settles, so the
+     window anchor is the fold (a top-level segment) and the fold is opened
+     first -- otherwise the row this hit names is not in the DOM to scroll to. */
+  const fold = lane.segs.find(
+    (seg): seg is FoldData => seg.kind === 'fold' && seg.steps.some((step) => step.id === id),
+  )
+  if (fold && !fold.open) toggleFold(lane, fold)
+  const anchor = lane.segs.some((seg) => seg.id === id) ? id : fold ? fold.id : id
+  const mounted = reveal(anchor)
+  requestAnimationFrame(() => {
+    const exact = document.querySelector<HTMLElement>(
+      `#stage [data-ask="${id}"], #stage [data-answer="${id}"], #stage [data-step="${id}"]`,
+    )
+    const row = exact
+      ?? (fold ? document.querySelector<HTMLElement>(`#stage [data-fold="${fold.id}"]`) : null)
+    if (!row) return
+    bringUp(row, mounted)
+    row.classList.add('transcript-hit-flash')
+    window.setTimeout(() => row.classList.remove('transcript-hit-flash'), 1600)
+  })
+  return true
+}
+
+/* The newest end of the conversation, for a hit the history read did not draw.
+   A search hit addresses one resume payload; a message that arrived after that
+   resume (a live turn) has no recorded row, and its position is the tail. */
+export function revealTail(): void {
+  const lane = shownLane()
+  if (!lane) return
+  setStuck(true)
+  windowToTail(lane)
+  requestAnimationFrame(() => {
+    const scroll = document.getElementById('scroll')
+    if (scroll) scroll.scrollTo({ top: scroll.scrollHeight, behavior: 'smooth' })
+  })
 }
 
 /* Opening the run's task pane on the desk. The tasks store rarely misses: a

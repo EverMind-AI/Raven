@@ -483,6 +483,19 @@ class TestRobustness:
 
         assert [m["content"] for m in _load_session_messages(path)] == ["q", "a"]
 
+    def test_session_reader_drops_an_unterminated_torn_tail(self, tmp_path: Path) -> None:
+        """A crash-cut tail is dropped instead of failing the whole extraction."""
+        path = tmp_path / "session.jsonl"
+        path.write_bytes(
+            json.dumps({"_type": "metadata", "key": "tui:crash", "metadata": {}}).encode()
+            + b"\n"
+            + json.dumps({"role": "user", "content": "q"}).encode()
+            + b"\n"
+            + b'{"role": "assistant", "content": "price \xe2\x82'
+        )
+
+        assert [m["content"] for m in _load_session_messages(path)] == ["q"]
+
     async def test_no_tool_call_returns_empty(
         self,
         store,

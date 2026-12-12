@@ -94,6 +94,7 @@ LEDGER = {
         "ProviderHTTPError",
         "REASONING_EFFORT_LADDER",
         "QuestionResponder",
+        "TimedOutAnswer",
         "RAW_ARGUMENTS_KEY",
         "RunMeta",
         "SKIPPED_AFTER_BLOCKED_CALL",
@@ -290,7 +291,7 @@ def test_import_guard_bites_machinery_and_spares_type_checking(tmp_path):
 # The contract tier is versioned: its shape moves only with a version bump
 # ---------------------------------------------------------------------------
 
-PINNED_CONTRACT_SURFACE = ("46", "d9497c2420871ca668dad2080851236fc21699d91135df7dba152755601598d8")
+PINNED_CONTRACT_SURFACE = ("48", "3cc718c435bf542ac66c8f3ae250ba3d432c129cbe459524a922a19d63993213")
 
 
 def _render(node) -> str:

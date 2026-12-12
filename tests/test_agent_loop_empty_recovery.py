@@ -24,6 +24,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from litellm.exceptions import MidStreamFallbackError
 
 from raven.agent.context.silence import SILENCE_INSTRUCTION
 from raven.agent.hook import AgentHook
@@ -67,7 +68,7 @@ from raven.agent.window import shrink
 from raven.config.schema import CompactionConfig
 from raven.contracts.llm_provider import REASONING_EFFORT_LADDER
 from raven.contracts.tool import Tool
-from raven.providers import rates
+from raven.providers import rates, streaming
 from raven.providers.base import (
     ChatDelta,
     ErrorClassification,
@@ -249,8 +250,10 @@ def _kind(
         ("No reply", STREAM_CUT, {}, Origin.CRON, True, ReplyKind.NETWORK_CUT),
         ("nothing new\n\n[SILENT]", STREAM_CUT, {}, Origin.CRON, True, ReplyKind.NETWORK_CUT),
         ("[SILENT]", STREAM_CUT, {}, Origin.USER, False, ReplyKind.SILENT),
-        # Only a stream that died is cut: a clean close without a terminal chunk, and a whole body that
-        # names no finish, both read ``unknown`` and are whole answers.
+        # A cut is a stream that ended early: on litellm's OpenAI route a clean close after
+        # text reads ``stream_cut``. A whole body that names no finish -- and a stream on a
+        # route still ended by the wrapper's made-up ``stop`` -- read ``unknown`` and are
+        # whole answers.
         ("partial", "unknown", {}, Origin.USER, True, ReplyKind.TEXT),
         ("partial", "unknown", {}, Origin.USER, False, ReplyKind.TEXT),
         ("partial", STREAM_CUT, {}, Origin.USER, False, ReplyKind.TEXT),
@@ -733,8 +736,8 @@ def _efforts(calls: list[dict]) -> list[str | None]:
     return [call.get("reasoning_effort") for call in calls]
 
 
-def _recorded_sleeps(monkeypatch, timeline: list | None = None) -> list[float]:
-    """Make the loop's waits instant and recorded: only ``turn_path``'s ``asyncio.sleep`` is replaced.
+def _recorded_sleeps(monkeypatch, timeline: list | None = None, *, module=turn_path) -> list[float]:
+    """Make the waits instant and recorded by replacing the selected module's ``asyncio.sleep``.
 
     A ``timeline``, when given, also gets ``("sleep", seconds)`` in the order the waits happen
     among whatever else it collects.
@@ -752,7 +755,7 @@ def _recorded_sleeps(monkeypatch, timeline: list | None = None) -> list[float]:
             if timeline is not None:
                 timeline.append(("sleep", delay))
 
-    monkeypatch.setattr(turn_path, "asyncio", _Asyncio())
+    monkeypatch.setattr(module, "asyncio", _Asyncio())
     return slept
 
 
@@ -2467,18 +2470,90 @@ async def test_a_switch_after_a_streamed_error_is_not_billed_an_iteration(worksp
 
 
 @pytest.mark.asyncio
-async def test_an_upstream_error_on_a_stream_waits_when_no_fallback_is_left(workspace, monkeypatch):
+async def test_an_upstream_error_on_a_stream_reconnects_before_waiting(workspace, monkeypatch):
     calls = _served(monkeypatch, [_Stream([_chunk(finish_reason="stop")]), _finished_stream("the answer")])
+    stream_waits = _recorded_sleeps(monkeypatch, module=streaming)
+    turn_waits = _recorded_sleeps(monkeypatch)
     agent = _litellm_agent(workspace)
     sink = _Sink()
 
-    final, _used, _messages, _outcome = await agent._run_agent_loop(
+    final, _used, _messages, outcome = await agent._run_agent_loop(
         _seed(), on_token_delta=sink.delta, on_notice=sink.notice
     )
 
-    assert final == "the answer"
+    assert final == "the answer" and outcome.status == "completed"
     assert _models(calls) == [_MODEL, _MODEL]
-    assert [detail for _kind, detail in sink.notices] == ["network"], "the ladder's one wait, announced"
+    assert stream_waits == turn_waits == []
+    assert sink.notices == []
+
+
+class _StreamRaisesThenReplies(LLMProvider):
+    """Fail the first few calls with a 500 before streaming an answer."""
+
+    class _ServerFailure(Exception):
+        status_code = 500
+
+    def __init__(self, failures: int) -> None:
+        super().__init__(api_key="test")
+        self.models: list[str | None] = []
+        self.failures = failures
+
+    async def chat(self, *args, **kwargs):  # pragma: no cover - the streaming path is under test
+        raise AssertionError("the streaming path is the one under test")
+
+    async def chat_stream(self, messages, tools=None, model=None, **_kw):
+        self.models.append(model)
+        if len(self.models) <= self.failures:
+            raise self._ServerFailure("APIError: the server failed before the first chunk")
+        yield ChatDelta(content=f"{model}'s answer")
+        yield ChatDelta(content=None, finish_reason="stop")
+
+    def get_default_model(self) -> str:
+        return "stub"
+
+
+@pytest.mark.asyncio
+async def test_an_exception_before_any_output_switches_to_the_fallback(workspace, monkeypatch):
+    """The accumulator hands a raised, fallback-worthy failure back without spending its
+    reconnect on the failed model; the loop's fallback branch reads that response and
+    switches, so the model that just failed is not asked again."""
+    provider = _StreamRaisesThenReplies(failures=1)
+    _recorded_sleeps(monkeypatch)
+    sink = _Sink()
+
+    final, _used, _messages, outcome = await _make_agent(workspace, provider)._run_agent_loop(
+        _seed(), fallback_models=["fb"], on_token_delta=sink.delta, on_notice=sink.notice
+    )
+
+    assert final == "fb's answer" and outcome.status == "completed"
+    assert provider.models == ["stub", "fb"]
+    assert sink.notices == [], "the fallback went first; no wait was announced"
+
+
+@pytest.mark.parametrize(
+    "fallback_models, expected_models",
+    [
+        pytest.param([], ["stub"] * 5, id="no-fallback"),
+        pytest.param(["fb"], ["stub"] + ["fb"] * 5, id="fallback-exhausted"),
+    ],
+)
+async def test_stream_reconnect_and_ladder_run_when_no_fallback_remains(
+    workspace, monkeypatch, fallback_models, expected_models
+):
+    provider = _StreamRaisesThenReplies(failures=len(expected_models) - 1)
+    turn_waits = _recorded_sleeps(monkeypatch)
+    limits = RecoveryLimits(llm_error_retry_delays=(0.0, 0.0, 0.0))
+    sink = _Sink()
+
+    final, _used, _messages, outcome = await _make_agent(workspace, provider, limits)._run_agent_loop(
+        _seed(), fallback_models=fallback_models, on_token_delta=sink.delta, on_notice=sink.notice
+    )
+
+    assert outcome.status == "completed"
+    assert final == f"{expected_models[-1]}'s answer"
+    assert provider.models == expected_models
+    assert turn_waits == []
+    assert sink.notices == []
 
 
 class _PrefilledCallErrors(LLMProvider):
@@ -2642,8 +2717,10 @@ async def test_an_upstream_error_on_a_plain_call_is_left_to_the_providers_chain(
 def _unterminated_stream(text: str) -> _Stream:
     """A stream that closed cleanly after ``text`` without the upstream's terminal chunk.
 
-    The wrapper makes up a ``stop`` for it and keeps no finish of its own, which is all a backend
-    that never sends a terminal chunk ever leaves.
+    This stub ends with no finish chunk and raises nothing, which is the route the wrapper
+    leaves on a made-up ``stop`` rather than the OpenAI chat branch that raises
+    ``MidStreamFallbackError`` (see ``test_litellm_provider_stream_end``): the fall-through
+    these loop tests pin.
     """
     return _Stream([_chunk(text)], received_finish_reason=None)
 
@@ -2708,6 +2785,242 @@ async def test_a_stream_that_died_mid_answer_is_continued_and_stitched(workspace
     assert [row["content"] for row in wire] == [first.strip(), NETWORK_CUT_CONTINUATION]
 
 
+class _RejectsTheJoinedCutAnswer(_Holds):
+    """Sends the first joined cut answer back, as a deliverable review can, then accepts."""
+
+    def __init__(self) -> None:
+        self.bounced = False
+
+    @property
+    def name(self) -> str:
+        return "RejectsTheJoinedCutAnswer"
+
+    async def after_iteration(self, ctx):
+        from raven.agent.hook import HookDecision
+
+        if self.bounced:
+            return HookDecision()
+        self.bounced = True
+        return HookDecision(
+            rollback=True,
+            rollback_inject=[{"role": "user", "content": "review the deliverables again"}],
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_rejected_cut_answer_takes_its_prefix_out_of_the_re_sample(workspace, monkeypatch):
+    """A hook that rejects a continued cut answer takes the rejected prefix with it.
+
+    The re-sample request, the stream and the stored turn all carry only the
+    answer the turn keeps: the cut scaffolding is dropped rather than read
+    back, and a prefix the silence gate never released is not handed to the
+    next stream.
+    """
+    prefix = "REJECTED-DRAFT "
+    calls = _served(
+        monkeypatch,
+        [_DyingStream(prefix), _finished_stream("still the rejected draft"), _finished_stream("clean answer")],
+    )
+    # The taught prompt makes this proactive turn read the loose silence rule,
+    # which holds the whole call -- the path a never-released prefix rides.
+    question = f"Prepare the report.\n\n{SILENCE_INSTRUCTION}"
+    agent = _litellm_agent(workspace, hooks=[_RejectsTheJoinedCutAnswer()])
+    sink = _Sink()
+
+    out = await agent._process_message(
+        _turn(question, origin=Origin.CRON), session_key="s1", origin=Origin.CRON, on_token_delta=sink.delta
+    )
+
+    assert out is not None and out[0] == "clean answer"
+    assert len(calls) == 3
+    assert calls[1]["messages"][-1]["content"] == NETWORK_CUT_CONTINUATION
+    resample = calls[2]["messages"]
+    assert not any(prefix.strip() in str(m.get("content") or "") for m in resample)
+    assert not any(m.get("content") == NETWORK_CUT_CONTINUATION for m in resample)
+    assert resample[-1]["content"] == "review the deliverables again", "the rollback's own injection survives"
+    assert "".join(sink.text) == "clean answer", "a prefix the gate never released is not handed to the re-sample"
+    stored = agent.sessions.get_or_create("s1").messages
+    assert [m["content"] for m in stored if m["role"] == "assistant"] == ["clean answer"]
+    assert not any(prefix.strip() in str(m.get("content") or "") for m in stored)
+    wire = [row for m in stored for row in m.get("wire_after", [])]
+    assert not any(prefix.strip() in str(row.get("content") or "") for row in wire)
+    assert not any(row.get("content") == NETWORK_CUT_CONTINUATION for row in wire)
+
+
+class _RewritesTheScaffoldRow(_RejectsTheJoinedCutAnswer):
+    """Replaces the cut scaffolding with a copy, as a window pass rewrites a row."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.copied = False
+
+    @property
+    def name(self) -> str:
+        return "RewritesTheScaffoldRow"
+
+    async def before_iteration(self, ctx):
+        from raven.agent.hook import HookDecision
+
+        for index, message in enumerate(ctx.messages):
+            if message.get("_recovery_synthetic") and message.get("role") == "assistant":
+                ctx.messages[index] = dict(message)
+                self.copied = True
+        return HookDecision()
+
+
+@pytest.mark.asyncio
+async def test_a_rewritten_scaffold_row_leaves_no_rejected_prefix_behind(workspace, monkeypatch):
+    """A rollback still finds the scaffolding after a pass rewrote its row as a copy.
+
+    The row is located by its own mark rather than by object identity, so the
+    rejected prefix and the continuation prompt leave the re-sample request even
+    when the window replaced the row with a ``dict(m)`` copy.
+    """
+    prefix = "REJECTED-DRAFT "
+    calls = _served(
+        monkeypatch,
+        [_DyingStream(prefix), _finished_stream("still the rejected draft"), _finished_stream("clean answer")],
+    )
+    question = f"Prepare the report.\n\n{SILENCE_INSTRUCTION}"
+    hook = _RewritesTheScaffoldRow()
+    agent = _litellm_agent(workspace, hooks=[hook])
+    sink = _Sink()
+
+    out = await agent._process_message(
+        _turn(question, origin=Origin.CRON), session_key="s1", origin=Origin.CRON, on_token_delta=sink.delta
+    )
+
+    assert hook.copied, "the scaffolding row was rewritten as a copy, which is what this covers"
+    assert out is not None and out[0] == "clean answer"
+    assert len(calls) == 3
+    resample = calls[2]["messages"]
+    assert not any(prefix.strip() in str(m.get("content") or "") for m in resample)
+    assert not any(m.get("content") == NETWORK_CUT_CONTINUATION for m in resample)
+    assert resample[-1]["content"] == "review the deliverables again", "the rollback's own injection survives"
+    stored = agent.sessions.get_or_create("s1").messages
+    assert [m["content"] for m in stored if m["role"] == "assistant"] == ["clean answer"]
+    assert not any(prefix.strip() in str(m.get("content") or "") for m in stored)
+
+
+class _InjectsAtTheContinuation:
+    """Hands one correction to the running turn when it continues a cut answer."""
+
+    def __init__(self, text: str) -> None:
+        self._text = text
+        self._gaps = 0
+
+    def __call__(self) -> list[TurnRequest]:
+        self._gaps += 1
+        return [_turn(self._text)] if self._gaps == 2 else []
+
+
+@pytest.mark.asyncio
+async def test_a_rolled_back_cut_keeps_a_mid_turn_correction(workspace, monkeypatch):
+    """The rollback drops the cut scaffolding, not a correction injected between the parts.
+
+    The correction is drained before the continuation call, so it sits inside the
+    range the rollback sweeps; it must survive in the re-sample request, the
+    answer that request produces, and the stored turn, while the rejected prefix
+    and the continuation prompt do not.
+    """
+    prefix = "REJECTED-DRAFT "
+    correction = "Also keep the header row."
+    calls = _served(
+        monkeypatch,
+        [_DyingStream(prefix), _finished_stream("still the rejected draft"), _finished_stream("clean answer")],
+    )
+    question = f"Prepare the report.\n\n{SILENCE_INSTRUCTION}"
+    agent = _litellm_agent(workspace, hooks=[_RejectsTheJoinedCutAnswer()])
+    sink = _Sink()
+
+    out = await agent._process_message(
+        _turn(question, origin=Origin.CRON),
+        session_key="s1",
+        origin=Origin.CRON,
+        on_token_delta=sink.delta,
+        drain=_InjectsAtTheContinuation(correction),
+    )
+
+    assert out is not None and out[0] == "clean answer"
+    assert len(calls) == 3
+    assert correction in str(calls[1]["messages"][-1]["content"]), "the correction joins the continuation call"
+    resample = calls[2]["messages"]
+    assert any(correction in str(m.get("content") or "") for m in resample), "the re-sample keeps the correction"
+    assert not any(prefix.strip() in str(m.get("content") or "") for m in resample)
+    assert not any(m.get("content") == NETWORK_CUT_CONTINUATION for m in resample)
+    assert resample[-1]["content"] == "review the deliverables again", "the rollback's own injection survives"
+    stored = agent.sessions.get_or_create("s1").messages
+    assert any(m.get("role") == "user" and m.get("content") == correction and m.get("mid_turn") is True for m in stored)
+    assert [m["content"] for m in stored if m["role"] == "assistant"] == ["clean answer"]
+    assert not any(prefix.strip() in str(m.get("content") or "") for m in stored)
+    assert not any(m.get("content") == NETWORK_CUT_CONTINUATION for m in stored)
+
+
+class _RejectsTheSecondCutChain(_Holds):
+    """Sends back the second cut chain's joined answer, after the model acted on the first."""
+
+    def __init__(self) -> None:
+        self.rejected = False
+
+    @property
+    def name(self) -> str:
+        return "RejectsTheSecondCutChain"
+
+    async def after_iteration(self, ctx):
+        from raven.agent.hook import HookDecision
+
+        content = str(getattr(ctx.response, "content", "") or "")
+        if self.rejected or "SECOND-DRAFT" not in content or getattr(ctx.response, "tool_calls", None):
+            return HookDecision()
+        self.rejected = True
+        return HookDecision(
+            rollback=True,
+            rollback_inject=[{"role": "user", "content": "review the deliverables again"}],
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_rollback_keeps_a_cut_chain_the_model_already_acted_on(workspace, monkeypatch):
+    """Only the chain a rollback rejects comes out, not an earlier chain the model acted on.
+
+    The first cut pair is continued into a tool call, which clears the active mark. A
+    later cut pair gets its own mark, and its joined answer is rejected: the rollback
+    finds that chain by the mark, so the first chain's synthetic rows are still in the
+    re-sample request.
+    """
+    calls = _served(
+        monkeypatch,
+        [
+            _DyingStream("OLD-DRAFT "),
+            _tool_stream(),
+            _DyingStream("SECOND-DRAFT "),
+            _finished_stream("still the rejected draft"),
+            _finished_stream("clean answer"),
+        ],
+    )
+    hook = _RejectsTheSecondCutChain()
+    agent = _litellm_agent(workspace, hooks=[hook])
+    sink = _Sink()
+
+    out = await agent._process_message(_turn(), session_key="s1", on_token_delta=sink.delta)
+
+    assert hook.rejected, "the second chain's joined answer was sent back, which is what this covers"
+    assert out is not None and out[0] == "clean answer"
+    assert len(calls) == 5
+    resample = calls[4]["messages"]
+    kept = [
+        (m.get("role"), m.get("content"))
+        for m in resample
+        if m.get("content") in ("OLD-DRAFT", NETWORK_CUT_CONTINUATION)
+    ]
+    assert kept == [
+        ("assistant", "OLD-DRAFT"),
+        ("user", NETWORK_CUT_CONTINUATION),
+    ], "the acted-on chain's rows survive the rollback"
+    assert not any("SECOND-DRAFT" in str(m.get("content") or "") for m in resample)
+    assert resample[-1]["content"] == "review the deliverables again", "the rollback's own injection survives"
+
+
 @pytest.mark.asyncio
 async def test_a_continuation_that_comes_back_empty_delivers_what_streamed(workspace, monkeypatch):
     """The continuation answers with a finish and no words: the model is saying it had nothing to
@@ -2726,8 +3039,10 @@ async def test_a_continuation_that_comes_back_empty_delivers_what_streamed(works
 
 @pytest.mark.asyncio
 async def test_a_stream_that_closed_without_a_terminal_chunk_is_delivered_as_it_stands(workspace, monkeypatch):
-    """A backend that never sends a terminal chunk has the library make up the ``stop`` of every
-    streamed reply. A clean close is not a cut: the words are the answer, with no continuation and no note."""
+    """On a route the wrapper still ends on a made-up ``stop``, a clean close is not a cut: the
+    words are the answer, with no continuation and no note. Litellm's OpenAI chat branch raises
+    ``MidStreamFallbackError`` for the same close instead and is a cut; see
+    ``test_litellm_provider_stream_end``."""
     calls = _served(monkeypatch, [_unterminated_stream("The answer is 42."), _unterminated_stream(" nobody asked.")])
     agent = _litellm_agent(workspace)
     sink = _Sink()
@@ -2746,7 +3061,7 @@ async def test_a_stream_that_closed_without_a_terminal_chunk_is_delivered_as_it_
 
 @pytest.mark.asyncio
 async def test_a_continuation_that_closes_without_a_terminal_chunk_is_not_cut_again(workspace, monkeypatch):
-    """On the same backend a continuation that says more and closes cleanly is finished: it is not
+    """On the same route, a continuation that says more and closes cleanly is finished: it is not
     asked to go on a second time, so the answer is not repeated and no call is wasted."""
     calls = _served(
         monkeypatch,
@@ -3005,17 +3320,19 @@ async def test_a_call_that_raises_with_no_cut_behind_it_still_fails_the_turn(wor
 
 
 @pytest.mark.asyncio
-async def test_an_error_before_any_cut_still_waits_and_fails_as_it_did(workspace, monkeypatch):
-    """The control: with no cut answer behind it, the same error is the turn's to wait out."""
-    _served(monkeypatch, [_unfinished_empty_stream() for _ in range(5)])
-    slept = _recorded_sleeps(monkeypatch)
+async def test_an_error_before_any_cut_raises_after_the_stream_ladder(workspace, monkeypatch):
+    calls = _served(monkeypatch, [_unfinished_empty_stream() for _ in range(5)])
+    stream_waits = _recorded_sleeps(monkeypatch, module=streaming)
+    turn_waits = _recorded_sleeps(monkeypatch)
+    sink = _Sink()
 
-    _final, _used, _messages, outcome = await _litellm_agent(workspace)._run_agent_loop(
-        _seed(), on_token_delta=_Sink().delta
-    )
+    with pytest.raises(MidStreamFallbackError, match="Stream ended before a finish_reason was received"):
+        await _litellm_agent(workspace)._run_agent_loop(_seed(), on_token_delta=sink.delta, on_notice=sink.notice)
 
-    assert outcome.status == "error"
-    assert len(slept) == 3
+    assert _models(calls) == [_MODEL] * 5
+    assert len(stream_waits) == 3
+    assert turn_waits == []
+    assert sink.notices == sink.text == []
 
 
 @pytest.mark.asyncio
@@ -6099,7 +6416,7 @@ async def test_the_verdict_rides_the_last_row_with_text_or_a_call_and_never_a_no
 
     asked: list[str] = []
     filing = ("A question went unanswered.", {"kind": permissions_turn.UNANSWERED_KIND, "text": "q"})
-    monkeypatch.setattr(permissions_turn, "unanswered_filing", lambda: filing if asked else None)
+    monkeypatch.setattr(permissions_turn, "unanswered_filing", lambda *_reported_by: filing if asked else None)
     _served(monkeypatch, [_tool_reply("message", _SEND), _tool_reply(), _reply(""), _reply("")])
     agent = _litellm_agent(workspace)
     _wire_message_tool(agent)
@@ -6144,7 +6461,7 @@ async def test_a_silent_runtime_turn_files_no_unanswered_notice(workspace, monke
 
     asked: list[str] = []
     filing = ("A question went unanswered.", {"kind": permissions_turn.UNANSWERED_KIND, "text": "q"})
-    monkeypatch.setattr(permissions_turn, "unanswered_filing", lambda: filing if asked else None)
+    monkeypatch.setattr(permissions_turn, "unanswered_filing", lambda *_reported_by: filing if asked else None)
     _served(monkeypatch, [_tool_reply("message", _SEND) if first else _tool_reply(), _reply(last)])
     agent = _litellm_agent(workspace)
     if first:

@@ -70,6 +70,7 @@ if TYPE_CHECKING:
         SkillForgeConfig,
         SkillForgeRouterConfig,
     )
+    from raven.contracts.context import SessionRevision
     from raven.contracts.memory import MemoryBackend
     from raven.memory_engine import SkillForgeRouter
     from raven.skill_hub import SkillHubClient
@@ -95,6 +96,7 @@ def build_context_engine(
     skill_hub_client: "SkillHubClient | None" = None,
     blocklist_reader: "Callable[[], frozenset[str]] | None" = None,
     task_board: bool = False,
+    load_history_window: Callable[[str, SessionRevision, int], dict | None] | None = None,
 ) -> ContextEngine:
     """Build the one :class:`ContextAssembler` from a flat SegmentBuilder list.
 
@@ -138,6 +140,20 @@ def build_context_engine(
             project_enabled_reader=lambda: project_skills_enabled(live),
         )
 
+    # The history strategy is built first: its durable compaction generation
+    # is what lets a prompt baseline recover a refresh whose compaction turn
+    # row was never filed (see ``CompactingHistoryBuilder.prompt_generation``).
+    strategy = history_strategies.resolve(config.history.strategy)
+    history_segment = strategy.build(
+        workspace=workspace,
+        config=config,
+        provider=provider,
+        model=model,
+        context_window_tokens=context_window_tokens,
+        get_tool_definitions=get_tool_definitions,
+        now_fn=now_fn,
+        load_history_window=load_history_window,
+    )
     builders = [
         IdentitySegmentBuilder(
             workspace,
@@ -145,6 +161,7 @@ def build_context_engine(
             get_tool_definitions=get_tool_definitions,
             has_memory_backend=backend is not None,
             task_board=task_board,
+            prompt_generation=getattr(history_segment, "prompt_generation", None),
         ),
         BootstrapSegmentBuilder(workspace),
         MemorySegmentBuilder(
@@ -154,19 +171,8 @@ def build_context_engine(
             memory_top_k=memory_config.memory_top_k,
         ),
         ActiveSkillsSegmentBuilder(builder.skills, get_tool_definitions=get_tool_definitions),
+        history_segment,
     ]
-    strategy = history_strategies.resolve(config.history.strategy)
-    builders.append(
-        strategy.build(
-            workspace=workspace,
-            config=config,
-            provider=provider,
-            model=model,
-            context_window_tokens=context_window_tokens,
-            get_tool_definitions=get_tool_definitions,
-            now_fn=now_fn,
-        )
-    )
     from raven.skill_hub.policy import SkillPolicy
 
     # The menu is where the everos and hub sources first meet the policy: it

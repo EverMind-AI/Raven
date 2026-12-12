@@ -88,7 +88,10 @@ async function harness(
   await loadPart(async () => { await import('./registry'); return import('../../app/install') }, {
     fakes: {
       'src/state/page': { show: () => {} },
-      'src/state/ws': { setOpen: () => {}, reset: () => {} },
+      /* Only the grid write is stood in for: the pane's reset runs for real,
+         because the key it forwards to the registered resets is what this file
+         checks -- a stand-in swallowed it. */
+      'src/state/ws': { setOpen: () => {} },
       'src/state/session/conversation': {
         pitch: () => { state.fresh = '1'; calls.push(['pitch']) },
         unpitch: () => { state.fresh = null; calls.push(['unpitch']) },
@@ -201,6 +204,13 @@ async function harness(
   })
   const registry = (await import('./registry')) as Registry
   api.switchTo = registry.switchTo
+  /* What the pane's reset hands a domain registered through it: the key of the
+     conversation being opened, which is how a domain tells a same-conversation
+     reopen from a real switch. The same module the registry reached, so the
+     registration lands in the reset the switch spends. */
+  const resetKeys: Array<string | null | undefined> = []
+  const ws = await import('../ws')
+  ws.onReset('registry-probe', (key) => { resetKeys.push(key) })
   const { absorb } = await import('../../rpc/capabilities')
   absorb(['model.options.selection_only'])
   await fakeGateway((method: string, params: Record<string, string> = {}) => {
@@ -256,6 +266,7 @@ async function harness(
     refreshList: registry.refreshList,
     startDraft: registry.switchToDraft,
     openLiveSession: (row: Row) => registry.switchTo(row as SessRow),
+    reopen: (row: Row) => registry.replay(row as SessRow),
     /* The handler app/connection.ts runs once the transport says the socket
        is back. Registered by installActions(), one registrar today. */
     onReconnect: [...(connection.reconnectHandlers as Set<() => Promise<void>>)][0]!,
@@ -264,6 +275,7 @@ async function harness(
     state,
     asked,
     drainSpy,
+    resetKeys: () => [...resetKeys],
     queue: () => [...queueNow],
     setQueue: (next: Array<{ text: string; moveOn?: string }>) => {
       queueNow.length = 0
@@ -334,6 +346,20 @@ describe('the live session switch', () => {
     expect(h.title()).toBe('Alpha')
     expect(h.env.live.subId).toBe('sub:a')
     expect(h.calls).toContainEqual(['viewResume', 'a'])
+  })
+
+  /* The key the switch hands the pane's reset reaches every domain registered
+     through it, and it is the whole of how the tasks panel tells a
+     same-conversation reopen from a real switch. Dropping `s.id` at the call
+     site left that reopen deadlocked -- and the harness mocked the call away,
+     so it could not notice. */
+  it('hands the registered resets the conversation being opened', async () => {
+    const h = await harness({ rows: [{ id: 'a' }, { id: 'b' }] })
+
+    h.openLiveSession({ id: 'b', title: 'Bravo' })
+
+    expect(h.resetKeys()).toEqual(['b'])
+    await h.settle('b')
   })
 
   it('takes up the bases a reopened conversation was pointed at', async () => {
@@ -663,6 +689,38 @@ describe('the live session switch', () => {
     expect(h.state.fresh).toBe('1')
   })
 
+  /* The tasks panel marks the conversation a switch is leaving, and the mark
+     lifts when the pointer moves. A switch opened from the Task Board page
+     does not move the pointer first, so a `session.resume` that fails leaves
+     the mark on the conversation still on screen: the failure has to spend it
+     itself, or that conversation can neither be read nor updated again. */
+  it('spends the tasks panel\'s leaving mark when an open from the board page fails', async () => {
+    const h = await harness({ rows: [{ id: 'a' }, { id: 'b' }] })
+    const tasks = await import('../../features/tasks/store')
+    const ws = await import('../ws')
+    ws.onReset('tasks', tasks.reset)
+    ws.onSettle('tasks', tasks.settleSwitch)
+
+    h.openLiveSession({ id: 'a', title: 'Alpha' })
+    await h.settle('a')
+    expect(h.env.sessionCurrent()).toBe('a')
+
+    /* openCard: no pointer move, the switch marks `a` as leaving. */
+    h.openLiveSession({ id: 'b', title: 'Bravo' })
+    expect(h.resetKeys()).toEqual(['a', 'b'])
+    await h.fail('b')
+
+    expect(h.env.sessionCurrent()).toBe('a')
+    expect(h.calls.filter((c) => c[0] === 'toast')).toHaveLength(1)
+    /* `a` is still the conversation on screen, so its board must read again. */
+    const { setSources } = await import('../sources')
+    setSources({
+      tasks: { board: async () => ({ board: { version: 1, groups: [], unassigned: [] }, change_seq: 1, lineage: {} }) },
+    } as never)
+    await expect(tasks.refreshBoard()).resolves.toBe(true)
+    expect(tasks.get().boardLoaded).toBe(true)
+  })
+
   it('leaves the new-task screen when the switch starts, not when it lands', async () => {
     const h = await harness({ rows: [{ id: 'a' }] })
 
@@ -789,6 +847,20 @@ describe('the live session switch', () => {
        the reader each one twice. */
     expect(h.calls).toContainEqual(['viewRefreshDag', 'a'])
     expect(h.calls.filter((c) => c[0] === 'viewResume')).toEqual([])
+  })
+
+  it('replays over a kept lane when a search hit asks for a fresh history read', async () => {
+    const h = await harness({ rows: [{ id: 'a', title: 'Alpha' }] })
+    h.env.subBySession.a = 'sub:a'
+    h.env.parkedTurns.set('a', {})
+
+    const reopened = h.reopen({ id: 'a', title: 'Alpha' })
+    await h.settle('a', { session_id: 'a', messages: [{ text: 'stored answer' }], info: {} })
+    await reopened
+
+    expect(h.asked('session.resume')).toHaveLength(1)
+    expect(painted(h.calls)).toEqual(['stored answer'])
+    expect(h.calls).not.toContainEqual(['restoreTurn'])
   })
 
   it('does not put a left conversation\'s windows back when its subscription lands late', async () => {

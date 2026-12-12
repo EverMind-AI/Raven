@@ -178,8 +178,8 @@ otherwise -- so a run the model believed still going cannot leave a ghost behind
 
 ### 2. The `task_board` tool
 
-One tool, registered in the host's main registry only, with two actions. One schema serves
-both on purpose: the post-turn call (3) must send the turn's own tools array byte for byte,
+One tool, registered in the host's main registry only, with three actions. One schema serves
+all three: the post-turn call (3) must send the turn's own tools array byte for byte,
 because prompt caching matches the request prefix in the order tools, system, messages -- a
 second schema present only in the post-turn call would miss the cache from its first token.
 
@@ -189,9 +189,9 @@ second schema present only in the post-turn call would miss the cache from its f
 product agent the host runs never sees the tool; the five product configs also set
 `taskBoard.enabled: false`, so a product served standalone does not either. The tool is
 resident under tool-search compaction (`DEFAULT_ALWAYS_VISIBLE`,
-`raven/agent/tools/tool_search.py`): the post-turn call forces it by name.
+`raven/agent/tools/tool_search.py`) so the post-turn call can reuse the tool list.
 
-**Schema.** One description and seven properties: `action` (`"recall" | "update"`),
+**Schema.** One description and seven properties: `action` (`"recall" | "update" | "carry"`),
 `query`, `group_id`, `include_turns`, `steps` / `groups` as arrays of objects whose only
 declared fields are their lists -- `tasks` and `questions` on a step, `questions` on a carry
 entry -- each an array of strings, and `matters` (3, What a turn may write), typed whole:
@@ -201,8 +201,9 @@ pinned as an increment beside A2A's in `tests/test_agent_loop_token_budget.py`. 
 the shape is stated instead by the post-turn instruction (3), once per turn. The lists and
 `matters` cannot be left to it: a provider that builds a call's JSON from the model's XML by
 the schema (MiniMax) tells a list or a boolean from text by nothing else, and sends an
-undeclared list as `{"item": ...}`, which the update and carry rules refuse every time. The description also tells the model never to call `update`
-itself -- a live model did, mid-turn, when it only said the board was kept for it.
+undeclared list as `{"item": ...}`, which the update and carry rules refuse every time.
+The description allows `update` and `carry` only when the host's post-turn instruction
+requests them. During the conversation, the model uses `recall`.
 
 The update's shape, as the post-turn instruction states it:
 
@@ -287,8 +288,8 @@ reply has already gone out and shutdown drains it like the others.
 (`TurnLog.cut_to_turn`): the system message the turn's last call sent, the turn's opening
 message and its own rows as that call's window held them -- a picture the endpoint refused
 stays withdrawn; when a head summary took the opening's place, the opening comes back beside
-it in the last form the window held it -- plus its final answer, with the same tools array, and
-one appended user-role instruction rendered from `raven/templates/prompts/{en,zh}/
+it in the last form the window held it -- plus its final answer. The first attempt uses the
+same tools array and appends one user-role instruction rendered from `raven/templates/prompts/{en,zh}/
 task_board_update.md` through `raven.i18n.prompt`. It is the shape the early-exit synthesis
 call already uses (`_synthesize_final_on_exhaustion` in `turn_path.py`: "the turn's own conversation plus
 one instruction"). The conversation before the turn is left out: with it, the model took earlier
@@ -358,13 +359,15 @@ dispatch list and the model never places them; they belong to the step that plac
 they descend from, and the page and recall resolve them there by lineage.
 
 **Call.** `provider.chat_with_retry` under `_llm_purpose("task_board")` so tracing and usage
-accounting name it, with the turn's own `tool_choice` -- nothing forces the tool. A forced
-choice would cost the cache it is meant to share: on Anthropic a `tool_choice` change keeps
-the tools and system tiers but invalidates the messages tier, the whole history. And several
-providers refuse one outright: the newest Claude models answer a forced `tool`/`any` with a
-400, and some OpenRouter routes take only `auto`, `none` or `required`. The instruction asks
-for the call; an answer in text is asked again (6.2). It runs at the main model's settings, none of them configured for the board: the
-model, fallbacks and effort the turn's last call ran at (`LoopOutcome.last_model` /
+accounting name it. The first attempt uses automatic tool choice so it can reuse the
+cached prefix. If the model returns neither a board call nor its JSON arguments, the next
+attempt requests `task_board` by name; if that attempt returns neither a board call nor its
+JSON arguments either, the following attempt is automatic again. After a call is refused for
+its arguments, the next attempt uses automatic choice and replaces only `task_board`'s schema
+with one for the requested action. The provider can retry with `auto` if the upstream refuses
+the named choice. If either kind of retry fails at the provider, the next attempt uses the
+original schema and automatic choice. The board accepts valid JSON arguments on any attempt.
+It takes the model, fallbacks and effort from the turn's last call (`LoopOutcome.last_model` /
 `last_effort`; passed as the turn passes it, None included, since a key left out is filled
 from the provider's copy frozen at construction). Taken from the turn rather
 than re-read from config, because a conversation can pin its own model and effort, the router
@@ -382,11 +385,12 @@ nothing to answer the instruction with.
 - every `group` names an existing group, and every `new_title` is non-empty and capped;
 - `steps` is empty only when there were no handles to place.
 
-A rejected update returns every fault it breaks as the tool result, numbered, each naming the
-entry it is in -- "groups[0]: summary is 130 words long; the limit is 100: ...", "not placed:
-`dag:2026...-3eb3b470`". Named one at a time, a fault behind another would wait a whole
-attempt to be heard of. The runner asks again with the transcript of the attempt appended, up
-to three attempts. An accepted update is written, then announced as `tasks.board_updated` (4).
+A rejected update returns a numbered list of its validation errors as the tool result, naming
+the entry for each error and every unplaced handle. The result also lists unexpected fields
+alongside the allowed fields for that entry. The runner asks again with the transcript of the
+attempt appended, up to three attempts. An accepted update is written, then announced as
+`tasks.board_updated` (4). The carry pass uses the same retry rules with its own schema and
+validation.
 
 **What it leaves behind.** Nothing in the session's messages: the post-turn exchange is
 neither appended to the turn nor persisted. It is traced as its own span and its usage is
@@ -454,16 +458,23 @@ All four are declared in `rpc-schema/openrpc.json`, mirrored in `raven/rpc/model
 generated into `ui-web/src/rpc/generated` (`npm run gen`); `tests/test_rpc_schema_match.py`,
 `tests/test_rpc_contract_shapes.py` and the page's `scripts/gates/` hold them equal.
 
-1. `tasks.board(session_key)` -> `{board: TaskBoard, lineage: {<run_id>: <run_id>}}`: the
-   file as stored (or an empty board), and each descendant run (3, "Descendant runs") mapped
-   to the placed run it descends from, computed on the server from `graph.json`'s `replan`
-   and the session's stint records.
-2. `tasks.set_group_status(session_key, group_id, status)` -> `{board, lineage}`: the
-   reader's two actions, `completed` and `idle` (reopen, and Ignore on a group that needs the
-   user). Takes the write lock only.
+The board is stored in `<session_dir>/task_board.sqlite` (WAL), and a legacy
+`task_board.json` is imported lazily on the first write (readers still answer from it until
+then); the storage and delta-ordering rules are
+`docs/specs/2026-12-03-task-board-sqlite-storage-design.md`.
+
+1. `tasks.board(session_key)` -> `{board, change_seq, board_epoch?, lineage, updating}`:
+   the whole board as stored (or an empty board), `change_seq` naming the state the answer
+   describes within its database identity, and each descendant run (3, "Descendant runs")
+   mapped to the placed run it descends from, computed from `graph.json`'s `replan` and
+   the session's stint records.
+2. `tasks.set_group_status(session_key, group_id, status)` -> the delta
+   `{session_key, change_seq, board_epoch?, upserted_groups, removed_groups}`. The reader's
+   two actions are `completed` and `idle` (reopen, and Ignore on a group that needs the
+   user). Each action takes the write lock, commits once and announces `tasks.board_updated`.
    `invalid_params` for an unknown group, for another status, and on a runtime that keeps
    no board.
-3. `tasks.ignore_question(session_key, group_id, step_id, question)` -> `{board, lineage}`:
+3. `tasks.ignore_question(session_key, group_id, step_id, question)` -> the same delta:
    the reader sets one question aside; the question leaves its step, and a group that waits
    on the user goes `idle` once its latest step asks nothing more. Takes the write lock only;
    `invalid_params` for an unknown group or step and on a runtime that keeps no board; a
@@ -482,8 +493,10 @@ generated into `ui-web/src/rpc/generated` (`npm run gen`); `tests/test_rpc_schem
    notes it before the turn the message opens is submitted, taking the write lock only. It is
    ignored for a message merged into a running turn or sent to an instance, and a group the
    board does not hold, or a runtime that keeps none, costs the note, never the message.
-5. Event `tasks.board_updated` `{session_key, board}`: after every accepted write, from
-   either writer. Sent through the emitter the delivery sink already uses
+5. Event `tasks.board_updated` `{session_key, change_seq, board_epoch?, upserted_groups, removed_groups,
+   unassigned?, lineage?}`: one write's delta, after every accepted write, from either
+   writer; a reader action omits `lineage`, which it cannot change. Sent through the emitter
+   the delivery sink already uses
    (`build_rpc_stack` in `raven/rpc/bootstrap.py`); the TUI binding (`raven/cli/tui_commands.py`)
    sets no sink, so it drops it.
 
@@ -603,13 +616,15 @@ them before its own. Until then the page shows them under Unassigned (5.5). Ever
 attempt is logged with its faults, a salvage with a warning, and an update that never landed
 with a warning even when it left nothing new to park.
 
-6.2 **An answer in text.** With the tool choice left to the model, a reply may carry text, or
-another tool's call, instead of `task_board`. A reply whose whole text is the call written
-out -- a JSON object naming the action asked for, bare or in a fence -- is read as that call,
-and a refusal of it goes back as the result of the call it stood for: shown its own text
-again, a model tends to write the call out again. Any other text counts as a failed attempt
-under 3's limit: the reply is kept as text -- another tool's call is never run -- and the
-model is told to answer with the call.
+6.2 **An answer in text.** The first attempt leaves the tool choice to the model, so a reply
+may carry text, or another tool's call, instead of `task_board`. A reply whose whole text is
+the call written out -- a JSON object naming the action asked for, bare or in a fence -- is
+read as that call, and a refusal of it goes back as the result of the call it stood for:
+shown its own text again, a model tends to write the call out again. Any other text counts
+as a failed attempt under 3's limit: the reply is kept as text -- another tool's call is
+never run -- and the model is told to call `task_board` or return only its JSON arguments.
+The next attempt then requests the tool by name, and a further miss returns to automatic
+choice (3, Call).
 
 6.3 **History edits.** A step never points at a turn the log no longer holds. `session.undo`
 drops the steps whose `turn_at` belongs to a turn it removed, and groups left with no steps.
@@ -659,8 +674,9 @@ the extra call per turn.
   refusal, the three-attempt limit and the salvage after it, `unassigned` carried into the next
   update), recall (listing, lookup, BM25 with the completed weight,
   `include_turns` budget), registration (host only; absent under `RAVEN_SUBAGENT` and with
-  `enabled: false`), the post-turn runner (no messages persisted, same tools array as the
-  turn's last call, the window cut to the turn, lock ordering, usage counted), the candidates
+  `enabled: false`), the post-turn runner (no messages persisted, first attempt uses the turn's
+  tools array, argument repair uses its action's schema, the window is cut to the turn, lock
+  ordering, usage counted), the candidates
   and the `matters` rules (`tests/test_task_board_matters.py`), the tool-surface token cost
   pinned, and
   the RPC methods and event against the schema.

@@ -1,12 +1,11 @@
 """The code flow's turn participant.
 
-Repository instructions and workspace concurrency notices join the system
-message through the ``system_addendum`` verb. They never rewrite the inbound
-query. The participant tracks the turn in the session ledger,
-binds and restores its checklist, and files the workspace report at send.
-Session deletion discards product state; new session IDs isolate new tasks.
-One participant per turn: the checklist binding and the per-directory instruction
-cache are attributes that die with the turn.
+Repository instructions join the system message through the ``system_addendum``
+verb. They never rewrite the inbound query. The participant tracks the turn in
+the session ledger, binds and restores its checklist, and files the workspace
+report at send. Session deletion discards product state; new session IDs isolate
+new tasks. One participant per turn: the checklist binding and the per-directory
+instruction cache are attributes that die with the turn.
 """
 
 from __future__ import annotations
@@ -24,12 +23,12 @@ from code_flow.sessions import LEDGER, SessionLedger
 from code_flow.system_context import sized_addendum
 from code_flow.tools.read_state import Owner, ReadSessions, forget_session, owner_for
 from code_flow.tools.todo import STORES, TodoStore
-from raven.agent import workdir
+from raven.agent import turn_clock, workdir
 from raven.agent.hook.participant import ParticipantHook
-from raven.agent.loop import TURN_BUDGETS_KEY
+from raven.agent.loop import TURN_BUDGETS_KEY, tool_result_changed_files
 from raven.agent.tools import background_exec
 from raven.contracts.loop_hooks import AgentHook, AgentHookContext, HookDecision
-from raven.contracts.participant import AgentParticipant, Answer, StepView
+from raven.contracts.participant import AgentParticipant, Answer, Resample, StepView
 
 if TYPE_CHECKING:
     from raven.plugins.context import PluginContext
@@ -40,22 +39,6 @@ ACP_META_OBSERVER = "acp_meta"
 HOLD_TURN_KEY = "raven.holdTurn"
 #: The ``_meta`` namespace this product's workspace report travels under.
 MANIFEST_META_KEY = "raven.harnessManifest"
-
-CONCURRENCY_NOTICE = (
-    "# Workspace concurrency\n"
-    "{count} other Raven-Code session{plural} {verb} working in this same directory right "
-    "now, and nothing locks the tree. Re-read a file immediately before every write; modify "
-    "only the files this task explicitly covers; never overwrite unrelated or unexplained "
-    "existing changes. If a target file changes unexpectedly or appears concurrently modified "
-    "by another task, stop writing and report it."
-)
-
-
-def concurrency_notice(peers: int) -> str:
-    plural = "" if peers == 1 else "s"
-    verb = "is" if peers == 1 else "are"
-    return CONCURRENCY_NOTICE.format(count=peers, plural=plural, verb=verb)
-
 
 #: The coding set of a checkout's own instruction files, read from the bound
 #: working directory. The launcher renders these names into the slice; the
@@ -72,6 +55,50 @@ PROJECT_INSTRUCTIONS_HEAD = (
     "repository is built, tested and contributed to; follow them for this task unless the "
     "task itself says otherwise."
 )
+
+WORKSPACE_SAFETY = (
+    "# Workspace safety\n"
+    "Other Raven-Code sessions may be working in this same directory, and nothing locks the tree. "
+    "Re-read a file immediately before every write; modify only the files this task explicitly "
+    "covers; never overwrite unrelated or unexplained existing changes. If a target file changes "
+    "unexpectedly or appears concurrently modified by another task, stop writing and report it."
+)
+"""What every session is told about the tree it shares.
+
+Fixed text, sent on every turn whether or not a neighbour is mid-turn. The
+count this paragraph used to carry moved with every neighbour's turn, which
+rewrote the system prompt and cost every session reading it the provider's
+cached prefix; the advice it carried with it is what stays.
+"""
+
+
+DELIVERABLE_GUIDANCE = (
+    "# Verify the deliverables\n"
+    "For tasks that change files or deliver artifacts, identify the requested outputs, entry points, formats, "
+    "and explicit constraints before implementing. For multi-step work, use the todo checklist if available "
+    "to keep the requirements and their checks visible. Leave a check open until it has evidence.\n"
+    "Before finishing, check the current artifacts against the original request. When permitted, "
+    "run the smallest useful end-to-end check through the requested entry point. Use representative inputs "
+    "for general behavior and compare against reference behavior provided with the task or project when relevant. "
+    "After a change, re-run the checks it affects. "
+    "Reuse evidence for unchanged artifacts. Report any requirement you could not verify."
+)
+DELIVERABLE_REVIEW = (
+    "Before sending the final reply, compare the current deliverables with the original request, including "
+    "explicit constraints on format and how to run them. Use results already obtained for the current artifacts. "
+    "Run a targeted check for any missing or stale evidence when feasible and permitted. Correct any issue you find. "
+    "Update the checklist if one is in use. State what you could not verify."
+)
+DELIVERABLE_REVIEW_MIN_SECONDS = 60
+
+
+def _tool_batch_changed_files(step: StepView) -> bool:
+    for message in reversed(step.transcript):
+        if message.get("role") == "assistant":
+            break
+        if message.get("role") == "tool" and tool_result_changed_files(message):
+            return True
+    return False
 
 
 def project_instructions(root: Path | None, names: list[str]) -> str:
@@ -134,6 +161,7 @@ class CodeParticipant(AgentParticipant):
         todos: TodoStore | None,
         flow_enabled: bool,
         reads: ReadSessions | None,
+        verify_deliverables: bool,
     ) -> None:
         self._ledger = ledger
         self._project_files = project_files
@@ -145,6 +173,10 @@ class CodeParticipant(AgentParticipant):
         self._todo_binding: tuple[str, str | None] | None = None
         self._instructions: tuple[Any, str] | None = None
         self._pending_note: str | None = None
+        self._verify_deliverables = verify_deliverables
+        self._checklist_writes = 0
+        self._verification_due = False
+        self._verification_requested = False
 
     async def intake(self, text: str, step: StepView) -> Answer | None:
         # Commands return before iteration or after_send, so they must not
@@ -199,15 +231,57 @@ class CodeParticipant(AgentParticipant):
         cwd = workdir.current()
         if self._instructions is None or self._instructions[0] != cwd:
             self._instructions = (cwd, project_instructions(cwd, self._project_files))
-        peers = self._ledger.peers_in_flight(step.session_key)
         return sized_addendum(
             step.transcript,
             step.tools,
             self._instructions[1],
-            concurrency_notice(peers) if peers else "",
+            guidance=WORKSPACE_SAFETY,
+            optional_guidance=DELIVERABLE_GUIDANCE if self._verify_deliverables else "",
             window=step.window,
             min_reply_headroom_tokens=step.min_reply_headroom_tokens,
             pending_note=self._pending_note,
+        )
+
+    async def review(self, step: StepView) -> Answer | None:
+        if not self._verify_deliverables or self._verification_requested or not step.tools_ran:
+            return None
+        response = step.response
+        if response is None:
+            return None
+        todos = self._todos
+        writes, items = (
+            (todos.writes, todos.items) if todos is not None and todos.session_key == step.session_key else (0, [])
+        )
+        if response.tool_calls:
+            if _tool_batch_changed_files(step):
+                self._verification_due = True
+            elif writes > self._checklist_writes and items and all(item["status"] == "completed" for item in items):
+                self._verification_due = False
+            self._checklist_writes = writes
+            return None
+
+        open_checklist = writes > 0 and any(item["status"] in ("pending", "in_progress") for item in items)
+        if not (self._verification_due or open_checklist) or not str(response.content or "").strip():
+            return None
+        if step.max_iterations is not None and step.iteration >= step.max_iterations:
+            return None
+        remaining = turn_clock.remaining()
+        if remaining is not None and remaining < DELIVERABLE_REVIEW_MIN_SECONDS:
+            return None
+        self._verification_requested = True
+        # Marked synthetic like the loop's own recovery rows: this is an
+        # instruction for the re-sample, not something the reader said, so it
+        # is not filed as a reader message. It still rides the preceding kept
+        # row's wire_after, so a later turn replays it as scaffolding.
+        return Resample(
+            "deliverable verification is due",
+            inject=[
+                {
+                    "role": "user",
+                    "content": f"<system-reminder>\n{DELIVERABLE_REVIEW}\n</system-reminder>",
+                    "_recovery_synthetic": True,
+                }
+            ],
         )
 
     async def archive(self, step: StepView, reply: str | None) -> dict[str, dict[str, Any]] | None:
@@ -234,8 +308,6 @@ class CodeParticipant(AgentParticipant):
         # registry retires a record the moment its process exits: a command that
         # finishes before the watcher's first poll still has to be named in the
         # closing turn, or the model is told work finished with no work named.
-        from raven.agent import turn_clock
-
         execution = turn_clock.execution_id()
         selection = {"execution_id": execution} if execution is not None else {}
         tasks = await background_exec.live_records(step.session_key, **selection)
@@ -270,15 +342,14 @@ class CodeFlowHook(ParticipantHook):
         *,
         flow_enabled: bool = True,
         reads: ReadSessions | None = None,
+        verify_deliverables: bool = False,
     ) -> None:
         seated_ledger = ledger if ledger is not None else LEDGER
         names = list(project_files or [])
         super().__init__(
             "code_flow",
-            lambda: CodeParticipant(seated_ledger, names, todos, flow_enabled, reads),
-            # This participant does not review, so no verdict of its can send a turn
-            # back, and the loop should stream the reply rather than hold it.
-            rolls_back=False,
+            lambda: CodeParticipant(seated_ledger, names, todos, flow_enabled, reads, verify_deliverables),
+            rolls_back=verify_deliverables,
         )
 
 
@@ -330,6 +401,7 @@ def make_flow_hook(ctx: "PluginContext") -> CodeFlowHook | None:
         todos=_todo_store(ctx, cfg),
         flow_enabled=cfg.enabled,
         reads=ReadSessions(owner_for(ctx)) if cfg.tools.enabled else None,
+        verify_deliverables=cfg.enabled and cfg.verify_deliverables,
     )
 
 
@@ -381,15 +453,14 @@ def _todo_store(ctx: "PluginContext", cfg: FlowConfig) -> TodoStore | None:
 
 __all__ = [
     "ACP_META_OBSERVER",
-    "CONCURRENCY_NOTICE",
     "MANIFEST_META_KEY",
     "PROJECT_FILES",
     "PROJECT_FILE_MAX_CHARS",
     "PROJECT_INSTRUCTIONS_HEAD",
+    "WORKSPACE_SAFETY",
     "CodeParticipant",
     "CodeFlowHook",
     "SessionForget",
-    "concurrency_notice",
     "make_flow_hook",
     "make_session_forget",
     "make_session_observer",

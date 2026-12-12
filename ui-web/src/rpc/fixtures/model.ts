@@ -154,7 +154,9 @@ export function createModel(_env: FixtureEnv): ModelFixture {
 
   return {
     fixtures: {
-      'model.options': (p) => ({ model, provider, providers: p.include_providers === false ? [] : rows.map((p) => wire(p, provider)) }),
+      'model.options': (p) => p.include_providers === false
+        ? { model, provider, providers: [] }
+        : { model, provider, providers: rows.map((p) => wire(p, provider)), oauth_completed_attempts: {} },
       'model.check_key': (p) => keyCheck(find(p.slug), p.api_key),
       'model.save_key': (p) => {
         const row = find(p.slug)
@@ -211,7 +213,9 @@ export function createModel(_env: FixtureEnv): ModelFixture {
       'model.set_fields': (p) => ({ previous: Object.fromEntries(Object.keys(p.fields).map((k) => [k, null])) }),
       /* A device flow with no vendor behind it: the code is shown and never
          lands, which is the page's "waiting" state. */
-      'model.oauth_login': () => ({ verification_uri: 'https://example.com/device', user_code: 'ABCD-1234', expires_in: 900 }),
+      'model.oauth_login': () => ({
+        verification_uri: 'https://example.com/device', user_code: 'ABCD-1234', expires_in: 900, attempt_id: 'demo-attempt',
+      }),
       'model.set_protocol': (p) => ({
         provider: wire(find((p as { slug: string }).slug) || rows[0]!, provider),
       }),
@@ -233,6 +237,8 @@ export function createModel(_env: FixtureEnv): ModelFixture {
  */
 export function onboardDemoOverrides(schedule: (ms: number, fn: () => void) => void): Overrides {
   const rows = ONBOARD.map((p) => ({ ...p, models: [...p.models] }))
+  const completedAttempts: Record<string, string> = {}
+  let attemptNumber = 0
   let picked: { model: string; provider: string } | null = null
   const wait = <T>(v: T, ms = 420): Promise<T> => new Promise((resolve) => { schedule(ms, () => resolve(v)) })
   const current = (): string => picked?.provider ?? ''
@@ -240,7 +246,10 @@ export function onboardDemoOverrides(schedule: (ms: number, fn: () => void) => v
   return {
     'model.options': (p) => p.include_providers === false
       ? { model: picked?.model ?? '', provider: current(), providers: [] }
-      : wait({ model: picked?.model ?? '', provider: current(), providers: rows.map((p) => wire(p, current())) }),
+      : wait({
+          model: picked?.model ?? '', provider: current(), providers: rows.map((p) => wire(p, current())),
+          oauth_completed_attempts: { ...completedAttempts },
+        }),
     'model.check_key': (p) => wait(keyCheck(rows.find((x) => x.slug === p.slug), p.api_key)),
     'model.save_key': (p) => {
       const row = rows.find((x) => x.slug === p.slug)
@@ -260,11 +269,15 @@ export function onboardDemoOverrides(schedule: (ms: number, fn: () => void) => v
     /* A device flow that lands on the next read, so the canvas can walk the
        browser sign-in path through to a connected row. */
     'model.oauth_login': (p) => {
+      const attemptId = String(++attemptNumber)
       schedule(3000, () => {
         const row = rows.find((x) => x.slug === p.slug)
-        if (row) row.authenticated = true
+        if (row) {
+          row.authenticated = true
+          completedAttempts[p.slug] = attemptId
+        }
       })
-      return wait({ verification_uri: 'https://example.com/device', user_code: 'ABCD-1234', expires_in: 900 })
+      return wait({ verification_uri: 'https://example.com/device', user_code: 'ABCD-1234', expires_in: 900, attempt_id: attemptId })
     },
     'config.set': async (p, next) => {
       if (p.key === 'model' && typeof p.value === 'string') picked = { model: p.value, provider: p.provider ?? '' }

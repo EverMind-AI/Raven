@@ -114,6 +114,60 @@ def _turn(text: str) -> TurnRequest:
     )
 
 
+async def test_completed_turn_restores_its_model_history_from_sqlite(workspace, monkeypatch) -> None:
+    from raven.context_engine import history_trimmer
+
+    provider = _ScriptProvider([_tool_step(1), LLMResponse(content="the completed reply", finish_reason="stop")])
+    agent = _agent(workspace, provider, compact=False)
+    await agent._process_message(_turn("first request"), session_key=_KEY)
+    session = agent.sessions.get_or_create(_KEY)
+    saved = agent.sessions.load_history_window(_KEY, session.revision, len(session.messages))
+    assert saved is not None
+    assert saved["history"]["rows"][-1][1][0]["content"] == "the completed reply"
+    assert saved["request"]["messages"][0]["role"] == "system"
+
+    original_contents = [row["content"] for row in session.messages]
+    replayed_content = history_trimmer.replayed_content
+
+    def reject_old_projection(row, **kwargs):
+        assert row["content"] not in original_contents
+        return replayed_content(row, **kwargs)
+
+    monkeypatch.setattr(history_trimmer, "replayed_content", reject_old_projection)
+    restarted_provider = _ScriptProvider([LLMResponse(content="continued", finish_reason="stop")])
+    restarted = _agent(workspace, restarted_provider, compact=False)
+    await restarted._process_message(_turn("next request"), session_key=_KEY)
+
+    [request] = restarted_provider.main_calls
+    assert request[-2]["content"] == "the completed reply"
+    assert request[-3]["role"] == "tool"
+    assert HistoryTrimmer.structural_errors(request) == []
+
+
+async def test_a_failed_history_window_capture_keeps_its_cause_in_the_log(workspace, monkeypatch) -> None:
+    """A capture that fails must leave the turn answer intact and the reason readable."""
+    from loguru import logger
+
+    provider = _ScriptProvider([LLMResponse(content="the answer", finish_reason="stop")])
+    agent = _agent(workspace, provider, compact=False)
+
+    def broken(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("the window could not be captured")
+
+    monkeypatch.setattr(agent.context_engine, "capture_history_window", broken)
+    messages: list[Any] = []
+    sink = logger.add(lambda message: messages.append(message), level="WARNING", format="{message}")
+    try:
+        await agent._process_message(_turn("first request"), session_key=_KEY)
+    finally:
+        logger.remove(sink)
+
+    [failure] = [message for message in messages if "history window" in str(message)]
+    assert failure.record["exception"] is not None
+    assert "the window could not be captured" in str(failure.record["exception"])
+    assert agent.sessions.get_or_create(_KEY).messages[-1]["content"] == "the answer"
+
+
 def _reloaded(agent: AgentLoop) -> list[dict[str, Any]]:
     agent.sessions.invalidate(_KEY)
     return list(agent.sessions.get_or_create(_KEY).messages)
@@ -294,6 +348,37 @@ def test_a_rolled_back_message_leaves_the_record():
     base.append({"role": "assistant", "content": "the re-sample"})
 
     assert [m["content"] for m in log.messages()] == ["q", "kept", "the re-sample"]
+
+
+def test_a_row_recorded_after_a_middle_removal_gets_no_removed_rows_stamp():
+    """``drop_rows`` takes rows out of the middle, so the next stamp must not reuse one.
+
+    A stamp read off the entry count would be handed to a later row once an
+    earlier row is gone, and two live rows would answer one key in ``_index``.
+    The rollback after a continued cut leaves exactly this shape: the cut pair
+    goes, a mid-turn correction recorded behind it stays, and everything the
+    re-sample appends is recorded after that.
+    """
+    base = [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "a cut answer"},
+        {"role": "user", "content": "the continuation prompt"},
+        {"role": "user", "content": "a mid-turn correction", "_mid_turn_user": True},
+    ]
+    log = TurnLog(base, 1)
+
+    log.drop_rows(base[1:3])
+    del base[1:3]
+    base.append({"role": "assistant", "content": "the re-sample"})
+    base.append({"role": "assistant", "content": "a second answer"})
+
+    assert [m["content"] for m in log.added()] == [
+        "a mid-turn correction",
+        "the re-sample",
+        "a second answer",
+    ]
+    stamps = [row[TURN_LOG_KEY] for row in base if TURN_LOG_KEY in row]
+    assert len(stamps) == len(set(stamps)), "a removed row's stamp is not handed to a later one"
 
 
 def test_added_leaves_out_the_history_the_turn_opened_with():

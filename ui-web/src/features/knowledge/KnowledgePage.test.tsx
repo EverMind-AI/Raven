@@ -608,6 +608,8 @@ describe('the knowledge page', () => {
       ;(document.querySelector('.knowledge-new') as HTMLButtonElement).click()
     })
     await type(document.querySelector('.knowledge-sheet input') as HTMLInputElement, '11')
+    const feedback = document.querySelector('.knowledge-sheet [role="alert"]')
+    expect(feedback?.textContent).toBe('')
     createFails = 'a knowledge base called "11" already exists'
 
     await act(async () => {
@@ -618,9 +620,8 @@ describe('the knowledge page', () => {
        carries it lapses in under three seconds, and a reader who looked away
        reported the button as doing nothing. */
     expect(document.querySelector('.knowledge-sheet')).not.toBeNull()
-    expect(document.querySelector('.knowledge-sheet')!.textContent).toContain(
-      'a knowledge base called "11" already exists',
-    )
+    expect(document.querySelector('.knowledge-sheet [role="alert"]')).toBe(feedback)
+    expect(feedback?.textContent).toBe('a knowledge base called "11" already exists')
   })
 
   it('shows the create in flight instead of looking dead', async () => {
@@ -633,13 +634,16 @@ describe('the knowledge page', () => {
     createBlocks = new Promise<void>((resolve) => {
       release = resolve
     })
+    const save = [...document.querySelectorAll('.knowledge-actions button')].at(-1) as HTMLButtonElement
+    vi.spyOn(save, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 148, 28))
     await act(async () => {
-      ;([...document.querySelectorAll('.knowledge-actions button')].at(-1) as HTMLButtonElement).click()
+      save.click()
     })
 
-    const save = [...document.querySelectorAll('.knowledge-actions button')].at(-1) as HTMLButtonElement
     expect(save.disabled).toBe(true)
-    expect(save.textContent).toBe(t('gui.knowledge.creating'))
+    expect(save.getAttribute('aria-label')).toBe(t('gui.knowledge.creating'))
+    expect(save.style.width).toBe('148px')
+    expect(save.querySelector('.knowledge-submit-spinner')).not.toBeNull()
 
     await act(async () => {
       release!()

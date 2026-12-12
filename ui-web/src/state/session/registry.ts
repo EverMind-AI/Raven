@@ -21,7 +21,7 @@ import { plainTitle } from '../../features/rail/title'
 import { leaveDeletedSession } from '../../features/rail/wire'
 import { loadPermMode } from '../../features/settings/source'
 import { killStatus, status as transcriptStatus, stopStream } from '../../features/transcript/mount'
-import { renderHistory } from '../../features/transcript/source'
+import { renderHistory, revealHistoryMessage } from '../../features/transcript/source'
 import { wsOnHistory } from '../../features/workspace/record'
 import { wsSetRoot } from '../../features/workspace/source'
 import { loadDeliveries } from '../../features/workspace/store'
@@ -37,10 +37,11 @@ import { adopt as adoptBases, clearStaged as clearStagedBases } from '../mention
 import { load as loadTier } from '../tier'
 import { show as toast } from '../toast'
 import { clearStaged as clearStagedWorkdir } from '../workdir'
-import { reset as wsReset, setOpen as setWs } from '../ws'
+import { reset as wsReset, settle as wsSettle, setOpen as setWs } from '../ws'
 import { noteRow, pitch, readOnly, unpitch } from './conversation'
 import { applyUsage } from './ctxReport'
-import { dropAll as dropHeldHosts } from './hosts'
+import { drop as dropHost, dropAll as dropHeldHosts } from './hosts'
+import * as jump from './jump'
 import { park, resume as resumeInPlace } from './residency'
 import { refreshDag, resume as resumeConversation } from './resume'
 import { open as sessionOpen, replace as sessionReplace, rows as sessionRows, sess } from './rows'
@@ -223,14 +224,14 @@ export async function refreshList(): Promise<void> {
 
 /* ---- the switch -------------------------------------------------------- */
 
-function resetView(rt: SessionRuntime): void {
+function resetView(rt: SessionRuntime, nextKey?: string | null): void {
   turn.dispatch({ type: 'idle' }); queueClear()
   stopStream()
   /* The turn state belongs to the conversation, so one that kept a turn while
      it was away keeps it: the wipe is for a conversation arrived at fresh,
      which is every conversation that reads itself back off disk. */
   if (!rt.events) resetTurnState(rt)
-  wsReset()
+  wsReset(nextKey)
   setWs(false)
   /* The empty state ends when the reader leaves it, not when its replacement
      finishes arriving: holding it across the round trip left the wordmark and
@@ -294,7 +295,8 @@ export function switchToDraft(): void {
    slot clears at the worker's unwind). Without it the second pass arms the
    machine off a `running` that is already false in fact, and the stop button
    stays up over a finished answer. */
-export async function switchTo(s: SessRow, turnOver = false): Promise<void> {
+export async function switchTo(s: SessRow, turnOver = false, reload = false): Promise<void> {
+  if (reload && turn.busy()) return
   endRename()
   const gen = nextToken()
   /* What the page was showing, read before `park` releases it. Not the session
@@ -305,6 +307,14 @@ export async function switchTo(s: SessRow, turnOver = false): Promise<void> {
   parkDraft(); loadDraft(s.id)
   const rt = ensure(s.id)
   adoptRuntime(rt)
+  if (reload && !turn.busy()) {
+    rt.events = null
+    if (rt.host) {
+      rt.host.remove()
+      dropHost(rt.host)
+      rt.host = null
+    }
+  }
   /* The window on screen is the conversation left behind's -- its fill, its
      size and its parts -- and nothing on either path below is sure to replace
      it: a resume carries no usage for a session that measured none, and a kept
@@ -346,7 +356,7 @@ export async function switchTo(s: SessRow, turnOver = false): Promise<void> {
      behind would outlive the sheet it was pointing at. */
   if (row && (row.status === 'done' || row.status === 'ask')) row.status = null
   markNewCurrent()
-  resetView(rt)
+  resetView(rt, s.id)
   /* A conversation that waited with an idle turn keeps its queue across the
      switch, exactly as a kept turn's `resume` hands its own back; the disk
      reload below is the transcript's, not the queue's. */
@@ -357,7 +367,7 @@ export async function switchTo(s: SessRow, turnOver = false): Promise<void> {
   $('#title')!.textContent = plainTitle(s.title)
   // A kept turn resumes in place of a disk reload: the transcript on disk does
   // not have the still-streaming content, the lane this conversation kept does.
-  if (rt.events) {
+  if (rt.events && !reload) {
     sessionSet(s.id)
     resume(rt)
     /* Unconditional, where this used to claim the recorded subscription itself
@@ -433,11 +443,14 @@ export async function switchTo(s: SessRow, turnOver = false): Promise<void> {
       .map((m) => (m && m.dag_run_id) || '')
       .filter((id): id is string => !!id)
     if (r.messages && r.messages.length) {
-      renderHistory(r.messages)
-      /* Rebuild what the panel can from the replay. Stored messages keep the
-         tool name and its result but not the call arguments, so this recovers
-         the changed paths and counts the rest -- see wsOnHistory. */
+      // The desk uses these changes to determine its inset before the transcript paints.
       wsOnHistory(r.messages)
+      renderHistory(r.messages)
+      /* A search hit asked for a stored message: the history read that just
+         ran recorded which row drew it. Consumed here, so a later reconnect
+         replay does not scroll the reader away from where they are. */
+      const target = jump.take(s.id)
+      if (target !== null) revealHistoryMessage(jump.indexOf(r.messages, target))
     } else if (isImportedKey(s.id)) {
       /* Not the empty state: a package with no session record still has a
          trajectory, and the empty state is what takes the toggle to it away. */
@@ -490,9 +503,18 @@ export async function switchTo(s: SessRow, turnOver = false): Promise<void> {
     /* Same for the failure: a session the reader has already left must not
        empty their stage, and must not raise a toast about a page nobody is on. */
     if (gen !== switches) return
+    /* The pointer never moved, so whatever `resetView` above marked as being
+       left is still the conversation on screen. A spent ticket has already had
+       its mark overwritten by the switch that overtook it. */
+    wsSettle()
     pitch()
     toast(t('gui.op.open_failed', { detail: (e as Error).message || e }))
   }
+}
+
+/** Read an already-open conversation back from disk, even if it kept a lane. */
+export async function replay(s: SessRow): Promise<void> {
+  await switchTo(s, false, true)
 }
 
 /* ---- a fresh socket ---------------------------------------------------- */

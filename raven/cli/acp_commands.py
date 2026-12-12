@@ -1,10 +1,8 @@
 """``raven acp``: the ACP agent's process shell.
 
 An editor spawns this command and speaks newline-delimited JSON-RPC to its stdin
-and stdout. What lives here is only the process's own business -- claiming fd 1
-for the protocol, sending the logs somewhere else, opening stdin as a stream, and
-making a crash visible -- because that part has to be right before any method can
-work: the only bytes on stdout must be frames.
+and stdout. This module claims the protocol descriptors, redirects the logs,
+and makes startup failures visible.
 
 The protocol itself is :mod:`raven.acp.server`, which this hands the channel to.
 """
@@ -18,7 +16,7 @@ import typer
 from loguru import logger
 
 from raven.acp.server import install_crash_handlers, serve
-from raven.acp.stdio import claim_stdout
+from raven.acp.stdio import claim_stdin, claim_stdout
 from raven.acp.stdio import open_stdin as _open_stdin
 from raven.agent.subagent.role import SUBAGENT_NAME_ENV_VAR
 from raven.cli._log_file import redirect_loguru_to_file
@@ -259,9 +257,9 @@ async def _serve(*, verbose: bool = False) -> bool:
     install_crash_handlers()
     # A pooled host outlives every deck it renders, so it trims like the gateway.
     start_trimmer()
-    with claim_stdout() as out:
+    with claim_stdin() as protocol_fd, claim_stdout() as out:
         logger.info("acp: serving on stdio, logs at {}", log_path)
-        async with _open_stdin() as reader:
+        async with _open_stdin(protocol_fd) as reader:
             await serve(reader, out)
         logger.info("acp: exiting")
     return True

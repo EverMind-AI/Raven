@@ -14,8 +14,9 @@ restart reads interrupted there, so it must not read running here.
 
 Boards are found by walking the sessions root for board files, never by reading
 every transcript, and a session whose board, registry and transcript have not
-moved since the last answer is not read again. Run state is read on every
-answer, because what is running is not on disk.
+moved since the last answer is not read again. What is read is each group's
+header, its step count and the runs its steps placed -- never the whole board.
+Run state is read on every answer, because what is running is not on disk.
 """
 
 from __future__ import annotations
@@ -30,9 +31,14 @@ from loguru import logger
 
 from raven.agent.subagent.dag_store import REGISTRY_FILENAME
 from raven.agent.subagent.history import session_history_root
-from raven.agent.task_board.board import TaskGroup
-from raven.agent.task_board.lineage import board_lineage
-from raven.agent.task_board.store import BOARD_FILENAME, load_board
+from raven.agent.task_board.lineage import descendants
+from raven.agent.task_board.store import (
+    BOARD_DB_FILENAME,
+    LEGACY_BOARD_FILENAME,
+    ScanGroup,
+    board_stamp,
+    scan_board,
+)
 from raven.session.manager import SUBAGENT_CHANNEL, SessionManager
 
 CATEGORIES: tuple[str, ...] = ("needs_you", "running", "idle", "completed")
@@ -61,19 +67,20 @@ class Session:
     session_dir: Path
     key: str
     title: str
-    groups: tuple[TaskGroup, ...]
+    groups: tuple[ScanGroup, ...]
+    dag_runs: tuple[str, ...]
     lineage: dict[str, str]
 
     @property
     def links(self) -> bool:
-        return any(s.tasks for g in self.groups for s in g.steps)
+        return any(group.links for group in self.groups)
 
 
 Rows = Mapping[tuple[str, str], Mapping[str, Any]]
 RowsOf = Callable[[Session], Rows]
 """The ``tasks.list`` rows of one session's runs, keyed ``(kind, id)``."""
 
-Stamp = tuple[int, int, int]
+Stamp = tuple[tuple[str, int], int, int]
 _cache: dict[Path, tuple[Stamp, Session | None]] = {}
 
 
@@ -98,15 +105,16 @@ def _read_session(session_dir: Path, transcript: Path) -> Session | None:
     fields = meta.get("metadata") if isinstance(meta.get("metadata"), dict) else {}
     if key.partition(":")[0] == SUBAGENT_CHANNEL or fields.get("archived"):
         return None
-    board = load_board(session_dir)
-    if not board.groups:
+    summary = scan_board(session_dir)
+    if summary is None or not summary.groups:
         return None
     return Session(
         session_dir=session_dir,
         key=key,
         title=str(fields.get("title") or "") or first_user,
-        groups=tuple(board.groups),
-        lineage=board_lineage(session_dir, board),
+        groups=summary.groups,
+        dag_runs=summary.dag_runs,
+        lineage=descendants(session_dir, summary.dag_runs),
     )
 
 
@@ -125,23 +133,24 @@ def scan(sessions_dir: Path) -> list[Session]:
     global _cache
     fresh: dict[Path, tuple[Stamp, Session | None]] = {}
     sessions: list[Session] = []
-    for board_file in sorted(Path(sessions_dir).glob(f"*/*/{BOARD_FILENAME}")):
-        session_dir = board_file.parent
+    board_dirs = {
+        path.parent
+        for name in (BOARD_DB_FILENAME, LEGACY_BOARD_FILENAME)
+        for path in Path(sessions_dir).glob(f"*/*/{name}")
+    }
+    for session_dir in sorted(board_dirs):
         transcript = session_dir.parent / f"{session_dir.name}.jsonl"
-        stamp = (
-            _mtime_ns(board_file),
-            _mtime_ns(session_history_root(session_dir) / REGISTRY_FILENAME),
-            _mtime_ns(transcript),
-        )
-        hit = _cache.get(session_dir)
-        if hit is not None and hit[0] == stamp:
-            session = hit[1]
-        else:
-            try:
-                session = _read_session(session_dir, transcript)
-            except Exception:
-                logger.opt(exception=True).debug("Task board page: skipped {}", session_dir)
-                continue
+        try:
+            stamp = (
+                board_stamp(session_dir),
+                _mtime_ns(session_history_root(session_dir) / REGISTRY_FILENAME),
+                _mtime_ns(transcript),
+            )
+            hit = _cache.get(session_dir)
+            session = hit[1] if hit is not None and hit[0] == stamp else _read_session(session_dir, transcript)
+        except Exception:
+            logger.opt(exception=True).debug("Task board page: skipped {}", session_dir)
+            continue
         fresh[session_dir] = (stamp, session)
         if session is not None:
             sessions.append(session)
@@ -149,14 +158,14 @@ def scan(sessions_dir: Path) -> list[Session]:
     return sessions
 
 
-def _runs(group: TaskGroup, rows: Rows, lineage: dict[str, str]) -> tuple[int, bool, int | None]:
+def _runs(group: ScanGroup, rows: Rows, lineage: dict[str, str]) -> tuple[int, bool, int | None]:
     """How many subagents worked on the group, whether one still runs, and since when (``None``: no clock).
 
     A spawn is one subagent; a DAG run is each node of it and of the runs that
     continued it; a run no row describes any more counts once. A run placed on
     several steps is still one run.
     """
-    links = {(t.kind, t.id) for s in group.steps for t in s.tasks}
+    links = set(group.links)
     count, running, starts = 0, False, []
     for kind, ident in links:
         ids = [ident] + ([run for run, placed in lineage.items() if placed == ident] if kind == "dag" else [])
@@ -197,7 +206,7 @@ def answer(sessions: list[Session], rows_of: RowsOf, *, include_completed: bool)
                     updated_at=group.updated_at,
                     category=category_of(group.status, running),
                     running_since_ms=since,
-                    events=len(group.steps),
+                    events=group.events,
                     sub_agents=sub_agents,
                 )
             )

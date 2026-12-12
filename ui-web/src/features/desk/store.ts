@@ -491,7 +491,27 @@ export function pickTab(): DeskTab {
   return 'deliverables'
 }
 
+let layoutFrame = 0
+
+function animateDeskLayout(): void {
+  if (layoutFrame) cancelAnimationFrame(layoutFrame)
+  layoutFrame = 0
+  delete document.documentElement.dataset.deskSettling
+}
+
+function settleDeskLayout(): void {
+  const root = document.documentElement
+  if (!root.classList.contains('desk-ready')) return
+  if (layoutFrame) cancelAnimationFrame(layoutFrame)
+  root.dataset.deskSettling = ''
+  // Paint the new inset before allowing another transition.
+  layoutFrame = requestAnimationFrame(() => {
+    layoutFrame = requestAnimationFrame(animateDeskLayout)
+  })
+}
+
 export function toggleDesk(): void {
+  animateDeskLayout()
   const paletteOpen = !get().paletteOpen
   const tab = paletteOpen ? pickTab() : get().tab
   /* Filed under the conversation, so this conversation is how the reader left
@@ -520,6 +540,7 @@ function applyPalette(key: string | null): void {
  * whose desk is about to be on screen. The pointer moving is the one event that
  * does, and every way of arriving somewhere goes through it. */
 export function sync(): void {
+  settleDeskLayout()
   applyPalette(currentSession())
 }
 
@@ -748,6 +769,7 @@ export function applyLayout(kept: DeskSaved): void {
 function weighTheDesk(): void {
   const key = currentSession()
   if (!get().panes.length && !get().paletteOpen && palette.stated(key) === null && worthShowing()) {
+    settleDeskLayout()
     set({ paletteOpen: true })
     return
   }
@@ -817,6 +839,7 @@ export function reset(): void {
 }
 
 export function _resetForTests(): void {
+  animateDeskLayout()
   palette._resetForTests()
   store.set(initialState())
   seen._resetForTests()

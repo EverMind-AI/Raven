@@ -26,30 +26,28 @@ import type {
 
 export type SectionId =
   | 'general' | 'usage' | 'provider' | 'model'
-  | 'cron' | 'memory' | 'archive' | 'about'
+  | 'cron' | 'archive' | 'about'
 
 /* The nav's order, which is also the reading: what the dialog is about first
    (the page itself, what it cost), then what it is made of (the accounts and
-   the models each role takes), then the two surfaces a reader sets up once and
+   the models each role takes), then the one surface a reader sets up once and
    leaves alone, then the record and the version. Channels and Skills & Tools
    are module pages on the rail (state/pages.ts). */
 export const SECTIONS: SectionId[] = [
   'general', 'usage', 'provider', 'model',
-  'cron', 'memory', 'archive', 'about',
+  'cron', 'archive', 'about',
 ]
 
-/* The two sections another domain's island fills, as the box it fills.
+/* The section another domain's island fills, as the box it fills.
  *
- * Schedules and memory were module pages of their own and are sections here
- * now. Their islands did not move with them: each still mounts
- * into a box of its own (features/<domain>/manifest.ts's host, rendered by
- * src/App.tsx inside the dialog), because a React root inside this island's
- * tree would be unmounted the moment the reader picked another section. So
- * this island draws nothing for these two -- the pane beside it is theirs --
- * and the stylesheet shows whichever box the open section names. */
+ * Schedules are a section here. Their island mounts into a box of its own
+ * (features/cron/manifest.ts's host, rendered by src/App.tsx inside the
+ * dialog), because a React root inside this island's tree would be unmounted
+ * the moment the reader picked another section. So this island draws nothing
+ * for it -- the pane beside it is the schedules' -- and the stylesheet shows
+ * the box while its section is the open one. */
 export const HOSTED: Partial<Record<SectionId, string>> = {
   cron: 'cronBody',
-  memory: 'memoryBody',
 }
 
 /* The catalogue column's six. `direct` is the remainder: not a reseller, not an
@@ -82,6 +80,8 @@ export interface Oauth {
   code: string
   until: number
   expired: boolean
+  attemptId?: string
+  alreadyAuthorized: boolean
 }
 
 export interface SettingsState {
@@ -95,6 +95,7 @@ export interface SettingsState {
   err: string
   /* Writes in flight, by a key the row chooses; drawn as "connecting". */
   busy: string[]
+  pendingProviderBases: Record<string, string>
   /* A model write said the gateway has to restart before it can chat on it:
      it started with no model to build a loop from. Set once and kept -- the
      restart that clears it reloads the page. The onboarding wizard reads it
@@ -144,6 +145,7 @@ const initial = (): SettingsState => ({
   epoch: 0,
   err: '',
   busy: [],
+  pendingProviderBases: {},
   needsRestart: false,
   range: { kind: '30', ...lastDays(30) },
   usage: undefined,
@@ -206,16 +208,17 @@ export function refreshSoon(): void {
   refreshTimer = setTimeout(() => { refreshTimer = null; void refresh() }, REFRESH_SOON_MS)
 }
 
-/* A section's write the island did not make itself -- the memory section's
-   source switch -- asks for this reload, because the models section's EverOS
-   Cloud card is drawn from the snapshot cached here. The memory island spends
-   the verb; this domain owns what it does with it. */
+/* A write another page makes -- the memory page's source switch -- asks for
+   this reload, because the Model settings section draws its EverOS role rows
+   from the `settings.everos` answer cached here. The memory island spends the
+   verb; this domain owns what it does with it. */
 settingsDialog.onRefresh(refreshSoon)
 
 /* One load at a time: the dialog opens before its values are in, so the open
    and the deferred first draw can both ask, and `model.options` is seconds of
    work on a home with many providers. */
 let loading: Promise<void> | null = null
+let writeRevision = 0
 
 /* Whether a reload brought anything new. The epoch remounts the whole page,
    and a reopen draws the values it already has and reloads behind them: a
@@ -236,9 +239,11 @@ const sameSnap = (a: SettingsSnapshot, b: SettingsSnapshot): boolean => {
 
 export async function refresh(): Promise<void> {
   if (loading) return loading
+  const revision = writeRevision
   loading = (async () => {
     try {
       const snap = await source().load()
+      if (revision !== writeRevision) return
       /* The cloud probe lands after the snapshot; patch it in so the card leaves
          its checking state without a second open of the dialog. */
       void source().everosCloud?.().then((everosCloud) => {
@@ -280,7 +285,7 @@ export function redraw(): void {
    whole time. The dialog goes up on the section it opens, showing the loading
    line until the snapshot lands (SettingsApp reads `loaded` for that), and a
    reopen shows the values it already has while the reload runs. */
-export async function open(): Promise<void> {
+export async function open(trigger?: HTMLElement): Promise<void> {
   redraw()
   /* What the pages fetch for themselves is not in the snapshot, so the
      reload below cannot freshen it: a dialog opened once held its archive
@@ -288,7 +293,7 @@ export async function open(): Promise<void> {
      from the rail in between never showed up. Dropping them here is what makes
      each page ask again -- their own lazy loads already key off these. */
   set({ usage: undefined, archived: null })
-  settingsDialog.open()
+  settingsDialog.open(trigger)
   await refresh()
 }
 
@@ -333,7 +338,10 @@ export async function run(key: string, work: () => Promise<SettingsSnapshot | vo
   set({ busy: [...get().busy, key], err: '' })
   try {
     const snap = await work()
-    if (snap) set({ snap, epoch: opts?.remount === false ? get().epoch : get().epoch + 1 })
+    if (snap) {
+      writeRevision += 1
+      set({ snap, epoch: opts?.remount === false ? get().epoch : get().epoch + 1 })
+    }
     return true
   } catch (e) {
     if (!(e as { handled?: boolean }).handled) {
@@ -349,6 +357,18 @@ export const write = (key: string, value: unknown, opts?: { remount?: boolean })
   run(`set:${key}`, () => source().set(key, value), opts)
 
 export const isBusy = (key: string): boolean => get().busy.includes(key)
+
+/* A settings refresh can remount the connection form before its write settles. */
+export async function withPendingProviderBase(slug: string, base: string, save: () => Promise<boolean>): Promise<boolean> {
+  set({ pendingProviderBases: { ...get().pendingProviderBases, [slug]: base } })
+  try {
+    return await save()
+  } finally {
+    const pendingProviderBases = { ...get().pendingProviderBases }
+    delete pendingProviderBases[slug]
+    set({ pendingProviderBases })
+  }
+}
 
 /* A page-side refusal: nothing is written, the page says why. */
 export function refuse(msg: string): void {
@@ -499,10 +519,13 @@ export function sheetPatch(patch: Partial<Sheet>): void {
   if (sheet) set({ sheet: { ...sheet, ...patch } })
 }
 
-/* Start a device flow and watch for it to land: the provider turns connected
-   on a later `model.options`, so the page polls that read until it does or the
-   code expires. */
+/* Poll model.options for the flow that issued this code. An existing
+   credential also reads as authorized during re-authorization. An old gateway
+   sends no attempt id, so its fallback is decided here by this pre-request
+   snapshot, not by a later read. */
 export async function oauthStart(slug: string): Promise<void> {
+  const alreadyAuthorized = get().snap.providers.some((p) => p.id === slug && p.on)
+  const restarting = get().oauth !== null
   let r
   try {
     r = await source().oauthLogin(slug)
@@ -515,8 +538,11 @@ export async function oauthStart(slug: string): Promise<void> {
   /* `expires_in` is the time the code has left, and a second start can be
      answered with seconds: watching any longer draws a dead code as live. */
   const until = Date.now() + r.expires_in * 1000
-  set({ oauth: { slug, uri: r.verification_uri, code: r.user_code, until, expired: false } })
+  set({ oauth: { slug, uri: r.verification_uri, code: r.user_code, until, expired: false, attemptId: r.attempt_id ?? undefined, alreadyAuthorized } })
   oauthTimer = setInterval(() => { void oauthPoll() }, OAUTH_POLL_MS)
+  /* A second start can be answered with less time than the first interval
+     waits, so the code would die before its first read. */
+  if (restarting && r.expires_in * 1000 <= OAUTH_POLL_MS) void oauthPoll()
 }
 
 export const OAUTH_POLL_MS = 3000
@@ -524,21 +550,88 @@ export const OAUTH_POLL_MS = 3000
 async function oauthPoll(): Promise<void> {
   const o = get().oauth
   if (!o) { oauthStop(); return }
-  await refresh()
-  const p = get().snap.providers.find((x) => x.id === o.slug)
-  if (p && p.on) {
-    oauthStop()
-    /* The add form that started this flow is done with it: left pointing at a
-       slug that is now connected, it silently redrew itself for the next
-       unconnected vendor. */
-    set({ oauth: null, provAdd: get().provAdd === o.slug ? null : get().provAdd })
-    /* The one provider write that does not go through this store, so no
-       write's reload carries it to the pickers: onboarding's role slots read
-       the provider as signed out and said it had no model added. */
-    reloadOffer()
+  /* A completion another reload already read into the snapshot outranks the
+     clock at the tick boundary. */
+  if (oauthSettle(o)) return
+  /* A read from an earlier tick was started while the code was live and may
+     carry this attempt's completion. Do not start another; if the clock has
+     run out, draw the dead code at once and withdraw the poll, then let that
+     read clear the verdict when it returns. */
+  const read = loading
+  if (read) {
+    if (oauthExpire(o)) watchSettle(o, read)
     return
   }
-  if (Date.now() > o.until) { oauthStop(); set({ oauth: { ...o, expired: true } }) }
+  if (oauthExpire(o)) {
+    /* The clock ran out with no read outstanding: one read after the deadline
+       can still find a completion that landed since the previous tick. */
+    settleOn(o, refresh())
+    return
+  }
+  await refresh()
+  const cur = get().oauth
+  if (!cur) return
+  if (cur !== o) {
+    /* Another tick drew this attempt expired while the read was out; the read
+       may still carry its completion. */
+    if (cur.expired && sameAttempt(cur, o)) oauthSettle(cur)
+    return
+  }
+  if (oauthSettle(o)) return
+  if (oauthExpire(o)) settleOn(o, refresh())
+}
+
+/* Close the prompt on this attempt's own completion. The row must be on and
+   carry this attempt: a credential that was already present reads as `on`
+   from the first read on, and is not a completion of this flow. */
+function oauthSettle(o: Oauth): boolean {
+  const p = get().snap.providers.find((x) => x.id === o.slug)
+  const landed = o.attemptId ? o.attemptId === p?.oauthCompletedAttempt : !o.alreadyAuthorized
+  if (!(p?.on && landed)) return false
+  oauthStop()
+  /* The add form that started this flow is done with it: left pointing at a
+     slug that is now connected, it silently redrew itself for the next
+     unconnected vendor. */
+  set({ oauth: null, provAdd: get().provAdd === o.slug ? null : get().provAdd })
+  /* The one provider write that does not go through this store, so no
+     write's reload carries it to the pickers: onboarding's role slots read
+     the provider as signed out and said it had no model added. */
+  reloadOffer()
+  return true
+}
+
+/* The expiry copy `oauthExpire` writes keeps the attempt's own identity, so a
+   read that returns later can tell it from a newer flow on the same vendor. */
+const sameAttempt = (a: Oauth, b: Oauth): boolean =>
+  a.slug === b.slug && a.until === b.until && a.attemptId === b.attemptId
+
+/* A read that outlived the code may still carry its completion: clear the
+   expiry verdict and close the prompt when it does. A read that answered from
+   a snapshot built before the completion landed closes nothing, so one read
+   after the deadline follows it. */
+function watchSettle(o: Oauth, read: Promise<void>): void {
+  void read.then(() => {
+    const cur = get().oauth
+    if (!cur?.expired || !sameAttempt(cur, o)) return
+    if (oauthSettle(cur)) return
+    settleOn(cur, refresh())
+  })
+}
+
+/* One read past the deadline, for a completion the read before it could not
+   have seen. */
+function settleOn(o: Oauth, read: Promise<void>): void {
+  void read.then(() => {
+    const cur = get().oauth
+    if (cur?.expired && sameAttempt(cur, o)) oauthSettle(cur)
+  })
+}
+
+function oauthExpire(o: Oauth): boolean {
+  if (Date.now() <= o.until) return false
+  oauthStop()
+  set({ oauth: { ...o, expired: true } })
+  return true
 }
 
 function oauthStop(): void {

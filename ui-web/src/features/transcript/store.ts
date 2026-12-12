@@ -1,6 +1,6 @@
 import { t } from '../../i18n/t'
 import { actName, argPath, firstErrLine, phraseOf, shortArg, splitMcp, verbIngOf, verbOf } from '../../lib/actVerbs'
-import { readMessage } from '../../lib/attachments'
+import { readMessage, runtimeImageSizes } from '../../lib/attachments'
 import { formatDuration } from '../../lib/duration'
 import * as hunks from '../../lib/hunks'
 import { readingImported } from '../../lib/imported'
@@ -15,7 +15,7 @@ import { mountedTurns, opens, revealWin, TAIL_TURNS, tailFrom, TRIM_SLACK, WIDEN
 import type { SubagentRow } from '../../rpc/generated'
 import type { DeliveryRow } from '../workspace/types'
 import type {
-  AnswerData, ArtsData, AskData, CallData, CallHandle,
+  AnswerData, ArtsData, AskData, AskUserOutcome, CallData, CallHandle,
   DeliveredData, FoldData, HistoryMessage, Hunk, Lane, NoteData, NoteHandle, QaData, Seg,
   SpawnListRow, StageCtx, StageOpts, StatusData, StepData, StepHandle, SubagentStatusLike, TranscriptSource,
 } from './types'
@@ -109,7 +109,13 @@ function actId(name: string, rawArgs: unknown): { name: string; args: Record<str
   if (name === 'tool_call' && typeof a.name === 'string') {
     via = true
     name = a.name
-    a = (a.arguments && typeof a.arguments === 'object') ? a.arguments as Record<string, unknown> : {}
+    let forwarded = a.arguments
+    if (typeof forwarded === 'string') {
+      try { forwarded = JSON.parse(forwarded) } catch { forwarded = null }
+    }
+    a = forwarded && typeof forwarded === 'object' && !Array.isArray(forwarded)
+      ? forwarded as Record<string, unknown>
+      : {}
   }
   const { srv } = splitMcp(name)
   return { name, args: a, via, srv }
@@ -407,12 +413,13 @@ function push(lane: Lane, seg: Seg): void {
 
 function ask(
   lane: Lane, body: string, atts: string[], when?: string | null,
-  opts?: { auto?: { origin: string; note: string }; midTurn?: boolean; at?: number; md?: boolean } | null,
+  opts?: { auto?: { origin: string; note: string }; midTurn?: boolean; at?: number; md?: boolean; imageSizes?: AskData['imageSizes'] } | null,
 ): AskData {
   const o = opts || {}
   const seg: AskData = {
     v: 0, id: nextId(), kind: 'ask', ...(o.auto ? { auto: o.auto } : {}),
     ...(o.midTurn ? { midTurn: true } : {}), ...(o.md ? { md: true } : {}), body, atts,
+    ...(o.imageSizes ? { imageSizes: o.imageSizes } : {}),
     when: when != null ? when : stamp(Date.now()),
     at: o.at != null ? o.at : when != null ? 0 : Date.now(), expanded: false,
     clipped: body.length > 640 || body.split('\n').length > 12,
@@ -1242,11 +1249,18 @@ function paintWork(lane: Lane, seg: StepData, grewPast1: boolean): void {
   bump(lane, seg)
 }
 
+function readAskUserOutcome(metadata: Record<string, unknown> | null | undefined): AskUserOutcome | undefined {
+  const outcome = metadata?.ask_user_outcome
+  return outcome === 'timed_out' || outcome === 'unanswered' || outcome === 'partial' ? outcome : undefined
+}
+
 function callDone(lane: Lane, seg: StepData, c: CallData,
-  ok: boolean, res: unknown, ms: number, diff?: string | string[] | null, truncated?: boolean): void {
+  ok: boolean, res: unknown, ms: number, diff?: string | string[] | null, truncated?: boolean,
+  metadata?: Record<string, unknown> | null): void {
   c.done = true
   c.ok = ok
   c.res = String(res == null ? '' : res)
+  if (c.name === 'ask_user') c.askUserOutcome = readAskUserOutcome(metadata)
   c.ms = ms || 0
   c.truncated = !!truncated
   if (diff) c.hunk = hunks.fromUnified(diff)
@@ -1373,7 +1387,7 @@ export function newStep(lane: Lane): StepHandle {
       paintWork(lane, seg, grew)
       bumpList(lane)
       return {
-        done: (ok, res, ms, diff, truncated) => callDone(lane, seg, c, ok, res, ms, diff, truncated),
+        done: (ok, res, ms, diff, truncated, metadata) => callDone(lane, seg, c, ok, res, ms, diff, truncated, metadata),
         spawnTask: (taskId) => { c.spawnTaskId = String(taskId || '') },
       }
     },
@@ -1765,7 +1779,25 @@ export const failedTurnLabel = (): string => t('gui.turn_died', { e: '' }).repla
    the reply inside the message call's row. */
 const SILENT_KIND = 'silent_turn'
 
+function legacyAskNotices(messages: HistoryMessage[]): Map<HistoryMessage, string> {
+  const notices = new Map<HistoryMessage, string>()
+  let detail = ''
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const row = messages[i]!
+    if (row.role === 'user' && !row.mid_turn) detail = ''
+    else if (row.notice?.kind === 'question_unanswered') detail = '\n' + (row.notice.detail || '') + '\n'
+    else if (detail && row.role === 'tool' && row.name === 'ask_user') notices.set(row, detail)
+  }
+  return notices
+}
+
 export function history(lane: Lane, messages: HistoryMessage[], after: HistoryMessage[] = []): void {
+  /* Every read replaces the map: the indices address one resume payload, and a
+     reopened conversation hands over a fresh list. */
+  if (lane.main) {
+    lane.hist = new Map()
+    lane.histRows = messages.slice()
+  }
   /* A different conversation, so a different roster -- but only on the lane that
      IS one.
 
@@ -1829,6 +1861,7 @@ export function history(lane: Lane, messages: HistoryMessage[], after: HistoryMe
      instead of narration folded under the work it introduced. `after` is the
      rest of the conversation; nothing in it is drawn here. */
   const ahead = after.length ? messages.concat(after) : messages
+  const legacyNotices = legacyAskNotices(ahead)
   /* Work the model did after saying something. Its own calls count: the text was
      written before them, and their results arrive as later rows. */
   const worked = (m: HistoryMessage | undefined): boolean =>
@@ -1861,6 +1894,9 @@ export function history(lane: Lane, messages: HistoryMessage[], after: HistoryMe
   /* The gap between the question and the answer IS how long the turn took. */
   let turnAt = 0
   const msOf = (x: unknown): number => { const v = new Date(x as string).getTime(); return isNaN(v) ? 0 : v }
+  const mark = (index: number, id: number): void => {
+    if (lane.main) lane.hist?.set(index, id)
+  }
   const foldClose = (endAt: number): void => {
     collapse(lane, turnAt && endAt && endAt - turnAt >= 1000 ? durText(endAt - turnAt) : null)
   }
@@ -1875,7 +1911,7 @@ export function history(lane: Lane, messages: HistoryMessage[], after: HistoryMe
      above has already made a text that carried calls into narration, which is
      the same ordering question answered the other way round, for a surface
      whose live path is this function rather than finishTurn. */
-  let held: { text: string; when: string | null } | null = null
+  let held: { text: string; when: string | null; index: number } | null = null
   /* The turn number the workspace record files a change under, counted the way
      it counts them: one per user message with text
      (features/workspace/record.ts does exactly this, over these same
@@ -1893,7 +1929,8 @@ export function history(lane: Lane, messages: HistoryMessage[], after: HistoryMe
   const closeTurn = (endAt: number): void => {
     foldClose(endAt)
     if (held) {
-      answer(lane, held.text, held.when)
+      const seg = answer(lane, held.text, held.when)
+      mark(held.index, seg.id)
       held = null
     }
   }
@@ -1903,7 +1940,9 @@ export function history(lane: Lane, messages: HistoryMessage[], after: HistoryMe
      which is the order softStop appends them in live -- the note, then the
      products. */
   const closeProducts = (): void => { artifacts(lane, turnNo) }
+  const legacyUnanswered = new Set<string>()
   messages.forEach((m, i) => {
+    if (m.role === 'user' && !m.mid_turn) legacyUnanswered.clear()
     if (m.role === 'user' && (m.origin || m.delegated)) {
       /* A user entry the RUNTIME wrote, not a person typing. Two shapes:
          - `delegated` (a sub-agent / dag result re-entering): the full
@@ -1969,7 +2008,8 @@ export function history(lane: Lane, messages: HistoryMessage[], after: HistoryMe
          arm does with its own: the work that follows the message belongs below
          it, and appending it to the step above would put the reader's
          correction after the calls it asked for. */
-      askText(lane, m.text, stamp(m.timestamp as string), { midTurn: true, at: msOf(m.timestamp) })
+      const mid = askText(lane, m.text, stamp(m.timestamp as string), { midTurn: true, at: msOf(m.timestamp) })
+      mark(i, mid.id)
       toolRun = null
       return
     }
@@ -1979,14 +2019,22 @@ export function history(lane: Lane, messages: HistoryMessage[], after: HistoryMe
       closeProducts()
       turnNo += 1
       turnAt = msOf(m.timestamp)
-      askText(lane, m.text, stamp(m.timestamp as string), { at: msOf(m.timestamp) })
+      const asked = askText(lane, m.text, stamp(m.timestamp as string), { at: msOf(m.timestamp) })
+      mark(i, asked.id)
       return
     }
     if (m.role === 'assistant' && m.notice) {
       sealTools()
       closeTurn(msOf(m.timestamp))
+      let detail = m.notice.detail || ''
+      if (m.notice.kind === 'question_unanswered' && detail && legacyUnanswered.size) {
+        detail = '\n' + detail + '\n'
+        for (const question of legacyUnanswered) detail = detail.replace('\n' + question + '\n', '\n')
+        detail = detail.trim()
+        if (!detail) return
+      }
       note(lane, t('gui.notice.' + (m.notice.kind || ''), undefined, m.notice.kind || ''),
-        m.notice.detail || '', { quiet: true })
+        detail, { quiet: true })
       return
     }
     if (m.role === 'assistant' && m.silent) {
@@ -2037,18 +2085,21 @@ export function history(lane: Lane, messages: HistoryMessage[], after: HistoryMe
       if (isFinal[i]) {
         sealTools()
         if ((m.tool_calls || []).length) {
-          held = { text, when: stamp(m.timestamp as string) }
+          held = { text, when: stamp(m.timestamp as string), index: i }
           return
         }
         foldClose(msOf(m.timestamp))
-        answer(lane, text, stamp(m.timestamp as string))
+        const said = answer(lane, text, stamp(m.timestamp as string))
+        mark(i, said.id)
       } else if (thought && toolRun) {
         toolRun.setSay(text)
+        mark(i, toolRun.seg.id)
       } else {
         sealTools()
         const st = newStep(lane)
         st.setSay(text)
         st.seal()
+        mark(i, st.seg.id)
       }
       return
     }
@@ -2067,8 +2118,26 @@ export function history(lane: Lane, messages: HistoryMessage[], after: HistoryMe
          whatever note this system added for the model (a dispatch receipt's
          reply rules). The live preview is the raw result, so this one is the
          fence's content alone. */
-      const preview = src.clean(defence(String(m.text || ''))).split('\n').slice(0, 8).map((l) => l.slice(0, 160)).join('\n')
-      h.done(src.okOf(m.name || '', preview), preview, m.duration_ms != null ? m.duration_ms : 0, m.diff)
+      const result = src.clean(defence(String(m.text || '')))
+      const isAskUser = actId(parts.name, hit.args).name === 'ask_user'
+      let outcome = isAskUser ? readAskUserOutcome(m.metadata) : undefined
+      const legacyDetail = isAskUser && !outcome ? legacyNotices.get(m) : undefined
+      if (legacyDetail) {
+        // An old result can mix an answer with a miss; the notice alone only
+        // names the missed question, so read the result for whether any
+        // question was answered.
+        const answeredSome = /(?:^|\. )User answered: "/.test(result)
+        for (const match of result.matchAll(/(?:^|\. )For "(.*?)": \(user did not answer;/gs)) {
+          const question = match[1]!
+          if (!legacyDetail.includes('\n' + question + '\n')) continue
+          legacyUnanswered.add(question)
+          outcome = answeredSome ? 'partial' : 'unanswered'
+        }
+      }
+      const display = isAskUser && typeof m.metadata?.ask_user_preview === 'string' ? m.metadata.ask_user_preview : result
+      const preview = display.split('\n').slice(0, 8).map((l) => l.slice(0, 160)).join('\n')
+      const metadata = outcome ? { ask_user_outcome: outcome } : m.metadata
+      h.done(!!outcome || src.okOf(m.name || '', preview), preview, m.duration_ms ?? 0, m.diff, undefined, metadata)
     }
   })
   sealTools()
@@ -2093,8 +2162,9 @@ export function history(lane: Lane, messages: HistoryMessage[], after: HistoryMe
 export function askText(
   lane: Lane, text: string, when?: string | null, opts?: { midTurn?: boolean; at?: number } | null,
 ): AskData {
-  const { body, atts } = readMessage(String(text))
-  return ask(lane, body, atts, when, opts)
+  const raw = String(text)
+  const { body, atts } = readMessage(raw)
+  return ask(lane, body, atts, when, { ...opts, imageSizes: atts.length ? runtimeImageSizes(raw) : undefined })
 }
 
 /* ── the agent stage: a delegated run drawn with this same renderer ─────

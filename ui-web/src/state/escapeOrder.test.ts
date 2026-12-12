@@ -38,6 +38,7 @@ import * as navfly from './navfly'
 import * as page from './page'
 import * as perm from './perm'
 import * as plus from './plus'
+import * as rail from './rail'
 import * as settingsDialog from './settings'
 import * as sheets from './sheetRack'
 import { resetSources, sources } from './sources'
@@ -45,7 +46,7 @@ import * as workdir from './workdir'
 
 import type { ComposerSource } from '../features/composer/types'
 
-/* The eighteen, in the order Escape reaches them. Each item is the text the chain
+/* The layers, in the order Escape reaches them. Each item is the text the chain
    tests to decide whether that layer is on screen -- a selector for the fourteen
    elements, the predicate's own name for the four that have no element of
    their own to look at.
@@ -53,18 +54,21 @@ import type { ComposerSource } from '../features/composer/types'
    The composer bar's three sit next to last: every layer above them covers the
    bar, and the turn below them is the last resort. */
 const LAYER_IDS = [
+  '#menu',
   '.lightbox',
   '#findVeil',
   '#veil',
   '#exportVeil',
   '#detail',
+  'setIsOpen()',
   '#chrome-navfly',
+  'railOverlay',
   '#extAgentsPage',
   '#connectionsPage',
   '#skillsToolsPage',
   '#knowledgePage',
+  '#memoryPage',
   '#tasksBoardPage',
-  'setIsOpen()',
   'desk.escapeOpen()',
   '#permPop',
   '#plusPop',
@@ -82,6 +86,7 @@ const source = (path: string): string => readFileSync(path, 'utf8') as string
    two rail shortcuts write. */
 const PAGE = [
   '<div class="app" data-rail="on">',
+  '<div class="menu" id="menu" data-open="false"></div>',
   '<button id="newBtn"></button>',
   '<div class="chrome-navfly" id="chrome-navfly" data-open="false"></div>',
   '<div class="find" id="findBox" hidden><input id="sfind"></div>',
@@ -96,6 +101,7 @@ const PAGE = [
   '<section class="page" id="connectionsPage" data-open="false"></section>',
   '<section class="page" id="skillsToolsPage" data-open="false"></section>',
   '<section class="page" id="knowledgePage" data-open="false"></section>',
+  '<section class="page" id="memoryPage" data-open="false"></section>',
   '<section class="page" id="tasksBoardPage" data-open="false"></section>',
   '<aside class="detail" id="detail" data-open="false"><div class="body" id="dBody"></div></aside>',
   '<div class="veil setveil" id="setVeil" data-open="false"><div id="setModal"></div></div>',
@@ -133,6 +139,7 @@ const called = (spy: { mock: { calls: unknown[] } }) => (): boolean => spy.mock.
    was left alone" means the layer below, not a flag some other close also
    lowers. */
 const LAYERS: Record<string, { up: () => void; taken: () => boolean }> = {
+  '#menu': { up: flag('menu'), taken: () => document.getElementById('menu')!.dataset.open === 'false' },
   '.lightbox': {
     up: () => {
       const box = document.createElement('button')
@@ -149,7 +156,15 @@ const LAYERS: Record<string, { up: () => void; taken: () => boolean }> = {
   '#detail': { up: flag('detail'), taken: lowered('detail') },
   /* The rail's More group: a panel over the content, whose own close is the
      store's verb, the way the composer bar's four are. */
+  'setIsOpen()': { up: () => settingsDialog.open(), taken: () => !settingsDialog.isOpen() },
   '#chrome-navfly': { up: flag('chrome-navfly'), taken: called(spies.navflyClose) },
+  railOverlay: {
+    up: () => {
+      vi.spyOn(rail, 'stands').mockReturnValue(false)
+      rail.set(true)
+    },
+    taken: () => !rail.get(),
+  },
   '#extAgentsPage': { up: flag('extAgentsPage'), taken: called(spies.extAgentsClose) },
   '#connectionsPage': { up: flag('connectionsPage'), taken: called(spies.pageShow) },
   '#skillsToolsPage': { up: flag('skillsToolsPage'), taken: called(spies.pageShow) },
@@ -160,8 +175,8 @@ const LAYERS: Record<string, { up: () => void; taken: () => boolean }> = {
      pages therefore answer by the same spy, which is why PAIRS below leaves
      their pairs out. */
   '#knowledgePage': { up: flag('knowledgePage'), taken: called(spies.pageShow) },
+  '#memoryPage': { up: flag('memoryPage'), taken: called(spies.pageShow) },
   '#tasksBoardPage': { up: flag('tasksBoardPage'), taken: called(spies.pageShow) },
-  'setIsOpen()': { up: () => settingsDialog.open(), taken: () => !settingsDialog.isOpen() },
   /* Its four-rung retreat (fullscreen -> node -> pane -> collapse) is
      store.test.ts's to prove; this fixture only needs one rung on screen and
      gone -- the emptiest one, the palette itself, since it takes no pane to
@@ -214,6 +229,7 @@ beforeEach(() => {
   vi.spyOn(workdir, 'close').mockImplementation(spies.wdClose)
   sources.composer = { stop: spies.stop } as unknown as ComposerSource
   settingsDialog.close()
+  rail._resetForTests()
   /* The row's flag outlives a case now that it is a store's rather than the
      box's `hidden` -- the same zeroing find.test.ts's harness needed. */
   find.toggle(false)
@@ -245,11 +261,11 @@ const key = (k: string, over: Partial<KeyboardEventInit> = {}): KeyboardEvent =>
 }
 
 describe('the Escape priority order', () => {
-  it('is the order the table reaches the eighteen layers in', () => {
+  it('keeps the layers in priority order', () => {
     expect(escapeOrder.ESCAPE_ORDER.map((layer) => layer.id)).toEqual([...LAYER_IDS])
   })
 
-  it('has no eighteenth entry, and every entry is in the fixture', () => {
+  it('has a fixture for every layer', () => {
     expect(escapeOrder.ESCAPE_ORDER).toHaveLength(LAYER_IDS.length)
     expect(Object.keys(LAYERS)).toEqual([...LAYER_IDS])
   })
@@ -269,8 +285,8 @@ describe('the Escape priority order', () => {
   /* The table's whole point: with two layers up, which one goes is the table's
      order and not the order they were raised in. A stack would answer the
      second of each pair. */
-  /* Every pair but three. The three pages with no close verb of their own are
-     all taken back by `page.show(null)`, so one spy answers for all three and
+  /* Every pair but ten. The five pages with no close verb of their own are
+     all taken back by `page.show(null)`, so one spy answers for all five and
      no assertion here can tell which of them the order reached -- the case
      below pins that instead, by the one thing that does differ. Not a state
      the page can be in either way: `page.show` opens one page and clears the
@@ -278,25 +294,30 @@ describe('the Escape priority order', () => {
   const SHARED_CLOSE: ReadonlyArray<readonly [string, string]> = [
     ['#connectionsPage', '#skillsToolsPage'],
     ['#connectionsPage', '#knowledgePage'],
+    ['#connectionsPage', '#memoryPage'],
     ['#connectionsPage', '#tasksBoardPage'],
     ['#skillsToolsPage', '#knowledgePage'],
+    ['#skillsToolsPage', '#memoryPage'],
     ['#skillsToolsPage', '#tasksBoardPage'],
+    ['#knowledgePage', '#memoryPage'],
     ['#knowledgePage', '#tasksBoardPage'],
+    ['#memoryPage', '#tasksBoardPage'],
   ]
   const shared = (a: string, b: string): boolean =>
     SHARED_CLOSE.some(([x, y]) => (x === a && y === b) || (x === b && y === a))
   const pairs = LAYER_IDS.flatMap((first, i) =>
     LAYER_IDS.slice(i + 1).filter((second) => !shared(first, second)).map((second) => ({ first, second })))
 
-  it('has a hundred and sixty-five pairs to answer for, every pair but the six that share a close', () => {
-    expect(pairs).toHaveLength(165)
+  it('covers every pair except the ten that share a close', () => {
+    expect(pairs).toHaveLength((LAYER_IDS.length * (LAYER_IDS.length - 1)) / 2 - 10)
   })
 
-  it('reaches the four pages that share a close in table order', () => {
+  it('reaches the five pages that share a close in table order', () => {
     const ids = escapeOrder.ESCAPE_ORDER.map((layer) => layer.id)
     expect(ids.indexOf('#connectionsPage')).toBeLessThan(ids.indexOf('#skillsToolsPage'))
     expect(ids.indexOf('#skillsToolsPage')).toBeLessThan(ids.indexOf('#knowledgePage'))
-    expect(ids.indexOf('#knowledgePage')).toBeLessThan(ids.indexOf('#tasksBoardPage'))
+    expect(ids.indexOf('#knowledgePage')).toBeLessThan(ids.indexOf('#memoryPage'))
+    expect(ids.indexOf('#memoryPage')).toBeLessThan(ids.indexOf('#tasksBoardPage'))
   })
 
   it.each(pairs)('takes back $first and leaves $second alone', ({ first, second }) => {

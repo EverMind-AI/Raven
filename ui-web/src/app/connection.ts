@@ -90,7 +90,11 @@ export function authFail(): void {
      replies to a browser holding a cookie the gateway has already forgotten. */
   fetch('/health', { cache: 'no-store' })
     .then((r) => r.ok && r.json())
-    .then((j: { service?: unknown } | false) => { bar.say(t(j && j.service ? 'gui.auth.stale' : 'gui.auth.dead')) })
+    .then((j: { service?: unknown } | false) => {
+      bar.say(j && j.service
+        ? t('gui.auth.stale', { command: import.meta.env.PROD ? 'raven web' : 'raven web-dev --print-url' })
+        : t('gui.auth.dead'))
+    })
     .catch(() => { bar.say(t('gui.auth.dead')) })
 }
 

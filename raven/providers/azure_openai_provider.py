@@ -20,6 +20,7 @@ from raven.providers.base import (
     format_llm_error,
 )
 from raven.providers.tool_arguments import object_arguments
+from raven.providers.tool_calls import convert_context_for_model
 from raven.providers.tool_names import normalized_tool_name
 from raven.providers.usage import token_count
 
@@ -123,7 +124,7 @@ class AzureOpenAIProvider(LLMProvider):
         """Prepare the request payload with Azure OpenAI 2024-10-21 compliance."""
         payload: dict[str, Any] = {
             "messages": self._sanitize_request_messages(
-                self._sanitize_empty_content(messages),
+                self._sanitize_empty_content(convert_context_for_model(messages)),
                 _AZURE_MSG_KEYS,
             ),
         }
@@ -227,7 +228,11 @@ class AzureOpenAIProvider(LLMProvider):
                     # signal that the call never finished arriving.
                     args = sent = tc["function"]["arguments"]
                     repaired = False
-                    if isinstance(args, str):
+                    if args is None or (isinstance(args, str) and not args.strip()):
+                        # Absent or whitespace-only arguments are an empty
+                        # object, not a repair.
+                        args = {}
+                    elif isinstance(args, str):
                         try:
                             args = json.loads(args)
                         except Exception:

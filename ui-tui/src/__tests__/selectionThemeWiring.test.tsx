@@ -54,6 +54,7 @@ const { useMainApp } = await import('../app/useMainApp.js')
 const { GatewayClientStub } = await import('../gatewayClientStub.js')
 const { patchUiState, resetUiState } = await import('../app/uiStore.js')
 const { DEFAULT_THEME } = await import('../theme.js')
+const { patchDirectChat, resetDirectChat } = await import('../app/directChatStore.js')
 
 const flush = () => new Promise(resolve => setTimeout(resolve, 25))
 
@@ -101,6 +102,7 @@ const mount = (element: React.ReactElement) => {
 describe('selection theme wiring', () => {
   afterEach(() => {
     resetUiState()
+    resetDirectChat()
     vi.clearAllMocks()
   })
 
@@ -129,5 +131,57 @@ describe('selection theme wiring', () => {
 
     instance.unmount()
     instance.cleanup()
+  })
+
+  // Not a theme case. It rides this file's mounted `useMainApp` harness, the only
+  // one that renders the chat view with an ink mock and a stub gateway, to prove
+  // the view hands its arrival read to the poll instead of discarding it.
+  describe('the direct view arrival read', () => {
+    it('arms the poll when the idle view finds a live run', async () => {
+      // The view is idle, so no working signal can arm its poll. Only the
+      // arrival read's answer can, and a second history read proves the sink
+      // in useMainApp was fed instead of discarded.
+      resetUiState()
+      resetDirectChat()
+      patchUiState({ sid: 's1' })
+
+      let historyCalls = 0
+
+      class HistoryGateway extends GatewayClientStub {
+        async request<T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+          if (method === 'subagents.instance.history') {
+            historyCalls += 1
+
+            return {
+              turns: [
+                { at_ms: 1, call_id: 'u', content: 'the task', role: 'user' },
+                { at_ms: 2, call_id: 'a', content: 'the answer so far', live: true, role: 'assistant' }
+              ]
+            } as unknown as T
+          }
+
+          return super.request<T>(method, params)
+        }
+      }
+
+      patchDirectChat({
+        active: { agent: 'alpha', handle: 'old' },
+        instances: [
+          { agent: 'alpha', handle: 'old', kind: 'cli', resumable: true, sessionKey: 's1', status: 'completed' }
+        ]
+      })
+
+      const instance = mount(<Harness gw={new HistoryGateway() as unknown as GatewayClient} />)
+
+      // The arrival read is the first call; the poll's own immediate read is
+      // the second, and the interval keeps it going while the view stays idle.
+      await waitFor(() => expect(historyCalls).toBeGreaterThanOrEqual(2))
+
+      const afterPoll = historyCalls
+      await waitFor(() => expect(historyCalls).toBeGreaterThan(afterPoll))
+
+      instance.unmount()
+      instance.cleanup()
+    })
   })
 })

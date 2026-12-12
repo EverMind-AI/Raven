@@ -71,6 +71,8 @@ const ORDER: ReadonlyArray<readonly [string, string, string, unknown, string]> =
   ['document', 'contextmenu', 'bubble', contextMenu.onContextMenu, 'the right-click rule (state/contextMenu)'],
   ['document', 'pointerdown', 'capture', null, 'a pointer outside the composer popovers'],
   ['document', 'pointerover', 'bubble', tip.follow, 'the hover pill following (state/tooltip)'],
+  ['document', 'focusin', 'bubble', tip.focus, 'the hover pill on a control taking focus (state/tooltip)'],
+  ['document', 'focusout', 'bubble', tip.blur, 'the hover pill on a control leaving focus (state/tooltip)'],
   ['document', 'scroll', 'capture', tip.hide, 'the hover pill going down (state/tooltip)'],
   ['document', 'mousedown', 'bubble', shellWindow.onMouseDown, "the shell window's drag band"],
   ['document', 'dblclick', 'bubble', shellWindow.onDblClick, "the shell window's zoom"],
@@ -123,7 +125,7 @@ afterEach(() => {
 })
 
 describe('the page\'s page-level listeners', () => {
-  it('registers twenty-four, in one order, nothing twice', () => {
+  it('registers twenty-eight, in one order, nothing twice', () => {
     const rows = record()
     expect(rows.map(([target, type, phase]) => [target, type, phase]))
       .toEqual(ORDER.map(([target, type, phase]) => [target, type, phase]))

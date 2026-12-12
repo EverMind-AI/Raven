@@ -1,13 +1,16 @@
 """Experimental hosting reuses native protocol behavior and closes leaf dispatch without core patches."""
 
 import asyncio
+import contextlib
 import io
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from experimental.curator.raven_adapter.capability.leaf import LeafRegistry, bind_leaf
+from experimental.curator.raven_adapter.hosting import acp as hosted_acp
 from experimental.curator.raven_adapter.hosting.acp import PAGE_BYTES, ROW_BYTES, bounded, page
 from experimental.curator.raven_adapter.hosting.connection import connection
 from experimental.curator.raven_adapter.hosting.evidence import inspect as inspect_child
@@ -200,3 +203,53 @@ async def test_inspect_fetches_every_page_from_an_offset_and_otherwise_carries_n
     report = await inspect_child(Client(), offset=1)
     assert report["records"] == [row for row in rows[1:] if row["kind"] != "provider.delta"]
     assert report["omitted"] == {"provider.delta": 1} and len(requests) >= 4
+
+
+@pytest.mark.asyncio
+async def test_the_hosted_child_claims_its_protocol_descriptors_before_serving(monkeypatch, tmp_path):
+    """The third ACP entry point has to claim stdin like ``raven acp`` and the Mirasim host.
+
+    A child harness runs Raven's own shell tools. Without a private descriptor,
+    those subprocesses inherit the protocol pipe and can consume the frames the
+    client is waiting on.
+    """
+    claimed: list[str] = []
+    served: list[tuple[object, bool]] = []
+    protocol_fd = 42
+
+    @contextlib.contextmanager
+    def claim_input():
+        claimed.append("stdin")
+        yield protocol_fd
+
+    @contextlib.contextmanager
+    def claim_output():
+        claimed.append("stdout")
+        yield io.BytesIO()
+
+    reader = asyncio.StreamReader()
+    reader.feed_eof()
+
+    @contextlib.asynccontextmanager
+    async def open_input(fd):
+        assert fd == protocol_fd, "the claimed descriptor is the one that must be read"
+        yield reader
+
+    async def hosted_serve(actual_reader, out, baseline, artifact, root, *, grants=None, provider_factory=None):
+        served.append((actual_reader, Path(root) == tmp_path / "state"))
+
+    deployment = tmp_path / "deployment.json"
+    deployment.write_text(json.dumps({"baseline": {}, "artifact": {}, "state_dir": str(tmp_path / "state")}))
+    baseline = SimpleNamespace(workdir=str(Path.cwd()), inherit_model=False)
+    monkeypatch.setattr(hosted_acp, "Baseline", SimpleNamespace(restore=lambda _: baseline))
+    monkeypatch.setattr(hosted_acp, "Artifact", SimpleNamespace(model_validate=lambda _: object()))
+    monkeypatch.setattr(hosted_acp, "install_crash_handlers", lambda: None)
+    monkeypatch.setattr(hosted_acp, "claim_stdin", claim_input)
+    monkeypatch.setattr(hosted_acp, "claim_stdout", claim_output)
+    monkeypatch.setattr(hosted_acp, "_open_stdin", open_input)
+    monkeypatch.setattr(hosted_acp, "serve_harness", hosted_serve)
+
+    await hosted_acp.main(deployment)
+
+    assert claimed == ["stdin", "stdout"]
+    assert served == [(reader, True)]

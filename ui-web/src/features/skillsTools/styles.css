@@ -123,7 +123,13 @@
 /* ── Page header segmented tabs ─────────────────────────────────── */
 
 .skillsTools-root { display: flex; flex-direction: column; gap: 18px; }
-.skillsTools-panel { display: flex; flex-direction: column; }
+.skillsTools-panel { display: flex; flex-direction: column;
+  /* Remounted by its tab key on every change, so each arrival is a new element
+     and the entrance plays once on insert. 8px of travel, no squash: a tab
+     panel carries content rather than opening from a trigger. */
+  animation: skillsTools-panel-in var(--enter) var(--ease-out) both; }
+@keyframes skillsTools-panel-in { from { opacity: 0; transform: translateY(8px); } }
+@media (prefers-reduced-motion: reduce) { .skillsTools-panel { animation: none; } }
 .skillsTools-pane { display: flex; flex-direction: column; gap: 18px; }
 .skillsTools-root .page-bar-end { min-width: 0; max-width: 100%; }
 
@@ -146,12 +152,13 @@
 .skillsTools-segtab svg { width: 14px; height: 14px; flex: none; opacity: .78; }
 .skillsTools-segtab:hover { color: var(--text); }
 .skillsTools-segtab[aria-selected="true"] {
-  background: var(--seg-on); color: var(--text); font-weight: 600;
+  background: var(--seg-on); color: var(--text);
   box-shadow: 0 1px 3px rgba(30, 24, 16, .10), 0 0 0 1px var(--ring);
 }
 .skillsTools-segtab[aria-selected="true"] svg { opacity: 1; color: var(--amber); }
 .skillsTools-segtab:focus-visible { outline: 2px solid var(--focus-warm); outline-offset: -2px; }
 .skillsTools-tab-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--clay); flex: none; }
+.skillsTools-tab-dot[data-attention="false"] { visibility: hidden; }
 
 /* ── Shared primitives ──────────────────────────────────────────── */
 

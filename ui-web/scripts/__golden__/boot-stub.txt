@@ -51,6 +51,11 @@ div.app[data-rail=on]
           path
           path
         span
+      button#memoryBtn.navi
+        svg
+          path
+          path
+        span
       button#boardsBtn.navi
         svg
           path
@@ -426,6 +431,11 @@ section#knowledgePage.page[data-open=false]
     h2
   div.work
     div#knowledgeBody.wrap
+section#memoryPage.page[data-open=false]
+  header
+    h2
+  div.work
+    div#memoryBody.wrap
 section#tasksBoardPage.page[data-open=false]
   header
     h2
@@ -441,21 +451,21 @@ aside#detail.detail[data-open=false]
     div#dBody.body
 div#setVeil.veil.setveil[data-open=false][data-section=usage]
   div#setModal.smodal
+    header.shd
+      div.ttl
+        h3#setTitle
+        h3#settingsHeading.chrome-settings-title
+        p#setSub.sub
+      button#setClose
+        svg
+          path
     nav#snav.snav
       div.brandrow
         span.wm
       div#snavList.snavlist
     div.sbody
-      header.shd
-        div.ttl
-          h3#setTitle
-          p#setSub.sub
-        button#setClose.icb[data-tip]
-          svg
-            path
       div#spanels.spanels
       div#cronBody.spanels[data-for=cron]
-      div#memoryBody.spanels[data-for=memory]
 div#exportVeil.veil[data-open=false]
   div#exportModal.chrome-export-modal
     div#exportBody.chrome-export-body

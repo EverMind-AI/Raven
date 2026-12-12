@@ -75,6 +75,7 @@ def _build_compacting(**kwargs: Any) -> "SegmentBuilder":
         context_window_tokens=kwargs["context_window_tokens"],
         get_tool_definitions=kwargs["get_tool_definitions"],
         now_fn=kwargs.get("now_fn"),
+        load_history_window=kwargs.get("load_history_window"),
     )
 
 

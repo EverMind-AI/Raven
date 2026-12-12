@@ -24,6 +24,9 @@ export interface Shot {
      language while the page is up, and a label that re-read itself would
      change under a shade that is already on screen. */
   readonly label: string
+  /** Where the picture was clicked, in viewport pixels, or null when it was
+     * opened from the keyboard. The image grows out of that point. */
+  readonly from: { readonly x: number; readonly y: number } | null
 }
 
 const CLS = 'lightbox'
@@ -45,10 +48,10 @@ export function isOpen(): boolean {
   return !!document.querySelector('.' + CLS)
 }
 
-export function open(src: string, name?: string): void {
+export function open(src: string, name?: string, from?: { x: number; y: number }): void {
   /* One at a time: opening a second over the first would leave the first to be
      closed by a click the reader thinks closed the second. */
   close()
-  set({ src, alt: name || '', label: t('gui.img.close') })
+  set({ src, alt: name || '', label: t('gui.img.close'), from: from ?? null })
   document.querySelector<HTMLElement>('.' + CLS)?.focus()
 }

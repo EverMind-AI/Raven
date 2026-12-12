@@ -1151,9 +1151,13 @@ async def test_options_openrouter_seeds_common_models(fake_home: Path) -> None:
     entry = _entry(await model_options({}), "openrouter")
     curated = common_models_for("openrouter")
     assert entry["models"][: len(curated)] == curated
-    # LiteLLM 1.108 dropped its openrouter rows, so there is no static
-    # catalogue tier left; the live catalogue is the source for the extra ids.
-    assert entry["total_models"] == len(curated)
+    # LiteLLM 1.112 carries openrouter rows again, so the static catalogue
+    # contributes ids the shortlist does not, and the two sources together are
+    # everything the unconfigured picker offers.
+    from raven.providers.common_models import litellm_models_for
+
+    catalogue = litellm_models_for("openrouter")
+    assert entry["total_models"] == len(set(curated) | set(catalogue))
 
 
 async def test_options_config_models_rank_before_common_and_dedup(fake_home: Path) -> None:
@@ -2708,6 +2712,7 @@ async def test_oauth_login_hands_the_pair_from_the_starter(fake_home: Path, monk
             "verification_uri": "https://platform.minimax.io/oauth-authorize",
             "user_code": "ABCD",
             "expires_in": 42,
+            "attempt_id": "attempt-1",
         }
 
     monkeypatch.setattr(oauth_login, "start", fake_start)
@@ -2715,7 +2720,34 @@ async def test_oauth_login_hands_the_pair_from_the_starter(fake_home: Path, monk
         "verification_uri": "https://platform.minimax.io/oauth-authorize",
         "user_code": "ABCD",
         "expires_in": 42,
+        "attempt_id": "attempt-1",
     }
+
+
+def test_oauth_login_result_accepts_a_missing_or_null_attempt_id() -> None:
+    """test_rpc_schema_match strips the null branch, so pin both sides here."""
+    from raven.rpc.models import ModelOauthLoginResult
+
+    answer = {
+        "verification_uri": "https://platform.minimax.io/oauth-authorize",
+        "user_code": "ABCD",
+        "expires_in": 42,
+    }
+    assert ModelOauthLoginResult.model_validate(answer).attempt_id is None
+    assert ModelOauthLoginResult.model_validate({**answer, "attempt_id": None}).attempt_id is None
+
+    schema = json.loads((Path(__file__).resolve().parent.parent / "rpc-schema" / "openrpc.json").read_text())
+    method = next(m for m in schema["methods"] if m["name"] == "model.oauth_login")
+    declared = method["result"]["schema"]["properties"]["attempt_id"]["type"]
+    assert set(declared) == {"string", "null"}
+
+
+async def test_options_reports_the_completed_oauth_attempt_for_its_provider(fake_home: Path, monkeypatch) -> None:
+    from raven.providers import oauth_login
+
+    monkeypatch.setattr(oauth_login, "_COMPLETED", {"openai_codex": "attempt-1"})
+    assert (await model_options({}))["oauth_completed_attempts"] == {"openai_codex": "attempt-1"}
+    assert "oauth_completed_attempts" not in await model_options({"include_providers": False})
 
 
 async def test_oauth_login_refuses_a_key_provider_and_a_failed_start(fake_home: Path, monkeypatch) -> None:

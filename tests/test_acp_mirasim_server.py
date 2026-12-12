@@ -1,4 +1,4 @@
-"""The Mirasim adapter's ACP methods, against a stand-in Mirasim host over a real WebSocket."""
+"""The Mira adapter's ACP methods, against a stand-in Mira host over a real WebSocket."""
 
 from __future__ import annotations
 
@@ -135,7 +135,7 @@ def text(words: str) -> list[dict[str, str]]:
 
 @pytest.fixture(autouse=True)
 def _short_quiet(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The host's agent list is taken as final after this much quiet; Mirasim's own pace is not the point here."""
+    """The host's agent list is taken as final after this much quiet; Mira's own pace is not the point here."""
     monkeypatch.setattr(server_mod, "CLIS_QUIET_S", 0.2)
 
 
@@ -169,12 +169,12 @@ async def test_initialize_answers_at_once_and_reads_the_menus_behind_it(harness:
     assert caps["sessionCapabilities"] == {"list": {}, "resume": {}, "close": {}, "delete": {}}
     assert caps["promptCapabilities"] == {"image": True, "audio": False, "embeddedContext": True}
     assert caps["_meta"] == {"raven.steer": True, "raven.shutdownGraceS": server_mod.SHUTDOWN_GRACE_S}
-    assert result["agentInfo"] == {"name": "mirasim-claude", "title": "claude (Mirasim)", "version": "0.0.537"}
+    assert result["agentInfo"] == {"name": "mirasim-claude", "title": "claude (Mira)", "version": "0.0.537"}
     await harness.agent._prefetch
     # The pool's liveness probe is a repeat initialize with five seconds: it
     # answers from what is in hand rather than reading again.
     again = await harness.ok("initialize", protocolVersion=1)
-    assert again["agentInfo"]["title"] == "Claude Code (Mirasim)"
+    assert again["agentInfo"]["title"] == "Claude Code (Mira)"
     assert len(harness.host.frames("listClis")) == 1 and len(harness.host.frames("getCatalog")) == 1
 
 
@@ -198,7 +198,7 @@ async def test_with_no_host_running_initialize_still_answers_and_a_session_says_
             {"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": str(tmp_path), "mcpServers": []}}
         )
         assert refused["error"]["code"] == INTERNAL_ERROR
-        assert "No Mirasim host is running" in refused["error"]["message"]
+        assert "No Mira host is running" in refused["error"]["message"]
     finally:
         await agent.shutdown()
         await agent.close()
@@ -386,6 +386,7 @@ async def test_each_route_choice_puts_the_conversation_on_its_route(harness: Har
     for value, route, model in (
         ("platform:sonnet", "cloud", "sonnet"),
         ("own:opus", "local", "opus"),
+        ("glm-5.3-flash", "cloud", "glm-5.3-flash"),
         ("profile:abc", None, "profile:abc"),
     ):
         await harness.ok("session/set_config_option", sessionId=sid, configId="model", value=value)
@@ -395,11 +396,214 @@ async def test_each_route_choice_puts_the_conversation_on_its_route(harness: Har
         assert harness.host.session().route == route
 
 
-async def test_an_agent_the_platform_does_not_run_is_never_given_a_route(harness: Harness) -> None:
+async def test_a_platform_only_pick_sets_the_route_even_without_dual_route_models(harness: Harness) -> None:
+    qwen_catalog = harness.host.catalogs["qwen"]
+    qwen_catalog["models"].append({"id": "glm-5.3-flash", "label": "GLM 5.3 Flash"})
+    qwen_catalog["routeByModel"] = {"glm-5.3-flash": "relay"}
     harness.use("qwen")
     sid = await harness.new()
     await harness.ok("session/prompt", sessionId=sid, prompt=text("hi"))
-    assert "route" not in harness.prompts()[0]
+    assert harness.prompts()[0]["route"] is None
+    await harness.ok("session/set_config_option", sessionId=sid, configId="model", value="glm-5.3-flash")
+    await harness.ok("session/prompt", sessionId=sid, prompt=text("hi"))
+    assert harness.prompts()[-1]["route"] == "cloud"
+    await harness.ok("session/set_config_option", sessionId=sid, configId="model", value="qwen-max")
+    await harness.ok("session/prompt", sessionId=sid, prompt=text("hi"))
+    assert harness.prompts()[-1]["route"] is None
+
+
+@pytest.mark.parametrize("resume", [False, True])
+async def test_a_relay_default_model_sets_the_platform_route(harness: Harness, resume: bool) -> None:
+    harness.host.catalogs["qwen"] = {
+        "defaultModel": "glm-5.3-flash",
+        "models": [{"id": "glm-5.3-flash"}],
+        "routeByModel": {"glm-5.3-flash": "relay"},
+        "effort": [],
+    }
+    harness.use("qwen")
+    sid = await harness.new()
+    if resume:
+        await harness.ok("session/prompt", sessionId=sid, prompt=text("start a conversation"))
+        harness.use("qwen")
+        await harness.ok("session/load", sessionId=sid, cwd=str(harness.tmp_path), mcpServers=[])
+
+    await harness.ok("session/prompt", sessionId=sid, prompt=text("hi"))
+    sent = harness.prompts()[-1]
+    assert sent["model"] == "glm-5.3-flash"
+    assert sent["route"] == "cloud"
+
+
+async def test_loading_a_session_on_an_unlisted_default_clears_the_platform_route(harness: Harness) -> None:
+    harness.host.catalogs["qwen"] = {
+        "defaultModel": "qwen-max",
+        "models": [
+            {"id": "qwen-max", "label": "Qwen Max"},
+            {"id": "glm-5.3-flash", "label": "GLM 5.3 Flash"},
+        ],
+        "routeByModel": {"glm-5.3-flash": "relay"},
+        "effort": [],
+    }
+    harness.use("qwen")
+    sid = await harness.new()
+    await harness.ok("session/set_config_option", sessionId=sid, configId="model", value="glm-5.3-flash")
+    await harness.ok("session/prompt", sessionId=sid, prompt=text("start on the platform"))
+    assert harness.host.session().route == "cloud"
+
+    harness.host.catalogs["qwen"]["defaultModel"] = "qwen-next"
+    harness.use("qwen")
+    await harness.ok("session/load", sessionId=sid, cwd=str(harness.tmp_path), mcpServers=[])
+    await harness.ok("session/prompt", sessionId=sid, prompt=text("back on the default"))
+    sent = harness.prompts()[-1]
+    assert sent["model"] == "qwen-next"
+    assert sent["route"] is None
+    assert harness.host.session().route is None
+
+
+async def test_a_model_that_left_the_menu_clears_the_platform_route(harness: Harness) -> None:
+    """A selection the catalog dropped is not the default, and it still must not keep the cloud route."""
+    catalog = harness.host.catalogs["qwen"]
+    catalog["models"].append({"id": "glm-5.3-flash", "label": "GLM 5.3 Flash"})
+    catalog["routeByModel"] = {"glm-5.3-flash": "relay"}
+    harness.use("qwen")
+    sid = await harness.new()
+    await harness.ok("session/set_config_option", sessionId=sid, configId="model", value="glm-5.3-flash")
+    await harness.ok("session/prompt", sessionId=sid, prompt=text("start on the platform"))
+    assert harness.host.session().route == "cloud"
+
+    # The next catalog keeps a platform model but drops this one, and adds
+    # another. A second session picking the new one is what makes the adapter
+    # read the menus again; this session still holds the model it chose.
+    catalog["models"] = [
+        {"id": "qwen-max", "label": "Qwen Max"},
+        {"id": "glm-5.4-flash", "label": "GLM 5.4 Flash"},
+    ]
+    catalog["routeByModel"] = {"glm-5.4-flash": "relay"}
+    other = await harness.new()
+    await harness.ok("session/set_config_option", sessionId=other, configId="model", value="glm-5.4-flash")
+
+    await harness.ok("session/prompt", sessionId=sid, prompt=text("the model is gone"))
+    sent = harness.prompts()[-1]
+    assert sent["model"] == "glm-5.3-flash"
+    assert "route" in sent and sent["route"] is None
+    assert harness.host.session().route is None
+
+
+async def test_a_route_prefixed_choice_the_menu_dropped_sends_the_model_behind_it(harness: Harness) -> None:
+    """A prefixed value is Raven's spelling: the id behind it goes out, with no route kept."""
+    sid = await harness.new()
+    await harness.ok("session/set_config_option", sessionId=sid, configId="model", value="platform:sonnet")
+    await harness.ok("session/prompt", sessionId=sid, prompt=text("start on the platform"))
+    first = harness.prompts()[0]
+    assert (first["model"], first["route"]) == ("sonnet", "cloud")
+
+    # The next catalog drops Sonnet, and the platform copy this session chose
+    # with it, and adds a model only it lists. A second session picking that one
+    # is what makes the adapter read the menus again; this session keeps its
+    # choice, which is now Raven's spelling of a model the menu no longer has.
+    catalog = harness.host.catalogs["claude"]
+    catalog["models"] = [
+        {"id": "opus", "label": "Opus"},
+        {"id": "glm-5.4-flash", "label": "GLM 5.4 Flash"},
+    ]
+    catalog["routeByModel"] = {"glm-5.4-flash": "relay"}
+    other = await harness.new()
+    await harness.ok("session/set_config_option", sessionId=other, configId="model", value="glm-5.4-flash")
+
+    await harness.ok("session/prompt", sessionId=sid, prompt=text("the model is gone"))
+    sent = harness.prompts()[-1]
+    assert sent["model"] == "sonnet"
+    assert "route" in sent and sent["route"] is None
+    assert harness.host.session().route is None
+
+
+async def test_a_dropped_route_prefix_keeps_the_route_of_the_model_behind_it(harness: Harness) -> None:
+    """The refreshed menu may turn the chosen copy's model into a platform-only row.
+
+    This session holds ``platform:sonnet``; the next catalog drops every copy and
+    marks the bare id ``relay``. The bare id goes on the wire, and the turn names
+    ``cloud``: ``null`` would leave the conversation on a route that row does not
+    run on.
+    """
+    sid = await harness.new()
+    await harness.ok("session/set_config_option", sessionId=sid, configId="model", value="platform:sonnet")
+    await harness.ok("session/prompt", sessionId=sid, prompt=text("start on the platform"))
+    first = harness.prompts()[0]
+    assert (first["model"], first["route"]) == ("sonnet", "cloud")
+
+    # Sonnet itself becomes the platform's row, so the prefixed copies are gone.
+    # A second session picking a model only the new catalog lists is what makes
+    # the adapter read again; this session keeps the prefixed value it chose.
+    catalog = harness.host.catalogs["claude"]
+    catalog["models"] = [
+        {"id": "sonnet", "label": "Sonnet"},
+        {"id": "glm-5.4-flash", "label": "GLM 5.4 Flash"},
+    ]
+    catalog["routeByModel"] = {"sonnet": "relay", "glm-5.4-flash": "relay"}
+    other = await harness.new()
+    await harness.ok("session/set_config_option", sessionId=other, configId="model", value="glm-5.4-flash")
+
+    await harness.ok("session/prompt", sessionId=sid, prompt=text("the copies are gone"))
+    sent = harness.prompts()[-1]
+    assert sent["model"] == "sonnet"
+    assert sent["route"] == "cloud"
+    assert harness.host.session().route == "cloud"
+
+
+async def test_deleting_the_last_relay_model_clears_the_platform_route(harness: Harness) -> None:
+    """A refreshed menu that holds no relay row at all must still clear the route this session kept."""
+    catalog = harness.host.catalogs["qwen"]
+    catalog["models"].append({"id": "glm-5.3-flash", "label": "GLM 5.3 Flash"})
+    catalog["routeByModel"] = {"glm-5.3-flash": "relay"}
+    harness.use("qwen")
+    sid = await harness.new()
+    await harness.ok("session/set_config_option", sessionId=sid, configId="model", value="glm-5.3-flash")
+    await harness.ok("session/prompt", sessionId=sid, prompt=text("start on the platform"))
+    assert harness.host.session().route == "cloud"
+
+    # The next catalog drops this model and the last relay row with it, so
+    # nothing it offers can run on the platform. A second session picking a
+    # model only the new catalog has is what makes the adapter read again.
+    catalog["models"] = [
+        {"id": "qwen-max", "label": "Qwen Max"},
+        {"id": "qwen-next", "label": "Qwen Next"},
+    ]
+    catalog["routeByModel"] = {}
+    other = await harness.new()
+    await harness.ok("session/set_config_option", sessionId=other, configId="model", value="qwen-next")
+
+    await harness.ok("session/prompt", sessionId=sid, prompt=text("the relay model is gone"))
+    sent = harness.prompts()[-1]
+    assert sent["model"] == "glm-5.3-flash"
+    assert "route" in sent and sent["route"] is None
+    assert harness.host.session().route is None
+
+
+async def test_a_restored_session_without_a_menu_still_clears_the_platform_route(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A restored turn with no menu to name a model still must not keep the cloud route."""
+    catalog = harness.host.catalogs["qwen"]
+    catalog["models"].append({"id": "glm-5.3-flash", "label": "GLM 5.3 Flash"})
+    catalog["routeByModel"] = {"glm-5.3-flash": "relay"}
+    harness.use("qwen")
+    sid = await harness.new()
+    await harness.ok("session/set_config_option", sessionId=sid, configId="model", value="glm-5.3-flash")
+    await harness.ok("session/prompt", sessionId=sid, prompt=text("start on the platform"))
+    assert harness.host.session().route == "cloud"
+
+    # The adapter restarts and the host never answers the menu read, so the
+    # restored session has no model to name. Omitting the route would leave the
+    # cloud route in place; the turn must send the explicit null instead.
+    monkeypatch.setattr(server_mod, "QUERY_TIMEOUT_S", 0.2)
+    harness.host.silent.add("getCatalog")
+    harness.use("qwen")
+    loaded = await harness.ok("session/load", sessionId=sid, cwd=str(harness.tmp_path), mcpServers=[])
+    assert loaded["_meta"] == {"raven": {"modelMenuUnread": True}}
+    await harness.ok("session/prompt", sessionId=sid, prompt=text("no menu this time"))
+    sent = harness.prompts()[-1]
+    assert "model" not in sent
+    assert "route" in sent and sent["route"] is None
+    assert harness.host.session().route is None
 
 
 async def test_an_unoffered_model_or_effort_is_refused_with_what_is_offered(harness: Harness) -> None:
@@ -428,14 +632,14 @@ async def test_a_failed_turn_with_nothing_said_is_an_error(harness: Harness) -> 
     sid = await harness.new()
     error = await harness.refused("session/prompt", sessionId=sid, prompt=text("hi"))
     assert error["code"] == INTERNAL_ERROR
-    assert error["message"] == "Mirasim claude turn failed: API Error: 422 the model is served only by the platform"
+    assert error["message"] == "Mira claude turn failed: API Error: 422 the model is served only by the platform"
 
 
 async def test_a_failed_turn_that_said_something_ends_and_says_how(harness: Harness) -> None:
     harness.host.respond = script(("text", "partial answer"), ("error", "rate limited"))
     sid = await harness.new()
     assert await harness.ok("session/prompt", sessionId=sid, prompt=text("hi")) == {"stopReason": "end_turn"}
-    assert harness.said(sid) == "partial answer\n\n[Mirasim] The turn ended with an error: rate limited"
+    assert harness.said(sid) == "partial answer\n\n[Mira] The turn ended with an error: rate limited"
 
 
 async def test_a_turn_mirasim_reports_incomplete_says_so(harness: Harness) -> None:
@@ -450,14 +654,14 @@ async def test_a_turn_mirasim_reports_incomplete_says_so(harness: Harness) -> No
     harness.host._patch = keep_incomplete  # type: ignore[method-assign]
     sid = await harness.new()
     assert await harness.ok("session/prompt", sessionId=sid, prompt=text("hi")) == {"stopReason": "end_turn"}
-    assert harness.said(sid).endswith("[Mirasim] Mirasim reported the turn incomplete.")
+    assert harness.said(sid).endswith("[Mira] Mira reported the turn incomplete.")
 
 
 async def test_a_turn_the_host_refuses_is_an_error_that_says_why(harness: Harness) -> None:
     harness.host.refuse["prompt"] = "claude is signed out; sign in first"
     sid = await harness.new()
     error = await harness.refused("session/prompt", sessionId=sid, prompt=text("hi"))
-    assert error["message"] == "Mirasim did not run the claude turn: claude is signed out; sign in first"
+    assert error["message"] == "Mira did not run the claude turn: claude is signed out; sign in first"
 
 
 async def test_a_host_that_never_takes_the_prompt_is_an_error(
@@ -552,7 +756,7 @@ async def test_a_deleted_conversation_starts_again_once_and_says_so(harness: Har
     new = harness.store.get(sid).mirasim_key
     assert new != old and new in harness.host.sessions
     assert harness.said(sid).endswith(
-        "[Mirasim] The Mirasim conversation this session continued was deleted, so this turn ran in a new one without "
+        "[Mira] The Mira conversation this session continued was deleted, so this turn ran in a new one without "
         "the earlier context."
     )
 
@@ -566,7 +770,7 @@ async def test_a_conversation_the_host_does_not_know_starts_again_once_and_says_
     new = harness.store.get(sid).mirasim_key
     assert new != old and new in harness.host.sessions
     assert harness.said(sid).endswith(
-        "[Mirasim] The Mirasim conversation this session continued is not one this Mirasim host can continue, so "
+        "[Mira] The Mira conversation this session continued is not one this Mira host can continue, so "
         "this turn ran in a new one without the earlier context."
     )
     assert await harness.ok("session/prompt", sessionId=sid, prompt=text("three")) == {"stopReason": "end_turn"}
@@ -577,7 +781,7 @@ async def test_mcp_servers_handed_over_are_noted_once(harness: Harness) -> None:
     sid = await harness.new(mcpServers=[{"name": "docs", "command": "x", "args": [], "env": []}, "junk"])
     await harness.ok("session/prompt", sessionId=sid, prompt=text("one"))
     await harness.ok("session/prompt", sessionId=sid, prompt=text("two"))
-    note = "MCP servers docs were not handed to the agent: Mirasim takes no servers per session."
+    note = "MCP servers docs were not handed to the agent: Mira takes no servers per session."
     assert harness.said(sid).count(note) == 1
 
 
@@ -585,7 +789,7 @@ async def test_a_prompt_that_would_run_the_hosts_own_command_is_refused(harness:
     sid = await harness.new()
     for words in ("/branch", "  /branch  try another way"):
         error = await harness.refused("session/prompt", sessionId=sid, prompt=text(words))
-        assert error["code"] == INVALID_PARAMS and "would run Mirasim's own command" in error["message"]
+        assert error["code"] == INVALID_PARAMS and "would run Mira's own command" in error["message"]
     await harness.ok("session/prompt", sessionId=sid, prompt=text("/branches are fine"))
     assert len(harness.prompts()) == 1
 
@@ -1122,10 +1326,10 @@ async def test_a_list_or_a_history_the_host_fails_is_refused_at_once_with_its_re
     harness.store.put(Binding(session_id="acp-1", cwd=str(harness.tmp_path), mirasim_key=session.key))
     harness.host.refuse["listSessions"] = "the session index is locked"
     error = await harness.refused("session/list", cwd=str(harness.tmp_path))
-    assert error["message"] == "Mirasim could not list its sessions: the session index is locked"
+    assert error["message"] == "Mira could not list its sessions: the session index is locked"
     harness.host.refuse["getHistory"] = "the history is unreadable"
     error = await harness.refused("session/load", sessionId="acp-1", cwd=str(harness.tmp_path), mcpServers=[])
-    assert error["message"] == "Mirasim could not read the session's history: the history is unreadable"
+    assert error["message"] == "Mira could not read the session's history: the history is unreadable"
 
 
 async def test_resume_reopens_without_replaying(harness: Harness) -> None:
@@ -1224,7 +1428,7 @@ async def test_a_conversation_mirasim_would_not_delete_is_said_so_after_the_reco
         error = await harness.refused("session/delete", sessionId=sid)
     finally:
         server_mod.DELETE_TIMEOUT_S = original
-    assert "the session is forgotten, but Mirasim did not delete conversation" in error["message"]
+    assert "the session is forgotten, but Mira did not delete conversation" in error["message"]
     assert harness.store.get(sid) is None
 
 
@@ -1390,7 +1594,7 @@ async def test_a_turn_unheard_of_long_after_the_connection_dropped_is_given_up(
     harness.agent.host._locate = lambda: None
     await harness.host.drop()
     response = await turn
-    assert "lost the connection to the Mirasim host" in response["error"]["message"]
+    assert "lost the connection to the Mira host" in response["error"]["message"]
     harness.agent.host._locate = lambda: real
 
 
@@ -1616,7 +1820,7 @@ def test_the_entry_refuses_an_agent_id_that_is_not_one(capsys: pytest.CaptureFix
     with pytest.raises(SystemExit) as stopped:
         server_mod.main(["--agent", "Not An Id"])
     assert stopped.value.code == 2
-    assert "is not a Mirasim agent id" in capsys.readouterr().err
+    assert "is not a Mira agent id" in capsys.readouterr().err
     with pytest.raises(SystemExit):
         server_mod.main([])
 
@@ -1642,7 +1846,8 @@ async def test_the_entry_serves_stdin_until_it_closes_on_the_host_it_finds(
     reader.feed_eof()
 
     @contextlib.asynccontextmanager
-    async def fake_stdin():
+    async def fake_stdin(protocol_fd):
+        assert protocol_fd == 42
         yield reader
 
     assert host.address is not None
@@ -1651,12 +1856,12 @@ async def test_the_entry_serves_stdin_until_it_closes_on_the_host_it_finds(
     monkeypatch.setenv("RAVEN_MIRASIM_HOST", str(host.address.port))
     monkeypatch.setenv("MIRASIM_HOME", str(tmp_path / "mirasim"))
     out = io.BytesIO()
-    await server_mod._main(argparse.Namespace(agent="claude", verbose=False), out)
+    await server_mod._main(argparse.Namespace(agent="claude", verbose=False), 42, out)
     answer = json.loads(out.getvalue().splitlines()[0])["result"]
-    assert answer["agentInfo"] == {"name": "mirasim-claude", "title": "claude (Mirasim)", "version": "0.0.537"}
+    assert answer["agentInfo"] == {"name": "mirasim-claude", "title": "claude (Mira)", "version": "0.0.537"}
 
 
-def test_main_wires_the_logger_the_stdout_claim_and_the_runner(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_main_wires_the_logger_the_descriptor_claims_and_the_runner(monkeypatch: pytest.MonkeyPatch) -> None:
     import contextlib
     import io
 
@@ -1670,8 +1875,13 @@ def test_main_wires_the_logger_the_stdout_claim_and_the_runner(monkeypatch: pyte
             calls.append(f"add {level}")
 
     @contextlib.contextmanager
-    def claim():
-        calls.append("claim")
+    def claim_input():
+        calls.append("claim stdin")
+        yield 42
+
+    @contextlib.contextmanager
+    def claim_output():
+        calls.append("claim stdout")
         yield io.BytesIO()
 
     def run(coro: Any) -> int:
@@ -1680,10 +1890,11 @@ def test_main_wires_the_logger_the_stdout_claim_and_the_runner(monkeypatch: pyte
         return 0
 
     monkeypatch.setattr(server_mod, "logger", Logger())
-    monkeypatch.setattr(server_mod, "claim_stdout", claim)
+    monkeypatch.setattr(server_mod, "claim_stdin", claim_input)
+    monkeypatch.setattr(server_mod, "claim_stdout", claim_output)
     monkeypatch.setattr(server_mod.asyncio_runner, "run", run)
     assert server_mod.main(["--agent", "claude", "--verbose"]) == 0
-    assert calls == ["remove", "add INFO", "claim", "run"]
+    assert calls == ["remove", "add INFO", "claim stdin", "claim stdout", "run"]
     calls.clear()
     assert server_mod.main(["--installed"]) == 0
     assert calls == ["run"]
@@ -1697,7 +1908,7 @@ async def test_the_entry_lists_the_agents_mirasim_has_installed(
     assert await server_mod._print_installed(lambda: host.address) == 0
     assert json.loads(capsys.readouterr().out) == ["claude", "codex", "qwen"]
     assert await server_mod._print_installed(lambda: None) == server_mod.NO_HOST_EXIT == INSTALLED_NO_HOST_EXIT
-    assert "No Mirasim host is running" in capsys.readouterr().err
+    assert "No Mira host is running" in capsys.readouterr().err
     monkeypatch.setattr(server_mod, "CLIS_TIMEOUT_S", 0.2)
     host.silent.add("listClis")
     assert await server_mod._print_installed(lambda: host.address) == 1

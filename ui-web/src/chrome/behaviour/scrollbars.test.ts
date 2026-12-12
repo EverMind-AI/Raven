@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { SB_HIDE, SB_MIN, SB_PAD, hide, install, onResize, onScroll, show, sync } from './scrollbars'
+import { SB_HIDE, SB_MIN, SB_PAD, hide, install, onResize, onScroll, show, sync, watchSettingsScrollbars } from './scrollbars'
 
 /* A scroller is only its geometry as far as this module is concerned, and
    happy-dom lays nothing out, so the numbers are stated. Defaults: a 200px
@@ -55,6 +55,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers()
+  vi.unstubAllGlobals()
   /* Leave the layer alone -- it is installed once, as in the page -- but take
      every scroller and thumb down between tests. */
   for (const t of thumbs()) t.remove()
@@ -264,6 +265,52 @@ describe('overlay scrollbars', () => {
     expect(() => vi.advanceTimersByTime(SB_HIDE * 2)).not.toThrow()
   })
 
+  it('keeps the settings thumb visible only while the pane overflows, without a scroll event', () => {
+    let resizeContent = (): void => { throw new Error('ResizeObserver was not installed') }
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: () => void) { resizeContent = callback }
+      observe = vi.fn()
+      unobserve = vi.fn()
+      disconnect = vi.fn()
+    })
+    const modal = document.createElement('div')
+    modal.id = 'setModal'
+    document.body.append(modal)
+    const el = scroller({ scrollHeight: 200 })
+    el.id = 'spanels'
+    el.append(document.createElement('div'))
+    modal.append(el)
+
+    const stop = watchSettingsScrollbars(modal)
+    try {
+      vi.advanceTimersToNextFrame()
+      expect(vert()).toBeUndefined()
+      Object.defineProperty(el, 'scrollHeight', { value: 500, configurable: true })
+      resizeContent()
+      vi.advanceTimersToNextFrame()
+      expect(vert()?.dataset.over).toBe('settings')
+      expect(px(vert()!, 'left')).toBe(305)
+      vi.advanceTimersByTime(SB_HIDE * 2)
+      expect(vert()?.dataset.on).toBe('true')
+      Object.defineProperty(el, 'scrollHeight', { value: 200, configurable: true })
+      resizeContent()
+      vi.advanceTimersToNextFrame()
+      expect(vert()).toBeUndefined()
+    } finally {
+      stop()
+    }
+  })
+
+  it('ends a drag when its thumb is removed', () => {
+    const el = scroller()
+    show(el)
+    vert()!.dispatchEvent(new PointerEvent('pointerdown', { clientY: 30, bubbles: true, pointerId: 1 }))
+    hide(el)
+    expect(vert()).toBeUndefined()
+    document.dispatchEvent(new PointerEvent('pointermove', { clientY: 80 }))
+    expect(el.scrollTop).toBe(0)
+  })
+
   it('scrolls the element proportionally while the thumb is dragged', () => {
     const el = scroller()
     show(el)
@@ -272,14 +319,12 @@ describe('overlay scrollbars', () => {
        a 50px move down the track sends the content 50/157 of its range. */
     t.dispatchEvent(new PointerEvent('pointerdown', { clientY: 30, bubbles: true, pointerId: 1 }))
     expect(t.dataset.drag).toBe('true')
-    expect(document.body.style.userSelect).toBe('none')
     t.dispatchEvent(new PointerEvent('pointermove', { clientY: 80, bubbles: true, pointerId: 1 }))
     const track = 200 - SB_PAD * 2
     const len = Math.max(SB_MIN, Math.round(track * 0.2))
     expect(el.scrollTop).toBeCloseTo((50 * 800) / (track - len), 5)
     t.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 1 }))
     expect(t.dataset.drag).toBeUndefined()
-    expect(document.body.style.userSelect).toBe('')
   })
 
   it('keeps the grabbed point of the bar under the pointer when the content grows under it', () => {
@@ -314,7 +359,6 @@ describe('overlay scrollbars', () => {
     expect(el.scrollTop).toBeCloseTo((50 * 800) / (track - len), 5)
     document.dispatchEvent(new PointerEvent('pointerup'))
     expect(t.dataset.drag).toBeUndefined()
-    expect(document.body.style.userSelect).toBe('')
   })
 
   it('holds the bar open for as long as the pointer holds the thumb', () => {

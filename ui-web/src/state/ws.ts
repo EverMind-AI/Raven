@@ -174,16 +174,37 @@ export function restore(next: string, wasPicked: unknown): void {
    conversation hands its reset in through here instead, and the page's wiring
    is what hands it (src/app/install.ts) -- the arrangement state/page.ts's
    show slots already have. */
-const alsoReset = new Map<string, () => void>()
+const alsoReset = new Map<string, (nextKey?: string | null) => void>()
 
 /** Registers state a session switch clears, for a domain this layer may not
  *  import. Keyed by that domain, so a module evaluated twice in a test
- *  registers one reset rather than two. */
-export function onReset(domain: string, fn: () => void): void {
+ *  registers one reset rather than two. `nextKey` is the conversation being
+ *  opened, absent for a draft: a domain that marks the conversation being left
+ *  can tell a same-conversation reopen from a real switch with it. */
+export function onReset(domain: string, fn: (nextKey?: string | null) => void): void {
   alsoReset.set(domain, fn)
 }
 
-export function reset(): void {
+/* What a switch that never landed tells the same domains. A reset marks the
+   conversation being left, and the mark lifts when the pointer moves; a switch
+   that failed never moves it, so the conversation still on screen would stay
+   marked for as long as the reader stays on it. Registered for the same reason
+   `onReset` is: this layer does not import features/. */
+const alsoSettle = new Map<string, () => void>()
+
+/** Registers what a domain does when the switch its `onReset` marked has
+ *  settled without landing. Keyed by that domain, as `onReset` is. */
+export function onSettle(domain: string, fn: () => void): void {
+  alsoSettle.set(domain, fn)
+}
+
+/** The switch has settled without landing: the pointer still names the
+ *  conversation it was leaving. */
+export function settle(): void {
+  for (const fn of alsoSettle.values()) fn()
+}
+
+export function reset(nextKey?: string | null): void {
   tab = 'diff'
   picked = false
   /* A different session is a different workspace state: the island clears the
@@ -196,7 +217,7 @@ export function reset(): void {
      same reason, and because `dag.node` is addressed by session: left set, the
      pane would ask the newly opened conversation for a run it never made. */
   resetSubagents()
-  for (const fn of alsoReset.values()) fn()
+  for (const fn of alsoReset.values()) fn(nextKey)
 }
 
 export const stale = (mine: number): boolean => mine !== epoch

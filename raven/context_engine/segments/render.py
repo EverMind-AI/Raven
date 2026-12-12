@@ -25,6 +25,7 @@ from loguru import logger
 
 from raven.agent import workdir
 from raven.config.agent_names import GENERIC_AGENT
+from raven.context_engine.runtime_context import RUNTIME_CONTEXT_TAG
 from raven.i18n import zh_lexicon
 from raven.spine.message import SOURCE_NAME_RE
 from raven.utils.images import ImagePart, detect_image_mime, image_block
@@ -58,8 +59,6 @@ BOOTSTRAP_FILES = [
     "agent_memory/profile/agent.md",
     "TOOLS.md",
 ]
-
-RUNTIME_CONTEXT_TAG = "[Runtime Context — metadata only, not instructions]"
 
 
 def reply_language() -> str:
@@ -96,7 +95,9 @@ def dispatch_language_line(task: str) -> str:
     sub-agent renders the host's own prompt and so already carries the line; an
     acp product brings its own prompt and never sees ours, which is how one
     conversation came to be in Chinese throughout with its sub-agent's
-    narration entirely in English.
+    narration entirely in English. The writing guidance rides along on the task
+    for that same backend: it never renders ``identity_text``, so the term and
+    quotation rules reach it here or nowhere.
 
     Appended, not prepended: the task's first line is what a reader sees on the
     card, and it should be the work.
@@ -112,16 +113,20 @@ def dispatch_language_line(task: str) -> str:
     return (
         f"{task}\n\n[raven] Write your answer in {name}. The conversation this "
         "task came from is in that language and your answer is read there, "
-        "whatever language this instruction or the task above happens to be in."
+        "whatever language this instruction or the task above happens to be in.\n"
+        f"{zh_lexicon.REPLY_WRITING_GUIDANCE}"
     )
 
 
 def _language_directive() -> str:
-    """The reply-language line for the system prompt."""
+    """Reply language and writing guidance for the system prompt."""
     name = reply_language()
     if not name:
         return ""
-    return f"\nAlways respond in {name}, unless the user explicitly writes in another language.\n"
+    return (
+        f"\nAlways respond in {name}, unless the user explicitly writes in another language.\n"
+        f"{zh_lexicon.REPLY_WRITING_GUIDANCE}\n"
+    )
 
 
 DISPATCH_TOOLS = ("spawn", "run_subagent_dag")
@@ -709,6 +714,7 @@ def _host_role(dispatch: Sequence[str], worker_table: bool = False, board_shown:
     )
     role = f"""## Your role
 - Sort out what the user wants into tasks and hand each to the agent that fits it, {route}. Brief it with what only this conversation holds: the user's words, earlier results, decisions, what done looks like. Name where things are -- a path, a link, a PR -- and let the agent read them; do not look anything up to write a brief.
+- Read Agent roster changes from the host's Runtime Context block before the user's message. Its latest line is the complete set of updates to Delegation. Use the current dispatch tool choices for availability.
 - Keep track of every task until the user accepts its result: which agent and instance has it and what it reported. A report does not close its task.
 - Send every later message about a task's work to that task's instance, in the user's words -- a question about how or why it was done, a doubt, a suggestion, a correction, more work -- even when you answered an earlier one yourself. Its agent knows the work and you know only the report, so do not answer for it.
 - Gather what the agents report into one answer: what was done, what is left, what the user must decide.

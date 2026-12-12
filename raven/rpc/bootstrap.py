@@ -338,6 +338,7 @@ async def build_rpc_stack(
         turn as turn_module,
     )
     from raven.rpc.methods.system import register_system_methods
+    from raven.rpc.methods.tasks import legacy_task_board
     from raven.rpc.question_broker import QuestionBroker
     from raven.rpc.spine import build_rpc_spine, make_dag_progress_sink
     from raven.rpc.subscriptions import SubscriptionEmitter
@@ -348,6 +349,7 @@ async def build_rpc_stack(
     # (ui-web state/session/registry.ts). A fresh emitter under a live socket
     # would leave every open stream silently unfed.
     emitter = emitter if emitter is not None else SubscriptionEmitter(send_frame=send_frame)
+    emitter.legacy_task_board = None
     # ``confirm.request`` now names the conversation the dispatch was asked for
     # (slash.exec threads its session_id down; see cli_dispatch), so the same
     # scoping as the question broker applies: a destructive command's yes/no
@@ -399,6 +401,7 @@ async def build_rpc_stack(
         # page's tasks tab follows the post-turn update without polling.
         if (task_board := getattr(agent_loop, "task_board", None)) is not None:
             task_board.set_sink(emitter.emit)
+            emitter.legacy_task_board = lambda key: legacy_task_board(task_board, key)
 
         # Backfill the acp capability snapshots at startup: an acp row's
         # statefulness comes from its snapshot, and before this the only writers

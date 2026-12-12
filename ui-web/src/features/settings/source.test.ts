@@ -65,6 +65,25 @@ describe('settings source', () => {
     expect(toasts).toEqual(['Applies after a restart'])
   })
 
+  it('keeps the saved config when an older read finishes after a provider write', async () => {
+    const mod = await load()
+    const saved = { providers: { custom: { apiBase: 'https://new.example/v1' } } }
+    let complete!: (value: { settings: typeof saved }) => void
+    const stale = new Promise<{ settings: typeof saved }>((resolve) => { complete = resolve })
+    const read = vi.fn().mockReturnValueOnce(stale).mockResolvedValue({ settings: saved })
+    await fakeGateway(async (method: string) => {
+      if (method === 'settings.get') return read()
+      if (method === 'model.options') return { providers: [] }
+      return {}
+    })
+
+    const refresh = mod.loadSettings()
+    await mod.settingsSource.setFields('custom', { api_base: saved.providers.custom.apiBase })
+    complete({ settings: { providers: { custom: { apiBase: 'https://old.example/v1' } } } })
+    await refresh
+    expect(mod.settingsSnapshot().raw).toEqual(saved)
+  })
+
   it('a test asks fetch_models to confirm the key; the model sheet does not', async () => {
     const mod = await load({ 'model.fetch_models': { models: [], status: 'ok' } })
     await mod.settingsSource.fetchModels('openrouter', true)

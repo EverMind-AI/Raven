@@ -7,12 +7,31 @@ import json
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
+from weakref import WeakSet
 
 from loguru import logger
 
 if TYPE_CHECKING:
     from raven.agent.subagent.activity import RunActivity
+
+
+_stopping: WeakSet[asyncio.Future[Any]] = WeakSet()
+
+
+def cancel_execution(task: asyncio.Future[Any], *, stop: bool) -> None:
+    """Cancel an execution, marking an explicit stop before the backend unwinds."""
+    if task.done() or task in _stopping:
+        return
+    if stop:
+        _stopping.add(task)
+    task.cancel()
+
+
+def stop_requested() -> bool:
+    """Whether the current execution was explicitly stopped."""
+    task = asyncio.current_task()
+    return task is not None and task in _stopping
 
 
 @dataclass

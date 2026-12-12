@@ -26,6 +26,10 @@ export interface BrowserState {
   url: string
   title: string
   err: string
+  /* A key, a piece of text or a tab action the page refused: a note beside
+     the live view, not `err`, which draws a failed navigation over the whole
+     stage. */
+  inputNote: string
   loading: boolean
   canBack: boolean
   canFwd: boolean
@@ -44,6 +48,7 @@ const initial: BrowserState = {
   url: '',
   title: '',
   err: '',
+  inputNote: '',
   loading: false,
   canBack: false,
   canFwd: false,
@@ -155,6 +160,16 @@ const gone = (e: unknown): boolean =>
 const detail = (e: unknown): string =>
   ((e as { data?: { detail?: string } })?.data?.detail) || (e as Error)?.message || String(e)
 
+/* Which tab a strip row is. The index alone cannot answer: closing the active
+   tab moves its neighbour into the same slot, and a same-url neighbour leaves
+   both the index and the url unchanged. The driver's id stays with the page,
+   so it is the whole answer when the server sends one; an older server sends
+   none, and then the row's position and url are all there is. */
+const tabIdentity = (tab: BrowserTabRow | undefined): string => {
+  if (!tab) return ''
+  return tab.id !== undefined ? `id:${tab.id}` : `row:${tab.index}:${tab.url}`
+}
+
 function b64Blob(b64: string): Blob {
   const s = atob(b64)
   const u = new Uint8Array(s.length)
@@ -206,6 +221,7 @@ function frameMeta(head: FrameHead): boolean {
   const p: Partial<BrowserState> = { avail: true, started: true }
   if (head.vw) patch({ vp: [head.vw, head.vh || state.vp[1]] })
   if (head.url) p.url = head.url
+  if (navved) p.inputNote = ''
   let stopped = false
   if (typeof head.loading === 'boolean' && head.loading !== state.loading) {
     p.loading = head.loading
@@ -260,6 +276,7 @@ export async function poll(force: boolean): Promise<void> {
       lastBlob = null
       p.hasFrame = false
     }
+    if ((r.url || '') !== state.url) p.inputNote = ''
     set(p)
     /* Repaint-only-on-shape-change is the render diff now, but the frame and
        chrome below still belong to the unchanged-shape path alone. */
@@ -338,7 +355,22 @@ export async function tabsSync(): Promise<void> {
   try {
     const r = await chromium().tabs({ action: 'list' })
     const tabs = r.tabs || []
-    if (JSON.stringify(tabs) !== JSON.stringify(state.tabs)) set({ tabs })
+    if (JSON.stringify(tabs) !== JSON.stringify(state.tabs)) {
+      const p: Partial<BrowserState> = { tabs }
+      /* Another active tab is another page even when both hold the same url,
+         and the agent can switch it without going through tabsAct: the note
+         describes only the page it was refused on. Compared by the tab's own
+         identity, because closing the active tab moves a neighbour into its
+         slot without moving the index. A first listing has no previous active
+         row to compare, so it is the strip learning its identity, not a page
+         change. */
+      const active = tabs.find((tab) => tab.active)
+      const wasActive = state.tabs.find((tab) => tab.active)
+      if (active && wasActive && tabIdentity(active) !== tabIdentity(wasActive)) {
+        p.inputNote = ''
+      }
+      set(p)
+    }
   } catch {
     /* no browser.tabs here: the strip just stays empty */
   }
@@ -348,10 +380,36 @@ export async function tabsSync(): Promise<void> {
 export async function tabsAct(action: string, extra: { index?: number } = {}): Promise<void> {
   try {
     const r = await chromium().tabs({ action, ...extra })
+    /* browser.tabs answers ok:false for a tab action the driver refused. That
+       is not a stopped browser: keep the panel on the page it already shows,
+       and say why beside it. `err` would draw the failed-navigation card over
+       the whole stage and offer a retry that re-opens the last url, which is
+       not what was refused. A page-level refusal on a successful action stays
+       ok:true and is not this note. */
+    if (r.ok === false) {
+      /* An unavailable browser is not a refused tab action: there is no page
+         left for the note to describe, so the stale view folds away the way
+         poll folds it and the panel's unavailable note carries the reason. */
+      if (r.available === false) {
+        lastBlob = null
+        set({
+          avail: false,
+          reason: r.error || '',
+          started: false,
+          url: '',
+          tabs: [],
+          hasFrame: false,
+          inputNote: '',
+        })
+        return
+      }
+      if (r.error) set({ inputNote: r.error })
+      return
+    }
     const tabs = r.tabs || []
     if (!r.started) {
       lastBlob = null
-      set({ started: false, url: '', tabs, hasFrame: false })
+      set({ started: false, url: '', tabs, hasFrame: false, inputNote: '' })
       return
     }
     const p: Partial<BrowserState> = { tabs }
@@ -359,6 +417,12 @@ export async function tabsAct(action: string, extra: { index?: number } = {}): P
     if (typeof r.loading === 'boolean') p.loading = r.loading
     if (typeof r.can_back === 'boolean') p.canBack = r.can_back
     if (typeof r.can_forward === 'boolean') p.canFwd = r.can_forward
+    /* Another tab is another page even when both hold the same url, so a note
+       about the page the reader just left must not travel with the switch. */
+    const moved = p.url !== undefined && p.url !== state.url
+    const closedActive =
+      action === 'close' && state.tabs.some((tab) => tab.index === extra.index && tab.active)
+    if (moved || closedActive || action === 'new' || action === 'activate') p.inputNote = ''
     set(p)
     if (action === 'new' && urlEl) {
       urlEl.focus()
@@ -382,8 +446,18 @@ export function tabTick(on: boolean): void {
 }
 
 export function input(payload: Record<string, unknown>): void {
+  /* Clearing waits for a key or text the page took: a pointer or wheel step
+     succeeds by merely arriving, and would wipe the note at once. */
+  const keys = payload.kind === 'key' || payload.kind === 'text'
   chromium()
     .input(payload)
+    /* A busy page answers browser.input as a result, not a rejection, so a key
+       that could not be taken needs its reason read out to be shown at all. */
+    .then((r) => {
+      const res = r as { ok?: boolean; error?: string } | null | undefined
+      if (res && res.ok === false && res.error) set({ inputNote: res.error })
+      else if (keys) set({ inputNote: '' })
+    })
     .catch((e: unknown) => set({ err: (e as Error).message || String(e) }))
   /* Pushed frames show the result on their own; only the poll fallback needs
      to go and look. */
@@ -391,7 +465,7 @@ export function input(payload: Record<string, unknown>): void {
 }
 
 export async function open(url: string): Promise<void> {
-  set({ err: '' })
+  set({ err: '', inputNote: '' })
   lastTried = url
   try {
     const r = await chromium().open({ url })
@@ -413,7 +487,7 @@ export async function go(action: string): Promise<void> {
   try {
     const r = await chromium().open({ action })
     if (r) {
-      set({ err: r.error || '' })
+      set({ err: r.error || '', inputNote: '' })
       stateIn(r)
     }
   } catch {
@@ -436,7 +510,8 @@ export async function popout(): Promise<void> {
   void watch(false)
   try {
     const r = await chromium().mode({ headful: true })
-    set({ headful: !!r.headful })
+    /* The relaunch keeps the url but replaces the page under the note. */
+    set({ headful: !!r.headful, inputNote: '' })
   } catch {
     /* poll reports it */
   }
@@ -445,7 +520,8 @@ export async function popout(): Promise<void> {
 export async function popin(): Promise<void> {
   try {
     const r = await chromium().mode({ headful: false })
-    set({ headful: !!r.headful })
+    /* The stage comes back on the relaunched page, not the note's. */
+    set({ headful: !!r.headful, inputNote: '' })
   } catch {
     /* poll reports it */
   }

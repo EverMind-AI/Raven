@@ -4,16 +4,22 @@ from __future__ import annotations
 
 import dataclasses
 import json
-import os
+import sqlite3
 from pathlib import Path
 
 import pytest
 
 from raven.agent.subagent.history import dag_root
 from raven.agent.task_board import overview
-from raven.agent.task_board.board import Board, ProgressStep, TaskGroup, TaskLink
+from raven.agent.task_board.board import Board, ProgressStep, TaskGroup, TaskLink, board_to_dict
+from raven.agent.task_board.lineage import board_lineage
 from raven.agent.task_board.overview import Card, answer, category_of, scan
-from raven.agent.task_board.store import save_board
+from raven.agent.task_board.store import (
+    BOARD_DB_FILENAME,
+    LEGACY_BOARD_FILENAME,
+    load_board,
+    save_board,
+)
 
 
 def _group(gid: str, status: str, *links: list[str], updated: int = 10, title: str = "") -> TaskGroup:
@@ -45,6 +51,12 @@ def _session(
     return session_dir
 
 
+def _write_legacy(path, board):
+    (path / LEGACY_BOARD_FILENAME).write_text(
+        json.dumps(board_to_dict(board, revisions=True), ensure_ascii=False, indent=1), encoding="utf-8"
+    )
+
+
 def _row(status: str, *, started: int | None = None, nodes: int = 1) -> dict:
     """A run as ``tasks.list`` answers it, reduced to what the reader reads."""
     return {"status": status, "started_at": started, "nodes": [{} for _ in range(nodes)]}
@@ -53,6 +65,42 @@ def _row(status: str, *, started: int | None = None, nodes: int = 1) -> dict:
 def _cards(root: Path, rows: dict | None = None, *, include_completed: bool = False) -> list[dict]:
     rows = rows or {}
     return answer(scan(root), lambda s: rows.get(s.key, {}), include_completed=include_completed)["cards"]
+
+
+def _whole_board_cards(session_dir: Path, key: str, title: str, rows: dict) -> list[dict]:
+    """The cards worked out from the whole board, the way the page drew them before it read headers."""
+    board = load_board(session_dir)
+    lineage = board_lineage(session_dir, board)
+    cards = []
+    for group in board.groups:
+        links = {(task.kind, task.id) for step in group.steps for task in step.tasks}
+        sub_agents, running, starts = 0, False, []
+        for kind, ident in links:
+            descended = [run for run, placed in lineage.items() if placed == ident] if kind == "dag" else []
+            found = [rows[(kind, run)] for run in [ident, *descended] if (kind, run) in rows]
+            sub_agents += sum(len(row.get("nodes") or ()) if kind == "dag" else 1 for row in found) or 1
+            for row in found:
+                if row.get("status") == "running":
+                    running = True
+                    if isinstance(row.get("started_at"), int):
+                        starts.append(row["started_at"])
+        cards.append(
+            {
+                "session_key": key,
+                "session_title": title,
+                "group_id": group.id,
+                "title": group.title,
+                "summary": group.summary,
+                "status": group.status,
+                "created_at": group.created_at,
+                "updated_at": group.updated_at,
+                "category": category_of(group.status, running),
+                "running_since_ms": min(starts) if starts else None,
+                "events": len(group.steps),
+                "sub_agents": sub_agents,
+            }
+        )
+    return cards
 
 
 def test_category_follows_the_rule_order():
@@ -191,23 +239,92 @@ def test_a_bad_line_does_not_hide_a_conversation_the_rail_lists(tmp_path):
 def test_an_unchanged_session_is_not_read_again(tmp_path, monkeypatch):
     session_dir = _session(tmp_path, "a", _group("g1", "idle"))
     reads: list[Path] = []
-    real = overview.load_board
+    original = overview._read_session
 
-    def counting(path):
-        reads.append(path)
-        return real(path)
+    def counting(*args, **kwargs):
+        reads.append(args[0])
+        return original(*args, **kwargs)
 
-    monkeypatch.setattr(overview, "load_board", counting)
+    monkeypatch.setattr(overview, "_read_session", counting)
 
     scan(tmp_path)
     scan(tmp_path)
     assert len(reads) == 1
 
-    board_file = session_dir / "task_board.json"
-    stat = board_file.stat()
-    os.utime(board_file, ns=(stat.st_atime_ns, stat.st_mtime_ns + 5_000_000_000))
+    save_board(session_dir, Board([_group("g1", "idle")], []))
     scan(tmp_path)
     assert len(reads) == 2
+
+
+def test_a_write_invalidates_the_scan_cache_although_the_db_mtime_does_not(tmp_path, monkeypatch):
+    session_dir = _session(tmp_path, "a", _group("g_a", "idle"))
+    database = session_dir / BOARD_DB_FILENAME
+    keeper = sqlite3.connect(str(database))
+    keeper.execute("SELECT 1 FROM grp").fetchone()
+    reads: list[Path] = []
+    original = overview._read_session
+
+    def counting(*args, **kwargs):
+        reads.append(args[0])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(overview, "_read_session", counting)
+    try:
+        scan(tmp_path)
+        mtime = database.stat().st_mtime_ns
+        save_board(session_dir, Board([_group("g_a", "idle", updated=99)], []))
+        assert database.stat().st_mtime_ns == mtime
+        scan(tmp_path)
+    finally:
+        keeper.close()
+    assert len(reads) == 2
+
+
+def test_a_legacy_only_session_still_appears(tmp_path):
+    session_dir = _session(tmp_path, "a")
+    session_dir.mkdir()
+    _write_legacy(session_dir, Board([_group("g_legacy", "idle")], []))
+
+    (card,) = _cards(tmp_path)
+
+    assert (card["session_key"], card["group_id"], card["events"]) == ("web:a", "g_legacy", 1)
+
+
+def test_the_header_scan_answers_the_same_cards_as_a_whole_board(tmp_path):
+    linked = _session(
+        tmp_path,
+        "a",
+        _group("g_linked", "idle", ["spawn:n1"], ["dag:R1"], updated=5),
+        _group("g_done", "completed", updated=8),
+    )
+    waiting = _session(tmp_path, "b", _group("g_wait", "needs_you", ["spawn:n2"], updated=7))
+    graph = dag_root(linked) / "R1" / "graph.json"
+    graph.parent.mkdir(parents=True)
+    graph.write_text(json.dumps({"replan": {"run_id": "R2"}}), encoding="utf-8")
+    linked_rows = {
+        ("spawn", "n1"): _row("completed"),
+        ("dag", "R1"): _row("completed", nodes=2),
+        ("dag", "R2"): _row("running", started=2000),
+    }
+    waiting_rows = {("spawn", "n2"): _row("running", started=1000)}
+    rows = {"web:a": linked_rows, "web:b": waiting_rows}
+
+    sessions = scan(tmp_path)
+    answered = answer(sessions, lambda session: rows[session.key], include_completed=True)
+
+    session = next(s for s in sessions if s.key == "web:a")
+    assert [(group.id, group.events, group.links) for group in session.groups] == [
+        ("g_linked", 2, (("spawn", "n1"), ("dag", "R1"))),
+        ("g_done", 1, ()),
+    ]
+    assert session.dag_runs == ("R1",)
+    expected = _whole_board_cards(linked, "web:a", "Chat a", linked_rows)
+    expected += _whole_board_cards(waiting, "web:b", "Chat b", waiting_rows)
+    assert answered == {
+        "cards": sorted(expected, key=lambda card: card["updated_at"], reverse=True),
+        "completed_count": 1,
+        "needs_you_count": 1,
+    }
 
 
 def test_run_state_is_read_on_every_answer(tmp_path):
@@ -275,3 +392,30 @@ def test_an_untitled_session_is_named_by_its_first_message(tmp_path, first_user,
     (card,) = _cards(tmp_path)
 
     assert card["session_title"] == expected
+
+
+def test_corrupt_change_seq_does_not_blank_the_page(tmp_path):
+    _session(tmp_path, "good", _group("g1", "idle"))
+    bad_dir = _session(tmp_path, "bad", _group("g2", "idle"))
+    with sqlite3.connect(bad_dir / BOARD_DB_FILENAME) as conn:
+        conn.execute("UPDATE meta SET v = 'abc' WHERE k = 'change_seq'")
+
+    assert [(card["session_key"], card["group_id"]) for card in _cards(tmp_path)] == [
+        ("web:bad", "g2"),
+        ("web:good", "g1"),
+    ]
+
+
+def test_stamp_error_skips_only_the_broken_session(tmp_path, monkeypatch):
+    _session(tmp_path, "good", _group("g1", "idle"))
+    bad_dir = _session(tmp_path, "bad", _group("g2", "idle"))
+    real_stamp = overview.board_stamp
+
+    def fail_bad(session_dir: Path) -> tuple[str, int]:
+        if session_dir == bad_dir:
+            raise RuntimeError("boom")
+        return real_stamp(session_dir)
+
+    monkeypatch.setattr(overview, "board_stamp", fail_bad)
+
+    assert [(card["session_key"], card["group_id"]) for card in _cards(tmp_path)] == [("web:good", "g1")]

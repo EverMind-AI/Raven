@@ -37,11 +37,12 @@
  * document, so a value it never changes is a value it never writes again.
  */
 
-import { KanbanIcon, LayoutAlignLeftIcon, PlusSignIcon, Search01Icon, Settings02Icon, Wrench01Icon } from '@hugeicons/core-free-icons'
+import { BrainIcon, KanbanIcon, LayoutAlignLeftIcon, PlusSignIcon, Search01Icon, Settings02Icon, Wrench01Icon } from '@hugeicons/core-free-icons'
 import { useEffect, useSyncExternalStore } from 'react'
 
 import { AgentsGlyph, Icon } from '../components/Icon'
 import { RavenMark } from '../components/RavenMark'
+import { open as openMemory } from '../features/memory/store'
 import { open as openSettings } from '../features/settings/store'
 import { open as openSkillsTools } from '../features/skillsTools/store'
 import * as boards from '../features/tasks/boards'
@@ -99,13 +100,13 @@ function RailTop(): JSX.Element {
    that same table (features/rail/store.ts's markNew), which is the pair a page
    used to be able to miss in silence.
 
-   Three destinations, not six. Schedules and memory are set up once and then
-   left alone, so they are sections of the settings dialog, which the foot
-   opens; a playbook is not a place a reader goes at all. What is left in the
-   strip are the three you go TO: what Raven connects to, agents and channels,
+   Four destinations in the strip, not six. Schedules are set up once and then
+   left alone, so they are a section of the settings dialog, which the foot
+   opens; a playbook is not a place a reader goes at all. What is in the
+   strip are the four you go TO: what Raven connects to, agents and channels,
    one row that goes back to whichever of the two the reader was last on;
-   skills and tools; and the task board, whose row carries how many Task Groups
-   wait on the owner. Knowledge is a destination too, but one a reader goes to
+   skills and tools; memory; and the task board, whose row carries how many
+   Task Groups wait on the owner. Knowledge is a destination too, but one a reader goes to
    less often: its row waits behind the More group (chrome/MoreFly.tsx). */
 const NAV_ROWS: ReadonlyArray<{
   readonly button: NavButton
@@ -125,6 +126,12 @@ const NAV_ROWS: ReadonlyArray<{
     key: 'gui.nav.skills_tools',
     open: () => void openSkillsTools(),
     icon: <Icon icon={Wrench01Icon} />,
+  },
+  {
+    button: 'memoryBtn',
+    key: 'gui.nav.mem',
+    open: () => openMemory(),
+    icon: <Icon icon={BrainIcon} />,
   },
   {
     button: 'boardsBtn',
@@ -193,7 +200,7 @@ function RailFoot(): JSX.Element {
            build number and the shortcut that used to sit under the label went
            with state/foot.ts -- a version string is what an About dialog is
            for, not the one row that has to stay legible at a glance. */}
-      <button className="me" id="meBtn" aria-label={lang.attr('gui.nav.set')} onClick={() => void openSettings()}>
+      <button className="me" id="meBtn" aria-label={lang.attr('gui.nav.set')} onClick={event => void openSettings(event.currentTarget)}>
         <span className="av anon">
           <Icon icon={Settings02Icon} />
         </span>

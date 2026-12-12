@@ -170,9 +170,15 @@ export function installGlobalListeners(): void {
   document.addEventListener('pointerdown', menuAway, true)
   document.addEventListener('contextmenu', onContextMenu)
   document.addEventListener('pointerdown', awayFromPopovers, true)
-  /* The hover pill, whose one layer stands at the body from here on. */
+  /* The hover pill, whose one layer stands at the body from here on. The
+     pointer raises it as it enters, and focus raises it the same way through
+     focusin/focusout, which bubble to the document -- every focus, not only
+     the keyboard's; a control leaving focus lowers the pill only when it is
+     the one the pill is about. */
   tip.mount()
   document.addEventListener('pointerover', tip.follow)
+  document.addEventListener('focusin', tip.focus)
+  document.addEventListener('focusout', tip.blur)
   tip.watch()
   document.addEventListener('scroll', tip.hide, true)
   /* The desktop shell's title band: a grab and a double-click on it move and

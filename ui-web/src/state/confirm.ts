@@ -61,7 +61,12 @@ export const { get, set, subscribe } = store
 /* One writer for the flag, so it cannot disagree with the state. */
 function paint(): void {
   const el = document.getElementById('veil')
-  if (el) el.dataset.open = String(get().open)
+  if (!el) return
+  el.dataset.open = String(get().open)
+  /* The close keeps the veil in the layout for its exit; inert takes its
+     controls out of the tab order for that window. */
+  if (get().open) el.removeAttribute('inert')
+  else el.setAttribute('inert', '')
 }
 
 /* Asking, in the order confirmAsk wrote it: the question first, then the veil,

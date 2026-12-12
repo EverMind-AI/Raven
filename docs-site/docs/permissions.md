@@ -274,7 +274,7 @@ and network reach separately from prompt instructions.
 
 ACP redacts recognized secrets in outgoing arguments and permission
 descriptions, and in the errors Raven itself composes. Content that comes back
-from another agent -- a sub-agent's answer, a Mirasim turn, an A2A peer's reply
+from another agent -- a sub-agent's answer, a Mira turn, an A2A peer's reply
 -- is kept as that agent sent it, on the policy that the agent producing it
 decides what may be redacted; a credential such a reply echoes is therefore
 left in place. A2A turn failures expose a fixed message and retain the detailed

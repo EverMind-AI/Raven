@@ -47,6 +47,19 @@ from raven.token_wise.usage_tracker import UsageTracker
 _REAL_FETCH = rates._fetch_openrouter_models
 
 
+def _hide_litellm_entry(monkeypatch, *models: str) -> None:
+    """Make LiteLLM's table miss these ids.
+
+    The OpenRouter catalogue tier is only reached after LiteLLM reports no row,
+    so a dependency bump that adds one would let tier 1 answer and leave the
+    tier these tests pin unread.
+    """
+    import litellm
+
+    table = {key: value for key, value in litellm.model_cost.items() if key not in models}
+    monkeypatch.setattr(litellm, "model_cost", table)
+
+
 class UsageProvider(LLMProvider):
     """Returns a fixed reply with a known usage snapshot. No tool calls."""
 
@@ -175,7 +188,16 @@ async def test_usage_sink_carries_the_window_divided(workspace):
     )
 
     parts = sink["context_parts"]
-    assert set(parts) == {"system", "tools", "conversation", "files", "memory", "skills"}
+    assert set(parts) == {
+        "system",
+        "reasoning",
+        "tools",
+        "tool_calls",
+        "conversation",
+        "files",
+        "memory",
+        "skills",
+    }
     assert parts["system"] > 0
     assert parts["conversation"] > 0
     assert parts["memory"] > 0
@@ -246,6 +268,7 @@ async def test_the_gauge_measures_the_window_not_the_bill(workspace, extra, used
 
 def _patch_live_openrouter_window(monkeypatch, window: int) -> None:
     """Route the OpenRouter models fetch to report ``window`` for deepseek-v4-pro."""
+    _hide_litellm_entry(monkeypatch, "openrouter/deepseek/deepseek-v4-pro", "deepseek/deepseek-v4-pro")
     models = [
         {
             "id": "deepseek/deepseek-v4-pro",
@@ -405,6 +428,7 @@ def test_the_window_follows_the_model_the_turn_is_bound_to(workspace, monkeypatc
     # conftest's autouse guard stubs the fetch to a zero-argument lambda; restore
     # the real one so allow_fetch=False's in-process-cache branch actually runs.
     monkeypatch.setattr(rates, "_fetch_openrouter_models", _REAL_FETCH)
+    _hide_litellm_entry(monkeypatch, "openrouter/deepseek/deepseek-v4-pro", "deepseek/deepseek-v4-pro")
     rates._OPENROUTER_CACHE["deepseek/deepseek-v4-pro"] = {
         "pricing": {"prompt": "0.0000005", "completion": "0.0000015"},
         "context_length": 163840,
@@ -448,6 +472,7 @@ def test_construction_on_an_openrouter_model_never_touches_the_network(workspace
 
     monkeypatch.setattr(model_catalog_cache, "_CACHE_PATH", tmp_path / "model-catalog.json", raising=False)
     counter = _forbid_network_client(monkeypatch)
+    _hide_litellm_entry(monkeypatch, "openrouter/deepseek/deepseek-v4-pro", "deepseek/deepseek-v4-pro")
 
     provider = UsageProvider("openrouter/deepseek/deepseek-v4-pro", 0, 0)
     agent = _make_agent(workspace, provider, model="openrouter/deepseek/deepseek-v4-pro", window=None)
@@ -467,6 +492,7 @@ def test_reading_the_window_for_an_openrouter_model_never_touches_the_network(wo
     agent = _make_agent(workspace, provider, model="stub", window=None)
 
     counter = _forbid_network_client(monkeypatch)
+    _hide_litellm_entry(monkeypatch, "openrouter/deepseek/deepseek-v4-pro", "deepseek/deepseek-v4-pro")
     switched = ModelBinding(provider, "openrouter/deepseek/deepseek-v4-pro")
     with use_binding(switched):
         assert agent.context_window_tokens == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
@@ -1009,7 +1035,16 @@ async def test_each_reply_is_stored_with_the_breakdown_its_call_measured(workspa
     )
 
     replies = _stored_replies(workspace, "tui:c1")
-    keys = {"system", "tools", "conversation", "files", "memory", "skills"}
+    keys = {
+        "system",
+        "reasoning",
+        "tools",
+        "tool_calls",
+        "conversation",
+        "files",
+        "memory",
+        "skills",
+    }
     assert [set(r.get("context_parts") or {}) for r in replies] == [keys, keys]
     assert all("_context_parts" not in r for r in replies), f"the in-flight private key was stored: {replies}"
 

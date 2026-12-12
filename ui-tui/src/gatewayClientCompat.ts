@@ -43,9 +43,7 @@ import { RpcClient } from './rpc/index.js'
 
 const CLIENT_VERSION = '0.0.2'
 // Mirrors the negotiated capability list sent during `system.hello`.
-// Server-side does not yet enforce these, but we send the canonical set
-// so future capability negotiation has a stable baseline.
-const CLIENT_CAPABILITIES: string[] = ['cli-dispatch', 'cli', 'config', 'stubs']
+const CLIENT_CAPABILITIES: string[] = ['cli-dispatch', 'cli', 'config', 'stubs', 'task-board-delta-v1']
 
 export interface GatewayClientCompatOptions {
   /** Unix socket path. Defaults to env `RAVEN_RPC_SOCKET`. */

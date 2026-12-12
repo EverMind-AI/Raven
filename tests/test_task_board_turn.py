@@ -1,4 +1,9 @@
-"""A host turn keeps its Task Board in one extra call, after the reply has gone out."""
+"""A host turn keeps its Task Board in one extra call, after the reply has gone out.
+
+Repair coverage here is behavioural, not provider-semantic: every reply is scripted,
+so a test proves how the turn reacts to a rejected schema or a provider error, not that
+a live provider rejects the malformed arguments the same way.
+"""
 
 from __future__ import annotations
 
@@ -15,8 +20,8 @@ from raven.agent.loop import AgentLoop
 from raven.agent.loop.bundles import EngineWiring, ToolWiring, TurnPolicy
 from raven.agent.task_board import files as board_files
 from raven.agent.task_board import service as board_service
-from raven.agent.task_board.board import Board, ProgressStep, TaskGroup, TaskLink
-from raven.agent.task_board.store import BOARD_FILENAME, load_board, save_board
+from raven.agent.task_board.board import Board, Pending, ProgressStep, TaskGroup, TaskLink
+from raven.agent.task_board.store import BOARD_DB_FILENAME, load_board, save_board
 from raven.config.schema import TaskBoardConfig
 from raven.contracts.llm_provider import ErrorClassification, LLMResponse, ToolCallRequest
 from raven.contracts.tool import Tool
@@ -183,10 +188,10 @@ async def test_the_reply_goes_out_before_the_board_call_returns(tmp_path):
     result = await agent._process_message(_turn(), session_key=KEY)
 
     assert result is not None and ANSWER in str(result)
-    assert not (agent.sessions.session_dir(KEY) / BOARD_FILENAME).exists()
+    assert not (agent.sessions.session_dir(KEY) / BOARD_DB_FILENAME).exists()
     gate.set()
     await _drain(agent)
-    assert (agent.sessions.session_dir(KEY) / BOARD_FILENAME).exists()
+    assert (agent.sessions.session_dir(KEY) / BOARD_DB_FILENAME).exists()
 
 
 async def test_the_step_is_keyed_by_the_turns_received_at(tmp_path):
@@ -248,10 +253,158 @@ class _ReceiptSpawn(Tool):
         return f"Subagent [{task_summary}] started (id: 1a2b3c4d). I'll notify you when it completes."
 
 
+class _ReceiptDag(Tool):
+    """Returns a DAG dispatch receipt without starting any workers."""
+
+    def __init__(self, run_id: str) -> None:
+        self.run_id = run_id
+
+    @property
+    def name(self) -> str:
+        return "run_subagent_dag"
+
+    @property
+    def description(self) -> str:
+        return "Start a DAG."
+
+    @property
+    def parameters(self) -> dict[str, Any]:
+        return {"type": "object", "properties": {"task_summary": {"type": "string"}}}
+
+    async def execute(self, **_: Any) -> str:
+        return f"DAG run {self.run_id} started in the background."
+
+
 def _update(**args: Any) -> LLMResponse:
     return LLMResponse(
         content="", tool_calls=[ToolCallRequest(id="tb", name="task_board", arguments={"action": "update", **args})]
     )
+
+
+@pytest.mark.parametrize("reject_forced_choice", [False, True])
+async def test_an_empty_board_reply_retries_the_tool_and_places_spawn_and_dag(tmp_path, reject_forced_choice):
+    run_id = "20261209T030325Z-abcdef12"
+    dag = Pending(f"dag:{run_id}", "Check the blank page", "2026-12-09T03:03:25", "earlier-turn")
+    spawn = ToolCallRequest(
+        id="sp1", name="spawn", arguments={"node_id": "locate_bug", "task_summary": "Locate the bug"}
+    )
+    update = _update(
+        steps=[
+            {
+                "new_title": "Fix the blank page",
+                "new_summary": "Checking the cause",
+                "title": "Dispatched the checks",
+                "summary": "The DAG and subagent are checking the cause.",
+                "status": "running",
+                "tasks": [dag.handle, "spawn:locate_bug"],
+            }
+        ]
+    )
+    replies = [
+        LLMResponse(content="", tool_calls=[spawn]),
+        LLMResponse(content="The subagent is checking the blank page."),
+        LLMResponse(content="", finish_reason="stop"),
+    ]
+    if reject_forced_choice:
+        replies.append(
+            LLMResponse(
+                content="HTTP 400: unsupported tool_choice",
+                finish_reason="error",
+                error_classification=ErrorClassification("invalid_request", refuses_forced_tool_choice=True),
+            )
+        )
+    provider = Recording([*replies, update])
+    agent = _agent(tmp_path, provider)
+    agent.tools.register(_ReceiptSpawn())
+    session_dir = agent.sessions.session_dir(KEY)
+    save_board(session_dir, Board([], [dag]))
+
+    await agent._process_message(_turn(), session_key=KEY)
+    await _drain(agent)
+
+    first, retry, *rest = provider.requests[2:]
+    assert first["purpose"] == retry["purpose"] == "task_board"
+    assert first["tool_choice"] is None
+    assert retry["tool_choice"] == {"type": "function", "function": {"name": "task_board"}}
+    assert retry["tools"] == first["tools"]
+    assert [request["tool_choice"] for request in rest] == (["auto"] if reject_forced_choice else [])
+    board = load_board(session_dir)
+    assert board.unassigned == []
+    step = board.groups[0].steps[-1]
+    assert [(task.kind, task.id) for task in step.tasks] == [("dag", run_id), ("spawn", "locate_bug")]
+
+
+@pytest.mark.parametrize("reject_schema", [False, True])
+async def test_a_malformed_update_retries_with_its_schema_and_places_both_dags(tmp_path, reject_schema):
+    earlier_run = "20261029T100000Z-00000001"
+    fresh_run = "20261029T100100Z-00000002"
+    pending = Pending(f"dag:{earlier_run}", "Check the release", "2026-10-29T10:00:00", "earlier-turn")
+    dag = ToolCallRequest(id="dag1", name="run_subagent_dag", arguments={"task_summary": "Check the login"})
+    release_quote = "I confirmed the release checks"
+    login_quote = "started a fresh login check"
+    steps = [
+        {
+            "group": "g_release",
+            "title": "Confirmed the release checks",
+            "summary": "Release review.",
+            "status": "running",
+        },
+        {"group": "g_login", "title": "Sent a login check", "summary": "Login review.", "status": "running"},
+    ]
+    matters = [{"group": step["group"], "moved": True} for step in steps]
+    malformed = _update(
+        steps=[{**steps[0], "tasks_at": [pending.handle]}, {**steps[1], "tasks_expanded": [f"dag:{fresh_run}"]}],
+        matters=[{**matters[0], "evidence_at": release_quote}, {**matters[1], "evidence_expanded": login_quote}],
+    )
+    corrected = _update(
+        steps=[{**steps[0], "tasks": [pending.handle]}, {**steps[1], "tasks": [f"dag:{fresh_run}"]}],
+        matters=[{**matters[0], "evidence": release_quote}, {**matters[1], "evidence": login_quote}],
+    )
+    replies = [
+        LLMResponse(content="", tool_calls=[dag]),
+        LLMResponse(content=f"{release_quote} and {login_quote}."),
+        malformed,
+    ]
+    if reject_schema:
+        replies.append(
+            LLMResponse(
+                content="HTTP 400: unsupported tool schema",
+                finish_reason="error",
+                error_classification=ErrorClassification("invalid_request"),
+            )
+        )
+    provider = Recording([*replies, corrected])
+    agent = _agent(tmp_path, provider)
+    agent.tools.register(_ReceiptDag(fresh_run))
+    session_dir = agent.sessions.session_dir(KEY)
+    groups = [TaskGroup(step["group"], step["title"], step["summary"], "running", 1, 1, []) for step in steps]
+    save_board(session_dir, Board(groups, [pending]))
+
+    await agent._process_message(_turn("Check g_release and g_login."), session_key=KEY)
+    await _drain(agent)
+
+    first, retry, *fallback = provider.requests[2:]
+    assert first["tools"] == provider.requests[1]["tools"]
+    assert first["tool_choice"] is retry["tool_choice"] is None
+    assert _names(retry["tools"]) == _names(first["tools"])
+    board_tool = next(tool for tool in retry["tools"] if tool["function"]["name"] == "task_board")
+    fields = board_tool["function"]["parameters"]["properties"]
+    assert fields["action"]["enum"] == ["update"]
+    assert fields["steps"]["items"]["additionalProperties"] is False
+    assert fields["steps"]["items"]["properties"]["tasks"]["items"]["type"] == "string"
+    assert fields["matters"]["items"]["properties"]["evidence"]["type"] == "string"
+    refusal = _text(retry["messages"][-1])
+    assert f"not placed: dag:{fresh_run}, dag:{earlier_run}" in refusal
+    assert "steps[0]: unexpected fields 'tasks_at'" in refusal
+    assert "steps[1]: unexpected fields 'tasks_expanded'" in refusal
+    assert "matters[1]: unexpected fields 'evidence_expanded'" in refusal
+    assert [request["tools"] for request in fallback] == ([first["tools"]] if reject_schema else [])
+    board = load_board(session_dir)
+    assert board.unassigned == []
+    assert {g.id: [task.id for task in g.steps[-1].tasks] for g in board.groups} == {
+        "g_release": [earlier_run],
+        "g_login": [fresh_run],
+    }
 
 
 async def test_a_dispatch_from_an_earlier_turn_is_not_placed_again(tmp_path):
@@ -512,7 +665,7 @@ async def test_a_silent_turn_makes_no_board_call(tmp_path):
     await _drain(agent)
 
     assert [r["purpose"] for r in provider.requests] == ["main"]
-    assert not (agent.sessions.session_dir(KEY) / BOARD_FILENAME).exists()
+    assert not (agent.sessions.session_dir(KEY) / BOARD_DB_FILENAME).exists()
 
 
 async def test_the_board_call_is_shown_the_questions_the_reply_asked(tmp_path):
@@ -769,7 +922,7 @@ async def test_a_resident_host_removes_a_deleted_conversations_board(tmp_path):
     finally:
         await agent.stop_plugin_services()
 
-    assert not (agent.sessions.session_dir(KEY) / BOARD_FILENAME).exists()
+    assert not (agent.sessions.session_dir(KEY) / BOARD_DB_FILENAME).exists()
 
 
 async def test_an_update_still_on_its_way_at_delete_writes_nothing(tmp_path):
@@ -784,7 +937,7 @@ async def test_an_update_still_on_its_way_at_delete_writes_nothing(tmp_path):
     finally:
         await agent.stop_plugin_services()
 
-    assert not (agent.sessions.session_dir(KEY) / BOARD_FILENAME).exists()
+    assert not (agent.sessions.session_dir(KEY) / BOARD_DB_FILENAME).exists()
 
 
 async def test_the_hosts_recall_asks_its_own_loop_what_still_runs(tmp_path, monkeypatch):

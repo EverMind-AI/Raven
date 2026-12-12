@@ -41,6 +41,8 @@ import type { AuthField, ProviderOp, SettingsSnapshot, SettingsSource, SkillDeta
    resolves both. One level per dot. Handed to the island inside its snapshot,
    which is the only reader. */
 let RAW: Record<string, unknown> = {}
+let settingsRequest = 0
+let appliedSettingsRequest = 0
 
 let configPathLive = '~/.raven/config.json'
 let skillHub = { on: false }
@@ -142,7 +144,10 @@ export const savePermMode = (mode: string, sid: string): Promise<boolean> =>
     .then((r) => !!r.applied)
 
 export async function loadSettings(): Promise<void> {
+  const request = ++settingsRequest
   const r = await gateway().call('settings.get', {})
+  if (request < appliedSettingsRequest) return
+  appliedSettingsRequest = request
   RAW = (r.settings || {}) as Record<string, unknown>
   configPathLive = r.config_path || configPathLive
   skillHub = { on: r.skill_hub_on === true }
@@ -619,6 +624,7 @@ export const watchMcp = (onStatus: () => void): (() => void) => gateway().on('mc
 /* Test seam only: the raw config, the path it came from and the chrome the page
    registered are all the module's. */
 export function _resetForTests(): void {
+  appliedSettingsRequest = ++settingsRequest
   RAW = {}
   configPathLive = '~/.raven/config.json'
   skillHub = { on: false }

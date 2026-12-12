@@ -1,7 +1,7 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
 exports[`the model picker > keeps its rendered shape 1`] = `
-"div.mpick
+"div.mpick[data-open=true][data-positioned=true][data-side=below]
   svg.model-tag-defs
     defs
       symbol#mtag-text
@@ -86,7 +86,7 @@ exports[`the model picker > keeps its rendered shape 1`] = `
 `;
 
 exports[`the names > keeps its rendered shape 1`] = `
-"div.mpick
+"div.mpick[data-open=true][data-positioned=true][data-side=below]
   svg.model-tag-defs
     defs
       symbol#mtag-text

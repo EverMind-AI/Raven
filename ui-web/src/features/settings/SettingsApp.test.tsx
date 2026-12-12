@@ -87,11 +87,19 @@ describe('settings root', () => {
     expect([...nav].map((b) => b.textContent)).toEqual([
       'gui.settings.nav.general', 'gui.settings.nav.usage', 'gui.settings.nav.provider',
       'gui.settings.nav.model', 'gui.settings.nav.cron',
-      'gui.settings.nav.memory', 'gui.settings.nav.archive', 'gui.settings.nav.about',
+      'gui.settings.nav.archive', 'gui.settings.nav.about',
     ])
     expect(nav[0]!.getAttribute('aria-current')).toBe('true')
     expect(document.getElementById('setTitle')!.textContent).toBe('gui.settings.nav.general')
+    expect(document.getElementById('setSub')!.textContent).toBe('gui.settings.nav.general_desc')
     expect(document.querySelector('.settings-panel')!.getAttribute('data-section')).toBe('general')
+  })
+
+  it('has no memory section', async () => {
+    install()
+    await mount('general')
+    expect(screen.queryByText('gui.settings.nav.memory')).toBeNull()
+    expect(store.SECTIONS as string[]).not.toContain('memory')
   })
 
   it('a nav pick switches the section, the title and the current mark', async () => {
@@ -101,6 +109,29 @@ describe('settings root', () => {
     expect(document.getElementById('setTitle')!.textContent).toBe('gui.settings.nav.model')
     expect(document.querySelector('.settings-panel')!.getAttribute('data-section')).toBe('model')
     expect(document.querySelectorAll('#snavList [aria-current="true"]')[0]!.textContent).toBe('gui.settings.nav.model')
+  })
+
+  it('filters the grouped navigation and restores the list after a pick', async () => {
+    install()
+    await mount('general')
+    const input = screen.getByRole('searchbox', { name: 'gui.settings.nav.search' })
+    fireEvent.change(input, { target: { value: 'provider' } })
+    expect(screen.getAllByRole('group').map(group => group.getAttribute('aria-label')))
+      .toEqual(['gui.settings.nav.capabilities'])
+    const match = screen.getByRole('button', { name: 'gui.settings.nav.provider' })
+    await act(async () => { fireEvent.click(match) })
+    expect((input as HTMLInputElement).value).toBe('')
+    expect(document.getElementById('setTitle')!.textContent).toBe('gui.settings.nav.provider')
+    expect(document.querySelectorAll('#snavList .settings-nitem')).toHaveLength(7)
+  })
+
+  it('matches the navigation by description text as well as by name', async () => {
+    install()
+    await mount('general')
+    const input = screen.getByRole('searchbox', { name: 'gui.settings.nav.search' })
+    fireEvent.change(input, { target: { value: 'archive_desc' } })
+    expect(screen.getByRole('button', { name: 'gui.settings.nav.archive' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'gui.settings.nav.general' })).toBeNull()
   })
 
   it('every section renders from the fixture snapshot without a load of its own failing', async () => {
@@ -121,6 +152,6 @@ describe('settings root', () => {
     install()
     await mount('model')
     expect(document.getElementById('setTitle')!.textContent).toBe('gui.settings.nav.model')
-    expect(screen.getByText('gui.settings.roles.title_card')).toBeTruthy()
+    expect(screen.getByText('gui.settings.roles.conversation_card')).toBeTruthy()
   })
 })

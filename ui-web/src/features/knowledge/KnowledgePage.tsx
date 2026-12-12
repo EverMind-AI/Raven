@@ -413,6 +413,8 @@ function Sheet({ base, busy, error }: { base: KbBase | null; busy: boolean; erro
      without it there was no way to make a base at all while it was down. */
   const [indexing, setIndexing] = useState(true)
   const field = useRef<HTMLInputElement>(null)
+  const submit = useRef<HTMLButtonElement>(null)
+  const [submitWidth, setSubmitWidth] = useState<number>()
 
   useEffect(() => {
     field.current?.focus()
@@ -422,9 +424,12 @@ function Sheet({ base, busy, error }: { base: KbBase | null; busy: boolean; erro
     /* A press while the last one is still out is not a second base: it is the
        same ask, already answered for. Saying so on the button beats the store
        dropping it in silence. */
-    if (busy) return
+    if (busy || !name.trim()) return
     if (base) void store.write(base, { name: name.trim(), description: description.trim() })
-    else void store.create(name, description, indexing)
+    else {
+      setSubmitWidth(submit.current?.getBoundingClientRect().width)
+      void store.create(name, description, indexing)
+    }
     if (base) store.closeSheet()
   }
 
@@ -456,13 +461,22 @@ function Sheet({ base, busy, error }: { base: KbBase | null; busy: boolean; erro
             <span>{t('gui.knowledge.no_embedding')}</span>
           </label>
         )}
-        {error ? <p className="knowledge-failed" role="alert">{error}</p> : null}
+        {!base || error ? <p className="knowledge-failed knowledge-sheet-error" role="alert">{error}</p> : null}
         <div className="knowledge-actions">
           <button className="mini ghost" onClick={() => store.closeSheet()}>
             {t('gui.cancel')}
           </button>
-          <button className="mini" disabled={busy || !name.trim()} onClick={save}>
-            {busy ? t('gui.knowledge.creating') : t(base ? 'gui.save' : 'gui.knowledge.create')}
+          <button
+            ref={submit}
+            className="mini"
+            disabled={busy || !name.trim()}
+            onClick={save}
+            style={busy && submitWidth ? { width: submitWidth } : undefined}
+            aria-busy={busy || undefined}
+            aria-label={busy ? t('gui.knowledge.creating') : undefined}
+          >
+            {busy ? <span className="knowledge-submit-spinner" aria-hidden="true" />
+              : t(base ? 'gui.save' : 'gui.knowledge.create')}
           </button>
         </div>
       </div>

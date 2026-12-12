@@ -63,6 +63,10 @@ def _failure_category(outcome: TurnOutcome | TurnFailed) -> str:
 
 
 def _can_grade(exit_code: int, category: str | None) -> bool:
+    if exit_code == AgentExitCode.TIMEOUT:
+        # The deadline ended the turn, but a run that also refused actions still
+        # leaves a verdict a verifier can grade; the code alone would hide it.
+        return category == "actions_refused"
     return exit_code in (AgentExitCode.ACTIONS_REFUSED, AgentExitCode.CONTEXT_OVERFLOW) or (
         exit_code == AgentExitCode.FAILED and category in _ANSWERLESS_CATEGORIES
     )
@@ -139,6 +143,7 @@ class AgentResult(BaseModel):
         usage: AgentUsage | None,
         elapsed_ms: int,
         turn_failures: Sequence[TurnOutcome | TurnFailed] = (),
+        deadline_enabled: bool = False,
     ) -> "AgentResult":
         outcome = _select_result_outcome(outcome, turn_failures)
         stopped_by = outcome.stopped_by if isinstance(outcome, TurnOutcome) else None
@@ -148,6 +153,15 @@ class AgentResult(BaseModel):
         elif isinstance(outcome, TurnFailed) or outcome.status == "error":
             category = _failure_category(outcome)
             status, code = "error", failure_exit_code(category)
+        elif deadline_enabled and stopped_by == "wall_clock":
+            # A deadline and an unattended refusal can both be true. The code
+            # says the clock ended the turn; the category keeps the refusal
+            # visible, and ``_can_grade`` treats that pair as gradeable.
+            status, category, code = (
+                outcome.status,
+                "actions_refused" if refused else outcome.failure,
+                AgentExitCode.TIMEOUT,
+            )
         elif refused:
             status, category, code = outcome.status, "actions_refused", AgentExitCode.ACTIONS_REFUSED
         else:

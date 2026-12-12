@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -50,6 +52,33 @@ def test_usage_rows_tolerate_an_unreadable_file(tmp_path, monkeypatch):
 
     monkeypatch.setattr(Path, "open", refuse_open)
     assert list(read_usage_rows(tmp_path / "usage.jsonl")) == []
+
+
+@pytest.mark.slow
+def test_usage_export_survives_exit_before_the_result_is_written(tmp_path):
+    code = """
+import asyncio
+import os
+import sys
+from pathlib import Path
+from raven.contracts.token_strategy import UsageSnapshot
+from raven.token_wise import usage_context
+from raven.token_wise.usage_tracker import UsageTracker
+
+async def run():
+    tracker = UsageTracker(telemetry_dir=Path(sys.argv[1]) / "default")
+    with usage_context.bind_telemetry_dir(sys.argv[1]), usage_context.bind("cli:test", {}):
+        await tracker.after_llm_call({}, UsageSnapshot(model="test", input_tokens=42, output_tokens=12))
+    os._exit(17)
+
+asyncio.run(run())
+"""
+    process = subprocess.run([sys.executable, "-c", code, str(tmp_path)], timeout=15, check=False)
+    assert process.returncode == 17
+    [path] = list(tmp_path.glob("usage-*.jsonl"))
+    [row] = list(read_usage_rows(path))
+    assert (row["input_tokens"], row["output_tokens"]) == (42, 12)
+    assert not (tmp_path / "default").exists()
 
 
 def _snap(model="anthropic/claude-sonnet-4-5", session_key="sess1", **kwargs) -> UsageSnapshot:
@@ -426,31 +455,6 @@ async def test_delegated_usage_reads_what_a_child_process_wrote_for_its_root(tmp
     assert got.cost_missing_calls == 1
 
 
-async def test_in_process_subagent_usage_is_written_as_delegated_usage(tmp_path: Path):
-    from datetime import datetime, timedelta, timezone
-
-    from raven.agent.subagent import activity
-    from raven.token_wise import usage_context
-    from raven.token_wise.usage_tracker import delegated_usage
-
-    since = datetime.now(timezone.utc) - timedelta(seconds=1)
-    owner = {"root_session_key": "cli:root", "telemetry_dir": str(tmp_path)}
-    with usage_context.bind("cli:root", owner), activity.collecting() as did:
-        await activity.note_provider_usage(
-            {"prompt_tokens": 40, "completion_tokens": 5, "cost_usd": 0.2},
-            model="provider/model",
-            session_key="cli:root",
-            task_id="worker-1",
-        )
-
-    got = delegated_usage("cli:root", since, telemetry_dir=tmp_path)
-    assert (did.tokens_in, did.tokens_out) == (40, 5)
-    assert got.calls == 1
-    assert got.input_tokens == 40
-    assert got.output_tokens == 5
-    assert got.cost_usd == pytest.approx(0.2)
-
-
 async def test_a_delegated_call_without_counts_is_booked_with_its_cost_alone(tmp_path: Path):
     """Its counts are stored as missing, not as the zeros ``normalize_usage``
     fills in: a zero says the call read and wrote nothing."""
@@ -525,8 +529,46 @@ class _SplitStreamProvider(_DirectProvider):
 
     async def chat_stream(self, messages, tools=None, model=None, **_kwargs):
         yield ChatDelta(content="hel")
-        yield ChatDelta(content="lo", usage=dict(_REPORTED))
+        yield ChatDelta(content="lo", usage=self.reply.usage)
         yield ChatDelta(content=None, finish_reason="stop")
+
+
+@pytest.mark.parametrize("tracking", [True, False])
+@pytest.mark.parametrize("streaming", [True, False])
+async def test_in_process_subagent_is_billed_once_to_the_parent_turn(tmp_path: Path, tracking: bool, streaming: bool):
+    from raven.agent.subagent import activity
+    from raven.agent.subagent.backends.raven_loop import RavenLoopBackend
+    from raven.token_wise.turn_spend import TurnSpend
+
+    reported = {"prompt_tokens": 40, "completion_tokens": 5, "cost_usd": 0.2}
+    provider = _SplitStreamProvider(LLMResponse(content="ok", usage=reported, finish_reason="stop"))
+    backend = RavenLoopBackend(provider=provider, model="direct/model", agent_home=tmp_path / "home")
+    registry = StrategyRegistry([UsageTracker(telemetry_dir=tmp_path)] if tracking else [])
+    root = "cli:root"
+    owner = {"root_session_key": root, "telemetry_dir": str(tmp_path)}
+
+    async def on_delta(_: str) -> None:
+        pass
+
+    with usage_context.bind(root, owner), usage_record.bind(registry), TurnSpend(root).collecting() as spend:
+        spend.note(0.1)
+        with activity.collecting() as did:
+            await backend.run(
+                "answer",
+                task_id="worker-1",
+                workspace=tmp_path,
+                session_key=root,
+                executor=None,
+                on_delta=on_delta if streaming else None,
+            )
+
+    assert spend.cost_usd == pytest.approx(0.3)
+    assert (did.tokens_in, did.tokens_out) == (40, 5)
+    (row,) = [row for path in tmp_path.glob("usage-*.jsonl") for row in read_usage_rows(path)]
+    assert row["session_key"] == "cli:root:subagent:worker-1"
+    assert row["root_session_key"] == root
+    assert row["cost_usd"] == pytest.approx(0.2)
+    assert row["finish_reason"] == "stop"
 
 
 class _StreamingParent(_DirectProvider):

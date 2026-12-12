@@ -240,3 +240,61 @@ async def test_the_stream_watchdog_uses_the_idle_and_first_byte_budgets(monkeypa
 
     assert seen == [(7, 3)], "the stream must read the idle budget and the first-byte budget it was given"
     assert deltas[-1].finish_reason == "unknown"
+
+
+def test_responses_tools_default_strict_false_and_preserve_explicit_strict():
+    provider = mod.OpenAIResponsesProvider(api_key="k", default_model="openai/gpt-4.1")
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "search",
+                "description": "Search docs",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string"},
+                        "limit": {"type": "integer"},
+                    },
+                    "required": ["query"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "strict_lookup",
+                "description": "Strict lookup",
+                "strict": True,
+                "parameters": {
+                    "type": "object",
+                    "properties": {"id": {"type": "string"}},
+                    "required": ["id"],
+                    "additionalProperties": False,
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "explicit_non_strict",
+                "description": "Explicit false",
+                "strict": False,
+                "parameters": {"type": "object", "properties": {}},
+            },
+        },
+    ]
+
+    _, body, _ = provider._build_request(
+        messages=[{"role": "user", "content": "hi"}],
+        tools=tools,
+        stored_model="openai/gpt-4.1",
+        max_tokens=None,
+        temperature=0.7,
+        reasoning_effort=None,
+        tool_choice=None,
+    )
+
+    assert body["tools"][0]["strict"] is False
+    assert body["tools"][1]["strict"] is True
+    assert body["tools"][2]["strict"] is False

@@ -12,9 +12,11 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from raven.agent.loop.main import AgentLoop
+from raven.config.schema import ThirdPartyCliSubagentConfig
 from raven.context_engine.history.markers import HISTORY_COMPACTED_META
 from raven.contracts.assembled import AssembledContext
 from raven.contracts.tool import Tool
@@ -177,7 +179,7 @@ def test_a_live_switch_does_not_move_the_array_and_the_next_turn_says_why(tmp_pa
     assert "Tool 'grep': currently unavailable" in _text(provider.messages[1][-1])
 
 
-def test_a_compaction_schedules_the_next_turns_refresh(tmp_path: Path, monkeypatch) -> None:
+def test_a_compaction_refreshes_the_tool_and_agent_baselines_together(tmp_path: Path, monkeypatch) -> None:
     cfg = tmp_path / "config.json"
     cfg.write_text(json.dumps({"tools": {}}), encoding="utf-8")
     monkeypatch.setattr("raven.home._current_config_path", cfg)
@@ -186,8 +188,11 @@ def test_a_compaction_schedules_the_next_turns_refresh(tmp_path: Path, monkeypat
 
     asyncio.run(loop.run_turn(_request(), _nowhere, lambda: [], stream=False))
     loop.tools.register(_LateTool())
+    loop.apply_agents([ThirdPartyCliSubagentConfig(name="Scribe", command="unused", owns="owns decks.")])
     asyncio.run(loop.run_turn(_request(), _nowhere, lambda: [], stream=False))
     assert "late_tool" not in _names(provider.tools[1]), "an ordinary turn keeps the captured array"
+    assert "`Scribe` owns decks." not in _text(provider.messages[1][0])
+    assert '"added": ["Scribe"]' in _text(provider.messages[1][-1])
 
     real = loop.harness.memory.assemble
     compacting = {"on": True}
@@ -204,9 +209,11 @@ def test_a_compaction_schedules_the_next_turns_refresh(tmp_path: Path, monkeypat
     assert "late_tool" not in _names(provider.tools[2]), (
         "the compaction turn stays coherent: array, notices and system prompt are the same snapshot"
     )
+    assert "`Scribe` owns decks." not in _text(provider.messages[2][0])
 
     asyncio.run(loop.run_turn(_request(), _nowhere, lambda: [], stream=False))
     assert "late_tool" in _names(provider.tools[3]), "the next assembly recaptures the array"
+    assert "`Scribe` owns decks." in _text(provider.messages[3][0])
 
 
 def test_deleting_a_session_releases_its_frozen_array(tmp_path: Path) -> None:
@@ -224,3 +231,147 @@ def test_deleting_a_session_releases_its_frozen_array(tmp_path: Path) -> None:
 
     with loop.tools.session_scope_for("test:c1"):
         assert "late_tool" in {d["function"]["name"] for d in loop.tools.get_definitions()}
+
+
+def test_a_recovered_compaction_refreshes_the_array_exactly_once(tmp_path: Path, monkeypatch) -> None:
+    """A compaction committed without its turn row recaptures at the next bind
+    only. The synthetic durable id must not become the stored revision: the
+    following bind reads the recorded refresh id again, and flipping back to
+    it would recapture a second time."""
+    loop = _loop(tmp_path)
+    generation = {"value": 3}
+
+    class _Builder:
+        def prompt_generation(self, session_key: str, revision: Any, count: int) -> int:
+            return generation["value"]
+
+    monkeypatch.setattr(loop, "context_engine", SimpleNamespace(_builders=[_Builder()]))
+
+    class _NamedTool(Tool):
+        def __init__(self, tool_name: str) -> None:
+            self._tool_name = tool_name
+
+        @property
+        def name(self) -> str:
+            return self._tool_name
+
+        @property
+        def description(self) -> str:
+            return "registered mid-test"
+
+        @property
+        def parameters(self) -> dict[str, Any]:
+            return {"type": "object", "properties": {}}
+
+        async def execute(self, **kwargs: Any) -> str:
+            return "ran"
+
+    def names() -> set[str]:
+        with loop.tools.session_scope_for("s"):
+            return {d["function"]["name"] for d in loop.tools.get_definitions()}
+
+    log_id = "log1"
+    saved = [
+        {
+            "role": "user",
+            "content": "first",
+            "_prompt_baseline": {"log_id": log_id, "refresh": "uuid_old", "generation": 3},
+        },
+        {"role": "assistant", "content": "answer"},
+    ]
+    loop._bind_session_log("s", log_id, saved, object())
+    assert "late_tool" not in names()
+
+    loop.tools.register(_NamedTool("late_tool"))
+    generation["value"] = 5
+    loop._bind_session_log("s", log_id, saved, object())
+    assert "late_tool" in names(), "the recovered compaction recaptures at this bind"
+
+    loop.tools.register(_NamedTool("later_tool"))
+    recovered = saved + [
+        {"role": "assistant", "content": "answer"},
+        {
+            "role": "user",
+            "content": "after compaction",
+            "_prompt_baseline": {
+                "log_id": log_id,
+                "generation": 5,
+                "snapshots": {"agent_roster": {"agents": {}, "generation": 5}},
+            },
+        },
+    ]
+    loop._bind_session_log("s", log_id, recovered, object())
+    assert "later_tool" not in names(), "the turn after recovery keeps the recaptured array"
+
+
+def test_a_recovered_compaction_in_a_new_scope_refreshes_the_array(tmp_path: Path, monkeypatch) -> None:
+    """Durable generations are scoped to the session revision. An undo starts
+    a new scope whose first compaction is generation 1 again, so a baseline
+    recorded at generation 1 in the old scope must not read as recovered."""
+    from raven.contracts.context import SessionRevision
+
+    loop = _loop(tmp_path)
+
+    class _Builder:
+        def prompt_generation(self, session_key: str, revision: Any, count: int) -> int:
+            return 1
+
+    monkeypatch.setattr(loop, "context_engine", SimpleNamespace(_builders=[_Builder()]))
+
+    class _NamedTool(Tool):
+        def __init__(self, tool_name: str) -> None:
+            self._tool_name = tool_name
+
+        @property
+        def name(self) -> str:
+            return self._tool_name
+
+        @property
+        def description(self) -> str:
+            return "registered mid-test"
+
+        @property
+        def parameters(self) -> dict[str, Any]:
+            return {"type": "object", "properties": {}}
+
+        async def execute(self, **kwargs: Any) -> str:
+            return "ran"
+
+    def names() -> set[str]:
+        with loop.tools.session_scope_for("s"):
+            return {d["function"]["name"] for d in loop.tools.get_definitions()}
+
+    log_id = "a" * 32
+    before_undo = SessionRevision(log_id, 0)
+    after_undo = SessionRevision(log_id, 1)
+    saved = [
+        {
+            "role": "user",
+            "content": "first",
+            "_prompt_baseline": {
+                "log_id": log_id,
+                "refresh": "uuid_old",
+                "generation": 1,
+                "scope": before_undo.scope,
+            },
+        },
+        {"role": "assistant", "content": "answer"},
+    ]
+    loop._bind_session_log("s", log_id, saved, before_undo)
+    assert "late_tool" not in names()
+
+    loop.tools.register(_NamedTool("late_tool"))
+    loop._bind_session_log("s", log_id, saved, after_undo)
+    assert "late_tool" in names(), "the new scope's generation 1 is a recovery the old scope never recorded"
+
+    loop.tools.register(_NamedTool("later_tool"))
+    recovered = saved + [
+        {"role": "assistant", "content": "answer"},
+        {
+            "role": "user",
+            "content": "after compaction",
+            "_prompt_baseline": {"log_id": log_id, "generation": 1, "scope": after_undo.scope},
+        },
+    ]
+    loop._bind_session_log("s", log_id, recovered, after_undo)
+    assert "later_tool" not in names(), "a baseline recorded in this scope is not refreshed again"

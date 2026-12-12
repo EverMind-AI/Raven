@@ -40,7 +40,13 @@
 .ob-langbtn[aria-expanded="true"] .ob-langch { transform: rotate(180deg); }
 .ob-langmenu { position: absolute; top: calc(100% + 6px); right: 0; z-index: 5; min-width: 132px; padding: 4px;
   border-radius: 10px; background: var(--paper); border: 1px solid var(--line);
-  box-shadow: 0 1px 2px rgba(0,0,0,.06), 0 10px 24px -12px rgba(0,0,0,.2), 0 24px 56px -22px rgba(0,0,0,.3); }
+  box-shadow: 0 1px 2px rgba(0,0,0,.06), 0 10px 24px -12px rgba(0,0,0,.2), 0 24px 56px -22px rgba(0,0,0,.3);
+  /* Under the language button and right-aligned to it, so it opens downward
+     from its own top right corner. Mounted on open, so the entrance is a
+     keyframe. */
+  transform-origin: 100% 0; animation: ob-langmenu-in var(--enter-slow) var(--ease-bounce) both; }
+@keyframes ob-langmenu-in { from { opacity: 0; transform: translateY(calc(-1 * var(--offset))) scale(var(--squash-across), var(--squash)); } }
+@media (prefers-reduced-motion: reduce) { .ob-langmenu { animation: none; } }
 .ob-langopt { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; font: inherit;
   font-size: 13px; text-align: left; border: 0; border-radius: 7px; background: none; color: var(--text);
   padding: 6px 9px; cursor: pointer; }

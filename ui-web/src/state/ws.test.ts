@@ -248,6 +248,16 @@ describe('a different session', () => {
     ws.reset()
     expect(resets).toEqual(['workspace', 'desk', 'subagents', 'tasks'])
   })
+
+  /* The key is how a registered domain tells a same-conversation reopen from a
+     real switch: the tasks panel marks the conversation being left from it, and
+     a forward that dropped it is the deadlock the board fix closed. */
+  it('hands a registered reset the conversation being opened', () => {
+    const probe = vi.fn()
+    ws.onReset('probe', probe)
+    ws.reset('s2')
+    expect(probe).toHaveBeenCalledWith('s2')
+  })
 })
 
 describe('whether a tool event is worth a redraw', () => {

@@ -119,7 +119,7 @@ function AttChip({ a, i }: { a: Attachment; i: number }): ReactElement {
       <div className={'att img' + (a.uploading ? ' up' : '')}>
         {/* the square crops the image, so a click has to be able to show all of it */}
         <img src={a.url as string} alt={a.name} title={tip}
-          onClick={() => lightbox.open(a.url as string, a.name)} />
+          onClick={(e) => lightbox.open(a.url as string, a.name, { x: e.clientX, y: e.clientY })} />
         {rm}
       </div>
     )

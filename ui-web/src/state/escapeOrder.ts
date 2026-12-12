@@ -32,11 +32,13 @@ import * as detail from './detail'
 import * as find from './find'
 import { close as closeImage, isOpen as imageOpen } from './lightbox'
 import * as mentions from './mentions'
+import * as menu from './menu'
 import * as navfly from './navfly'
 import * as page from './page'
 import { byEscape } from './pages'
 import * as perm from './perm'
 import * as plus from './plus'
+import * as rail from './rail'
 import * as settingsDialog from './settings'
 import { ds } from './sources'
 import * as workdir from './workdir'
@@ -76,14 +78,14 @@ const CLOSERS: Record<PageId, () => void> = {
      file that scripts/gates/import-direction.test.mjs refuses -- rightly: a
      page with nothing to tear down has no verb of its own to call. */
   knowledgePage: () => page.show(null),
+  memoryPage: () => page.show(null),
   tasksBoardPage: () => page.show(null),
 }
 
-/* The five layers Escape reaches before any page. Two of them are raised from
-   inside the settings dialog now -- the shared drawer -- which is why it
-   stands above it: the dialog's own layer is in BELOW, so one Escape takes
-   back what a section raised and a second takes back the dialog. */
+/* A settings section can raise the shared detail drawer. Escape dismisses
+   the drawer before returning to the settings dialog. */
 const ABOVE: readonly EscapeLayer[] = [
+  { id: '#menu', isOpen: flagged('menu'), close: () => menu.close(true) },
   { id: '.lightbox', isOpen: imageOpen, close: closeImage },
   /* Over every other dialog: the reader raised it to find something, and the
      first Escape should give back what they raised. */
@@ -93,11 +95,13 @@ const ABOVE: readonly EscapeLayer[] = [
      over the details pane it covers. Its own close button is the cancel. */
   { id: '#exportVeil', isOpen: flagged('exportVeil'), close: cancels('exportClose') },
   { id: '#detail', isOpen: flagged('detail'), close: detail.close },
+  { id: 'setIsOpen()', isOpen: settingsDialog.isOpen, close: settingsDialog.close },
   /* The rail's More group: a popover standing over the content. It comes before
      the pages because it is over them -- --z-rail-fly 25 against --z-page 24 --
      and a reader who opened a popover over a page means to take it back
      first. */
   { id: '#chrome-navfly', isOpen: flagged('chrome-navfly'), close: () => navfly.close() },
+  { id: 'railOverlay', isOpen: () => rail.get() && !rail.stands(), close: () => rail.set(false) },
 ]
 
 /* The desk's own retreat -- fullscreen, then the picked node, then the open
@@ -136,11 +140,8 @@ export function _resetForTests(): void {
   trajectoryLayer = null
 }
 
-/* And what lies beneath every page: the settings dialog, which is a flag rather
-   than an element, the desk's own retreat, the composer bar's three popovers,
-   and the running turn. */
+/* The desk and composer layers sit beneath every module page. */
 const BELOW: readonly EscapeLayer[] = [
-  { id: 'setIsOpen()', isOpen: settingsDialog.isOpen, close: settingsDialog.close },
   {
     id: 'desk.escapeOpen()',
     isOpen: () => deskLayer?.isOpen() ?? false,
@@ -170,7 +171,7 @@ const BELOW: readonly EscapeLayer[] = [
   { id: 'turn.busy()', isOpen: turnBusy, close: () => ds('composer').stop() },
 ]
 
-/** The eighteen, in the order Escape reaches them. */
+/** The layers in the order Escape reaches them. */
 export const ESCAPE_ORDER: readonly EscapeLayer[] = [
   ...ABOVE,
   ...byEscape().map((page) => ({

@@ -1,8 +1,7 @@
-"""SandboxExecutor backed by an NVIDIA OpenShell sandbox on a local gateway (Docker driver).
+"""Shared lifecycle and execution for sandboxes on a local OpenShell gateway.
 
-One executor owns one sandbox. The workspace and any extra volumes are bind
-mounted into it, its filesystem and network reach come from a policy built
-here, and every command reaches it through the gateway's exec API.
+One executor owns one sandbox. The driver grants access to the workspace and
+extra volumes, and commands reach the sandbox through the gateway's exec API.
 
 Every call into the OpenShell SDK sits behind ``OpenShellControlPlane`` so the
 executor can be exercised without a gateway, and so an SDK change touches one
@@ -179,6 +178,14 @@ class OpenShellControlPlane(Protocol):
     def draft_chunks(self, name: str) -> list[DraftChunk]: ...
 
     def approve_chunk(self, name: str, chunk_id: str, review_token: str) -> int: ...
+
+
+@dataclass(frozen=True)
+class _SandboxLaunch:
+    image: str
+    policy: dict
+    driver_config: dict
+    resources: dict
 
 
 def sandbox_policy(
@@ -383,8 +390,11 @@ class OpenShellExecutor(SandboxExecutor):
 
     def _plane(self) -> OpenShellControlPlane:
         if self._control_plane is None:
-            self._control_plane = SDKControlPlane(gateway=self._gateway, workspace=self._gateway_workspace)
+            self._control_plane = self._connect()
         return self._control_plane
+
+    def _connect(self) -> SDKControlPlane:
+        return SDKControlPlane(gateway=self._gateway, workspace=self._gateway_workspace)
 
     async def start(self) -> None:
         async with self._start_lock:
@@ -403,21 +413,15 @@ class OpenShellExecutor(SandboxExecutor):
             await self._reap_orphans(plane)
             name = f"rv{secrets.token_hex(6)}"
             network_policies = self._network_source()
-            policy = sandbox_policy(
-                network_policies=network_policies,
-                mounts=self._mounts.mounts(),
-                uid=_host_uid(),
-                gid=_host_gid(),
-                read_only_paths=self._read_only_paths,
-            )
+            launch = self._launch(network_policies)
             try:
                 await asyncio.to_thread(
                     plane.create,
                     name=name,
-                    image=self._image,
-                    policy=policy,
-                    driver_config=self._driver_config(),
-                    resources={"limits": {"cpu": str(self._cpus), "memory": f"{self._memory_mib}Mi"}},
+                    image=launch.image,
+                    policy=launch.policy,
+                    driver_config=launch.driver_config,
+                    resources=launch.resources,
                     labels={_OWNER_LABEL: _owner_digest(), _PID_LABEL: str(os.getpid())},
                 )
             except BaseException:
@@ -434,8 +438,7 @@ class OpenShellExecutor(SandboxExecutor):
                 "  - Check the gateway: openshell status\n"
                 "  - The gateway must run as a single replica; raven addresses the replica its "
                 "client is bound to\n"
-                "  - The host needs Linux 6.2+ (Landlock ABI 3) and Docker 28+, with the gateway "
-                "allowing bind mounts (enable_bind_mounts = true)"
+                f"  - {self._gateway_requirements()}"
             ) from exc
         try:
             try:
@@ -451,7 +454,14 @@ class OpenShellExecutor(SandboxExecutor):
         self._last_source = network_policies
         # A version the previous sandbox left unloaded is not this one's.
         self._pending = None
-        logger.info("OpenShell sandbox %s started (image=%s)", name, self._image)
+        logger.info("OpenShell sandbox %s started (image=%s)", name, launch.image)
+
+    @staticmethod
+    def _gateway_requirements() -> str:
+        return (
+            "The host needs Linux 6.2+ (Landlock ABI 3) and Docker 28+, with the gateway "
+            "allowing bind mounts (enable_bind_mounts = true)"
+        )
 
     def _not_ready_advice(self, name: str, exc: Exception) -> str:
         advice = f"OpenShell sandbox {name} did not become ready: {exc}"
@@ -464,21 +474,26 @@ class OpenShellExecutor(SandboxExecutor):
             )
         return advice
 
-    async def _verify(self, plane: OpenShellControlPlane, name: str) -> None:
-        probe = f"if test -w {WORKSPACE_MOUNT}; then echo ok; else id -u; echo not-writable; fi"
+    async def _startup_probe(
+        self, plane: OpenShellControlPlane, name: str, argv: list[str], workdir: str
+    ) -> ExecResult:
         try:
             stream = await asyncio.to_thread(
-                plane.exec, name, ["sh", "-c", probe], workdir="/", env={}, timeout_seconds=self._verify_timeout
+                plane.exec, name, argv, workdir=workdir, env={}, timeout_seconds=self._verify_timeout
             )
         except Exception as exc:
             raise SandboxInitError(f"OpenShell sandbox {name} could not run its startup check: {exc}") from exc
         try:
-            result = await asyncio.wait_for(asyncio.to_thread(_drain, stream), self._verify_timeout)
+            return await asyncio.wait_for(asyncio.to_thread(_drain, stream), self._verify_timeout)
         except asyncio.TimeoutError as exc:
             stream.cancel()
             raise SandboxInitError(f"OpenShell sandbox {name} did not answer within {self._verify_timeout}s") from exc
         except Exception as exc:
             raise SandboxInitError(f"OpenShell sandbox {name} broke off its startup check: {exc}") from exc
+
+    async def _verify(self, plane: OpenShellControlPlane, name: str) -> None:
+        probe = f"if test -w {WORKSPACE_MOUNT}; then echo ok; else id -u; echo not-writable; fi"
+        result = await self._startup_probe(plane, name, self._command_argv(probe), "/")
         lines = result.stdout.split()
         if lines == ["ok"]:
             return
@@ -524,12 +539,32 @@ class OpenShellExecutor(SandboxExecutor):
                 logger.info("Deleting OpenShell sandbox %s left by exited process %s", name, pid)
                 _spawn_delete(plane, name)
 
-    def _driver_config(self) -> dict:
-        mounts = [
+    def _launch(self, network_policies: dict[str, dict]) -> _SandboxLaunch:
+        mounts = self._mounts.mounts()
+        policy = sandbox_policy(
+            network_policies=network_policies,
+            mounts=mounts,
+            uid=_host_uid(),
+            gid=_host_gid(),
+            read_only_paths=self._read_only_paths,
+        )
+        bind_mounts = [
             {"type": "bind", "source": host, "target": guest, "read_only": read_only}
-            for host, guest, read_only in self._mounts.mounts()
+            for host, guest, read_only in mounts
         ]
-        return {"docker": {"mounts": mounts}}
+        return _SandboxLaunch(
+            image=self._image,
+            policy=policy,
+            driver_config={"docker": {"mounts": bind_mounts}},
+            resources={"limits": {"cpu": str(self._cpus), "memory": f"{self._memory_mib}Mi"}},
+        )
+
+    @staticmethod
+    def _gateway_network_rules(rules: dict[str, dict]) -> dict[str, dict]:
+        return rules
+
+    def _command_argv(self, command: str) -> list[str]:
+        return ["sh", "-c", command]
 
     async def _running(self) -> tuple[OpenShellControlPlane, str]:
         await self.start()
@@ -674,7 +709,7 @@ class OpenShellExecutor(SandboxExecutor):
         narrowing = remove or (self._pending is not None and self._pending[1] == "narrower")
         failed = "narrower" if narrowing else "behind"
         try:
-            version = await asyncio.to_thread(plane.merge_rules, name, add, remove)
+            version = await asyncio.to_thread(plane.merge_rules, name, self._gateway_network_rules(add), remove)
         except Exception as exc:  # noqa: BLE001 - retried before the next command
             logger.warning("Could not update the network policy of OpenShell sandbox %s: %s", name, exc)
             return failed
@@ -759,7 +794,7 @@ class OpenShellExecutor(SandboxExecutor):
         stream = await asyncio.to_thread(
             plane.exec,
             name,
-            ["sh", "-c", command],
+            self._command_argv(command),
             workdir=self._mounts.translate_cwd(cwd),
             env=dict(env or {}),
             timeout_seconds=effective or None,
@@ -927,18 +962,50 @@ class OpenShellExecutor(SandboxExecutor):
             _release_plane(plane)
 
 
+# The gateway's ``SandboxPolicy`` gained a ``ui`` field the pinned Python SDK's
+# ``sandbox.proto`` predates. MXC's Win32k lockdown otherwise kills console
+# processes at DLL init, so the Windows launch names the policy and it is
+# encoded below as the unknown field the gateway still decodes.
+_UI_POLICY_FIELD = 7
+_UI_CLIPBOARD_ACCESS = {"none": 1, "read": 2, "write": 3, "all": 4}
+
+
+def _ui_policy_bytes(ui: dict) -> bytes:
+    """Encode ``SandboxPolicy.ui`` (the gateway's ``UiPolicy``) as protobuf."""
+    payload = b""
+    if ui.get("allow_graphical_ui"):
+        payload += b"\x08\x01"
+    clipboard = _UI_CLIPBOARD_ACCESS.get(ui.get("clipboard", "none"))
+    if clipboard is None:
+        raise SandboxInitError(f"Unknown OpenShell UI clipboard policy: {ui.get('clipboard')!r}")
+    payload += bytes((0x10, clipboard))
+    if ui.get("allow_input_injection"):
+        payload += b"\x18\x01"
+    if len(payload) > 0x7F:
+        raise SandboxInitError("The OpenShell UI policy is too large to encode.")
+    return bytes(((_UI_POLICY_FIELD << 3) | 2, len(payload))) + payload
+
+
 def build_sandbox_spec(*, image: str, policy: dict, driver_config: dict, resources: dict) -> Any:
     """The ``SandboxSpec`` proto for one sandbox; ``ParseDict`` fills the Struct-typed fields from dicts."""
     from google.protobuf.json_format import ParseDict
     from openshell._proto import openshell_pb2
 
-    return ParseDict(
+    policy = dict(policy)
+    ui = policy.pop("ui", None)
+    spec = ParseDict(
         {
             "template": {"image": image, "driver_config": driver_config, "resources": resources},
             "policy": policy,
         },
         openshell_pb2.SandboxSpec(),
     )
+    if ui:
+        spec.policy.ParseFromString(spec.policy.SerializeToString() + _ui_policy_bytes(ui))
+    if mxc := driver_config.get("mxc"):
+        # An omitted command makes the gateway request a login TTY.
+        spec.command.extend(mxc["command"])
+    return spec
 
 
 class _GrpcStream:
@@ -975,15 +1042,25 @@ class _GrpcStream:
 class SDKControlPlane:
     """``OpenShellControlPlane`` over the ``openshell`` Python SDK and the CLI's registered gateway."""
 
-    def __init__(self, *, gateway: str | None, workspace: str) -> None:
-        try:
-            from openshell import SandboxClient
-        except ImportError as exc:
-            raise SandboxInitError(
-                "The OpenShell SDK is not installed in this raven's environment. "
-                "Install the sandbox extra, then register a gateway with the openshell CLI."
-            ) from exc
-        self._client = SandboxClient.from_active_cluster(cluster=gateway)
+    def __init__(self, *, gateway: str | None, workspace: str, client: Any = None) -> None:
+        if client is None:
+            try:
+                from openshell import SandboxClient
+                from openshell.sandbox import _resolve_active_cluster
+            except ImportError as exc:
+                raise SandboxInitError(
+                    "The OpenShell SDK is not installed in this raven's environment. "
+                    "Install the sandbox extra, then register a gateway with the openshell CLI."
+                ) from exc
+            from raven.sandbox.openshell_windows_runtime import MANAGED_GATEWAY
+
+            gateway = gateway or _resolve_active_cluster()
+            if gateway == MANAGED_GATEWAY:
+                raise SandboxInitError(
+                    f"This sandbox requires a Docker gateway. {MANAGED_GATEWAY} is a Windows MXC gateway."
+                )
+            client = SandboxClient.from_active_cluster(cluster=gateway)
+        self._client = client
         self._workspace = workspace
 
     def close(self) -> None:

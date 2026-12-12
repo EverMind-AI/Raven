@@ -5,6 +5,10 @@ export interface UrlRow {
 }
 
 export interface BrowserTabRow {
+  /* Stays with the page when a tab below it closes and the index moves, so a
+     same-url neighbour taking the active slot is still a different tab. Older
+     servers send none. */
+  id?: number
   index: number
   url: string
   title?: string
@@ -24,6 +28,7 @@ export interface FrameHead {
 /* What browser.* calls answer. Every field is optional because the surface
    grew over several server generations, and absence means "no news". */
 export interface BrowserReply {
+  ok?: boolean
   available?: boolean
   reason?: string
   error?: string

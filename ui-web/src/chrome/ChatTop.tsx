@@ -52,7 +52,7 @@ import { t } from '../i18n/t'
 import { readingImported } from '../lib/imported'
 import { servesBugReport } from '../rpc/capabilities'
 import * as lang from '../state/lang'
-import { show as showMenu } from '../state/menu'
+import { toggleAnchored } from '../state/menu'
 import { Banner } from './Banner'
 import { WorkdirTag } from './WorkdirTag'
 
@@ -122,19 +122,20 @@ function MoreButton(): JSX.Element {
       className="ghost-ic tipdn"
       id="moreBtn"
       aria-haspopup="menu"
+      aria-expanded="false"
       data-tip={lang.attr('gui.export.more')}
       aria-label={lang.attr('gui.export.more')}
       disabled={!offered}
       onClick={(e) => {
         if (!offered || key === null) return
         e.stopPropagation()
-        const r = e.currentTarget.getBoundingClientRect()
-        showMenu(r.left, r.bottom + 4, [
+        const trigger = e.currentTarget
+        toggleAnchored(trigger, [
           { label: t('gui.export.menu_export'), fn: () => exportWizard.open('export', key) },
           ...(servesBugReport()
             ? [{ label: t('gui.export.menu_report'), fn: () => exportWizard.open('report', key) }]
             : []),
-        ])
+        ], trigger.parentElement ?? trigger)
       }}
     >
       <Icon icon={MoreVerticalIcon} size={15} stroke={1.8} />
@@ -235,6 +236,7 @@ export function ChatTop(): JSX.Element {
         <Header />
       </div>
       <div className="scroll" id="scroll" data-parked={parked ? '' : undefined}><Scroll /></div>
+      {parked ? null : <Banner floating />}
       {/* The trajectory island's box, handed over empty (features/trajectory/manifest.ts). */}
       <div id="trajHost" hidden={!parked} />
       {/* The other end of the quick-jump pair: the last question above what the

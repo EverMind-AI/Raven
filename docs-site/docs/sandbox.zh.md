@@ -1,8 +1,8 @@
 # 沙箱
 
-启用沙箱后，Shell 命令和 stdio MCP 服务进程会在 NVIDIA OpenShell 沙箱中运行，不再直接在宿主机上执行。
-每个沙箱是一个容器，它能访问哪些文件、以什么身份运行、能连哪些网络，由内核（Landlock 和 seccomp）
-和容器外的 OpenShell supervisor 强制执行。挂载目录（包括共享工作区）仍按配置的权限开放。
+启用沙箱后，Shell 命令和 stdio MCP 服务进程会在 NVIDIA OpenShell 沙箱中运行。
+Linux 和 macOS 使用带 Landlock 和 seccomp 的 Docker。
+OpenShell supervisor 应用网络策略，沙箱按配置访问工作区和额外授权的目录。
 
 Raven 通过本机的 OpenShell gateway 创建和删除沙箱，自己不再运行虚拟机。
 
@@ -26,7 +26,7 @@ uv pip install --python /path/to/raven/python 'openshell>=0.1.8,<0.2'
 
 这个可选依赖锁定 `openshell>=0.1.8,<0.2`。SDK 和 gateway 同步发布，请让两者保持在同一个小版本。
 
-### 1.2 gateway { #12-the-gateway }
+### 1.2 Docker gateway（Linux、macOS、WSL2） { #12-docker-gateway-linux-macos-wsl2 }
 
 用官方安装脚本安装 OpenShell 0.1.8，并锁定到发布标签。首次启动前先关闭遥测，打包版 gateway 会读取
 `~/.config/openshell/gateway.env`：
@@ -74,6 +74,49 @@ openshell status                                  # 应显示：Status: Connecte
 supervisor_network_mode = "bridge"
 grpc_endpoint = "https://host.docker.internal:17670"
 ```
+
+### 1.3 原生 Windows 支持情况 { #windows-gateway }
+
+本版本的原生 Windows 暂不支持 OpenShell 沙箱。OpenShell 0.1.9 的 Windows supervisor
+可以创建和删除 MXC 进程容器，但缺少执行命令和启动 stdio MCP 服务所需的中继。在
+`raven onboard` 选择 **本机直接运行**。需要沙箱隔离时，可以在 WSL2 中运行 Raven，
+并使用同样的 Linux gateway 要求。
+
+原生 Windows 上的现有配置如果指定了 OpenShell，Raven 会在启动时报告该后端不可用。
+要切换到本机执行，请在 onboarding 中明确选择，或把 `tools.sandbox.backend` 设为 `"none"`。
+
+设计引擎的隔离渲染需要 Linux 或 WSL2 中的 Docker gateway，托管 Windows MXC gateway
+无法运行其工作镜像。
+
+如果试用过实验性安装器，运行时目录为 `%LOCALAPPDATA%\Raven\OpenShell`。
+安装后的可执行文件约占 165 MiB。需要回收空间时，先在 `raven onboard` 选择
+**本机直接运行**，或者把 `tools.sandbox.backend` 设为 `"none"`，然后只停止托管
+gateway 并删除它的目录：
+
+```powershell
+Get-CimInstance Win32_Process -Filter "Name = 'openshell-gateway.exe'" |
+  Where-Object { $_.ExecutablePath -like "$env:LOCALAPPDATA\Raven\OpenShell\*" } |
+  ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+Remove-Item -LiteralPath "$env:LOCALAPPDATA\Raven\OpenShell" -Recurse -Force
+```
+
+实验性 MXC 执行器使用 BusyBox `sh`。支持原生 Windows 命令语法需要兼容的命令中继。
+MXC 按原生 Windows 路径授权。`extraVolumes` 使用配置中的宿主路径和访问模式，
+`image`、`cpus` 和 `memoryMib` 适用于 Docker。MXC 通过代理应用网络规则，
+沙箱里的命令也可以直接访问宿主机的回环服务，即便网络策略为 `closed`。详见
+上游 Windows 限制：
+`https://github.com/ai-openshell/openshell/blob/7e4e113e3249238b61db71947c4b79b2d7a247e3/WINDOWS.md#runtime-and-current-limits`。
+
+#### Windows MXC 开发测试用网关 { #bring-your-own-windows-gateway }
+
+以下步骤用于按需运行 MXC 集成测试。手动安装时，从 OpenShell 0.1.9 Windows release
+（`https://github.com/ai-openshell/openshell/releases/tag/v0.1.9`）安装对应架构的四个 NVIDIA
+签名可执行文件，并使用 Microsoft MXC SDK
+（`https://www.npmjs.com/package/@microsoft/mxc-sdk`）1.0.1 或更新版本中的
+`wxc-exec.exe`。把可信的 busybox-w32
+（`https://frippery.org/busybox/`）绝对路径写入 `OPENSHELL_BUSYBOX`，然后按照英文页的
+证书生成、gateway TOML、启动和注册步骤完成配置：
+`https://evermind-ai.github.io/Raven/sandbox/#bring-your-own-windows-gateway`。
 
 ## 2. 配置 { #2-configuration }
 
@@ -198,10 +241,10 @@ OpenShell 拒绝所有没有规则放行的出网，并按每个连接所访问�
 域名：包仓库（`pypi.org`、`npmjs.org`、`crates.io`、`rubygems.org` 等）、代码托管（`github.com`、
 `gitlab.com` 等）、容器镜像仓库（`docker.io`、`ghcr.io` 等）和模型 API。其他两段域名（例如
 `example.com`）会被拦下，直到有规则或授权放行它。OpenShell 没有放行任意域名的规则
-（NVIDIA/OpenShell#3856），这是它目前支持的最接近“全部放行”的设置。`closed` 只放行规则允许的。
+（NVIDIA/OpenShell#3856），这是它目前支持的最接近“全部放行”的设置。对于经代理的流量，`closed` 只放行规则允许的连接。
 
-这些规则转发 TLS 时不解密，所以出网速度不受影响。无论策略如何，OpenShell 始终禁止访问回环地址、
-链路本地地址和云元数据地址 `169.254.169.254`。
+这些规则转发 TLS 时不解密，所以出网速度不受影响。无论策略如何，OpenShell 的 Docker 驱动始终禁止访问回环地址、
+链路本地地址和云元数据地址 `169.254.169.254`。MXC 的行为见 [Windows 网关](#windows-gateway)。
 
 Raven 自己的网页工具在宿主机上运行，不受此策略影响。策略作用于沙箱里的命令（`pip`、`npm`、
 `git`、`curl`）和 stdio MCP 服务。
@@ -294,7 +337,9 @@ uv run --frozen --all-extras pytest tests/integration/test_openshell_sandbox_rea
 |----------|---------|
 | Linux x86_64 / arm64 | 内核 6.2 或更新，且启用 Landlock ABI 3；Docker 28 或更新 |
 | macOS Apple Silicon | Docker Desktop，或按 1.2 节设置的 colima |
-| Windows | 不支持；在 Windows 上 `sandbox` 可选依赖不会安装任何东西 |
+| 原生 Windows | 本机直接运行。参见 [Windows 支持情况](#windows-gateway) |
+
+在 WSL2 中运行的 Raven 使用 Linux Docker 路径，需满足表中的 Linux 要求。
 
 在 Linux 主机上检查：
 
@@ -305,5 +350,5 @@ python3 -c "import ctypes;print(ctypes.CDLL(None,use_errno=True).syscall(444,Non
 docker version --format '{{.Server.Version}}'
 ```
 
-容器沿用宿主机的内核，所以运行在旧内核宿主上的容器里的 Raven 同样用不了沙箱。gateway 必须和 Raven
-运行在同一台机器上，因为工作区是按宿主路径 bind mount 的。
+Linux 容器沿用宿主机的内核，因此容器里的 Raven 同样要求宿主内核满足版本条件。
+gateway 和 Raven 共享宿主工作区，必须运行在同一台机器上。

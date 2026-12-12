@@ -270,20 +270,22 @@ const LEGACY_LOCAL = {
   importSync: 0,
   imported: 0,
   installed: 0,
-  /* Down from 14 with the memory section: the page's hero, its own list and
+  /* Down from 14 with the memory page: the page's hero, its own list and
      row classes and the shared drawer's head went with the two-pane frame
      (src/components/TwoPane.tsx owns those names now), and 8 to 7 when its
      failure moved from an inline `.errline-lite` into the frame's own empty
      state. Down to 5 with the scores: the detail's meters went, and with them
      `.mmeter` and the `.meta` wrapper they were written in -- the strip that
-     replaces them carries the `mem` prefix. */
-  memory: 5,
+     replaces them carries the `mem` prefix. Down to 4 when the kind switch
+     moved into the page's banner: `.mstat` went, and the banner's counts are
+     `.memkpi`. */
+  memory: 4,
   /* `.empty` and the row's `.ct`, `.nm`, `.tick`: the picker's own list
      vocabulary, shared with the popovers beside it. */
   model: 4,
   onboard: 0,
   /* Down one: an empty group is its heading alone, so `.grp-empty` is gone. */
-  rail: 9,
+  rail: 8,
   settings: 0,
   skillsTools: 0,
   /* Up one the same way: `.chev` was shared with the schedules island's run
@@ -386,14 +388,18 @@ const LEGACY_CHROME = {
      tally. */
   /* Down three with the search row: `.find`, `.ic` and `.clr` left with it,
      and the dialog that replaced it writes `chrome-find-*`. */
-  chrome: 89,
+  chrome: 88,
   components: 36,
+  /* A new root with no history: every class the dev panel writes carries its
+     prefix, so there is nothing to pay down. */
+  dev: 0,
 }
 
 const LEGACY_CHROME_EXPR = {
   /* Up from 1 for `.hot`, `.risk`, `.rule` and `.warm`: four names written
      inside a `${...}` hole, which the expression reader used to skip over.
      Down one when `.rule` left with the approval sheet's prefix editor. */
+  dev: 0,
   chrome: 3,
   /* Up from 8 by the same deletion: `.led`, written from inside an expression
      in SetupRow.tsx and SetupSheet.tsx, was shared with the old settings page
@@ -433,6 +439,7 @@ const UNSTYLED = {
      tests cover. */
   chrome: ['newrun', 'tipdn'],
   components: [],
+  dev: [],
 }
 
 // Which LEGACY_SHARED rows each namespace borrows, by name. A name on one of
@@ -457,6 +464,7 @@ const LEGACY_BORROWED = {
     'btn', 'cmd', 'foot', 'ghost-ic', 'hd', 'lb', 'n', 'tipdn',
   ],
   components: ['a', 'cap', 'hd', 'key', 'n', 'skel'],
+  dev: [],
 }
 
 const domains = readdirSync(join(src, 'features'))
@@ -832,6 +840,15 @@ const NAMESPACES = [
     reach: 'src/components/**',
     files: sources(join(src, 'components')),
     prefix: (file) => kebab(file),
+  },
+  /* The dev-only motion tuning panel. Not a product surface: main.tsx reaches it
+     through an import guarded by `import.meta.env.PROD`, so nothing here ships.
+     Its classes are prefixed `mtune-` and live in page.css beside the frame's. */
+  {
+    name: 'dev',
+    reach: 'src/dev/**',
+    files: sources(join(src, 'dev')),
+    prefix: () => 'mtune',
   },
 ]
 

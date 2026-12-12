@@ -470,6 +470,19 @@ export function createTasks(env: FixtureEnv): TasksFixture {
     groups: [groupOf('g_d0', bySession.get('d') ?? [], 'Started the reindex', 'Cut off by a restart; ready to run again', 'running')],
   })
 
+  /* The board state the fixture server is at: every read answers where the
+     writes below have left it, and each write takes that conversation's next
+     change_seq. One counter per conversation, as the server keeps it: a shared
+     one moved every conversation's reads when any conversation was written. */
+  const seqs = new Map<string, number>()
+  const seqOf = (key: string): number => seqs.get(key) ?? 0
+  const nextSeq = (key: string): number => {
+    const next = seqOf(key) + 1
+    seqs.set(key, next)
+    return next
+  }
+  const epochOf = (key: string | undefined): string => `fixture:${key ?? ''}`
+
   const findRow = (id: string, kind?: string): { rows: TaskRow[]; at: number; row: TaskRow } | null => {
     for (const rows of bySession.values()) {
       const at = rows.findIndex((r) => r.id === id && (!kind || r.kind === kind))
@@ -482,6 +495,8 @@ export function createTasks(env: FixtureEnv): TasksFixture {
     fixtures: {
       'tasks.board': (p) => ({
         board: boards.get(p.session_key) ?? { version: 1, groups: [], unassigned: [] },
+        change_seq: seqOf(p.session_key),
+        board_epoch: epochOf(p.session_key),
         lineage: {},
         /* The offline library runs no post-turn update, so nothing is ever queued
            or running behind this answer. */
@@ -496,10 +511,11 @@ export function createTasks(env: FixtureEnv): TasksFixture {
           needs_you_count: cards.filter((c) => c.category === 'needs_you').length,
         }
       },
-      /* An unknown group answers the board unchanged rather than throwing: the
-         offline library answers every method for any params it is handed. Every
-         write still returns a new board object, as a gateway's answer is: the
-         desk's card slide tells a replacement by identity. */
+      /* An unknown group answers an empty delta rather than throwing: the
+         offline library answers every method for any params it is handed. The
+         write stores a new board object, as a gateway's answer is: the desk's
+         card slide tells a replacement by identity once the next read adopts it,
+         and the delta below is what the sidebar applies. */
       'tasks.set_group_status': (p) => {
         const board = boards.get(p.session_key) ?? { version: 1, groups: [], unassigned: [] }
         const next = {
@@ -509,27 +525,49 @@ export function createTasks(env: FixtureEnv): TasksFixture {
           )),
         }
         boards.set(p.session_key, next)
-        return { board: next, lineage: {} }
+        const group = next.groups.find((g) => g.id === p.group_id)
+        if (!group) {
+          return {
+            session_key: p.session_key, change_seq: seqOf(p.session_key),
+            board_epoch: epochOf(p.session_key), upserted_groups: [], removed_groups: [],
+          }
+        }
+        return {
+          session_key: p.session_key, change_seq: nextSeq(p.session_key),
+          board_epoch: epochOf(p.session_key), upserted_groups: [group], removed_groups: [],
+        }
       },
-      /* The board model's rule: the question leaves its step, and a group whose
-         latest step then asks nothing goes idle. */
+      /* The board model's rule: the question leaves its step, a group whose
+         latest step then asks nothing goes idle, and its updated_at stays. */
       'tasks.ignore_question': (p) => {
         const board = boards.get(p.session_key) ?? { version: 1, groups: [], unassigned: [] }
+        let changed = false
         const next = {
           ...board,
           groups: board.groups.map((g) => {
             if (g.id !== p.group_id) return g
             const step = g.steps.find((s) => s.id === p.step_id)
             if (!step || !step.questions.includes(p.question)) return g
+            changed = true
             const steps = g.steps.map((s) => (
               s.id === p.step_id ? { ...s, questions: s.questions.filter((q) => q !== p.question) } : s
             ))
             const waits = steps[steps.length - 1]!.questions.length > 0
-            return { ...g, steps, status: g.status === 'needs_you' && !waits ? 'idle' : g.status, updated_at: env.now() }
+            return { ...g, steps, status: g.status === 'needs_you' && !waits ? 'idle' : g.status }
           }),
         }
         boards.set(p.session_key, next)
-        return { board: next, lineage: {} }
+        if (!changed) {
+          return {
+            session_key: p.session_key, change_seq: seqOf(p.session_key),
+            board_epoch: epochOf(p.session_key), upserted_groups: [], removed_groups: [],
+          }
+        }
+        const group = next.groups.find((g) => g.id === p.group_id)
+        return {
+          session_key: p.session_key, change_seq: nextSeq(p.session_key),
+          board_epoch: epochOf(p.session_key), upserted_groups: group ? [group] : [], removed_groups: [],
+        }
       },
       'tasks.list': (p) => {
         const all = bySession.get(p.session_key) || []

@@ -37,25 +37,33 @@ class TestServe:
     @staticmethod
     def _stub(monkeypatch, tmp_path, inbound: bytes) -> tuple[io.BytesIO, list]:
         written = io.BytesIO()
-        claimed = []
         released = []
+        protocol_fd = 42
 
         @contextlib.contextmanager
         def _claim():
-            claimed.append(written)
             try:
                 yield written
             finally:
                 released.append(written)
+
+        @contextlib.contextmanager
+        def _claim_input():
+            try:
+                yield protocol_fd
+            finally:
+                released.append(protocol_fd)
 
         reader = asyncio.StreamReader()
         reader.feed_data(inbound)
         reader.feed_eof()
 
         @contextlib.asynccontextmanager
-        async def _open():
+        async def _open(fd):
+            assert fd == protocol_fd
             yield reader
 
+        monkeypatch.setattr(acp_commands, "claim_stdin", _claim_input)
         monkeypatch.setattr(acp_commands, "claim_stdout", _claim)
         monkeypatch.setattr(acp_commands, "redirect_loguru_to_file", lambda *a, **k: tmp_path / "acp.log")
         monkeypatch.setattr(acp_commands, "_open_stdin", _open)
@@ -92,7 +100,7 @@ class TestServe:
 
         assert seen["out"] is written, "the server must write to the claimed descriptor, not to sys.stdout"
         assert seen["first"] == b'{"jsonrpc":"2.0","id":1,"method":"x"}\n'
-        assert released == [written], "the channel must be given back even on the happy path"
+        assert released == [written, 42], "both protocol descriptors must be given back"
 
     async def test_the_channel_is_released_when_the_server_raises(self, monkeypatch, tmp_path):
         """Without this, a startup failure leaves fd 1 pointing at stderr for
@@ -112,7 +120,7 @@ class TestServe:
         else:
             raise AssertionError("the failure must propagate; a silent exit reads as a clean shutdown")
 
-        assert released == [written]
+        assert released == [written, 42]
 
     async def test_crash_handlers_are_installed_before_the_channel_is_claimed(self, monkeypatch, tmp_path):
         """Ordering, not existence: a failure inside ``claim_stdout`` itself is
@@ -153,7 +161,7 @@ class TestOpenStdin:
                 lambda: error,
             ),
         )
-        read = stdio._windows_stdin_read(SimpleNamespace(fileno=lambda: 0))
+        read = stdio._windows_stdin_read(0, threading.Event())
         assert read(64) == b""
 
     def test_windows_pipe_reader_reads_only_available_bytes(self, monkeypatch):
@@ -172,8 +180,9 @@ class TestOpenStdin:
             return True
 
         monkeypatch.setattr(stdio, "_windows_stdin_api", lambda fd: (read_file, peek, 42, lambda: 0))
-        monkeypatch.setattr(stdio.time, "sleep", waits.append)
-        read = stdio._windows_stdin_read(SimpleNamespace(fileno=lambda: 0))
+        stop = threading.Event()
+        monkeypatch.setattr(stop, "wait", waits.append)
+        read = stdio._windows_stdin_read(0, stop)
 
         assert read(64) == b"hello"
         assert sizes == [5], "reading more than the pipe holds can block native imports"
@@ -186,7 +195,7 @@ class TestOpenStdin:
             return phase != "peek"
 
         monkeypatch.setattr(stdio, "_windows_stdin_api", lambda fd: (lambda *args: False, peek, 42, lambda: 5))
-        read = stdio._windows_stdin_read(SimpleNamespace(fileno=lambda: 0))
+        read = stdio._windows_stdin_read(0, threading.Event())
 
         with pytest.raises(OSError) as caught:
             read(64)
@@ -194,7 +203,17 @@ class TestOpenStdin:
 
     def test_windows_file_input_uses_the_stream_reader(self, monkeypatch):
         monkeypatch.setattr(stdio, "_windows_stdin_api", lambda fd: None)
-        assert stdio._windows_stdin_read(SimpleNamespace(fileno=lambda: 0)) is None
+        assert stdio._windows_stdin_read(0, threading.Event()) is None
+
+    def test_windows_pipe_reader_stops_polling_when_the_reader_is_closed(self, monkeypatch):
+        stop = threading.Event()
+
+        def peek(*args):
+            stop.set()
+            return True
+
+        monkeypatch.setattr(stdio, "_windows_stdin_api", lambda fd: (None, peek, 42, None))
+        assert stdio._windows_stdin_read(0, stop)(64) == b""
 
     async def test_windows_pipes_deliver_frames_without_an_overlapped_transport(self, monkeypatch):
         read_fd, write_fd = os.pipe()
@@ -207,8 +226,7 @@ class TestOpenStdin:
         monkeypatch.setattr(loop, "connect_read_pipe", _forbid_pipe_transport)
         try:
             with os.fdopen(read_fd, "rb") as stream:
-                monkeypatch.setattr(sys, "stdin", stream)
-                async with acp_commands._open_stdin() as reader:
+                async with acp_commands._open_stdin(stream.fileno()) as reader:
                     os.write(write_fd, b"first\n")
                     assert await asyncio.wait_for(reader.readline(), timeout=5) == b"first\n"
                     os.write(write_fd, b"second\n")
@@ -220,17 +238,13 @@ class TestOpenStdin:
             if write_fd is not None:
                 os.close(write_fd)
 
-    async def test_it_reads_the_process_stdin(self, monkeypatch):
-        """Pinned because the wiring is easy to get subtly wrong: attaching to
-        ``sys.stdin``'s buffer rather than the object, or to a descriptor that
-        was already consumed, both yield a reader that simply never delivers."""
+    async def test_it_reads_the_supplied_descriptor(self):
         read_fd, write_fd = os.pipe()
         os.write(write_fd, b"payload\n")
         os.close(write_fd)
-        monkeypatch.setattr(sys, "stdin", os.fdopen(read_fd, "rb"))
-
-        async with acp_commands._open_stdin() as reader:
-            assert await reader.readline() == b"payload\n"
+        with os.fdopen(read_fd, "rb") as stream:
+            async with acp_commands._open_stdin(stream.fileno()) as reader:
+                assert await reader.readline() == b"payload\n"
 
     @pytest.mark.skipif(
         sys.platform == "win32", reason="Windows stdin uses a daemon feeder instead of a pipe transport"
@@ -241,8 +255,6 @@ class TestOpenStdin:
         caller to report it to."""
         read_fd, write_fd = os.pipe()
         os.close(write_fd)
-        monkeypatch.setattr(sys, "stdin", os.fdopen(read_fd, "rb"))
-
         captured = []
         real = asyncio.get_running_loop().connect_read_pipe
 
@@ -253,26 +265,23 @@ class TestOpenStdin:
 
         monkeypatch.setattr(asyncio.get_running_loop(), "connect_read_pipe", _spy)
 
-        async with acp_commands._open_stdin():
-            pass
+        with os.fdopen(read_fd, "rb") as stream:
+            async with acp_commands._open_stdin(stream.fileno()):
+                assert not os.get_blocking(read_fd)
+            assert os.get_blocking(read_fd)
 
         assert captured and captured[0].is_closing()
 
-    async def test_a_regular_file_on_stdin_falls_back_to_a_thread(self, monkeypatch, tmp_path):
+    async def test_a_regular_file_on_stdin_falls_back_to_a_thread(self, tmp_path):
         """``connect_read_pipe`` refuses a regular file outright, so
         ``raven acp < script.jsonl`` -- how anyone first tries this by hand --
         would die with a traceback before reading a byte."""
         script = tmp_path / "script.jsonl"
         script.write_bytes(b'{"jsonrpc":"2.0","id":1,"method":"initialize"}\n')
-        handle = script.open("rb")
-        monkeypatch.setattr(sys, "stdin", handle)
-
-        try:
-            async with acp_commands._open_stdin() as reader:
+        with script.open("rb") as handle:
+            async with acp_commands._open_stdin(handle.fileno()) as reader:
                 assert await reader.readline() == b'{"jsonrpc":"2.0","id":1,"method":"initialize"}\n'
                 assert await reader.read() == b"", "the fallback must also deliver EOF"
-        finally:
-            handle.close()
 
     async def test_the_fallback_thread_does_not_hold_the_loop_open(self, monkeypatch):
         """Measured, not predicted. ``run_in_executor`` was the first shape, and
@@ -281,7 +290,6 @@ class TestOpenStdin:
         not exit. This test hung until it was killed. A daemon thread has no such
         hold, and nothing here waits for it."""
         read_fd, write_fd = os.pipe()
-        monkeypatch.setattr(sys, "stdin", os.fdopen(read_fd, "rb"))
         loop = asyncio.get_running_loop()
 
         async def _refuse(factory, pipe):
@@ -289,54 +297,26 @@ class TestOpenStdin:
 
         monkeypatch.setattr(loop, "connect_read_pipe", _refuse)
 
-        async with acp_commands._open_stdin() as reader:
-            os.write(write_fd, b"line\n")
-            assert await asyncio.wait_for(reader.readline(), timeout=5.0) == b"line\n"
+        threads_before = set(threading.enumerate())
+        try:
+            with os.fdopen(read_fd, "rb") as stream:
+                async with acp_commands._open_stdin(stream.fileno()) as reader:
+                    os.write(write_fd, b"line\n")
+                    assert await asyncio.wait_for(reader.readline(), timeout=5.0) == b"line\n"
+                    (thread,) = set(threading.enumerate()) - threads_before
+                    assert thread.name == "acp-stdin" and thread.daemon
+        finally:
+            os.close(write_fd)
+        thread.join(5)
+        assert not thread.is_alive()
 
-        thread = next((t for t in threading.enumerate() if t.name == "acp-stdin"), None)
-        assert thread is not None and thread.daemon, "a non-daemon feeder blocks interpreter exit"
-        os.close(write_fd)
-
-    async def test_a_text_mode_stdin_is_encoded_rather_than_refused(self, monkeypatch):
-        """An embedded interpreter can hand over a stdin with no ``buffer`` at
-        all, whose reads return ``str``. Feeding that to a ``StreamReader``
-        raises, so it is encoded here instead."""
-        loop = asyncio.get_running_loop()
-
-        async def _refuse(factory, pipe):
-            raise ValueError("not a pipe")
-
-        class _TextStdin:
-            def __init__(self):
-                self._left = ["hello\n", ""]
-
-            def read(self, _n):
-                return self._left.pop(0)
-
-        monkeypatch.setattr(loop, "connect_read_pipe", _refuse)
-        monkeypatch.setattr(sys, "stdin", _TextStdin())
-
-        async with acp_commands._open_stdin() as reader:
-            assert await asyncio.wait_for(reader.readline(), timeout=5.0) == b"hello\n"
-
-    async def test_a_read_failure_is_reported_as_end_of_input(self, monkeypatch):
+    async def test_a_read_failure_is_reported_as_end_of_input(self, tmp_path):
         """A truncated session and a finished one look identical to the frame
         loop, so the loop has to end rather than wait -- and the reason has to be
         somewhere."""
-        loop = asyncio.get_running_loop()
-
-        async def _refuse(factory, pipe):
-            raise ValueError("not a pipe")
-
-        class _Angry:
-            def read(self, _n):
-                raise OSError("device gone")
-
-        monkeypatch.setattr(loop, "connect_read_pipe", _refuse)
-        monkeypatch.setattr(sys, "stdin", _Angry())
-
-        async with acp_commands._open_stdin() as reader:
-            assert await asyncio.wait_for(reader.read(), timeout=5.0) == b""
+        with (tmp_path / "write-only").open("wb") as stream:
+            async with acp_commands._open_stdin(stream.fileno()) as reader:
+                assert await asyncio.wait_for(reader.read(), timeout=5.0) == b""
 
 
 class TestCallback:

@@ -109,8 +109,10 @@ describe('the permission chip', () => {
 describe('the permission popover', () => {
   it('lists the three tiers strictest first, as a radio group', async () => {
     const perm = await load()
+    expect(pop().hasAttribute('inert')).toBe(true)
     perm.open()
     expect(pop().dataset.open).toBe('true')
+    expect(pop().hasAttribute('inert')).toBe(false)
     expect(chip().getAttribute('aria-expanded')).toBe('true')
     expect(rows().map((r) => r.querySelector('.nm')!.textContent)).toEqual([
       'gui.perm.ask',
@@ -201,6 +203,7 @@ describe('the permission popover', () => {
     expect(document.getElementById('permName')!.textContent).toBe('gui.perm.ask')
     expect(chip().classList.contains('risk')).toBe(false)
     expect(pop().dataset.open).toBe('false')
+    expect(pop().hasAttribute('inert')).toBe(true)
     expect(chip().getAttribute('aria-expanded')).toBe('false')
   })
 

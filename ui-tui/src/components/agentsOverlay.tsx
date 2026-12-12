@@ -32,7 +32,9 @@ import {
   type DirectTargetRef,
   getDirectChat,
   isTargetWorking,
-  rowsOf
+  removeDirectMessage,
+  rowsOf,
+  transcriptRevision
 } from '../app/directChatStore.js'
 import { fetchDirectHistory, scheduleInstanceRefresh } from '../app/directChatSync.js'
 import { sendDirect } from '../app/directSend.js'
@@ -506,16 +508,26 @@ export function InstanceConversation({
   const working = live || isTargetWorking(direct, stable)
   const workingRef = useRef(working)
   workingRef.current = working
+  const noteHistoryRead = useDirectStepPoll(rpc, readSid, stable, working)
 
   // An idle instance is read as settled, not entered: the store may still hold
   // the last live snapshot of a run that ended while this pane was closed, and
   // the entering read keeps whatever it finds. The turn that ran in between is
-  // on disk and nowhere else.
+  // on disk and nowhere else. Its answer goes to the poll: a run that outlived
+  // its registry row is still live, and only the continuation can land it.
   useEffect(() => {
-    void fetchDirectHistory(rpc, readSid(), stable, workingRef.current ? 'enter' : 'settled')
-  }, [rpc, stable])
+    let cancelled = false
 
-  useDirectStepPoll(rpc, readSid, stable, working)
+    void fetchDirectHistory(rpc, readSid(), stable, workingRef.current ? 'enter' : 'settled').then(hasLive => {
+      if (!cancelled) {
+        noteHistoryRead(hasLive)
+      }
+    })
+
+    return () => {
+      cancelled = true
+    }
+  }, [noteHistoryRead, rpc, stable])
 
   const rows = rowsOf(direct, stable)
   const tail = rows.slice(-CONVERSATION_TAIL_ROWS)
@@ -714,6 +726,7 @@ function Detail({
   conversation,
   gw,
   id,
+  live,
   node,
   rpc,
   t
@@ -722,6 +735,7 @@ function Detail({
   conversation: InstanceConversationRef | null
   gw: GatewayClient
   id?: string
+  live: boolean
   node: SubagentNode
   rpc: Rpc
   t: Theme
@@ -769,14 +783,7 @@ function Detail({
       </Box>
 
       {conversation ? (
-        <InstanceConversation
-          cols={cols}
-          live={item.status === 'running' || item.status === 'queued'}
-          rpc={rpc}
-          scope={item.id}
-          t={t}
-          target={conversation.target}
-        />
+        <InstanceConversation cols={cols} live={live} rpc={rpc} scope={item.id} t={t} target={conversation.target} />
       ) : item.liveRef ? (
         <LiveTranscript
           cols={cols}
@@ -1063,6 +1070,19 @@ function DiffView({
 
 // ── Main overlay ─────────────────────────────────────────────────────
 
+/**
+ * A draft's addressed conversation, and the row it was typed on.
+ *
+ * The row decides which node the detail header describes: a status reorder can
+ * move another row under a cursor that did not move, so no navigation ran to
+ * clear the draft and the pane must keep naming the node its words are pinned
+ * to rather than the row the sort put there.
+ */
+interface DraftPin {
+  conversation: InstanceConversationRef
+  rowId: string
+}
+
 export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onClose, t }: AgentsOverlayProps) {
   const turnSubagents = useTurnSelector(state => state.subagents)
   const liveAgentRows = useStore($liveAgents)
@@ -1138,16 +1158,83 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
   const rows = useMemo(() => prepareRows(tree, sort, filter), [tree, sort, filter])
 
   const selected = rows[cursor] ?? null
-  const conversation = selected ? conversationOf(selected.item, instances) : null
+  const currentConversation = selected ? conversationOf(selected.item, instances) : null
+  const [draftPin, setDraftPin] = useState<DraftPin | null>(null)
+  // Bumped by every edit, navigation and submit. A steer answer arrives later
+  // than the send it belongs to, and may only hand its text back while the
+  // draft it was sent from is still the composer's own: anything the user did
+  // since -- typing, moving the pin, leaving the pane -- moved this on, and the
+  // late answer must not overwrite it.
+  const draftEpochRef = useRef(0)
+  // Bumped by the navigation reset, which clears the draft with it. An epoch
+  // alone cannot say why a draft is gone once the pane the words were typed in
+  // is opened again, so a late answer tells that case apart instead of guessing.
+  // Both tokens are moved while rendering rather than from the reset effect
+  // below, for the reason `screenIdRef` is read from one: leaving a pane and
+  // opening the same row again puts the pane back before that effect runs, and
+  // an answer can resolve in between -- it has to see the reset already.
+  const paneResetRef = useRef(0)
+  // The submit whose steering status owns the flash line. Two submits to the
+  // same instance write the same text, so an older answer needs more than the
+  // text to know whether the status it sees is still its own to clear.
+  const steeringEpochRef = useRef(0)
+  // The pane on screen, read from a ref: an answer can resolve between the
+  // render that changed it and the effects that follow, so the pane an answer
+  // belongs to has to be compared from the render that is up.
+  const screenId = `${mode}:${selected?.item.id ?? ''}`
+  const screenIdRef = useRef(screenId)
+  screenIdRef.current = screenId
+  // The same comparison for the reset tokens: a navigation is detected as a
+  // change of this tuple during render, never as its value. Leaving a pane and
+  // opening the same row again returns every member to what it was, so only a
+  // token bumped on the way out can tell that reset from an edit made since.
+  const navKey = `${cursor}:${historyIndex}:${mode}`
+  const navKeyRef = useRef(navKey)
+  if (navKeyRef.current !== navKey) {
+    navKeyRef.current = navKey
+    draftEpochRef.current += 1
+    paneResetRef.current += 1
+  }
+  // A running dag node can be handed to another instance while this draft is
+  // being written; keep the addressed target pinned until the draft is sent.
+  // The pin also keeps the resumable answer it was typed under: the moved
+  // node's old handle can leave the instance list, and re-deriving it there
+  // would unmount the composer with the draft still in it. It deliberately
+  // carries no working state -- whether the words steer or start a turn is
+  // decided when they are sent: the registry is read again then, and the row
+  // on screen contributes the status it shows at that point.
+  const conversation = draft.length > 0 && draftPin ? draftPin.conversation : currentConversation
+  // The header follows the transcript rather than the cursor: while a draft is
+  // pinned, a reorder can put another row under a cursor that did not move, and
+  // the pane above those words must keep describing the node they were typed
+  // on. A pinned row a filter has since hidden falls back to the cursor's own.
+  const pinnedIndex = draft.length > 0 && draftPin !== null ? rows.findIndex(r => r.item.id === draftPin.rowId) : -1
+  const pinnedRow = pinnedIndex >= 0 ? rows[pinnedIndex] : null
+  const detailNode = pinnedRow ?? selected
+  const detailId = formatRowId(pinnedRow !== null ? pinnedIndex : cursor).trim()
   const composerOn = mode === 'detail' && conversation?.resumable === true
-  // Whether the instance is mid-turn, from either signal (see `isTargetWorking`)
-  // plus the run's own status, which the strip knows before the registry does.
-  const conversationWorking =
+  // The pin routes the draft; it must not freeze what the transcript sees.
+  // While the row on screen still names the pinned target, that row's status
+  // is the live one; after a move only the registry can say whether the pinned
+  // handle is still working.
+  const targetIsCurrent =
     conversation !== null &&
-    selected !== null &&
-    (isTargetWorking(direct, conversation.target) ||
-      selected.item.status === 'running' ||
-      selected.item.status === 'queued')
+    currentConversation !== null &&
+    conversation.target.agent === currentConversation.target.agent &&
+    conversation.target.handle === currentConversation.target.handle
+  // Whether the addressed instance is mid-turn now, from the live row and the
+  // registry signal (see `isTargetWorking`).
+  const rowWorking = targetIsCurrent && (selected?.item.status === 'running' || selected?.item.status === 'queued')
+  const conversationWorking = conversation !== null && (rowWorking || isTargetWorking(direct, conversation.target))
+  // Nothing on screen says the addressed instance is mid-turn, but the registry
+  // no longer lists its handle: the submit then asks the steer contract first
+  // and falls back to a send on `no_turn` (see `sendToInstance`), because only
+  // that call can say whether the run outlived its row. The hints below name
+  // that lane rather than promising a send the submit will not make first.
+  const steerFirst =
+    conversation !== null &&
+    !conversationWorking &&
+    !direct.instances.some(r => r.agent === conversation.target.agent && r.handle === conversation.target.handle)
 
   const cols = stdout?.columns ?? 80
   const rowsH = Math.max(8, (stdout?.rows ?? 24) - 10)
@@ -1186,11 +1273,24 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
   }, [history.length, historyIndex, liveSubagents.length])
 
   useEffect(() => {
-    // Reset detail scroll on navigation so the top of the new node shows.
+    // Reset detail scroll on navigation so the top of the new node shows. The
+    // reset tokens already moved with the render that applied it.
     detailScrollRef.current?.scrollTo(0)
     setDraft('')
+    setDraftPin(null)
     setComposing(true)
+    // The steering status belongs to the pane the words were typed in; a pane
+    // opened since must not keep saying a steer is in flight elsewhere.
+    setFlash(prev => (prev.startsWith('steering ') ? '' : prev))
   }, [cursor, historyIndex, mode])
+
+  useEffect(() => {
+    // A reorder can move another row under a cursor that did not move, so the
+    // navigation reset above does not run and the status would outlive its pane
+    // until the answer arrives -- which it may never. Only the status: the draft
+    // and the pane's scroll belong to the user's keystrokes, not to a reorder.
+    setFlash(prev => (prev.startsWith('steering ') ? '' : prev))
+  }, [screenId])
 
   useEffect(() => {
     // Warm caps + paused flag on open, and settle the live rows against disk.
@@ -1288,37 +1388,138 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
   const sendToInstance = (text: string) => {
     const content = text.trim()
 
-    if (!conversation || !selected || content.length === 0) {
+    if (!conversation || content.length === 0) {
       return
     }
 
     const { target } = conversation
     const key = directKey(target.agent, target.handle)
-    const item = selected.item
     const name = `${target.agent}/${target.handle}`
+    const epoch = ++draftEpochRef.current
+    const submittedFrom = screenIdRef.current
+    const submittedPaneReset = paneResetRef.current
+    // The row the words were typed on, restored with the draft: the header must
+    // stay on that node while the restored draft is pinned again.
+    const submittedRowId = draftPin?.rowId ?? selected?.item.id ?? ''
+    const steeringMessage = `steering ${name}…`
 
-    const deliver = (text: string) => {
-      appendDirectMessage(key, { role: 'user', text })
-      sendDirect(target, text).catch((e: Error) => {
-        appendDirectMessage(key, { role: 'system', text: uiText('gui.panel.error_x', '', { detail: e.message }) })
-      })
-      detailScrollRef.current?.scrollToBottom?.()
+    // The pin fixes who hears the words; how they travel is read from that
+    // instance at submit time. The registry is read again here, so a turn that
+    // started since the last render is still steered; the row on screen adds
+    // its own status while it still names the target. With no word at all --
+    // the moved node's old handle already gone -- the instance may still be
+    // mid-turn, so the steer contract decides: it answers `no_turn` when
+    // nothing is running.
+    const state = getDirectChat()
+    const listed = state.instances.some(r => r.agent === target.agent && r.handle === target.handle)
+    const working = rowWorking || isTargetWorking(state, target)
+
+    // Anything handed back lands only while this submit still owns the
+    // composer; a draft typed or a pane opened since then keeps its text. The
+    // status line and the scroll are part of that answer: a late one must not
+    // land in a pane the user has since opened. The pane id is compared as well
+    // as the epoch because a status reorder moves another row under a cursor
+    // that did not move: no navigation happened, so neither token moved, while
+    // the row -- and with it the transcript -- on screen changed.
+    const stillOurs = () => draftEpochRef.current === epoch && screenIdRef.current === submittedFrom
+
+    const restore = () => {
+      if (!stillOurs()) {
+        return
+      }
+
+      setDraft(content)
+      setDraftPin({ conversation, rowId: submittedRowId })
+    }
+
+    const flashIfCurrent = (message: string) => {
+      if (stillOurs()) {
+        setFlash(message)
+      }
+    }
+
+    const scrollIfCurrent = () => {
+      if (stillOurs()) {
+        detailScrollRef.current?.scrollToBottom?.()
+      }
+    }
+
+    // A late answer that no longer owns the composer must not leave this
+    // submit's status line in a pane the user has since opened; another
+    // submit to the same instance draws the same text, and its status is not
+    // this one's to clear. The epoch says which submit last drew the status.
+    const clearStaleSteering = () => {
+      if (!stillOurs() && steeringEpochRef.current === epoch) {
+        setFlash(prev => (prev === steeringMessage ? '' : prev))
+      }
+    }
+
+    // The words were consumed by a lane that can no longer hand them back;
+    // leave the failure in the transcript that asked for them.
+    const noteDropped = (detail: string) => {
+      if (!stillOurs()) {
+        appendDirectMessage(key, { role: 'system', text: uiText('gui.panel.error_x', '', { detail }) })
+      }
+    }
+
+    // The failure row stays readable later, so name the cause that still holds.
+    // Back on the pane the words were typed in, the draft may still be gone
+    // because leaving that pane reset it, which is not the user typing since.
+    const staleReason = () => {
+      if (screenIdRef.current !== submittedFrom) {
+        return 'the pane changed'
+      }
+
+      return paneResetRef.current === submittedPaneReset ? 'the composer moved on' : 'the pane was reset'
+    }
+
+    const deliver = (text: string, note?: string) => {
+      // Echo before dispatch: the send marks the instance running before it
+      // awaits the server, and the live read that follows already carries this
+      // prompt; an echo appended after that read would draw the words twice. A
+      // refused send removes this exact row again.
+      const echo = { role: 'user' as const, text }
+      appendDirectMessage(key, echo)
+      // Taken after the append: a read that rebuilds the transcript since then
+      // takes this same object over when it carries the same content, and a
+      // refused send must leave the row the record owns; see
+      // `removeDirectMessage`.
+      const echoRevision = transcriptRevision(key)
+      scrollIfCurrent()
+
+      sendDirect(target, text)
+        .then(() => {
+          if (note !== undefined) {
+            flashIfCurrent(note)
+          }
+        })
+        .catch((e: Error) => {
+          removeDirectMessage(key, echo, echoRevision)
+          // A refusal can hand the words back only while this submit still owns
+          // the composer; after an edit or a move, name the cause that holds.
+          const detail = stillOurs()
+            ? e.message
+            : `send failed: ${e.message}; the draft was not restored because ${staleReason()}`
+          appendDirectMessage(key, { role: 'system', text: uiText('gui.panel.error_x', '', { detail }) })
+          flashIfCurrent(`send failed: ${e.message}`)
+          restore()
+        })
     }
 
     setDraft('')
+    setDraftPin(null)
 
     // Mid-turn the words are merged into the run rather than queued behind it:
     // a second prompt would serialise on the instance's handle behind a wait
     // with no bound. The run announces the merged words itself (a user row on
     // its live transcript), so nothing is echoed here; a refusal hands the
     // text back to the draft rather than losing it.
-    const working = isTargetWorking(getDirectChat(), target) || item.status === 'running' || item.status === 'queued'
-
-    if (!working) {
+    if (!working && listed) {
       return deliver(content)
     }
 
-    setFlash(`steering ${name}…`)
+    steeringEpochRef.current = epoch
+    setFlash(steeringMessage)
     rpc<SubagentsInstanceSteerResult>('subagents.instance.steer', {
       agent: target.agent,
       handle: target.handle,
@@ -1326,21 +1527,36 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
       text: content
     })
       .then(r => {
+        clearStaleSteering()
+
         if (r?.status === 'injected') {
-          setFlash(`steer landed — ${name} reads it before its next step`)
-          detailScrollRef.current?.scrollToBottom?.()
+          flashIfCurrent(`steer landed — ${name} reads it before its next step`)
+          scrollIfCurrent()
         } else if (r?.status === 'unsupported') {
-          setDraft(content)
-          setFlash(`${name} cannot take a message mid-turn; send it once the run lands`)
+          noteDropped(
+            `${name} cannot take a message mid-turn; the draft was not restored because ${staleReason()}`
+          )
+          restore()
+          flashIfCurrent(`${name} cannot take a message mid-turn; send it once the run lands`)
+        } else if (r?.status === 'no_turn') {
+          // The run ended between the keystroke and the call: nothing to merge
+          // into, so the words go as the next turn -- and only a confirmed
+          // send says they went.
+          deliver(content, `no turn to steer — sent to ${name}`)
         } else {
-          // The run ended between the keystroke and the call: nothing to
-          // merge into, so the words go as the next turn.
-          deliver(content)
+          // A status the contract does not define is not a send.
+          noteDropped(
+            `steer failed: unexpected answer from ${name}; the draft was not restored because ${staleReason()}`
+          )
+          restore()
+          flashIfCurrent(`steer failed: unexpected answer from ${name}; draft kept`)
         }
       })
       .catch((e: Error) => {
-        setDraft(content)
-        setFlash(`steer failed: ${e.message}`)
+        clearStaleSteering()
+        noteDropped(`steer failed: ${e.message}; the draft was not restored because ${staleReason()}`)
+        restore()
+        flashIfCurrent(`steer failed: ${e.message}`)
       })
   }
 
@@ -1356,7 +1572,14 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
     // keys to the pane; paging and the wheel still scroll the conversation.
     if (composerOn && composing) {
       if (key.escape) {
-        return draft.length > 0 ? setDraft('') : setMode('list')
+        if (draft.length > 0) {
+          draftEpochRef.current += 1
+          setDraft('')
+          setDraftPin(null)
+        } else {
+          setMode('list')
+        }
+        return
       }
 
       if (key.tab) {
@@ -1574,13 +1797,14 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
         <Box flexBasis={0} flexDirection="row" flexGrow={1} flexShrink={1} minHeight={0}>
           <ScrollBox flexDirection="column" flexGrow={1} flexShrink={1} ref={detailScrollRef}>
             <Box flexDirection="column" paddingBottom={4} paddingRight={1}>
-              {selected ? (
+              {detailNode ? (
                 <Detail
                   cols={cols}
                   conversation={conversation}
                   gw={gw}
-                  id={formatRowId(cursor).trim()}
-                  node={selected}
+                  id={detailId}
+                  live={conversationWorking}
+                  node={detailNode}
                   rpc={rpc}
                   t={t}
                 />
@@ -1606,12 +1830,20 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
             <TextInput
               columns={Math.max(20, cols - 4)}
               focus={composing}
-              onChange={setDraft}
+              onChange={next => {
+                draftEpochRef.current += 1
+                setDraft(next)
+                if (next.length > 0 && !draftPin && conversation) {
+                  setDraftPin({ conversation, rowId: selected?.item.id ?? '' })
+                } else if (next.length === 0) {
+                  setDraftPin(null)
+                }
+              }}
               onSubmit={sendToInstance}
               placeholder={
                 composing
                   ? `message ${conversation.target.agent}/${conversation.target.handle} · Enter to ${
-                      conversationWorking ? 'steer the running turn' : 'send'
+                      conversationWorking ? 'steer the running turn' : steerFirst ? 'steer, else send' : 'send'
                     }`
                   : 'Tab to type'
               }
@@ -1639,8 +1871,8 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
           </Text>
         ) : composerOn && composing ? (
           <Text color={t.color.muted} wrap="truncate-end">
-            Enter {conversationWorking ? 'steer' : 'send'} · Tab pane keys · PgUp/PgDn page · Esc clear draft / back to
-            list
+            Enter {conversationWorking ? 'steer' : steerFirst ? 'steer, else send' : 'send'} · Tab pane keys ·
+            PgUp/PgDn page · Esc clear draft / back to list
           </Text>
         ) : (
           <Text color={t.color.muted} wrap="truncate-end">

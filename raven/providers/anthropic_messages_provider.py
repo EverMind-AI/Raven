@@ -42,6 +42,8 @@ from raven.providers.first_byte import (
 from raven.providers.prompt_cache import accepts_cache_control
 from raven.providers.rates import DEFAULT_MAX_OUTPUT_TOKENS, resolve_max_output_tokens
 from raven.providers.relay import relayed
+from raven.providers.replay import BLOCKS, replayed_reasoning
+from raven.providers.tool_calls import convert_context_for_model
 from raven.providers.tool_names import normalized_tool_name
 from raven.providers.usage import reported_cost, token_count
 
@@ -119,15 +121,11 @@ def build_headers(
     return _merge_headers(defaults, extra_headers)
 
 
-def _safe_tool_id(value: Any, mapping: dict[str, str]) -> str:
+def _safe_tool_id(value: Any) -> str:
     raw = str(value or "toolu_unknown")
-    if raw in mapping:
-        return mapping[raw]
     if _TOOL_ID_RE.fullmatch(raw):
-        mapping[raw] = raw
         return raw
-    mapping[raw] = f"toolu_{hashlib.sha256(raw.encode()).hexdigest()[:24]}"
-    return mapping[raw]
+    return f"toolu_{hashlib.sha256(raw.encode()).hexdigest()[:24]}"
 
 
 def _parse_json_object(raw: Any) -> tuple[dict[str, Any], bool]:
@@ -248,18 +246,10 @@ def _tool_choice(choice: str | dict[str, Any] | None) -> dict[str, Any] | None:
     return None
 
 
-def _assistant_message(message: dict[str, Any], ids: dict[str, str]) -> dict[str, Any]:
+def _assistant_message(message: dict[str, Any]) -> dict[str, Any]:
     blocks: list[dict[str, Any]] = []
-    for block in message.get("thinking_blocks") or []:
-        if not isinstance(block, dict):
-            continue
-        # Only what the API signed goes back. A stream cut at the output ceiling
-        # ends inside the thinking and leaves the block unsigned; replayed, the
-        # API refuses it as a modified thinking block and the turn dies.
-        if block.get("type") == "thinking" and block.get("signature"):
-            blocks.append(deepcopy(block))
-        elif block.get("type") == "redacted_thinking" and block.get("data"):
-            blocks.append(deepcopy(block))
+    for block in replayed_reasoning(message, BLOCKS).get(BLOCKS, ()):
+        blocks.append(deepcopy(block))
     content = message.get("content")
     if content not in (None, "", []):
         blocks.extend(_content_blocks(content, placeholder=False))
@@ -273,7 +263,7 @@ def _assistant_message(message: dict[str, Any], ids: dict[str, str]) -> dict[str
         blocks.append(
             {
                 "type": "tool_use",
-                "id": _safe_tool_id(call.get("id"), ids),
+                "id": call["id"],
                 "name": fn["name"],
                 "input": arguments,
             }
@@ -281,7 +271,7 @@ def _assistant_message(message: dict[str, Any], ids: dict[str, str]) -> dict[str
     return {"role": "assistant", "content": blocks or [_text_block("(empty)")]}
 
 
-def _tool_result_message(message: dict[str, Any], ids: dict[str, str]) -> dict[str, Any]:
+def _tool_result_message(message: dict[str, Any]) -> dict[str, Any]:
     content = _content_blocks(message.get("content"))
     # Anthropic accepts a string or a block list for tool_result content. A list
     # preserves images and cache metadata without a lossy JSON round-trip.
@@ -290,7 +280,7 @@ def _tool_result_message(message: dict[str, Any], ids: dict[str, str]) -> dict[s
         "content": [
             {
                 "type": "tool_result",
-                "tool_use_id": _safe_tool_id(message.get("tool_call_id"), ids),
+                "tool_use_id": message["tool_call_id"],
                 "content": content,
             }
         ],
@@ -351,9 +341,7 @@ def convert_messages(messages: list[dict[str, Any]]) -> tuple[str | list[dict[st
     """Convert Raven history to native Anthropic Messages history."""
     system_blocks: list[dict[str, Any]] = []
     converted: list[dict[str, Any]] = []
-    ids: dict[str, str] = {}
-
-    for message in messages:
+    for message in convert_context_for_model(messages, normalize_call_id=_safe_tool_id):
         role = message.get("role")
         if role == "system":
             blocks = _content_blocks(message.get("content"))
@@ -362,9 +350,9 @@ def convert_messages(messages: list[dict[str, Any]]) -> tuple[str | list[dict[st
             system_blocks.extend(blocks)
             continue
         if role == "assistant":
-            item = _assistant_message(message, ids)
+            item = _assistant_message(message)
         elif role == "tool":
-            item = _tool_result_message(message, ids)
+            item = _tool_result_message(message)
         else:
             item = {"role": "user", "content": _content_blocks(message.get("content"))}
         item = _attach_message_cache_marker(item, message)
@@ -684,7 +672,6 @@ def parse_message(payload: dict[str, Any]) -> LLMResponse:
     reasoning: list[str] = []
     thinking_blocks: list[dict[str, Any]] = []
     calls: list[ToolCallRequest] = []
-    ids: dict[str, str] = {}
     for block in payload.get("content") or []:
         if not isinstance(block, dict):
             continue
@@ -702,7 +689,7 @@ def parse_message(payload: dict[str, Any]) -> LLMResponse:
             arguments, repaired = _parse_json_object(block.get("input"))
             calls.append(
                 ToolCallRequest(
-                    id=_safe_tool_id(block.get("id"), ids),
+                    id=_safe_tool_id(block.get("id")),
                     name=normalized_tool_name(block.get("name") or ""),
                     arguments=arguments,
                     run_meta=RunMeta(arguments_repaired=True) if repaired else None,

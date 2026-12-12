@@ -105,9 +105,11 @@ class OpenAIResponsesProvider(LLMProvider):
         tool_choice: str | dict[str, Any] | None,
     ) -> tuple[str, dict[str, Any], dict[str, str]]:
         """The wire request ``chat`` and ``chat_stream`` both send."""
-        instructions, input_items = _convert_messages(messages, openai_item_ids=self._provider_name == "openai")
+        wire_model = self.wire_model_id(stored_model)
+        openai_item_ids = self._provider_name == "openai" or wire_model.rsplit("/", 1)[-1].lower().startswith("gpt-")
+        instructions, input_items = _convert_messages(messages, openai_item_ids=openai_item_ids)
         body: dict[str, Any] = {
-            "model": self.wire_model_id(stored_model),
+            "model": wire_model,
             "input": input_items,
             "stream": True,
         }
@@ -146,7 +148,7 @@ class OpenAIResponsesProvider(LLMProvider):
         if instructions:
             body["prompt_cache_key"] = _prompt_cache_key(instructions, stored_model)
         if tools:
-            body["tools"] = _convert_tools(tools)
+            body["tools"] = _convert_tools(tools, default_strict=False)
             body["tool_choice"] = _convert_tool_choice(tool_choice) or "auto"
             body["parallel_tool_calls"] = True
 

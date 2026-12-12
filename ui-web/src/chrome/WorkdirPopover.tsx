@@ -17,7 +17,7 @@
  * would refuse is greyed and explained, and still a way in.
  */
 
-import { useRef, useSyncExternalStore } from 'react'
+import { useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 
 import { composing } from '../features/composer/store'
 import { t } from '../i18n/t'
@@ -207,23 +207,30 @@ function Drives({ roots, err }: { roots: readonly { name: string; path: string; 
 export function WorkdirPopover(): JSX.Element {
   const s = useSyncExternalStore(wd.subscribe, wd.get)
   useSyncExternalStore(lang.subscribe, lang.get)
+  /* The view the reader last saw stays through the exit, so the closing
+     popover leaves with its content and height; inert takes it out of reach in
+     the same commit the close lands. Nothing is here before the first open. */
+  const last = useRef<wd.WdState | null>(null)
+  useLayoutEffect(() => {
+    if (s.open) last.current = s
+  }, [s])
+  const shown = s.open ? s : last.current
   return (
     <div
       className="pop"
       id="wdPop"
       data-open={s.open ? 'true' : 'false'}
-      data-view={s.view}
+      data-view={(shown ?? s).view}
+      inert={!s.open}
       role="dialog"
       aria-label={lang.attr('gui.wd.title')}
     >
-      {/* Only while it stands: a closed popover has no rows, so nothing under
-          it can take a click, and the served tree carries the shell alone. */}
-      {s.open
-        ? (s.view === 'browse' && s.listing
-          ? <Browser at={s.listing} loading={s.loading} err={s.err} asked={s.asked} />
-          : s.view === 'drives' && s.listing
-            ? <Drives roots={s.listing.roots || []} err={s.err} />
-            : <Menu rows={s.listed || []} err={s.err} picking={s.picking} />)
+      {shown
+        ? (shown.view === 'browse' && shown.listing
+          ? <Browser at={shown.listing} loading={shown.loading} err={shown.err} asked={shown.asked} />
+          : shown.view === 'drives' && shown.listing
+            ? <Drives roots={shown.listing.roots || []} err={shown.err} />
+            : <Menu rows={shown.listed || []} err={shown.err} picking={shown.picking} />)
         : null}
     </div>
   )

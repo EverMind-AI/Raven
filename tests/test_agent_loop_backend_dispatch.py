@@ -182,6 +182,23 @@ class TestDispatcher:
         assert sent[1]["name"] == "read_file" and sent[1]["tool_call_id"] == "c1"
         assert slice_[1]["content"] == cjk
 
+    async def test_the_prompt_baseline_is_not_handed_to_the_backend(self, tmp_path: Path) -> None:
+        b = _FakeBackend()
+        agent = _make_loop(tmp_path, backend=b)
+        slice_ = [
+            {
+                "role": "user",
+                "content": "hi",
+                "_prompt_baseline": {"log_id": "x", "snapshots": {"agent_roster": {"Scribe": ["owns decks.", "h"]}}},
+            },
+        ]
+        agent._dispatch_backend_store("s", slice_)
+        await agent.drain_backend_stores(timeout=5.0)
+
+        sent = b.store_calls[0]["messages"]
+        assert "_prompt_baseline" not in sent[0]
+        assert "_prompt_baseline" in slice_[0]
+
     async def test_backend_exception_is_retried_not_raised(self, tmp_path: Path, monkeypatch) -> None:
         """A backend failure must not derail the AgentLoop. The turn is already
         saved to the session log; plugin-side indexing is best-effort."""

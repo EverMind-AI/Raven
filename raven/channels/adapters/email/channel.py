@@ -71,8 +71,9 @@ class EmailChannel(ChannelBase):
 
         The allowlist check runs before _last_subject/_last_message_id are
         recorded so a denied sender cannot poison the reply threading used by
-        send(). (The IMAP ``\\Seen`` flag is set in bulk at fetch time, before
-        the sender is known — per-sender skipping there isn't possible.)
+        send(). When configured, the mailbox attempts to set the IMAP
+        ``\\Seen`` flag after fetching the batch, before parsing or the
+        allowlist check.
         """
         sender = item["sender"]
         if not self.is_allowed(sender):

@@ -66,6 +66,65 @@
       "errors": []
     },
     {
+      "name": "session.search",
+      "summary": "Search stored messages of the listed sessions for text.",
+      "params": [
+        {
+          "name": "query",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "description": "Text to find in stored user and assistant messages; matched case-insensitively."
+          }
+        },
+        {
+          "name": "limit",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "Max hits to return; default 20."
+          }
+        },
+        {
+          "name": "per_session",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "Max hits from one session; default 5."
+          }
+        }
+      ],
+      "result": {
+        "name": "SessionSearchResult",
+        "schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "hits",
+            "scanned",
+            "truncated"
+          ],
+          "properties": {
+            "hits": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/SessionSearchHit"
+              }
+            },
+            "scanned": {
+              "type": "integer",
+              "description": "How many sessions were read before the scan stopped."
+            },
+            "truncated": {
+              "type": "boolean",
+              "description": "True when the hit cap ended the scan; more matches may exist."
+            }
+          }
+        }
+      },
+      "errors": []
+    },
+    {
       "name": "session.get",
       "summary": "Get a single session by session_key.",
       "params": [
@@ -1105,6 +1164,13 @@
               "items": {
                 "$ref": "#/components/schemas/ModelOptionProvider"
               }
+            },
+            "oauth_completed_attempts": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "Latest successful device sign-in attempt by provider slug."
             }
           }
         }
@@ -1655,6 +1721,13 @@
             "expires_in": {
               "type": "integer",
               "description": "Seconds the code stays valid; the gateway polls until then."
+            },
+            "attempt_id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Appears in oauth_completed_attempts once sign-in succeeds."
             }
           }
         }
@@ -2235,7 +2308,7 @@
     {
       "name": "subagents.presets",
       "summary": "The presets an agent entry can be made from on a registered machine, whether or not one already holds them, and where each already runs.",
-      "description": "What the machines tab's connect form chooses from. A preset connected on this computer is listed too: an entry is one preset on one machine, so it is still to be had on each machine, under the add's default <preset>@<machine id> (claude_code@gpu1). Only the kinds a machine's node starts (acp, cli): no built-in agent, no Mirasim shim, no openai endpoint.",
+      "description": "What the machines tab's connect form chooses from. A preset connected on this computer is listed too: an entry is one preset on one machine, so it is still to be had on each machine, under the add's default <preset>@<machine id> (claude_code@gpu1). Only the kinds a machine's node starts (acp, cli): no built-in agent, no Mira adapter, no openai endpoint.",
       "params": [],
       "result": {
         "name": "SubagentsPresetsResult",
@@ -2329,6 +2402,7 @@
         {
           "name": "name",
           "required": false,
+          "description": "The row's name; without one it defaults to the preset's shipped name, or <preset>@<machine>. An add under that default is refused when this computer, or the named machine, already holds the preset; give a name to add a second entry on purpose.",
           "schema": {
             "type": "string"
           }
@@ -2817,7 +2891,7 @@
     },
     {
       "name": "subagents.refresh_models",
-      "summary": "Re-read an acp agent's model menu from its handshake, free of prompts. The menu can move while the agent's launch config stays identical (Mirasim adds the user's provider profiles to its catalog), which nothing marks stale: this opens the agent's session once, reads the choices it advertises, records them, and returns the menu now in force. A failed read keeps the recorded menu and answers ok: false with the reason, so a picker can show the old list rather than emptying. force reads even when the menu was just read; an automatic ask skips a handshake for a menu read moments ago.",
+      "summary": "Re-read an acp agent's model menu from its handshake, free of prompts. The menu can move while the agent's launch config stays identical (Mira adds the user's provider profiles to its catalog), which nothing marks stale: this opens the agent's session once, reads the choices it advertises, records them, and returns the menu now in force. A failed read keeps the recorded menu and answers ok: false with the reason, so a picker can show the old list rather than emptying. force reads even when the menu was just read; an automatic ask skips a handshake for a menu read moments ago.",
       "params": [
         {
           "name": "name",
@@ -6907,26 +6981,26 @@
                 "string",
                 "null"
               ],
-              "description": "memory.backend as the file names it at read time; null when backend-driven memory is off. The section marks this name's segment as the selected one."
+              "description": "memory.backend as the file names it at read time; null when backend-driven memory is off. The Memory page marks this name's segment as the selected one."
             },
             "available_backends": {
               "items": {
                 "type": "string"
               },
               "type": "array",
-              "description": "The EverOS backends this install can select: the plugin is importable and not in plugins.disabled, in a stable order -- 'everos' for the local server, 'everos-cloud' for the hosted one. The section draws one segment per name, disabled for the names this list omits."
+              "description": "The EverOS backends this install can select: the plugin is importable and not in plugins.disabled, in a stable order -- 'everos' for the local server, 'everos-cloud' for the hosted one. The Memory page draws one segment per name, disabled for the names this list omits."
             },
             "cloud_key_set": {
               "type": "boolean",
-              "description": "Whether the hosted backend has an API key on file (or in EVEROS_CLOUD_API_KEY). The memory section draws its key-entry panel in place of the store when the cloud backend is selected and this is false."
+              "description": "Whether the hosted backend has an API key on file (or in EVEROS_CLOUD_API_KEY). The Memory page draws its key-entry panel in place of the store when the cloud backend is selected and this is false."
             },
             "local_running": {
               "type": "boolean",
-              "description": "Whether the local EverOS server answers where the local backend reads. The section draws its start panel when the local backend is selected and this is false."
+              "description": "Whether the local EverOS server answers where the local backend reads. The Memory page draws its start panel when the local backend is selected and this is false."
             },
             "local_startable": {
               "type": "boolean",
-              "description": "Whether the plugin starts the local EverOS server when it is not running: false for a root the user manages, which Raven reads and never starts. The section offers no Start button there, only the step that is the user's own."
+              "description": "Whether the plugin starts the local EverOS server when it is not running: false for a root the user manages, which Raven reads and never starts. The Memory page offers no Start button there, only the step that is the user's own."
             }
           },
           "required": [
@@ -8590,7 +8664,7 @@
               "additionalProperties": {
                 "type": "integer"
               },
-              "description": "The window divided: tokens by part, keyed system / tools / conversation / files / memory / skills, as the last measured turn recorded them. Absent when that turn measured none, or the conversation predates the record."
+              "description": "The window divided: tokens by part, keyed system / reasoning / tools / tool_calls / conversation / files / memory / skills, as the last measured turn recorded them. The tools key is the tool prompt, the schemas sent beside the messages, and the card groups it with tool_calls under a Tools total whose value is their sum. The reasoning is the model's own thinking, cut out of the conversation. Absent when that turn measured none, or the conversation predates the record."
             }
           }
         }
@@ -10879,6 +10953,14 @@
             ],
             "description": "`project_list` / `inspect` / `open`: project directory to discover `.agents/skills` from."
           }
+        },
+        {
+          "name": "include_rows",
+          "required": false,
+          "schema": {
+            "type": "boolean",
+            "description": "`list`: also return `rows`, the per-skill block state; without it the answer stays inside the previously published shape."
+          }
         }
       ],
       "result": {
@@ -10893,7 +10975,17 @@
                 },
                 "type": "array"
               },
-              "description": "`list`: names grouped by source.",
+              "description": "`list`: skill names grouped by source; the only `list` field unless the request passes `include_rows`.",
+              "type": "object"
+            },
+            "rows": {
+              "additionalProperties": {
+                "items": {
+                  "$ref": "#/components/schemas/SkillListRow"
+                },
+                "type": "array"
+              },
+              "description": "`list`: rows with name, source and blocked status grouped by source; sent only when the request passes `include_rows`.",
               "type": "object"
             },
             "info": {
@@ -11164,7 +11256,7 @@
     {
       "name": "tasks.board",
       "summary": "One session's Task Board: its matters, each turn's advance on them, and the Tasks each advance started.",
-      "description": "Read off disk, so a reloaded page draws it with no agent loop up. lineage maps each run that continued a placed run to that run, so a client can show it under the same step. An empty or unknown key answers with an empty board, not an error.",
+      "description": "Read off disk, so a reloaded page draws it with no agent loop up. change_seq is the board state this answer describes; a delta with a later change_seq applies on top. lineage maps each run that continued a placed run to that run, so a client can show it under the same step. An empty or unknown key answers with an empty board and change_seq 0, not an error.",
       "params": [
         {
           "name": "session_key",
@@ -11187,6 +11279,14 @@
           "properties": {
             "board": {
               "$ref": "#/components/schemas/TaskBoard"
+            },
+            "change_seq": {
+              "type": "integer",
+              "description": "The board state this answer describes; 0 when no board has been written."
+            },
+            "board_epoch": {
+              "type": "string",
+              "description": "The SQLite database identity, omitted for a board without one."
             },
             "lineage": {
               "type": "object",
@@ -11250,7 +11350,7 @@
     {
       "name": "tasks.set_group_status",
       "summary": "The reader's two actions on a Task Group: mark it completed, or reopen it.",
-      "description": "Takes the same per-session lock as the post-turn update and announces the write as tasks.board_updated. invalid_params for an unknown group, for a status other than completed or idle, and on a runtime that keeps no board.",
+      "description": "Takes the same per-session lock as the post-turn update and announces the write as tasks.board_updated. Clients that opt in to task-board-delta-v1 receive deltas. invalid_params for an unknown group, for a status other than completed or idle, and on a runtime that keeps no board.",
       "params": [
         {
           "name": "session_key",
@@ -11281,24 +11381,15 @@
       "result": {
         "name": "TasksSetGroupStatusResult",
         "schema": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "board",
-            "lineage"
-          ],
-          "properties": {
-            "board": {
-              "$ref": "#/components/schemas/TaskBoard"
+          "description": "Clients that declare task-board-delta-v1 in system.hello receive a delta. Other callers receive the full board.",
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/TasksBoardDelta"
             },
-            "lineage": {
-              "type": "object",
-              "additionalProperties": {
-                "type": "string"
-              },
-              "description": "Each run that continued a placed run without a tool call of its own (a replan's successor, a later stint round), mapped to the placed run it descends from."
+            {
+              "$ref": "#/components/schemas/TasksBoardSnapshot"
             }
-          }
+          ]
         }
       },
       "errors": []
@@ -11306,7 +11397,7 @@
     {
       "name": "tasks.ignore_question",
       "summary": "The reader sets one of a Progress Step's questions aside.",
-      "description": "The question leaves its step, so it leaves the card and the answer draft; a group that waits on the user goes idle once its latest step asks nothing more. Takes the same per-session lock as the post-turn update and announces the write as tasks.board_updated. invalid_params for an unknown group or step, and on a runtime that keeps no board; a question the step no longer lists changes nothing.",
+      "description": "The question leaves its step, so it leaves the card and the answer draft; a group that waits on the user goes idle once its latest step asks nothing more. Takes the same per-session lock as the post-turn update and announces the write as tasks.board_updated. Clients that opt in to task-board-delta-v1 receive deltas. invalid_params for an unknown group or step, and on a runtime that keeps no board; a question the step no longer lists changes nothing.",
       "params": [
         {
           "name": "session_key",
@@ -11340,24 +11431,15 @@
       "result": {
         "name": "TasksIgnoreQuestionResult",
         "schema": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "board",
-            "lineage"
-          ],
-          "properties": {
-            "board": {
-              "$ref": "#/components/schemas/TaskBoard"
+          "description": "Clients that declare task-board-delta-v1 in system.hello receive a delta. Other callers receive the full board.",
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/TasksBoardDelta"
             },
-            "lineage": {
-              "type": "object",
-              "additionalProperties": {
-                "type": "string"
-              },
-              "description": "Each run that continued a placed run without a tool call of its own (a replan's successor, a later stint round), mapped to the placed run it descends from."
+            {
+              "$ref": "#/components/schemas/TasksBoardSnapshot"
             }
-          }
+          ]
         }
       },
       "errors": []
@@ -13061,6 +13143,9 @@
       "BrowserTab": {
         "additionalProperties": false,
         "properties": {
+          "id": {
+            "type": "integer"
+          },
           "index": {
             "type": "integer"
           },
@@ -13329,7 +13414,7 @@
             "additionalProperties": {
               "type": "integer"
             },
-            "description": "The window divided: tokens by part, keyed system / tools / conversation / files / memory / skills, as the last measured turn recorded them. Absent when that turn measured none, or the conversation predates the record."
+            "description": "The window divided: tokens by part, keyed system / reasoning / tools / tool_calls / conversation / files / memory / skills, as the last measured turn recorded them. The tools key is the tool prompt, the schemas sent beside the messages, and the card groups it with tool_calls under a Tools total whose value is their sum. The reasoning is the model's own thinking, cut out of the conversation. Absent when that turn measured none, or the conversation predates the record."
           }
         },
         "required": [
@@ -14718,6 +14803,37 @@
           }
         }
       },
+      "SessionSearchHit": {
+        "type": "object",
+        "description": "One stored message a session.search query matched.",
+        "additionalProperties": false,
+        "required": [
+          "session_id",
+          "message_index",
+          "role",
+          "text"
+        ],
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "message_index": {
+            "type": "integer",
+            "description": "0-based index into the messages session.resume returns."
+          },
+          "role": {
+            "type": "string"
+          },
+          "at": {
+            "type": "string",
+            "description": "Stored timestamp of the message, when it carries one."
+          },
+          "text": {
+            "type": "string",
+            "description": "Snippet around the first match in that message."
+          }
+        }
+      },
       "SessionMessage": {
         "type": "object",
         "additionalProperties": false,
@@ -14807,6 +14923,26 @@
               "$ref": "#/components/schemas/JsonValue"
             },
             "description": "JSON Schema for the tool's input arguments."
+          }
+        }
+      },
+      "SkillListRow": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "source",
+          "blocked"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "blocked": {
+            "type": "boolean"
           }
         }
       },
@@ -15694,7 +15830,7 @@
             "additionalProperties": {
               "type": "integer"
             },
-            "description": "The window divided: tokens by part, keyed system / tools / conversation / files / memory / skills. Absent when no breakdown was measured for this turn."
+            "description": "The window divided: tokens by part, keyed system / reasoning / tools / tool_calls / conversation / files / memory / skills. The tools key is the tool prompt, the schemas sent beside the messages, and the card groups it with tool_calls under a Tools total whose value is their sum. The reasoning is the model's own thinking, cut out of the conversation. Absent when no breakdown was measured for this turn."
           },
           "cost_missing_calls": {
             "type": "integer",
@@ -20166,7 +20302,78 @@
           }
         }
       },
-      "TasksBoardUpdatedPayload": {
+      "TasksBoardDelta": {
+        "description": "One write's delta: the groups it changed, at the board state its change_seq names.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "session_key",
+          "change_seq",
+          "upserted_groups",
+          "removed_groups"
+        ],
+        "properties": {
+          "session_key": {
+            "type": "string"
+          },
+          "change_seq": {
+            "type": "integer",
+            "description": "The board state this delta leaves."
+          },
+          "board_epoch": {
+            "type": "string",
+            "description": "The SQLite database identity; a delta for a different database requires a whole read."
+          },
+          "upserted_groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TaskGroup"
+            },
+            "description": "The groups the write touched, whole."
+          },
+          "removed_groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The ids the write removed from the board."
+          },
+          "unassigned": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PendingDispatch"
+            },
+            "description": "The pending dispatches; present only when the write changed them."
+          },
+          "lineage": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Each run that continued a placed run, mapped to the run it descends from; present only when the write could change it."
+          }
+        }
+      },
+      "TasksBoardSnapshot": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "board",
+          "lineage"
+        ],
+        "properties": {
+          "board": {
+            "$ref": "#/components/schemas/TaskBoard"
+          },
+          "lineage": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "TasksBoardUpdatedSnapshot": {
         "type": "object",
         "additionalProperties": false,
         "required": [
@@ -20175,9 +20382,6 @@
           "lineage"
         ],
         "properties": {
-          "session_key": {
-            "type": "string"
-          },
           "board": {
             "$ref": "#/components/schemas/TaskBoard"
           },
@@ -20185,13 +20389,15 @@
             "type": "object",
             "additionalProperties": {
               "type": "string"
-            },
-            "description": "Each run that continued a placed run without a tool call of its own (a replan's successor, a later stint round), mapped to the placed run it descends from."
+            }
+          },
+          "session_key": {
+            "type": "string"
           }
         }
       },
       "TasksBoardUpdatedEvent": {
-        "description": "A session's Task Board after a write -- the post-turn update or the reader's own action. Not replayed: a client that reconnects reads tasks.board.",
+        "description": "One Task Board write. Clients that declare task-board-delta-v1 in system.hello receive a delta. Other subscribers receive the full board.",
         "type": "object",
         "additionalProperties": false,
         "required": [
@@ -20204,7 +20410,14 @@
             "const": "tasks.board_updated"
           },
           "payload": {
-            "$ref": "#/components/schemas/TasksBoardUpdatedPayload"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TasksBoardDelta"
+              },
+              {
+                "$ref": "#/components/schemas/TasksBoardUpdatedSnapshot"
+              }
+            ]
           }
         }
       },

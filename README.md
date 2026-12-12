@@ -203,13 +203,13 @@ Raven's modular architecture is designed for harness self-evolution and subagent
 
 ## ❯❯ Connect Third-Party Agents
 
-Raven can connect to and orchestrate agents via ACP, CLI, or OpenAI-compatible APIs, with presets for 17 **third-party agents** and nine **Mirasim-routed** presets to simplify setup, task delegation, and coordination across shared workflows. Try these agents in Raven through a unified interface!
+Raven can connect to and orchestrate agents via ACP, CLI, or OpenAI-compatible APIs, with presets for 17 **third-party agents** and nine **Mira-routed** presets to simplify setup, task delegation, and coordination across shared workflows. Try these agents in Raven through a unified interface!
 
 <p align="center">
   <img src="https://github.com/user-attachments/assets/27c76750-7ad0-4e76-91ad-d5c985761021" width="80%" alt="Third-party agents in Raven's Agent Hub">
 </p>
 
-The roster also includes **MiniMax Code** over its native ACP server (`mcode acp`), **DSH** (DeepSeek Harness) over the ACP profile it ships (`dsh --profile acp`), and nine **Mirasim-routed** presets such as `Claude Code-Mirasim`, which run the same agents on Mirasim's accounts and model routes.
+The roster also includes **MiniMax Code** over its native ACP server (`mcode acp`), **DSH** (DeepSeek Harness) over the ACP profile it ships (`dsh --profile acp`), and nine **Mira-routed** presets such as `Claude Code-Mira`, which run the same agents on Mira's accounts and model routes.
 
 ## ❯❯ News
 

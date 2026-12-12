@@ -51,7 +51,7 @@
  *     page.css reads `.dock .sheets:has(>*)` off the rack, so it renders with
  *     no children at all rather than a placeholder.
  *   - #go's icon and disabled state, #meter's text (the composer store),
- *     #envName's label (state/envChip.ts), and #slashPop's data-open.
+ *     #envName's label (state/envChip.ts), and #slashPop's data-open and inert.
  * Each of those is still exactly one writer of the value it writes, and React
  * cannot undo any of them: it renders each as the constant the page was served
  * with, and it diffs against the props it rendered last rather than against the
@@ -128,7 +128,7 @@ function DockIn(): JSX.Element {
         <button className="go" id="go" disabled aria-label={lang.attr('gui.send')} />
       </div>
 
-      <div className="pop slash" id="slashPop" data-open="false" role="listbox" aria-label={lang.attr('gui.commands')}>
+      <div className="pop slash" id="slashPop" data-open="false" inert role="listbox" aria-label={lang.attr('gui.commands')}>
         <div className="hd"><span className="lab">{t('gui.session_commands')}</span></div>
         <div id="slashList" />
       </div>

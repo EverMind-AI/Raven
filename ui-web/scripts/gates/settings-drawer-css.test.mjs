@@ -46,21 +46,10 @@ describe('the settings row drawer', () => {
     expect(decls('.settings-cfg .settings-row .settings-ctl', sheet).get('justify-self')).toBe('end')
   })
 
-  it('shows the chevron as a mark that turns, not a control in a box', () => {
-    const chev = decls('.settings-xrow .settings-chev', sheet)
-    expect(chev.get('border')).toBeUndefined()
-    expect(chev.get('background')).toBeUndefined()
-    expect(chev.get('border-radius')).toBeUndefined()
-    expect(decls('.settings-xrow.settings-open .settings-chev', sheet).get('transform')).toBe('rotate(90deg)')
-  })
-
-  it('takes the separator off the row it opens under, of either kind', () => {
+  it('takes the separator off the row it opens under', () => {
     /* The role row carries no separator until a drawer opens under it, which is
-       the moment it stops being its wrapper's :last-child; the tool and plugin
-       rows carry one all along and hand it to the drawer below. */
-    expect(decls('.settings-row.settings-open,.settings-xrow.settings-open', sheet).get('border-bottom')).toBe('0')
-    expect(decls('.settings-xrow.settings-open + .settings-cfg', sheet).get('border-bottom')).toContain('1px')
-    expect(decls('.settings-xrow.settings-open + .settings-cfg:last-child', sheet).get('border-bottom')).toBe('0')
+       the moment it stops being its wrapper's :last-child. */
+    expect(decls('.settings-row.settings-open', sheet).get('border-bottom')).toBe('0')
   })
 })
 

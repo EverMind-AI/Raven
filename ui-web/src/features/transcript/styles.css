@@ -57,12 +57,21 @@
 /* The card hangs left of the strip, centred on the mark it is about (`top` is
    the mark's centre, measured by the component). */
 .transcript-navtip {
-  position: absolute; right: calc(100% + 6px); transform: translateY(-50%);
+  position: absolute; right: calc(100% + 6px);
+  /* The centring rides on `translate`, not on `transform`, so the entrance has
+     `transform` to itself: a keyframe that set transform would otherwise drop
+     the -50% and the card would jump half its height down as it arrived. */
+  translate: 0 -50%;
   width: max-content; max-width: 280px; padding: 9px 12px;
   display: flex; flex-direction: column; gap: 3px;
   background: var(--ink); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow);
   pointer-events: none;
+  /* Left of the mark it describes, so it comes from that mark: 4px back toward
+     it and a touch small. Mounted on hover, so the entrance is a keyframe. */
+  transform-origin: 100% 50%; animation: transcript-navtip-in var(--enter-fast) var(--ease-out) both;
 }
+@keyframes transcript-navtip-in { from { opacity: 0; transform: translateX(4px) scale(.97); } }
+@media (prefers-reduced-motion: reduce) { .transcript-navtip { animation: none; } }
 .transcript-navwhen { font-family: var(--mono); font-size: 11px; color: var(--faint); white-space: nowrap; }
 .transcript-navsaid {
   font-size: 13px; line-height: 1.45; color: var(--text); overflow-wrap: anywhere;
@@ -80,3 +89,19 @@
    negative margin cancels its own height and the column's 12px gap, so nothing
    moves when the window reaches that end of the conversation and the edge goes. */
 .transcript-edge { height: 1px; margin-bottom: -13px; }
+
+/* The landing wash after a search hit: the row the reader was sent to, for a
+   short beat, on the same warm token the selection uses. The class is removed
+   by features/transcript/source.ts after the beat, so the reduced-motion rule
+   keeps the wash for that beat rather than dropping the feedback entirely. */
+.transcript-hit-flash { animation: transcript-hit-flash 1.6s ease-out; }
+@keyframes transcript-hit-flash {
+  0%, 35% { background: color-mix(in srgb, var(--warm) 22%, transparent); }
+  100% { background: transparent; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .transcript-hit-flash {
+    animation: none;
+    background: color-mix(in srgb, var(--warm) 22%, transparent);
+  }
+}

@@ -43,7 +43,7 @@ export const takesKey = (p: ProviderRow): boolean => kindOf(p) !== 'oauth' && p.
 export const needsKey = (p: ProviderRow): boolean => kindOf(p) === 'key'
 export const takesBase = (p: ProviderRow): boolean => kindOf(p) === 'local' || !!p.needsBase
 
-/* The device-flow code, shown until the provider turns connected. */
+/* The device-flow code, shown until this attempt succeeds or expires. */
 export function OauthNote({ slug }: { slug: string }): JSX.Element | null {
   const o = store.get().oauth
   if (!o || o.slug !== slug) return null

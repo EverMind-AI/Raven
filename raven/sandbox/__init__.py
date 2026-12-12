@@ -30,12 +30,18 @@ from raven.sandbox.interfaces import ExecResult, SandboxExecutor, SandboxInitErr
 # over a process lifetime, but the "no sandbox" caveat only needs saying once.
 _warned_no_sandbox = False
 
+WINDOWS_OPENSHELL_UNAVAILABLE = (
+    "OpenShell sandboxing is unavailable on native Windows because the Windows supervisor does not support "
+    "command execution. To use Host (direct), set tools.sandbox.backend to 'none'."
+)
+
 __all__ = [
     "ExecResult",
     "SandboxExecutor",
     "SandboxInitError",
     "SandboxConfig",
     "DirectExecutor",
+    "WINDOWS_OPENSHELL_UNAVAILABLE",
     "build_executor",
     "sandbox_install_hint",
 ]
@@ -48,13 +54,7 @@ def sandbox_install_hint() -> str:
     ``raven[sandbox]`` extra in a command would fetch an unrelated project.
     The hint therefore installs the pinned SDK requirement itself, into the
     interpreter raven is running under (a uv tool venv or a project venv).
-
-    The SDK is not published for Windows, so there the answer is that the
-    backend is unavailable rather than a command that cannot work.
     """
-    if sys.platform == "win32":
-        return "The OpenShell SDK is not published for Windows, so the OpenShell sandbox backend needs Linux or macOS."
-
     spec = "openshell"
     try:
         for requirement in importlib.metadata.requires("raven") or []:
@@ -64,8 +64,9 @@ def sandbox_install_hint() -> str:
                 break
     except importlib.metadata.PackageNotFoundError:
         pass
+    shell = " using PowerShell" if sys.platform == "win32" else ""
     return (
-        "Install the OpenShell SDK into this raven's environment: "
+        f"Install the OpenShell SDK into this raven's environment{shell}: "
         f"uv pip install --python {_quote(sys.executable)} {_quote(spec)}"
     )
 
@@ -73,25 +74,18 @@ def sandbox_install_hint() -> str:
 def _quote(value: str) -> str:
     """Quote a path or a requirement for the shell that will read it."""
     if sys.platform == "win32":
-        return f'"{value}"'
+        return "'" + value.replace("'", "''") + "'"
     return shlex.quote(value)
 
 
 def _install_spec(requirement: str) -> str:
-    """The requirement as a command that installs it names it.
-
-    The marker of a requirement that lives in an extra carries two
-    conditions: the platform the dependency is for, and the extra that pulls
-    it in. The extra is a packaging context the command does not have -- it
-    names the package itself -- so only the platform condition stays, and its
-    quotes are doubled so the shell quoting around it stays readable.
-    """
+    """Remove the extra selector appended to the SDK requirement by the wheel metadata."""
     name, _, marker = requirement.partition(";")
-    if not marker:
+    platform = re.sub(r"(?:^|\s+and\s+)extra\s*==\s*['\"][^'\"]*['\"]$", "", marker.strip())
+    if not platform:
         return name.strip()
-    platform = re.sub(r"\s+and\s+extra\s*==\s*['\"][^'\"]*['\"]", "", marker)
     single, double = "'", '"'
-    return f"{name.strip()}; {platform.strip().replace(single, double)}"
+    return f"{name.strip()}; {platform.replace(single, double)}"
 
 
 def build_executor(
@@ -126,6 +120,8 @@ def build_executor(
         return DirectExecutor()
 
     if backend == "openshell":
+        if sys.platform == "win32":
+            raise SandboxInitError(WINDOWS_OPENSHELL_UNAVAILABLE)
         try:
             import openshell as _  # noqa: F401 — probe availability before constructing executor
         except ImportError as exc:

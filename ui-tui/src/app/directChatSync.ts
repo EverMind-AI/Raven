@@ -61,9 +61,12 @@ export const fetchInstances = async (rpc: Rpc, sessionKey: null | string): Promi
  * Why one read of an instance's conversation is happening.
  *
  * `enter`   -- switching into the chat. Skipped when the transcript already
- *              holds something, so it cannot drop a turn that streamed in since.
- * `settled` -- a turn just ended. Replaces everything: the record now holds the
- *              turn whose steps were only a snapshot a moment ago.
+ *              holds something, so it cannot drop a turn that streamed in since;
+ *              a skipped read reports `undefined` rather than a failure.
+ * `settled` -- a turn just ended. Normally replaces everything: the record now
+ *              holds the turn whose steps were only a snapshot a moment ago.
+ *              A read that still carries the running turn keeps those rows and
+ *              returns `true`, so the caller can follow it to its landing.
  * `live`    -- a turn is running. Splices its steps in without touching the
  *              prompt the user typed or the reply streaming in beside them.
  */
@@ -141,17 +144,39 @@ const replaceRows = (key: string, next: Msg[]) => {
  *
  * The records on disk are the only memory of a direct chat that survives a TUI
  * restart -- they are deliberately absent from the session transcript.
+ *
+ * Returns whether the read still carried a running turn (`true`), carried none
+ * (`false`), could not answer (`null`), or never happened (`undefined`). The
+ * last two are not the same: `null` is a call that was made and came back with
+ * nothing to act on -- a response that carries no `turns` field, or a call that
+ * failed (a helper that swallows the failure answers `null` here, one that
+ * rethrows on `quiet` is caught below; either way this read answers `null`) --
+ * while `undefined` is a read skipped before or during the call, either because
+ * there is no session or because the enter guard declined to replace a
+ * transcript that already holds something.
+ * A caller follows a run on `true` and on `null`; arming on `undefined` would
+ * follow a run it never asked the record about.
+ *
+ * A settled read that finds an empty record while rows are on screen answers
+ * `false` too: it looked, found no running turn, and declined to replace rows
+ * that record cannot account for, so a caller must not go on polling for it.
+ * An empty `turns` list is an answer (`false`), not `null`. A caller following
+ * a run that left the registry before it ended uses this to keep reading even
+ * though the view no longer reads as working, and to know when the turn has
+ * landed.
  */
 export const fetchDirectHistory = async (
   rpc: Rpc,
   sessionKey: null | string,
   target: DirectTargetRef,
   read: HistoryRead = 'enter'
-) => {
+): Promise<boolean | null | undefined> => {
   const key = directKey(target.agent, target.handle)
 
+  // Nothing was asked of the record, so this is no answer rather than a failed
+  // one.
   if (!sessionKey || (read === 'enter' && getDirectTranscript(key).length > 0)) {
-    return
+    return undefined
   }
 
   try {
@@ -161,32 +186,52 @@ export const fetchDirectHistory = async (
       { quiet: true }
     )
 
-    if (r?.turns === undefined || (read === 'enter' && getDirectTranscript(key).length > 0)) {
-      return
+    // The enter guard can also fire while the call is in flight, when a turn
+    // streamed in meanwhile. Still a skip, not a call that failed.
+    if (read === 'enter' && getDirectTranscript(key).length > 0) {
+      return undefined
+    }
+
+    // Nothing to act on: the response carries no `turns` field. A failed call
+    // reaches this line as `null` when the helper answers rather than throws.
+    if (r?.turns === undefined) {
+      return null
     }
 
     // A settled read that finds no record cannot correct anything: the rows on
     // screen came from somewhere, and an empty file is not a better account of
-    // the conversation than they are.
+    // the conversation than they are. It answered, so it reports no running
+    // turn rather than "could not answer": a caller that kept polling for this
+    // record would be waiting for rows it does not have.
     if (read === 'settled' && r.turns.length === 0 && getDirectTranscript(key).length > 0) {
-      return
+      return false
     }
 
     const { live, settled } = splitLive(r.turns)
+
+    // A record-carrying read can still find the turn running: the instance may
+    // have left the registry before its run ended, so "the turn just ended" is
+    // the caller's belief, not something the record guarantees. Replacing the
+    // rows with the settled half alone erased the transcript being watched.
+    if (live.length > 0) {
+      applyLive(key, settled, live)
+      return true
+    }
+
+    if (read === 'live') {
+      return false
+    }
 
     // Folded into episodes rather than mapped row-for-row, so a direct chat
     // renders through the transcript's own renderer -- same folds, same detail
     // blocks, same verbs as a Raven turn. One folder for both reads, so what is
     // on screen while a turn runs and what replaces it when the turn lands
     // cannot drift apart.
-    if (read === 'live') {
-      applyLive(key, settled, live)
-      return
-    }
-
     replaceRows(key, foldDirectTurns(settled))
+    return false
   } catch {
     // Best-effort: an unreadable record must not block entering the chat.
+    return null
   }
 }
 
@@ -234,6 +279,12 @@ export const bindInstanceRefresh = (rpc: Rpc, getSid: () => null | string) => {
  * never shown: the only read was on entering the view, and it declines to
  * replace a transcript that already holds something -- which a turn that just
  * ran always does.
+ *
+ * Its answer is discarded rather than followed, and a failure here needs no
+ * retry of its own: the same end of turn clears the view's working state, so
+ * the read `useDirectStepPoll` makes on that transition lands the transcript
+ * for the view on screen -- arming a continuation when it cannot answer -- and
+ * a view that is not mounted is corrected by its settled read on entering it.
  */
 export const settleDirectHistory = (target: DirectTargetRef): void => {
   if (boundRpc === null) {

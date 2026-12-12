@@ -378,6 +378,84 @@ describe('createSlashHandler', () => {
     })
   })
 
+  it('routes /skills list to skills.manage with the row opt-in', () => {
+    const ctx = buildCtx()
+
+    createSlashHandler(ctx)('/skills list')
+    expect(ctx.gateway.rpc).toHaveBeenCalledWith('skills.manage', {
+      action: 'list',
+      include_rows: true
+    })
+  })
+
+  it('renders blocked skill rows without hiding them in /skills list', async () => {
+    const ctx = buildCtx({
+      gateway: {
+        ...buildGateway(),
+        rpc: vi.fn(() =>
+          Promise.resolve({
+            skills: { workspace: ['active', 'paused'] },
+            rows: {
+              workspace: [
+                { name: 'active', source: 'workspace', blocked: false },
+                { name: 'paused', source: 'workspace', blocked: true }
+              ]
+            }
+          })
+        )
+      }
+    })
+
+    createSlashHandler(ctx)('/skills list')
+
+    await vi.waitFor(() => {
+      expect(ctx.transcript.panel).toHaveBeenCalledWith('Skills', [
+        { items: ['active', '[blocked] paused'], title: 'workspace' }
+      ])
+    })
+  })
+
+  it('keeps a source group named __proto__ in /skills list', async () => {
+    // A nested skill's group is its first directory segment, and a directory
+    // may legally be called `__proto__`. Reading the shared row map by plain
+    // assignment drops that group, so its skills would never be listed.
+    const ctx = buildCtx({
+      gateway: {
+        ...buildGateway(),
+        rpc: vi.fn(() =>
+          Promise.resolve({
+            rows: { ['__proto__']: [{ blocked: false, name: 'nested', source: '__proto__' }] },
+            skills: { ['__proto__']: ['nested'] }
+          })
+        )
+      }
+    })
+
+    createSlashHandler(ctx)('/skills list')
+
+    await vi.waitFor(() => {
+      expect(ctx.transcript.panel).toHaveBeenCalledWith('Skills', [{ items: ['nested'], title: '__proto__' }])
+    })
+  })
+
+  it('reads a bare-name skill list from an older server without inventing fields', async () => {
+    // A server that predates the row shape sends the names alone. Read as a
+    // row, every field of a bare name is undefined, and the panel draws
+    // "undefined" for a skill that is really there.
+    const ctx = buildCtx({
+      gateway: {
+        ...buildGateway(),
+        rpc: vi.fn(() => Promise.resolve({ skills: { workspace: ['active', 'paused'] } }))
+      }
+    })
+
+    createSlashHandler(ctx)('/skills list')
+
+    await vi.waitFor(() => {
+      expect(ctx.transcript.panel).toHaveBeenCalledWith('Skills', [{ items: ['active', 'paused'], title: 'workspace' }])
+    })
+  })
+
   it('delegates non-native /skills subcommands to slash.exec', () => {
     const ctx = buildCtx()
 

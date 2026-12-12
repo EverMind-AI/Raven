@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal, Union
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, RootModel, field_validator
 
 from raven.spine.message import SOURCE_NAME_RE
 
@@ -465,8 +465,12 @@ class TurnUsage(_Strict):
     context_parts: dict[str, int] | None = Field(
         default=None,
         description=(
-            "The window divided: tokens by part, keyed system / tools / conversation / "
-            "files / memory / skills. Absent when no breakdown was measured for this turn."
+            "The window divided: tokens by part, keyed system / reasoning / tools / "
+            "tool_calls / conversation / files / memory / skills. The tools key is the tool "
+            "prompt, the schemas sent beside the messages, and the card groups it with "
+            "tool_calls under a Tools total whose value is their sum. The reasoning is the "
+            "model's own thinking, cut out of the conversation. Absent when no breakdown "
+            "was measured for this turn."
         ),
     )
 
@@ -1765,6 +1769,8 @@ class TasksBoardsResult(_Strict):
 
 class TasksBoardResult(_Strict):
     board: TaskBoard
+    change_seq: int | None = None
+    board_epoch: str | None = None
     lineage: dict[str, str]
     updating: bool = False
 
@@ -1775,9 +1781,28 @@ class TasksSetGroupStatusParams(_Strict):
     status: Literal["completed", "idle"]
 
 
-class TasksSetGroupStatusResult(_Strict):
+class TasksBoardDelta(_Strict):
+    """One write's delta: the groups it changed, at the state its ``change_seq`` names."""
+
+    session_key: str
+    change_seq: int
+    board_epoch: str | None = None
+    upserted_groups: list[TaskGroup]
+    removed_groups: list[str]
+    unassigned: list[PendingDispatch] | None = None
+    lineage: dict[str, str] | None = None
+
+
+class TasksBoardSnapshot(_Strict):
     board: TaskBoard
     lineage: dict[str, str]
+
+
+class TasksSetGroupStatusResult(RootModel):
+    """A delta for an opted-in client, or the full board for an older client."""
+
+    model_config = ConfigDict(defer_build=True)
+    root: TasksBoardDelta | TasksBoardSnapshot
 
 
 class TasksIgnoreQuestionParams(_Strict):
@@ -1787,22 +1812,19 @@ class TasksIgnoreQuestionParams(_Strict):
     question: str
 
 
-class TasksIgnoreQuestionResult(_Strict):
-    board: TaskBoard
-    lineage: dict[str, str]
+class TasksIgnoreQuestionResult(TasksSetGroupStatusResult):
+    """A delta for an opted-in client, or the full board for an older client."""
 
 
-class TasksBoardUpdatedPayload(_Strict):
+class TasksBoardUpdatedSnapshot(TasksBoardSnapshot):
     session_key: str
-    board: TaskBoard
-    lineage: dict[str, str]
 
 
 class TasksBoardUpdatedEvent(_Strict):
-    """A session's Task Board after a write; a reconnecting client reads ``tasks.board``."""
+    """A task board write, as a delta or a full snapshot depending on the subscriber."""
 
     type: Literal["tasks.board_updated"]
-    payload: TasksBoardUpdatedPayload
+    payload: TasksBoardDelta | TasksBoardUpdatedSnapshot
 
 
 class TasksBoardUpdatingPayload(_Strict):
@@ -2021,6 +2043,28 @@ class SessionListParams(_Strict):
 
 class SessionListResult(_Strict):
     sessions: list[SessionListItem]
+
+
+class SessionSearchParams(_Strict):
+    query: str = Field(
+        ..., description="Text to find in stored user and assistant messages; matched case-insensitively."
+    )
+    limit: int | None = Field(default=None, ge=1, le=50, description="Max hits to return; default 20.")
+    per_session: int | None = Field(default=None, ge=1, le=10, description="Max hits from one session; default 5.")
+
+
+class SessionSearchHit(_Strict):
+    session_id: str
+    message_index: int = Field(..., description="0-based index into the messages session.resume returns.")
+    role: str
+    at: str | None = Field(default=None, description="Stored timestamp of the message, when it carries one.")
+    text: str = Field(..., description="Snippet around the first match in that message.")
+
+
+class SessionSearchResult(_Strict):
+    hits: list[SessionSearchHit]
+    scanned: int = Field(..., description="How many sessions were read before the scan stopped.")
+    truncated: bool = Field(..., description="True when the hit cap ended the scan; more matches may exist.")
 
 
 class SessionGetParams(_Strict):
@@ -2247,9 +2291,13 @@ class SessionUsageResult(_Strict):
     context_parts: dict[str, int] | None = Field(
         default=None,
         description=(
-            "The window divided: tokens by part, keyed system / tools / conversation / "
-            "files / memory / skills, as the last measured turn recorded them. Absent when "
-            "that turn measured none, or the conversation predates the record."
+            "The window divided: tokens by part, keyed system / reasoning / tools / "
+            "tool_calls / conversation / files / memory / skills, as the last measured turn "
+            "recorded them. The tools key is the tool prompt, the schemas sent beside the "
+            "messages, and the card groups it with tool_calls under a Tools total whose value "
+            "is their sum. The reasoning is the model's own thinking, cut out of the "
+            "conversation. Absent when that turn measured none, or the conversation predates "
+            "the record."
         ),
     )
 
@@ -2568,6 +2616,9 @@ class ModelOptionsResult(_Strict):
     model: str
     provider: str
     providers: list[ModelOptionProvider]
+    oauth_completed_attempts: dict[str, str] = Field(
+        default_factory=dict, description="Latest successful device sign-in attempt by provider slug."
+    )
 
 
 class ModelSetProtocolParams(_Strict):
@@ -2770,6 +2821,9 @@ class ModelOauthLoginResult(_Strict):
     verification_uri: str
     user_code: str
     expires_in: int = Field(..., description="Seconds the code stays valid; the gateway polls until then.")
+    attempt_id: str | None = Field(
+        default=None, description="Appears in oauth_completed_attempts once sign-in succeeds."
+    )
 
 
 class ModelSetFieldsResult(_Strict):
@@ -3429,7 +3483,14 @@ class SubagentsPresetsResult(_Strict):
 
 class SubagentsAddParams(_Strict):
     preset: str
-    name: str | None = None
+    name: str | None = Field(
+        default=None,
+        description=(
+            "The row's name; without one it defaults to the preset's shipped name, or <preset>@<machine>. "
+            "An add under that default is refused when this computer, or the named machine, already holds "
+            "the preset; give a name to add a second entry on purpose."
+        ),
+    )
     description: str | None = None
     model: str | None = Field(
         default=None,
@@ -4408,9 +4469,13 @@ class SessionUsage(_Strict):
     context_parts: dict[str, int] | None = Field(
         default=None,
         description=(
-            "The window divided: tokens by part, keyed system / tools / conversation / "
-            "files / memory / skills, as the last measured turn recorded them. Absent when "
-            "that turn measured none, or the conversation predates the record."
+            "The window divided: tokens by part, keyed system / reasoning / tools / "
+            "tool_calls / conversation / files / memory / skills, as the last measured turn "
+            "recorded them. The tools key is the tool prompt, the schemas sent beside the "
+            "messages, and the card groups it with tool_calls under a Tools total whose value "
+            "is their sum. The reasoning is the model's own thinking, cut out of the "
+            "conversation. Absent when that turn measured none, or the conversation predates "
+            "the record."
         ),
     )
 
@@ -5520,7 +5585,7 @@ class MemoryStatsResult(_Strict):
         default=None,
         description=(
             "memory.backend as the file names it at read time; null when backend-driven "
-            "memory is off. The section marks this name's segment as the selected one."
+            "memory is off. The Memory page marks this name's segment as the selected one."
         ),
     )
     available_backends: list[str] = Field(
@@ -5528,7 +5593,7 @@ class MemoryStatsResult(_Strict):
         description=(
             "The EverOS backends this install can select: the plugin is importable and not "
             "in plugins.disabled, in a stable order -- 'everos' for the local server, "
-            "'everos-cloud' for the hosted one. The section draws one segment per name, "
+            "'everos-cloud' for the hosted one. The Memory page draws one segment per name, "
             "disabled for the names this list omits."
         ),
     )
@@ -5536,14 +5601,14 @@ class MemoryStatsResult(_Strict):
         default=False,
         description=(
             "Whether the hosted backend has an API key on file (or in EVEROS_CLOUD_API_KEY). "
-            "The memory section draws its key-entry panel in place of the store when the cloud "
+            "The Memory page draws its key-entry panel in place of the store when the cloud "
             "backend is selected and this is false."
         ),
     )
     local_running: bool = Field(
         default=False,
         description=(
-            "Whether the local EverOS server answers where the local backend reads. The section "
+            "Whether the local EverOS server answers where the local backend reads. The Memory page "
             "draws its start panel when the local backend is selected and this is false."
         ),
     )
@@ -5551,7 +5616,7 @@ class MemoryStatsResult(_Strict):
         default=True,
         description=(
             "Whether the plugin starts the local EverOS server when it is not running: false for "
-            "a root the user manages, which Raven reads and never starts. The section offers no "
+            "a root the user manages, which Raven reads and never starts. The Memory page offers no "
             "Start button there, only the step that is the user's own."
         ),
     )
@@ -5945,6 +6010,10 @@ class BrowserOpenResult(BrowserPageState):
 
 
 class BrowserTab(_Strict):
+    # Stays with the page when a tab below it closes and its index moves, so a
+    # client can tell "same tab, new position" from "another tab took the slot".
+    # Absent on servers that predate it.
+    id: int | None = None
     index: int
     url: str
     title: str
@@ -7301,6 +7370,14 @@ class ProjectSkillRow(_Strict):
     blocked: bool = False
 
 
+class SkillListRow(_Strict):
+    """One `list` row: the skill's name, source and live block state."""
+
+    name: str
+    source: str
+    blocked: bool
+
+
 class SkillsManageParams(_Strict):
     action: str = Field(
         ...,
@@ -7313,10 +7390,21 @@ class SkillsManageParams(_Strict):
         default=None,
         description="`project_list` / `inspect` / `open`: project directory to discover `.agents/skills` from.",
     )
+    include_rows: bool = Field(
+        default=False,
+        description="`list`: also return `rows`, the per-skill block state; without it the answer stays inside the previously published shape.",
+    )
 
 
 class SkillsManageResult(_Strict):
-    skills: dict[str, list[str]] | None = Field(default=None, description="`list`: names grouped by source.")
+    skills: dict[str, list[str]] | None = Field(
+        default=None,
+        description="`list`: skill names grouped by source; the only `list` field unless the request passes `include_rows`.",
+    )
+    rows: dict[str, list[SkillListRow]] | None = Field(
+        default=None,
+        description="`list`: rows with name, source and blocked status grouped by source; sent only when the request passes `include_rows`.",
+    )
     info: dict[str, JsonValue] | None = Field(
         default=None, description="`inspect`: one skill's metadata, {} when unknown."
     )
@@ -7863,6 +7951,7 @@ METHOD_MODELS: dict[str, tuple[type[BaseModel], type[BaseModel]]] = {
     "skillhub.remove": (SkillhubRemoveParams, SkillhubRemoveResult),
     # session.*
     "session.list": (SessionListParams, SessionListResult),
+    "session.search": (SessionSearchParams, SessionSearchResult),
     "session.get": (SessionGetParams, SessionGetResult),
     "session.create": (SessionCreateParams, SessionCreateResult),
     "session.resume": (SessionResumeParams, SessionResumeResult),

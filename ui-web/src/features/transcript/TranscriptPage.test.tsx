@@ -19,13 +19,14 @@ import { installWsPane } from '../../test/wsPaneHarness'
 import { markMissing as markDeliveryMissing } from '../workspace/deliveries'
 import { snapshot as deliveriesSnapshot } from '../workspace/deliveries'
 import * as mount from './mount'
+import * as source from './source'
 import * as store from './store'
 import * as tail from './tail';
 
 import type { ProseTarget } from '../../lib/prose'
 import type { SubagentRow } from '../../rpc/generated'
 import type { WorkspaceSource } from '../workspace/types'
-import type { HistoryMessage, SpawnListRow, TranscriptSource } from './types'
+import type { FoldData, HistoryMessage, SpawnListRow, TranscriptSource } from './types'
 
 /* React refuses act() outside a test runner it recognizes unless told. */
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -180,6 +181,57 @@ describe('transcript island, history', () => {
     expect(img).not.toBeNull()
     expect(img?.getAttribute('src')).toContain('/file?path=uploads%2Fshot.png')
     expect($('.turn.me .achip')).toBeNull()
+  })
+
+  it('uses the natural dimensions of a single portrait attachment without metadata', () => {
+    act(() => {
+      mount.history([{ role: 'user', text: `look\n\n${ATT_NOTE}\n- uploads/portrait.png` }])
+    })
+    const frame = $<HTMLElement>('.transcript-ask-shot')!
+    const photo = frame.querySelector('img')!
+    expect(frame.style.aspectRatio).toBe('1.3333333333333333 / 1')
+    Object.defineProperty(photo, 'naturalWidth', { value: 100 })
+    Object.defineProperty(photo, 'naturalHeight', { value: 300 })
+    act(() => { photo.dispatchEvent(new Event('load')) })
+    expect(frame.style.aspectRatio).toBe('0.3333333333333333 / 1')
+    expect(parseFloat(frame.style.width)).toBeCloseTo(200 / 3)
+  })
+
+  it('corrects stored attachment dimensions after the browser applies EXIF rotation', () => {
+    act(() => {
+      mount.history([{
+        role: 'user',
+        text: `look\n\n${ATT_NOTE}\n- uploads/portrait.jpg\n[Image: portrait.jpg (path: /w/uploads/portrait.jpg) | 900x300px]`,
+      }])
+    })
+    const frame = $<HTMLElement>('.transcript-ask-shot')!
+    const photo = frame.querySelector('img')!
+    expect(frame.style.aspectRatio).toBe('3 / 1')
+
+    Object.defineProperty(photo, 'naturalWidth', { value: 300 })
+    Object.defineProperty(photo, 'naturalHeight', { value: 900 })
+    act(() => { photo.dispatchEvent(new Event('load')) })
+
+    expect(frame.style.aspectRatio).toBe('0.3333333333333333 / 1')
+    expect(parseFloat(frame.style.width)).toBeCloseTo(200 / 3)
+  })
+
+  it('reserves the stored image dimensions through an attachment fetch failure', () => {
+    act(() => {
+      mount.history([{
+        role: 'user',
+        text: `look\n\n${ATT_NOTE}\n- uploads/shot.png\n[Image: shot.png (path: /w/uploads/shot.png) | 320x160px]`,
+      }])
+    })
+    const frame = $<HTMLElement>('.transcript-ask-shot')!
+    const photo = $<HTMLImageElement>('.transcript-ask-shot img')!
+    expect(photo.getAttribute('width')).toBe('320')
+    expect(photo.getAttribute('height')).toBe('160')
+    expect(frame.style.aspectRatio).toBe('2 / 1')
+    act(() => { photo.dispatchEvent(new Event('error')) })
+    expect($('.transcript-ask-shot')).toBe(frame)
+    expect(frame.style.aspectRatio).toBe('2 / 1')
+    expect(frame.querySelector('button')?.textContent).toBe('shot.png')
   })
 
   it('puts the pictures above the bubble and the files inside it', () => {
@@ -374,6 +426,59 @@ describe('transcript island, history', () => {
     expect(document.querySelector('.gshots')!.className).toContain('set')
   })
 
+  it('uses each generated image size in a mixed batch', () => {
+    act(() => { mount.ask('生成两张比例不同的图') })
+    act(() => {
+      const step = mount.step()
+      step.tool('image_generate', {
+        aspect_ratio: '16:9',
+        prompts: [{ prompt: 'wide' }, { prompt: 'tall', aspect_ratio: '3:4' }],
+      }, null).done(
+        true,
+        JSON.stringify({
+          success: true,
+          paths: ['/w/gen/wide.png', '/w/gen/tall.png'],
+          image_sizes: [
+            { path: '/w/gen/wide.png', width: 200, height: 100 },
+            { path: '/w/gen/tall.png', width: 100, height: 200 },
+          ],
+          results: [
+            { index: 0, prompt: 'wide', paths: ['/w/gen/wide.png'] },
+            { index: 1, prompt: 'tall', paths: ['/w/gen/tall.png'] },
+          ],
+        }),
+        12,
+      )
+    })
+    openTurns()
+    openRows()
+
+    const frames = [...document.querySelectorAll<HTMLElement>('.transcript-generated-shot')]
+    expect(frames.map((frame) => frame.style.aspectRatio)).toEqual(['2 / 1', '0.5 / 1'])
+  })
+
+  it('adopts a legacy generated image size after it loads', () => {
+    act(() => { mount.ask('生成一张宽图') })
+    act(() => {
+      const step = mount.step()
+      step.tool('image_generate', { prompt: 'wide' }, null).done(
+        true,
+        JSON.stringify({ success: true, paths: ['/w/gen/wide.png'] }),
+        12,
+      )
+    })
+    openTurns()
+    openRows()
+
+    const frame = document.querySelector<HTMLElement>('.transcript-generated-shot')!
+    const image = frame.querySelector('img')!
+    Object.defineProperty(image, 'naturalWidth', { value: 300 })
+    Object.defineProperty(image, 'naturalHeight', { value: 100 })
+    act(() => { image.dispatchEvent(new Event('load')) })
+
+    expect(frame.style.aspectRatio).toBe('3 / 1')
+  })
+
   it('leaves a failed generate call reading as its own words', () => {
     /* `{"error": …}` is already the answer: what went wrong is the whole of what
        a reader needs then, and a gallery of nothing says less than the sentence
@@ -445,7 +550,7 @@ describe('transcript island, history', () => {
       const step = mount.step()
       step.tool('ppt_generate_image', { spec: 'a chart' }, null).done(
         true,
-        JSON.stringify({ ok: true, project: 'deck', model: 'm', path: '/w/deck/fig1.png', figure_id: 'f1' }),
+        JSON.stringify({ ok: true, project: 'deck', model: 'm', path: '/w/deck/fig1.png', width: 800, height: 400, figure_id: 'f1' }),
         12,
       )
     })
@@ -455,6 +560,8 @@ describe('transcript island, history', () => {
     const shot = document.querySelector<HTMLImageElement>('.gshots .pic.shot img')
     expect(shot).not.toBeNull()
     expect(shot!.getAttribute('src')).toContain(encodeURIComponent('/w/deck/fig1.png'))
+    expect(shot!.getAttribute('width')).toBe('800')
+    expect(shot!.getAttribute('height')).toBe('400')
   })
 
   it('renders the ppt engine batch shape', () => {
@@ -1019,6 +1126,107 @@ describe('transcript island, history', () => {
     expect($('.tfold')).toBeNull()
     expect(document.body.textContent).not.toContain('I stopped short of that one.')
     expect($$('.tnote')).toHaveLength(1)
+  })
+
+  it.each([false, true])('renders an unanswered ask_user on its own result row (legacy: %s)', (legacy) => {
+    const question = 'Which base branch?'
+    const result: HistoryMessage = {
+      role: 'tool', name: 'ask_user', tool_call_id: 'ask1',
+      text: `For "${question}": (user did not answer; proceed with best judgment). Continue.`,
+      ...(!legacy ? {
+        metadata: { ask_user_outcome: 'timed_out', ask_user_preview: 'Timed out waiting for an answer.' },
+      } : {}),
+    }
+    const messages: HistoryMessage[] = [
+      { role: 'user', text: 'Prepare an update.' },
+      {
+        role: 'assistant',
+        tool_calls: [{ id: 'ask1', name: 'ask_user', arguments: JSON.stringify({ questions: [{ question }] }) }],
+      },
+      result,
+      { role: 'assistant', text: 'Still waiting for a decision.' },
+    ]
+    if (legacy) messages.push({ role: 'assistant', notice: { kind: 'question_unanswered', detail: question } })
+    act(() => mount.history(messages))
+    openTurns()
+    expect($('.wrow.tog .ar')?.textContent).toBe(legacy ? 'en:gui.qa.unanswered' : 'en:gui.qa.timed_out')
+    expect($('.wrow.tog.bad')).toBeNull()
+    expect($('.tnote')).toBeNull()
+    expect($('.answer .prose')?.textContent).toBe('Still waiting for a decision.')
+    expect($('.dtl')).toBeNull()
+    openRows()
+    expect($('.dtl .dhd .nm')?.textContent).toBe('en:gui.qa.q')
+    const [asked, returned] = $$('.dtl .bd pre')
+    expect(asked?.textContent).toBe(question)
+    expect(returned?.textContent).toBe(legacy ? result.text : 'Timed out waiting for an answer.')
+  })
+
+  it.each([false, true])('labels a mixed ask_user batch as partial (legacy: %s)', (legacy) => {
+    const answered = 'Which base branch?'
+    const missed = 'Squash?'
+    const text = `User answered: "${answered}" -> "main". For "${missed}": (user did not answer; proceed with best judgment). Continue.`
+    const preview = `${answered} -> main\n${missed} -> No answer received.`
+    const result: HistoryMessage = {
+      role: 'tool', name: 'ask_user', tool_call_id: 'ask1', text,
+      ...(!legacy ? { metadata: { ask_user_outcome: 'partial', ask_user_preview: preview } } : {}),
+    }
+    const messages: HistoryMessage[] = [
+      { role: 'user', text: 'Prepare an update.' },
+      {
+        role: 'assistant',
+        tool_calls: [{
+          id: 'ask1',
+          name: 'ask_user',
+          arguments: JSON.stringify({ questions: [{ question: answered }, { question: missed }] }),
+        }],
+      },
+      result,
+      { role: 'assistant', text: 'Pushing with a squash.' },
+    ]
+    if (legacy) messages.push({ role: 'assistant', notice: { kind: 'question_unanswered', detail: missed } })
+    act(() => mount.history(messages))
+    openTurns()
+    expect($('.wrow.tog .ar')?.textContent).toBe('en:gui.qa.partial')
+    expect($('.wrow.tog.bad')).toBeNull()
+    expect($('.tnote')).toBeNull()
+    openRows()
+    const [, returned] = $$('.dtl .bd pre')
+    expect(returned?.textContent).toBe(legacy ? text : preview)
+  })
+
+  it.each([false, true])('keeps the original questions in a forwarded ask_user batch (JSON envelope: %s)', (encoded) => {
+    const questions = ['Which base branch?', 'Where should it go?\nInclude the destination.']
+    const args = { questions: JSON.stringify(questions.map((question) => ({ question }))) }
+    act(() => {
+      mount.ask('Prepare an update.')
+      mount.step().tool('tool_call', {
+        name: 'ask_user',
+        arguments: encoded ? JSON.stringify(args) : args,
+      }).done(true, 'Timed out waiting for an answer.', 600000, null, false, { ask_user_outcome: 'timed_out' })
+    })
+    openRows()
+    expect($('.dtl .bd pre')?.textContent).toBe(questions.join('\n\n'))
+  })
+
+  it('keeps a relayed question that has no ask_user result on this turn', () => {
+    act(() => mount.history([
+      { role: 'user', text: 'Prepare an update.' },
+      {
+        role: 'assistant',
+        tool_calls: [{ id: 'ask1', name: 'ask_user', arguments: '{}' }],
+      },
+      {
+        role: 'tool', name: 'ask_user', tool_call_id: 'ask1',
+        text: 'For "Which base?": (user did not answer; proceed with best judgment). Continue.',
+      },
+      { role: 'assistant', text: 'Still waiting for a decision.' },
+      {
+        role: 'assistant',
+        notice: { kind: 'question_unanswered', detail: 'Which base?\nReviewer(r1): Which release?' },
+      },
+    ]))
+    expect($('.tnote')?.textContent).toContain('Reviewer(r1): Which release?')
+    expect($('.tnote')?.textContent).not.toContain('Which base?')
   })
 
   /* "The output above is kept" over a bare question is a promise about
@@ -6265,5 +6473,86 @@ describe('transcript island, the lane window', () => {
       })
     }
     expect(asks()).toHaveLength(45)
+  })
+
+  /* A search hit in the open conversation that the last resume did not draw:
+     the message arrived after it, so the newest end is where it sits. */
+  it('sends an unrecorded hit to the newest end', () => {
+    act(() => { mount.history(turns(50)) })
+    mount.reveal(idOf(5))
+    const lane = mount.shownLane()!
+    expect(lane.winTo).not.toBe(0)
+
+    act(() => { source.revealTail() })
+
+    expect(lane.winTo).toBe(0)
+    expect(tail.isStuck()).toBe(true)
+  })
+})
+
+/* The search dialog names a stored message; the reveal opens the fold it was
+   drawn into and marks its row for the reader. */
+describe('a search hit in the drawn history', () => {
+  const hitHistory = (): number => {
+    const now = Date.now()
+    act(() => {
+      mount.history([
+        { role: 'user', text: 'the first question', timestamp: iso(now - 60_000) },
+        {
+          role: 'assistant', text: 'working on it',
+          tool_calls: [{ id: 'c1', name: 'exec', arguments: '{}' }],
+          timestamp: iso(now - 59_000),
+        },
+        { role: 'tool', tool_call_id: 'c1', name: 'exec', text: 'ok', timestamp: iso(now - 58_000) },
+        { role: 'assistant', text: 'the first answer', timestamp: iso(now - 57_000) },
+        { role: 'user', text: 'the second question', timestamp: iso(now - 56_000) },
+        { role: 'assistant', text: 'the second answer', timestamp: iso(now - 55_000) },
+      ])
+    })
+    return now
+  }
+
+  it('opens the fold a hit behind the work names, and washes its row', async () => {
+    hitHistory()
+    const lane = mount.shownLane()!
+    const id = lane.hist!.get(1)
+    expect(id).toBeDefined()
+    const fold = lane.segs.find(
+      (seg): seg is FoldData => seg.kind === 'fold' && seg.steps.some((step) => step.id === id),
+    )!
+    expect(fold.open).toBe(false)
+
+    act(() => { expect(source.revealHistoryMessage(1)).toBe(true) })
+    expect(fold.open).toBe(true)
+
+    await act(async () => {
+      await new Promise<void>((done) => requestAnimationFrame(() => done()))
+    })
+    const row = document.querySelector<HTMLElement>(`[data-step="${id}"]`)
+    expect(row).not.toBeNull()
+    expect(row!.classList.contains('transcript-hit-flash')).toBe(true)
+  })
+
+  it('uses the timestamp to correct a raw search index after a repaired call', async () => {
+    const now = hitHistory()
+    const lane = mount.shownLane()!
+    const expected = lane.hist!.get(4)
+    expect(expected).toBeDefined()
+
+    act(() => {
+      expect(source.revealHistoryMessage(3, iso(now - 56_000), 'user')).toBe(true)
+    })
+
+    await act(async () => {
+      await new Promise<void>((done) => requestAnimationFrame(() => done()))
+    })
+    const row = document.querySelector<HTMLElement>(`[data-ask="${expected}"]`)
+    expect(row).not.toBeNull()
+    expect(row!.classList.contains('transcript-hit-flash')).toBe(true)
+  })
+
+  it('draws nothing for an index the history read did not record', () => {
+    hitHistory()
+    expect(source.revealHistoryMessage(999)).toBe(false)
   })
 })

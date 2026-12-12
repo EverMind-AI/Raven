@@ -1,7 +1,7 @@
 """Configuration schema using Pydantic."""
 
 from pathlib import Path
-from typing import Annotated, Any, Literal, get_args
+from typing import Annotated, Any, Literal, cast, get_args
 from urllib.parse import urlparse
 
 from loguru import logger
@@ -2396,7 +2396,7 @@ class ThirdPartyAcpSubagentConfig(Base):
 
     Three-valued. ``None`` is "not declared", and it resolves to the measured
     answer for the preset this row was created from -- ``False`` for opencode,
-    and for the agents Mirasim runs, whose host takes no MCP servers for one
+    and for the agents Mira runs, whose host takes no MCP servers for one
     session; ``True`` for everything else. Not a plain ``True`` default, because the field
     arrived after rows were already on disk: an ``opencode`` row written before it
     existed carries no key, and a permissive default would leave exactly the agent
@@ -3239,7 +3239,7 @@ def borrow_media_credentials(tool: MediaToolConfig, providers: Any) -> None:
 def media_section_class(kind: str) -> type[MediaToolConfig]:
     """The class ``MediaGenConfig`` declares for ``kind``'s section, for a reader
     validating a raw one: the image and video sections have a provider."""
-    return MediaGenConfig.model_fields[kind].annotation
+    return cast(type[MediaToolConfig], MediaGenConfig.model_fields[kind].annotation)
 
 
 def _provider_section(providers_section: dict[str, Any], name: str) -> "ProviderConfig | None":

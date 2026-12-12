@@ -100,14 +100,16 @@ def _llm_attrs(resp: Any, provider: str, model: str | None, provider_class: str 
     attrs["llm.tool_call_count"] = len(tool_calls)
     if tool_calls:
         attrs["llm.tool_names"] = [getattr(t, "name", None) for t in tool_calls]
-    u = usage_mod.normalize(getattr(resp, "usage", None), model)
-    attrs["llm.usage.input_tokens"] = u["input_tokens"]
-    attrs["llm.usage.output_tokens"] = u["output_tokens"]
-    attrs["llm.usage.reasoning_tokens"] = u["reasoning_tokens"]
-    attrs["llm.usage.cache_read_tokens"] = u["cache_read_tokens"]
-    attrs["llm.usage.cache_write_tokens"] = u["cache_write_tokens"]
-    attrs["llm.usage.total_tokens"] = u["total_tokens"]
-    attrs["llm.usage.cost_total"] = u["cost_usd"]
+    usage = getattr(resp, "usage", None)
+    if attrs["llm.finish_reason"] != "reasoning_loop" or usage:
+        u = usage_mod.normalize(usage, model)
+        attrs["llm.usage.input_tokens"] = u["input_tokens"]
+        attrs["llm.usage.output_tokens"] = u["output_tokens"]
+        attrs["llm.usage.reasoning_tokens"] = u["reasoning_tokens"]
+        attrs["llm.usage.cache_read_tokens"] = u["cache_read_tokens"]
+        attrs["llm.usage.cache_write_tokens"] = u["cache_write_tokens"]
+        attrs["llm.usage.total_tokens"] = u["total_tokens"]
+        attrs["llm.usage.cost_total"] = u["cost_usd"]
     reasoning = getattr(resp, "reasoning_content", None)
     if reasoning:
         attrs["llm.reasoning_preview"] = _preview(reasoning)

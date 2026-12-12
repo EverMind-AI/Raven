@@ -12,6 +12,7 @@ import { AgentMark } from '../../components/AgentMark'
 import { FileBadge, FileMark, Icon } from '../../components/Icon'
 import { t } from '../../i18n/t'
 import * as attachmentCache from '../../lib/attachmentCache'
+import { imageSize } from '../../lib/attachments'
 import { copy } from '../../lib/clipboard'
 import { readingImported } from '../../lib/imported'
 import { useTick } from '../../lib/tick'
@@ -31,6 +32,7 @@ import { ProseBlocks } from './ProseBlocks'
 import * as store from './store'
 import * as tail from './tail'
 
+import type { ImageSize } from '../../lib/attachments'
 import type { TaskRow } from '../tasks/types'
 import type { DeliveryRow } from '../workspace/types'
 import type {
@@ -38,7 +40,7 @@ import type {
   NoteData, QaData, Seg, StatusData, StepData,
 } from './types'
 import type { IconSvgElement } from '@hugeicons/react'
-import type { KeyboardEvent, ReactElement, ReactNode } from 'react'
+import type { CSSProperties, KeyboardEvent, ReactElement, ReactNode } from 'react'
 
 /* The transcript renderer: three voices, three folding depths. Machine work
  * renders as quiet activity rows, never cards; a stretch of consecutive
@@ -313,8 +315,13 @@ const MEDIA_TOOLS = new Set(['image_generate', 'ppt_generate_image'])
    been there -- including an `error` object, where what went wrong is the whole
    of what a reader needs and is already words. */
 interface MediaResult {
-  paths: string[]
+  images: MediaImage[]
   saysMore: boolean
+}
+
+interface MediaImage {
+  path: string
+  size?: ImageSize
 }
 
 function mediaResult(res: string): MediaResult | null {
@@ -327,72 +334,132 @@ function mediaResult(res: string): MediaResult | null {
   if (!seen || typeof seen !== 'object') return null
   const bag = seen as {
     error?: unknown
+    image_sizes?: unknown
     next_step?: unknown
     ok?: unknown
-    path?: unknown
     paths?: unknown
     results?: unknown
     success?: unknown
   }
-  const found: unknown[] = []
-  if (bag.success === true && Array.isArray(bag.paths)) found.push(...bag.paths)
-  if (bag.ok === true) {
-    found.push(bag.path)
-    if (Array.isArray(bag.results)) {
-      for (const item of bag.results) {
-        if (item && typeof item === 'object') found.push((item as { path?: unknown }).path)
-      }
+  const sizes = new Map<string, ImageSize>()
+  if (Array.isArray(bag.image_sizes)) {
+    for (const item of bag.image_sizes) {
+      if (!item || typeof item !== 'object') continue
+      const { path, width, height } = item as { path?: unknown; width?: unknown; height?: unknown }
+      const size = imageSize(width, height)
+      if (typeof path === 'string' && path && size) sizes.set(path, size)
     }
   }
-  const paths = found.filter((p): p is string => typeof p === 'string' && !!p)
-  if (!paths.length) return null
+  const images: MediaImage[] = []
+  if (bag.success === true && Array.isArray(bag.paths)) {
+    for (const path of bag.paths) {
+      if (typeof path === 'string' && path) images.push({ path, size: sizes.get(path) })
+    }
+  }
+  if (bag.ok === true) {
+    for (const item of [bag, ...(Array.isArray(bag.results) ? bag.results : [])]) {
+      if (!item || typeof item !== 'object') continue
+      const { path, width, height } = item as { path?: unknown; width?: unknown; height?: unknown }
+      if (typeof path === 'string' && path) images.push({ path, size: imageSize(width, height) })
+    }
+  }
+  if (!images.length) return null
   const failedItem =
     Array.isArray(bag.results) &&
     bag.results.some((i) => !!(i && typeof i === 'object' && (i as { error?: unknown }).error))
-  return { paths, saysMore: !!bag.error || !!bag.next_step || failedItem }
+  return { images, saysMore: !!bag.error || !!bag.next_step || failedItem }
+}
+
+function shotStyle(
+  size: ImageSize | undefined,
+  maxHeight: number,
+  maxWidth = Infinity,
+  fallbackRatio = 4 / 3,
+): CSSProperties {
+  const ratio = size ? size.width / size.height : fallbackRatio
+  return { aspectRatio: ratio, width: Math.min(size?.width ?? Infinity, maxWidth, maxHeight * ratio) }
+}
+
+function requestedRatio(value: unknown): number | undefined {
+  const parts = typeof value === 'string' ? /^(\d{1,3}):(\d{1,3})$/.exec(value) : null
+  const size = parts && imageSize(Number(parts[1]), Number(parts[2]))
+  return size ? size.width / size.height : undefined
 }
 
 /* One generated image, with the skeleton the delivery shelf's shots use: the
    file arrives over `/file`, so the box holds its place while it does or the
    card jumps when it lands. A file that cannot be fetched falls back to its
    name rather than to a broken-image glyph. */
-function GeneratedShot({ path }: { path: string }): ReactElement {
-  const [ready, setReady] = useState(false)
-  /* An imported session's files are on the machine that recorded it: its
-     name, without asking this gateway for a file it cannot have. */
-  const [gone, setGone] = useState(readingImported)
+function GeneratedShot({ path, size, ratio, batch }: MediaImage & { ratio?: number; batch: boolean }): ReactElement {
+  const [state, setState] = useState((): 'unavailable' | 'loading' | 'ready' | 'error' =>
+    readingImported() ? 'unavailable' : 'loading')
+  const [natural, setNatural] = useState<ImageSize>()
   const src = fileURL(path)
   const name = path.split('/').pop() || path
-  if (gone) {
-    return (
-      <span className="pic doc">
-        <span className="amini">
-          <span className="raw">{name}</span>
-        </span>
+  const fallback = (
+    <span className="pic doc">
+      <span className="amini">
+        <span className="raw">{name}</span>
       </span>
-    )
-  }
+    </span>
+  )
+  if (state === 'unavailable') return fallback
+  const pending = state === 'loading'
+  const frameSize = size ?? natural
   return (
-    <span className={'pic shot' + (ready ? '' : ' skel')}>
-      <img
-        alt={name}
-        decoding="async"
-        loading="lazy"
-        onClick={() => lightbox.open(src, name)}
-        onError={() => setGone(true)}
-        onLoad={() => setReady(true)}
-        src={src}
-        title={t('gui.img.open', { name })}
-      />
-      {ready ? null : <span className="sk" />}
+    <span className={'pic shot transcript-generated-shot' + (pending ? ' skel' : '')}
+      style={shotStyle(frameSize, batch ? 160 : 260, Infinity, ratio)}>
+      {state === 'error' ? fallback : (
+        <img
+          alt={name}
+          width={frameSize?.width}
+          height={frameSize?.height}
+          decoding="async"
+          loading="lazy"
+          onClick={(event) => lightbox.open(src, name, { x: event.clientX, y: event.clientY })}
+          onError={() => setState('error')}
+          onLoad={(event) => {
+            const measured = imageSize(event.currentTarget.naturalWidth, event.currentTarget.naturalHeight)
+            if (measured) setNatural(measured)
+            setState('ready')
+          }}
+          src={src}
+          title={t('gui.img.open', { name })}
+        />
+      )}
+      {pending ? <span className="sk" aria-hidden="true" /> : null}
     </span>
   )
 }
 
+function askUserQuestionText(value: unknown): string {
+  let parsed = value
+  for (let i = 0; i < 3 && typeof parsed === 'string'; i += 1) {
+    try { parsed = JSON.parse(parsed) } catch { return '' }
+  }
+  if (!parsed || typeof parsed !== 'object') return ''
+  const questions: unknown[] = Array.isArray(parsed) ? parsed : [parsed]
+  const entries = questions.filter((q): q is { question?: unknown } =>
+    q !== null && typeof q === 'object' && !Array.isArray(q))
+  return (entries.length ? entries.map((entry) => entry.question) : questions)
+    .filter((q): q is string => typeof q === 'string')
+    .map((q) => q.trim())
+    .filter(Boolean)
+    .join('\n\n')
+}
+
 function Dtl({ c, open }: { c: CallData; open: boolean }): ReactElement | null {
   const body: ReactNode[] = []
+  const media = MEDIA_TOOLS.has(c.name) ? mediaResult(c.res) : null
+  const question = c.name === 'ask_user' ? askUserQuestionText(c.args.questions) || c.display : ''
   let head: ReactNode = null
-  if (c.name === 'edit_file' || c.name === 'write_file') {
+  if (question) {
+    head = <DtlHead name={t('gui.qa.q')} copyText={question} />
+    body.push(<pre key="question">{question}</pre>)
+    if (c.res) {
+      body.push(<div key="output-label" className="hd">{t('gui.dtl.output')}</div>, dtlPre(c.res, 'out'))
+    }
+  } else if (c.name === 'edit_file' || c.name === 'write_file') {
     if (c.hunk && c.hunk.rows.length) {
       const rows = c.hunk.rows.slice(0, 120)
       const fp = store.argPath(c.args)
@@ -421,20 +488,21 @@ function Dtl({ c, open }: { c: CallData; open: boolean }): ReactElement | null {
         </div>,
       )
     }
-  } else if (MEDIA_TOOLS.has(c.name) && mediaResult(c.res)) {
+  } else if (media) {
     /* The prompt stays the head -- it is what the reader asked for, and the one
        thing the picture cannot say. What the object said instead of the picture
        is gone: the picture is the result. */
-    const made = mediaResult(c.res) as MediaResult
-    head = <DtlHead name={store.shortArg(c.label, 120) || t('gui.dtl.plain')} copyText={made.paths.join('\n')} />
+    const batch = media.images.length > 1
+    const ratio = requestedRatio(c.args.aspect_ratio)
+    head = <DtlHead name={store.shortArg(c.label, 120) || t('gui.dtl.plain')} copyText={media.images.map(({ path }) => path).join('\n')} />
     body.push(
-      <div key="shots" className={'gshots' + (made.paths.length > 1 ? ' set' : '')}>
-        {made.paths.map((path) => <GeneratedShot key={path} path={path} />)}
+      <div key="shots" className={'gshots' + (batch ? ' set' : '')}>
+        {media.images.map(({ path, size }) => <GeneratedShot key={path} path={path} size={size} ratio={ratio} batch={batch} />)}
       </div>,
     )
     /* Below the pictures, not instead of them: a batch where one entry failed
        has both, and the reader needs both. */
-    if (made.saysMore) body.push(dtlPre(c.res, 'out'))
+    if (media.saysMore) body.push(dtlPre(c.res, 'out'))
   } else if (c.name === 'knowledge_search') {
     /* The query as the head, and the passages under it -- each one pressable,
        because a citation a reader cannot follow is a claim they have to take
@@ -574,6 +642,7 @@ function PlainCallRow({ lane, c }: { lane: Lane; c: CallData }): ReactElement {
           {c.done ? store.verbOf(store.actName(c.name, c.args)) : store.verbIngOf(store.actName(c.name, c.args))}
         </span>
         {c.done && !c.ok ? <span className="chip bad">{t('gui.fail')}</span> : null}
+        {c.askUserOutcome ? <span className="ar">{t(`gui.qa.${c.askUserOutcome}`)}</span> : null}
         {c.done && c.hunk && (c.hunk.add || c.hunk.del) ? (
           <span className="diffn"><span className="a">+{c.hunk.add}</span> <span className="d">-{c.hunk.del}</span></span>
         ) : null}
@@ -990,7 +1059,7 @@ const StepView = memo(function StepView({ lane, seg }: { lane: Lane; seg: StepDa
   const wkinHidden = seg.calls.length === 0 ? true : seg.calls.length === 1 ? false : !seg.wkOpen
   if (stepBlank(seg)) return null
   return (
-    <div className="step in" data-seen={seg.seen ? '1' : undefined}>
+    <div className="step in" data-seen={seg.seen ? '1' : undefined} data-step={seg.id}>
       <div ref={thinkRef}
         className={'think tog' + (seg.thinkLive ? ' live' : '') + (seg.thinkOpen ? ' open' : '')}
         hidden={!seg.thinkShown} tabIndex={0} onClick={flipThink} onKeyDown={onKeyToggle(flipThink)}>
@@ -1044,24 +1113,39 @@ const StepView = memo(function StepView({ lane, seg }: { lane: Lane; seg: StepDa
  * own data URL, so a dragged picture hands over its file's address instead: the
  * composer attaches the file it names rather than a second copy of its bytes.
  */
-function AskShot({ path, live }: { path: string; live: boolean }): ReactElement {
-  const [gone, setGone] = useState(readingImported)
+function AskShot({ path, live, size, square }: MediaImage & { live: boolean; square: boolean }): ReactElement {
+  const [state, setState] = useState((): 'unavailable' | 'loading' | 'ready' | 'error' =>
+    readingImported() ? 'unavailable' : 'loading')
+  const [natural, setNatural] = useState<ImageSize>()
+  const frameSize = natural ?? size
   const name = String(path).split('/').pop() || String(path)
   const src = attachmentCache.get(String(path)) || fileURL(String(path))
-  if (gone) {
-    return (
-      <button className="achip" title={String(path)} onClick={() => wsOpenPath(String(path))}>
-        <span className="nm">{name}</span>
-      </button>
-    )
-  }
-  return (
+  const fallback = live ? (
+    <button className="achip" title={path} onClick={() => wsOpenPath(path)}>
+      <span className="nm">{name}</span>
+    </button>
+  ) : <span className="achip"><span className="nm">{name}</span></span>
+  if (state === 'unavailable') return fallback
+  const pending = state === 'loading'
+  const photo = state === 'error' ? fallback : (
     <img
       className="shot" src={src} alt={name}
-      onError={() => setGone(true)}
+      width={frameSize?.width}
+      height={frameSize?.height}
+      onError={() => setState('error')}
+      onLoad={({ currentTarget }) => {
+        if (!square) setNatural(imageSize(currentTarget.naturalWidth, currentTarget.naturalHeight))
+        setState('ready')
+      }}
       onDragStart={(e) => e.dataTransfer.setData('text/uri-list', new URL(fileURL(String(path)), location.href).href)}
-      {...(live ? { title: t('gui.img.open', { name }), onClick: () => lightbox.open(src, name) } : {})}
+      {...(live ? { title: t('gui.img.open', { name }), onClick: (e: React.MouseEvent) => lightbox.open(src, name, { x: e.clientX, y: e.clientY }) } : {})}
     />
+  )
+  return (
+    <span className={'transcript-ask-shot' + (pending ? ' skel' : '')} style={square ? undefined : shotStyle(frameSize, 200, 280)}>
+      {photo}
+      {pending ? <span className="sk" aria-hidden="true" /> : null}
+    </span>
   )
 }
 
@@ -1088,7 +1172,9 @@ const AskView = memo(function AskView({ lane, seg }: { lane: Lane; seg: AskData 
   const imgs = seg.atts.filter(isPic)
   const docs = seg.atts.filter((p) => !isPic(p))
   const openAll = (): void => store.expandAskAtts(lane, seg)
-  const thumb = (p: string, liveImg: boolean): ReactElement => <AskShot key={p} path={p} live={liveImg} />
+  const thumb = (p: string, liveImg: boolean): ReactElement => (
+    <AskShot key={p} path={p} size={seg.imageSizes?.get(p)} live={liveImg} square={imgs.length > 1} />
+  )
   const showClip = seg.clipped && !seg.clipOpen
   /* The brief is read as markdown once per (body, language) pair. `md()` is
      quadratic in the fence markers an upstream node can write into it (1.3 s
@@ -1777,7 +1863,7 @@ const FoldView = memo(function FoldView({ lane, seg }: { lane: Lane; seg: FoldDa
   const headRef = useRef<HTMLButtonElement | null>(null)
   const flip = (): void => pinRow(headRef.current, () => store.toggleFold(lane, seg))
   return (
-    <div className={'tfold' + (seg.open ? ' open' : '')}>
+    <div className={'tfold' + (seg.open ? ' open' : '')} data-fold={seg.id}>
       <button ref={headRef} className="tfh" aria-label={t('gui.fold.aria')}
         aria-expanded={String(seg.open) as 'true' | 'false'} onClick={flip}>
         {/* The turn's verdict, not an inventory of the fold: the row is what

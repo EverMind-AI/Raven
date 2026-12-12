@@ -13,12 +13,16 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 from loguru import logger
 
 from raven.contracts.context import SessionRevision
+from raven.session import history_window
+from raven.session.search import forget_cached_transcript
 from raven.session.title import TITLE_STORAGE_MAX, collapse_to_line
+from raven.session.transcript import parse_transcript_record, transcript_records
 from raven.session.turn_shape import TakeBack, TakeBackStep
 from raven.utils.atomic_io import atomic_replace, locked_append, write_transaction
 from raven.utils.paths import ensure_dir, safe_filename, safe_path_segment
@@ -38,6 +42,8 @@ SUBAGENT_CHANNEL = "sub"
 # refused, so nothing that resolves a key to a file here can give an imported
 # session a writable twin that pickers, sweeps and delivery targets see.
 IMPORTED_CHANNEL = "imported"
+
+_ScanResult = tuple[dict[str, Any] | None, int, str, str, str]
 
 # Metadata keys the loop stamps on a session with the message index a cut turn
 # starts at: one stopped at the model's output ceiling, one its own budget ended
@@ -66,6 +72,9 @@ class SessionWriterConflictError(RuntimeError):
     misuse: its rows would have to be merged or silently dropped, and neither
     is what the people using it meant. The save refuses instead, and the copy
     has to be reloaded before it can write again.
+
+    The same refusal covers a transcript deleted since this copy last read or
+    wrote it: a stale copy must not recreate it.
     """
 
 
@@ -114,16 +123,9 @@ def _stored_key(path: Path) -> str | None:
     treats the two differently.
     """
     try:
-        # utf-8-sig, as every reader of a transcript: a byte order mark in front of the metadata line
-        # would leave it unparsed, and a file claiming no key goes to a session of any channel with
-        # the same chat id.
-        with open(path, encoding="utf-8-sig") as f:
-            head = f.readline()
-    except OSError:
-        return None
-    try:
-        data = json.loads(head)
-    except json.JSONDecodeError:
+        with path.open("rb") as f:
+            data = parse_transcript_record(f.readline(), first=True)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return None
     if not isinstance(data, dict) or data.get("_type") != "metadata":
         return None
@@ -229,6 +231,52 @@ alone leaves it alone, so the pair is a cheap tell, not a checksum of the file.
 """
 
 
+def _discard_torn_tail(path: Path) -> None:
+    """Cut an unparseable unterminated last record so the next append starts clean.
+
+    A crash can leave the final append cut mid-record. The final line is
+    parsed before it is cut: a complete record that merely lacks its newline
+    is kept, and only a fragment is truncated back to the preceding newline.
+    A missing or empty file is left alone. The caller holds the write lock, so
+    the check and the append that follows are one critical section.
+    """
+    try:
+        f = path.open("r+b")
+    except FileNotFoundError:
+        return
+    with f:
+        size = f.seek(0, os.SEEK_END)
+        if not size:
+            return
+        f.seek(-1, os.SEEK_END)
+        if f.read(1) == b"\n":
+            return
+        start = 0
+        for end in range(size, 0, -_STAMP_TAIL_BYTES):
+            offset = max(0, end - _STAMP_TAIL_BYTES)
+            f.seek(offset)
+            newline = f.read(end - offset).rfind(b"\n")
+            if newline != -1:
+                start = offset + newline + 1
+                break
+        f.seek(start)
+        try:
+            parse_transcript_record(f.read(), first=start == 0)
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            f.truncate(start)
+            logger.warning("Discarding {} unparseable bytes from the torn tail of {}", size - start, path)
+
+
+def _append_transcript(path: Path, lines: list[str]) -> None:
+    """Recover a torn tail, then append records, under the caller's write lock.
+
+    Recovery and append must be one critical section: a writer landing between
+    them would leave its record behind the fragment this call cuts away.
+    """
+    _discard_torn_tail(path)
+    locked_append(path, lines)
+
+
 def _tail_stamp(handle: Any, size: int) -> str:
     """A short digest of the last ``_STAMP_TAIL_BYTES`` of a transcript.
 
@@ -250,12 +298,16 @@ def _stamp(path: Path) -> tuple[int, int, str] | None:
     ticks, which can be as coarse as a millisecond, so a rewrite of the same
     length lands in the tick the copy already recorded and both halves compare
     equal. The tail digest is the content anchor that tells those apart.
+
+    Only a missing file reads as None: another ``OSError`` (``EACCES``,
+    ``EMFILE``) propagates, because the deletion guard reads None as evidence
+    the transcript is gone and drops the cached copy on it.
     """
     try:
         with open(path, "rb") as handle:
             st = os.fstat(handle.fileno())
             return (st.st_size, st.st_mtime_ns, _tail_stamp(handle, st.st_size))
-    except OSError:
+    except FileNotFoundError:
         return None
 
 
@@ -702,13 +754,21 @@ def repair_dangling_tool_calls(messages: list[dict], *, mark_synthetic: bool = F
     knows not to write the repair it derived; the cancel path does not, because
     the rows it builds are what that turn actually leaves behind.
     """
-    answered = {str(message.get("tool_call_id") or "") for message in messages if message.get("role") == "tool"}
-    repairs: list[tuple[int, list[dict]]] = []
-    for index, message in enumerate(messages):
-        if message.get("role") != "assistant":
+    out: list[dict] = []
+    index = 0
+    while index < len(messages):
+        message = messages[index]
+        out.append(message)
+        index += 1
+        if message.get("role") != "assistant" or not message.get("tool_calls"):
             continue
-        pending = []
-        for call in message.get("tool_calls") or []:
+        answered: set[str] = set()
+        while index < len(messages) and messages[index].get("role") == "tool":
+            result = messages[index]
+            answered.add(str(result.get("tool_call_id") or ""))
+            out.append(result)
+            index += 1
+        for call in message["tool_calls"]:
             call_id = str(call.get("id") or "") if isinstance(call, dict) else str(getattr(call, "id", "") or "")
             if not call_id or call_id in answered:
                 continue
@@ -722,17 +782,7 @@ def repair_dangling_tool_calls(messages: list[dict], *, mark_synthetic: bool = F
             }
             if mark_synthetic:
                 synthetic[SYNTHETIC_INTERRUPTED_KEY] = True
-            pending.append(synthetic)
-        if pending:
-            repairs.append((index, pending))
-    if not repairs:
-        return list(messages)
-    out = list(messages)
-    for index, pending in reversed(repairs):
-        at = index + 1
-        while at < len(out) and out[at].get("role") == "tool":
-            at += 1
-        out[at:at] = pending
+            out.append(synthetic)
     return out
 
 
@@ -763,10 +813,7 @@ def read_session_file(path: Path, key: str) -> Session | None:
         revision: tuple[str, int, str | None] | None = None
         created_raw = None
 
-        # utf-8-sig, as the session list reads it: a byte order mark in front of the metadata line
-        # would leave it unparsed, and the session would open without its title or archive flag.
-        # surrogateescape: undecodable bytes are judged per record below, not for the whole stream.
-        with open(path, encoding="utf-8-sig", errors="surrogateescape") as f:
+        with path.open("rb") as f:
             # Of the file this read, taken before reading it: a write that lands
             # while the file is read (or replaces it) leaves the stamp behind the
             # file, so the next save notices it changed rather than writing over
@@ -774,32 +821,7 @@ def read_session_file(path: Path, key: str) -> Session | None:
             st = os.fstat(f.fileno())
             file_stamp = (st.st_size, st.st_mtime_ns, _tail_stamp(f, st.st_size))
             f.seek(0)
-            torn_bytes: str | None = None
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-
-                # A record cut inside a multibyte character is tolerated only when the
-                # writer closed it off with a repair marker; any other undecodable text
-                # (a transcript in a legacy code page) still fails the read, as before.
-                if torn_bytes is not None:
-                    if not line.startswith('{"_type": "repair"'):
-                        torn_bytes.encode("utf-8", "surrogateescape").decode("utf-8")
-                    torn_bytes = None
-                undecodable = not line.isascii() and any("\udc80" <= ch <= "\udcff" for ch in line)
-                try:
-                    data = json.loads(line)
-                    if undecodable:
-                        # Whole record, wrong encoding: not a torn write.
-                        line.encode("utf-8", "surrogateescape").decode("utf-8")
-                except json.JSONDecodeError:
-                    # Partial trailing line from a crashed append.
-                    if undecodable:
-                        torn_bytes = line
-                    logger.debug("Skipping undecodable line in session {}", key)
-                    continue
-
+            for data in transcript_records(path, f):
                 # A turn's late stamps on rows already written: applied by the
                 # row's own identifier rather than its position, which the
                 # window can move under the turn that stamped it.
@@ -822,8 +844,6 @@ def read_session_file(path: Path, key: str) -> Session | None:
                     continue
                 else:
                     messages.append(data)
-            if torn_bytes is not None:
-                torn_bytes.encode("utf-8", "surrogateescape").decode("utf-8")
 
         if patches:
             positions = {str(row.get("_row_id")): index for index, row in enumerate(messages) if row.get("_row_id")}
@@ -884,12 +904,16 @@ def append_turn_meta(session_path: Path, patches: list[dict], *, session: Sessio
     is the copy that wrote them. Its stamp moves past this record only when
     nothing else was written since (``_writing_as``): the record folds nothing
     in, so another client's metadata record has to stay ahead of the stamp for
-    the save that does.
+    the save that does. A transcript deleted since its rows were written is
+    left alone: this record describes rows that are no longer there, and
+    recreating the file would revive a session somebody removed.
     """
     if not patches:
         return
     payload = json.dumps({"_type": "turn_meta", "patches": patches}, ensure_ascii=False)
     with _writing_as(session, session_path) as before:
+        if not session_path.is_file():
+            return
         if session is not None and before != session._file_stamp:
             # A message write since is a second writer, and filing into its rows
             # would be this copy's first write past them. A metadata-only record
@@ -897,7 +921,7 @@ def append_turn_meta(session_path: Path, patches: list[dict], *, session: Sessio
             last, count, *_rest = SessionManager._scan_file(session_path)
             if _message_rows_moved(session, last, count):
                 return
-        locked_append(session_path, [payload])
+        _append_transcript(session_path, [payload])
 
 
 def _cut_since_persisted(session: Session) -> bool:
@@ -956,13 +980,8 @@ class SessionManager:
         # rather than as a second copy loaded from disk.
         self._held: weakref.WeakValueDictionary[str, Session] = weakref.WeakValueDictionary()
         self._delete_observers: tuple = ()
-        # path -> (st_mtime_ns, st_size, scan result), so a poll that finds an
-        # unchanged transcript does not read it again. See _scan_listed.
-        # Not thread-safe: every caller runs synchronously on the event-loop
-        # thread today, and the get/move_to_end/evict sequence assumes that.
-        self._scan_cache: OrderedDict[Path, tuple[int, int, tuple[dict[str, Any] | None, int, str, str, str]]] = (
-            OrderedDict()
-        )
+        self._scan_cache_lock = Lock()
+        self._scan_cache: OrderedDict[Path, tuple[int, int, _ScanResult | None]] = OrderedDict()
 
     def set_delete_observers(self, observers: tuple) -> None:
         """Replace the whole deletion-observer tuple. A START-phase verb owned
@@ -1019,7 +1038,7 @@ class SessionManager:
         """This session's metadata directory, beside its transcript.
 
         ``sessions/<group>/<chat_id>/`` holds what belongs to the conversation
-        but not in its message log -- the sub-agent call history today. Named
+        but not in its message log, including the model's history window. Named
         the same as the transcript minus the suffix, so the pair sits together
         and neither the ``*.jsonl`` globs nor this directory sees the other.
 
@@ -1036,6 +1055,49 @@ class SessionManager:
         """
         chat_id = safe_path_segment(key.partition(":")[2]) or "_"
         return self.session_path(key).parent / chat_id
+
+    def load_history_window(self, key: str, revision: SessionRevision, message_count: int) -> dict[str, Any] | None:
+        return history_window.load(self.session_dir(key), key, revision, message_count)
+
+    def save_history_window(
+        self,
+        session: Session,
+        payload: dict[str, Any],
+        *,
+        revision: SessionRevision,
+        message_count: int,
+    ) -> None:
+        """Publish a window only for durable ordinals in the log this writer filed.
+
+        In-memory repairs of interrupted tool calls can shift ordinals on a
+        later load, so a view with derived rows must be projected from the log.
+        Those repair rows never reach the file, so the file's own row count --
+        what a rewrite last wrote, plus what an append added -- is compared
+        with the copy's record rather than with ``message_count``. The
+        transcript lock is taken in blocking mode, so this waits for the
+        current writer rather than timing out.
+        """
+        path = self.session_path(session.key)
+        try:
+            with write_transaction(path):
+                if (
+                    session._file_stamp is not None
+                    and _stamp(path) == session._file_stamp
+                    and session.revision == revision
+                    and len(session.messages) == message_count
+                    and session._persisted_revision == (revision.log_id, revision.generation)
+                    and session._persisted_count == message_count
+                    # Defensive: every capture follows a save that clears this
+                    # flag, and a rewrite moves the log generation so the capture
+                    # declines. Kept so a future caller that captures before
+                    # saving cannot publish rows the file has not rewritten.
+                    and not session._refile_rows
+                    and not _cut_since_persisted(session)
+                    and len(_filed_rows(session.messages)) == session._persisted_file_count
+                ):
+                    history_window.save(self.session_dir(session.key), session.key, revision, message_count, payload)
+        except OSError:
+            logger.warning("Could not lock the transcript to save the history window for {}", session.key)
 
     @staticmethod
     def key_from_path(path: Path) -> str:
@@ -1227,17 +1289,8 @@ class SessionManager:
         before_runtime_turn: tuple[str, str] = ("", "")
         take_back = TakeBack()
         try:
-            # utf-8-sig: a Windows editor that saves UTF-8 with a byte order mark puts it in front of the
-            # metadata line, which would then fail to parse and take the session off the list.
-            with path.open(encoding="utf-8-sig") as f:
-                for line in f:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        data = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
+            with path.open("rb") as f:
+                for data in transcript_records(path, f):
                     if isinstance(data, dict) and data.get("_type") == "metadata":
                         meta = data
                         continue
@@ -1268,7 +1321,7 @@ class SessionManager:
             return None, 0, "", "", ""
         return meta, count, last_ts, first_user, latest_preview
 
-    def _scan_listed(self, path: Path) -> tuple[dict[str, Any] | None, int, str, str, str]:
+    def _scan_listed(self, path: Path) -> _ScanResult:
         """``_scan_file`` for a reader that only lists: a transcript that is not UTF-8 (one saved in a
         Windows code page) is left out as an unreadable one is, rather than its decoding error escaping
         the whole scan.
@@ -1289,21 +1342,30 @@ class SessionManager:
             stat = path.stat()
         except OSError:
             return None, 0, "", "", ""
-        cached = self._scan_cache.get(path)
-        if cached is not None and cached[0] == stat.st_mtime_ns and cached[1] == stat.st_size:
+        stamp = (stat.st_mtime_ns, stat.st_size)
+        with self._scan_cache_lock:
+            cached = self._scan_cache.get(path)
+            if cached is None or cached[:2] != stamp:
+                cached = (*stamp, None)
+                self._scan_cache[path] = cached
             self._scan_cache.move_to_end(path)
-            return cached[2]
+            if len(self._scan_cache) > _SCAN_CACHE_LIMIT:
+                self._scan_cache.popitem(last=False)
+            if cached[2] is not None:
+                return cached[2]
         try:
             result = self._scan_file(path)
         except UnicodeDecodeError:
             result = (None, 0, "", "", "")
-        # Stamped before the read: a turn appended during it makes the next
-        # poll see a newer mtime and scan again, which is the safe direction.
-        self._scan_cache[path] = (stat.st_mtime_ns, stat.st_size, result)
-        self._scan_cache.move_to_end(path)
-        if len(self._scan_cache) > _SCAN_CACHE_LIMIT:
-            self._scan_cache.popitem(last=False)
+        with self._scan_cache_lock:
+            # A writer or newer scan may have invalidated this read while it ran.
+            if self._scan_cache.get(path) is cached:
+                self._scan_cache[path] = (*stamp, result)
         return result
+
+    def _invalidate_scan(self, path: Path) -> None:
+        with self._scan_cache_lock:
+            self._scan_cache.pop(path, None)
 
     def get_or_create(self, key: str) -> Session:
         """
@@ -1385,11 +1447,11 @@ class SessionManager:
             if last is None:
                 return False
             merged = {**(last.get("metadata") or {}), **patch}
-            locked_append(path, [json.dumps({**last, "metadata": merged}, ensure_ascii=False)])
+            _append_transcript(path, [json.dumps({**last, "metadata": merged}, ensure_ascii=False)])
         # The cached scan describes the file before this record. Drop it here
         # rather than trust the stamp, which can miss a same-size write on a
         # coarse clock.
-        self._scan_cache.pop(path, None)
+        self._invalidate_scan(path)
         cached = self._live(key)
         if cached is not None:
             # Blind to the patched keys: a caller often sets them on its own copy
@@ -1422,7 +1484,10 @@ class SessionManager:
         The store serves one writer per transcript. A file that has gained or
         lost message rows since this copy read it raises
         :class:`SessionWriterConflictError` instead of merging the other writer's
-        rows in or writing over them. A metadata-only record appended since
+        rows in or writing over them. A transcript deleted since this copy last
+        read or wrote it raises the same error instead of being recreated; a
+        copy that never read or wrote the file is a new session and saves
+        normally. A metadata-only record appended since
         (``append_metadata_patch``) is not a second writer: it is folded under
         this copy's changed keys and the save goes on.
 
@@ -1456,6 +1521,15 @@ class SessionManager:
         # The read and the write are one transaction: the metadata record this
         # folds under can otherwise be written between them and lost anyway.
         with _writing_as(session, path) as before:
+            if (
+                before is None
+                and (session._persisted_count > 0 or session._file_stamp is not None)
+                and not path.exists()
+            ):
+                self._forget(session)
+                raise SessionWriterConflictError(
+                    f"session {session.key!r} was deleted since this copy last read or wrote it. This copy is stale."
+                )
             written = self._record_written_since(session, path, before)
             if written is not None:
                 self._refuse_second_writer(session, written)
@@ -1501,17 +1575,20 @@ class SessionManager:
                 # the platform's newline on Windows and the same rows would land
                 # a different number of bytes than the append wrote.
                 atomic_replace(path, "".join(line + "\n" for line in lines), newline="")
+                forget_cached_transcript(path)
                 # The file now holds these rows, so this copy's list holds them
                 # too; otherwise the next append would be written past a prefix
                 # it never read. The repair is applied once, after a call still
                 # open on the file can meet its result in this copy's tail.
                 session.messages = repair_dangling_tool_calls(messages, mark_synthetic=True)
                 session._persisted_file_count = len(messages)
+                # The save runs on the event loop; never wait on a cache lock here.
+                history_window.discard(self.session_dir(session.key), session.key, timeout=0)
             else:
                 new_messages = _filed_rows(session.messages[session._persisted_count :])
                 lines = [metadata_line]
                 lines += [json.dumps(m, ensure_ascii=False) for m in new_messages]
-                locked_append(path, lines)
+                _append_transcript(path, lines)
                 session._persisted_file_count += len(new_messages)
             session._persisted_metadata = dict(session.metadata)
             session._persisted_revision = (session.log_id, session.log_generation)
@@ -1520,7 +1597,7 @@ class SessionManager:
         # by construction. The stamp alone is not enough: a same-size rewrite
         # can land in the same mtime tick (observed on NTFS), and serving the
         # previous listing is the unsafe direction.
-        self._scan_cache.pop(path, None)
+        self._invalidate_scan(path)
         session._refile_rows = False
         session._persisted_count = len(session.messages)
         session._persisted_truncations = session.truncations
@@ -1653,29 +1730,49 @@ class SessionManager:
         """Remove the session file and invalidate the cache and held-map entries.
 
         Returns True only if a file was actually removed; False if no file
-        existed or the removal failed. Deleting an unknown key is a safe no-op.
+        existed, the removal failed, or the cached history window row could not
+        be erased. Deleting an unknown key is a safe no-op.
         Attached observers hear every delete request after the store has acted,
         with the removal outcome, and the directory the session lived in when the
         observer declares ``session_dir``; an observer that raises is logged and
         skipped (paper: contracts/session_events.py), so none can change this verdict.
+        The transcript lock is taken in blocking mode, so a delete waits for the
+        current writer rather than timing out.
         """
         path = self.session_path(key)
         # Resolved while the transcript is still there to find: a session another process
         # filed under its project's slug is found only through it, and an observer that
         # asked once it was gone would be told this process's own group instead.
         directory = self.session_dir(key)
+        removed = False
+        try:
+            if path.exists() or (directory / history_window.HISTORY_WINDOW_FILENAME).is_file():
+                with write_transaction(path):
+                    # The cache row goes first: a transcript deleted over a row the
+                    # cache refused to erase is a deletion reported as done while the
+                    # conversation stays readable. Erasing nothing when the cache
+                    # refuses leaves the session whole for a retry; the file is a
+                    # cache, so a transcript kept after its row went is rebuilt by
+                    # its next save.
+                    if history_window.discard(directory, key):
+                        if path.exists():
+                            path.unlink()
+                            removed = True
+                    else:
+                        logger.warning(
+                            "session.delete: the history window row for {} could not be erased; the session is kept",
+                            key,
+                        )
+        except FileNotFoundError:
+            pass
+        except OSError:
+            logger.warning("session.delete: failed to remove file for {}", key)
         self.invalidate(key)
         # A removed file is never hit (its stat fails), but a later session
         # written at the same path must start from a miss rather than from a
         # stale entry that happened to share its stamp.
-        self._scan_cache.pop(path, None)
-        removed = False
-        if path.exists():
-            try:
-                path.unlink()
-                removed = True
-            except OSError:
-                logger.warning("session.delete: failed to remove file for {}", key)
+        self._invalidate_scan(path)
+        forget_cached_transcript(path)
         for observer in self._delete_observers:
             try:
                 if _declares(observer.on_session_deleted, "session_dir"):

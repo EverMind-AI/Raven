@@ -2,11 +2,76 @@
 
 from __future__ import annotations
 
+import json
+from collections.abc import Callable
+from hashlib import sha256
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from raven.config.agent_names import GENERIC_AGENT
+from raven.context_engine.prompt_baseline import AGENT_ROSTER_SOURCE, saved_prompt_snapshot_with_index
+from raven.context_engine.runtime_context import (
+    AGENT_ROSTER_NOTICE_KEY,
+    agent_roster_notice,
+    told_notices,
+)
 from raven.context_engine.segments import render
-from raven.contracts.context import AssemblyContext, Segment
+from raven.contracts.context import AssemblyContext, Segment, SessionRevision
+
+if TYPE_CHECKING:
+    from raven.agent.subagent.backends import AgentMeta
+
+
+_Roster = dict[str, tuple[str, str]]
+
+
+def _parse_saved_roster(agents: Any, scope: str | None = None) -> tuple[_Roster | None, int | None]:
+    """The filed roster and the durable compaction generation it was captured
+    against in this revision scope. The legacy shape is the bare roster dict,
+    which carries none; a snapshot filed in another scope (for example before
+    an undo) carries a generation this scope has not recorded."""
+    generation = None
+    if isinstance(agents, dict) and isinstance(agents.get("agents"), dict):
+        if scope is None or agents.get("scope") == scope:
+            generation = agents.get("generation")
+        agents = agents["agents"]
+    if isinstance(agents, dict) and all(
+        isinstance(name, str)
+        and isinstance(row, (list, tuple))
+        and len(row) == 2
+        and all(isinstance(value, str) for value in row)
+        for name, row in agents.items()
+    ):
+        return (
+            {name: (row[0], row[1]) for name, row in agents.items()},
+            generation if isinstance(generation, int) and not isinstance(generation, bool) else None,
+        )
+    return None, None
+
+
+def _saved_roster(
+    ctx: AssemblyContext,
+) -> tuple[_Roster | None, bool, int | None, int | None]:
+    log_id = ctx.session_revision.log_id if ctx.session_revision is not None else None
+    scope = ctx.session_revision.scope if ctx.session_revision is not None else None
+    agents, refresh, index = saved_prompt_snapshot_with_index(ctx.session_messages, log_id, AGENT_ROSTER_SOURCE)
+    roster, generation = _parse_saved_roster(agents, scope)
+    return roster, refresh, generation, index
+
+
+def _roster_notice(baseline: _Roster, live: _Roster) -> str | None:
+    added = sorted(live.keys() - baseline.keys())
+    removed = sorted(baseline.keys() - live.keys())
+    updated = sorted(name for name in live.keys() & baseline.keys() if live[name] != baseline[name])
+    if not (added or removed or updated):
+        return None
+    changes = {
+        "added": added,
+        "removed or disabled": removed,
+        "updated": updated,
+        "ownership": {name: live[name][0] or None for name in (*added, *updated)},
+    }
+    return agent_roster_notice(json.dumps(changes))
 
 
 def _task_block(ctx: AssemblyContext) -> str:
@@ -42,53 +107,96 @@ class IdentitySegmentBuilder:
     def __init__(
         self,
         workspace: Path,
-        list_subagents: Any | None = None,
+        list_subagents: Callable[[], list[AgentMeta]] | None = None,
         get_tool_definitions: Any | None = None,
         *,
         has_memory_backend: bool = False,
         task_board: bool = False,
+        prompt_generation: Callable[[str, SessionRevision, int], int | None] | None = None,
     ) -> None:
         self._workspace = workspace
         self._list_subagents = list_subagents
         self._get_tool_definitions = get_tool_definitions
         self._has_memory_backend = has_memory_backend
         self._task_board = task_board
+        self._prompt_generation = prompt_generation
 
-    def _specialists(self) -> list[tuple[str, str]]:
-        """``(name, owns)`` for every agent that declares what it owns.
+    def _durable_generation(self, ctx: AssemblyContext) -> int | None:
+        """The compaction generation committed to the checkpoint store, if known.
 
-        Read through the callable per turn rather than captured: the loop builds
-        this segment before its ``SubagentManager`` exists, and the agent table
-        is rebuilt on a hot config apply. A lookup that raises means "say nothing
-        about delegation" -- prompt assembly must not fail because the table is
-        mid-rebuild.
-
-        The generic row is never one, on the same grounds ``spawn`` states and the
-        skill gate applies: it carries no capability bias, so it owns no kind of
-        work. Excluded by name rather than left to the config, because a row that
-        did declare ownership would render a prohibition whose subject is the
-        agent reading it -- "you must not do this, hand it to yourself".
+        A compaction turn rows its refresh flag onto the outgoing user row,
+        which is filed only after assembly. A stop between the two leaves the
+        log with no record of a compaction the store already stands behind;
+        comparing the durable generation against the one the saved baseline
+        was captured at recovers that refresh on the next assembly.
         """
-        from raven.agent.subagent.builtin_agents import GENERIC_AGENT
+        if self._prompt_generation is None or ctx.session_revision is None:
+            return None
+        try:
+            value = self._prompt_generation(ctx.session_key, ctx.session_revision, len(ctx.session_messages))
+        except Exception:
+            return None
+        return value if isinstance(value, int) and not isinstance(value, bool) else None
 
+    def _live_roster(self) -> _Roster | None:
         if self._list_subagents is None:
-            return []
+            return None
+        from raven.agent.subagent.backends import format_agent_listing
+
         try:
             metas = self._list_subagents() or []
         except Exception:
-            return []
-        return [(m.name, m.owns) for m in metas if getattr(m, "owns", "") and getattr(m, "name", "") != GENERIC_AGENT]
+            return None
+        return {
+            meta.name: (
+                meta.owns if meta.name != GENERIC_AGENT else "",
+                sha256(format_agent_listing([meta]).encode()).hexdigest(),
+            )
+            for meta in metas
+            if meta.name
+        }
 
     async def build(self, ctx: AssemblyContext) -> Segment | None:
         # Playbooks are listed in ``load_playbook``'s tool description and
         # nowhere else: one resident surface, where the parameter table lives,
         # where it can be narrowed per turn, and where the model is standing
         # when it has to choose. A second listing here would drift against it.
+        dispatch = render.live_dispatch_tools(self._get_tool_definitions)
+        baseline, refresh, recorded_generation, snapshot_index = _saved_roster(ctx)
+        durable = self._durable_generation(ctx)
+        if durable is not None and durable > (recorded_generation or 0):
+            refresh = refresh or baseline is not None
+        live = self._live_roster() if dispatch else None
+        snapshots = {}
+        notice = None
+        if live is not None and (baseline is None or refresh):
+            baseline = live
+            if durable is not None:
+                snapshot: dict[str, Any] = {"agents": baseline, "generation": durable}
+                if ctx.session_revision is not None:
+                    snapshot["scope"] = ctx.session_revision.scope
+                snapshots[AGENT_ROSTER_SOURCE] = snapshot
+            else:
+                snapshots[AGENT_ROSTER_SOURCE] = baseline
+        if dispatch and baseline is not None:
+            if live is not None:
+                notice = _roster_notice(baseline, live)
+            else:
+                # Only notices filed against the current baseline still apply;
+                # an older delta was superseded when this baseline was captured.
+                window = (
+                    ctx.session_messages[snapshot_index + 1 :] if snapshot_index is not None else ctx.session_messages
+                )
+                notice = told_notices(window).get(AGENT_ROSTER_NOTICE_KEY)
         text = render.identity_text(
             self._workspace,
-            specialists=self._specialists(),
-            dispatch_tools=render.live_dispatch_tools(self._get_tool_definitions),
+            specialists=[(name, owns) for name, (owns, _) in (baseline or {}).items() if owns],
+            dispatch_tools=dispatch,
             has_memory_backend=self._has_memory_backend,
             board_shown=render.board_on_page(self._task_board, ctx.channel, ctx.surface),
         )
-        return Segment(text=text + _task_block(ctx))
+        return Segment(
+            text=text + _task_block(ctx),
+            runtime_notices=(notice,) if notice else (),
+            prompt_snapshots=snapshots,
+        )

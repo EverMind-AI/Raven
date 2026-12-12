@@ -40,6 +40,7 @@ export interface ProviderRow {
      it lists as its id with no icons. */
   labels?: Record<string, ModelTagFacts & { label?: string; description?: string }>
   on: boolean
+  oauthCompletedAttempt?: string
   /* 'key' | 'oauth' | 'local' | 'endpoint' -- the registry's auth shape. */
   kind?: string
   /* Resells other vendors' models under vendor/model ids (the registry's

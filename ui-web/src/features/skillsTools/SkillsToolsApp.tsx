@@ -72,9 +72,8 @@ function SegmentedTabs({ active, attention }: {
       {TABS.map((id, idx) => {
         const selected = id === active
         const label = t(TAB_LABEL[id])
-        const dot = (id === 'tools' && attention.tools)
-          || (id === 'mcp' && attention.mcp)
-          || (id === 'plugins' && attention.plugins)
+        const hasSlot = id !== 'skills'
+        const dot = hasSlot && attention[id]
         const attentionLabel = dot ? t('gui.skillsTools.tabs.attention') : ''
         return (
           <button
@@ -94,7 +93,7 @@ function SegmentedTabs({ active, attention }: {
           >
             {TAB_ICON[id]}
             <span>{label}</span>
-            {dot ? <span className="skillsTools-tab-dot" aria-hidden="true" /> : null}
+            {hasSlot ? <span className="skillsTools-tab-dot" data-attention={dot} aria-hidden="true" /> : null}
           </button>
         )
       })}
@@ -123,9 +122,13 @@ export function SkillsToolsApp(): JSX.Element {
         title={t('gui.skillsTools.title')}
         end={<SegmentedTabs active={s.tab} attention={attention} />}
       />
+      {/* Keyed by the tab, so a change of tab remounts the panel and its
+          entrance plays once on the new element; the id and the label still
+          name the tab, which is what the tab strip points at. */}
       <div
         className="skillsTools-panel"
         role="tabpanel"
+        key={s.tab}
         id={`skillsTools-panel-${s.tab}`}
         aria-labelledby={`skillsTools-tab-${s.tab}`}
       >

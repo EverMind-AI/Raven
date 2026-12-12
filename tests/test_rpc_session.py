@@ -14,6 +14,7 @@ optional banner fields actually populated by the stub.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -42,6 +43,7 @@ from raven.rpc.methods.session import (
     session_most_recent,
     session_pin,
     session_resume,
+    session_search,
     session_set_harness,
     session_set_mode,
     session_title,
@@ -49,6 +51,7 @@ from raven.rpc.methods.session import (
 )
 from raven.session.manager import SessionManager
 from raven.session.refs import tool_result_view
+from raven.spine import ChatType, Origin, OriginPools, Scheduler, Source, TurnRequest, direct_lane
 
 _SESSION_ID_RE = re.compile(r"^tui:\d{8}_\d{6}_[0-9a-f]{6}$")
 
@@ -769,6 +772,38 @@ async def test_session_close_reports_a_transcript_another_process_wrote(
 
     with pytest.raises(SessionWriterConflictError, match="another process is writing this session"):
         await session_close({"session_id": session_key})
+
+
+async def test_session_close_on_a_deleted_transcript_answers_session_locked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The close path end to end: deleted transcript -> refused flush -> -32002.
+
+    The manager test pins the deletion conflict and the dispatcher test pins the
+    mapping; this runs the route a TUI close takes through both.
+    """
+    cfg = load_config()
+    cfg.agents.defaults.workspace = str(tmp_path)
+    monkeypatch.setattr(session_module, "load_config", lambda: cfg)
+
+    session_key = "tui:20260610_143052_gone01"
+    mgr = SessionManager(tmp_path)
+    stale = mgr.get_or_create(session_key)
+    stale.add_message("user", "written before deletion")
+    mgr.save(stale)
+    assert SessionManager(tmp_path).delete(session_key)
+    stale.add_message("assistant", "closed after deletion")
+    monkeypatch.setattr("raven.session.resolve.build_manager", lambda cfg: mgr)
+
+    dispatcher = Dispatcher()
+    register_session_methods(dispatcher)
+    resp = await dispatcher.dispatch(
+        {"jsonrpc": "2.0", "id": 12, "method": "session.close", "params": {"session_id": session_key}}
+    )
+
+    assert resp["error"]["code"] == -32002
+    assert resp["error"]["message"] == "session_locked"
+    assert "was deleted since this copy last read or wrote it" in resp["error"]["data"]["detail"]
 
 
 async def test_session_close_returns_ok_for_unknown_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2213,6 +2248,11 @@ async def test_session_resume_carries_the_breakdown_stored_with_the_reading(
     so the pair the live card showed is the pair the reload draws -- and it is
     read off the same row: an older breakdown describes a prompt the newer
     reading did not measure.
+
+    The record here is the eight-key shape stored while the tool calls and the
+    tool output were two rows. The reader folds ``tool_output`` into
+    ``tool_calls``, so the merged row is the twelve... the sum of both halves
+    rather than the calls alone.
     """
     cfg = load_config()
     cfg.agents.defaults.workspace = str(tmp_path)
@@ -2227,14 +2267,32 @@ async def test_session_resume_carries_the_breakdown_stored_with_the_reading(
         "assistant",
         "first answer",
         context_used=1_234,
-        context_parts={"system": 1, "tools": 2, "conversation": 3, "files": 4, "memory": 5, "skills": 6},
+        context_parts={
+            "system": 1,
+            "tools": 2,
+            "tool_calls": 3,
+            "tool_output": 4,
+            "conversation": 5,
+            "files": 6,
+            "memory": 7,
+            "skills": 8,
+        },
     )
     session.add_message("user", "and then?")
     session.add_message(
         "assistant",
         "second answer",
         context_used=50_000,
-        context_parts={"system": 10, "tools": 20, "conversation": 30, "files": 40, "memory": 50, "skills": 60},
+        context_parts={
+            "system": 10,
+            "tools": 20,
+            "tool_calls": 30,
+            "tool_output": 40,
+            "conversation": 50,
+            "files": 60,
+            "memory": 70,
+            "skills": 80,
+        },
     )
     mgr.save(session)
 
@@ -2245,11 +2303,13 @@ async def test_session_resume_carries_the_breakdown_stored_with_the_reading(
     assert usage["context_parts"] == {
         "system": 10,
         "tools": 20,
-        "conversation": 30,
-        "files": 40,
-        "memory": 50,
-        "skills": 60,
+        "tool_calls": 70,
+        "conversation": 50,
+        "files": 60,
+        "memory": 70,
+        "skills": 80,
     }
+    assert "tool_output" not in usage["context_parts"]
 
 
 async def test_session_resume_does_not_pair_a_reading_with_an_older_breakdown(
@@ -2284,6 +2344,42 @@ async def test_session_resume_does_not_pair_a_reading_with_an_older_breakdown(
 
     assert usage["context_used"] == 50_000
     assert "context_parts" not in usage
+
+
+async def test_session_resume_reads_a_breakdown_stored_before_the_tools_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A session recorded before the tool traffic was split stored six counts.
+
+    Its schemas row is still the tool prompt, under the key it was stored
+    with: the reader passes the record through as it found it, and the two
+    traffic keys stay absent rather than being invented as zeros. The card
+    then groups the tool prompt alone, which is what that window held.
+    """
+    cfg = load_config()
+    cfg.agents.defaults.workspace = str(tmp_path)
+    cfg.agents.defaults.context_window_tokens = 200_000
+    monkeypatch.setattr(session_module, "load_config", lambda: cfg)
+
+    session_key = "tui:20260610_143052_parts04"
+    mgr = SessionManager(tmp_path)
+    session = mgr.get_or_create(session_key)
+    session.add_message("user", "hello")
+    session.add_message(
+        "assistant",
+        "answer",
+        context_used=50_000,
+        context_parts={"system": 1, "tools": 2, "conversation": 3, "files": 4, "memory": 5, "skills": 6},
+    )
+    mgr.save(session)
+
+    result = await session_resume({"session_id": session_key})
+    usage = result["info"]["usage"]
+
+    assert usage["context_parts"]["tools"] == 2
+    assert "tool_calls" not in usage["context_parts"]
+    assert "reasoning" not in usage["context_parts"]
+    assert "tool_output" not in usage["context_parts"]
 
 
 @pytest.mark.parametrize(
@@ -2577,7 +2673,10 @@ async def test_session_list_scans_once_for_multiple_channels(tmp_path: Path, mon
     assert scans == 3, "every stored file is scanned once, not once per requested channel"
 
 
-async def test_session_delete_rejects_a_running_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("started_by_rpc", [False, True])
+async def test_session_delete_rejects_a_running_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, started_by_rpc: bool
+) -> None:
     cfg = load_config()
     cfg.agents.defaults.workspace = str(tmp_path)
     monkeypatch.setattr(session_module, "load_config", lambda: cfg)
@@ -2588,12 +2687,103 @@ async def test_session_delete_rejects_a_running_session(tmp_path: Path, monkeypa
     session.add_message("user", "keep working")
     mgr.save(session)
     monkeypatch.setattr("raven.session.resolve.build_manager", lambda cfg: mgr)
-    monkeypatch.setattr(turn_module, "is_session_busy", lambda candidate: candidate == key)
+    monkeypatch.setattr(turn_module, "_active_turns", {key: object()} if started_by_rpc else {})
+    monkeypatch.setattr(turn_module, "_scheduler", None if started_by_rpc else _LaneScheduler(key))
 
+    assert turn_module.is_session_busy(key) is True
+    assert turn_module.is_turn_active(key) is started_by_rpc
+    assert turn_module.is_session_answering(key) is True
     with pytest.raises(TurnInProgressError):
         await session_delete({"session_id": key})
 
     assert mgr.exists(key), "a running writer must keep its transcript"
+
+
+async def test_session_busy_guard_sees_a_queued_turn_before_its_worker_starts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A submit is accepted one loop tick before its worker dequeues it.
+
+    The guard is what makes ``session.delete`` and the other session-level
+    operations wait out that window: a turn sitting in the lane's queue is
+    neither in ``_active_turns`` nor running, so only the scheduler's queue
+    view can report it. Nothing is awaited between the submit and the
+    assertions, which is the window itself.
+    """
+    key = "tui:parent#thread"
+    target = ("Coder", "handle")
+    started = asyncio.Event()
+
+    async def run(req, emit, drain):
+        started.set()
+        await asyncio.Future()
+
+    async def sink(event):
+        pass
+
+    scheduler = Scheduler(SimpleNamespace(run=run), OriginPools(user=1, system=1), sink)
+    monkeypatch.setattr(turn_module, "_active_turns", {})
+    monkeypatch.setattr(turn_module, "_scheduler", scheduler)
+    try:
+        scheduler.submit(
+            TurnRequest(
+                origin=Origin.CRON,
+                source=Source(channel="tui", chat_id="parent#thread", sender_id="cron", chat_type=ChatType.DM),
+                text="scheduled work",
+                conversation=direct_lane(key, *target),
+                direct_target=target,
+                parent_session=key,
+            )
+        )
+        assert started.is_set() is False
+        assert scheduler.has_session_inflight(key) is True
+        assert turn_module.is_session_busy(key) is True
+        assert turn_module.is_turn_active(key) is False
+        assert turn_module.is_session_answering(key) is False
+        assert turn_module.is_session_busy("tui:parent") is False
+    finally:
+        await scheduler.shutdown(grace=0)
+
+    assert turn_module.is_session_busy(key) is False
+
+
+async def test_session_delete_rejects_a_cron_turn_on_a_direct_lane(monkeypatch: pytest.MonkeyPatch) -> None:
+    key = "tui:parent#thread"
+    target = ("Coder", "handle")
+    started = asyncio.Event()
+
+    async def run(req, emit, drain):
+        started.set()
+        await asyncio.Future()
+
+    async def sink(event):
+        pass
+
+    scheduler = Scheduler(SimpleNamespace(run=run), OriginPools(user=1, system=1), sink)
+    monkeypatch.setattr(turn_module, "_active_turns", {})
+    monkeypatch.setattr(turn_module, "_scheduler", scheduler)
+    try:
+        scheduler.submit(
+            TurnRequest(
+                origin=Origin.CRON,
+                source=Source(channel="tui", chat_id="parent#thread", sender_id="cron", chat_type=ChatType.DM),
+                text="scheduled work",
+                conversation=direct_lane(key, *target),
+                direct_target=target,
+                parent_session=key,
+            )
+        )
+        await asyncio.wait_for(started.wait(), timeout=2)
+        assert turn_module.is_session_busy(key) is True
+        assert turn_module.is_session_busy("tui:parent") is False
+        assert turn_module.is_turn_active(key) is False
+        assert turn_module.is_session_answering(key) is False
+        with pytest.raises(TurnInProgressError):
+            await session_delete({"session_id": key})
+    finally:
+        await scheduler.shutdown(grace=0)
+
+    assert turn_module.is_session_busy(key) is False
 
 
 async def test_session_most_recent_skips_archived_sessions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -4918,3 +5108,177 @@ async def test_a_model_param_does_not_override_a_sessions_model(tmp_path, monkey
         {"session_key": "tui:1", "model": "other/model"}, agent_loop_factory=lambda: loop
     )
     assert seen["model"] == session_module.load_config().agents.defaults.model
+
+
+# ---------------------------------------------------------------------------
+# session.search
+# ---------------------------------------------------------------------------
+
+
+def _search_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SessionManager:
+    cfg = load_config()
+    cfg.agents.defaults.workspace = str(tmp_path)
+    monkeypatch.setattr(session_module, "load_config", lambda: cfg)
+    mgr = SessionManager(tmp_path)
+    monkeypatch.setattr("raven.session.resolve.build_manager", lambda cfg: mgr)
+    from raven.session import search as search_module
+
+    search_module._reset_cache_for_tests()
+    return mgr
+
+
+async def test_session_search_lists_sessions_off_the_event_loop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from threading import get_ident
+
+    mgr = _search_workspace(tmp_path, monkeypatch)
+    loop_thread = get_ident()
+    list_sessions = mgr.list_sessions
+
+    def list_on_worker(*args, **kwargs):
+        assert get_ident() != loop_thread
+        return list_sessions(*args, **kwargs)
+
+    monkeypatch.setattr(mgr, "list_sessions", list_on_worker)
+    assert await session_search({"query": "needle"}) == {"hits": [], "scanned": 0, "truncated": False}
+
+
+async def test_session_search_finds_a_message_that_is_not_the_last(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The point of the method: the rail's own filter only sees title and last."""
+    mgr = _search_workspace(tmp_path, monkeypatch)
+    key = "tui:20261203_100000_srch01"
+    s = mgr.get_or_create(key)
+    s.add_message("user", "the middle needle")
+    s.add_message("assistant", "a plain reply")
+    mgr.save(s)
+
+    result = await session_search({"query": "needle"})
+    assert result["truncated"] is False
+    assert result["scanned"] == 1
+    hits = result["hits"]
+    assert [h["message_index"] for h in hits] == [0]
+    assert hits[0]["session_id"] == key
+    assert hits[0]["role"] == "user"
+    assert "needle" in hits[0]["text"]
+
+    resumed = await session_resume({"session_id": key})
+    assert "needle" in resumed["messages"][0]["text"]
+
+
+async def test_session_search_sees_a_same_size_rewrite_with_the_same_mtime(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mgr = _search_workspace(tmp_path, monkeypatch)
+    monkeypatch.setattr(session_module.imported, "list_sessions", lambda: [])
+    key = "tui:20261203_100000_rewrite"
+    session = mgr.get_or_create(key)
+    session.add_message("user", "alpha")
+    session.add_message("assistant", "a plain reply")
+    mgr.save(session)
+    path = mgr.session_path(key)
+    before = path.stat()
+    assert [hit["text"] for hit in (await session_search({"query": "alpha"}))["hits"]] == ["alpha"]
+
+    assert session.undo_last_turn() == 2
+    session.add_message("user", "bravo")
+    session.add_message("assistant", "a plain reply")
+    mgr.save(session)
+    assert path.stat().st_size == before.st_size
+
+    real_stat = Path.stat
+
+    def same_mtime(self: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+        if self == path:
+            return before
+        return real_stat(self, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(Path, "stat", same_mtime)
+    hits = (await session_search({"query": "bravo"}))["hits"]
+    assert [(hit["session_id"], hit["message_index"], hit["text"]) for hit in hits] == [(key, 0, "bravo")]
+    assert (await session_search({"query": "alpha"}))["hits"] == []
+
+
+async def test_session_search_searches_cron_and_skips_archived(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    mgr = _search_workspace(tmp_path, monkeypatch)
+    live = "tui:20261203_100000_live01"
+    gone = "tui:20261203_090000_gone01"
+    cron = "cron:job-needle"
+    for key in (live, gone):
+        s = mgr.get_or_create(key)
+        s.add_message("user", "a needle here")
+        mgr.save(s)
+    s = mgr.get_or_create(cron)
+    s.add_message("user", "a scheduled needle")
+    mgr.save(s)
+    await session_archive({"session_id": gone, "archived": True})
+
+    result = await session_search({"query": "needle"})
+    ids = [h["session_id"] for h in result["hits"]]
+    assert live in ids
+    assert cron in ids
+    assert gone not in ids
+
+
+async def test_session_search_skips_subagent_transcripts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    mgr = _search_workspace(tmp_path, monkeypatch)
+    s = mgr.get_or_create("subagent:20261203_100000_node01")
+    s.add_message("user", "a hidden needle")
+    mgr.save(s)
+
+    result = await session_search({"query": "needle"})
+    assert result["hits"] == []
+
+
+async def test_session_search_caps_each_conversation_and_the_total(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mgr = _search_workspace(tmp_path, monkeypatch)
+    for key in ("tui:20261203_110000_cap001", "tui:20261203_100000_cap002"):
+        s = mgr.get_or_create(key)
+        for i in range(4):
+            s.add_message("user", f"needle {i}")
+        mgr.save(s)
+
+    one = await session_search({"query": "needle", "per_session": 2})
+    from collections import Counter
+
+    assert Counter(h["session_id"] for h in one["hits"]) == {
+        "tui:20261203_110000_cap001": 2,
+        "tui:20261203_100000_cap002": 2,
+    }
+
+    both = await session_search({"query": "needle", "per_session": 5, "limit": 5})
+    assert len(both["hits"]) == 5
+    assert both["truncated"] is True
+
+
+async def test_session_search_empty_query_returns_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _search_workspace(tmp_path, monkeypatch)
+    for params in ({}, {"query": ""}, {"query": "   "}):
+        result = await session_search(params)
+        assert result == {"hits": [], "scanned": 0, "truncated": False}
+
+
+async def test_session_search_reads_imported_sessions_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The rail lists imported sessions; their text has to answer like the rest."""
+    _search_workspace(tmp_path, monkeypatch)
+    from raven.trajectory import imported
+
+    package = tmp_path / "package"
+    package.mkdir()
+    (package / imported.SESSION_FILE).write_text(
+        json.dumps({"_type": "metadata", "key": "imported:" + "a" * 32, "metadata": {}})
+        + "\n"
+        + json.dumps({"role": "user", "content": "an imported needle", "timestamp": "2026-12-03T09:00:00"})
+        + "\n",
+        encoding="utf-8",
+    )
+    item = imported.ImportedSession(
+        id="a" * 32, path=package, meta={"title": "package", "imported_at": "2026-12-03T09:30:00"}
+    )
+    monkeypatch.setattr(session_module.imported, "list_sessions", lambda: [item])
+
+    result = await session_search({"query": "imported needle"})
+    assert [(hit["session_id"], hit["message_index"]) for hit in result["hits"]] == [(item.key, 0)]
+    assert result["scanned"] == 1

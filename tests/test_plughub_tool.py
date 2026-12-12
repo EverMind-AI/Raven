@@ -15,6 +15,7 @@ import json
 import pytest
 
 from raven.agent.loop.bundles import TurnPolicy
+from raven.agent.subagent.mirasim_presets import MIRASIM_LEGACY_NAMES
 from raven.agent.tools.plughub import PluginTool
 from raven.agent.tools.registry import ToolRegistry
 from raven.contracts.tool import Tool
@@ -182,6 +183,43 @@ async def test_find_names_an_agent_or_a_channel_that_is_not_a_plugin() -> None:
     channel = await PluginTool().execute(action="find", query="wechat")
     assert "raven_config describe channels.weixin" in channel
     assert "raven_config" not in await PluginTool().execute(action="find", query="asana")
+
+
+async def test_find_points_the_old_kiro_name_to_its_preset() -> None:
+    out = await PluginTool().execute(action="find", query="Kiro CLI")
+    assert "Kiro is an agent Raven can dispatch work to" in out
+    assert 'raven_config add subagents {"preset": "kiro"}' in out
+
+
+HISTORICAL_LEGACY_NAMES = {
+    "mirasim_claude": "Claude Code-Mirasim",
+    "mirasim_codex": "Codex-Mirasim",
+    "mirasim_kimi": "Kimi Code-Mirasim",
+    "mirasim_antigravity": "Antigravity-Mirasim",
+    "mirasim_qwen": "Qwen Code-Mirasim",
+    "mirasim_grok": "Grok Build-Mirasim",
+    "mirasim_dsh": "DSH-Mirasim",
+    "mirasim_pi": "Pi-Mirasim",
+    "mirasim_zcode": "ZCode CLI-Mirasim",
+}
+
+
+def test_the_legacy_name_table_is_the_historical_one() -> None:
+    assert MIRASIM_LEGACY_NAMES == HISTORICAL_LEGACY_NAMES
+
+
+@pytest.mark.parametrize(("preset", "legacy"), sorted(HISTORICAL_LEGACY_NAMES.items()))
+async def test_find_names_each_mira_preset_by_its_own_legacy_name(preset: str, legacy: str) -> None:
+    """Every preset answers to its own pre-rename label, not to whichever row is matched first.
+
+    The expected names are pinned above instead of read from MIRASIM_AGENTS: the
+    adapter derives MIRASIM_LEGACY_NAMES from that mapping, so a query and an
+    expected name read from it would move together and a label swap would pass.
+    """
+    row_name = f"{legacy.removesuffix('-Mirasim')}-Mira"
+    found = await PluginTool().execute(action="find", query=legacy)
+    assert f"{row_name} is an agent Raven can dispatch work to, not a plugin" in found, found
+    assert f'raven_config add subagents {{"preset": "{preset}"}}' in found, found
 
 
 async def test_find_for_a_generation_tool_says_raven_has_its_own_and_hides_nothing() -> None:

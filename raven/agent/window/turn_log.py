@@ -86,6 +86,11 @@ class TurnLog:
             self._opening = self._head[-1]
         self._entries: list[dict[str, Any]] = []
         self._index: dict[str, int] = {}
+        # Counted up and never reused, not read off the entry count: ``drop_rows``
+        # removes rows from the middle, and a stamp taken from the length would
+        # hand a removed row's stamp to the next one recorded, leaving ``_index``
+        # with one key for two rows.
+        self._next_seq = 0
         self._live: list[dict[str, Any]] = base
         self._mark = start
         self._projection: Callable[[dict[str, Any]], str | None] | None = None
@@ -220,6 +225,28 @@ class TurnLog:
             self._index.pop(gone[TURN_LOG_KEY], None)
         del self._entries[cut:]
 
+    def drop_rows(self, removed: Iterable[dict[str, Any]]) -> None:
+        """Forget exactly these messages, keeping what the turn recorded after them.
+
+        ``drop`` takes back everything from the first removed row on. A recovery
+        rollback can also take back scaffolding from before messages it keeps --
+        a mid-turn arrival recorded between a cut pair and the answer that
+        followed -- so this removes only the named rows.
+        """
+        removed = list(removed)
+        seqs = {m.get(TURN_LOG_KEY) for m in removed if m.get(TURN_LOG_KEY)}
+        if not seqs:
+            return
+        kept = [entry for entry in self._entries if entry.get(TURN_LOG_KEY) not in seqs]
+        if len(kept) == len(self._entries):
+            return
+        self._entries = kept
+        self._index = {entry[TURN_LOG_KEY]: index for index, entry in enumerate(kept)}
+        ids = {id(m) for m in removed}
+        at = next((index for index, m in enumerate(self._live) if id(m) in ids), None)
+        if at is not None:
+            self._mark = min(self._mark, at)
+
     def _sync(self, messages: list[dict[str, Any]]) -> None:
         # A list cut in place (a rollback) must not leave the mark past its end,
         # or what is appended into the gap would be read as already seen.
@@ -235,7 +262,8 @@ class TurnLog:
                 continue
             if i < self._mark:
                 continue
-            seq = f"{self._token}:{len(self._entries)}"
+            seq = f"{self._token}:{self._next_seq}"
+            self._next_seq += 1
             m[TURN_LOG_KEY] = seq
             # The identifier a later turn_meta names this row by: the session
             # file keeps it, and the turn's end can restate a stamp on a row it

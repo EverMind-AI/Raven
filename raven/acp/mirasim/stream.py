@@ -1,4 +1,4 @@
-"""A Mirasim session's snapshot, rebuilt from the host's patches, and the ACP updates its changes make.
+"""A Mira session's snapshot, rebuilt from the host's patches, and the ACP updates its changes make.
 
 The host never streams events: it keeps one *snapshot* per session -- the turn's
 phase, its text and reasoning so far, its tool calls, plan, sub-agents, files
@@ -62,7 +62,7 @@ _TOOL_KINDS: dict[str, str] = {
     **dict.fromkeys(("webfetch", "web_fetch", "fetch"), "fetch"),
     **dict.fromkeys(("todowrite", "todo_write", "update_plan", "think"), "think"),
 }
-"""ACP's ``ToolKind`` for the tool names the agents Mirasim runs call most, matched without case.
+"""ACP's ``ToolKind`` for the tool names the agents Mira runs call most, matched without case.
 
 Only an icon rides on it, so anything unnamed here is ``other`` rather than a guess."""
 
@@ -275,7 +275,7 @@ class TurnStream:
             return now[len(sent) :]
         if not self._rewrites_logged:
             self._rewrites_logged = True
-            logger.debug("Mirasim adapter: a turn's {} was rewritten, not extended; going on from the new text", key)
+            logger.debug("Mira adapter: a turn's {} was rewritten, not extended; going on from the new text", key)
         return ""
 
     def _steers(self, items: Any) -> list[dict[str, Any]]:
@@ -352,7 +352,7 @@ class TurnStream:
         return out
 
     def _artifacts(self, items: Any) -> list[dict[str, Any]]:
-        """Each file the turn delivered, as a link the client can open -- the way Mirasim's own ACP sends one."""
+        """Each file the turn delivered, as a link the client can open -- the way Mira's own ACP sends one."""
         out: list[dict[str, Any]] = []
         for item in items if isinstance(items, list) else ():
             path = _text(item.get("path")) if isinstance(item, dict) else ""

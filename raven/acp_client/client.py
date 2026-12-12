@@ -488,10 +488,8 @@ class AcpClient:
         # Read by the read loop before the awaiting task clears the entry.
         self._request_sessions: dict[int, str | None] = {}
         self._request_answered: dict[int, Callable[[], None]] = {}
-        # Which method each outbound request carries, so "is a turn in flight"
-        # is answerable while one is: a pending session/prompt IS the running
-        # turn, and a session open that times out behind it needs to say
-        # "busy", not "broken" (see AcpBusyError).
+        # Keep the method for each outbound request so the client can identify
+        # unanswered prompts when deciding whether to keep a quiet connection.
         self._request_methods: dict[int, str] = {}
         # Agent-initiated requests raven had no answer for. Kept because the
         # refusal is invisible from the caller's side: the agent asks, gets
@@ -1007,12 +1005,7 @@ class AcpClient:
 
     @property
     def prompting(self) -> bool:
-        """Whether a turn is in flight on this connection right now.
-
-        True while any ``session/prompt`` awaits its answer. One connection
-        carries every session of this agent, so a pending prompt is exactly
-        the condition under which another session's open can only queue.
-        """
+        """Whether any ``session/prompt`` on this connection awaits its answer."""
         return any(method == "session/prompt" for method in self._request_methods.values())
 
     @property

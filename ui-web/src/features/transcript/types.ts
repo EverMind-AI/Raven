@@ -10,6 +10,7 @@
  * past the fold.
  */
 
+import type { ImageSize } from '../../lib/attachments'
 import type { SnapshotRow } from '../dag/nodes'
 import type { DagNode } from '../dag/types'
 
@@ -61,6 +62,8 @@ export interface SubagentStatusLike {
   tool_call_id?: string | null
 }
 
+export type AskUserOutcome = 'unanswered' | 'timed_out' | 'partial'
+
 export interface CallData {
   v: number
   id: number
@@ -76,6 +79,7 @@ export interface CallData {
   ok: boolean
   ms: number
   res: string
+  askUserOutcome?: AskUserOutcome
   truncated: boolean
   hunk: Hunk | null
   open: boolean
@@ -197,6 +201,7 @@ export interface AskData {
   midTurn?: boolean
   body: string
   atts: string[]
+  imageSizes?: ReadonlyMap<string, ImageSize>
   when: string
   /* When it was said, in epoch ms: what the date line between two questions
      far apart is measured from. 0 when the entry carried no usable stamp. */
@@ -341,6 +346,15 @@ export interface Lane {
      (0: the start of the lane), and the one it stops before (0: the tail). */
   winFrom: number
   winTo: number
+  /* The wire message index (as `session.resume` returned it) of the last
+     history read, mapped to the segment that drew it. A search hit names a
+     stored message; this is how the stage finds the row to reveal. Only a main
+     lane's history read fills it. */
+  hist?: Map<number, number>
+  /* The messages `hist` was built from. A search scans the file before the
+     reader's current resume, so a repaired tool row can shift its raw index;
+     the stored timestamp and role resolve that hit against this payload. */
+  histRows?: HistoryMessage[]
   listeners: Set<() => void>
   /* streaming say buffer for the open step, flushed once per frame */
   pend: string
@@ -379,7 +393,10 @@ export interface Lane {
 /* What a caller gets back from newStep()/tool(): a handle that drives the
    store, so the session pipeline never touches the DOM. */
 export interface CallHandle {
-  done(ok: boolean, res: unknown, ms: number, diff?: string | string[] | null, truncated?: boolean): void
+  done(
+    ok: boolean, res: unknown, ms: number, diff?: string | string[] | null, truncated?: boolean,
+    metadata?: Record<string, unknown> | null,
+  ): void
   /* The run a restored spawn call started, from the `spawn_task_id` the server
      stamped on its result row. A live card learns its run from
      `subagent.status`; a restored one saw none of those frames, and this is the

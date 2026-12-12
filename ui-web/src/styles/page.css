@@ -39,14 +39,23 @@
      silver for what every request carries (the system prompt, the tools), mist
      teal for the conversation, dusty blue for the files riding in it, and
      bronze and gold for what this turn recalled -- the memory and the skills,
-     which are what Raven itself added. Neighbours alternate in lightness, so
-     two parts side by side never rest on hue alone. */
+     which are what Raven itself added. The tool traffic stays in the tools
+     silver: the calls and the answers are one group, told apart by the row
+     names and not by hue. The reasoning takes moss, the seventh hue the palette
+     leaves free. Neighbours alternate in lightness, so two parts side by side
+     never rest on hue alone. */
   --ctx-system: #4f5a63;
   --ctx-tools: #c4cace;
   --ctx-skills: #e8c870;
   --ctx-conversation: #8fa9ab;
   --ctx-files: #5f7595;
   --ctx-memory: #9c7a38;
+  /* The reasoning takes the palette's moss: the one hue the six above leave
+     free, and the furthest from them -- clay would sit beside the bronze and
+     the gold, and the sky beside the files' dusty blue. Moss also separates
+     well from the mist teal the conversation wears, being both greener and
+     darker. */
+  --ctx-reasoning: #3f7d2c;
   /* The popover's one warm accent, in the palette's ink gold: the percentage
      badge and the room left. Its secondary text and model chip lean to the
      same slate as the parts rather than to the page's plain grey. */
@@ -196,19 +205,26 @@
      is the current one" in the dialog. Rules and separators are hairlines
      over the sheet rather than boxes around it -- a line drawn on paper, not
      a panel mounted on a page. */
-  --set-paper:    #fdfbf5;   /* the sheet the pages are written on */
-  --set-paper-2:  #fffdf8;   /* a raised card on that sheet */
-  --set-rail:     #f8f5ec;   /* the section rail beside it */
-  --set-rail-2:   #f1eee4;   /* an icon tile in that rail */
-  --set-ink:      #2b2620;   /* what the reader reads */
-  --set-ink-2:    #3b342a;
-  --set-muted:    #6f675c;
-  --set-faint:    #9d9587;
-  --set-rule:     rgba(60, 50, 30, .10);
-  --set-rule-soft:rgba(60, 50, 30, .05);
-  --set-accent:   #b5791c;   /* the gold: one accent, used sparingly */
-  --set-accent-2: #e0a63a;   /* the same gold, lighter -- a lit switch */
-  --set-accent-wash: rgba(181, 121, 28, .09);
+  --set-paper:    #f3efe5;   /* the sheet the pages are written on */
+  --set-paper-2:  #fffdf9;   /* a raised card on that sheet */
+  --set-rail:     #eae4d6;   /* the section rail beside it */
+  --set-rail-2:   #e0d8c7;   /* an icon tile in that rail */
+  --set-ink:      #1e1a15;   /* what the reader reads */
+  --set-ink-2:    #383128;
+  --set-muted:    #524b40;
+  --set-faint:    #61594d;
+  --set-rule:     #cfc6b4;
+  --set-control: #837969;
+  --set-switch-off: #cfc6b4;
+  --set-scroll-thumb: #73695b;
+  --set-scroll-hot: #9c6108;
+  --set-scroll-glow: none;
+  --set-scroll-shadow: rgba(30, 24, 15, .14);
+  --set-scroll-gutter: 14px;
+  --set-rule-soft:#e3dccb;
+  --set-accent:   #8f5a08;   /* the gold: one accent, used sparingly */
+  --set-accent-2: #b87918;   /* the same gold, lighter -- a lit switch */
+  --set-accent-wash: #f4e6cb;
   --set-glow:     rgba(252, 191, 78, .58);
   --set-shadow:   0 30px 70px -34px rgba(60, 45, 20, .55), 0 2px 6px rgba(60, 45, 20, .08);
   /* The rail's own lamp: a warm wash in its top corner, so the eye lands on
@@ -370,6 +386,60 @@
      with no JavaScript paints nothing at all. What keeps it off a normal boot
      is time, not the ladder -- see #noJs below. */
   --z-noscript: 125;
+
+  /* Entrance motion. Every value an entrance reads lives here, so a tuning
+     panel can move them live and one edit retimes the whole product. Durations
+     are named by role, not by element: an overlay opened from a trigger, a
+     panel that carries content, a height that has to move what is below it,
+     and the exit, which is always the shortest.
+     Each duration is multiplied by `--speed`, which nothing sets in the shipped
+     page: it is the dev tuning panel's slow-motion factor, and a plain
+     `var(--speed, 1)` costs nothing when the property is absent. */
+  --enter-fast: calc(140ms * var(--speed, 1));   /* tooltip, hover card */
+  --enter: calc(240ms * var(--speed, 1));        /* panel, tab panel, list item */
+  --enter-slow: calc(360ms * var(--speed, 1));   /* overlay anchored on a trigger, with bounce */
+  --enter-panel: calc(180ms * var(--speed, 1));
+  --enter-window: calc(540ms * var(--speed, 1));
+  --enter-toast: calc(270ms * var(--speed, 1));
+  --expand: calc(280ms * var(--speed, 1));       /* accordion, height that moves what is below */
+  --exit: calc(150ms * var(--speed, 1));
+  /* Opacity finishes in about half the transform's time, so an element is
+     fully shown before it settles. */
+  --enter-fade: calc(170ms * var(--speed, 1));
+  --enter-fade-fast: calc(100ms * var(--speed, 1));
+  /* Fast-in, slow-out. The default; the bounce is for small overlays only --
+     a large window, a sheet, a drawer and a page never bounce. */
+  --ease-out: cubic-bezier(.22, 1, .36, 1);
+  --ease-bounce: cubic-bezier(.2, 1.45, .35, 1);
+  --ease-in: cubic-bezier(.33, 0, .68, 0);
+  /* Squash along the axis an overlay opens, and the offset back toward its
+     trigger. A submenu squashes a little more and starts a little further. */
+  --squash: .86; --squash-across: .96; --offset: 6px;
+  --squash-sub: .88; --squash-sub-across: .98; --offset-sub: 8px;
+  /* The stagger between the items of a list or grid, and how many are spread
+     before the rest arrive together. */
+  --stagger: calc(30ms * var(--speed, 1));
+  /* Springs, sampled into linear() below where the engine takes it. A
+     cubic-bezier of the same shape is the fallback for engines that do not. */
+  --spring-panel: cubic-bezier(.18, 1.32, .32, 1);   /* damping ratio ~.68, lands 180ms */
+  --spring-window: cubic-bezier(.2, .9, .3, 1.3);    /* stiffness 600, damping 26 */
+  --spring-toast: cubic-bezier(.2, .9, .3, 1.3);     /* stiffness 600, damping 30 */
+}
+
+/* Springs sampled from their stiffness and damping (mass 1) rather than drawn
+   by hand, so they run on the compositor and keep the numbers the presets
+   give. A tuning panel overrides these alongside the bezier values above. */
+@supports (animation-timing-function: linear(0, 1)) {
+  :root {
+    /* damping ratio .68, lands in 180ms, about 5% past the end */
+    --spring-panel: linear(0, .055, .185, .347, .513, .664, .791, .89, .961, 1.009, 1.038, 1.051, 1.054, 1.051, 1.043, 1.034, 1);
+    /* stiffness 600, damping 26, about 540ms. The curve peaks at 1.138; a
+       window starting from scale(.78) therefore overshoots its size by about
+       3%, the share of the end size rather than the share of the travel. */
+    --spring-window: linear(0, .123, .388, .673, .905, 1.056, 1.127, 1.138, 1.114, 1.074, 1.036, 1.006, .988, .981, .981, .986, .991, .996, 1, 1.002, 1.003, 1.002, 1.002, 1.001, 1);
+    /* stiffness 600, damping 30 */
+    --spring-toast: linear(0, .058, .196, .37, .549, .712, .847, .949, 1.02, 1.063, 1.083, 1.088, 1.081, 1.068, 1.052, 1.037, 1.023, 1.012, 1);
+  }
 }
 
 @media (prefers-color-scheme: dark) {
@@ -388,19 +458,25 @@
        lit from one corner. The black is a warm near-black rather than the
        page's, so the dialog is a different room and not a dimmer one, and the
        accent is the lit amber -- the one thing in it that glows. */
-    --set-paper:    #141210;
-    --set-paper-2:  #1e1a16;
-    --set-rail:     #171410;
-    --set-rail-2:   #241f19;
-    --set-ink:      #f1e9da;
-    --set-ink-2:    #d8cdb8;
-    --set-muted:    #a2988a;
-    --set-faint:    #7c7367;
-    --set-rule:     rgba(255, 225, 180, .09);
-    --set-rule-soft:rgba(255, 225, 180, .05);
-    --set-accent:   #e9b44c;
-    --set-accent-2: #f5c46a;
-    --set-accent-wash: rgba(233, 180, 76, .11);
+    --set-paper:    #15120f;
+    --set-paper-2:  #211d18;
+    --set-rail:     #0e0c0a;
+    --set-rail-2:   #2a241e;
+    --set-ink:      #f4ede0;
+    --set-ink-2:    #e8dfd0;
+    --set-muted:    #c4baa8;
+    --set-faint:    #a49a89;
+    --set-rule:     #463e34;
+    --set-control: #857968;
+    --set-switch-off: #3b332b;
+    --set-scroll-thumb: #9a8e7d;
+    --set-scroll-hot: var(--set-accent);
+    --set-scroll-glow: 0 0 10px rgba(240, 185, 77, .45);
+    --set-scroll-shadow: rgba(0, 0, 0, .45);
+    --set-rule-soft:#312b23;
+    --set-accent:   #f0b94d;
+    --set-accent-2: #e6aa3e;
+    --set-accent-wash: rgba(240, 185, 77, .14);
     --set-glow:     rgba(233, 180, 76, .58);
     --set-shadow:   0 40px 90px -36px rgba(0, 0, 0, .9), 0 0 0 1px rgba(255, 200, 130, .04),
                      0 0 90px -30px rgba(233, 180, 76, .18);
@@ -426,6 +502,7 @@
     --ctx-conversation: #5e7678;
     --ctx-files: #8fa8c9;
     --ctx-memory: #e8c870;
+    --ctx-reasoning: #7fbf6a;
     --ctx-ink: #e8c870;
     --ctx-ink-bg: #4a4538;
     --ctx-muted: #cdd6dc;
@@ -535,19 +612,25 @@
      has to carry its own copy, because this block outranks that one -- and
      because a reader who picked dark on a light system never matches that
      one at all. */
-  --set-paper:    #141210;
-  --set-paper-2:  #1e1a16;
-  --set-rail:     #171410;
-  --set-rail-2:   #241f19;
-  --set-ink:      #f1e9da;
-  --set-ink-2:    #d8cdb8;
-  --set-muted:    #a2988a;
-  --set-faint:    #7c7367;
-  --set-rule:     rgba(255, 225, 180, .09);
-  --set-rule-soft:rgba(255, 225, 180, .05);
-  --set-accent:   #e9b44c;
-  --set-accent-2: #f5c46a;
-  --set-accent-wash: rgba(233, 180, 76, .11);
+  --set-paper:    #15120f;
+  --set-paper-2:  #211d18;
+  --set-rail:     #0e0c0a;
+  --set-rail-2:   #2a241e;
+  --set-ink:      #f4ede0;
+  --set-ink-2:    #e8dfd0;
+  --set-muted:    #c4baa8;
+  --set-faint:    #a49a89;
+  --set-rule:     #463e34;
+  --set-control: #857968;
+  --set-switch-off: #3b332b;
+  --set-scroll-thumb: #9a8e7d;
+  --set-scroll-hot: var(--set-accent);
+  --set-scroll-glow: 0 0 10px rgba(240, 185, 77, .45);
+  --set-scroll-shadow: rgba(0, 0, 0, .45);
+  --set-rule-soft:#312b23;
+  --set-accent:   #f0b94d;
+  --set-accent-2: #e6aa3e;
+  --set-accent-wash: rgba(240, 185, 77, .14);
   --set-glow:     rgba(233, 180, 76, .58);
   --set-shadow:   0 40px 90px -36px rgba(0, 0, 0, .9), 0 0 0 1px rgba(255, 200, 130, .04),
                    0 0 90px -30px rgba(233, 180, 76, .18);
@@ -562,6 +645,7 @@
   --ctx-conversation: #5e7678;
   --ctx-files: #8fa8c9;
   --ctx-memory: #e8c870;
+  --ctx-reasoning: #7fbf6a;
   --ctx-ink: #e8c870;
   --ctx-ink-bg: #4a4538;
   --ctx-muted: #cdd6dc;
@@ -637,19 +721,25 @@
   /* The settings dialog, same as the base block's: an explicit light theme
      has to carry its own copy, because this block outranks the media query's
      dark one -- a reader who picked light on a dark system still gets paper. */
-  --set-paper:    #fdfbf5;
-  --set-paper-2:  #fffdf8;
-  --set-rail:     #f8f5ec;
-  --set-rail-2:   #f1eee4;
-  --set-ink:      #2b2620;
-  --set-ink-2:    #3b342a;
-  --set-muted:    #6f675c;
-  --set-faint:    #9d9587;
-  --set-rule:     rgba(60, 50, 30, .10);
-  --set-rule-soft:rgba(60, 50, 30, .05);
-  --set-accent:   #b5791c;
-  --set-accent-2: #e0a63a;
-  --set-accent-wash: rgba(181, 121, 28, .09);
+  --set-paper:    #f3efe5;
+  --set-paper-2:  #fffdf9;
+  --set-rail:     #eae4d6;
+  --set-rail-2:   #e0d8c7;
+  --set-ink:      #1e1a15;
+  --set-ink-2:    #383128;
+  --set-muted:    #524b40;
+  --set-faint:    #61594d;
+  --set-rule:     #cfc6b4;
+  --set-control: #837969;
+  --set-switch-off: #cfc6b4;
+  --set-scroll-thumb: #73695b;
+  --set-scroll-hot: #9c6108;
+  --set-scroll-glow: none;
+  --set-scroll-shadow: rgba(30, 24, 15, .14);
+  --set-rule-soft:#e3dccb;
+  --set-accent:   #8f5a08;
+  --set-accent-2: #b87918;
+  --set-accent-wash: #f4e6cb;
   --set-glow:     rgba(252, 191, 78, .58);
   --set-shadow:   0 30px 70px -34px rgba(60, 45, 20, .55), 0 2px 6px rgba(60, 45, 20, .08);
   --set-lamp:     radial-gradient(120% 45% at 0% 0%, rgba(224, 166, 58, .10), rgba(224, 166, 58, 0) 62%);
@@ -675,8 +765,10 @@
   --elev-up: 0 2px 4px rgba(28, 27, 25, .06), 0 14px 30px -12px rgba(28, 27, 25, .22);
   --seam: -1px 0 0 rgba(28, 27, 25, .05), -16px 0 32px -18px rgba(28, 27, 25, .16);
   --scrim-detail: rgba(26, 24, 20, .4);
-  --ctx-system: #4f5a63; --ctx-tools: #c4cace; --ctx-skills: #e8c870;
+  --ctx-system: #4f5a63; --ctx-tools: #c4cace;
+  --ctx-skills: #e8c870;
   --ctx-conversation: #8fa9ab; --ctx-files: #5f7595; --ctx-memory: #9c7a38;
+  --ctx-reasoning: #3f7d2c;
   --ctx-ink: #6c551e; --ctx-ink-bg: #e8dfb0; --ctx-muted: #4f5a63; --ctx-chip: #eef1f3;
   /* The page's glass, same as the base block's. */
   --ink-on-amber: #fff; --ink-on-badge: #1c1814;
@@ -739,7 +831,14 @@ body {
   :root .app[data-rail="off"] .main { width: 100%; margin-left: 0; }
   .app .rail {
     position: fixed; top: 0; bottom: 0; left: 0; width: min(var(--rail), 86vw);
-    z-index: var(--z-rail-fold); box-shadow: var(--shadow);
+    z-index: var(--z-rail-fold); background: var(--paper); box-shadow: var(--shadow);
+  }
+  .app[data-rail="on"] .main::after {
+    content: ""; position: fixed; inset: 0; z-index: var(--z-page);
+    background: var(--scrim-soft); pointer-events: none;
+  }
+  html[data-rail="on"] #deskHost, html[data-rail="on"].desk-ready .ws:has(.desk-grid[data-solo="true"]) {
+    visibility: hidden;
   }
   .app .rail #railGrip { display: none; }
   :root .page { left: 0; }
@@ -770,6 +869,7 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
 * { scrollbar-width: none; }
 ::-webkit-scrollbar { width: 0; height: 0; }
 .sbars { position: fixed; inset: 0; z-index: var(--z-scrollbars); pointer-events: none; }
+body:has(> .sbars > .sbar[data-drag="true"]) { user-select: none; }
 .sbar {
   position: fixed; border-radius: 4px; opacity: 0; pointer-events: auto;
   background: color-mix(in oklab, var(--faint) 60%, transparent);
@@ -780,7 +880,34 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
 /* Nothing to grab while it is invisible, or a stray click near the edge would
    land on a bar that is not there. */
 .sbar:not([data-on="true"]) { pointer-events: none; }
-@media (prefers-reduced-motion: reduce) { .sbar { transition: none; } }
+.sbar[data-over="settings"][data-axis="v"] {
+  width: var(--set-scroll-gutter); transform: translateX(-100%);
+  background: none; touch-action: none; cursor: grab;
+}
+.sbar[data-over="settings"][data-axis="v"]::before {
+  content: ""; position: absolute; inset: 0 3px 0 6px; border-radius: 999px;
+  background: var(--set-scroll-thumb); pointer-events: none;
+  transition: inset .14s ease, background-color .14s ease, box-shadow .14s ease;
+}
+.sbar[data-over="settings"][data-axis="v"]:is(:hover, [data-drag="true"])::before {
+  inset-inline: 3px; background: var(--set-scroll-hot); box-shadow: var(--set-scroll-glow);
+}
+.sbar[data-over="settings"][data-drag="true"] { cursor: grabbing; }
+body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [role="dialog"] [role="dialog"]) .sbar[data-over="settings"] {
+  visibility: hidden;
+}
+@media (prefers-contrast: more) {
+  .sbar[data-over="settings"] { --set-scroll-thumb: var(--set-ink); --set-scroll-glow: none; }
+}
+@media (forced-colors: active) {
+  .sbar[data-over="settings"][data-axis="v"]::before {
+    forced-color-adjust: none; background: CanvasText; box-shadow: none;
+  }
+  .sbar[data-over="settings"][data-axis="v"]:is(:hover, [data-drag="true"])::before {
+    background: Highlight; box-shadow: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) { .sbar, .sbar::before { transition: none; } }
 
 /* utility label: the mono face doing display duty */
 .lab {
@@ -857,9 +984,10 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
 .wordmark { display: flex; align-items: center; gap: 6px; margin-right: auto;
   font-size: 14px; font-weight: 600; color: var(--text); }
 .wordmark svg { display: block; flex: none; }
-.railtop .ghost-ic { color: var(--rail-quiet); border-radius: 8px; }
-.railtop .ghost-ic:hover { color: var(--rail-ink-on); background: var(--rail-hover); }
-.railtop .ghost-ic svg { width: 16px; height: 16px; }
+.railtop .ghost-ic { color: var(--rail-quiet); }
+.railtop .ghost-ic:hover, .chrome-capsule > .ghost-ic:hover {
+  color: var(--rail-ink-on); background: var(--rail-on);
+}
 /* The collapsed-rail twin is lifted out of this row's flow (see #railShow), so
    the space it stood in has to be reserved: --edge, the button, and the gap. */
 .app[data-rail="off"] .top { padding-left: calc(var(--edge) + 35px); }
@@ -897,7 +1025,7 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
 /* Search and collapse are chores, not destinations: icon-only, quiet,
    and out of the way in the top-right corner. */
 .ghost-ic {
-  flex: none; color: var(--muted); width: 28px; height: 28px; border-radius: 7px;
+  flex: none; color: var(--muted); width: 28px; height: 28px; border-radius: var(--ctl-r);
   display: grid; place-items: center; line-height: 1;
   background: var(--ghost-bg, transparent);
 }
@@ -905,7 +1033,8 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
 /* The buttons written in markup size their own glyph; the ones built with ico()
    have no width or height attribute, and an unsized inline SVG collapses to
    nothing. One rule here rather than a size at every call site. */
-.ghost-ic svg { width: 15px; height: 15px; }
+.ghost-ic svg { width: 16px; height: 16px; }
+.ghost-ic:focus-visible { border-radius: var(--ctl-r); }
 
 .rail-nav { display: grid; gap: 4px; padding: 8px 8px 4px; }
 .rail-nav + .find { margin-top: 0; }
@@ -999,31 +1128,18 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
 }
 .sess .t span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sess .w { flex: none; }
-/* The row actions replace the turn marker in place on hover, keeping the
-   row width stable while making pin and archive one-click operations.
-
-   The marker yields on exactly the condition that brings the actions up, and
-   nothing else. Reading `.sess:focus-within` instead was the same thought
-   written one selector too wide: a row is a div[role=button][tabindex=0], so
-   CLICKING a session leaves the row itself focused -- which took the stamp
-   away and left 48px of nothing in its place, because the actions answer to
-   focus inside `.quick` rather than to focus on the row. The session you had
-   just opened was the one row in the rail with no time on it, for as long as
-   the focus stayed there. Keyboard reach is unaffected: the buttons are
-   opacity-0, not hidden, so tabbing on from the row focuses one and both
-   halves of this pair fire together. */
-.sess .quick {
-  display: flex; align-items: center; gap: 4px; position: absolute; right: 6px;
-  opacity: 0; pointer-events: none; top: 50%; transform: translateY(-50%);
-}
-.sess:hover .quick, .sess .quick:focus-within { opacity: 1; pointer-events: auto; }
-.sess:hover .w, .sess:has(.quick:focus-within) .w { display: none; }
-.sess:hover .t, .sess:has(.quick:focus-within) .t { padding-right: 76px; }
+.sess .quick { display: flex; flex: none; }
 .sess .quick button {
-  display: grid; place-items: center; position: relative; width: 20px; height: 20px; border-radius: 5px;
-  color: var(--rail-quiet);
+  display: grid; place-items: center; position: relative; width: 24px; height: 24px;
+  padding: 0; border-radius: var(--ctl-r); color: var(--rail-quiet);
 }
-.sess .quick button:hover, .sess .quick button:focus-visible { color: var(--rail-ink); }
+.sess .quick button:hover, .sess .quick button:focus-visible {
+  background: var(--rail-on); color: var(--rail-ink-on); border-radius: var(--ctl-r);
+}
+@media (pointer: coarse) {
+  .list .sess { height: 44px; }
+  .sess .quick button { width: 44px; height: 44px; }
+}
 .sess .quick button::after {
   content: attr(aria-label); position: absolute; left: 50%; bottom: calc(100% + 6px);
   z-index: 2; opacity: 0; transform: translate(-50%, 2px); pointer-events: none;
@@ -1033,12 +1149,7 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
   transition: opacity .08s ease .12s, transform .08s ease .12s;
 }
 .sess .quick button:hover::after, .sess .quick button:focus-visible::after { opacity: 1; transform: translate(-50%, 0); }
-.sess .quick button[data-active] { color: var(--amber); }
 .sess .quick svg { width: 16px; height: 16px; }
-/* The design lays the pin on its side. */
-.sess .quick .quick-pin svg { transform: rotate(45deg); }
-.sess:has(.ren) .quick { display: none; }
-.sess:has(.ren) .t { padding-right: 0; }
 /* As wide as the name it holds, not as wide as the rail.
    The wrapper is a one-cell grid; `::after` renders the same text in that cell
    with the same font, so the column is exactly as wide as the name is DRAWN --
@@ -1126,7 +1237,7 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
 /* No seam above the identity row: the list ends in whitespace and the foot is
    a glyph and one word, so there is nothing for a rule to separate that the gap
    does not separate already. */
-.rail-foot { display: grid; gap: 2px; padding: 16px 6px; flex: none; }
+.rail-foot { display: grid; gap: 2px; padding: 16px 8px; flex: none; }
 
 .rail-foot .me {
   display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; text-align: left;
@@ -1187,9 +1298,25 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
    the grip leaves the reader half a target. */
 .chrome-navfly {
   position: absolute; left: calc(100% + 15px); top: 0; z-index: var(--z-rail-fly);
-  width: 232px; padding: 6px; border-radius: 12px; display: none;
+  width: 232px; padding: 6px; border-radius: 12px;
+  /* Opens to the right of the row that raised it, so it comes in along the
+     horizontal axis from its own left edge, which is the edge the row is on.
+     8px rather than the 14px a pane slides: this is a popover, and a short
+     motion carries a small one. */
+  visibility: hidden; opacity: 0; pointer-events: none;
+  --enter-from: translateX(calc(-1 * var(--offset-sub))) scale(var(--squash-sub), var(--squash-sub-across));
+  transform: var(--enter-from);
+  transform-origin: 0 50%;
+  transition: opacity var(--exit) ease-in,
+              transform var(--exit) ease-in,
+              visibility 0s linear var(--exit);
 }
-.chrome-navfly[data-open="true"] { display: block; animation: paneInL .16s ease both; }
+.chrome-navfly[data-open="true"] {
+  visibility: visible; opacity: 1; pointer-events: auto; transform: none;
+  transition: opacity var(--enter-fade) ease,
+              transform var(--enter-slow) var(--ease-bounce),
+              visibility 0s;
+}
 /* The rows in the popover are the strip's rows, a little taller and a little
    further apart: a popover is read apart from the column that raised it, and
    the glyph slot and the label are the same as every other row in the rail. */
@@ -1198,13 +1325,13 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
 /* The row that opened the popover stays lit while it stands, the way a tab
    does over the sheet it opened. */
 .rail-nav .navi.chrome-more[aria-expanded="true"] { background: var(--rail-hover); color: var(--rail-ink-on); }
-/* Under the fold the rail lies over the page and there is no room outside it
-   for a popover to open into, so the group opens in place instead: the popover
-   becomes a card under its own row, in the column's own width. */
+/* A narrow rail has no room for the flyout beside it. Anchor it below the row
+   as an overlay so opening the menu leaves the session list in place. */
 @media (max-width: 639px) {
   .chrome-navfly {
-    position: static; width: auto; margin-top: 4px;
-    animation: up .16s ease both;
+    inset: calc(100% + 4px) 0 auto; width: auto;
+    --enter-from: translateY(calc(-1 * var(--offset-sub))) scale(var(--squash-sub-across), var(--squash-sub));
+    transform-origin: 0 0;
   }
 }
 
@@ -1246,6 +1373,9 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
   box-shadow: inset 3px 0 0 var(--focus-warm), var(--rail-on-lift);
 }
 .navi[aria-current="true"]:hover, .sess[aria-current="true"]:hover { background: var(--rail-on); }
+:is(.navi, .sess)[aria-current="true"]:focus-visible {
+  outline: 2px solid var(--amber); outline-offset: -2px; border-radius: var(--ctl-r); box-shadow: none;
+}
 /* A module page covers the chat, so the page is where you are; the session
    behind it keeps a readable label but drops the lift rather than leaving two
    rows looking selected at once. */
@@ -1545,21 +1675,31 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
    cell that is not square would read as two things rather than one. */
 .chrome-ctx-grid { display: grid; grid-template-columns: repeat(28, 1fr); gap: 2px; margin: 13px 0 14px; }
 .chrome-ctx-cell { aspect-ratio: 1; border-radius: 2px; background: var(--raised); }
-.chrome-ctx-cell[data-part="system"] { background: var(--ctx-system); }
-.chrome-ctx-cell[data-part="tools"] { background: var(--ctx-tools); }
-.chrome-ctx-cell[data-part="skills"] { background: var(--ctx-skills); }
-.chrome-ctx-cell[data-part="conversation"] { background: var(--ctx-conversation); }
-.chrome-ctx-cell[data-part="files"] { background: var(--ctx-files); }
-.chrome-ctx-cell[data-part="memory"] { background: var(--ctx-memory); }
+.chrome-ctx-cell[data-swatch="system"] { background: var(--ctx-system); }
+.chrome-ctx-cell[data-swatch="tools"] { background: var(--ctx-tools); }
+.chrome-ctx-cell[data-swatch="skills"] { background: var(--ctx-skills); }
+.chrome-ctx-cell[data-swatch="conversation"] { background: var(--ctx-conversation); }
+.chrome-ctx-cell[data-swatch="files"] { background: var(--ctx-files); }
+.chrome-ctx-cell[data-swatch="memory"] { background: var(--ctx-memory); }
+.chrome-ctx-cell[data-swatch="reasoning"] { background: var(--ctx-reasoning); }
 .chrome-ctx-rows { list-style: none; margin: 0; padding: 0; }
 .chrome-ctx-row { display: flex; align-items: center; gap: 9px; padding: 4px 0; font-size: 13px; }
+/* The Tools total and its two rows wear one swatch and are told apart by their
+   names; the rows themselves are indented under the total. Only the dot moves,
+   so the counts stay in one right-hand column however deep a row sits. The
+   total keeps an ordinary row's weight -- the indent says which rows are the
+   children, not the type. */
+.chrome-ctx-row-group { font-weight: inherit; }
+.chrome-ctx-row-sub { font-size: 12.5px; }
+.chrome-ctx-row-sub .chrome-ctx-dot { margin-left: 16px; width: 6px; height: 6px; }
 .chrome-ctx-dot { width: 7px; height: 7px; border-radius: 2px; flex: none; background: var(--line); }
-.chrome-ctx-dot[data-part="system"] { background: var(--ctx-system); }
-.chrome-ctx-dot[data-part="tools"] { background: var(--ctx-tools); }
-.chrome-ctx-dot[data-part="skills"] { background: var(--ctx-skills); }
-.chrome-ctx-dot[data-part="conversation"] { background: var(--ctx-conversation); }
-.chrome-ctx-dot[data-part="files"] { background: var(--ctx-files); }
-.chrome-ctx-dot[data-part="memory"] { background: var(--ctx-memory); }
+.chrome-ctx-dot[data-swatch="system"] { background: var(--ctx-system); }
+.chrome-ctx-dot[data-swatch="tools"] { background: var(--ctx-tools); }
+.chrome-ctx-dot[data-swatch="skills"] { background: var(--ctx-skills); }
+.chrome-ctx-dot[data-swatch="conversation"] { background: var(--ctx-conversation); }
+.chrome-ctx-dot[data-swatch="files"] { background: var(--ctx-files); }
+.chrome-ctx-dot[data-swatch="memory"] { background: var(--ctx-memory); }
+.chrome-ctx-dot[data-swatch="reasoning"] { background: var(--ctx-reasoning); }
 .chrome-ctx-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chrome-ctx-num { font-family: var(--mono); font-size: 11.5px; color: var(--ctx-muted); font-variant-numeric: tabular-nums; }
 /* The rows are the loop's own estimate, not the provider's count the headline
@@ -1799,6 +1939,20 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
    this one means something the reader relies on has stopped. */
 .banner.bad { border-left-color: var(--clay); }
 .banner.bad b { color: var(--clay); }
+.chrome-memory-banner {
+  position: absolute; z-index: 4; margin: 0 auto;
+  inset-inline: clamp(16px, 4%, 36px);
+  inset-inline-end: calc(clamp(16px, 4%, 36px) + var(--desk-reserve, 0px));
+  bottom: calc(var(--lift, 96px) + 8px);
+  max-block-size: min(9rem, 34%); overflow: auto; overflow-wrap: anywhere;
+  border-radius: 8px; box-shadow: var(--elev-up);
+}
+.chat:has(> #backpill:not([hidden])) > .chrome-memory-banner {
+  bottom: calc(var(--lift, 96px) + 52px);
+}
+@media (max-width: 639px) {
+  .chrome-memory-banner { align-items: flex-start; flex-direction: column; gap: 3px; }
+}
 
 .flash { max-width: calc(var(--col) + 72px); margin: 0 auto; padding: 10px 36px 0;
   font-family: var(--mono); font-size: 11.5px; color: var(--gold); }
@@ -2195,9 +2349,21 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
   width: min(340px, 100%); min-width: 0; padding: 16px;
   border-radius: 12px; background: var(--ink); box-shadow: 0 0 0 1px var(--ring);
   transition: box-shadow .14s;
-  animation: artifact-in .18s ease-out;
+  /* A list arriving: each card rises 8px and fades in 30ms after the one
+     before it, so the stack reads as arriving rather than appearing. */
+  animation: artifact-in var(--enter) var(--ease-out) both;
 }
-@keyframes artifact-in { from { opacity: 0; transform: translateY(3px); } }
+@keyframes artifact-in { from { opacity: 0; transform: translateY(8px); } }
+/* Eight at most are spread out; the rest of a long list arrives with the
+   eighth rather than trailing behind it. */
+.atiles > .atile:nth-child(2) { animation-delay: calc(var(--stagger) * 1); }
+.atiles > .atile:nth-child(3) { animation-delay: calc(var(--stagger) * 2); }
+.atiles > .atile:nth-child(4) { animation-delay: calc(var(--stagger) * 3); }
+.atiles > .atile:nth-child(5) { animation-delay: calc(var(--stagger) * 4); }
+.atiles > .atile:nth-child(6) { animation-delay: calc(var(--stagger) * 5); }
+.atiles > .atile:nth-child(7) { animation-delay: calc(var(--stagger) * 6); }
+.atiles > .atile:nth-child(8) { animation-delay: calc(var(--stagger) * 7); }
+.atiles > .atile:nth-child(n+9) { animation-delay: calc(var(--stagger) * 8); }
 .atile:hover { box-shadow: 0 0 0 1px var(--ring), var(--elev); }
 .atile.missing { opacity: .72; }
 .atile.missing:hover { box-shadow: 0 0 0 1px var(--ring); }
@@ -2502,13 +2668,29 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
   gap: 6px; max-width: 100%;
 }
 .abox + .b { margin-top: 7px; }
-.abox .shot {
-  display: block; max-width: min(280px, 100%); max-height: 200px; width: auto; height: auto;
-  border-radius: 10px; border: 1px solid var(--line); cursor: zoom-in;
+.transcript-ask-shot, .transcript-generated-shot {
+  position: relative; display: grid; place-items: center;
+  min-width: 0; max-width: 100%; overflow: clip;
+  background: var(--raised); border-radius: 10px;
+}
+.transcript-ask-shot .shot, .transcript-generated-shot img {
+  position: absolute; inset: 0; display: block; width: 100%; height: 100%;
+  border-radius: inherit; object-fit: contain; cursor: zoom-in;
+  transition: opacity .18s ease;
+}
+.transcript-ask-shot.skel .shot, .transcript-generated-shot.skel img { opacity: 0; }
+.transcript-ask-shot .sk, .transcript-generated-shot .sk { position: absolute; inset: 0; border-radius: inherit; }
+.transcript-ask-shot > .achip, .transcript-generated-shot > .pic.doc {
+  position: absolute; max-width: 100%; max-height: 100%; overflow: clip;
+}
+.transcript-ask-shot .shot { border: 1px solid var(--line); }
+@media (prefers-reduced-motion: reduce) {
+  .transcript-ask-shot .shot, .transcript-generated-shot img { transition: none; }
 }
 /* several images are squared off to one size: the row reads as one set, and a
    portrait next to a landscape stops dictating the height of the whole row */
-.abox.set .shot { width: 84px; height: 84px; object-fit: cover; border-radius: 12px; }
+.abox.set .transcript-ask-shot { width: 84px; aspect-ratio: 1; border-radius: 12px; }
+.abox.set .shot { object-fit: cover; }
 .abox .shot:hover { border-color: var(--faint); }
 
 /* the collapsed pile: the top image, two card edges peeking out behind it, and
@@ -2547,10 +2729,23 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
   overflow: auto;
   background: color-mix(in oklab, var(--ink) 82%, transparent); backdrop-filter: blur(4px);
   cursor: zoom-out; border: 0;
+  animation: lightbox-fade var(--enter-fade-fast) ease-out both;
 }
 .lightbox img {
   width: auto; height: auto;
   border-radius: 12px; box-shadow: var(--shadow);
+  /* Grows out of the point it was clicked at (chrome/Lightbox.tsx writes the
+     origin), from .78 of its size. The curve peaks at 1.138, so the picture
+     overshoots its own size by about 3% -- the share of the end size, not of
+     the travel. Mounted on open, so the entrance is a keyframe. */
+  transform-origin: 50% 50%;
+  visibility: hidden;
+}
+.lightbox img[data-ready="true"] { visibility: visible; animation: lightbox-in var(--enter-window) var(--spring-window) both; }
+@keyframes lightbox-fade { from { opacity: 0; } }
+@keyframes lightbox-in { from { transform: scale(.78); } }
+@media (prefers-reduced-motion: reduce) {
+  .lightbox, .lightbox img[data-ready="true"] { animation: none; }
 }
 /* The scrollbar layer sits under every overlay, and the lightbox is the one
    above it that scrolls. While it is open the layer stands over it, showing
@@ -2652,7 +2847,8 @@ body:has(> .lightbox) .sbar:not([data-over="lightbox"]) { display: none; }
    controls docked against the top of the window.
 
    ONE fixed element at the top of the page, filled by the pointerover listener
-   -- not a per-control ::after. A pseudo-element pill inherits its control's
+   and by the focusin/focusout pair beside it (state/globalListeners.ts) -- not
+   a per-control ::after. A pseudo-element pill inherits its control's
    stacking context and overflow clip, so pills lost to the composer glass,
    were sliced off by panel edges, and slid past the window at either end. The
    single layer beats every one of those: nothing on the page outranks it, and
@@ -2660,13 +2856,29 @@ body:has(> .lightbox) .sbar:not([data-over="lightbox"]) { display: none; }
 .tipp {
   position: fixed; z-index: var(--z-tip); background: var(--text); color: var(--ink);
   font: 400 11px/1.4 var(--sans); letter-spacing: 0; padding: 3px 7px; border-radius: 6px;
-  white-space: nowrap; opacity: 0; pointer-events: none; transition: opacity .12s;
+  /* From the side of the trigger it sits on: 4px back toward it and a touch
+     small, on the shared fast curve. No bounce -- a tooltip is too small and
+     too quick to carry one. The origin follows the side, set below. */
+  white-space: nowrap; opacity: 0; pointer-events: none;
+  --enter-from: translateY(var(--tip-offset, 4px)) scale(.97);
+  transform: var(--enter-from);
+  transform-origin: 50% var(--tip-origin, 100%);
+  transition: opacity var(--enter-fade-fast) ease,
+              transform var(--enter-fast) var(--ease-out);
   max-width: calc(100vw - 16px); overflow: hidden; text-overflow: ellipsis;
 }
-.tipp[data-on="true"] { opacity: 1; }
+.tipp[data-on="true"] { opacity: 1; transform: none; }
 /* A sentence rather than a name: wrapped at a reading width, set a little
    looser, instead of one line across the window (state/tooltip.ts). */
 .tipp[data-wrap="true"] { white-space: normal; max-width: 240px; line-height: 1.5; padding: 5px 8px; text-align: left; }
+/* Raised by focus rather than by the pointer: a reader who cannot hover has no
+   second way to read an address the pill cuts, and a url has no space to break
+   at, so this pill wraps and carries the whole label. A control that already
+   asks for a sentence keeps its own reading width (state/tooltip.ts). */
+.tipp[data-focus="true"]:not([data-wrap="true"]) {
+  white-space: normal; overflow-wrap: anywhere; text-align: left;
+  max-width: min(360px, calc(100vw - 16px));
+}
 /* A label that is a card rather than a pill: the cost chart's hover card
    wants the page's own paper and a hairline edge, not the pill's ink. */
 .tipp[data-card="true"] {
@@ -2991,10 +3203,12 @@ body:has(> .lightbox) .sbar:not([data-over="lightbox"]) { display: none; }
 .rail { animation: paneInL .19s ease backwards; }
 
 @media (prefers-reduced-motion: reduce) {
-  * { animation-duration: .001ms !important; transition-duration: .001ms !important; }
+  * { animation-duration: .001ms !important; transition-duration: .001ms !important;
+      animation-delay: 0s !important; transition-delay: 0s !important; }
   .scroll { scroll-behavior: auto; }
 }
-:root[data-motion="off"] * { animation-duration: .001ms !important; transition-duration: .001ms !important; }
+:root[data-motion="off"] * { animation-duration: .001ms !important; transition-duration: .001ms !important;
+  animation-delay: 0s !important; transition-delay: 0s !important; }
 :root[data-motion="off"] .scroll { scroll-behavior: auto; }
 /* The code-font picker offers what a developer machine tends to have; a face
    that is not installed falls through the stack, same as any font menu. */
@@ -3432,7 +3646,7 @@ textarea:focus, textarea:focus-visible,
 .under .chip .pico { width: 12px; height: 12px; }
 .under .chip.model { color: var(--composer-ink); font-weight: 400; }
 .under .chip.model:hover, .under .chip.model[aria-expanded="true"] { color: var(--composer-ink); }
-.under .chip.model .provider-icon { width: 16px; height: 16px; }
+.under .chip.model :is(.provider-icon, .chrome-model-logo-slot) { width: 16px; height: 16px; flex: none; }
 .under .chip.model .chrome-model-caret { display: grid; flex: none; color: var(--rail-quiet); }
 .tries { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
 .try {
@@ -3479,12 +3693,21 @@ textarea:focus, textarea:focus-visible,
  * it.
  */
 .model-picker {background:var(--paper); border:1px solid var(--line); border-radius:12px; box-shadow:var(--elev-up);
-  width:min(720px, 100%); height:min(78vh, 560px); display:flex; flex-direction:column; overflow:hidden}
+  width:min(720px, 100%); height:min(78vh, 560px); display:flex; flex-direction:column; overflow:hidden;
+  /* Mounted on open under the row that raised it (lib/popover.ts), so it comes
+     up from that row: the squash runs along the vertical axis and the origin
+     is the top left, the corner nearest the row. A flip above the row turns
+     both, the same way .mpick does. */
+  transform-origin:0 0; animation:model-picker-in var(--enter-slow) var(--ease-bounce) both}
+.model-picker[data-side="above"] {transform-origin:0 100%; animation-name:model-picker-in-down}
+@keyframes model-picker-in {from {opacity:0; transform:translateY(calc(-1 * var(--offset))) scale(var(--squash-across), var(--squash))}}
+@keyframes model-picker-in-down {from {opacity:0; transform:translateY(var(--offset)) scale(var(--squash-across), var(--squash))}}
+@media (prefers-reduced-motion:reduce) {.model-picker {animation:none}}
 .model-picker-search {display:flex; align-items:center; gap:10px; padding:10px 14px; border-bottom:1px solid var(--line)}
 .model-picker-search svg {width:15px; height:15px; flex:0 0 15px; fill:none; stroke:var(--faint); stroke-width:1.7; stroke-linecap:round}
 .model-picker-search input {flex:1; font:inherit; font-size:14px; border:0; background:none; color:var(--text); outline:none}
 .model-picker-search input::placeholder {color:var(--faint)}
-/* 200px holds every heading the Mirasim agents carry on one line,
+/* 200px holds every heading the Mira agents carry on one line,
    measured at the worst case -- selected (bold), a two-digit count and the dot:
    the longest, "Claude Code" and "Antigravity", need 191px with the column's
    padding. 170px wrapped them. A provider name longer than that (Raven's own
@@ -3524,7 +3747,24 @@ textarea:focus, textarea:focus-visible,
 .mpick {
   position: fixed; z-index: var(--z-picker); width: 340px; max-width: calc(100% - 32px);
   border-radius: 12px; overflow: hidden;
-  display: grid; grid-template-rows: auto minmax(0, 1fr) auto auto auto; animation: up .16s ease both;
+  display: grid; grid-template-rows: auto minmax(0, 1fr) auto auto auto;
+  --enter-from: translateY(calc(-1 * var(--offset))) scale(var(--squash-across), var(--squash));
+  transform-origin: 100% 0;
+  pointer-events: none; opacity: 0; transform: var(--enter-from);
+}
+.mpick[data-positioned] {
+  transition: opacity var(--exit) ease-in, transform var(--exit) ease-in;
+}
+.mpick[data-side="above"] {
+  --enter-from: translateY(var(--offset)) scale(var(--squash-across), var(--squash));
+  transform-origin: 100% 100%;
+}
+.mpick[data-open="true"][data-positioned] {
+  pointer-events: auto; opacity: 1; transform: none;
+  transition: opacity var(--enter-fade) ease, transform var(--enter-slow) var(--ease-bounce);
+}
+@starting-style {
+  .mpick[data-open="true"][data-positioned] { opacity: 0; transform: var(--enter-from); }
 }
 .mpick .find { display: flex; align-items: center; gap: 9px; height: 40px; padding: 0 14px;
   border-bottom: 1px solid var(--line-soft); color: var(--faint); }
@@ -3604,9 +3844,25 @@ textarea:focus, textarea:focus-visible,
 
 .pop {
   position: absolute; bottom: calc(100% + 8px); right: 0; width: 296px; z-index: var(--z-pop);
-  border-radius: 11px; padding: 6px; display: none;
+  border-radius: 11px; padding: 6px;
+  /* These open upward from the chip below them, so the squash runs along the
+     vertical axis and the box grows from its own bottom edge, which is the
+     edge the chip is on. Kept in the layout and hidden with visibility, so a
+     close leaves from wherever the open has got to. */
+  visibility: hidden; opacity: 0; pointer-events: none;
+  --enter-from: translateY(var(--offset)) scale(var(--squash-across), var(--squash));
+  transform: var(--enter-from);
+  transform-origin: 100% 100%;
+  transition: opacity var(--exit) ease-in,
+              transform var(--exit) ease-in,
+              visibility 0s linear var(--exit);
 }
-.pop[data-open="true"] { display: block; animation: up .16s ease both; }
+.pop[data-open="true"] {
+  visibility: visible; opacity: 1; pointer-events: auto; transform: none;
+  transition: opacity var(--enter-fade) ease,
+              transform var(--enter-slow) var(--ease-bounce),
+              visibility 0s;
+}
 .pop.slash { left: 0; right: auto; width: 320px; }
 .pop .hd { display: flex; align-items: center; padding: 6px 8px 8px; }
 .srow {
@@ -3728,7 +3984,6 @@ html[data-traj] #trajHost > * { position: relative; z-index: 1 }
 .chrome-capsule { flex: none; display: flex; align-items: center; height: 34px; padding: 3px;
   border-radius: 17px; background: var(--topbar-plate);
   box-shadow: 0 0 0 1px var(--ring-2), 0 2px 10px var(--ring); --ghost-bg: transparent; }
-.chrome-capsule .ghost-ic { border-radius: 14px; }
 /* A hairline between groups, drawn by the one that follows it: before the menu
    always, and before the chip when the switch is there to precede it. The
    9px each takes is what the notch's 40px counts (the menu's 28, its 9 and the
@@ -3740,9 +3995,12 @@ html[data-traj] #trajHost > * { position: relative; z-index: 1 }
    onto the paper. Each half names where it goes, so the state reads off which
    one is raised rather than off an icon that swaps. */
 .chrome-viewsw { display: flex; gap: 2px; padding: 2px; border-radius: 14px; background: var(--hover); }
-.chrome-viewsw .ghost-ic { width: 28px; height: 24px; border-radius: 12px; }
+.chrome-viewsw .ghost-ic, .chrome-viewsw .ghost-ic:focus-visible { width: 28px; height: 24px; border-radius: 12px; }
 .chrome-viewsw .ghost-ic[aria-pressed="true"] { color: var(--text); background: var(--paper);
-  box-shadow: 0 1px 2px var(--ring-2), 0 0 0 .5px var(--ring-2); }
+  box-shadow: 0 1px 2px var(--ring-2); }
+.chrome-viewsw .ghost-ic:focus-visible {
+  outline: 2px solid var(--amber); outline-offset: -2px; box-shadow: none;
+}
 /* The landing page does not move the composer. It used to float it up to the
    centre at 640px with a hero lockup over it and five characters perched on
    it; the composer then jumped down and widened the moment the first message
@@ -3989,6 +4247,14 @@ html[data-traj] #trajHost > * { position: relative; z-index: 1 }
 }
 .berr .h { font-size: 13.5px; font-weight: 600; }
 .berr .w { font-size: 12px; color: var(--muted); max-width: 46ch; line-height: 1.7; overflow-wrap: anywhere; }
+/* A refused key or tab action: a note on the stage, not a failed page. It must
+   not take the pointer, since the reader keeps working under it. */
+.browser-note {
+  position: absolute; right: 10px; bottom: 10px; z-index: 2; max-width: calc(100% - 20px);
+  padding: 5px 9px; border: 1px solid var(--line-soft); border-radius: 7px;
+  background: var(--surface); color: var(--muted); font-size: 11.5px; line-height: 1.5;
+  overflow-wrap: anywhere; pointer-events: none;
+}
 .bstage { position: relative; background: var(--stage-bg); min-height: 0; overflow: hidden; touch-action: none; }
 /* The live view: the panel body stops scrolling and the stage takes all of it.
    The page's viewport is resized to the stage, so the frame fits 1:1; contain
@@ -4323,7 +4589,6 @@ details[open] summary { margin-bottom: 8px; }
 /* No entry fade: a translucent frame shows the chat header underneath,
    which reads as a leftover title flashing in the corner. */
 .page[data-open="true"] { display: flex; }
-@keyframes pgin { from { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .page[data-open="true"] { animation: none; } }
 /* Same header treatment as the chat: no rule and no fade, so page headers and
    the chat header read as one idiom. A fade over this strip has to be drawn
@@ -4628,15 +4893,7 @@ details[open] summary { margin-bottom: 8px; }
 /* The pictures a generate call produced, in the card the call opens. The shelf's
    own `.pic` chrome, so a generated image and a delivered one are the same
    object to look at -- they are the same file, one of them handed over. */
-.gshots { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 2px; }
-/* Capped by height so a batch reads as a row, but a wide picture scaled to
-   260px tall is still wider than the card -- a 1600x400 banner comes out at
-   1040px and hands the card a horizontal scrollbar. So the column caps the
-   width too; `min-width: 0` on the flex item is what lets the cap apply, since
-   a flex item otherwise refuses to shrink below its content. */
-.gshots .pic.shot { min-width: 0; max-width: 100%; }
-.gshots .pic.shot img { cursor: zoom-in; max-height: 260px; max-width: 100%; width: auto; height: auto; }
-.gshots.set .pic.shot img { max-height: 160px; }
+.gshots { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; margin-top: 2px; }
 .pmtool {
   font-family: var(--mono); font-size: 11px; color: var(--muted);
   background: var(--surface); border-radius: 7px; padding: 5px 10px; margin-bottom: 4px;
@@ -5056,17 +5313,17 @@ details[open] summary { margin-bottom: 8px; }
   /* The containing block for the add-model drawer, which is clipped by this
      dialog rather than floating over the window. */
   position: relative;
-  width: min(1000px, 94vw); height: min(680px, 88vh);
-  display: grid; grid-template-columns: 208px 1fr;
+  width: min(1240px, 92vw); height: min(820px, 90vh); height: min(820px, 90dvh);
+  display: grid; grid-template-columns: 236px minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr);
   background: var(--set-paper); border: 1px solid var(--set-rule); border-radius: 16px;
   box-shadow: var(--set-shadow);
-  overflow: hidden; animation: up .18s ease both;
+  overflow: hidden;
 
   /* The dialog's own neutrals, re-pointed at the warm set. Every rule inside
      it that names a colour by role -- paper, line, text -- reads the warm one
-     now, so the room is warm without each rule knowing it. The two sections
-     another domain owns (schedules, memory) are rooted in boxes of their own
-     inside this dialog, so they inherit it too: one room, not three.
+     now, so the room is warm without each rule knowing it. The section
+     another domain owns (schedules) is rooted in a box of its own
+     inside this dialog, so it inherits it too: one room, not two.
 
      --ink is deliberately NOT re-pointed: it is the page's ground, and the
      ground under a dialog is the scrim's, not the dialog's. */
@@ -5082,6 +5339,7 @@ details[open] summary { margin-bottom: 8px; }
   --gold: var(--set-accent);
   --warm: var(--set-accent-2);
   --amber-dp: var(--set-accent-wash);
+  --focus-warm: var(--set-accent);
 }
 /* The lamp: in the dark theme a warm light falls into the dialog's top corner,
    so the one thing in it that glows is the accent. It sits over the whole
@@ -5091,13 +5349,9 @@ details[open] summary { margin-bottom: 8px; }
   content: ""; position: absolute; inset: 0; z-index: 2; pointer-events: none;
   background: var(--set-lamp);
 }
-/* Same seam grammar as the app shell: the rail's ground against the body's
-   white is the boundary, no rule. Here the rail is a shade warmer than the
-   sheet beside it, so the seam is a change of paper rather than a change of
-   grey. */
 .snav {
-  display: grid; grid-template-rows: auto 1fr auto; min-height: 0;
-  background: var(--set-rail);
+  grid-column: 1; grid-row: 1 / -1; display: grid; grid-template-rows: auto minmax(0, 1fr); min-height: 0;
+  background: var(--set-rail); border-inline-end: 1px solid var(--set-rule);
 }
 /* Inside the settings dialog a small button is the control standard's size,
    the way the prototype's settings document sizes it -- 32 and 8, beside a
@@ -5105,15 +5359,16 @@ details[open] summary { margin-bottom: 8px; }
    cards is not a form.
 
    Keyed on the dialog rather than on the settings island's own root, because
-   schedules and memory are two other domains' islands, rooted in
-   boxes of their own beside #spanels: a rule hung on .settings-panel never
-   reached them, and their buttons stayed 28px next to 32px fields. The setup
+   schedules are another domain's island, rooted in
+   a box of its own beside #spanels: a rule hung on .settings-panel never
+   reached it, and its buttons stayed 28px next to 32px fields. The setup
    step bodies, which render in the onboarding wizard instead, take the same
    sizes from features/settings/styles.css. */
 .smodal .mini {
   height: var(--ctl-h); min-width: 64px; border-radius: var(--ctl-r);
   font-size: 13px; padding: 0 13px;
 }
+.smodal .mini:not(.go, .ghost, .danger):not(:disabled) { border-color: var(--set-control); }
 :root[data-lang="en"] .smodal .mini { min-width: 88px; }
 .smodal .mini:hover:not(:disabled) { border-color: var(--set-accent); background: var(--set-paper-2); }
 .smodal .mini.ghost { background: none; color: var(--set-muted); }
@@ -5127,67 +5382,73 @@ details[open] summary { margin-bottom: 8px; }
 .smodal .mini.go:hover:not(:disabled) {
   filter: brightness(1.18); border-color: var(--set-go); background: var(--set-go);
 }
-.snav .brandrow { display: flex; align-items: center; height: 64px; padding: 0 24px; }
+.snav .brandrow { display: flex; align-items: center; height: 58px; padding: 0 18px; }
 .snav .wm { font-size: 16px; font-weight: 600; color: var(--set-ink); }
-.snavlist { overflow-y: auto; min-height: 0; padding: 0 16px 16px; display: grid; gap: 2px; align-content: start; }
-/* Tight enough that all 14 sections fit without the rail scrolling: a section
-   list you have to scroll to see hides half the settings. */
-.snav button.sitem {
-  text-align: left; padding: 5px 10px; border-radius: 7px; font-size: 12.5px; color: var(--set-muted);
-  display: flex; align-items: center; gap: 9px; line-height: 1.55;
-}
-.snav button.sitem:hover { background: var(--set-paper-2); color: var(--set-ink); }
-/* The current section: a sheet of paper laid on the rail with a gold edge,
-   rather than an inverted block. In the dark theme the same shape is a warm
-   wash with the accent down its left side. */
-.snav button.sitem[aria-current="true"] {
-  background: var(--set-paper-2); color: var(--set-ink); font-weight: 600;
-  box-shadow: inset 0 0 0 1px var(--set-rule), inset 3px 0 0 var(--focus-warm);
-}
-.snav button.sitem svg { width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor;
-  stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; color: var(--set-faint); }
-.snav button.sitem[aria-current="true"] svg { color: var(--set-accent); }
-/* 14 sections stay findable only under group headings. */
-.snav .grp {
-  font-family: var(--mono); font-size: 9.5px; letter-spacing: .14em; text-transform: uppercase;
-  color: var(--set-faint); padding: 11px 10px 4px;
-}
-.snav .grp:first-child { padding-top: 2px; }
-
-.sbody { display: grid; grid-template-rows: auto 1fr; min-height: 0; min-width: 0; }
+.snavlist { overflow-y: auto; min-height: 0; padding: 0 calc(8px + var(--set-scroll-gutter)) 16px 12px; }
+.sbody { grid-column: 2; grid-row: 2; display: grid; grid-template-rows: minmax(0, 1fr); min-height: 0; min-width: 0; }
 .shd {
-  display: flex; align-items: flex-start; gap: 12px; padding: 18px 20px 14px;
+  grid-column: 2; grid-row: 1; display: flex; align-items: center; gap: 12px; padding: 15px 24px 13px;
   border-bottom: 1px solid var(--set-rule-soft);
 }
 .shd .ttl { flex: 1; min-width: 0; }
-.shd h3 { font-size: 16.5px; font-weight: 600; margin: 0; letter-spacing: -.01em; color: var(--set-ink); }
+.shd h3 { font-size: 20px; font-weight: 600; margin: 0; letter-spacing: -.015em; color: var(--set-ink); }
+.shd .chrome-settings-title { display: none; }
 .shd .sub { font-size: 12.5px; color: var(--set-muted); margin: 3px 0 0; line-height: 1.5; }
-.spanels { overflow-y: auto; min-height: 0; padding: 18px 20px 26px; }
+#setClose {
+  appearance: none; display: grid; place-items: center; width: 34px; height: 34px;
+  padding: 0; background: transparent; border: 0; color: var(--set-ink-2); flex: none;
+}
+#setClose:hover { color: var(--set-accent); }
+#setClose:focus-visible { outline: 2px solid var(--set-accent); outline-offset: -2px; }
+#setClose svg { width: 16px; height: 16px; }
+.spanels { overflow-y: auto; min-height: 0; padding: 18px max(20px, var(--set-scroll-gutter)) 26px 20px; }
 
-/* Two sections are another domain's island, rooted in a box of its own
-   beside #spanels rather than inside it (src/App.tsx renders all three, and
-   features/settings/store.ts's HOSTED says why the roots stay separate). One
-   of the three is on screen, and the section the dialog stands on is what picks
+.smodal .two-pane { background: var(--set-paper-2); }
+.smodal .two-pane-side { background: color-mix(in oklab, var(--set-rail) 55%, var(--set-paper)); }
+.smodal .two-pane-list { padding-inline-end: var(--set-scroll-gutter); }
+.smodal .two-pane-sel { right: var(--set-scroll-gutter); }
+
+@supports (container-type: scroll-state) {
+  [data-scroll-edges] { container: settings-scroll / scroll-state; }
+  [data-scroll-edges]::before, [data-scroll-edges]::after {
+    content: ""; display: block; position: sticky; z-index: 1; flex: none;
+    height: 12px; pointer-events: none; opacity: 0;
+  }
+  [data-scroll-edges]::before {
+    top: 0; margin-bottom: calc(-12px - var(--set-scroll-edge-gap, 0px));
+    background: radial-gradient(farthest-side at 50% 0, var(--set-scroll-shadow), transparent);
+  }
+  [data-scroll-edges]::after {
+    bottom: 0; margin-top: calc(-12px - var(--set-scroll-edge-gap, 0px));
+    background: radial-gradient(farthest-side at 50% 100%, var(--set-scroll-shadow), transparent);
+  }
+  @container settings-scroll scroll-state(scrollable: block-start) {
+    [data-scroll-edges]::before { opacity: 1; }
+  }
+  @container settings-scroll scroll-state(scrollable: block-end) {
+    [data-scroll-edges]::after { opacity: 1; }
+  }
+}
+
+/* One section is another domain's island, rooted in a box of its own beside
+   #spanels rather than inside it (src/App.tsx renders both, and
+   features/settings/store.ts's HOSTED says why the root stays separate). One
+   of the two is on screen, and the section the dialog stands on is what picks
    it -- `data-section` on the veil, written by the settings island on every
    draw. Rows: .sbody is a two-row grid, and `display: none` takes the other
-   two out of it rather than leaving two empty tracks. */
+   one out of it rather than leaving an empty track. */
 .sbody > .spanels[data-for] { display: none; }
-.setveil[data-section="cron"] .spanels[data-for="cron"],
-.setveil[data-section="memory"] .spanels[data-for="memory"] { display: block; }
-.setveil[data-section="cron"] #spanels,
-.setveil[data-section="memory"] #spanels { display: none; }
+.setveil[data-section="cron"] .spanels[data-for="cron"] { display: block; }
+.setveil[data-section="cron"] #spanels { display: none; }
 
 /* ── the two-pane section frame ─────────────────────────────────────────
-   Two sections are a list and what the picked row is: schedules and memory.
-   The frame is src/components/TwoPane.tsx, which owns these names and is why
-   both read as one dialog rather than two pages that happened to move. Beside
-   the dialog's own rules, not in a domain's sheet, because no one domain owns
-   it.
+   Schedules are a list and what the picked row is, and so is the memory page.
+   The frame is src/components/TwoPane.tsx, which owns these names. Beside the
+   dialog's own rules, not in a domain's sheet, because no one domain owns it.
 
    The hosted panel does not scroll: the two columns inside it do, each on its
    own, so a long list never carries the form on the right down with it. */
-.setveil[data-section="cron"] .spanels[data-for="cron"],
-.setveil[data-section="memory"] .spanels[data-for="memory"] {
+.setveil[data-section="cron"] .spanels[data-for="cron"] {
   display: grid; grid-template-rows: minmax(0, 1fr); overflow: hidden;
 }
 .two-pane {
@@ -5219,6 +5480,7 @@ details[open] summary { margin-bottom: 8px; }
   /* The gutter the list pads by and the card below steps in by: one value, so
      the two cannot drift apart. */
   --two-pane-gutter: 5px;
+  --set-scroll-edge-gap: 1px;
   display: flex; flex-direction: column; gap: 1px; flex: 1; min-height: 0;
   overflow-y: auto; margin: 0 calc(-1 * var(--two-pane-gutter)); padding: 0 var(--two-pane-gutter) 2px;
   /* A context of its own, so the card below stays inside it and does not
@@ -5709,14 +5971,9 @@ input[type="range"] { accent-color: var(--amber); width: 190px; }
   display: flex; gap: 9px; align-items: center; flex-wrap: wrap;
 }
 
-/* ── data & memory: stat-tab band + rows + kv profile ───────────────── */
-/* The kind switch. Four cards down the width of a page became four segments
-   down the width of a column: same buttons, same counts, no room for the
-   sentence under each -- which is one line under the switch now, for whichever
-   kind is picked. */
-/* Which EverOS this section reads. The same band as the kind switch under it,
-   so the section reads as one set of switches rather than a form that
-   wandered in. */
+/* ── memory: source switch + rows + kv profile ───────────────────────── */
+/* Which EverOS the memory page reads: two segments at the end of its title
+   row. The banner and the page's layout are features/memory/styles.css. */
 .memsrc {
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px;
   padding: 2px; background: var(--surface); border-radius: 9px;
@@ -5729,9 +5986,9 @@ input[type="range"] { accent-color: var(--amber); width: 190px; }
 .memsrcbtn:hover:not(:disabled) { background: var(--raised); }
 .memsrcbtn[aria-pressed="true"] { background: var(--paper); box-shadow: inset 0 0 0 1px var(--line-soft); color: var(--text); }
 .memsrcbtn:disabled { opacity: .45; cursor: default; }
-/* "Change key" under the source switch: a link, not a second control. */
+/* "Change key" under the title row: a link, not a second control. */
 .memchange {
-  align-self: flex-start; margin: -4px 2px 0; padding: 0;
+  margin: 0; padding: 0;
   border: 0; background: none; font: inherit; font-size: 11.5px;
   color: var(--faint); text-decoration: underline; text-underline-offset: 2px; cursor: pointer;
 }
@@ -5770,22 +6027,10 @@ input[type="range"] { accent-color: var(--amber); width: 190px; }
 }
 @keyframes memconnect-spin { to { transform: rotate(360deg); } }
 .memconnect-glyph .memconnect-spin { margin-right: 0; }
-.memstats {
-  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 2px; margin: 0;
-  padding: 2px; background: var(--surface); border-radius: 9px;
-}
-.mstat {
-  text-align: center; border-radius: 7px; padding: 5px 2px 4px; min-width: 0;
-  transition: background .15s ease;
-}
-.mstat:hover { background: var(--raised); }
-.mstat[aria-pressed="true"] { background: var(--paper); box-shadow: inset 0 0 0 1px var(--line-soft); }
-.mstat .k { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mstat[aria-pressed="true"] .k { color: var(--text); }
-.mstat .v { font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums; color: var(--faint); }
-.mstat[aria-pressed="true"] .v { color: var(--amber); }
-/* The line under the switch, and the count under the list. */
+/* The line naming the picked kind, and the count under the list. The count
+   tucks up under the pager; the kind's line opens the column, at its padding. */
 .two-pane-side > .memnote { margin: -3px 2px 0; }
+.two-pane-side > .memnote:first-child { margin-top: 0; }
 /* The buttons pinned to the edges and the count between them in fixed-width
    digits: centred as one run, "Page 9" becoming "Page 10" slid both buttons. */
 .two-pane-side > .hubpage {
@@ -6219,9 +6464,11 @@ button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
 
 .csheet {
   border-radius: 12px; padding: 12px 14px;
-  animation: sheetUp .2s ease; max-height: 380px; overflow-y: auto;
+  /* Docked above the composer and 8px of travel, not 16: the card is a panel
+     that carries content, and a panel's entrance moves less the larger it is. */
+  animation: sheetUp var(--enter) var(--ease-out); max-height: 380px; overflow-y: auto;
 }
-@keyframes sheetUp { from { opacity: 0; transform: translateY(16px); } }
+@keyframes sheetUp { from { opacity: 0; transform: translateY(8px); } }
 .csheet .hd { display: flex; align-items: center; gap: 6px; }
 .csheet .q { font-weight: 600; font-size: 13.5px; line-height: 1.5; flex: 1; min-width: 0; }
 .csheet[data-fold="true"] .q { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
@@ -6241,7 +6488,6 @@ button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
 .csheet[data-fold="true"] .ic .cv { transform: rotate(180deg); }
 .csheet .ic:hover { color: var(--text); background: var(--raised); }
 .csheet .body { display: grid; gap: 4px; margin-top: 8px; }
-.csheet[data-fold="true"] .body, .csheet[data-fold="true"] .foot { display: none; }
 .csheet .opt { display: flex; gap: 10px; align-items: center; width: 100%; text-align: left;
   padding: 8px 10px; border: 0; border-radius: 8px; background: var(--surface);
   cursor: pointer; font: inherit; font-size: 13px; color: var(--text); }
@@ -6322,7 +6568,7 @@ button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
   width: min(960px, 94vw); height: min(720px, 90vh); display: flex; flex-direction: column;
   background: var(--ink); border: 1px solid var(--line); border-radius: 14px;
   box-shadow: 0 24px 64px -20px rgba(0,0,0,.45), 0 2px 8px rgba(0,0,0,.12);
-  overflow: hidden; animation: up .18s ease both;
+  overflow: hidden;
 }
 .chrome-export-modal:focus { outline: none; }
 .chrome-export-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
@@ -6330,8 +6576,24 @@ button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
 /* The page behind is dimmed and blurred the way the settings dialog's is
    (.setveil), not blacked out. */
 .veil { position: fixed; inset: 0; background: var(--scrim-soft); backdrop-filter: blur(3px);
-  display: none; place-items: center; z-index: var(--z-veil); }
-.veil[data-open="true"] { display: grid; }
+  display: grid; place-items: center; z-index: var(--z-veil);
+  /* Kept in the layout and hidden with visibility, so a close leaves rather
+     than cuts and the blur behind it fades with it. `display` would drop the
+     backdrop-filter with no frame to interpolate. */
+  visibility: hidden; opacity: 0; pointer-events: none;
+  transition: opacity var(--exit) ease-in, visibility 0s linear var(--exit); }
+.veil[data-open="true"] { visibility: visible; opacity: 1; pointer-events: auto;
+  transition: opacity var(--enter-fade) ease, visibility 0s; }
+/* A card centred on the window scales evenly rather than squashing along an
+   axis, and comes up 8px from below on the panel spring. */
+.veil .sheet, .veil .chrome-find-card, .veil .chrome-export-modal, .veil .smodal {
+  transform: translateY(8px) scale(.94); transform-origin: 50% 50%;
+  transition: transform var(--exit) ease-in;
+}
+.veil[data-open="true"] .sheet, .veil[data-open="true"] .chrome-find-card,
+.veil[data-open="true"] .chrome-export-modal, .veil[data-open="true"] .smodal {
+  transform: none; transition: transform var(--enter-panel) var(--spring-panel);
+}
 /* The confirm dialog's own card, sized like the upgrade shade's card
    (.upshade .upcard) because that card is what replaces it when the question
    was an upgrade, so the two read as one surface. Placed before .btn.key /
@@ -6346,11 +6608,13 @@ button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
 /* ---- the search dialog ------------------------------------------------
    The page's second use of the veil: a card at the top of the window rather
    than in the middle, because the field is what the reader's eyes are on and
-   a centred card moves it between openings. Everything inside reads off the
-   same tokens as the rest of the page, so both themes fall out of the ramps
-   above rather than out of anything written here. */
-#findVeil[data-open="true"] { align-items: start; padding-top: 20vh; }
-#findVeil { z-index: var(--z-find); }
+   a centred card moves it between openings. The alignment is not tied to
+   `data-open`: the exit keeps the card on screen while it fades, and an
+   open-only rule put it in the grid's centre for those frames and snapped it
+   back on a reopen. Everything inside reads off the same tokens as the rest of
+   the page, so both themes fall out of the ramps above rather than out of
+   anything written here. */
+#findVeil { z-index: var(--z-find); align-items: start; padding-top: 20vh; }
 .chrome-find-card { width: min(640px, calc(100vw - 32px)); background: var(--ink);
   border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow);
   overflow: hidden; }
@@ -6379,6 +6643,15 @@ button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
 .chrome-find-hit mark { background: color-mix(in srgb, var(--warm) 30%, transparent);
   color: var(--text); border-radius: 3px; padding: 0 1px; }
 .chrome-find-empty { padding: 24px 16px; text-align: center; font-size: 12.5px; color: var(--muted); }
+/* A conversation header that carries message hits: the count sits under its
+   title so the header reads as the group the hits beneath it belong to. */
+.chrome-find-group { padding-bottom: 10px; }
+.chrome-find-hits { display: block; margin-top: 3px; font-size: 11px; color: var(--faint); }
+/* A message hit is indented under its conversation, its speaker label beside
+   the excerpt rather than on a line of its own. */
+.chrome-find-msg { display: flex; align-items: baseline; gap: 8px; padding-left: 28px; }
+.chrome-find-msg .chrome-find-excerpt { flex: 1; min-width: 0; margin-top: 0; }
+.chrome-find-role { flex: none; font-size: 11px; color: var(--faint); }
 /* Bounded, and the fields scroll inside it. A channel's form is as long as that
    channel has fields -- slack specs nine, three of them nested -- and an
    unbounded sheet grew taller than the window with its own save button below
@@ -6485,9 +6758,9 @@ button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
   pointer-events: auto; display: flex; align-items: center; gap: 12px;
   background: var(--raised); border: 1px solid var(--line); border-radius: 9px;
   padding: 9px 14px; box-shadow: var(--shadow); font-size: 13px; max-width: 90vw;
-  animation: rise .2s ease both;
+  animation: toast-in var(--enter-toast) var(--spring-toast) both;
 }
-@keyframes rise { from { opacity: 0; transform: translateY(7px); } }
+@keyframes toast-in { from { opacity: 0; transform: translateY(12px) scale(.96); } }
 .toast .t { color: var(--text); }
 .toast button { color: var(--amber); font-size: 12.5px; white-space: nowrap; }
 .toast button:hover { text-decoration: underline; }
@@ -6511,13 +6784,30 @@ button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
 /* context menu -- geometry only; the glass itself comes from the shared
    floating-surface rule beside .morefly, which this menu's recipe seeded. */
 .menu {
-  position: fixed; z-index: var(--z-menu); min-width: 178px; padding: 5px;
+  position: fixed; z-index: var(--z-menu); min-width: 178px; max-width: calc(100vw - 16px); max-height: calc(100dvh - 16px); padding: 5px; overflow: auto;
   border-radius: 12px;
-  display: none;
+  /* Kept in the layout and hidden with visibility, so an open can be
+     interrupted from wherever it is and a close can leave rather than cut.
+     `visibility` flips at the end of the exit, which is what keeps it out of
+     the hit-testing and the tab order while it is down. */
+  visibility: hidden; opacity: 0; pointer-events: none;
+  /* From the point it was raised at: state/menu.ts writes the origin and the
+     offset back toward it, so the menu grows out of the pointer rather than
+     out of its own centre. */
+  --enter-from: translate(var(--menu-dx, 0px), var(--menu-dy, 6px)) scale(var(--squash-across), var(--squash));
+  transform: var(--enter-from);
+  transform-origin: var(--menu-origin, 0 0);
+  transition: opacity var(--exit) ease-in,
+              transform var(--exit) ease-in,
+              visibility 0s linear var(--exit);
 }
-.menu[data-open="true"] { display: block; animation: menu-in .12s ease; }
-@keyframes menu-in { from { opacity: 0; transform: scale(.97); } }
-@media (prefers-reduced-motion: reduce) { .menu[data-open="true"] { animation: none; } }
+.menu[data-open="true"] {
+  visibility: visible; opacity: 1; pointer-events: auto; transform: none;
+  transition: opacity var(--enter-fade) ease,
+              transform var(--enter-slow) var(--ease-bounce),
+              visibility 0s;
+}
+@media (prefers-reduced-motion: reduce) { .menu { transition: none; } }
 .menu button { display: flex; width: 100%; text-align: left; padding: 6.5px 11px;
   border-radius: 8px; font-size: 13px; color: var(--text); gap: 8px; }
 .menu button:hover { background: color-mix(in oklab, var(--text) 7%, transparent); }
@@ -6533,18 +6823,18 @@ button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
 
 @media (max-width: 900px) {
   .facts { grid-template-columns: 1fr; }
-  /* The dialog gives up its side rail here: the sections become a scrolling
-     strip along the top, which is the only way 14 of them fit this narrow. */
-  .smodal { grid-template-columns: 1fr; grid-template-rows: auto 1fr; width: 96vw; height: 92vh; }
-  .snav { grid-template-rows: auto; grid-template-columns: 1fr; }
-  .snav .brandrow { display: none; }
-  /* A thin scrollbar under the strip is the overflow affordance: without it
-     the pages past the fold simply do not exist to the eye. */
-  .snavlist {
-    display: flex; gap: 4px; overflow-x: auto; overflow-y: hidden; padding: 9px 12px 6px;
-    scrollbar-width: thin;
+  .smodal {
+    grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr);
+    width: 96vw; height: 92dvh;
   }
-  .snav button.sitem { flex: none; white-space: nowrap; }
+  .shd { grid-column: 1; grid-row: 1; padding: 10px 16px; }
+  .snav { grid-column: 1; grid-row: 2; grid-template-rows: auto; border-inline-end: 0; border-bottom: 1px solid var(--set-rule); }
+  .snav .brandrow { display: none; }
+  .snavlist { max-height: min(54dvh, 18rem); padding: 12px 16px; }
+  .shd #setTitle { display: none; }
+  .shd .chrome-settings-title { display: block; }
+  .sbody { grid-column: 1; grid-row: 3; }
+  #setClose { width: 44px; height: 44px; }
   /* The hosted sections stack with it. A 276px list track beside the detail
      leaves the detail about forty pixels at this width, which is a pane you
      can open and cannot use -- so the list becomes a capped band above it and
@@ -6561,12 +6851,6 @@ button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
   .hubrail { display: flex; gap: 5px; overflow-x: auto; position: static; padding-bottom: 4px; }
   .hubrail .lab { display: none; }
   .hubrail button { white-space: nowrap; border: 1px solid var(--line); border-radius: 999px; padding: 5px 12px; }
-  .snav button { white-space: nowrap; border: 1px solid var(--line); border-radius: 999px; padding: 6px 13px; }
-  /* The nav turns into one scrolling strip here, so a group heading has to
-     read as an inline separator -- as a flex item it would otherwise squeeze
-     to min-content and set CJK one glyph per line. */
-  .snav .grp { padding: 0 5px 0 9px; align-self: center; white-space: nowrap; }
-  .snav .grp:first-child { padding-left: 0; }
   .main[data-shift="true"] { padding-right: 0; }
 }
 /* ── boot splash ─────────────────────────────────────────────────
@@ -6726,9 +7010,12 @@ body:has(#onb:not([hidden])) .mpick { z-index: calc(var(--z-onboarding) + 1); }
    palette's edge ran over it; the hand is the motion there. */
 :root[data-desk-resize] .chat:not([data-fresh]) .scroll > *, :root[data-desk-resize] .chat:not([data-fresh]) .dock {
   transition: none; }
+:root[data-desk-settling] .chat:not([data-fresh]) .scroll > *, :root[data-desk-settling] .chat:not([data-fresh]) .dock {
+  transition: none; }
 /* The pill takes half the reserve too; as under reduced motion, it keeps only
    its rise. */
 :root[data-desk-resize] .backpill { transition: bottom .18s ease; }
+:root[data-desk-settling] .backpill { transition: bottom .18s ease; }
 /* The two centred columns: capped and slid. `.col` holds the scroller's own
    22px of side air, so neither carries a right padding to add this to.
 
@@ -7419,7 +7706,7 @@ body:has(.chat[data-readonly]) .desk-palette[data-anchored="true"]::before { rig
    page does (scripts/gates/module-page-frame-css): a reader moves between the
    pages on the rail far more than between a page and the chat, and edges that
    moved with every page read as drift. */
-#extAgentsPage .wrap, #connectionsPage .wrap, #skillsToolsPage .wrap { max-width: none; }
+#extAgentsPage .wrap, #connectionsPage .wrap, #skillsToolsPage .wrap, #memoryPage .wrap { max-width: none; }
 /* The task board is a workspace too: its columns are the content, and the
    reading column's cap left a wide window's sides empty while they squeezed
    into the middle. */
@@ -8330,3 +8617,56 @@ html[data-traj] .chat > .dock > :not(#sheetRack) { display: none }
 html[data-traj] #deskHost { display: none }
 /* Its chip goes with it, and the capsule closes up to the switch and the menu. */
 html[data-traj] .desk-follow-toggle { display: none }
+
+/* ── dev motion tuning panel ─────────────────────────────────────────────
+   Drawn only by the dev entry: main.tsx imports the panel under
+   `!import.meta.env.PROD`, so the production bundle carries none of this
+   markup. The rules themselves live in page.css, which every build ships; an
+   element that never wears these names is what keeps them inert. The names
+   are prefixed and take no part in the product's own layer order: the panel
+   sits above everything, the splash included, because a slider has to stay
+   reachable while the thing it moves is on screen. Its step is the ladder's
+   top one plus one, so a later layer added to the ladder still lands under it. */
+.mtune-fab, .mtune {
+  position: fixed; top: calc(var(--topbar-h) + 14px); right: 14px;
+  z-index: calc(var(--z-noscript) + 1);
+}
+.mtune-fab {
+  font: 600 11px/1 var(--mono); letter-spacing: .04em; padding: 7px 10px; border-radius: 99px;
+  background: var(--text); color: var(--ink); border: 0; cursor: pointer; opacity: .55;
+  transition: opacity .14s ease; }
+.mtune-fab:hover { opacity: 1; }
+.mtune { width: min(292px, calc(100% - 28px)); max-height: min(45dvh, 620px);
+  display: flex; flex-direction: column; border-radius: 12px; overflow: hidden;
+  background: var(--ink); color: var(--text); border: 1px solid var(--line);
+  box-shadow: 0 18px 48px -18px rgba(0, 0, 0, .5); font: 400 12px/1.4 var(--sans); }
+.mtune-hd { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--line-soft); }
+.mtune-hd b { font: 600 11px/1 var(--mono); letter-spacing: .06em; text-transform: uppercase; }
+.mtune-speed { display: flex; gap: 2px; margin-left: auto; }
+.mtune button { font: inherit; color: inherit; background: none; border: 1px solid var(--line); border-radius: 6px;
+  padding: 3px 8px; cursor: pointer; }
+.mtune button:hover { background: var(--raised); }
+.mtune-speed button[aria-pressed="true"] { background: var(--text); color: var(--ink); border-color: var(--text); }
+.mtune-x { border: 0 !important; padding: 2px 6px !important; font-size: 15px !important; }
+.mtune-tabs { display: flex; gap: 2px; padding: 6px 8px 0; border-bottom: 1px solid var(--line-soft); }
+.mtune-tabs button { border: 0 !important; border-radius: 6px 6px 0 0 !important; padding: 5px 8px !important; }
+.mtune-tabs button[aria-selected="true"] { background: var(--raised); font-weight: 600; }
+.mtune-note { margin: 0; padding: 7px 10px 3px; color: var(--muted); font-size: 11px; }
+.mtune-rows { display: flex; flex-direction: column; gap: 2px; padding: 4px 10px 8px; overflow-y: auto; }
+.mtune-row { display: grid; grid-template-columns: 92px 1fr 46px 8px; align-items: center; gap: 6px; padding: 2px 0; }
+.mtune-row > span { color: var(--muted); }
+.mtune-row input[type="range"] { width: 100%; accent-color: var(--amber); }
+.mtune-row output { font: 500 11px/1 var(--mono); text-align: right; font-variant-numeric: tabular-nums; }
+.mtune-row output.mtune-changed { color: var(--amber); font-weight: 700; }
+/* A dot beside a value that has left its default, so a tuned panel says which
+   rows are no longer what page.css ships. */
+.mtune-def { width: 5px; height: 5px; border-radius: 50%; background: var(--amber); }
+.mtune-spring { padding: 6px 0 8px; border-top: 1px solid var(--line-soft); }
+.mtune-spring:first-child { border-top: 0; }
+.mtune-spring-hd { display: flex; align-items: baseline; gap: 6px; padding-bottom: 2px; }
+.mtune-spring-hd span { font-weight: 600; }
+.mtune-spring-hd code { font: 10px/1 var(--mono); color: var(--muted); }
+.mtune-spring-hd b { margin-left: auto; font: 600 11px/1 var(--mono); color: var(--amber); }
+.mtune-settle { margin: 0; padding: 2px 0 0; color: var(--muted); font-size: 10.5px; }
+.mtune-ft { display: flex; gap: 6px; padding: 8px 10px; border-top: 1px solid var(--line-soft); }
+.mtune-ft button:last-child { margin-left: auto; }

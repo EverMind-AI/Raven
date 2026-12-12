@@ -38,12 +38,11 @@ export const settingsTab: { id: string | null } = { id: 'general' }
 
 /* What opens the dialog once a section is picked, filled by the page's wiring
    (src/app/install.ts) with the island's own open -- which draws, raises the
-   veil and reloads. A slot rather than an import: two domains are sections
-   of this dialog now (schedules, memory) and each opens itself
-   through `openSection` below, so an import from here would put the settings
-   island in every one of their closures. Unfilled it falls through to `open`,
-   which is a dialog on whatever the island last drew: enough for a test that
-   registered nothing. */
+   veil and reloads. A slot rather than an import: schedules are another
+   domain's section of this dialog and open it through `openSection` below,
+   so an import from here would put the settings island in their closure.
+   Unfilled it falls through to `open`, which is a dialog on whatever the
+   island last drew: enough for a test that registered nothing. */
 let opener: (() => void) | null = null
 
 /** Registers what raises the dialog for `openSection`. */
@@ -76,12 +75,11 @@ export function leaveSection(): void {
   for (const name of SLOTS) slots.get(name)?.()
 }
 
-/* What arriving at a section asks of the domain that fills it. Two sections
-   are another domain's island (features/settings/store.ts's HOSTED), and each
-   holds rows it has to fetch: nothing else on this page would ask for them,
-   because the nav row that used to is a section pick now. Keyed by section id
-   rather than a fixed list, so a section with nothing to load registers
-   nothing and arriving at it asks nothing. */
+/* What arriving at a section asks of the domain that fills it. The schedules
+   section is another domain's island (features/settings/store.ts's HOSTED)
+   and holds rows it has to fetch, which nothing else on this page asks for.
+   Keyed by section id rather than a fixed list, so a section with nothing to
+   load registers nothing and arriving at it asks nothing. */
 const enters = new Map<string, () => void>()
 
 /** Registers what a domain does when the dialog arrives at its section. */
@@ -94,11 +92,13 @@ export function enterSection(id: string): void {
   enters.get(id)?.()
 }
 
-/* What re-reads the dialog when a section writes config by another door. The
-   memory section's source switch changes whether the models section draws its
-   EverOS Cloud card, and that section's snapshot belongs to the settings island
-   -- so the island registers the reload here and the writer spends it, rather
-   than the two islands importing each other (scripts/gates/import-direction).
+/* What re-reads the dialog when another page writes config by another door.
+   The memory page's source switch changes the `settings.everos` answer in the
+   settings island's snapshot -- which EverOS role rows the Model settings
+   section draws -- so the island registers the reload here and the writer
+   spends it, rather than the two islands importing each other
+   (scripts/gates/import-direction). The island reloads only while the dialog
+   is up, and opening it reloads anyway (features/settings/store.ts).
    A signal store rather than a bare listener set: state/store.ts owns the
    notify, and the value this one carries is only the bump. */
 const refreshes = makeStore(0)
@@ -122,44 +122,80 @@ export function openSection(id: string): void {
   else open()
 }
 
-let up = false
+const visibility = makeStore(false)
+let invoker: HTMLElement | null = null
 
-/** Whether the dialog is up. Tolerates a page whose markup is not in yet. */
-export function isOpen(): boolean {
-  return up
+export const isOpen = visibility.get
+export const subscribeOpen = visibility.subscribe
+
+const element = (id: string): HTMLElement | null => document.getElementById(id)
+
+/* What runs after every open and close, the flag already written. The dialog
+   layers over a page without changing which page is open, so whatever draws
+   on that page -- the memory page's figure loop -- asks here whether anybody
+   can see it. A signal store for the same reason as `refreshes` above. */
+const toggles = makeStore(0)
+
+/** Registers what runs after the dialog opens or closes. */
+export function onToggle(fn: () => void): () => void {
+  return toggles.subscribe(fn)
+}
+
+const notify = (): void => {
+  toggles.set((n) => n + 1)
 }
 
 /* One writer for the flag on the container. */
 function paint(): void {
-  const el = document.getElementById('setVeil')
-  if (el) el.dataset.open = String(up)
+  const el = element('setVeil')
+  if (!el) return
+  el.dataset.open = String(isOpen())
+  /* The close keeps the veil in the layout for its exit; inert takes its
+     controls out of the tab order for that window. */
+  if (isOpen()) el.removeAttribute('inert')
+  else el.setAttribute('inert', '')
 }
 
-/* The veil, the rail's marks, then the focus -- openSet's order. The modal
-   takes the focus rather than any control inside it, so the first Tab lands on
-   the first section and Escape reaches the chrome's chain. */
-export function open(): void {
-  up = true
+export function open(trigger?: HTMLElement): void {
+  if (!isOpen()) {
+    const active = trigger ?? document.activeElement
+    invoker = active instanceof HTMLElement && active.tagName !== 'BODY' ? active : null
+  }
+  visibility.set(true)
   paint()
   markNewCurrent()
-  document.getElementById('setModal')?.focus()
+  element('setClose')?.focus({ preventScroll: true })
+  notify()
 }
 
 /** Closing leaves the dialog's contents alone; the island keeps its section. */
 export function close(): void {
-  up = false
+  const wasOpen = isOpen()
+  visibility.set(false)
   paint()
   leaveSection()
   markNewCurrent()
+  notify()
+  if (!wasOpen) return
+
+  const previous = invoker
+  invoker = null
+  if (previous?.closest('.app[data-rail="off"] .rail')) {
+    element('railShow')?.focus({ preventScroll: true })
+  } else if (previous?.isConnected) {
+    previous.focus({ preventScroll: true })
+  }
 }
 
 /* Test seam only: whether the dialog stands open, and which pane it opened on,
    are the module's. */
 export function _resetForTests(): void {
-  up = false
+  visibility._resetForTests()
+  invoker = null
   settingsTab.id = 'general'
   opener = null
   slots.clear()
   enters.clear()
   refreshes._resetForTests()
+  toggles._resetForTests()
 }

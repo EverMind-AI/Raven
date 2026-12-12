@@ -1378,6 +1378,28 @@ describe('the slash palette', () => {
     expect(document.querySelectorAll('#slashList .srow').length).toBe(0)
   })
 
+  it('keeps the rows it last showed through the close, out of reach at once', () => {
+    /* The rows stay for page.css's exit transition, and `inert` has to land in
+       the same commit the flag does: a tab pressed during the close must not
+       reach a command that is on its way out (the plus and workdir popovers
+       already close this way). */
+    wire({ slash: cmds() })
+    mountSlash()
+    const pop = (): HTMLElement => document.getElementById('slashPop')!
+
+    act(() => { store.drawSlash('/') })
+    expect(pop().dataset.open).toBe('true')
+    expect(pop().hasAttribute('inert')).toBe(false)
+
+    act(() => { store.closeSlash() })
+    expect(pop().dataset.open).toBe('false')
+    expect(pop().hasAttribute('inert')).toBe(true)
+    expect(document.querySelectorAll('#slashList .srow').length).toBe(2)
+
+    act(() => { store.drawSlash('/') })
+    expect(pop().hasAttribute('inert')).toBe(false)
+  })
+
   it('walks the rows with the arrows and wraps around', () => {
     wire({ slash: cmds() })
     mountSlash()

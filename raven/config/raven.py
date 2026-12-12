@@ -230,9 +230,14 @@ class ContextSummaryConfig(_Base):
     the cost of the line being unverifiable by the turn that reads it.
     """
 
-    max_tokens: int = Field(default=4_096, ge=256)
-    """Output ceiling for the summarising call. Eight sections of engineering
-    prose, not a document."""
+    max_tokens: int | None = Field(default=None, ge=256)
+    """Output ceiling for the summarising call, or ``None`` for none of its own.
+
+    Unset by default: a summary over a long span is as long as the model lets
+    it be, and a ceiling that cuts the reply off costs the whole request -- the
+    fold that stands in for a cut-off summary throws the call away, tokens and
+    all. Set a value to bound a summarising call that has to stay cheap.
+    """
 
     timeout_seconds: float = Field(default=120.0, gt=0.0)
     """Wall time one summarising call may take before the turn falls back to a
@@ -387,8 +392,7 @@ class ContextCompactionConfig(_Base):
     """
 
     prune: ContextPruneConfig = Field(default_factory=ContextPruneConfig)
-    """Deterministic tool-result pruning -- the rung of the ladder below
-    dropping messages, and the one that often makes dropping unnecessary."""
+    """Shorten eligible tool results when the prompt exceeds the window."""
 
     summary: ContextSummaryConfig = Field(default_factory=ContextSummaryConfig)
     """What replaces the messages removal takes out -- the rung above pruning,

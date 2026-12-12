@@ -1,5 +1,4 @@
-/* The notice standing above the transcript, rendered inside #bannerHost (the
- * scroller's first ground, src/chrome/ChatTop.tsx).
+/* The capability notice above the transcript and the floating memory notice.
  *
  * Which notice stands is src/state/banner.ts's: a memory fault beats an
  * unconfigured capability, and whichever wins draws alone. This is the pair of
@@ -18,13 +17,14 @@ import * as banner from '../state/banner'
 
 import type { JSX } from 'react'
 
-export function Banner(): JSX.Element | null {
+export function Banner({ floating = false }: { floating?: boolean }): JSX.Element | null {
   const s = useSyncExternalStore(banner.subscribe, banner.get)
-  if (s.kind === 'fault') {
+  if (floating) {
+    if (s.kind !== 'fault') return null
     /* No dismiss: the condition lasts until it is fixed, and a banner the
        reader can wave away is one they will wave away and then forget. */
     return (
-      <div className="banner bad">
+      <div className="banner bad chrome-memory-banner" role="status">
         <b>{t('gui.mem.down')}</b>
         <span>{s.detail}</span>
       </div>

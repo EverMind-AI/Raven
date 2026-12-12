@@ -13,14 +13,14 @@ exports[`transcript island, history > keeps its rendered shape 1`] = `
       span.turnmeta
   div.turn.ai
     div.msg.ai
-      div.tfold.open
+      div.tfold.open[data-fold=5]
         button.tfh
           span.lb
           span.tm
           svg.cv
             path
         div.tfb
-          div.step.in
+          div.step.in[data-step=2]
             div.think.tog
               span.lb
               svg.cv

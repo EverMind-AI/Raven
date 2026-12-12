@@ -71,6 +71,11 @@ export const PARAMS = {
   'subagents.instances': { session_key: 'a' },
   'subagents.instance.history': { session_key: 'a', agent: 'raven', handle: 'h' },
   'subagent.list': { session_id: 'a' },
+  'tasks.set_group_status': { session_key: 'h', group_id: 'g_h0', status: 'idle' },
+  'tasks.ignore_question': {
+    session_key: 'h', group_id: 'g_h0', step_id: 's_g_h0',
+    question: 'Does the result look right to you, or should it change?',
+  },
   'memory.list': { kind: 'episodes', page: 1, page_size: 20, q: null },
   'trajectory.list': { session_key: 'gui:demo' },
   'trajectory.changes': { session_key: 'gui:demo', epoch: 'demo-1', after_revision: 8 },

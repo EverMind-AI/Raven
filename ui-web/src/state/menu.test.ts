@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { mountPageRoot } from '../test/pageRoot'
-import { close, onPointerDown, show } from './menu'
+import { close, onPointerDown, show, showAnchored } from './menu'
 
 /* The rows render from src/App.tsx into whichever host the menu was raised in,
    so the page's own root has to be standing for any of them to appear. It is
@@ -22,6 +22,7 @@ describe('the menu writer', () => {
       '<button>Open</button><hr><button class="bad">Delete</button>'
     )
     expect(document.getElementById('menu')!.dataset.open).toBe('true')
+    expect(document.getElementById('menu')!.hasAttribute('inert')).toBe(false)
   })
 
   it('clamps the lower edge to the viewport and invokes one picked action', () => {
@@ -47,6 +48,77 @@ describe('the menu writer', () => {
     ;(menu.querySelector('button') as HTMLButtonElement).click()
     expect(calls).toEqual(['pick'])
     expect(menu.dataset.open).toBe('false')
+    expect(menu.hasAttribute('inert')).toBe(true)
+  })
+
+  it('places the menu by its settled size while the entrance is scaled', () => {
+    document.body.innerHTML = '<div id="menu"></div>'
+    const menu = document.getElementById('menu')!
+    /* The entrance starts scaled down, so the live rect is smaller than the
+       box the menu settles at. */
+    vi.spyOn(menu, 'getBoundingClientRect').mockReturnValue({
+      x: 0,
+      y: 0,
+      width: 60,
+      height: 40,
+      top: 0,
+      right: 60,
+      bottom: 40,
+      left: 0,
+      toJSON: () => ({})
+    })
+    Object.defineProperties(menu, { offsetWidth: { value: 80 }, offsetHeight: { value: 55 } })
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 200 })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 150 })
+    show(190, 140, [{ label: 'Pick', fn: () => {} }])
+    expect(menu.style.left).toBe('112px')
+    expect(menu.style.top).toBe('87px')
+  })
+
+  it('aligns to the toolbar and opens above a trigger near the lower edge', () => {
+    document.body.innerHTML = '<div id="menu"></div><div id="toolbar"><button id="trigger">More</button></div>'
+    const menu = document.getElementById('menu')!
+    const toolbar = document.getElementById('toolbar')!
+    const trigger = document.getElementById('trigger')!
+    vi.spyOn(toolbar, 'getBoundingClientRect').mockReturnValue(new DOMRect(130, 100, 55, 28))
+    vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue(new DOMRect(150, 100, 31, 28))
+    Object.defineProperties(menu, { offsetWidth: { value: 80 }, offsetHeight: { value: 50 } })
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 200 })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 150 })
+
+    showAnchored(trigger, [{ label: 'Action', fn: () => {} }], toolbar)
+    expect(menu.style.left).toBe('105px')
+    expect(menu.style.top).toBe('46px')
+    expect(trigger.getAttribute('aria-expanded')).toBe('true')
+    expect(document.activeElement).toBe(menu.firstElementChild)
+    expect(menu.hasAttribute('inert')).toBe(false)
+
+    close(true)
+    expect(trigger.getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(trigger)
+    expect(menu.hasAttribute('inert')).toBe(true)
+  })
+
+  /* A pointer menu grows out of the point it was raised at. An anchored menu
+     has no such point, and the shared host must not carry the previous one. */
+  it('does not carry a pointer origin into an anchored open', () => {
+    document.body.innerHTML = '<div id="menu"></div><button id="trigger">More</button>'
+    const menu = document.getElementById('menu')!
+    const trigger = document.getElementById('trigger')!
+    vi.spyOn(menu, 'getBoundingClientRect').mockReturnValue(new DOMRect(120, 100, 80, 55))
+    Object.defineProperties(menu, { offsetWidth: { value: 80 }, offsetHeight: { value: 55 } })
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 200 })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 150 })
+
+    show(190, 140, [{ label: 'Pick', fn: () => {} }])
+    expect(menu.style.getPropertyValue('--menu-origin')).not.toBe('')
+    expect(menu.style.getPropertyValue('--menu-dx')).not.toBe('')
+    expect(menu.style.getPropertyValue('--menu-dy')).not.toBe('')
+
+    showAnchored(trigger, [{ label: 'Pick', fn: () => {} }])
+    expect(menu.style.getPropertyValue('--menu-origin')).toBe('')
+    expect(menu.style.getPropertyValue('--menu-dx')).toBe('')
+    expect(menu.style.getPropertyValue('--menu-dy')).toBe('')
   })
 
   it('closes the menu that owns an action if the standing host is replaced', () => {

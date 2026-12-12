@@ -401,6 +401,54 @@ async def test_a_spent_wall_clock_wraps_up_rather_than_going_silent(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_a_one_shot_turn_reports_the_window_it_enforced(tmp_path, monkeypatch):
+    """A one-shot budget replaces the product's clock, so the turn-end record
+    has to name the work window the loop actually ran under."""
+    from raven.agent import turn_clock
+
+    now = 1_000.0
+    budget = turn_clock.OneShotBudget(now + 30, now + 60, now + 65)
+    monkeypatch.setattr(turn_path, "monotonic", lambda: now)
+    provider = _Scripted(_answers("Alice Smith won it."))
+    agent = _loop(tmp_path, provider, [_Present()])
+    meta: dict = {}
+
+    with turn_clock.one_shot_budget_scope(budget):
+        final, _used, _msgs, outcome = await agent._run_agent_loop(
+            [{"role": "user", "content": "who won?"}], hook_metadata=meta
+        )
+
+    assert final == "Alice Smith won it."
+    assert outcome.status == "completed"
+    assert meta["turn_end"]["stopped_by"] is None
+    assert meta["turn_end"]["wall_clock_budget_s"] == 60
+
+
+@pytest.mark.asyncio
+async def test_a_one_shot_turn_past_its_work_deadline_reports_zero(tmp_path, monkeypatch):
+    """Once the one-shot work deadline has passed, zero is the honest window;
+    a negative or stale product clock would misname the bound."""
+    from raven.agent import turn_clock
+
+    now = 1_000.0
+    budget = turn_clock.OneShotBudget(now - 3, now - 2, now - 1)
+    monkeypatch.setattr(turn_path, "monotonic", lambda: now)
+    provider = _Scripted(_answers("unused"))
+    agent = _loop(tmp_path, provider, [_Present()])
+    meta: dict = {}
+
+    with turn_clock.one_shot_budget_scope(budget):
+        final, _used, _msgs, outcome = await agent._run_agent_loop(
+            [{"role": "user", "content": "who won?"}], hook_metadata=meta
+        )
+
+    assert final, "the turn is never silent"
+    assert outcome.status == "interrupted"
+    assert meta["turn_end"]["stopped_by"] == "wall_clock"
+    assert meta["turn_end"]["wall_clock_budget_s"] == 0
+
+
+@pytest.mark.asyncio
 async def test_a_turn_with_no_budget_records_no_stop(tmp_path):
     """Every other agent on this loop: no budget written, nothing bounded, and
     ``stopped_by`` says the model finished on its own."""

@@ -491,9 +491,10 @@ def set_default_model(
 def set_sandbox_backend(
     backend: str,
     *,
+    gateway: str | None = None,
     config_path: Path | None = None,
 ) -> str | None:
-    """Patch ``sandbox.backend`` on the on-disk config. Returns previous value.
+    """Patch the sandbox backend and an optional gateway name. Returns the previous backend.
 
     Used by the onboarding wizard's run-location step. ``backend`` must be one
     of ``SandboxConfig``'s literal values (``none`` / ``openshell``);
@@ -509,6 +510,8 @@ def set_sandbox_backend(
         section = data.setdefault("tools", {}).setdefault("sandbox", {})
         prev = section.get("backend")
         section["backend"] = backend
+        if gateway is not None:
+            section["gateway"] = gateway
         return json.dumps(data, indent=2, ensure_ascii=False), prev
 
     prev = atomic_update(path, _apply)

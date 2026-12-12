@@ -128,9 +128,10 @@ export function retryFailedLoad(): boolean {
 /* One `model.options` answer as the rows the page reads. Shared by the two
    loads below: the per-conversation one, which may drop its answer, and the
    default-scoped one, which never does. */
-const rowsOf = (list: ProviderWire[]): Provider[] =>
+const rowsOf = (list: ProviderWire[], completedAttempts?: Record<string, string>): Provider[] =>
   list.map((p) => ({
     id: p.slug, name: p.name, homepage: p.homepage || '', models: p.models || [], on: p.authenticated,
+    oauthCompletedAttempt: completedAttempts?.[p.slug],
     docs: p.docs || '',
     keyUrl: p.key_url || '', headers: p.extra_headers || {},
     // What the section actually lists, as against `models` above -- the picker's
@@ -171,7 +172,7 @@ const rowsOf = (list: ProviderWire[]): Provider[] =>
    coalesced onto the dropped load and showed no provider to connect. */
 export async function loadDefaultProviders(): Promise<void> {
   const mo = await readOptions({})
-  defaultProvidersLive = rowsOf(mo.providers || [])
+  defaultProvidersLive = rowsOf(mo.providers || [], mo.oauth_completed_attempts)
 }
 
 /* One catalogue read per distinct question at a time. The boot asks the

@@ -218,3 +218,11 @@ function bootPage(): void {
 const preview = previewRequestOf(location.search)
 if (preview) bootPreview(preview)
 else bootPage()
+
+/* The motion tuning panel, and only under `vite dev`. The import is dynamic and
+   behind the build-time constant, so the production bundle -- the one `raven
+   web` serves -- carries neither the panel nor the spring sampler it reads. A
+   preview window is a file viewer and has nothing to tune. */
+if (!import.meta.env.PROD && !preview) {
+  void import('./dev/mount').then((m) => m.mountMotionPanel())
+}

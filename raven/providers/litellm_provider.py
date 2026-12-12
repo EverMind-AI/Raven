@@ -44,9 +44,12 @@ from raven.providers.registry import (
     find_by_keywords,
     find_by_model,
 )
+from raven.providers.replay import BLOCKS, TEXT, reasoning_carrier, replayed_reasoning
 from raven.providers.tool_arguments import object_arguments
+from raven.providers.tool_calls import convert_context_for_model
 from raven.providers.tool_names import normalized_tool_name
 from raven.providers.transport_failure import (
+    answered_with_a_document,
     flag_transport_failure,
     native_finish_reason,
     prompt_chars,
@@ -85,6 +88,12 @@ def _short_tool_id() -> str:
     return "".join(secrets.choice(_ALNUM) for _ in range(9))
 
 
+async def _close_stream(stream: Any) -> None:
+    aclose = getattr(stream, "aclose", None)
+    if aclose is not None:
+        await aclose()
+
+
 def _finish_was_made_up(stream: Any) -> bool:
     """Whether the stream wrapper never received a finish reason from upstream.
 
@@ -100,6 +109,35 @@ def _finish_was_made_up(stream: Any) -> bool:
     if not hasattr(stream, "received_finish_reason") or getattr(stream, "received_finish_reason") is not None:
         return False
     return getattr(stream, "intermittent_finish_reason", None) is None
+
+
+def _clean_eof_failure(provider: Any, model: str | None) -> Exception:
+    """The failure for a stream the upstream closed before sending a single chunk.
+
+    ``CustomStreamWrapper`` raises ``MidStreamFallbackError`` when a stream ends
+    without a terminal chunk, but its guard is behind a flag the *first processed
+    chunk* sets (``uses_openai_chat_stream`` in 1.112.1). A stream that closes
+    before one arrives never sets it, so the wrapper ends it with a fabricated
+    "stop" instead -- measured here: zero upstream chunks yield ``[(None,
+    "stop")]``, while one content chunk yields it and then raises. Left as a
+    synthesized stop, this shape reaches the accumulator as an empty cut and
+    comes back as a retryable error response, where the same event one chunk
+    later arrives as an exception: one event, two outcomes. Raised, so the shape
+    has one -- and rebuilt as the library's own type and message, with the
+    transport error it would have mapped, so the accumulator's ladder, the
+    classifier and the caller cannot tell which arm produced it.
+    """
+    detail = "Stream ended before a finish_reason was received"
+    # The error `CustomStreamWrapper` maps in this situation, so the rebuilt
+    # exception carries the same status and the same text as its own.
+    original = httpx.RemoteProtocolError(detail, request=httpx.Request(method="POST", url="https://litellm.ai"))
+    return litellm.exceptions.MidStreamFallbackError(
+        message=detail,
+        model=model or getattr(provider, "default_model", "") or "",
+        llm_provider=getattr(provider, "provider_name", None) or "litellm",
+        original_exception=original,
+        is_pre_first_chunk=True,
+    )
 
 
 def _merge_extra_body(kwargs: dict[str, Any], wire_extra_body: dict[str, Any]) -> None:
@@ -221,11 +259,9 @@ class LiteLLMProvider(LiteLLMShape):
             kwargs.update(max(matches, key=lambda item: len(item[0]))[1])
 
     @staticmethod
-    def _normalize_tool_call_id(tool_call_id: Any) -> Any:
+    def _normalize_tool_call_id(tool_call_id: str) -> str:
         """Normalize tool_call_id to a provider-safe 9-char alphanumeric form."""
-        if not isinstance(tool_call_id, str):
-            return tool_call_id
-        if len(tool_call_id) == 9 and tool_call_id.isalnum():
+        if len(tool_call_id) == 9 and tool_call_id.isascii() and tool_call_id.isalnum():
             return tool_call_id
         return hashlib.sha1(tool_call_id.encode()).hexdigest()[:9]
 
@@ -235,36 +271,27 @@ class LiteLLMProvider(LiteLLMShape):
         extra_keys: frozenset[str] = frozenset(),
         *,
         require_reasoning_key: bool = False,
+        reasoning_carrier: str | None = None,
     ) -> list[dict[str, Any]]:
         """Strip non-standard keys and ensure assistant messages have a content key.
 
         With ``require_reasoning_key`` every tool-call message also carries
         ``reasoning_content``, a non-empty placeholder where the model did not
         think.
+
+        With ``reasoning_carrier`` each row's reasoning is replaced by exactly
+        what the destination replays (``providers.replay``): the signed blocks
+        of an Anthropic destination, or the text of every other one. Without
+        it the allowlist alone answers, which is the history's own shape.
         """
         allowed = _ALLOWED_MSG_KEYS | extra_keys
-        sanitized = LLMProvider._sanitize_request_messages(messages, allowed)
-        id_map: dict[str, str] = {}
-
-        def map_id(value: Any) -> Any:
-            if not isinstance(value, str):
-                return value
-            return id_map.setdefault(value, LiteLLMProvider._normalize_tool_call_id(value))
-
-        for clean in sanitized:
-            # Keep assistant tool_calls[].id and tool tool_call_id in sync after
-            # shortening, otherwise strict providers reject the broken linkage.
-            if isinstance(clean.get("tool_calls"), list):
-                normalized_tool_calls = []
-                for tc in clean["tool_calls"]:
-                    if not isinstance(tc, dict):
-                        normalized_tool_calls.append(tc)
-                        continue
-                    tc_clean = dict(tc)
-                    tc_clean["id"] = map_id(tc_clean.get("id"))
-                    normalized_tool_calls.append(tc_clean)
-                clean["tool_calls"] = normalized_tool_calls
-
+        converted = convert_context_for_model(messages, normalize_call_id=LiteLLMProvider._normalize_tool_call_id)
+        sanitized = LLMProvider._sanitize_request_messages(converted, allowed)
+        for original, clean in zip(converted, sanitized):
+            if reasoning_carrier is not None:
+                clean.pop(TEXT, None)
+                clean.pop(BLOCKS, None)
+                clean.update(replayed_reasoning(original, reasoning_carrier))
             # DeepSeek's thinking mode refuses (400) a request that continues
             # from a tool result unless each tool-call message carries this key.
             # A step taken without thinking has none, and the ids rewritten above
@@ -273,9 +300,6 @@ class LiteLLMProvider(LiteLLMShape):
             # direct DeepSeek accepts the same value.
             if require_reasoning_key and clean.get("tool_calls") and clean.get("reasoning_content") is None:
                 clean["reasoning_content"] = " "
-
-            if "tool_call_id" in clean and clean["tool_call_id"]:
-                clean["tool_call_id"] = map_id(clean["tool_call_id"])
         return sanitized
 
     def _mirror_reasoning_for_gateway(self, kwargs: dict[str, Any], reasoning_effort: str) -> None:
@@ -386,6 +410,7 @@ class LiteLLMProvider(LiteLLMShape):
         model = self._resolve_model(original_model)
         extra_msg_keys = self._extra_msg_keys(original_model, model)
         require_reasoning_key = self._is_deepseek_family(model)
+        carrier = reasoning_carrier(original_model, model)
 
         if self._supports_cache_control(original_model):
             # Asked of this request, not of the process. A strategy that placed
@@ -410,6 +435,7 @@ class LiteLLMProvider(LiteLLMShape):
                 self._sanitize_empty_content(messages),
                 extra_keys=extra_msg_keys,
                 require_reasoning_key=require_reasoning_key,
+                reasoning_carrier=carrier,
             ),
             "temperature": temperature,
             # Per-phase httpx caps forwarded to the underlying client: connect,
@@ -528,6 +554,7 @@ class LiteLLMProvider(LiteLLMShape):
         model = self._resolve_model(original_model)
         extra_msg_keys = self._extra_msg_keys(original_model, model)
         require_reasoning_key = self._is_deepseek_family(model)
+        carrier = reasoning_carrier(original_model, model)
 
         if self._supports_cache_control(original_model):
             # Asked of this request, not of the process. A strategy that placed
@@ -545,6 +572,7 @@ class LiteLLMProvider(LiteLLMShape):
                 self._sanitize_empty_content(messages),
                 extra_keys=extra_msg_keys,
                 require_reasoning_key=require_reasoning_key,
+                reasoning_carrier=carrier,
             ),
             "temperature": temperature,
             "stream": True,
@@ -596,11 +624,6 @@ class LiteLLMProvider(LiteLLMShape):
             if stripped is not None:
                 kwargs["tools"] = stripped
             return True
-
-        async def _close(target: Any) -> None:
-            aclose = getattr(target, "aclose", None)
-            if aclose is not None:
-                await aclose()
 
         # Per-chunk idle cap: the timer resets on every chunk, so a long but
         # steadily-progressing generation is fine while a mid-stream stall (no
@@ -672,7 +695,7 @@ class LiteLLMProvider(LiteLLMShape):
                     # the replacement keeps at most one live at a time. It is None
                     # when the open itself was what failed, and cleared so a second
                     # failure's `finally` does not close the same object twice.
-                    await _close(stream)
+                    await _close_stream(stream)
                     stream = None
 
             # The transport facts, read off the wrapper while it still holds
@@ -708,6 +731,14 @@ class LiteLLMProvider(LiteLLMShape):
 
             chunk = first
             delivered = False
+            # Whether any delta with a payload -- words, a tool call, a thought -- has
+            # arrived. ``delivered`` is the narrower question of whether an *answer*
+            # did, and the two part ways exactly where the decision below needs them
+            # to: a stream that thought for thousands of tokens and then lost the
+            # connection delivered nothing, yet it is a cut mid-thought rather than an
+            # empty one, and the accumulator's retryable cut response is the answer
+            # for it.
+            saw_payload = False
             while chunk is not done:
                 delta = self._normalize_stream_chunk(chunk)
                 if sdk_stream:
@@ -718,15 +749,36 @@ class LiteLLMProvider(LiteLLMShape):
                         delta = ChatDelta(content=None, usage=usage)
                 if delta is not None:
                     # LiteLLM's stream wrapper answers an upstream that closed the
-                    # connection without a terminal chunk by making up a final
-                    # chunk with finish_reason "stop", and keeps the reason it
-                    # actually received (None, then) beside it. A consumer cannot
-                    # tell that fabricated stop from a real one otherwise, and a
-                    # reply cut mid-thought must not read as a finished one.
+                    # connection without a terminal chunk in one of two ways: it
+                    # makes up a final chunk with finish_reason "stop", keeping the
+                    # reason it actually received (None, then) beside it, or -- once
+                    # a chunk has gone through its OpenAI chat branch and no finish
+                    # was ever seen -- it raises ``MidStreamFallbackError`` (1.112),
+                    # which the accumulator hands back as a cut. This branch reads
+                    # the fabricated stop: a consumer cannot tell it from a real one
+                    # otherwise, and a reply cut mid-thought must not read as a
+                    # finished one.
                     # Except a refusal: the upstream did send it, but at a point where
                     # the wrapper has recorded no finish yet, which is the very state
                     # that marks a stop as made up.
+                    saw_payload = saw_payload or bool(
+                        delta.content or delta.tool_call_delta or delta.reasoning_content or delta.thinking_blocks
+                    )
                     if delta.finish_reason and delta.finish_reason != "refusal" and _finish_was_made_up(stream):
+                        if not saw_payload and answered_with_a_document(record) is None:
+                            # Nothing at all arrived before the upstream closed: no
+                            # words, no tool call, not even a thought. The same shape
+                            # as the cut below, and it has to fail the same way -- see
+                            # `_clean_eof_failure` for why the library leaves this one
+                            # to us. Raised rather than yielded as a retryable cut
+                            # response, so the accumulator's reconnect ladder and then
+                            # the turn see one failure shape for one event.
+                            #
+                            # Except an answer that was a document: the endpoint does
+                            # not speak this protocol, which the accumulator names as
+                            # a protocol mismatch from the media type -- a verdict no
+                            # retry is right for, and one a raise would bury.
+                            raise _clean_eof_failure(self, model)
                         delta.finish_synthesized = True
                     delivered = delivered or bool(delta.content or delta.tool_call_delta)
                     # The terminal delta of a stream that delivered nothing is the
@@ -751,7 +803,7 @@ class LiteLLMProvider(LiteLLMShape):
                         yield ChatDelta(content=None, usage=usage, call_record=None if record_sent else record)
                     break
         finally:
-            await _close(stream)
+            await _close_stream(stream)
 
     def _normalize_usage(self, usage: Any) -> dict[str, Any]:
         """Read protocol usage.cost as reported USD, independently of the endpoint."""
@@ -899,7 +951,11 @@ class LiteLLMProvider(LiteLLMShape):
             args = tc.function.arguments
             sent = args
             repaired = False
-            if isinstance(args, str):
+            if args is None or (isinstance(args, str) and not args.strip()):
+                # Absent or whitespace-only arguments are an empty object,
+                # not a repair.
+                args = {}
+            elif isinstance(args, str):
                 try:
                     args = json.loads(args)
                 except Exception:

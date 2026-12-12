@@ -1,16 +1,16 @@
-"""Which Mirasim conversation each ACP session continues, kept on disk.
+"""Which Mira conversation each ACP session continues, kept on disk.
 
 The two ids are minted at different moments. ACP needs a session id when the
-session opens, while Mirasim names its conversation only when the host takes
+session opens, while Mira names its conversation only when the host takes
 its first prompt (``accepted``). So the adapter mints the ACP id and records the
-Mirasim key against it once the host reports one. A conversation the user began
-in Mirasim itself goes by its own key, which :meth:`BindingStore.by_key` is how
+Mira key against it once the host reports one. A conversation the user began
+in Mira itself goes by its own key, which :meth:`BindingStore.by_key` is how
 ``session/list`` tells apart from one this adapter recorded.
 
 On disk rather than in memory, because Raven resumes an instance with
 ``session/load`` on whatever adapter process it reaches next: a restarted
 adapter, or a second one Raven launched for another binding, has to find the
-same conversation. One file per Mirasim agent, written under the cross-process
+same conversation. One file per Mira agent, written under the cross-process
 lock in :mod:`raven.utils.atomic_io`, since those processes write it
 concurrently.
 
@@ -24,8 +24,8 @@ host keeps it.
 
 A record is dropped once it has gone :data:`RETENTION_DAYS` without a turn,
 and at once on ``session/delete``, which Raven sends when a person forgets the
-instance and which deletes the Mirasim conversation too. A record that merely
-expired leaves the conversation in Mirasim's own history.
+instance and which deletes the Mira conversation too. A record that merely
+expired leaves the conversation in Mira's own history.
 """
 
 from __future__ import annotations
@@ -52,7 +52,7 @@ def store_path(agent: str) -> Path:
 
 
 def store_dir() -> Path:
-    """The directory the records of every Mirasim agent live in."""
+    """The directory the records of every Mira agent live in."""
     return raven_home() / "subagent_sessions" / "mirasim"
 
 
@@ -76,7 +76,7 @@ def _decode(raw: str | None, path: Path) -> dict[str, dict[str, Any]]:
     try:
         doc = json.loads(raw)
     except ValueError as exc:
-        logger.warning("Mirasim session store {} is not JSON ({}); treating it as empty", path, exc)
+        logger.warning("Mira session store {} is not JSON ({}); treating it as empty", path, exc)
         return {}
     sessions = doc.get("sessions") if isinstance(doc, dict) else None
     return {key: row for key, row in sessions.items() if isinstance(row, dict)} if isinstance(sessions, dict) else {}
@@ -111,7 +111,7 @@ class BindingStore:
         return self._live().get(session_id)
 
     def by_key(self) -> dict[str, str]:
-        """Each live record's Mirasim conversation, mapped to the ACP session that continues it."""
+        """Each live record's Mira conversation, mapped to the ACP session that continues it."""
         return {binding.mirasim_key: sid for sid, binding in self._live().items() if binding.mirasim_key}
 
     def _live(self) -> dict[str, Binding]:

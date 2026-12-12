@@ -8,7 +8,7 @@ from raven.agent.task_board import service as board_service
 from raven.agent.task_board.board import Board, Dispatch, ProgressStep, TaskGroup, UpdateRejectedError, apply_update
 from raven.agent.task_board.notes import NOTES_FILENAME
 from raven.agent.task_board.service import TaskBoardService
-from raven.agent.task_board.store import BOARD_FILENAME, copy_board, load_board, reset_board, save_board
+from raven.agent.task_board.store import BOARD_DB_FILENAME, copy_board, load_board, reset_board, save_board
 from raven.agent.task_board.tool import PARAMETERS, REFUSED_UPDATE, TOOL_NAME, TaskBoardTool
 from raven.contracts.session_events import SessionObserver
 from raven.session.manager import SessionManager
@@ -84,11 +84,13 @@ def test_every_list_an_entry_carries_is_typed(sessions):
     assert properties["groups"]["items"]["properties"]["questions"] == strings
 
 
-def test_the_description_keeps_the_model_off_update(sessions):
+def test_the_description_reserves_update_and_carry_for_the_post_turn(sessions):
     # A live glm-5.3-flash turn called update mid-turn when the description only
     # said the board was kept for it; the refusal cost an iteration and the reply
     # then claimed the board was updated.
-    assert "never call action=update" in _tool(sessions).description
+    description = _tool(sessions).description
+    assert "During the conversation, use action=recall." in description
+    assert "Use action=update or action=carry only when the host's post-turn instruction" in description
 
 
 def test_the_description_says_recall_lists_the_questions_still_open(sessions):
@@ -108,7 +110,7 @@ async def test_update_during_a_turn_is_refused(sessions):
     )
 
     assert result == REFUSED_UPDATE
-    assert not (sessions.session_dir(KEY) / BOARD_FILENAME).exists()
+    assert not (sessions.session_dir(KEY) / BOARD_DB_FILENAME).exists()
 
 
 async def test_carry_during_a_turn_is_refused(sessions):
@@ -117,7 +119,7 @@ async def test_carry_during_a_turn_is_refused(sessions):
     result = await tool.execute(action="carry", groups=[{"group": "g_c", "questions": ["Which fix?"]}])
 
     assert result == REFUSED_UPDATE
-    assert not (sessions.session_dir(KEY) / BOARD_FILENAME).exists()
+    assert not (sessions.session_dir(KEY) / BOARD_DB_FILENAME).exists()
 
 
 async def test_recall_reads_only_the_bound_sessions_board(sessions):
@@ -185,16 +187,18 @@ async def test_set_status_writes_and_announces_once(sessions):
         heard.append((conversation, event))
 
     service.set_sink(sink)
-    board = await service.set_status(KEY, gid, "completed")
+    delta = await service.set_status(KEY, gid, "completed")
 
-    assert board.groups[0].status == "completed"
+    assert [(g["id"], g["status"]) for g in delta["upserted_groups"]] == [(gid, "completed")]
+    assert delta["change_seq"] == 2
     assert load_board(sessions.session_dir(KEY)).groups[0].status == "completed"
     assert len(heard) == 1
     conversation, event = heard[0]
     assert conversation == KEY and event["type"] == "tasks.board_updated"
     assert event["payload"]["session_key"] == KEY
-    assert event["payload"]["board"]["groups"][0]["status"] == "completed"
-    assert event["payload"]["lineage"] == {}
+    assert event["payload"]["upserted_groups"] == delta["upserted_groups"]
+    assert "board" not in event["payload"]
+    assert "lineage" not in event["payload"]
 
 
 async def test_set_status_refuses_other_statuses_and_unknown_groups(sessions):
@@ -362,7 +366,7 @@ async def test_a_deleted_conversation_takes_its_board_and_notes_with_it(sessions
     service.on_session_deleted(KEY, True)
 
     assert isinstance(service, SessionObserver)
-    assert not (sessions.session_dir(KEY) / BOARD_FILENAME).exists()
+    assert not (sessions.session_dir(KEY) / BOARD_DB_FILENAME).exists()
     assert not (sessions.session_dir(KEY) / NOTES_FILENAME).exists()
     assert service.generation(KEY) == before + 1
     assert await service.ack_turn_notes(KEY) == [], "the notes it was shown went with it"
@@ -381,7 +385,7 @@ async def test_a_conversation_whose_delete_failed_keeps_its_board_and_notes(sess
 
     service.on_session_deleted(KEY, False)
 
-    assert (sessions.session_dir(KEY) / BOARD_FILENAME).exists()
+    assert (sessions.session_dir(KEY) / BOARD_DB_FILENAME).exists()
     assert (sessions.session_dir(KEY) / NOTES_FILENAME).exists()
     assert service.generation(KEY) == before, "an update on its way still belongs to a live conversation"
 
@@ -392,7 +396,7 @@ async def test_a_delete_with_no_transcript_to_remove_still_takes_the_orphan_boar
 
     service.on_session_deleted(KEY, False)
 
-    assert not (sessions.session_dir(KEY) / BOARD_FILENAME).exists()
+    assert not (sessions.session_dir(KEY) / BOARD_DB_FILENAME).exists()
 
 
 async def test_a_conversation_a_project_run_filed_takes_its_board_along_when_the_gateway_deletes_it(tmp_path):
@@ -405,7 +409,7 @@ async def test_a_conversation_a_project_run_filed_takes_its_board_along_when_the
     project.save(session)
     save_board(project.session_dir(KEY), Board([_waiting("g_a", "Fix bug A", ["Which fix?"])], []))
     await TaskBoardService(project).ignore_question(KEY, "g_a", "s_g_a", "Which fix?")
-    board, notes = project.session_dir(KEY) / BOARD_FILENAME, project.session_dir(KEY) / NOTES_FILENAME
+    board, notes = project.session_dir(KEY) / BOARD_DB_FILENAME, project.session_dir(KEY) / NOTES_FILENAME
     assert board.exists() and notes.exists()
     gateway = SessionManager(tmp_path)
     gateway.set_delete_observers((TaskBoardService(gateway),))
@@ -428,7 +432,7 @@ async def test_the_stores_word_that_it_removed_the_conversation_is_final(session
 
     service.on_session_deleted(KEY, True)
 
-    assert not (sessions.session_dir(KEY) / BOARD_FILENAME).exists()
+    assert not (sessions.session_dir(KEY) / BOARD_DB_FILENAME).exists()
 
 
 def test_a_matters_entry_is_typed():

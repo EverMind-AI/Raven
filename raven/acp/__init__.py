@@ -36,7 +36,7 @@ exists under :mod:`raven.acp_client` and is not this. The two share only the wir
 layer in :mod:`raven.acp_client.protocol`, which is imported rather than copied.
 
 :mod:`raven.acp.mirasim` is a second agent served over the same channel: not
-raven, but an agent Mirasim runs, answered over the Mirasim host's own protocol.
+raven, but an agent Mira runs, answered over the Mira host's own protocol.
 It reuses :mod:`raven.acp.stdio` and :mod:`raven.acp.protocol` and none of the
 layers above them.
 """

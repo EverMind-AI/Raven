@@ -54,6 +54,7 @@ from raven.context_engine.history.compacting.writer import (
     COMPACTION_INSTRUCTION,
     PARTIAL_REPLAY_NOTE,
     SYSTEM_KEY,
+    USER_KEY,
     CheckpointWriter,
     RequestRecord,
     ReusedPrefix,
@@ -64,7 +65,7 @@ from raven.context_engine.history.compacting.writer import (
     shrink_prefix,
 )
 from raven.context_engine.history.markers import HISTORY_PINNED_KEY, HISTORY_PRIVATE_KEYS
-from raven.context_engine.history_trimmer import HistoryTrimmer
+from raven.context_engine.history_trimmer import STORED_MID_TURN_KEY, HistoryTrimmer
 from raven.contracts.assembled import TokenBudget
 from raven.contracts.context import AssembledPrefix, AssemblyContext, SessionRevision
 from raven.contracts.llm_provider import LLMResponse, ToolCallRequest
@@ -260,6 +261,24 @@ def _more(count: int, *, start: int) -> list[dict]:
     return messages
 
 
+def _with_arrival(session: list[dict]) -> list[dict]:
+    """The same conversation, with one message marked as a mid-turn arrival."""
+    marked = [dict(message) for message in session]
+    marked[2] = {**marked[2], STORED_MID_TURN_KEY: True}
+    return marked
+
+
+def _with_arrival_run(session: list[dict]) -> list[dict]:
+    """The same conversation, with two adjacent messages marked as arrivals.
+
+    A reader typing two corrections back to back while a turn runs leaves two
+    neighbouring user rows; the call seam folds them into one.
+    """
+    marked = _with_arrival(session)
+    marked[3:3] = [{"role": "user", "content": f"one more thing {FILLER}", STORED_MID_TURN_KEY: True}]
+    return marked
+
+
 def _tool_exchange(call_id: str, tool: str, result: str, arguments: str = "{}") -> list[dict]:
     return [
         {
@@ -305,6 +324,7 @@ def _builder(
     config: ContextConfig | None = None,
     tools: list[dict] | None = None,
     model: str = "stub",
+    load_history_window=None,
 ) -> CompactingHistoryBuilder:
     return CompactingHistoryBuilder(
         tmp_path,
@@ -313,6 +333,7 @@ def _builder(
         model,
         WINDOW,
         lambda: list(tools or []),
+        load_history_window=load_history_window,
     )
 
 
@@ -544,6 +565,321 @@ class TestPrefixReuse:
 
         assert provider.tools == [sent_tools]
 
+    async def test_a_mid_turn_arrival_the_seam_folded_still_lends_its_bytes(self, tmp_path: Path) -> None:
+        """The call seam folds each run of mid-turn arrivals under one header on
+        the way to the provider, so the row a turn sends is not the row the
+        history holds. Refusing the record over that leaves the next summary
+        with the registry's tools and a re-derived prefix -- a whole request
+        the provider has never seen."""
+        from raven.agent.loop._shared import merge_mid_turn
+
+        provider = _RecordingProvider()
+        sent_tools = [{"type": "function", "function": {"name": "read_file", "parameters": {}}}]
+        registry = [*sent_tools, {"type": "function", "function": {"name": "tool_search", "parameters": {}}}]
+        builder = _builder(tmp_path, provider, tools=registry)
+        segment = await builder.build(_ctx(_with_arrival(_session(UNDER)), tools=registry))
+        builder.note_request("s1", merge_mid_turn(_request(segment.history), replay=True), "stub", tools=sent_tools)
+        second = await builder.build(_ctx(_with_arrival(_session(OVER)), tools=registry))
+
+        assert second.meta["byte_prefix_reused"] is True
+        assert provider.tools == [sent_tools]
+
+    async def test_a_run_of_adjacent_arrivals_the_seam_folded_still_lends_its_bytes(self, tmp_path: Path) -> None:
+        """A run of arrivals folds to one sent row where the history holds
+        several, so the sent list is shorter than the built one. Refusing the
+        record over that leaves the next summary with the registry's tools and
+        a re-derived prefix -- a whole request the provider has never seen."""
+        from raven.agent.loop._shared import merge_mid_turn
+
+        provider = _RecordingProvider()
+        sent_tools = [{"type": "function", "function": {"name": "read_file", "parameters": {}}}]
+        registry = [*sent_tools, {"type": "function", "function": {"name": "tool_search", "parameters": {}}}]
+        builder = _builder(tmp_path, provider, tools=registry)
+        segment = await builder.build(_ctx(_with_arrival_run(_session(UNDER)), tools=registry))
+        builder.note_request("s1", merge_mid_turn(_request(segment.history), replay=True), "stub", tools=sent_tools)
+        second = await builder.build(_ctx(_with_arrival_run(_session(OVER)), tools=registry))
+
+        assert second.meta["byte_prefix_reused"] is True
+        assert provider.tools == [sent_tools]
+
+    @pytest.mark.parametrize("tools_changed", [False, True])
+    async def test_a_restarted_builder_replays_the_sent_prefix_with_two_adjacent_arrivals(
+        self, tmp_path: Path, tools_changed: bool
+    ) -> None:
+        from raven.agent.loop._shared import merge_mid_turn
+        from raven.session.manager import SessionManager
+
+        provider = _RecordingProvider()
+        sent_tools = [{"type": "function", "function": {"name": "read_file", "parameters": {}}}]
+        registry = [*sent_tools, {"type": "function", "function": {"name": "tool_search", "parameters": {}}}]
+        manager = SessionManager(tmp_path)
+        session = manager.get_or_create("cli:s1")
+        session.messages = _with_arrival_run(_session(UNDER))
+        manager.save(session)
+        builder = _builder(tmp_path, provider, tools=registry, load_history_window=manager.load_history_window)
+        first = await builder.build(
+            _ctx(session.messages, session_key=session.key, revision=session.revision, tools=registry)
+        )
+        sent = merge_mid_turn(_request(first.history), replay=True)
+        builder.note_request(session.key, sent, "stub", tools=sent_tools)
+        window = builder.capture_history_window(session.key, session.revision, session.messages)
+        assert window is not None
+        manager.save_history_window(session, window, revision=session.revision, message_count=len(session.messages))
+
+        reopened = SessionManager(tmp_path)
+        session = reopened.get_or_create(session.key)
+        session.messages.extend(_more(OVER - UNDER, start=UNDER))
+        reopened.save(session)
+        live_tools = registry[1:] if tools_changed else registry
+        restarted = _builder(tmp_path, provider, tools=live_tools, load_history_window=reopened.load_history_window)
+        second = await restarted.build(
+            _ctx(session.messages, session_key=session.key, revision=session.revision, tools=live_tools)
+        )
+
+        assert second.meta["byte_prefix_reused"] is not tools_changed
+        assert provider.tools == [live_tools if tools_changed else sent_tools]
+        if not tools_changed:
+            assert provider.sent[0][:-1] == sent[: len(provider.sent[0]) - 1]
+
+    async def test_reopening_uses_the_saved_compacted_window_and_projects_only_new_rows(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from raven.context_engine import history_trimmer
+        from raven.session.manager import SessionManager
+
+        provider = _RecordingProvider()
+        manager = SessionManager(tmp_path)
+        session = manager.get_or_create("cli:s1")
+        session.messages = _session(OVER)
+        manager.save(session)
+        builder = _builder(tmp_path, provider)
+        ctx = _ctx(session.messages, session_key=session.key, revision=session.revision)
+        first = await builder.build(ctx)
+        assert first.meta["compacted_away"] > 0
+
+        session.add_message("user", "follow-up question")
+        session.add_message("assistant", "committed answer")
+        manager.save(session)
+        window = builder.capture_history_window(session.key, session.revision, session.messages)
+        assert window is not None
+        manager.save_history_window(session, window, revision=session.revision, message_count=len(session.messages))
+        reopened = SessionManager(tmp_path)
+        session = reopened.get_or_create(session.key)
+        assert len(session.messages) == OVER * 2 + 2
+        assert session.messages[0]["content"] == _session(OVER)[0]["content"]
+
+        projected = []
+        project = history_trimmer.replayed_content
+
+        def track(row, **kwargs):
+            projected.append(row["content"])
+            return project(row, **kwargs)
+
+        monkeypatch.setattr(history_trimmer, "replayed_content", track)
+        session.add_message("user", "a newly appended question")
+        restarted = _builder(tmp_path, provider, load_history_window=reopened.load_history_window)
+        second = await restarted.build(_ctx(session.messages, session_key=session.key, revision=session.revision))
+
+        assert second.history == [
+            *first.history,
+            {"role": "user", "content": "follow-up question"},
+            {"role": "assistant", "content": "committed answer"},
+            {"role": "user", "content": "a newly appended question"},
+        ]
+        assert projected == ["a newly appended question"]
+        assert len(provider.sent) == 1
+
+    async def test_a_warm_builder_rebuilds_a_window_file_that_became_unreadable(self, tmp_path: Path) -> None:
+        from raven.session import history_window as window_store
+        from raven.session.manager import SessionManager
+
+        manager = SessionManager(tmp_path)
+        session = manager.get_or_create("cli:s1")
+        session.messages = _session(UNDER)
+        manager.save(session)
+        provider = _RecordingProvider()
+        builder = _builder(tmp_path, provider, load_history_window=manager.load_history_window)
+        await builder.build(_ctx(session.messages, session_key=session.key, revision=session.revision))
+        payload = builder.capture_history_window(session.key, session.revision, session.messages)
+        assert payload is not None
+        manager.save_history_window(session, payload, revision=session.revision, message_count=len(session.messages))
+        path = manager.session_dir(session.key) / window_store.HISTORY_WINDOW_FILENAME
+        assert path.is_file()
+
+        path.write_bytes(b"not a sqlite database")
+        # The builder already holds the window, so the next build skips the
+        # loader; only the write path can still notice the broken file.
+        session.add_message("user", "follow-up question")
+        manager.save(session)
+        await builder.build(_ctx(session.messages, session_key=session.key, revision=session.revision))
+        payload = builder.capture_history_window(session.key, session.revision, session.messages)
+        assert payload is not None
+        manager.save_history_window(session, payload, revision=session.revision, message_count=len(session.messages))
+
+        assert manager.load_history_window(session.key, session.revision, len(session.messages)) is not None
+
+    async def test_a_cut_inside_an_arrival_run_does_not_replay_the_retained_arrival(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from raven.agent.loop._shared import merge_mid_turn
+        from raven.context_engine.history.compacting.retention import Selection
+
+        provider = _RecordingProvider()
+        builder = _builder(tmp_path, provider)
+        session = _session(OVER)
+        session[78:80] = [
+            {"role": "user", "content": "arrival 78", STORED_MID_TURN_KEY: True},
+            {"role": "user", "content": "arrival 79", STORED_MID_TURN_KEY: True},
+        ]
+        first = await builder.build(_ctx(session[: 2 * UNDER]))
+        builder.note_request("s1", merge_mid_turn(_request(first.history), replay=True), "stub")
+        monkeypatch.setattr(
+            builder,
+            "_select",
+            lambda ledger, *_args, **_kwargs: Selection(
+                kept=tuple(range(79, len(ledger))), dropped=tuple(range(79)), kept_tokens=0, exhausted=False
+            ),
+        )
+
+        second = await builder.build(_ctx(session))
+
+        assert _stored(tmp_path)[-1].retired[-1] == 78
+        assert "arrival 78" in json.dumps(provider.sent[0])
+        assert ("arrival 79" in json.dumps(provider.sent[0]), second.meta["byte_prefix_reused"]) == (False, False)
+        assert "arrival 79" in json.dumps(second.history)
+
+    async def test_a_run_folded_out_of_order_lends_nothing(self, tmp_path: Path) -> None:
+        """The walk reads the run's words in order. A fold that lists them the
+        other way round is not a fold the seam sends, so the record is left
+        as it was."""
+        from raven.agent.loop._shared import _MID_TURN_HEADER, merge_mid_turn
+
+        provider = _RecordingProvider()
+        sent_tools = [{"type": "function", "function": {"name": "read_file", "parameters": {}}}]
+        registry = [*sent_tools, {"type": "function", "function": {"name": "tool_search", "parameters": {}}}]
+        builder = _builder(tmp_path, provider, tools=registry)
+        segment = await builder.build(_ctx(_with_arrival_run(_session(UNDER)), tools=registry))
+        request = merge_mid_turn(_request(segment.history), replay=True)
+        for row in request:
+            if isinstance(row.get("content"), str) and row["content"].startswith(_MID_TURN_HEADER):
+                words = row["content"].removeprefix(f"{_MID_TURN_HEADER}\n\n").split("\n\n")
+                row["content"] = f"{_MID_TURN_HEADER}\n\n" + "\n\n".join(reversed(words))
+                break
+        builder.note_request("s1", request, "stub", tools=sent_tools)
+        second = await builder.build(_ctx(_with_arrival_run(_session(OVER)), tools=registry))
+
+        assert second.meta["byte_prefix_reused"] is False
+        assert provider.tools == [registry]
+
+    async def test_a_run_folded_with_an_arrival_missing_lends_nothing(self, tmp_path: Path) -> None:
+        """A fold that carries only the run's first arrival drops words the
+        turn is on record as having shown the model."""
+        from raven.agent.loop._shared import _MID_TURN_HEADER, merge_mid_turn
+
+        provider = _RecordingProvider()
+        sent_tools = [{"type": "function", "function": {"name": "read_file", "parameters": {}}}]
+        registry = [*sent_tools, {"type": "function", "function": {"name": "tool_search", "parameters": {}}}]
+        builder = _builder(tmp_path, provider, tools=registry)
+        segment = await builder.build(_ctx(_with_arrival_run(_session(UNDER)), tools=registry))
+        request = merge_mid_turn(_request(segment.history), replay=True)
+        for row in request:
+            if isinstance(row.get("content"), str) and row["content"].startswith(_MID_TURN_HEADER):
+                first = row["content"].removeprefix(f"{_MID_TURN_HEADER}\n\n").split("\n\n")[0]
+                row["content"] = f"{_MID_TURN_HEADER}\n\n{first}"
+                break
+        builder.note_request("s1", request, "stub", tools=sent_tools)
+        second = await builder.build(_ctx(_with_arrival_run(_session(OVER)), tools=registry))
+
+        assert second.meta["byte_prefix_reused"] is False
+        assert provider.tools == [registry]
+
+    async def test_a_run_folded_with_words_after_it_lends_nothing(self, tmp_path: Path) -> None:
+        """Text appended after the run's words is content the seam never
+        folded, and a summary that replayed the row would carry a message the
+        history does not hold."""
+        from raven.agent.loop._shared import _MID_TURN_HEADER, merge_mid_turn
+
+        provider = _RecordingProvider()
+        sent_tools = [{"type": "function", "function": {"name": "read_file", "parameters": {}}}]
+        registry = [*sent_tools, {"type": "function", "function": {"name": "tool_search", "parameters": {}}}]
+        builder = _builder(tmp_path, provider, tools=registry)
+        segment = await builder.build(_ctx(_with_arrival_run(_session(UNDER)), tools=registry))
+        request = merge_mid_turn(_request(segment.history), replay=True)
+        for row in request:
+            if isinstance(row.get("content"), str) and row["content"].startswith(_MID_TURN_HEADER):
+                row["content"] = f"{row['content']}\n\nunrelated afterword {FILLER}"
+                break
+        builder.note_request("s1", request, "stub", tools=sent_tools)
+        second = await builder.build(_ctx(_with_arrival_run(_session(OVER)), tools=registry))
+
+        assert second.meta["byte_prefix_reused"] is False
+        assert provider.tools == [registry]
+
+    async def test_a_run_folded_without_the_header_lends_nothing(self, tmp_path: Path) -> None:
+        """The header is part of the fold the seam sends. A run row without it
+        is not a row the seam produces, and the record is left as it was."""
+        from raven.agent.loop._shared import _MID_TURN_HEADER, merge_mid_turn
+
+        provider = _RecordingProvider()
+        sent_tools = [{"type": "function", "function": {"name": "read_file", "parameters": {}}}]
+        registry = [*sent_tools, {"type": "function", "function": {"name": "tool_search", "parameters": {}}}]
+        builder = _builder(tmp_path, provider, tools=registry)
+        segment = await builder.build(_ctx(_with_arrival_run(_session(UNDER)), tools=registry))
+        request = merge_mid_turn(_request(segment.history), replay=True)
+        for row in request:
+            if isinstance(row.get("content"), str) and row["content"].startswith(_MID_TURN_HEADER):
+                row["content"] = row["content"].removeprefix(f"{_MID_TURN_HEADER}\n\n")
+                break
+        builder.note_request("s1", request, "stub", tools=sent_tools)
+        second = await builder.build(_ctx(_with_arrival_run(_session(OVER)), tools=registry))
+
+        assert second.meta["byte_prefix_reused"] is False
+        assert provider.tools == [registry]
+
+    async def test_a_fold_that_arrives_wrapped_for_a_breakpoint_still_lends_its_bytes(self, tmp_path: Path) -> None:
+        """The cache optimizer wraps a row's text into a block to hang a
+        breakpoint on it. The fold reads the words through the wrapping, so a
+        sent run that reaches the request as one block is still the fold the
+        seam made."""
+        from raven.agent.loop._shared import _MID_TURN_HEADER, merge_mid_turn
+
+        provider = _RecordingProvider()
+        sent_tools = [{"type": "function", "function": {"name": "read_file", "parameters": {}}}]
+        registry = [*sent_tools, {"type": "function", "function": {"name": "tool_search", "parameters": {}}}]
+        builder = _builder(tmp_path, provider, tools=registry)
+        segment = await builder.build(_ctx(_with_arrival_run(_session(UNDER)), tools=registry))
+        request = merge_mid_turn(_request(segment.history), replay=True)
+        for row in request:
+            if isinstance(row.get("content"), str) and row["content"].startswith(_MID_TURN_HEADER):
+                row["content"] = [
+                    {"type": "text", "text": row["content"], "cache_control": {"type": "ephemeral"}},
+                ]
+                break
+        builder.note_request("s1", request, "stub", tools=sent_tools)
+        second = await builder.build(_ctx(_with_arrival_run(_session(OVER)), tools=registry))
+
+        assert second.meta["byte_prefix_reused"] is True
+        assert provider.tools == [sent_tools]
+
+    async def test_an_ordinary_row_read_as_a_fold_lends_nothing(self, tmp_path: Path) -> None:
+        """The fold match needs the mid-turn mark. A plain user row whose words
+        happen to sit inside a header row is not an arrival, and accepting it
+        would rename one message's bytes as another's."""
+        from raven.agent.loop._shared import _MID_TURN_HEADER
+
+        provider = _RecordingProvider()
+        sent_tools = [{"type": "function", "function": {"name": "read_file", "parameters": {}}}]
+        registry = [*sent_tools, {"type": "function", "function": {"name": "tool_search", "parameters": {}}}]
+        builder = _builder(tmp_path, provider, tools=registry)
+        segment = await builder.build(_ctx(_session(UNDER), tools=registry))
+        request = _request(segment.history)
+        request[2] = {"role": "user", "content": f"{_MID_TURN_HEADER}\n\n{request[2]['content']}"}
+        builder.note_request("s1", request, "stub", tools=sent_tools)
+        second = await builder.build(_ctx(_session(OVER), tools=registry))
+
+        assert second.meta["byte_prefix_reused"] is False
+        assert provider.tools == [registry]
+
     async def test_the_engine_hands_the_turns_tool_list_through_to_the_summary(self, tmp_path: Path) -> None:
         """The loop reports to the engine, not to the strategy; the list has to survive that hop."""
         provider = _RecordingProvider()
@@ -692,6 +1028,85 @@ class TestReusePrefix:
 
         assert prefix.messages[1]["content"] == "the whole result the provider cached"
         assert (prefix.reused, prefix.whole) == (5, True)
+
+    def test_a_fold_whose_run_the_cut_split_lends_nothing(self) -> None:
+        """A folded run's key names only the run's first arrival, so the key
+        agrees even where the run does not.
+
+        A cut that retires through the first arrival of a run leaves the fresh
+        fold one arrival short of the recorded one. Taking the recorded bytes
+        there would carry the run's second arrival -- words outside the span
+        the summary retired -- into the request the next turn reads as the
+        account of exactly that span.
+        """
+        from raven.agent.loop._shared import _MID_TURN_HEADER
+
+        keys = (SYSTEM_KEY, session_message_key(88), USER_KEY)
+        record = RequestRecord(
+            messages=(
+                {"role": "system", "content": "S"},
+                {"role": "user", "content": f"{_MID_TURN_HEADER}\n\none more thing\n\nand another"},
+                {"role": "user", "content": "now"},
+            ),
+            keys=keys,
+        )
+        prefix = reuse_prefix(
+            keys,
+            (
+                {"role": "system", "content": "S"},
+                {"role": "user", "content": f"{_MID_TURN_HEADER}\n\none more thing"},
+                {"role": "user", "content": "now"},
+            ),
+            record,
+            folded_rows=frozenset({1}),
+        )
+
+        assert prefix.messages[1]["content"] == f"{_MID_TURN_HEADER}\n\none more thing"
+        assert (prefix.reused, prefix.whole) == (1, False)
+
+    def test_a_fold_that_matches_the_run_still_lends_its_bytes(self) -> None:
+        """The recorded fold may reach the provider wrapped for a cache
+        breakpoint. The run is what has to agree, and wrapped or plain, the
+        same words are the same run."""
+        from raven.agent.loop._shared import _MID_TURN_HEADER
+
+        keys = (SYSTEM_KEY, session_message_key(88), USER_KEY)
+        record = RequestRecord(
+            messages=(
+                {"role": "system", "content": "S"},
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": f"{_MID_TURN_HEADER}\n\none more thing",
+                            "cache_control": {"type": "ephemeral"},
+                        }
+                    ],
+                },
+                {"role": "user", "content": "now"},
+            ),
+            keys=keys,
+        )
+        prefix = reuse_prefix(
+            keys,
+            (
+                {"role": "system", "content": "S"},
+                {"role": "user", "content": f"{_MID_TURN_HEADER}\n\none more thing"},
+                {"role": "user", "content": "now"},
+            ),
+            record,
+            folded_rows=frozenset({1}),
+        )
+
+        assert prefix.messages[1]["content"] == [
+            {
+                "type": "text",
+                "text": f"{_MID_TURN_HEADER}\n\none more thing",
+                "cache_control": {"type": "ephemeral"},
+            }
+        ]
+        assert (prefix.reused, prefix.whole) == (3, True)
 
     @pytest.mark.parametrize("mark", [HISTORY_PINNED_KEY, COMPACTION_BOUNDARY_KEY])
     def test_a_private_mark_on_a_replayed_row_does_not_stop_reuse(self, mark: str) -> None:
@@ -1428,9 +1843,11 @@ class TestTheFallbacks:
         assert segment.meta["checkpoint_kind"] == "fold"
         assert provider.sent == []
 
-    async def test_shortening_a_tool_result_still_avoids_the_whole_ladder(self, tmp_path: Path) -> None:
-        """The rung order the design turns on: a turn the pruner brings back
-        under the line keeps every message and never asks a model anything."""
+    async def test_a_prompt_the_window_cannot_hold_is_pruned_and_then_summarised(self, tmp_path: Path) -> None:
+        """The rung order the design turns on: the pruner runs only when the
+        prompt cannot be sent, and it never ends the turn on its own -- the
+        summary follows it in the same turn, because a prune that crosses back
+        under the line has cost the cached prefix and bought nothing else."""
         big = ("Traceback (most recent call last):\n  File auth.ts, line 214\n" * 600)[:40_000]
         session = [{"role": "user", "content": "why is auth failing?"}]
         session += _tool_exchange("big-1", "exec", big, '{"command": "pytest -x"}')
@@ -1441,10 +1858,10 @@ class TestTheFallbacks:
         provider = _RecordingProvider()
         segment = await _builder(tmp_path, provider).build(_ctx(session))
 
-        assert segment.meta["compaction_action"] == "pass"
+        assert segment.meta["compaction_action"] == "compact"
         assert segment.meta["pruned_messages"] >= 1
-        assert provider.sent == []
-        assert len(segment.history) == len(session)
+        assert provider.sent != []
+        assert len(segment.history) < len(session)
 
     async def test_turning_the_pruner_off_does_not_turn_the_summary_off(self, tmp_path: Path) -> None:
         config = ContextConfig(

@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import json
+import sqlite3
 from pathlib import Path
 
 import pytest
 import typer
 from typer.testing import CliRunner
 
-from raven.agent.task_board import files as board_files
-from raven.agent.task_board.board import Board, TaskGroup
-from raven.agent.task_board.store import BOARD_FILENAME, save_board
+from raven.agent.task_board import store as board_store
+from raven.agent.task_board.board import Board, TaskGroup, board_to_dict
+from raven.agent.task_board.store import BOARD_DB_FILENAME, load_board, save_board
 from raven.cli import session_commands
 from raven.cli.commands import app
 from raven.cli.session_commands import (
@@ -306,18 +308,22 @@ def test_delete_by_full_key(two_sessions: list[str], patched_workspace: Path, ma
     assert not manager.exists(f"cli:{cid}")
 
 
-def test_delete_takes_the_conversations_task_board_along(
+def test_delete_removes_the_sqlite_board_and_sidecars(
     two_sessions: list[str], patched_workspace: Path, manager: SessionManager
 ) -> None:
     """The CLI deletes from a process of its own, where no host's delete observer is
     attached: it removes the board itself, or a chat that takes the key again inherits it."""
     key = f"cli:{two_sessions[0]}"
-    save_board(manager.session_dir(key), Board([TaskGroup("g_a", "Fix bug A", "", "idle", 1, 1, [])], []))
+    board_dir = manager.session_dir(key)
+    save_board(board_dir, Board([TaskGroup("g_a", "Fix bug A", "", "idle", 1, 1, [])], []))
+    for name in (f"{BOARD_DB_FILENAME}-wal", f"{BOARD_DB_FILENAME}-shm"):
+        (board_dir / name).write_bytes(b"")
 
     r = runner.invoke(session_app, ["delete", key])
 
     assert r.exit_code == 0
-    assert not (manager.session_dir(key) / BOARD_FILENAME).exists()
+    for name in (BOARD_DB_FILENAME, f"{BOARD_DB_FILENAME}-wal", f"{BOARD_DB_FILENAME}-shm"):
+        assert not (board_dir / name).exists()
 
 
 def test_delete_takes_the_board_of_a_session_a_project_run_filed(workspace: Path, patched_workspace: Path) -> None:
@@ -330,7 +336,7 @@ def test_delete_takes_the_board_of_a_session_a_project_run_filed(workspace: Path
     session.add_message("user", "hello")
     project.save(session)
     save_board(project.session_dir(key), Board([TaskGroup("g_a", "Fix bug A", "", "idle", 1, 1, [])], []))
-    board = project.session_dir(key) / BOARD_FILENAME
+    board = project.session_dir(key) / BOARD_DB_FILENAME
 
     r = runner.invoke(session_app, ["delete", key])
 
@@ -386,7 +392,7 @@ def test_fork_prints_child_id(two_sessions: list[str], patched_workspace: Path, 
     assert child.metadata["parent_session_id"] == f"cli:{cid}"
 
 
-def test_fork_copies_the_conversations_task_board(
+def test_fork_carries_the_sqlite_board(
     two_sessions: list[str], patched_workspace: Path, manager: SessionManager
 ) -> None:
     """A fork carries its parent's turns, so it carries the board their steps name, as
@@ -398,9 +404,9 @@ def test_fork_copies_the_conversations_task_board(
 
     assert r.exit_code == 0, r.stdout
     child = r.stdout.strip().splitlines()[0].strip()
-    assert (manager.session_dir(f"cli:{child}") / BOARD_FILENAME).read_bytes() == (
-        manager.session_dir(f"cli:{cid}") / BOARD_FILENAME
-    ).read_bytes()
+    child_dir = manager.session_dir(f"cli:{child}")
+    assert (child_dir / BOARD_DB_FILENAME).is_file()
+    assert board_to_dict(load_board(child_dir)) == board_to_dict(load_board(manager.session_dir(f"cli:{cid}")))
 
 
 def test_fork_that_cannot_copy_the_board_still_gives_the_child(
@@ -410,9 +416,9 @@ def test_fork_that_cannot_copy_the_board_still_gives_the_child(
     save_board(manager.session_dir(f"cli:{cid}"), Board([TaskGroup("g_a", "Fix bug A", "", "idle", 1, 1, [])], []))
 
     def refuse(*_args, **_kwargs):
-        raise OSError(28, "No space left on device")
+        raise sqlite3.OperationalError("No space left on device")
 
-    monkeypatch.setattr(board_files, "write_bytes", refuse)
+    monkeypatch.setattr(board_store, "_connect_ro", refuse)
 
     r = runner.invoke(session_app, ["fork", cid])
 
@@ -494,6 +500,93 @@ def test_export_write_failure_exits_cleanly(patched_workspace: Path, manager: Se
     r = runner.invoke(session_app, ["export", cid, "--output", str(dest)])
     assert r.exit_code != 0
     assert r.exception is None or isinstance(r.exception, SystemExit)
+
+
+# ── board export ──────────────────────────────────────────────────────
+
+
+def _save_one_group(manager: SessionManager, key: str) -> None:
+    save_board(manager.session_dir(key), Board([TaskGroup("g_a", "Fix bug A", "", "idle", 1, 1, [])], []))
+
+
+def test_board_export_prints_the_board_json(patched_workspace: Path, manager: SessionManager) -> None:
+    cid = "20990101_000000_abcdef"
+    _seed(manager, f"tui:{cid}")
+    _save_one_group(manager, f"tui:{cid}")
+
+    r = runner.invoke(app, ["sessions", "board", "export", cid])
+
+    assert r.exit_code == 0, r.output
+    assert json.loads(r.stdout)["groups"][0]["title"] == "Fix bug A"
+
+
+def test_board_export_writes_the_output_file(patched_workspace: Path, manager: SessionManager, tmp_path: Path) -> None:
+    cid = "20990101_000000_bbbbbb"
+    _seed(manager, f"cli:{cid}")
+    _save_one_group(manager, f"cli:{cid}")
+    dest = tmp_path / "nested" / "board.json"
+
+    r = runner.invoke(session_app, ["board", "export", cid, "-o", str(dest)])
+
+    assert r.exit_code == 0, r.output
+    assert json.loads(dest.read_text(encoding="utf-8"))["groups"][0]["title"] == "Fix bug A"
+    assert "Exported" in r.stdout
+    assert "groups" not in r.stdout
+
+
+def test_board_export_refuses_an_unknown_session(patched_workspace: Path) -> None:
+    r = runner.invoke(session_app, ["board", "export", "nope000"])
+    assert r.exit_code == 1
+
+
+def test_board_export_refuses_an_unknown_full_key(patched_workspace: Path) -> None:
+    """A well-formed ``channel:chat_id`` passes ``resolve_key`` unchecked; export must
+    still refuse a session that is not there instead of printing an empty board."""
+    r = runner.invoke(session_app, ["board", "export", "web:no_such_session"])
+
+    assert r.exit_code == 1
+    assert "No session matching" in r.stdout
+    assert '"groups"' not in r.stdout
+
+
+def test_board_export_refuses_an_ambiguous_id(patched_workspace: Path, manager: SessionManager) -> None:
+    cid = "20990101_000000_cccccc"
+    _seed(manager, f"cli:{cid}")
+    _seed(manager, f"tui:{cid}")
+
+    r = runner.invoke(session_app, ["board", "export", cid])
+
+    assert r.exit_code == 1
+    assert f"cli:{cid}" in r.stdout and f"tui:{cid}" in r.stdout
+
+
+def test_board_export_write_failure_exits_cleanly(
+    patched_workspace: Path, manager: SessionManager, tmp_path: Path
+) -> None:
+    cid = "20990101_000000_dddddd"
+    _seed(manager, f"cli:{cid}")
+    _save_one_group(manager, f"cli:{cid}")
+    blocker = tmp_path / "blocker"
+    blocker.write_text("x")
+
+    r = runner.invoke(session_app, ["board", "export", cid, "--output", str(blocker / "board.json")])
+
+    assert r.exit_code == 1
+    assert r.exception is None or isinstance(r.exception, SystemExit)
+
+
+def test_board_export_read_failure_exits_cleanly(patched_workspace: Path, manager: SessionManager) -> None:
+    cid = "20990101_000000_eeeeee"
+    _seed(manager, f"cli:{cid}")
+    session_dir = manager.session_dir(f"cli:{cid}")
+    session_dir.mkdir(parents=True, exist_ok=True)
+    (session_dir / BOARD_DB_FILENAME).write_bytes(b"corrupt")
+
+    r = runner.invoke(session_app, ["board", "export", cid])
+
+    assert r.exit_code == 1
+    assert r.exception is None or isinstance(r.exception, SystemExit)
+    assert "Failed to read board" in r.output
 
 
 # ── create/delete roundtrip ───────────────────────────────────────────

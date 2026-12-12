@@ -441,7 +441,7 @@ describe('the model menu re-read', () => {
       return { ok: true, detail: '', models: [fresh], effortChoices: [freshEffort] }
     })
     const target = row({
-      model_choices: [{ value: 'old', name: 'old', group: 'Mirasim' }],
+      model_choices: [{ value: 'old', name: 'old', group: 'Mira' }],
       effort_choices: [{ value: 'low', name: 'Low' }],
     })
     rows[0] = target
@@ -449,7 +449,7 @@ describe('the model menu re-read', () => {
 
     const running = store.refreshMenus(target)
     expect(store.get().menusBusy).toEqual(['claude_code'])
-    expect(store.get().rows[0]!.model_choices).toEqual([{ value: 'old', name: 'old', group: 'Mirasim' }])
+    expect(store.get().rows[0]!.model_choices).toEqual([{ value: 'old', name: 'old', group: 'Mira' }])
     expect(store.get().rows[0]!.effort_choices).toEqual([{ value: 'low', name: 'Low' }])
     expect(store.get().epoch).toBe(7)
 
@@ -466,7 +466,7 @@ describe('the model menu re-read', () => {
   })
 
   it('keeps the menu a failed read kept, and why', async () => {
-    const old = [{ value: 'old', name: 'old', group: 'Mirasim' }]
+    const old = [{ value: 'old', name: 'old', group: 'Mira' }]
     const { rows } = readeable(async () => ({
       ok: false,
       detail: 'the host is down',
@@ -485,7 +485,7 @@ describe('the model menu re-read', () => {
   })
 
   it('a refused call is a state on the row, not a toast', async () => {
-    const old = [{ value: 'old', name: 'old', group: 'Mirasim' }]
+    const old = [{ value: 'old', name: 'old', group: 'Mira' }]
     const { rows } = readeable(async () => {
       throw { data: { detail: 'it never answered' } }
     })
@@ -541,7 +541,7 @@ describe('the model menu re-read', () => {
      open on, with no note and nothing to re-apply it. */
   it('keeps the menu it just read when a listing that started earlier lands', async () => {
     const fresh = { value: 'profile:x', name: 'own key', group: 'Own key' }
-    const stale = { value: 'old', name: 'old', group: 'Mirasim' }
+    const stale = { value: 'old', name: 'old', group: 'Mira' }
     let releaseLoad: () => void = () => {}
     const gate = new Promise<void>((resolve) => { releaseLoad = resolve })
     const rows = [row({ model_choices: [stale] }), row({ name: 'codex' })]

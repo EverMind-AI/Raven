@@ -104,8 +104,8 @@ describe('the page root', () => {
   /* Shared ground: the detail-drawer openers append their own host under
      #dBody, the settings island portals its nav into #snavList and roots its
      panels in #spanels, each module page's body is the root of its own island,
-     and the two sections another domain fills are rooted in a box of their
-     own beside #spanels. React owning any of those child lists would tear down
+     and the one section another domain fills is rooted in a box of its own
+     beside #spanels. React owning any of those child lists would tear down
      what the other side put there. */
   it('hands the shared grounds over empty', () => {
     render()
@@ -186,7 +186,8 @@ describe('the page root once a language is applied', () => {
     expect(document.getElementById('railShow')!.getAttribute('aria-label')).toBe(t('gui.expand_rail'))
     expect(document.getElementById('wsGrip')!.getAttribute('title')).toBe(t('gui.resize_ws'))
     expect(document.getElementById('detail')!.getAttribute('aria-label')).toBe(t('gui.cap_detail'))
-    expect(document.getElementById('setModal')!.getAttribute('aria-label')).toBe(t('gui.page.set'))
+    const settingsHeading = document.getElementById('setModal')!.getAttribute('aria-labelledby')!
+    expect(document.getElementById(settingsHeading)!.textContent).toBe(t('gui.page.set'))
     expect((document.getElementById('sfind') as HTMLInputElement).placeholder).toBe(t('gui.search_sessions'))
     expect(document.getElementById('cfNo')!.textContent).toBe(t('gui.cancel'))
   })

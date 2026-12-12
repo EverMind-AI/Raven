@@ -112,12 +112,27 @@ export type TaskKind = 'spawn' | 'dag';
  * via the `definition` "TaskStatus".
  */
 export type TaskStatus = 'running' | 'completed' | 'failed' | 'interrupted' | 'cancelled';
+/**
+ * Clients that declare task-board-delta-v1 in system.hello receive a delta. Other callers receive the full board.
+ *
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "TasksSetGroupStatusResult".
+ */
+export type TasksSetGroupStatusResult = TasksBoardDelta | TasksBoardSnapshot;
+/**
+ * Clients that declare task-board-delta-v1 in system.hello receive a delta. Other callers receive the full board.
+ *
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "TasksIgnoreQuestionResult".
+ */
+export type TasksIgnoreQuestionResult = TasksBoardDelta | TasksBoardSnapshot;
 
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
  * via the `definition` "BrowserTab".
  */
 export interface BrowserTab {
+  id?: number;
   index: number;
   url: string;
   title: string;
@@ -260,7 +275,7 @@ export interface SessionUsage {
    */
   context_estimated?: boolean;
   /**
-   * The window divided: tokens by part, keyed system / tools / conversation / files / memory / skills, as the last measured turn recorded them. Absent when that turn measured none, or the conversation predates the record.
+   * The window divided: tokens by part, keyed system / reasoning / tools / tool_calls / conversation / files / memory / skills, as the last measured turn recorded them. The tools key is the tool prompt, the schemas sent beside the messages, and the card groups it with tool_calls under a Tools total whose value is their sum. The reasoning is the model's own thinking, cut out of the conversation. Absent when that turn measured none, or the conversation predates the record.
    */
   context_parts?: {
     [k: string]: number;
@@ -1024,6 +1039,28 @@ export interface SessionListItem {
   };
 }
 /**
+ * One stored message a session.search query matched.
+ *
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "SessionSearchHit".
+ */
+export interface SessionSearchHit {
+  session_id: string;
+  /**
+   * 0-based index into the messages session.resume returns.
+   */
+  message_index: number;
+  role: string;
+  /**
+   * Stored timestamp of the message, when it carries one.
+   */
+  at?: string;
+  /**
+   * Snippet around the first match in that message.
+   */
+  text: string;
+}
+/**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
  * via the `definition` "SessionMessage".
  */
@@ -1068,6 +1105,15 @@ export interface McpToolInfo {
   parameters: {
     [k: string]: JsonValue;
   };
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "SkillListRow".
+ */
+export interface SkillListRow {
+  name: string;
+  source: string;
+  blocked: boolean;
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
@@ -1573,7 +1619,7 @@ export interface TurnUsage {
   context_max?: number;
   context_percent?: number;
   /**
-   * The window divided: tokens by part, keyed system / tools / conversation / files / memory / skills. Absent when no breakdown was measured for this turn.
+   * The window divided: tokens by part, keyed system / reasoning / tools / tool_calls / conversation / files / memory / skills. The tools key is the tool prompt, the schemas sent beside the messages, and the card groups it with tool_calls under a Tools total whose value is their sum. The reasoning is the model's own thinking, cut out of the conversation. Absent when no breakdown was measured for this turn.
    */
   context_parts?: {
     [k: string]: number;
@@ -2026,7 +2072,7 @@ export interface TurnUsage1 {
   context_max?: number;
   context_percent?: number;
   /**
-   * The window divided: tokens by part, keyed system / tools / conversation / files / memory / skills. Absent when no breakdown was measured for this turn.
+   * The window divided: tokens by part, keyed system / reasoning / tools / tool_calls / conversation / files / memory / skills. The tools key is the tool prompt, the schemas sent beside the messages, and the card groups it with tool_calls under a Tools total whose value is their sum. The reasoning is the model's own thinking, cut out of the conversation. Absent when no breakdown was measured for this turn.
    */
   context_parts?: {
     [k: string]: number;
@@ -2563,39 +2609,49 @@ export interface MediaEvent {
   };
 }
 /**
- * A session's Task Board after a write -- the post-turn update or the reader's own action. Not replayed: a client that reconnects reads tasks.board.
+ * One Task Board write. Clients that declare task-board-delta-v1 in system.hello receive a delta. Other subscribers receive the full board.
  *
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
  * via the `definition` "TasksBoardUpdatedEvent".
  */
 export interface TasksBoardUpdatedEvent {
   type: 'tasks.board_updated';
-  payload: TasksBoardUpdatedPayload;
+  payload: TasksBoardDelta | TasksBoardUpdatedSnapshot;
 }
 /**
- * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
- * via the `definition` "TasksBoardUpdatedPayload".
- */
-export interface TasksBoardUpdatedPayload {
-  session_key: string;
-  board: TaskBoard;
-  /**
-   * Each run that continued a placed run without a tool call of its own (a replan's successor, a later stint round), mapped to the placed run it descends from.
-   */
-  lineage: {
-    [k: string]: string;
-  };
-}
-/**
- * One host session's Task Board: its Task Groups and any dispatch still waiting for a place.
+ * One write's delta: the groups it changed, at the board state its change_seq names.
  *
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
- * via the `definition` "TaskBoard".
+ * via the `definition` "TasksBoardDelta".
  */
-export interface TaskBoard {
-  version: number;
-  groups: TaskGroup[];
-  unassigned: PendingDispatch[];
+export interface TasksBoardDelta {
+  session_key: string;
+  /**
+   * The board state this delta leaves.
+   */
+  change_seq: number;
+  /**
+   * The SQLite database identity; a delta for a different database requires a whole read.
+   */
+  board_epoch?: string;
+  /**
+   * The groups the write touched, whole.
+   */
+  upserted_groups: TaskGroup[];
+  /**
+   * The ids the write removed from the board.
+   */
+  removed_groups: string[];
+  /**
+   * The pending dispatches; present only when the write changed them.
+   */
+  unassigned?: PendingDispatch[];
+  /**
+   * Each run that continued a placed run, mapped to the run it descends from; present only when the write could change it.
+   */
+  lineage?: {
+    [k: string]: string;
+  };
 }
 /**
  * One matter a session is pushing, spanning any number of turns, with its Progress Steps in time order. summary says where the matter stands; any turn may rewrite it.
@@ -2649,6 +2705,28 @@ export interface PendingDispatch {
   summary: string;
   turn_at: string;
   turn_id?: string | null;
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "TasksBoardUpdatedSnapshot".
+ */
+export interface TasksBoardUpdatedSnapshot {
+  board: TaskBoard;
+  lineage: {
+    [k: string]: string;
+  };
+  session_key: string;
+}
+/**
+ * One host session's Task Board: its Task Groups and any dispatch still waiting for a place.
+ *
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "TaskBoard".
+ */
+export interface TaskBoard {
+  version: number;
+  groups: TaskGroup[];
+  unassigned: PendingDispatch[];
 }
 /**
  * A session's Task Board update started or ended. Not replayed: a client that connects mid-update reads tasks.board.
@@ -3775,6 +3853,16 @@ export interface TaskBoardCard {
   sub_agents: number;
 }
 /**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "TasksBoardSnapshot".
+ */
+export interface TasksBoardSnapshot {
+  board: TaskBoard;
+  lineage: {
+    [k: string]: string;
+  };
+}
+/**
  * One MCP server an Agent Plugin package declares.
  *
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
@@ -3868,6 +3956,39 @@ export interface SessionListParams {
  */
 export interface SessionListResult {
   sessions: SessionListItem[];
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "SessionSearchParams".
+ */
+export interface SessionSearchParams {
+  /**
+   * Text to find in stored user and assistant messages; matched case-insensitively.
+   */
+  query: string;
+  /**
+   * Max hits to return; default 20.
+   */
+  limit?: number;
+  /**
+   * Max hits from one session; default 5.
+   */
+  per_session?: number;
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "SessionSearchResult".
+ */
+export interface SessionSearchResult {
+  hits: SessionSearchHit[];
+  /**
+   * How many sessions were read before the scan stopped.
+   */
+  scanned: number;
+  /**
+   * True when the hit cap ended the scan; more matches may exist.
+   */
+  truncated: boolean;
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
@@ -4353,6 +4474,12 @@ export interface ModelOptionsResult {
   model: string;
   provider: string;
   providers: ModelOptionProvider[];
+  /**
+   * Latest successful device sign-in attempt by provider slug.
+   */
+  oauth_completed_attempts?: {
+    [k: string]: string;
+  };
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
@@ -4564,6 +4691,10 @@ export interface ModelOauthLoginResult {
    * Seconds the code stays valid; the gateway polls until then.
    */
   expires_in: number;
+  /**
+   * Appears in oauth_completed_attempts once sign-in succeeds.
+   */
+  attempt_id?: string | null;
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
@@ -6818,23 +6949,23 @@ export interface MemoryStatsResult {
    */
   note?: string | null;
   /**
-   * memory.backend as the file names it at read time; null when backend-driven memory is off. The section marks this name's segment as the selected one.
+   * memory.backend as the file names it at read time; null when backend-driven memory is off. The Memory page marks this name's segment as the selected one.
    */
   backend?: string | null;
   /**
-   * The EverOS backends this install can select: the plugin is importable and not in plugins.disabled, in a stable order -- 'everos' for the local server, 'everos-cloud' for the hosted one. The section draws one segment per name, disabled for the names this list omits.
+   * The EverOS backends this install can select: the plugin is importable and not in plugins.disabled, in a stable order -- 'everos' for the local server, 'everos-cloud' for the hosted one. The Memory page draws one segment per name, disabled for the names this list omits.
    */
   available_backends?: string[];
   /**
-   * Whether the hosted backend has an API key on file (or in EVEROS_CLOUD_API_KEY). The memory section draws its key-entry panel in place of the store when the cloud backend is selected and this is false.
+   * Whether the hosted backend has an API key on file (or in EVEROS_CLOUD_API_KEY). The Memory page draws its key-entry panel in place of the store when the cloud backend is selected and this is false.
    */
   cloud_key_set?: boolean;
   /**
-   * Whether the local EverOS server answers where the local backend reads. The section draws its start panel when the local backend is selected and this is false.
+   * Whether the local EverOS server answers where the local backend reads. The Memory page draws its start panel when the local backend is selected and this is false.
    */
   local_running?: boolean;
   /**
-   * Whether the plugin starts the local EverOS server when it is not running: false for a root the user manages, which Raven reads and never starts. The section offers no Start button there, only the step that is the user's own.
+   * Whether the plugin starts the local EverOS server when it is not running: false for a root the user manages, which Raven reads and never starts. The Memory page offers no Start button there, only the step that is the user's own.
    */
   local_startable?: boolean;
 }
@@ -7675,7 +7806,7 @@ export interface SessionUsageResult {
    */
   context_estimated: boolean;
   /**
-   * The window divided: tokens by part, keyed system / tools / conversation / files / memory / skills, as the last measured turn recorded them. Absent when that turn measured none, or the conversation predates the record.
+   * The window divided: tokens by part, keyed system / reasoning / tools / tool_calls / conversation / files / memory / skills, as the last measured turn recorded them. The tools key is the tool prompt, the schemas sent beside the messages, and the card groups it with tool_calls under a Tools total whose value is their sum. The reasoning is the model's own thinking, cut out of the conversation. Absent when that turn measured none, or the conversation predates the record.
    */
   context_parts?: {
     [k: string]: number;
@@ -8689,6 +8820,10 @@ export interface SkillsManageParams {
    * `project_list` / `inspect` / `open`: project directory to discover `.agents/skills` from.
    */
   project_dir?: string | null;
+  /**
+   * `list`: also return `rows`, the per-skill block state; without it the answer stays inside the previously published shape.
+   */
+  include_rows?: boolean;
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
@@ -8696,10 +8831,16 @@ export interface SkillsManageParams {
  */
 export interface SkillsManageResult {
   /**
-   * `list`: names grouped by source.
+   * `list`: skill names grouped by source; the only `list` field unless the request passes `include_rows`.
    */
   skills?: {
     [k: string]: string[];
+  };
+  /**
+   * `list`: rows with name, source and blocked status grouped by source; sent only when the request passes `include_rows`.
+   */
+  rows?: {
+    [k: string]: SkillListRow[];
   };
   /**
    * `inspect`: one skill's metadata (name, description, category, path, body, files, always, hub, hub_id, install), {} when unknown.
@@ -8837,6 +8978,14 @@ export interface TasksBoardParams {
 export interface TasksBoardResult {
   board: TaskBoard;
   /**
+   * The board state this answer describes; 0 when no board has been written.
+   */
+  change_seq?: number;
+  /**
+   * The SQLite database identity, omitted for a board without one.
+   */
+  board_epoch?: string;
+  /**
    * Each run that continued a placed run without a tool call of its own (a replan's successor, a later stint round), mapped to the placed run it descends from.
    */
   lineage: {
@@ -8877,19 +9026,6 @@ export interface TasksSetGroupStatusParams {
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
- * via the `definition` "TasksSetGroupStatusResult".
- */
-export interface TasksSetGroupStatusResult {
-  board: TaskBoard;
-  /**
-   * Each run that continued a placed run without a tool call of its own (a replan's successor, a later stint round), mapped to the placed run it descends from.
-   */
-  lineage: {
-    [k: string]: string;
-  };
-}
-/**
- * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
  * via the `definition` "TasksIgnoreQuestionParams".
  */
 export interface TasksIgnoreQuestionParams {
@@ -8897,19 +9033,6 @@ export interface TasksIgnoreQuestionParams {
   group_id: string;
   step_id: string;
   question: string;
-}
-/**
- * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
- * via the `definition` "TasksIgnoreQuestionResult".
- */
-export interface TasksIgnoreQuestionResult {
-  board: TaskBoard;
-  /**
-   * Each run that continued a placed run without a tool call of its own (a replan's successor, a later stint round), mapped to the placed run it descends from.
-   */
-  lineage: {
-    [k: string]: string;
-  };
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema

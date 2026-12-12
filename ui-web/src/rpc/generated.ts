@@ -3,7 +3,7 @@
 // Source of truth: rpc-schema/openrpc.json (OpenRPC 1.2.6).
 // Drift check: `npm run gen:check` (CI runs this; a stale file fails the build).
 //
-// 263 methods, 154 component schemas.
+// 264 methods, 158 component schemas.
 
 /* eslint-disable */
 /**
@@ -84,8 +84,17 @@ export type TaskKind = 'spawn' | 'dag';
  * A task's state, derived from its nodes' recorded states, first rule that matches: a run superseded by a replan that started is cancelled (one that did not start is failed); any failed node -> failed; any interrupted -> interrupted; any pending/running/exception -> running; any cancelled or skipped -> cancelled; else completed. A spawn is its one node's state. A node a branch left out (not_executed) sits on none of these rungs: an unselected branch does not stop a run.
  */
 export type TaskStatus = 'running' | 'completed' | 'failed' | 'interrupted' | 'cancelled';
+/**
+ * Clients that declare task-board-delta-v1 in system.hello receive a delta. Other callers receive the full board.
+ */
+export type TasksSetGroupStatusResult = TasksBoardDelta | TasksBoardSnapshot;
+/**
+ * Clients that declare task-board-delta-v1 in system.hello receive a delta. Other callers receive the full board.
+ */
+export type TasksIgnoreQuestionResult = TasksBoardDelta | TasksBoardSnapshot;
 
 export interface BrowserTab {
+  id?: number;
   index: number;
   url: string;
   title: string;
@@ -211,7 +220,7 @@ export interface SessionUsage {
    */
   context_estimated?: boolean;
   /**
-   * The window divided: tokens by part, keyed system / tools / conversation / files / memory / skills, as the last measured turn recorded them. Absent when that turn measured none, or the conversation predates the record.
+   * The window divided: tokens by part, keyed system / reasoning / tools / tool_calls / conversation / files / memory / skills, as the last measured turn recorded them. The tools key is the tool prompt, the schemas sent beside the messages, and the card groups it with tool_calls under a Tools total whose value is their sum. The reasoning is the model's own thinking, cut out of the conversation. Absent when that turn measured none, or the conversation predates the record.
    */
   context_parts?: {
     [k: string]: number;
@@ -849,6 +858,25 @@ export interface SessionListItem {
     source_name: string;
   };
 }
+/**
+ * One stored message a session.search query matched.
+ */
+export interface SessionSearchHit {
+  session_id: string;
+  /**
+   * 0-based index into the messages session.resume returns.
+   */
+  message_index: number;
+  role: string;
+  /**
+   * Stored timestamp of the message, when it carries one.
+   */
+  at?: string;
+  /**
+   * Snippet around the first match in that message.
+   */
+  text: string;
+}
 export interface SessionMessage {
   /**
    * 0-based position within session.messages.
@@ -882,6 +910,11 @@ export interface McpToolInfo {
   parameters: {
     [k: string]: JsonValue;
   };
+}
+export interface SkillListRow {
+  name: string;
+  source: string;
+  blocked: boolean;
 }
 export interface SkillInfo {
   name: string;
@@ -1349,7 +1382,7 @@ export interface TurnUsage {
   context_max?: number;
   context_percent?: number;
   /**
-   * The window divided: tokens by part, keyed system / tools / conversation / files / memory / skills. Absent when no breakdown was measured for this turn.
+   * The window divided: tokens by part, keyed system / reasoning / tools / tool_calls / conversation / files / memory / skills. The tools key is the tool prompt, the schemas sent beside the messages, and the card groups it with tool_calls under a Tools total whose value is their sum. The reasoning is the model's own thinking, cut out of the conversation. Absent when no breakdown was measured for this turn.
    */
   context_parts?: {
     [k: string]: number;
@@ -1669,7 +1702,7 @@ export interface TurnUsage1 {
   context_max?: number;
   context_percent?: number;
   /**
-   * The window divided: tokens by part, keyed system / tools / conversation / files / memory / skills. Absent when no breakdown was measured for this turn.
+   * The window divided: tokens by part, keyed system / reasoning / tools / tool_calls / conversation / files / memory / skills. The tools key is the tool prompt, the schemas sent beside the messages, and the card groups it with tool_calls under a Tools total whose value is their sum. The reasoning is the model's own thinking, cut out of the conversation. Absent when no breakdown was measured for this turn.
    */
   context_parts?: {
     [k: string]: number;
@@ -2154,29 +2187,43 @@ export interface MediaEvent {
   };
 }
 /**
- * A session's Task Board after a write -- the post-turn update or the reader's own action. Not replayed: a client that reconnects reads tasks.board.
+ * One Task Board write. Clients that declare task-board-delta-v1 in system.hello receive a delta. Other subscribers receive the full board.
  */
 export interface TasksBoardUpdatedEvent {
   type: 'tasks.board_updated';
-  payload: TasksBoardUpdatedPayload;
-}
-export interface TasksBoardUpdatedPayload {
-  session_key: string;
-  board: TaskBoard;
-  /**
-   * Each run that continued a placed run without a tool call of its own (a replan's successor, a later stint round), mapped to the placed run it descends from.
-   */
-  lineage: {
-    [k: string]: string;
-  };
+  payload: TasksBoardDelta | TasksBoardUpdatedSnapshot;
 }
 /**
- * One host session's Task Board: its Task Groups and any dispatch still waiting for a place.
+ * One write's delta: the groups it changed, at the board state its change_seq names.
  */
-export interface TaskBoard {
-  version: number;
-  groups: TaskGroup[];
-  unassigned: PendingDispatch[];
+export interface TasksBoardDelta {
+  session_key: string;
+  /**
+   * The board state this delta leaves.
+   */
+  change_seq: number;
+  /**
+   * The SQLite database identity; a delta for a different database requires a whole read.
+   */
+  board_epoch?: string;
+  /**
+   * The groups the write touched, whole.
+   */
+  upserted_groups: TaskGroup[];
+  /**
+   * The ids the write removed from the board.
+   */
+  removed_groups: string[];
+  /**
+   * The pending dispatches; present only when the write changed them.
+   */
+  unassigned?: PendingDispatch[];
+  /**
+   * Each run that continued a placed run, mapped to the run it descends from; present only when the write could change it.
+   */
+  lineage?: {
+    [k: string]: string;
+  };
 }
 /**
  * One matter a session is pushing, spanning any number of turns, with its Progress Steps in time order. summary says where the matter stands; any turn may rewrite it.
@@ -2218,6 +2265,21 @@ export interface PendingDispatch {
   summary: string;
   turn_at: string;
   turn_id?: string | null;
+}
+export interface TasksBoardUpdatedSnapshot {
+  board: TaskBoard;
+  lineage: {
+    [k: string]: string;
+  };
+  session_key: string;
+}
+/**
+ * One host session's Task Board: its Task Groups and any dispatch still waiting for a place.
+ */
+export interface TaskBoard {
+  version: number;
+  groups: TaskGroup[];
+  unassigned: PendingDispatch[];
 }
 /**
  * A session's Task Board update started or ended. Not replayed: a client that connects mid-update reads tasks.board.
@@ -3169,6 +3231,12 @@ export interface TaskBoardCard {
   events: number;
   sub_agents: number;
 }
+export interface TasksBoardSnapshot {
+  board: TaskBoard;
+  lineage: {
+    [k: string]: string;
+  };
+}
 /**
  * One MCP server an Agent Plugin package declares.
  */
@@ -3241,6 +3309,31 @@ export interface SessionListParams {
 }
 export interface SessionListResult {
   sessions: SessionListItem[];
+}
+export interface SessionSearchParams {
+  /**
+   * Text to find in stored user and assistant messages; matched case-insensitively.
+   */
+  query: string;
+  /**
+   * Max hits to return; default 20.
+   */
+  limit?: number;
+  /**
+   * Max hits from one session; default 5.
+   */
+  per_session?: number;
+}
+export interface SessionSearchResult {
+  hits: SessionSearchHit[];
+  /**
+   * How many sessions were read before the scan stopped.
+   */
+  scanned: number;
+  /**
+   * True when the hit cap ended the scan; more matches may exist.
+   */
+  truncated: boolean;
 }
 export interface SessionGetParams {
   session_key: string;
@@ -3543,6 +3636,12 @@ export interface ModelOptionsResult {
   model: string;
   provider: string;
   providers: ModelOptionProvider[];
+  /**
+   * Latest successful device sign-in attempt by provider slug.
+   */
+  oauth_completed_attempts?: {
+    [k: string]: string;
+  };
 }
 export interface ModelSetProtocolParams {
   slug: string;
@@ -3674,6 +3773,10 @@ export interface ModelOauthLoginResult {
    * Seconds the code stays valid; the gateway polls until then.
    */
   expires_in: number;
+  /**
+   * Appears in oauth_completed_attempts once sign-in succeeds.
+   */
+  attempt_id?: string | null;
 }
 export interface ModelRemoveModelParams {
   slug: string;
@@ -5295,23 +5398,23 @@ export interface MemoryStatsResult {
    */
   note?: string | null;
   /**
-   * memory.backend as the file names it at read time; null when backend-driven memory is off. The section marks this name's segment as the selected one.
+   * memory.backend as the file names it at read time; null when backend-driven memory is off. The Memory page marks this name's segment as the selected one.
    */
   backend?: string | null;
   /**
-   * The EverOS backends this install can select: the plugin is importable and not in plugins.disabled, in a stable order -- 'everos' for the local server, 'everos-cloud' for the hosted one. The section draws one segment per name, disabled for the names this list omits.
+   * The EverOS backends this install can select: the plugin is importable and not in plugins.disabled, in a stable order -- 'everos' for the local server, 'everos-cloud' for the hosted one. The Memory page draws one segment per name, disabled for the names this list omits.
    */
   available_backends?: string[];
   /**
-   * Whether the hosted backend has an API key on file (or in EVEROS_CLOUD_API_KEY). The memory section draws its key-entry panel in place of the store when the cloud backend is selected and this is false.
+   * Whether the hosted backend has an API key on file (or in EVEROS_CLOUD_API_KEY). The Memory page draws its key-entry panel in place of the store when the cloud backend is selected and this is false.
    */
   cloud_key_set?: boolean;
   /**
-   * Whether the local EverOS server answers where the local backend reads. The section draws its start panel when the local backend is selected and this is false.
+   * Whether the local EverOS server answers where the local backend reads. The Memory page draws its start panel when the local backend is selected and this is false.
    */
   local_running?: boolean;
   /**
-   * Whether the plugin starts the local EverOS server when it is not running: false for a root the user manages, which Raven reads and never starts. The section offers no Start button there, only the step that is the user's own.
+   * Whether the plugin starts the local EverOS server when it is not running: false for a root the user manages, which Raven reads and never starts. The Memory page offers no Start button there, only the step that is the user's own.
    */
   local_startable?: boolean;
 }
@@ -5930,7 +6033,7 @@ export interface SessionUsageResult {
    */
   context_estimated: boolean;
   /**
-   * The window divided: tokens by part, keyed system / tools / conversation / files / memory / skills, as the last measured turn recorded them. Absent when that turn measured none, or the conversation predates the record.
+   * The window divided: tokens by part, keyed system / reasoning / tools / tool_calls / conversation / files / memory / skills, as the last measured turn recorded them. The tools key is the tool prompt, the schemas sent beside the messages, and the card groups it with tool_calls under a Tools total whose value is their sum. The reasoning is the model's own thinking, cut out of the conversation. Absent when that turn measured none, or the conversation predates the record.
    */
   context_parts?: {
     [k: string]: number;
@@ -6640,13 +6743,23 @@ export interface SkillsManageParams {
    * `project_list` / `inspect` / `open`: project directory to discover `.agents/skills` from.
    */
   project_dir?: string | null;
+  /**
+   * `list`: also return `rows`, the per-skill block state; without it the answer stays inside the previously published shape.
+   */
+  include_rows?: boolean;
 }
 export interface SkillsManageResult {
   /**
-   * `list`: names grouped by source.
+   * `list`: skill names grouped by source; the only `list` field unless the request passes `include_rows`.
    */
   skills?: {
     [k: string]: string[];
+  };
+  /**
+   * `list`: rows with name, source and blocked status grouped by source; sent only when the request passes `include_rows`.
+   */
+  rows?: {
+    [k: string]: SkillListRow[];
   };
   /**
    * `inspect`: one skill's metadata (name, description, category, path, body, files, always, hub, hub_id, install), {} when unknown.
@@ -6744,6 +6857,14 @@ export interface TasksBoardParams {
 export interface TasksBoardResult {
   board: TaskBoard;
   /**
+   * The board state this answer describes; 0 when no board has been written.
+   */
+  change_seq?: number;
+  /**
+   * The SQLite database identity, omitted for a board without one.
+   */
+  board_epoch?: string;
+  /**
    * Each run that continued a placed run without a tool call of its own (a replan's successor, a later stint round), mapped to the placed run it descends from.
    */
   lineage: {
@@ -6770,29 +6891,11 @@ export interface TasksSetGroupStatusParams {
   group_id: string;
   status: 'completed' | 'idle';
 }
-export interface TasksSetGroupStatusResult {
-  board: TaskBoard;
-  /**
-   * Each run that continued a placed run without a tool call of its own (a replan's successor, a later stint round), mapped to the placed run it descends from.
-   */
-  lineage: {
-    [k: string]: string;
-  };
-}
 export interface TasksIgnoreQuestionParams {
   session_key: string;
   group_id: string;
   step_id: string;
   question: string;
-}
-export interface TasksIgnoreQuestionResult {
-  board: TaskBoard;
-  /**
-   * Each run that continued a placed run without a tool call of its own (a replan's successor, a later stint round), mapped to the placed run it descends from.
-   */
-  lineage: {
-    [k: string]: string;
-  };
 }
 export interface ImportScanParams {}
 export interface ImportScanResult {
@@ -7219,6 +7322,7 @@ export interface ImportedUploadResult {
 /** Every method the contract declares, mapped to its params and result. */
 export interface RpcMethods {
   'session.list': { params: SessionListParams; result: SessionListResult };
+  'session.search': { params: SessionSearchParams; result: SessionSearchResult };
   'session.get': { params: SessionGetParams; result: SessionGetResult };
   'session.create': { params: SessionCreateParams; result: SessionCreateResult };
   'session.resume': { params: SessionResumeParams; result: SessionResumeResult };
@@ -7672,6 +7776,7 @@ export const RPC_METHODS = [
   "session.pin",
   "session.resume",
   "session.save",
+  "session.search",
   "session.set_effort",
   "session.set_harness",
   "session.set_knowledge",

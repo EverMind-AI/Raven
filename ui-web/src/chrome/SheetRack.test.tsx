@@ -169,14 +169,18 @@ describe('the sheet rack', () => {
      question would spring open every time the reader came back to it. */
   it('comes back folded when that is how the reader left it', () => {
     clarifyOpen({ question: 'q', choices: ['one'], request_id: 'q1' }, () => {})
+    const body = (): Element => rack().querySelector('.cp-fold > div')!
+    expect(body().hasAttribute('inert')).toBe(false)
     rack().querySelector<HTMLElement>('.hd .ic')!.click()
     expect((rack().firstElementChild as HTMLElement).dataset.fold).toBe('true')
+    expect(body().hasAttribute('inert'), 'the folded body leaves the tab order').toBe(true)
 
     setCurrent('b')
     sync()
     setCurrent('a')
     sync()
     expect((rack().firstElementChild as HTMLElement).dataset.fold).toBe('true')
+    expect(body().hasAttribute('inert')).toBe(true)
     expect(rack().querySelector<HTMLElement>('.hd .ic')!.dataset.tip).toBe('gui.clarify.unfold')
   })
 

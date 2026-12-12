@@ -6,7 +6,14 @@
  * ui-web/build.py (features/extAgents/styles.css says how). The colour tokens
  * are the page's own; the two the prototype added are scoped to the panel.
  */
-.settings-panel { --stage: #eceae4; --disp: var(--sans); }
+.settings-panel { --stage: #eceae4; --disp: var(--sans);
+  /* The panel is remounted by its epoch key on every section change, so each
+     arrival is a new element and the entrance plays once on insert. 8px of
+     travel, no squash: a tab panel carries content rather than opening from a
+     trigger. */
+  animation: settings-panel-in var(--enter) var(--ease-out) both; }
+@keyframes settings-panel-in { from { opacity: 0; transform: translateY(8px); } }
+@media (prefers-reduced-motion: reduce) { .settings-panel { animation: none; } }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .settings-panel { --stage: #181818; } }
 :root[data-theme="dark"] .settings-panel { --stage: #181818; }
 
@@ -58,14 +65,55 @@ h1 {font-size:34px; font-weight:700; letter-spacing:-.02em; margin:8px 0 8px}
    the rail with a gold edge down its left, rather than an inverted block --
    on a warm ground an inversion reads as a hole, and a sheet reads as the
    page you are looking at. */
-.settings-nitem {display:flex; align-items:center; gap:8px; width:100%; height:32px; text-align:left; font:inherit; font-size:14px;
-  background:none; border:0; color:var(--set-muted); padding:0 8px; border-radius:8px; cursor:pointer; position:relative}
-.settings-nitem:hover {background:var(--set-paper-2); color:var(--set-ink)}
-.settings-nitem[aria-current="true"] {background:var(--set-paper-2); color:var(--set-ink); font-weight:500;
-  box-shadow:inset 0 0 0 1px var(--set-rule), inset 3px 0 0 var(--focus-warm)}
+.settings-nav-toggle {display:none}
+.settings-nav-items {display:grid; gap:10px; align-content:start}
+.settings-nav-find {
+  display:flex; align-items:center; gap:7px; min-width:0; padding:0 9px; min-height:32px;
+  background:var(--set-paper-2); border:1px solid var(--set-control); border-radius:8px;
+  color:var(--set-muted)
+}
+.settings-nav-find:focus-within {outline:2px solid var(--set-accent); outline-offset:-1px}
+.settings-nav-find svg {width:14px; height:14px; flex:none}
+.settings-nav-find input[type="search"] {
+  flex:1; min-width:0; padding:0; background:transparent; border:0; outline:0;
+  font:inherit; font-size:13px; color:var(--set-ink)
+}
+.settings-nav-find input::placeholder {color:var(--set-faint)}
+.settings-nav-group {display:grid; gap:2px; min-width:0}
+.settings-nav-heading {
+  padding:4px 10px; color:var(--set-faint); font-size:11px; font-weight:600;
+  letter-spacing:.06em; text-transform:uppercase
+}
+.settings-nav-empty {padding:4px 10px; color:var(--set-muted); font-size:13px}
+@media (max-width: 900px) {
+  .settings-nav-toggle {
+    display:flex; align-items:center; gap:8px; width:100%; min-height:44px; padding:7px 11px;
+    border:1px solid var(--set-rule); border-radius:var(--ctl-r); background:var(--set-paper-2);
+    color:var(--set-ink); font:inherit; font-size:14px; text-align:left
+  }
+  .settings-nav-toggle span:nth-child(2) {margin-inline-start:auto; color:var(--set-muted)}
+  .settings-nav-toggle svg {flex:none}
+  .settings-nav-toggle[aria-expanded="true"] svg {transform:rotate(180deg)}
+  .settings-nav-items {margin-top:8px}
+  .settings-nav-items[data-expanded="false"] {display:none}
+  .settings-nav-find {min-height:44px}
+  .settings-nav-group {grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px}
+  .settings-nav-heading {grid-column:1/-1}
+  .settings-nav-items .settings-nitem {
+    min-height:44px; height:auto; padding-block:4px; border:1px solid var(--set-rule-soft)
+  }
+}
+.settings-nitem {display:flex; align-items:center; gap:9px; width:100%; min-width:0; min-height:34px; text-align:left; font:inherit; font-size:14px;
+  background:none; border:1px solid transparent; color:var(--set-muted); padding:4px 10px; border-radius:8px; cursor:pointer; position:relative}
+.settings-nitem span {min-width:0; overflow-wrap:anywhere}
+.settings-nitem:hover:not([aria-current="true"]) {background:color-mix(in oklab, var(--set-paper-2) 65%, transparent); color:var(--set-ink)}
+.settings-nitem[aria-current="true"] {background:var(--set-paper-2); color:var(--set-ink); font-weight:600;
+  border-color:transparent; box-shadow:inset 0 0 0 1px var(--set-rule), inset 3px 0 0 var(--focus-warm)}
 .settings-nitem svg {width:16px; height:16px; flex:0 0 16px; color:var(--set-faint)}
 .settings-nitem[aria-current="true"] svg {color:var(--set-accent)}
-.settings-nitem:hover svg {color:var(--set-muted)}
+@media (forced-colors:active) {
+  .settings-nitem[aria-current="true"] {border-color:Highlight}
+}
 .settings-nitem.settings-soon {opacity:.55; cursor:default}
 .settings-nitem.settings-soon:hover {background:none; color:var(--muted)}
 .settings-nitem .settings-p2 {margin-left:auto; font-size:11px; font-family:var(--disp); font-weight:600; letter-spacing:.06em;
@@ -106,6 +154,10 @@ h1 {font-size:34px; font-weight:700; letter-spacing:-.02em; margin:8px 0 8px}
 .settings-swi[aria-checked="true"] {background:var(--set-accent-2); border-color:var(--set-accent-2)}
 .settings-swi[aria-checked="true"]::after {transform:translateX(16px); box-shadow:none}
 .settings-swi:focus-visible {outline:2px solid var(--focus-warm); outline-offset: -1px}
+#setModal .settings-swi:not(.settings-swi-fixed)[aria-checked="false"] {
+  border-color:var(--set-control); background:var(--set-switch-off)
+}
+#setModal .settings-swi:not(.settings-swi-fixed)[aria-checked="true"] {border-color:var(--set-accent)}
 /* Built in: the row is here so the tool is not invisible, and there is
    nothing to set. `aria-disabled` alone says so only to a screen reader --
    drawn like every other switch, with a pointer cursor, it reads as a
@@ -117,7 +169,7 @@ h1 {font-size:34px; font-weight:700; letter-spacing:-.02em; margin:8px 0 8px}
 .settings-seg {display:inline-flex; border:1px solid var(--set-rule); border-radius:var(--ctl-r); overflow:hidden; background:var(--set-rail-2); height: var(--ctl-h); box-sizing: border-box; padding: 2px; gap: 2px}
 .settings-seg button {font:inherit; font-size:14px; border:0; background:none; color:var(--set-muted); padding:0 12px; cursor:pointer; border-right:1px solid var(--set-rule); border-radius: calc(var(--ctl-r) - 3px); white-space: nowrap}
 .settings-seg button:last-child {border-right:0}
-.settings-seg button[aria-pressed="true"] {background:var(--set-paper-2); color:var(--set-ink); font-weight:500; box-shadow: 0 1px 2px rgba(0,0,0,.06), 0 0 0 1px rgba(0,0,0,.03)}
+.settings-seg button[aria-pressed="true"] {background:var(--set-paper-2); color:var(--set-ink); font-weight:500; box-shadow: 0 1px 2px rgba(0,0,0,.06)}
 .settings-stepper {display:inline-flex; align-items:center; gap:0; border:1px solid var(--line); border-radius:8px; overflow:hidden}
 .settings-stepper button {font:inherit; border:0; background:var(--raised); color:var(--muted); width:26px; height:28px; cursor:pointer}
 .settings-stepper button:hover {color:var(--text)}
@@ -473,11 +525,8 @@ figcaption {color:var(--faint); font-size:13px; margin-top:14px; text-align:cent
 /* An open row gives up its own separator: a line between a row and the panel it
    just opened reads as a third row, and on the role rows -- which carry no
    separator at all -- one appeared out of nowhere on expand, because opening
-   the drawer is what stopped the row being its wrapper's :last-child. The tool
-   and plugin rows do carry one, and hand it to the drawer below. */
-.settings-row.settings-open,.settings-xrow.settings-open {border-bottom:0}
-.settings-xrow.settings-open + .settings-cfg {border-bottom:1px solid var(--line-soft)}
-.settings-xrow.settings-open + .settings-cfg:last-child {border-bottom:0}
+   the drawer is what stopped the row being its wrapper's :last-child. */
+.settings-row.settings-open {border-bottom:0}
 /* The add-a-provider block opts back out to a box: it is a standalone form with
    its own edges, not a row's dependents, so it keeps the border, the ground and
    the label column, and drops the rail. These outrank the rules above by
@@ -519,24 +568,7 @@ figcaption {color:var(--faint); font-size:13px; margin-top:14px; text-align:cent
 .settings-plink:hover:not(:disabled) {text-decoration:underline}
 .settings-plink:disabled {color:var(--faint); cursor:default}
 .settings-pline {margin:-4px 0 10px}
-.settings-xrow.settings-xopen {cursor:pointer}
-/* Only a row with a panel answers the pointer: on the rest the switch is the
-   one control, and a row-wide hover promised a click that did nothing. */
-.settings-xrow.settings-xopen:hover {background:var(--surface)}
-.settings-xrow .settings-k {gap:9px}
-/* The same chevron the role rows and the page's own folds show: a mark that
-   turns. In a bordered box it read as a second control beside the name, and
-   gave one list three looks at once -- a grey box, an amber-filled box, and
-   nothing at all on a row with no panel. The element IS the svg, so it carries
-   its own stroke; the `.settings-chev svg` rule matched nothing. The two
-   [aria-expanded] rules matched nothing either: the attribute is on the button
-   inside the row, not on the row. */
-.settings-xrow .settings-chev {flex:none; width:11px; height:11px; color:var(--faint); fill:none; stroke:currentColor;
-  stroke-width:2.2; stroke-linecap:round; stroke-linejoin:round; transition:transform .16s, color .16s}
-.settings-xrow.settings-xopen:hover .settings-chev {color:var(--muted)}
-@media (prefers-reduced-motion:reduce) {.settings-xrow .settings-chev {transition:none}}
 .settings-row.settings-dim .settings-k {color:var(--faint)}
-.settings-xrow.settings-dim .settings-chev {opacity:.5}
 .settings-srch {display:flex; align-items:center; gap:9px; border:1px solid var(--line); border-radius:var(--ctl-r);
   background:var(--paper); padding:0 11px; height:var(--ctl-h); box-sizing:border-box; margin-bottom:14px}
 .settings-srch:focus-within {border-color:var(--focus-warm)}
@@ -638,18 +670,6 @@ figcaption {color:var(--faint); font-size:13px; margin-top:14px; text-align:cent
 .settings-disc .settings-sn {color:var(--faint); margin-right:3px}
 .settings-opttag {font-size:11px; font-family:var(--disp); font-weight:600; letter-spacing:.04em; color:var(--muted); background:var(--raised); border-radius:4px; padding:0 5px}
 
-/* The expandable rows (tools, plugins): the name is the button, the switch
-   and the chip stay outside it. */
-/* --line-soft, the weight every other row on this page separates with; these
-   were a shade darker, so a list of tools read as ruled and a list of roles
-   did not. */
-.settings-xrow {display:flex; align-items:center; gap:10px; padding:10px 14px; border-bottom:1px solid var(--line-soft)}
-.settings-xrow:last-child {border-bottom:0}
-.settings-xrow.settings-dim .settings-xn {color:var(--muted)}
-.settings-xname {display:inline-flex; align-items:center; gap:9px; flex:1; min-width:0; font:inherit; color:inherit; background:none; border:0; padding:0; text-align:left}
-button.settings-xname {cursor:pointer}
-.settings-xname .settings-xn {font-size:14px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
-.settings-xrow.settings-open .settings-chev {transform:rotate(90deg); color:var(--amber)}
 .settings-lnkico {margin-left:6px; vertical-align:middle}
 
 /* ---- Model providers: the catalogue in two columns ------------------------
@@ -658,24 +678,27 @@ button.settings-xname {cursor:pointer}
    The shape is one page's for now -- the prototype shares it with channels and
    memory, which are not built here, so it is copied when they are rather than
    abstracted for pages that do not exist. */
-/* A definite height, not a max: a grid's fr row resolves against the container
-   only when that is definite, so under max-height both columns grew to the
-   vendor list's 2000px and were clipped -- the list could not scroll and the
-   "pick one" placeholder, centred in a column that tall, sat below the fold.
-   Of the 220, the dialog's shell and body padding take 184. */
-.settings-tp {display:grid; grid-template-columns:286px minmax(0,1fr); grid-template-rows:minmax(0,1fr); border:1px solid var(--line); border-radius:12px; overflow:hidden; height:calc(100vh - 220px); min-height:420px}
-.settings-tp-side {border-right:1px solid var(--line-soft); padding:13px; display:flex; flex-direction:column; gap:9px; min-height:0; min-width: 0; overflow: hidden}
+/* Height comes from the dialog's panel track, so both columns can scroll
+   independently even on short viewports. */
+.settings-panel[data-section="provider"] {height:100%}
+.settings-tp {display:grid; grid-template-columns:min(310px, 36%) minmax(0,1fr); grid-template-rows:minmax(0,1fr); border:1px solid var(--line); border-radius:12px; overflow:hidden; height:100%; min-height:0; background:var(--set-paper-2)}
+.settings-tp-side {border-inline-end:1px solid var(--line); padding:13px; display:flex; flex-direction:column; gap:9px; min-height:0; min-width:0; overflow:hidden;
+  background:color-mix(in oklab, var(--set-rail) 55%, var(--set-paper))}
+@media (max-width:900px) {
+  .settings-tp {grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(110px, 35%) minmax(0,1fr)}
+  .settings-tp-side {border-inline-end:0; border-bottom:1px solid var(--line)}
+}
 .settings-tp-find {display:flex; gap:8px; align-items:center}
-.settings-tp-find input {flex:1; min-width:0; font:inherit; font-size:14px; padding:0 11px; border:1px solid var(--line);
+.settings-tp-find input {flex:1; min-width:0; font:inherit; font-size:14px; padding:0 11px; border:1px solid var(--set-control);
   border-radius:var(--ctl-r); background:var(--paper); color:var(--text); outline:none;
   height:var(--ctl-h); box-sizing:border-box}
 .settings-tp-find input:focus {border-color:var(--focus-warm)}
 .settings-tp-filt {flex:none; width:var(--ctl-h); height:var(--ctl-h); border-radius:var(--ctl-r);
-  display:grid; place-items:center; border:1px solid var(--line); background:var(--paper); color:var(--muted); cursor:pointer}
+  display:grid; place-items:center; border:1px solid var(--set-control); background:var(--paper); color:var(--muted); cursor:pointer}
 .settings-tp-filt:hover {border-color:var(--amber); color:var(--text)}
 .settings-tp-filt svg {width:15px; height:15px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round}
 .settings-tp-foot {margin-top:24px; padding-top:16px; border-top:1px solid var(--line-soft)}
-.settings-tp-list {display:flex; flex-direction:column; gap:1px; flex:1; min-height:0; overflow-y:auto; margin:0 -5px; padding: 0 5px 2px}
+.settings-tp-list {--set-scroll-edge-gap:1px; display:flex; flex-direction:column; gap:1px; flex:1; min-height:0; overflow-y:auto; margin:0 -5px; padding:0 var(--set-scroll-gutter) 2px 5px}
 .settings-tp-row {display:flex; align-items:center; border-radius:8px}
 .settings-tp-row:hover {background:var(--surface)}
 .settings-tp-row[aria-current="true"] {background:var(--raised)}
@@ -698,6 +721,7 @@ button.settings-xname {cursor:pointer}
 .settings-quiet .settings-es {margin-top:0; color:var(--faint)}
 .settings-tp-side > .settings-empty {padding:28px 12px}
 .settings-tp-main {padding:17px 20px 20px; min-width:0; min-height:0; overflow-y:auto}
+#setModal .settings-tbox:not(:focus), #setModal .settings-tp-main .keyfield:not(:focus-within) {border-color:var(--set-control)}
 /* Every one-line field on a provider's page is one width, and every button
    beside one stands at the pane's right edge -- the edge "Add model" already
    stands at. The field is the row less one button slot, whether or not that
@@ -749,7 +773,13 @@ button.settings-xname {cursor:pointer}
    The prototype's `apop` family, prefixed. Positioned in JS against the button
    (AddModelPop.tsx) because its height follows the room, not the list. */
 /* At the body, so above the settings veil (--z-veil 40) like the picker. */
-.settings-apop {position:fixed; z-index:47; width:min(470px, calc(100vw - 32px)); display:flex; flex-direction:column; background:var(--paper); border:1px solid var(--line); border-radius:12px; box-shadow:var(--elev-up); overflow:hidden}
+.settings-apop {position:fixed; z-index:47; width:min(470px, calc(100vw - 32px)); display:flex; flex-direction:column; background:var(--paper); border:1px solid var(--line); border-radius:12px; box-shadow:var(--elev-up); overflow:hidden;
+  /* Mounted on open under the button that raised it, so it comes up from that
+     edge: the squash runs along the vertical axis and the origin is the top
+     left, the corner nearest the button. */
+  transform-origin:0 0; animation:settings-apop-in var(--enter-slow) var(--ease-bounce) both}
+@keyframes settings-apop-in {from {opacity:0; transform:translateY(calc(-1 * var(--offset))) scale(var(--squash-across), var(--squash))}}
+@media (prefers-reduced-motion:reduce) {.settings-apop {animation:none}}
 .settings-apsearch {display:flex; align-items:center; gap:9px; padding:9px 13px; border-bottom:1px solid var(--line-soft)}
 .settings-apsearch svg {width:14px; height:14px; flex:none; fill:none; stroke:var(--faint); stroke-width:1.7; stroke-linecap:round}
 .settings-apsearch input {flex:1; min-width:0; font:inherit; font-size:14px; border:0; background:none; color:var(--text); outline:none}
@@ -856,11 +886,16 @@ button.settings-xname {cursor:pointer}
   font:inherit; color:inherit; text-align:left; cursor:pointer;
   display:flex; flex-direction:column; gap:12px; padding:12px;
   background:var(--paper); border:1px solid var(--line); border-radius:12px;
-  transition:border-color .15s ease, box-shadow .15s ease;
+  transition:border-color .15s ease;
 }
 .settings-theme:hover {border-color:color-mix(in oklab, var(--line) 50%, var(--muted))}
 .settings-theme[aria-checked="true"] {border-color:var(--focus-warm)}
-.settings-theme:focus-visible {outline:2px solid var(--focus-warm); outline-offset: -1px}
+.settings-nav-toggle:focus-visible,
+.settings-nitem:focus-visible,
+.settings-seg button:focus-visible,
+.settings-theme:focus-visible {
+  outline:2px solid var(--focus-warm); outline-offset:-2px; border-color:transparent; box-shadow:none
+}
 .settings-theme-foot {display:flex; align-items:center; justify-content:space-between; font-size:14px; padding:0 2px}
 .settings-theme-dot {width:16px; height:16px; border-radius:50%; border:1.5px solid var(--line); box-sizing:border-box; flex:none}
 .settings-theme[aria-checked="true"] .settings-theme-dot {border:4.5px solid var(--focus-warm)}

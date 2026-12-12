@@ -1,10 +1,10 @@
 /* The card that marks the selected row, and the edge it wears.
  *
- * Inside the settings dialog the memory list sits on the same paper as the
- * rail beside it, and a selected row is the same white as the rail's
- * selected item -- which is not enough. White on white with no edge reads as
- * "nothing is selected": the row is there, the reader is not told. The rail's
- * item wears a hairline around it, and a list row wore none.
+ * The settings rail marks its current row with a hairline. A two-pane list no
+ * longer sits inside that dialog, but its selected card uses the same paper
+ * vocabulary: white on white with no edge reads as "nothing is selected".
+ * The row is there, the reader is not told. The rail's item wears a hairline
+ * around it, and a list row wore none.
  *
  * The mark is one card that belongs to the list and slides onto whichever row
  * is selected, so a selection is seen to move rather than to blink. The row

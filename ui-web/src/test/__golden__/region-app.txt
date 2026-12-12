@@ -50,6 +50,11 @@ div.app
           path
           path
         span
+      button#memoryBtn.navi
+        svg
+          path
+          path
+        span
       button#boardsBtn.navi
         svg
           path
@@ -179,6 +184,7 @@ div.app
                     span#permName
                   div#permPop.pop[data-open=false]
                 button#modelChip.chip.model
+                  span.chrome-model-logo-slot
                   span#modelName
                   span.chrome-model-caret
                     svg

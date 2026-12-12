@@ -292,6 +292,375 @@ describe('browser island, embedded shape (the rpc source)', () => {
     expect(calls.filter(([k]) => k === 'open').length).toBe(asked + 1)
   })
 
+  it('shows the reason a key could not be pressed instead of dropping it', async () => {
+    const { calls } = chromium({
+      frame: async () => ({ started: true, url: 'https://example.com/a' }),
+      input: async (p) => {
+        calls.push(['input', p])
+        return { ok: false, error: 'the browser page is busy: waited 45s for the page lock' }
+      },
+    })
+    mount()
+    await screen.findByText('gui.br.waiting')
+    await act(async () => {
+      store.input({ kind: 'key', key: 'Escape' })
+    })
+    expect(calls).toContainEqual(['input', { kind: 'key', key: 'Escape' }])
+    expect(await screen.findByText('the browser page is busy: waited 45s for the page lock')).toBeTruthy()
+    /* The live view stays: a refused key is not a failed page. */
+    expect(screen.queryByText('gui.br.error')).toBeNull()
+    expect(screen.queryByText('gui.plug.retry')).toBeNull()
+  })
+
+  it('clears the refused-key note when the next key lands', async () => {
+    let refuse = true
+    chromium({
+      frame: async () => ({ started: true, url: 'https://example.com/a' }),
+      input: async () => (refuse ? { ok: false, error: 'the browser page is busy' } : { ok: true }),
+    })
+    mount()
+    await screen.findByText('gui.br.waiting')
+    await act(async () => {
+      store.input({ kind: 'key', key: 'Escape' })
+    })
+    expect(await screen.findByText('the browser page is busy')).toBeTruthy()
+    refuse = false
+    await act(async () => {
+      store.input({ kind: 'key', key: 'Enter' })
+    })
+    expect(screen.queryByText('the browser page is busy')).toBeNull()
+  })
+
+  it('leaves the page alone when the key lands', async () => {
+    chromium({
+      frame: async () => ({ started: true, url: 'https://example.com/a' }),
+      input: async () => ({ ok: true }),
+    })
+    mount()
+    await screen.findByText('gui.br.waiting')
+    await act(async () => {
+      store.input({ kind: 'key', key: 'Escape' })
+    })
+    expect(screen.queryByText('gui.br.error')).toBeNull()
+  })
+
+  it('drops the refused-key note when the page navigates', async () => {
+    chromium({
+      frame: async () => ({ started: true, url: 'https://example.com/a' }),
+      input: async () => ({ ok: false, error: 'the browser page is busy' }),
+    })
+    mount()
+    await screen.findByText('gui.br.waiting')
+    await act(async () => {
+      store.input({ kind: 'key', key: 'Escape' })
+    })
+    expect(await screen.findByText('the browser page is busy')).toBeTruthy()
+    /* A frame for the page the note is about leaves it alone: the reader keeps
+       typing on the same page, and the note still describes it. */
+    await act(async () => {
+      store.onFrame({ url: 'https://example.com/a', loading: false }, null)
+    })
+    expect(screen.getByText('the browser page is busy')).toBeTruthy()
+    /* A page the agent drove elsewhere is a different page, so the note goes. */
+    await act(async () => {
+      store.onFrame({ url: 'https://example.com/b', loading: false }, null)
+    })
+    expect(screen.queryByText('the browser page is busy')).toBeNull()
+  })
+
+  it('drops the refused-key note when the reader switches tabs', async () => {
+    chromium({
+      frame: async () => ({ started: true, url: 'https://example.com/a' }),
+      tabs: async (p) => {
+        if (p.action === 'list') return { started: true, tabs: [] }
+        /* The other tab is on the same url, which is what makes the url alone
+           too weak a signal: the note has to leave with the switch. */
+        return { started: true, url: 'https://example.com/a', tabs: [] }
+      },
+      input: async () => ({ ok: false, error: 'the browser page is busy' }),
+    })
+    mount()
+    await screen.findByText('gui.br.waiting')
+    await act(async () => {
+      store.input({ kind: 'key', key: 'Escape' })
+    })
+    expect(await screen.findByText('the browser page is busy')).toBeTruthy()
+    await act(async () => {
+      await store.tabsAct('activate', { index: 1 })
+    })
+    expect(screen.queryByText('the browser page is busy')).toBeNull()
+  })
+
+  it('drops the refused-key note when the reader closes the active tab', async () => {
+    chromium({
+      frame: async () => ({ started: true, url: 'https://example.com/a' }),
+      tabs: async (p) => {
+        if (p.action !== 'close') {
+          return {
+            started: true,
+            url: 'https://example.com/a',
+            tabs: [
+              { index: 0, url: 'https://example.com/a' },
+              { index: 1, url: 'https://example.com/a', active: true },
+            ],
+          }
+        }
+        /* The neighbour that takes over holds the same url, so the url alone is
+           too weak a signal that the reader moved to another page. */
+        return {
+          started: true,
+          url: 'https://example.com/a',
+          tabs: [{ index: 0, url: 'https://example.com/a', active: true }],
+        }
+      },
+      input: async () => ({ ok: false, error: 'the browser page is busy' }),
+    })
+    mount()
+    await screen.findByText('gui.br.waiting')
+    await act(async () => {
+      await store.tabsAct('list')
+    })
+    await act(async () => {
+      store.input({ kind: 'key', key: 'Escape' })
+    })
+    expect(await screen.findByText('the browser page is busy')).toBeTruthy()
+    await act(async () => {
+      await store.tabsAct('close', { index: 1 })
+    })
+    expect(screen.queryByText('the browser page is busy')).toBeNull()
+  })
+
+  it('keeps the refused-key note when a background tab is closed', async () => {
+    chromium({
+      frame: async () => ({ started: true, url: 'https://example.com/a' }),
+      tabs: async (p) => {
+        if (p.action !== 'close') {
+          return {
+            started: true,
+            url: 'https://example.com/a',
+            tabs: [
+              { index: 0, url: 'https://example.com/a', active: true },
+              { index: 1, url: 'https://example.com/a' },
+            ],
+          }
+        }
+        return {
+          started: true,
+          url: 'https://example.com/a',
+          tabs: [{ index: 0, url: 'https://example.com/a', active: true }],
+        }
+      },
+      input: async () => ({ ok: false, error: 'the browser page is busy' }),
+    })
+    mount()
+    await screen.findByText('gui.br.waiting')
+    await act(async () => {
+      await store.tabsAct('list')
+    })
+    await act(async () => {
+      store.input({ kind: 'key', key: 'Escape' })
+    })
+    expect(await screen.findByText('the browser page is busy')).toBeTruthy()
+    await act(async () => {
+      await store.tabsAct('close', { index: 1 })
+    })
+    expect(screen.getByText('the browser page is busy')).toBeTruthy()
+  })
+
+  it('keeps the panel on its page when a tab action is refused', async () => {
+    const listed = [{ index: 0, url: 'https://example.com/a', title: 'Example', active: true }]
+    chromium({
+      frame: async () => ({ started: true, url: 'https://example.com/a', title: 'Example' }),
+      tabs: async (p) => {
+        if (p.action === 'list') return { started: true, url: 'https://example.com/a', tabs: listed }
+        return { ok: false, error: 'the browser page is busy: waited 45s for the page lock' }
+      },
+    })
+    mount()
+    const box = document.getElementById('wsBody')!
+    await screen.findByText('Example')
+    await act(async () => {
+      await store.tabsAct('list')
+    })
+    await act(async () => {
+      await store.tabsAct('close', { index: 1 })
+    })
+    /* A refusal is not a stopped browser: the stage, the address and the strip
+       stay on the page the reader was looking at, and the reason arrives beside
+       it rather than as the failed-navigation card over the whole stage. */
+    expect(store.get().started).toBe(true)
+    expect(store.get().url).toBe('https://example.com/a')
+    expect(store.get().tabs).toEqual(listed)
+    expect(await screen.findByText('the browser page is busy: waited 45s for the page lock')).toBeTruthy()
+    expect(box.querySelector('.bstage')).toBeTruthy()
+    expect(box.querySelector('.berr')).toBeNull()
+    expect(screen.queryByText('gui.br.idle')).toBeNull()
+  })
+
+  it('does not report a page-level error as a refused tab action', async () => {
+    const listed = [{ index: 0, url: 'https://example.com/a', title: 'Example', active: true }]
+    chromium({
+      frame: async () => ({ started: true, url: 'https://example.com/a', title: 'Example' }),
+      tabs: async (p) => {
+        if (p.action === 'list') return { started: true, url: 'https://example.com/a', tabs: listed }
+        /* The action succeeded; the error is the page's own refused
+           navigation, not the tab action's refusal. */
+        return {
+          ok: true,
+          started: true,
+          url: 'https://example.com/a',
+          tabs: listed,
+          error: 'this page refused a navigation',
+        }
+      },
+    })
+    mount()
+    await screen.findByText('Example')
+    await act(async () => {
+      await store.tabsAct('list')
+    })
+    await act(async () => {
+      await store.tabsAct('close', { index: 1 })
+    })
+    expect(store.get().started).toBe(true)
+    expect(store.get().url).toBe('https://example.com/a')
+    expect(store.get().tabs).toEqual(listed)
+    expect(screen.queryByText('this page refused a navigation')).toBeNull()
+  })
+
+  it('clears the refused-key note when the agent switches to a tab with the same url', async () => {
+    let switched = false
+    const tabsNow = () => [
+      { index: 0, url: 'https://example.com/a', active: !switched },
+      { index: 1, url: 'https://example.com/a', active: switched },
+    ]
+    chromium({
+      frame: async () => ({ started: true, url: 'https://example.com/a' }),
+      tabs: async (p) =>
+        p.action === 'list'
+          ? { started: true, tabs: tabsNow() }
+          : { started: true, url: 'https://example.com/a', tabs: tabsNow() },
+      input: async () => ({ ok: false, error: 'the browser page is busy' }),
+    })
+    mount()
+    await screen.findByText('gui.br.waiting')
+    await act(async () => {
+      await store.tabsAct('list')
+    })
+    await act(async () => {
+      store.input({ kind: 'key', key: 'Escape' })
+    })
+    expect(await screen.findByText('the browser page is busy')).toBeTruthy()
+    /* The agent switches tabs without tabsAct; both tabs hold the same url,
+       so the frame url alone cannot carry the note off the page. */
+    switched = true
+    await act(async () => {
+      await store.tabsSync()
+    })
+    expect(screen.queryByText('the browser page is busy')).toBeNull()
+  })
+
+  it('clears the refused-key note when the agent closes the active tab onto a same-url neighbour', async () => {
+    let closed = false
+    /* The id is what the strip cannot show: closing the active tab moves tab 1
+       into slot 0, so the index and the url are unchanged while the page under
+       the reader is a different one. */
+    const tabsNow = () =>
+      closed
+        ? [{ id: 1, index: 0, url: 'https://example.com/a', active: true }]
+        : [
+            { id: 0, index: 0, url: 'https://example.com/a', active: true },
+            { id: 1, index: 1, url: 'https://example.com/a' },
+          ]
+    chromium({
+      frame: async () => ({ started: true, url: 'https://example.com/a' }),
+      tabs: async (p) =>
+        p.action === 'list'
+          ? { started: true, tabs: tabsNow() }
+          : { started: true, url: 'https://example.com/a', tabs: tabsNow() },
+      input: async () => ({ ok: false, error: 'the browser page is busy' }),
+    })
+    mount()
+    await screen.findByText('gui.br.waiting')
+    await act(async () => {
+      await store.tabsAct('list')
+    })
+    await act(async () => {
+      store.input({ kind: 'key', key: 'Escape' })
+    })
+    expect(await screen.findByText('the browser page is busy')).toBeTruthy()
+    /* The agent closes the active tab; the note was refused on the page that
+       just went away, even though the slot and the url are the same. */
+    closed = true
+    await act(async () => {
+      await store.tabsSync()
+    })
+    expect(screen.queryByText('the browser page is busy')).toBeNull()
+  })
+
+  it('keeps the refused-key note when the agent closes a background tab with the same url', async () => {
+    let closed = false
+    const tabsNow = () =>
+      closed
+        ? [{ id: 0, index: 0, url: 'https://example.com/a', active: true }]
+        : [
+            { id: 0, index: 0, url: 'https://example.com/a', active: true },
+            { id: 1, index: 1, url: 'https://example.com/a' },
+          ]
+    chromium({
+      frame: async () => ({ started: true, url: 'https://example.com/a' }),
+      tabs: async (p) =>
+        p.action === 'list'
+          ? { started: true, tabs: tabsNow() }
+          : { started: true, url: 'https://example.com/a', tabs: tabsNow() },
+      input: async () => ({ ok: false, error: 'the browser page is busy' }),
+    })
+    mount()
+    await screen.findByText('gui.br.waiting')
+    await act(async () => {
+      await store.tabsAct('list')
+    })
+    await act(async () => {
+      store.input({ kind: 'key', key: 'Escape' })
+    })
+    expect(await screen.findByText('the browser page is busy')).toBeTruthy()
+    /* The active page never moved, so the note still describes what is shown. */
+    closed = true
+    await act(async () => {
+      await store.tabsSync()
+    })
+    expect(screen.getByText('the browser page is busy')).toBeTruthy()
+  })
+
+  it('folds the stale page away when a tab action finds the browser unavailable', async () => {
+    const listed = [{ id: 0, index: 0, url: 'https://example.com/a', title: 'Example', active: true }]
+    chromium({
+      frame: async () => ({ started: true, url: 'https://example.com/a', title: 'Example' }),
+      tabs: async (p) =>
+        p.action === 'list'
+          ? { started: true, url: 'https://example.com/a', tabs: listed }
+          : { ok: false, error: 'playwright is not installed', available: false },
+    })
+    mount()
+    await screen.findByText('gui.br.waiting')
+    await act(async () => {
+      await store.tabsAct('list')
+    })
+    await act(async () => {
+      await store.tabsAct('close', { index: 1 })
+    })
+    /* An unavailable browser is not a refused tab action: there is no page
+       left, so the stage folds away and the panel says why, instead of
+       keeping a stale screenshot behind a passing note. */
+    expect(store.get().avail).toBe(false)
+    expect(store.get().started).toBe(false)
+    expect(store.get().url).toBe('')
+    expect(store.get().tabs).toEqual([])
+    expect(store.get().inputNote).toBe('')
+    expect(screen.queryByText('playwright is not installed')).toBeTruthy()
+    expect(document.getElementById('wsBody')!.querySelector('.bstage')).toBeNull()
+  })
+
   it('keeps its rendered shape', async () => {
     chromium({
       frame: async () => ({ started: true, url: 'https://example.com/a', title: 'Example' }),

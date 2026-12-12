@@ -192,8 +192,19 @@ def _login_github_copilot() -> None:
         from raven.providers.litellm_setup import import_litellm
 
         litellm = import_litellm()
+        # Not covered by CI. In LiteLLM 1.112.1 this model's table row carries
+        # ``mode: responses``, so ``acompletion`` reaches the chat-to-Responses
+        # bridge (``litellm.responses.bridge_check``) rather than the chat
+        # handler this repo's stream tests exercise -- and the bridge cannot be
+        # driven offline: the Copilot client refuses a fabricated token
+        # ("Authorization header is badly formatted") before the first request,
+        # so a mocked transport sees nothing. Verify by hand after a real
+        # ``raven provider login github_copilot``: this call has to return, and a
+        # turn on the default model has to stream. If a LiteLLM upgrade moves
+        # the model back to ``mode: chat``, the bridge is never entered and this
+        # note is stale rather than wrong.
         await litellm.acompletion(
-            model="github_copilot/gpt-4o",
+            model="github_copilot/gpt-6.1-terra",
             messages=[{"role": "user", "content": "hi"}],
             # One token, deliberately: this is a connectivity check, not a
             # reply. A round trip that returns anything at all proves the

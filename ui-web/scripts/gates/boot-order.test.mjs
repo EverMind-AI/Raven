@@ -106,7 +106,7 @@ describe('the page boot order', () => {
     part.boot()
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(calls.filter(([name]) => name === 'rpc')).toEqual([
-      ['rpc', 'system.hello', { client_version: '0.1.0', surface: 'page' }],
+      ['rpc', 'system.hello', { client_version: '0.1.0', surface: 'page', client_capabilities: ['task-board-delta-v1'] }],
       ['rpc', 'model.options', selectionOnly ? { include_providers: false } : {}],
       ['rpc', 'config.get', { keys: ['language'] }],
     ])

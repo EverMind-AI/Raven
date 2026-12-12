@@ -12,8 +12,10 @@ from pathlib import Path
 
 import pytest
 
-from raven.rpc.errors import InternalError
-from raven.rpc.methods.skills import skills_manage
+from raven.rpc.dispatcher import Dispatcher
+from raven.rpc.errors import ConfigValidationError, InternalError
+from raven.rpc.methods.skills import register_skills_methods, skills_manage
+from raven.rpc.models import SkillsManageResult
 
 
 class _Meta:
@@ -64,16 +66,262 @@ _METAS = [
 ]
 
 
-def _factory(registry: object | None = None, hub: object | None = None):
-    skills = type("_S", (), {"registry": registry})()
+def _factory(
+    registry: object | None = None,
+    hub: object | None = None,
+    blocklist: frozenset[str] = frozenset(),
+):
+    skills = type("_S", (), {"registry": registry, "blocklist": blocklist})()
     context = type("_C", (), {"skills": skills})()
     loop = type("_Loop", (), {"context": context, "_skill_hub_client": hub})()
     return lambda: loop
 
 
 async def test_list_groups_names_by_origin() -> None:
+    result = await skills_manage(
+        {"action": "list", "include_rows": True},
+        agent_loop_factory=_factory(_Registry(_METAS)),
+    )
+    assert result == {
+        "skills": {"builtin": ["archive", "triage"], "workspace": ["deploy"]},
+        "rows": {
+            "builtin": [
+                {"blocked": False, "name": "archive", "source": "builtin"},
+                {"blocked": False, "name": "triage", "source": "builtin"},
+            ],
+            "workspace": [{"blocked": False, "name": "deploy", "source": "workspace"}],
+        },
+    }
+
+
+async def test_list_marks_blocked_skills_without_removing_them() -> None:
+    result = await skills_manage(
+        {"action": "list", "include_rows": True},
+        agent_loop_factory=_factory(_Registry(_METAS), blocklist=frozenset({"triage"})),
+    )
+
+    assert result["rows"]["builtin"] == [
+        {"blocked": False, "name": "archive", "source": "builtin"},
+        {"blocked": True, "name": "triage", "source": "builtin"},
+    ]
+    SkillsManageResult.model_validate(result)
+
+
+async def test_list_keeps_the_legacy_bare_name_skills_field() -> None:
+    # A deployed TUI reads `skills` as bare names and renders the objects of
+    # the rows shape as an Ink error, so the unqualified answer carries that
+    # field alone: no `rows` unless the request opts in.
+    result = await skills_manage(
+        {"action": "list"},
+        agent_loop_factory=_factory(_Registry(_METAS), blocklist=frozenset({"triage"})),
+    )
+
+    assert result["skills"] == {"builtin": ["archive", "triage"], "workspace": ["deploy"]}
+    assert set(result) == {"skills"}
+
+
+# The published SkillsManageResult before this branch, verbatim off main's
+# rpc-schema/openrpc.json. Its additionalProperties: false is what a client
+# validating against the previous contract holds every answer to -- a field
+# this shape does not name fails validation, so `rows` cannot ride along in
+# the unqualified list answer.
+_PRE_PR_SKILLS_MANAGE_RESULT = {
+    "additionalProperties": False,
+    "properties": {
+        "blocked": {
+            "description": "`block`/`unblock`: the state that was written.",
+            "type": ["boolean", "null"],
+        },
+        "blocklist": {
+            "description": "`block`/`unblock`: the list after the write.",
+            "items": {"type": "string"},
+            "type": ["array", "null"],
+        },
+        "info": {
+            "additionalProperties": {"$ref": "#/components/schemas/JsonValue"},
+            "description": (
+                "`inspect`: one skill's metadata (name, description, category, path, body, "
+                "files, always, hub, hub_id, install), {} when unknown."
+            ),
+            "type": "object",
+        },
+        "installed": {"description": "`install`.", "type": "boolean"},
+        "items": {
+            "description": "`browse`: one page of the hub.",
+            "items": {"additionalProperties": {"$ref": "#/components/schemas/JsonValue"}, "type": "object"},
+            "type": "array",
+        },
+        "name": {"type": "string"},
+        "opened": {"description": "`open`.", "type": ["boolean", "null"]},
+        "page": {"type": "integer"},
+        "project_dir": {"description": "`project_list`: resolved project directory.", "type": ["string", "null"]},
+        "project_skills": {
+            "description": "`project_list`: discovered project skill rows.",
+            "items": {"$ref": "#/components/schemas/ProjectSkillRow"},
+            "type": ["array", "null"],
+        },
+        "project_skills_enabled": {
+            "description": "`project_list`: whether `skillForge.projectSkills.enabled` is currently on.",
+            "type": ["boolean", "null"],
+        },
+        "results": {
+            "description": "`search`: matches.",
+            "items": {"additionalProperties": {"$ref": "#/components/schemas/JsonValue"}, "type": "object"},
+            "type": "array",
+        },
+        "skills": {
+            "additionalProperties": {"items": {"type": "string"}, "type": "array"},
+            "description": "`list`: names grouped by source.",
+            "type": "object",
+        },
+        "total": {"type": "integer"},
+        "total_pages": {"type": "integer"},
+    },
+    "required": [],
+    "type": "object",
+}
+
+
+async def test_default_list_fits_the_previous_published_contract() -> None:
+    import jsonschema
+
+    schema = json.loads(
+        (Path(__file__).resolve().parent.parent / "rpc-schema" / "openrpc.json").read_text(encoding="utf-8")
+    )
     result = await skills_manage({"action": "list"}, agent_loop_factory=_factory(_Registry(_METAS)))
-    assert result == {"skills": {"builtin": ["archive", "triage"], "workspace": ["deploy"]}}
+
+    assert "rows" not in result
+    jsonschema.validate(result, {**_PRE_PR_SKILLS_MANAGE_RESULT, "components": schema["components"]})
+
+
+async def test_list_rows_are_opt_in() -> None:
+    factory = _factory(_Registry(_METAS), blocklist=frozenset({"triage"}))
+
+    plain = await skills_manage({"action": "list"}, agent_loop_factory=factory)
+    assert set(plain) == {"skills"}
+
+    listed = await skills_manage({"action": "list", "include_rows": True}, agent_loop_factory=factory)
+    assert set(listed) == {"skills", "rows"}
+    assert listed["rows"]["builtin"] == [
+        {"blocked": False, "name": "archive", "source": "builtin"},
+        {"blocked": True, "name": "triage", "source": "builtin"},
+    ]
+
+
+async def test_list_block_matching_ignores_name_case_and_marks_each_source() -> None:
+    metas = [
+        _Meta("Triage", "sort incoming bugs", "builtin", "/b/triage/SKILL.md"),
+        _Meta("deploy", "ship a release", "workspace", "/w/deploy/SKILL.md"),
+        _Meta("triage", "sort incoming bugs", "workspace", "/w/triage/SKILL.md"),
+    ]
+    result = await skills_manage(
+        {"action": "list", "include_rows": True},
+        agent_loop_factory=_factory(_Registry(metas), blocklist=frozenset({"triage"})),
+    )
+
+    assert result["rows"]["builtin"] == [{"blocked": True, "name": "Triage", "source": "builtin"}]
+    assert result["rows"]["workspace"] == [
+        {"blocked": False, "name": "deploy", "source": "workspace"},
+        {"blocked": True, "name": "triage", "source": "workspace"},
+    ]
+
+
+async def test_list_reads_the_blocklist_once() -> None:
+    reads = {"n": 0}
+
+    class _Skills:
+        def __init__(self) -> None:
+            self.registry = _Registry(_METAS)
+
+        @property
+        def blocklist(self) -> frozenset[str]:
+            reads["n"] += 1
+            return frozenset({"triage"})
+
+    context = type("_C", (), {"skills": _Skills()})()
+    loop = type("_Loop", (), {"context": context, "_skill_hub_client": None})()
+
+    result = await skills_manage(
+        {"action": "list", "include_rows": True},
+        agent_loop_factory=lambda: loop,
+    )
+
+    assert reads["n"] == 1
+    assert result["rows"]["builtin"][-1] == {"blocked": True, "name": "triage", "source": "builtin"}
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        pytest.param({"action": "list"}, id="omitted"),
+        pytest.param({"action": "list", "include_rows": False}, id="false"),
+    ],
+)
+async def test_a_names_only_list_does_not_read_the_blocklist(params: dict) -> None:
+    """A names-only request keeps the reader the old handler never needed out of its path.
+
+    The unqualified answer is the pre-existing wire shape, and a client that
+    predates the block marker sends it. Reading live policy there would turn a
+    broken reader into an internal error for a request whose answer needs only
+    the registry.
+    """
+
+    class _Skills:
+        def __init__(self) -> None:
+            self.registry = _Registry(_METAS)
+            self.reads = 0
+
+        @property
+        def blocklist(self) -> frozenset[str]:
+            self.reads += 1
+            raise RuntimeError("the names-only list must not read the blocklist")
+
+    skills = _Skills()
+    loop = type("_Loop", (), {"context": type("_C", (), {"skills": skills})(), "_skill_hub_client": None})()
+    dispatcher = Dispatcher()
+    register_skills_methods(dispatcher, agent_loop_factory=lambda: loop)
+
+    response = await dispatcher.dispatch({"jsonrpc": "2.0", "id": 1, "method": "skills.manage", "params": params})
+
+    assert response["result"] == {"skills": {"builtin": ["archive", "triage"], "workspace": ["deploy"]}}
+    assert skills.reads == 0
+
+
+@pytest.mark.parametrize(
+    ("extra", "has_rows"),
+    [
+        pytest.param({}, False, id="omitted"),
+        pytest.param({"include_rows": False}, False, id="false"),
+        pytest.param({"include_rows": True}, True, id="true"),
+    ],
+)
+async def test_dispatched_list_reads_include_rows_as_a_strict_boolean(extra: dict, has_rows: bool) -> None:
+    dispatcher = Dispatcher()
+    register_skills_methods(dispatcher, agent_loop_factory=_factory(_Registry(_METAS)))
+
+    response = await dispatcher.dispatch(
+        {"jsonrpc": "2.0", "id": 1, "method": "skills.manage", "params": {"action": "list", **extra}}
+    )
+
+    assert "error" not in response, response
+    assert ("rows" in response["result"]) is has_rows
+
+
+async def test_dispatched_list_rejects_a_non_boolean_include_rows() -> None:
+    dispatcher = Dispatcher()
+    register_skills_methods(dispatcher, agent_loop_factory=_factory(_Registry(_METAS)))
+
+    response = await dispatcher.dispatch(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "skills.manage",
+            "params": {"action": "list", "include_rows": "false"},
+        }
+    )
+
+    assert response["error"]["code"] == ConfigValidationError.CODE
+    assert response["error"]["data"]["detail"] == "include_rows must be a boolean"
 
 
 async def test_inspect_returns_the_fields_the_panel_renders() -> None:
