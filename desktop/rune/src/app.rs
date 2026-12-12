@@ -24,6 +24,10 @@ pub enum Action {
     Search {
         query: String,
     },
+    LoadGeneral,
+    SetLanguage {
+        language: String,
+    },
     LoadModels,
     ChooseModel {
         model: String,
@@ -75,6 +79,12 @@ pub enum Update {
         session: String,
         still_on_disk: bool,
     },
+    General {
+        language: String,
+    },
+    LanguageSet {
+        language: String,
+    },
     Models(ModelOptions),
     ModelChosen {
         model: String,
@@ -97,8 +107,15 @@ pub enum Update {
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum SettingsTab {
+    General,
     Model,
     Providers,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Theme {
+    Dark,
+    Light,
 }
 
 #[derive(PartialEq)]
@@ -148,6 +165,9 @@ pub struct State {
     pub confirm_delete: bool,
     pub settings_open: bool,
     pub settings_tab: SettingsTab,
+    pub theme: Theme,
+    pub language: String,
+    pub general_busy: bool,
     pub models: Option<ModelOptions>,
     pub model_busy: bool,
     pub provider: Option<String>,
@@ -186,7 +206,10 @@ impl Default for State {
             rename: TextEdit::new(""),
             confirm_delete: false,
             settings_open: false,
-            settings_tab: SettingsTab::Model,
+            settings_tab: SettingsTab::General,
+            theme: Theme::Dark,
+            language: "en".into(),
+            general_busy: false,
             models: None,
             model_busy: false,
             provider: None,
@@ -342,6 +365,10 @@ impl State {
     pub fn open_settings(&mut self) {
         self.settings_open = true;
         self.model_busy = true;
+        self.general_busy = true;
+        if !self.dispatch(Action::LoadGeneral) {
+            self.general_busy = false;
+        }
         if !self.dispatch(Action::LoadModels) {
             self.model_busy = false;
         }
@@ -350,6 +377,28 @@ impl State {
     pub fn close_settings(&mut self) {
         self.settings_open = false;
         self.model_busy = false;
+        self.general_busy = false;
+    }
+
+    pub fn show_general(&mut self) {
+        self.settings_tab = SettingsTab::General;
+    }
+
+    pub fn use_dark(&mut self) {
+        self.theme = Theme::Dark;
+    }
+
+    pub fn use_light(&mut self) {
+        self.theme = Theme::Light;
+    }
+
+    pub fn set_language(&mut self, language: &str) {
+        if self.language == language || self.general_busy {
+            return;
+        }
+        self.general_busy = self.dispatch(Action::SetLanguage {
+            language: language.to_owned(),
+        });
     }
 
     pub fn choose_model(&mut self, model: &str, provider: &str) {
@@ -450,6 +499,7 @@ impl State {
                 self.reset_requests();
                 self.model_busy = false;
                 self.provider_busy = false;
+                self.general_busy = false;
                 self.error = Some(message);
             }
             Update::Sessions(sessions) => {
@@ -512,6 +562,10 @@ impl State {
                         self.revision += 1;
                     }
                 }
+            }
+            Update::General { language } | Update::LanguageSet { language } => {
+                self.language = language;
+                self.general_busy = false;
             }
             Update::Models(options) => {
                 self.models = Some(options);

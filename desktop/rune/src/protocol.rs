@@ -1,7 +1,7 @@
 //! Wire types for the Raven Gateway methods used by this client.
 
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 #[derive(Clone, Deserialize)]
 pub struct Session {
@@ -92,6 +92,12 @@ pub struct ModelOptions {
     pub provider: String,
     #[serde(default)]
     pub providers: Vec<ProviderModels>,
+}
+
+#[derive(Deserialize)]
+pub struct ConfigGet {
+    #[serde(default)]
+    pub config: Map<String, Value>,
 }
 
 #[derive(Deserialize)]
