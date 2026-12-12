@@ -683,7 +683,6 @@ def _thinking_spans(content: str) -> list[tuple[int, int]]:
         line = lines[index]
         line_start = offset
         line_end = offset + len(line)
-        reprocess = False
 
         if opened is not None and opened[0] == "fence":
             prefix = opened[4]
@@ -699,8 +698,6 @@ def _thinking_spans(content: str) -> list[tuple[int, int]]:
             ):
                 # The container ends here: the fence closes before this line.
                 opened = None
-                # Reprocess this line below.
-                reprocess = True
             elif prefix and not _line_has_quote_prefix(line, prefix):
                 closer = _has_matching_closer(
                     lines,
@@ -732,7 +729,6 @@ def _thinking_spans(content: str) -> list[tuple[int, int]]:
                 # No closer follows: the fence ends before this line, the way
                 # ``_fenced_spans`` ends it, so the line is read for itself.
                 opened = None
-                reprocess = True
             else:
                 mark = _fence_marker(line, quote_prefix=prefix)
                 if mark is not None:
@@ -796,9 +792,8 @@ def _thinking_spans(content: str) -> list[tuple[int, int]]:
             opened = ("think", line_start + think_hit.start(), name, 1, "")
             pos = think_hit.end()
 
-        if not reprocess:
-            offset = line_end
-            index += 1
+        offset = line_end
+        index += 1
 
     if opened is not None and opened[0] == "think":
         spans.append((opened[1], len(content)))

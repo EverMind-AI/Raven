@@ -248,6 +248,31 @@ def test_a_fence_whose_content_dropped_its_prefix_closes_at_its_own_closer():
     assert recover_text_tool_calls(_reply(reply), _OFFERED) is None
 
 
+def test_a_thought_on_the_line_that_dedents_out_of_a_prefixed_fence_is_counted_once():
+    """The dedent line is read once: the fence ends before it, the line is then
+    classified, and the scan advances -- a second visit must not duplicate the
+    span or re-open the tag.
+    """
+    reply = "> ```\n> a\n<think>T</think>\nrest"
+
+    from raven.providers.text_tool_calls import _thinking_spans
+
+    assert _thinking_spans(reply) == [(len("> ```\n> a\n"), len("> ```\n> a\n<think>T</think>"))]
+    assert recover_text_tool_calls(_reply(reply), _OFFERED) is None
+
+
+def test_a_thought_opener_on_the_dedent_line_closes_at_its_own_closer_and_releases_the_call():
+    """An opener on the dedent line counts depth once, so its closer ends the
+    thought and the spoken call behind it is recovered, not swallowed.
+    """
+    reply = f"> ```\n> a\n<think>\nT\n</think>\n{_BLOCK}"
+
+    recovered = recover_text_tool_calls(_reply(reply), _OFFERED)
+
+    assert recovered is not None
+    assert [c.name for c in recovered.tool_calls] == ["web_search"]
+
+
 def test_a_fence_closes_only_on_the_character_it_opened_with():
     """Markdown closes a backtick fence with backticks and a tilde fence with tildes."""
     mixed = f"~~~\n{_BLOCK}\n```\n{_BLOCK}\n~~~\n"
