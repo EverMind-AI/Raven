@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -13,6 +14,7 @@ from raven.agent.subagent.instance_log import (
     build_turn,
     instance_root,
     instance_title,
+    message_rows,
     open_instance_log,
     transcript_path,
 )
@@ -170,3 +172,185 @@ def test_traversal_shaped_names_stay_inside_the_instances_root(tmp_path: Path) -
 
     assert path.resolve().parent.parent == instances
     assert "/" not in path.name and "\\" not in path.name
+
+
+def _tear_last_record(tmp_path: Path) -> None:
+    """Leave the transcript as a crash does: a last record cut inside a multibyte character."""
+    append_turn(tmp_path, agent="coder", handle="h1", session_key="s", title="résumé", prompt="café")
+    path = transcript_path(tmp_path, "coder", "h1")
+    torn = '{"role": "assistant", "content": "né'.encode()[:-1]
+    with path.open("ab") as fh:
+        fh.write(torn)
+
+
+def test_a_record_torn_inside_a_character_is_skipped(tmp_path: Path) -> None:
+    _tear_last_record(tmp_path)
+
+    assert [row["content"] for row in message_rows(tmp_path, "coder", "h1")] == ["café"]
+    assert instance_title(tmp_path, "coder", "h1") == "résumé"
+
+
+def test_a_turn_after_a_torn_record_starts_on_its_own_line(tmp_path: Path) -> None:
+    _tear_last_record(tmp_path)
+
+    append_turn(tmp_path, agent="coder", handle="h1", session_key="s", prompt="again", answer="done")
+
+    assert [row["content"] for row in message_rows(tmp_path, "coder", "h1")] == ["café", "again", "done"]
+    assert instance_title(tmp_path, "coder", "h1") == "résumé"
+
+
+def test_a_turn_is_appended_to_an_empty_transcript(tmp_path: Path) -> None:
+    path = transcript_path(tmp_path, "coder", "h1")
+    path.parent.mkdir(parents=True)
+    path.touch()
+
+    append_turn(tmp_path, agent="coder", handle="h1", session_key="s", title="fresh", prompt="hello")
+
+    assert [row["content"] for row in message_rows(tmp_path, "coder", "h1")] == ["hello"]
+    assert instance_title(tmp_path, "coder", "h1") == "fresh"
+
+
+def test_a_failed_tail_probe_does_not_drop_the_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _tear_last_record(tmp_path)
+    path = transcript_path(tmp_path, "coder", "h1")
+    real_open = Path.open
+
+    def refuse_binary_read(self: Path, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        if self == path and mode == "rb":
+            raise PermissionError(13, "denied")
+        return real_open(self, mode, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", refuse_binary_read)
+        append_turn(tmp_path, agent="coder", handle="h1", session_key="s", prompt="two")
+
+    assert [row["content"] for row in message_rows(tmp_path, "coder", "h1")] == ["café", "two"]
+    # The probe failed, so the tear was not observed. A marker would disqualify
+    # an intact log for the rest of the instance.
+    assert b'"_type": "repair"' not in path.read_bytes()
+
+
+def test_a_header_torn_inside_a_character_has_no_title(tmp_path: Path) -> None:
+    path = transcript_path(tmp_path, "coder", "h1")
+    path.parent.mkdir(parents=True)
+    path.write_bytes('{"_type": "metadata", "metadata": {"title": "é'.encode()[:-1])
+
+    assert instance_title(tmp_path, "coder", "h1") == ""
+    assert message_rows(tmp_path, "coder", "h1") == []
+
+
+def test_a_complete_record_missing_its_newline_is_closed_without_a_marker(tmp_path: Path) -> None:
+    from raven.session.manager import read_session_file
+
+    append_turn(tmp_path, agent="coder", handle="h1", session_key="s", title="demo", prompt="first", answer="one")
+    path = transcript_path(tmp_path, "coder", "h1")
+    path.write_bytes(path.read_bytes().rstrip(b"\n"))
+
+    append_turn(tmp_path, agent="coder", handle="h1", session_key="s", prompt="second", answer="two")
+
+    assert b'"_type": "repair"' not in path.read_bytes()
+    session = read_session_file(path, "s")
+    assert session is not None
+    assert [row.get("content") for row in session.messages] == ["first", "one", "second", "two"]
+
+
+def test_read_session_file_skips_repair_marker(tmp_path: Path) -> None:
+    from raven.session.manager import read_session_file
+
+    append_turn(tmp_path, agent="coder", handle="h1", session_key="s", title="demo", prompt="first")
+    path = transcript_path(tmp_path, "coder", "h1")
+    with path.open("ab") as fh:
+        fh.write(b'{"role": "assistant", "content": "cut')
+
+    append_turn(tmp_path, agent="coder", handle="h1", session_key="s", prompt="second", answer="done")
+
+    session = read_session_file(path, "s")
+    assert session is not None
+    assert [row.get("role") for row in session.messages] == ["user", "user", "assistant"]
+    assert [row.get("content") for row in session.messages] == ["first", "second", "done"]
+    assert json.dumps({"_type": "repair"}).encode() in path.read_bytes().splitlines()
+
+
+def test_read_session_file_survives_a_record_cut_inside_a_character(tmp_path: Path) -> None:
+    from raven.session.manager import read_session_file
+
+    append_turn(tmp_path, agent="coder", handle="h1", session_key="s", title="demo", prompt="first")
+    path = transcript_path(tmp_path, "coder", "h1")
+    with path.open("ab") as fh:
+        fh.write('{"role": "assistant", "content": "café'.encode()[:-1])
+
+    append_turn(tmp_path, agent="coder", handle="h1", session_key="s", prompt="second", answer="done")
+
+    session = read_session_file(path, "s")
+    assert session is not None
+    assert [row.get("content") for row in session.messages] == ["first", "second", "done"]
+
+
+def _cut_repair(tmp_path: Path, keep: int, *, json_tear: bool = False) -> Path:
+    """Leave the writer's recovery output cut, the way a second crash does."""
+    append_turn(tmp_path, agent="coder", handle="h1", session_key="s", title="demo", prompt="first")
+    path = transcript_path(tmp_path, "coder", "h1")
+    torn = b'{"role": "assistant", "content": "cut' if json_tear else b'{"role": "assistant", "content": "n\xc3'
+    repair = b"\n" + json.dumps({"_type": "repair"}).encode() + b"\n"
+    path.write_bytes(path.read_bytes() + torn + repair[:keep])
+    return path
+
+
+@pytest.mark.parametrize(
+    ("keep", "json_tear"),
+    [(1, False), (12, False), (1, True), (12, True)],
+    ids=["separator", "partial-marker", "separator-json", "partial-marker-json"],
+)
+def test_an_interrupted_repair_is_finished_on_the_next_append(tmp_path: Path, keep: int, json_tear: bool) -> None:
+    from raven.memory_engine.consolidate.behaviors_extractor import _load_session_messages
+    from raven.session.manager import SessionManager, read_session_file
+    from raven.session.search import _parse_file
+
+    path = _cut_repair(tmp_path, keep, json_tear=json_tear)
+    append_turn(tmp_path, agent="coder", handle="h1", session_key="s", prompt="second", answer="done")
+
+    marker = json.dumps({"_type": "repair"}).encode()
+    lines = path.read_bytes().splitlines()
+    assert lines.count(marker) == 1
+    assert not any(line != marker and marker.startswith(line) and line for line in lines)
+    assert [row["content"] for row in message_rows(tmp_path, "coder", "h1")] == ["first", "second", "done"]
+    session = read_session_file(path, "s")
+    assert session is not None
+    assert [row.get("content") for row in session.messages] == ["first", "second", "done"]
+    assert _parse_file(path)
+    assert SessionManager._scan_file(path)[1] > 0
+    assert [row.get("content") for row in _load_session_messages(path) if row.get("content")] == [
+        "first",
+        "second",
+        "done",
+    ]
+
+
+def test_a_terminated_undecodable_line_before_the_tail_still_fails(tmp_path: Path) -> None:
+    from raven.session.manager import SessionManager, read_session_file
+
+    append_turn(tmp_path, agent="coder", handle="h1", session_key="s", title="demo", prompt="first", answer="one")
+    path = transcript_path(tmp_path, "coder", "h1")
+    torn = b'{"role": "assistant", "content": "n\xc3'
+    path.write_bytes(path.read_bytes() + torn + b"\n" + b'{"role": "assistant", "content": "kept"}\n')
+
+    append_turn(tmp_path, agent="coder", handle="h1", session_key="s", prompt="second", answer="done")
+
+    assert read_session_file(path, "s") is None
+    with pytest.raises(UnicodeDecodeError):
+        SessionManager._scan_file(path)
+
+
+def test_a_whitespace_only_tail_is_closed_without_a_marker(tmp_path: Path) -> None:
+    from raven.session.manager import read_session_file
+
+    append_turn(tmp_path, agent="coder", handle="h1", session_key="s", title="demo", prompt="first", answer="one")
+    path = transcript_path(tmp_path, "coder", "h1")
+    path.write_bytes(path.read_bytes() + b" \t")
+
+    append_turn(tmp_path, agent="coder", handle="h1", session_key="s", prompt="second", answer="two")
+
+    assert b'"_type": "repair"' not in path.read_bytes()
+    session = read_session_file(path, "s")
+    assert session is not None
+    assert [row.get("content") for row in session.messages] == ["first", "one", "second", "two"]
