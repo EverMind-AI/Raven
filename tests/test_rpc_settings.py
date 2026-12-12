@@ -1990,6 +1990,30 @@ async def test_settings_leaf_write_lands_on_the_alias_pydantic_reads(cfg, camel,
     assert live_reader(live.LiveConfig(path=cfg)) == value
 
 
+async def test_settings_set_null_clears_the_pin_behind_either_spelling(cfg):
+    """Switching the fixed window off must clear the value the live reader finds.
+
+    The reader falls through to the snake spelling when the camel one is null,
+    so a null write to the camel leaf alone would leave an effective pin while
+    the page showed Auto. Both spellings are cleared in one transaction.
+    """
+    from raven.config import live
+
+    cfg.write_text(
+        json.dumps({"agents": {"defaults": {"contextWindowTokens": None, "context_window_tokens": 300000}}}),
+        encoding="utf-8",
+    )
+    assert live.context_window_tokens(live.LiveConfig(path=cfg)) == 300000
+
+    result = await rpc_console.settings_set({"key": "agents.defaults.contextWindowTokens", "value": None})
+
+    assert result == {"applied": True, "previous": None}
+    assert live.context_window_tokens(live.LiveConfig(path=cfg)) is None
+    defaults = _read(cfg)["agents"]["defaults"]
+    assert defaults["contextWindowTokens"] is None
+    assert "context_window_tokens" not in defaults
+
+
 @pytest.mark.parametrize("raw", [{"tools": None}, {"tools": {"media": None}}])
 async def test_settings_set_initializes_null_parents_of_a_merged_object(cfg, raw):
     cfg.write_text(json.dumps(raw), encoding="utf-8")

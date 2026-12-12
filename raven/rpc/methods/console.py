@@ -909,7 +909,13 @@ async def settings_set(params: dict, *, agent_loop_factory=None) -> dict:
 
     checker = _SETTINGS_SIMPLE_KEYS.get(key)
     if checker is not None:
-        written = _write_raw_key(key, checker(value), merge=key in _MERGED_KEYS)
+        clear_aliases = _CONTEXT_WINDOW_ALIASES if key == _CONTEXT_WINDOW_KEY and value is None else ()
+        written = _write_raw_key(
+            key,
+            checker(value),
+            merge=key in _MERGED_KEYS,
+            clear_aliases=clear_aliases,
+        )
         if key in MIRRORED_KEYS:
             # POSIX cli/acp sub-agents read every web credential from the
             # environment their login shell builds, not from the config, so the
@@ -986,8 +992,21 @@ _MERGED_KEYS = frozenset(
     }
 )
 
+#: The two spellings the live reader accepts for the fixed context window.
+#: Clearing the pin has to clear both: the reader falls through to the snake
+#: spelling when the camel one is null, so a null write to one alone would
+#: leave the other pin in force.
+_CONTEXT_WINDOW_KEY = "agents.defaults.contextWindowTokens"
+_CONTEXT_WINDOW_ALIASES = (_CONTEXT_WINDOW_KEY, "agents.defaults.context_window_tokens")
 
-def _write_raw_key(key: str, value: Any, *, merge: bool = False) -> dict:
+
+def _write_raw_key(
+    key: str,
+    value: Any,
+    *,
+    merge: bool = False,
+    clear_aliases: tuple[str, ...] = (),
+) -> dict:
     """Dotted-path read-modify-write into config.json, under the config lock.
 
     The same ``atomic_update`` transaction the ``update.py`` writers run, so a
@@ -996,6 +1015,10 @@ def _write_raw_key(key: str, value: Any, *, merge: bool = False) -> dict:
 
     Null intermediate sections are initialized like absent sections, retaining
     their existing spelling. Other non-object values remain invalid.
+
+    ``clear_aliases`` names other spellings of the same leaf to remove in the
+    same transaction. It is how a null write clears a value the live reader
+    would otherwise still find under the sibling spelling.
     """
     from raven.config.loader import get_config_path, read_raw_or_raise
 
@@ -1028,6 +1051,13 @@ def _write_raw_key(key: str, value: Any, *, merge: bool = False) -> dict:
             prev = {k: existing.get(k) for k in fields}
         else:
             node[leaf] = value
+        for alias in clear_aliases:
+            alias_parts = alias.split(".")
+            if alias_parts[:-1] != parts[:-1]:
+                continue
+            other = _as_written(node, alias_parts[-1], top_level=False)
+            if other != leaf:
+                node.pop(other, None)
         return json.dumps(raw, indent=2, ensure_ascii=False), prev
 
     prev = atomic_update(path, _apply)
