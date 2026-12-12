@@ -185,6 +185,16 @@ pub struct ToolUsage {
     pub counts: Vec<ToolCount>,
 }
 
+#[derive(Deserialize)]
+pub struct SystemVersion {
+    #[serde(default)]
+    pub raven_version: String,
+    #[serde(default)]
+    pub server_version: String,
+    #[serde(default)]
+    pub schema_version: String,
+}
+
 #[derive(Clone, Deserialize)]
 pub struct CronJob {
     pub id: String,

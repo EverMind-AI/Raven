@@ -687,8 +687,10 @@ pub fn build(state: &State, _: &mut Cx<State>) -> El {
             SettingsTab::General => general_page(state),
             SettingsTab::Usage => usage_page(state),
             SettingsTab::Cron => cron_page(state),
+            SettingsTab::Archive => archive_page(state),
             SettingsTab::Model => settings(state),
             SettingsTab::Providers => providers_page(state),
+            SettingsTab::About => about_page(state),
         };
     }
     let title = state.selected.as_ref().map_or("Sessions", Session::label);
@@ -1106,6 +1108,20 @@ fn settings_header(state: &State) -> El {
                     tab == SettingsTab::Providers,
                     true,
                     State::show_providers,
+                ))
+                .child(button(
+                    "settings-archive-tab",
+                    "Archive",
+                    tab == SettingsTab::Archive,
+                    true,
+                    State::show_archive,
+                ))
+                .child(button(
+                    "settings-about-tab",
+                    "About",
+                    tab == SettingsTab::About,
+                    true,
+                    State::show_about,
                 ))
                 .child(button(
                     "settings-close",
@@ -1655,4 +1671,160 @@ fn cron_page(state: &State) -> El {
             .child(el().w(1.0).h_full().fill(color(RULE)))
             .child(detail),
     )
+}
+
+fn archive_page(state: &State) -> El {
+    let mut panel = col()
+        .key("settings-archive-page")
+        .w_full()
+        .h_full()
+        .padding(28.0)
+        .gap(14.0)
+        .fill(color(BASE));
+    panel = panel.child(settings_header(state));
+    if let Some(error) = &state.error {
+        panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
+    }
+    panel = panel.child(label("Archive", 15.0, 600.0, MUTED));
+    let Some(sessions) = &state.archive else {
+        return panel.child(label(
+            if state.archive_busy {
+                "Loading archived sessions..."
+            } else {
+                "No archived sessions loaded."
+            },
+            14.0,
+            500.0,
+            MUTED,
+        ));
+    };
+    let mut list = col()
+        .key("archive-list")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .gap(6.0);
+    if sessions.is_empty() {
+        list = list.child(label("No archived sessions.", 13.0, 500.0, MUTED));
+    }
+    for session in sessions {
+        let id = session.id.clone();
+        let restore = id.clone();
+        let delete = id.clone();
+        list = list.child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(10.0)
+                .px(10.0)
+                .py(8.0)
+                .radius(8.0)
+                .fill(color(PANEL))
+                .border_sides([1.0; 4], color(RULE))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(label(session.label(), 13.0, 550.0, TEXT).truncate())
+                        .child(label(session.id.as_str(), 11.0, 450.0, MUTED).truncate()),
+                )
+                .child(button(
+                    &format!("archive-restore-{id}"),
+                    "Restore",
+                    false,
+                    !state.archive_busy,
+                    move |s: &mut State| s.restore_session(&restore),
+                ))
+                .child(button(
+                    &format!("archive-delete-{id}"),
+                    "Delete",
+                    false,
+                    !state.archive_busy,
+                    move |s: &mut State| s.ask_delete_archive(&delete),
+                )),
+        );
+    }
+    panel = panel.child(list);
+    if let Some(id) = &state.archive_confirm {
+        panel = panel.child(
+            col()
+                .w_full()
+                .padding(10.0)
+                .gap(6.0)
+                .radius(8.0)
+                .fill(color(PANEL))
+                .border_sides([1.0; 4], color(RULE))
+                .child(label(format!("Delete {id}?"), 12.0, 600.0, TEXT).wrap_anywhere())
+                .child(
+                    row()
+                        .w_full()
+                        .gap(6.0)
+                        .child(
+                            button(
+                                "archive-cancel",
+                                "Cancel",
+                                false,
+                                true,
+                                State::cancel_delete_archive,
+                            )
+                            .grow(1.0),
+                        )
+                        .child(
+                            button(
+                                "archive-confirm",
+                                "Delete",
+                                false,
+                                !state.archive_busy,
+                                State::confirm_delete_archive,
+                            )
+                            .grow(1.0),
+                        ),
+                ),
+        );
+    }
+    if let Some(status) = &state.archive_status {
+        panel = panel.child(label(status.as_str(), 12.5, 500.0, MUTED));
+    }
+    panel
+}
+
+fn about_page(state: &State) -> El {
+    let mut panel = col()
+        .key("settings-about-page")
+        .w_full()
+        .h_full()
+        .padding(28.0)
+        .gap(14.0)
+        .fill(color(BASE));
+    panel = panel.child(settings_header(state));
+    if let Some(error) = &state.error {
+        panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
+    }
+    panel = panel.child(label("About", 15.0, 600.0, MUTED));
+    let Some((raven, server, schema)) = &state.version else {
+        return panel.child(label(
+            if state.version_busy {
+                "Loading version..."
+            } else {
+                "Version unavailable."
+            },
+            14.0,
+            500.0,
+            MUTED,
+        ));
+    };
+    let line = |name: &str, value: &str| {
+        row()
+            .w_full()
+            .gap(10.0)
+            .child(label(name, 13.0, 600.0, TEXT))
+            .child(label(value, 13.0, 450.0, MUTED))
+    };
+    panel
+        .child(line("Raven", raven.as_str()))
+        .child(line("Server", server.as_str()))
+        .child(line("RPC schema", schema.as_str()))
+        .child(line("Repository", "https://github.com/EverMind-AI/Raven"))
 }
