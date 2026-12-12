@@ -186,6 +186,55 @@ pub struct ToolUsage {
 }
 
 #[derive(Clone, Deserialize)]
+pub struct CronJob {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub enabled: bool,
+    pub kind: String,
+    #[serde(default)]
+    pub expr: String,
+    #[serde(default)]
+    pub every_ms: Option<u64>,
+    #[serde(default)]
+    pub at_ms: Option<u64>,
+    #[serde(default)]
+    pub tz: String,
+    #[serde(default)]
+    pub message: String,
+    #[serde(default)]
+    pub next_run_at_ms: Option<u64>,
+    #[serde(default)]
+    pub last_status: Option<String>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct CronList {
+    #[serde(default)]
+    pub jobs: Vec<CronJob>,
+}
+
+#[derive(Deserialize)]
+pub struct CronEnabled {
+    #[serde(default)]
+    pub enabled: bool,
+}
+
+#[derive(Deserialize)]
+pub struct CronDeleted {
+    #[serde(default)]
+    pub deleted: bool,
+}
+
+#[derive(Deserialize)]
+pub struct CronRun {
+    #[serde(default)]
+    pub ok: bool,
+}
+
+#[derive(Clone, Deserialize)]
 pub struct SettingsUsage {
     pub days: u64,
     pub from: String,
