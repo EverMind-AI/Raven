@@ -277,7 +277,7 @@ class RecoveryState:
 
     rungs_used: set[str]  # the turn's, shared by every attempt of it
     prefills: int = 0
-    redirects: int = 0
+    redirects: int = 0  # the step's, reset when a tool call starts the next one
     nudges: int = 0
     resends: int = 0
     continuations: int = 0
