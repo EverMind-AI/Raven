@@ -8,8 +8,8 @@ use rune_kit::{Kit, Markdown};
 
 use crate::app::{Action, Connection, Role, SettingsTab, State, Theme};
 use crate::protocol::{
-    Approval, CronJob, Decision, ProviderModels, SearchHit, Session, SkillInfo, UsageModel,
-    UsageTotals,
+    Approval, CronJob, Decision, ProviderModels, SearchHit, Session, SkillInfo, TaskBoardCard,
+    UsageModel, UsageTotals,
 };
 
 const BASE: &str = "#1a1713";
@@ -388,6 +388,7 @@ fn rail(state: &State) -> El {
         .child(search)
         .child(panels)
         .child(list)
+        .child(button("tasks", "Tasks", false, true, State::open_tasks))
         .child(button(
             "workspace",
             "Workspace",
@@ -691,6 +692,9 @@ fn composer(state: &State) -> El {
 
 pub fn build(state: &State, _: &mut Cx<State>) -> El {
     LIGHT.store(state.theme == Theme::Light, Ordering::Relaxed);
+    if state.tasks_open {
+        return tasks_page(state);
+    }
     if state.workspace_open {
         return workspace_page(state);
     }
@@ -2128,6 +2132,180 @@ fn workspace_page(state: &State) -> El {
     );
     if let Some(status) = &state.workspace_status {
         panel = panel.child(label(status.as_str(), 12.0, 450.0, MUTED));
+    }
+    panel
+}
+
+fn task_card(state: &State, card: &TaskBoardCard) -> El {
+    let (badge, ink) = match card.category.as_str() {
+        "needs_you" => ("needs you", GOLD),
+        "running" => ("running", GREEN),
+        "completed" => ("completed", MUTED),
+        _ => ("idle", MUTED),
+    };
+    let session = card.session_key.clone();
+    let group = card.group_id.clone();
+    let completed = card.category == "completed";
+    col()
+        .w_full()
+        .padding(14.0)
+        .gap(6.0)
+        .radius(9.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .justify_between()
+                .child(
+                    label(card.title.as_str(), 15.0, 620.0, TEXT)
+                        .grow(1.0)
+                        .truncate(),
+                )
+                .child(label(badge, 11.5, 600.0, ink)),
+        )
+        .child(label(card.session_title.as_str(), 11.0, 450.0, MUTED).truncate())
+        .child(label(card.summary.as_str(), 12.5, 450.0, MUTED).wrap_anywhere())
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .justify_between()
+                .child(label(
+                    format!("{} events / {} sub-agents", card.events, card.sub_agents),
+                    11.0,
+                    450.0,
+                    MUTED,
+                ))
+                .child(button(
+                    &format!("task-toggle-{}-{}", card.session_key, card.group_id),
+                    if completed { "Reopen" } else { "Complete" },
+                    false,
+                    !state.boards_busy,
+                    move |s: &mut State| s.set_group_status(&session, &group, !completed),
+                )),
+        )
+}
+
+fn tasks_page(state: &State) -> El {
+    let mut panel = col()
+        .key("tasks-page")
+        .w_full()
+        .h_full()
+        .padding(28.0)
+        .gap(14.0)
+        .fill(color(BASE));
+    panel = panel.child(
+        row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .child(label("Tasks", 24.0, 650.0, TEXT))
+            .child(button(
+                "tasks-close",
+                "Close",
+                false,
+                true,
+                State::close_tasks,
+            )),
+    );
+    if let Some(error) = &state.error {
+        panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
+    }
+    let filters = row()
+        .w_full()
+        .center_y()
+        .justify_between()
+        .child(
+            row()
+                .gap(6.0)
+                .child(button(
+                    "filter-all",
+                    "All",
+                    state.tasks_filter == "all",
+                    !state.boards_busy,
+                    |s| s.set_tasks_filter("all"),
+                ))
+                .child(button(
+                    "filter-needs",
+                    "Needs you",
+                    state.tasks_filter == "needs_you",
+                    !state.boards_busy,
+                    |s| s.set_tasks_filter("needs_you"),
+                ))
+                .child(button(
+                    "filter-running",
+                    "Running",
+                    state.tasks_filter == "running",
+                    !state.boards_busy,
+                    |s| s.set_tasks_filter("running"),
+                ))
+                .child(button(
+                    "filter-idle",
+                    "Idle",
+                    state.tasks_filter == "idle",
+                    !state.boards_busy,
+                    |s| s.set_tasks_filter("idle"),
+                ))
+                .child(button(
+                    "filter-completed",
+                    "Completed",
+                    state.tasks_filter == "completed",
+                    !state.boards_busy,
+                    |s| s.set_tasks_filter("completed"),
+                )),
+        )
+        .child(button(
+            "tasks-refresh",
+            "Refresh",
+            false,
+            !state.boards_busy,
+            State::refresh_boards,
+        ));
+    panel = panel.child(filters);
+    let Some(boards) = &state.boards else {
+        return panel.child(label(
+            if state.boards_busy {
+                "Loading task boards..."
+            } else {
+                "No task boards loaded."
+            },
+            14.0,
+            500.0,
+            MUTED,
+        ));
+    };
+    panel = panel.child(label(
+        format!(
+            "{} needs you / {} completed",
+            boards.needs_you_count, boards.completed_count
+        ),
+        12.0,
+        500.0,
+        MUTED,
+    ));
+    let cards: Vec<&TaskBoardCard> = boards
+        .cards
+        .iter()
+        .filter(|card| state.tasks_filter == "all" || card.category == state.tasks_filter)
+        .collect();
+    let mut list = col()
+        .key("task-cards")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .gap(8.0);
+    if cards.is_empty() {
+        list = list.child(label("No task groups in this view.", 13.0, 500.0, MUTED));
+    }
+    for card in cards {
+        list = list.child(task_card(state, card));
+    }
+    panel = panel.child(list);
+    if let Some(status) = &state.boards_status {
+        panel = panel.child(label(status.as_str(), 12.5, 500.0, MUTED));
     }
     panel
 }

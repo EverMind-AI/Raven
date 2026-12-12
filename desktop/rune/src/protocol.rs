@@ -186,6 +186,36 @@ pub struct ToolUsage {
 }
 
 #[derive(Clone, Deserialize)]
+pub struct TaskBoardCard {
+    pub session_key: String,
+    #[serde(default)]
+    pub session_title: String,
+    pub group_id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub events: u64,
+    #[serde(default)]
+    pub sub_agents: u64,
+}
+
+#[derive(Deserialize)]
+pub struct TaskBoards {
+    #[serde(default)]
+    pub cards: Vec<TaskBoardCard>,
+    #[serde(default)]
+    pub completed_count: u64,
+    #[serde(default)]
+    pub needs_you_count: u64,
+}
+
+#[derive(Clone, Deserialize)]
 pub struct FsEntry {
     pub name: String,
     #[serde(default)]
