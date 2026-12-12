@@ -7,6 +7,8 @@ lists its subcommands and options.
 | --- | --- |
 | `raven` or `raven tui` | Launch the terminal UI |
 | `raven web` | Open the WebUI and keep Raven running in the background |
+| `raven web --print-url` | Print a one-time sign-in link without opening a browser |
+| `raven web --print-persistent-url` | Print a [reusable sign-in link](webui.md#sign-in-on-multiple-devices) for a running gateway with a fixed `RAVEN_SERVE_TOKEN` |
 | `raven web --stop` | Stop the background WebUI service |
 | `raven agent -m "..."` | Run a single task from the command line |
 | `raven onboard` | Set up model providers, sandboxing, messaging channels, memory, web tool credentials, subagents, and data import |
