@@ -105,8 +105,44 @@ async def test_an_inline_thinking_loop_is_stopped_before_the_ceiling():
 
 
 @pytest.mark.asyncio
+async def test_an_unclosed_thinking_opener_loop_is_stopped_before_the_ceiling():
+    provider = _Thinking(_pieces(f"<thinking>\n{_LOOP * 4}"), inline=True)
+
+    response = await stream_llm_call(provider, messages=[{"role": "user", "content": "x"}], tools=None, model="m")
+
+    assert response.finish_reason == REASONING_LOOP
+    assert provider.sent < len(provider.pieces) // 2, "the stream was read past the loop"
+    assert provider.closed, "the upstream stream was left open"
+    assert recovery.looped(response)
+
+
+@pytest.mark.asyncio
+async def test_an_unclosed_reasoning_opener_loop_is_stopped_before_the_ceiling():
+    provider = _Thinking(_pieces(f"<reasoning>\n{_LOOP * 4}"), inline=True)
+
+    response = await stream_llm_call(provider, messages=[{"role": "user", "content": "x"}], tools=None, model="m")
+
+    assert response.finish_reason == REASONING_LOOP
+    assert provider.sent < len(provider.pieces) // 2, "the stream was read past the loop"
+    assert provider.closed, "the upstream stream was left open"
+    assert recovery.looped(response)
+
+
+@pytest.mark.asyncio
 async def test_an_inline_loop_is_stopped_when_its_opener_is_split_after_less_than():
     pieces = ["<", "think>\n", *_pieces(_LOOP * 4)]
+    provider = _Thinking(pieces, inline=True)
+
+    response = await stream_llm_call(provider, messages=[{"role": "user", "content": "x"}], tools=None, model="m")
+
+    assert response.finish_reason == REASONING_LOOP
+    assert provider.sent < len(provider.pieces) // 2, "the stream was read past the loop"
+    assert provider.closed, "the upstream stream was left open"
+
+
+@pytest.mark.asyncio
+async def test_an_inline_loop_is_stopped_when_a_mixed_case_opener_is_split_inside_its_name():
+    pieces = ["<T", "HINK>\n", *_pieces(_LOOP * 4)]
     provider = _Thinking(pieces, inline=True)
 
     response = await stream_llm_call(provider, messages=[{"role": "user", "content": "x"}], tools=None, model="m")
@@ -282,14 +318,22 @@ async def test_a_namespaced_closer_closes_the_thought_block():
 
 
 @pytest.mark.asyncio
-async def test_a_namespaced_opener_does_not_close_on_a_different_namespace():
-    body = f"<ns:think>\n{_LOOP * 4}</other:think>still inside"
+async def test_a_namespaced_opener_closes_on_a_different_namespace():
+    # Bare-name pairing ignores the prefix, like think_blocks. The closer sits
+    # before the loop ceiling, so this fails if the prefix were required.
+    body = f"<ns:think>short</other:think>Here is the answer. <think>\n{_LOOP * 4}"
     provider = _Thinking(_pieces(body), inline=True)
 
     response = await stream_llm_call(provider, messages=[{"role": "user", "content": "x"}], tools=None, model="m")
 
-    assert response.finish_reason == REASONING_LOOP
-    assert provider.sent < len(provider.pieces) // 2
+    assert response.finish_reason == "length"
+    assert response.content == body
+    assert provider.sent == len(provider.pieces)
+
+
+def test_an_inline_reader_pairs_namespaced_tags_by_bare_name():
+    reader = _InlineThink()
+    assert reader.feed("<ns:think>x</other:think>y") == [(True, "x</other:think>"), (False, "y")]
 
 
 def test_an_orphan_closer_stream_scope_is_limited():
