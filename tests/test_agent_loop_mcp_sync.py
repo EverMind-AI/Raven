@@ -1463,6 +1463,38 @@ async def test_a_genuine_turn_crash_still_closes_the_executor(workspace, monkeyp
     assert not loop.tools.has("mcp_sd_search")
 
 
+async def test_a_model_fault_that_hides_its_instance_dict_still_keeps_stdio_servers(workspace, monkeypatch) -> None:
+    """The mark must not depend on the exception's own ``__dict__`` descriptor.
+
+    A caller-defined subclass may define ``__dict__`` as a property that raises.
+    Marking through ``object.__getattribute__`` would then raise ``AttributeError``
+    in place of the real fault, and ``run_turn`` would close the executor under a
+    healthy stdio server. The base exception's descriptor reaches the instance
+    storage, so the fault is marked and the original object comes out unchanged."""
+    exc = _FaultWithoutInstanceState("the call failed")
+    provider = _RefusingStreamProvider(exc)
+    loop = _loop(
+        workspace,
+        provider=provider,
+        empty_recovery=RecoveryLimits(llm_error_retry_delays=()),
+    )
+    loop._MAX_STREAM_RECONNECTS = 0
+    with patch(_PATCH, new=_fake_connect(["search"])):
+        await loop.apply_mcp_config({"sd": MCPServerConfig(command="echo", args=["hi"])})
+    calls = _spies(monkeypatch, loop)
+
+    request = TurnRequest(Origin.USER, Source("tui", "c1", "user", ChatType.DM), "hi")
+    with pytest.raises(_FaultWithoutInstanceState) as caught:
+        await loop.run_turn(request, _ignore, _no_mid_turn_messages)
+
+    assert caught.value is exc
+    assert provider.stream_calls == 1, "the turn must have gone out through the real streaming dispatch"
+    assert calls == {"close": 0, "reap": 0}
+    assert {server["name"]: server["state"] for server in loop.mcp_manager.status()}["sd"] == "connected"
+    assert loop.tools.has("mcp_sd_search")
+    assert await loop.tools.execute("mcp_sd_search", {}) == "ok"
+
+
 # ---------------------------------------------------------------------------
 # Reconcile from the live config file at the turn boundary
 # ---------------------------------------------------------------------------

@@ -1103,19 +1103,22 @@ def _record_turn_end(outcome: LoopOutcome) -> None:
         semconv.turn_end(span, stopped_by=outcome.stopped_by, failure=outcome.failure)
 
 
+def _exception_state(exc: BaseException) -> dict[str, Any]:
+    """The exception's own ``__dict__``, past a subclass's ``__dict__`` descriptor."""
+    return BaseException.__dict__["__dict__"].__get__(exc)
+
+
 def _is_model_call_fault(exc: BaseException) -> bool:
     """Whether ``exc`` was marked by this turn's model call.
 
     The mark lives in the instance ``__dict__`` and is read from there
     directly. Reading through the type would take a class-level
     ``_model_call_fault`` attribute -- or a property of that name -- for this
-    turn's mark, and a caller-defined subclass owns either.
+    turn's mark, and a caller-defined subclass owns either. The base
+    exception's own descriptor is what reaches the storage even when the
+    subclass owns ``__dict__``.
     """
-    try:
-        state = object.__getattribute__(exc, "__dict__")
-    except AttributeError:
-        return False
-    return state.get("_model_call_fault", False) is True
+    return _exception_state(exc).get("_model_call_fault", False) is True
 
 
 class TurnPathMixin:
@@ -1352,10 +1355,11 @@ class TurnPathMixin:
             # frame, a delta callback this turn wired, a local bug in the
             # accumulation -- and none of it is evidence about the sandbox. The
             # executor and the stdio servers it holds are not the suspect, so
-            # ``run_turn`` keeps them. Assign into the instance ``__dict__`` so
-            # neither a subclass's own ``__setattr__`` nor a data descriptor of
-            # the same name can raise in place of the fault being marked.
-            object.__getattribute__(exc, "__dict__")["_model_call_fault"] = True
+            # ``run_turn`` keeps them. Write through the base exception's own
+            # descriptor so neither a subclass's ``__setattr__`` nor its
+            # ``__dict__`` descriptor can raise in place of the fault being
+            # marked.
+            _exception_state(exc)["_model_call_fault"] = True
             raise
 
     async def _synthesize_final_on_exhaustion(
