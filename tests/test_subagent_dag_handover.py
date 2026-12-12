@@ -625,7 +625,8 @@ async def test_unavailable_instance_history_falls_back_with_bounded_notice(tmp_p
     )
     assert loaded.turns == (HandoverTurn("alpha", "original", "archived answer"),)
     assert len(loaded.notices) == 1
-    assert "unavailable" in loaded.notices[0].lower()
+    assert "distrusted" in loaded.notices[0].lower()
+    assert "unavailable" not in loaded.notices[0].lower()
     assert "incomplete" in loaded.notices[0].lower()
     assert len(loaded.notices[0]) <= 200
     assert "private" not in loaded.notices[0] and "archived answer" not in loaded.notices[0]
@@ -1026,6 +1027,10 @@ async def test_handover_falls_back_when_crash_leaves_valid_json_user_row_without
         "second answer",
     ]
 
+    # The user row parsed, so closing it is not a repair. The missing answer
+    # is what sends handover to the archive.
+    assert b'"_type": "repair"' not in path.read_bytes()
+
     # Strict handover must not treat the repaired file as complete history.
     loaded = await load_handover_turns(
         store,
@@ -1040,6 +1045,46 @@ async def test_handover_falls_back_when_crash_leaves_valid_json_user_row_without
         HandoverTurn("alpha", "Now: fix one", "archived second"),
     )
     assert len(loaded.notices) == 1
+
+
+async def test_a_complete_record_that_only_lost_its_newline_stays_available(tmp_path: Path):
+    """A finished turn missing only its newline is not damage, so the marker must not disqualify it."""
+    store = _local_store(tmp_path)
+    await store.write_text(store.prompt_path("node"), "original")
+    await store.write_text(store.attempt_prompt_path("node", 1), "original")
+    await store.write_text(store.attempt_prompt_path("node", 2), "Now: fix one")
+    await store.write_text(store.attempt_output_path("node", 1), "first answer")
+    await store.write_text(store.attempt_output_path("node", 2), "second answer")
+    await store.record_follow_up("node", "Now: fix one")
+    append_turn(
+        tmp_path, agent="alpha", handle="shared", session_key="session", prompt="original", answer="first answer"
+    )
+    path = transcript_path(tmp_path, "alpha", "shared")
+    path.write_bytes(path.read_bytes().rstrip(b"\n"))
+
+    append_turn(
+        tmp_path,
+        agent="alpha",
+        handle="shared",
+        session_key="session",
+        prompt="Now: fix one",
+        answer="second answer",
+    )
+
+    assert b'"_type": "repair"' not in path.read_bytes()
+    loaded = await load_handover_turns(
+        store,
+        "node",
+        session_dir=tmp_path,
+        source_agent="alpha",
+        source_instance="shared",
+        attempt_agents=("alpha", "alpha"),
+    )
+    assert loaded.notices == ()
+    assert loaded.turns == (
+        HandoverTurn("alpha", "original", "first answer"),
+        HandoverTurn("alpha", "Now: fix one", "second answer"),
+    )
 
 
 @pytest.mark.parametrize(
@@ -1155,6 +1200,18 @@ async def test_narration_on_a_tool_call_row_does_not_prove_the_attempt_finished(
     loaded = await _steered_log_case(
         tmp_path,
         ['{"role": "assistant", "content": "calling", "tool_calls": [{"id": "1"}]}'],
+        archived="final answer",
+    )
+
+    assert len(loaded.notices) == 1
+    assert [turn.assistant for turn in loaded.turns] == ["final answer"]
+
+
+async def test_narration_that_mentions_the_archived_output_does_not_prove_the_attempt_finished(tmp_path: Path):
+    """A substring of the archived output is narration, not the attempt's own ending."""
+    loaded = await _steered_log_case(
+        tmp_path,
+        ['{"role": "assistant", "content": "will return the final answer next", "tool_calls": [{"id": "1"}]}'],
         archived="final answer",
     )
 

@@ -13,9 +13,12 @@ conversation's sub-agent history:
 ``<session_dir>/subagents/instances/<agent>/<handle>.jsonl``
     The instance's conversation, in the *same format* as the session log at
     ``sessions/<group>/<chat_id>.jsonl`` -- a ``_type: "metadata"`` header, then
-    untagged message rows (plus an optional ``_type: "repair"`` marker when an
-    append terminates a torn trailing line). Anything that can read a raven
-    session can read a sub-agent instance's session.
+    untagged message rows, plus a ``_type: "repair"`` marker when an append
+    terminates a trailing line that does not parse. A complete record that only
+    lost its newline is closed without that marker. The handover gate treats
+    the marker as damage and does not hand the log over as complete history.
+    Anything that can read a raven session can read a sub-agent instance's
+    session.
 
 The wire frames behind those turns are deliberately *not* copied here. They are
 already written, in full and in order, by :mod:`raven.acp_client.journal`, and a
@@ -45,6 +48,7 @@ from typing import Any
 from loguru import logger
 
 from raven.agent.subagent.instance_paths import stored_instance_path
+from raven.session.transcript import parse_transcript_record
 from raven.utils.paths import safe_path_segment
 from raven.utils.portable_lock import file_lock
 
@@ -123,13 +127,14 @@ def _append(path: Path, records: list[dict[str, Any]], *, header: dict[str, Any]
             has_content = path.exists() and path.stat().st_size > 0
             if has_content and not lines:
                 return
-            # A crash can leave the last record unterminated; terminate it and
-            # record a tagged repair marker so the next turn is not glued onto
-            # it and strict readers still see that the log was repaired.
-            torn = has_content and _ends_mid_line(path)
+            # A crash can leave the last record unterminated. Close it before
+            # the next turn. A tail that does not parse gets a repair marker;
+            # a complete record that only lost its newline does not, because
+            # the handover gate treats the marker as damage.
+            prefix = _trailing_repair(path) if has_content else ""
             with path.open("a", encoding="utf-8") as handle:
-                if torn:
-                    handle.write("\n" + json.dumps({"_type": "repair"}) + "\n")
+                if prefix:
+                    handle.write(prefix)
                 if not has_content:
                     handle.write(json.dumps(header, ensure_ascii=False) + "\n")
                 handle.writelines(lines)
@@ -139,15 +144,42 @@ def _append(path: Path, records: list[dict[str, Any]], *, header: dict[str, Any]
         logger.warning("Subagent instance log {} could not be appended: {}", path, exc)
 
 
-def _ends_mid_line(path: Path) -> bool:
+def _trailing_repair(path: Path) -> str:
+    """Text to write before the next records when the file does not end on a newline.
+
+    A complete record that only lost its newline is terminated and left
+    unmarked. A tail that does not parse is terminated and followed by a
+    repair marker, which is what lets a strict reader skip that line. When
+    the tail cannot be read, the newline is still written, without a marker
+    for a tear that was not seen. ``""`` when the file already ends on a
+    newline.
+    """
     try:
         with path.open("rb") as fh:
+            size = fh.seek(0, os.SEEK_END)
+            if not size:
+                return ""
             fh.seek(-1, os.SEEK_END)
-            return fh.read(1) != b"\n"
+            if fh.read(1) == b"\n":
+                return ""
+            start = 0
+            for end in range(size, 0, -4096):
+                offset = max(0, end - 4096)
+                fh.seek(offset)
+                newline = fh.read(end - offset).rfind(b"\n")
+                if newline != -1:
+                    start = offset + newline + 1
+                    break
+            fh.seek(start)
+            tail = fh.read()
+            first = start == 0
     except OSError:
-        # The tail is unknown. A spare blank line is skipped by every reader,
-        # while a turn glued onto a torn record loses its first row.
-        return True
+        return "\n"
+    try:
+        parse_transcript_record(tail, first=first)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return "\n" + json.dumps({"_type": "repair"}) + "\n"
+    return "\n"
 
 
 def build_turn(

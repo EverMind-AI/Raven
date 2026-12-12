@@ -225,6 +225,9 @@ def test_a_failed_tail_probe_does_not_drop_the_turn(tmp_path: Path, monkeypatch:
         append_turn(tmp_path, agent="coder", handle="h1", session_key="s", prompt="two")
 
     assert [row["content"] for row in message_rows(tmp_path, "coder", "h1")] == ["café", "two"]
+    # The probe failed, so the tear was not observed. A marker would disqualify
+    # an intact log for the rest of the instance.
+    assert b'"_type": "repair"' not in path.read_bytes()
 
 
 def test_a_header_torn_inside_a_character_has_no_title(tmp_path: Path) -> None:
@@ -234,6 +237,21 @@ def test_a_header_torn_inside_a_character_has_no_title(tmp_path: Path) -> None:
 
     assert instance_title(tmp_path, "coder", "h1") == ""
     assert message_rows(tmp_path, "coder", "h1") == []
+
+
+def test_a_complete_record_missing_its_newline_is_closed_without_a_marker(tmp_path: Path) -> None:
+    from raven.session.manager import read_session_file
+
+    append_turn(tmp_path, agent="coder", handle="h1", session_key="s", title="demo", prompt="first", answer="one")
+    path = transcript_path(tmp_path, "coder", "h1")
+    path.write_bytes(path.read_bytes().rstrip(b"\n"))
+
+    append_turn(tmp_path, agent="coder", handle="h1", session_key="s", prompt="second", answer="two")
+
+    assert b'"_type": "repair"' not in path.read_bytes()
+    session = read_session_file(path, "s")
+    assert session is not None
+    assert [row.get("content") for row in session.messages] == ["first", "one", "second", "two"]
 
 
 def test_read_session_file_skips_repair_marker(tmp_path: Path) -> None:

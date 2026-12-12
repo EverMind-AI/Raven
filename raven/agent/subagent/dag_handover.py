@@ -374,7 +374,7 @@ async def load_handover_turns(
     return LoadedHandover(
         await read_node_turns(store, node_id, attempt_agents=attempt_agents),
         (
-            "Source instance history unavailable; handover contains only this node's archived attempts and is incomplete.",
+            "Source instance history distrusted; handover contains only this node's archived attempts and is incomplete.",
         ),
     )
 
