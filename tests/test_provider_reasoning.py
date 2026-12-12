@@ -494,3 +494,52 @@ def test_a_fenced_think_example_before_an_orphan_closer_still_splits():
     text = "Reply\n```xml\n<think>example</think>\n```\n</think>the answer"
 
     assert split_orphan_think(text) == ("Reply\n```xml\n<think>example</think>\n```", "the answer")
+
+
+def test_a_fence_opener_with_a_think_info_string_keeps_its_example_whole():
+    # The fence opens on its marker line: the tags in its info string and body
+    # are literal, matching the recovery reader's precedence.
+    text = "```<think>\nexample\n```\n</think>answer"
+
+    assert split_orphan_think(text) == ("```<think>\nexample\n```", "answer")
+    assert think_blocks(text) == ([], False)
+
+
+def test_a_longer_closing_fence_keeps_the_example_literal_for_the_split():
+    text = "```xml\n<think>example</think>\n````\n</think>answer"
+
+    assert split_orphan_think(text) == ("```xml\n<think>example</think>\n````", "answer")
+
+
+def test_reasoning_span_filtering_walks_the_spans_once(monkeypatch):
+    import raven.providers.reasoning as module
+
+    text = "".join("```xml\n<think>example</think>\n```\n" for _ in range(128))
+    calls = {"n": 0}
+    real = module._span_containing
+
+    def counting(spans, position):
+        calls["n"] += 1
+        return real(spans, position)
+
+    monkeypatch.setattr(module, "_span_containing", counting)
+    module.think_blocks(text)
+    module.split_orphan_think(text)
+    assert calls["n"] <= len(text.splitlines())
+
+
+def test_reasoning_malformed_fence_scanning_is_bounded_across_distinct_prefixes(monkeypatch):
+    import raven.providers.reasoning as module
+
+    text = "".join(f"  {i}. ```xml\n  word word word word\n" for i in range(1, 129))
+    assert len(text.splitlines()) == 256
+    checks = {"n": 0}
+    real = module._line_has_quote_prefix
+
+    def counting(line, prefix):
+        checks["n"] += 1
+        return real(line, prefix)
+
+    monkeypatch.setattr(module, "_line_has_quote_prefix", counting)
+    module._fenced_spans(text)
+    assert checks["n"] <= 4 * len(text.splitlines())

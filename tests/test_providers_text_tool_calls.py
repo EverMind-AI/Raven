@@ -801,3 +801,38 @@ def test_an_unclosed_indented_fence_opener_still_owns_the_remainder():
     recovered = recover_text_tool_calls(_reply("    ```xml\n    example\n\n" + _BLOCK), _OFFERED)
 
     assert recovered is None
+
+
+def test_a_longer_closing_fence_closes_a_shorter_opener_and_releases_the_call():
+    text = "```xml\nexample\n````\n" + _BLOCK
+
+    recovered = recover_text_tool_calls(_reply(text), _OFFERED)
+
+    assert recovered is not None
+    assert [c.name for c in recovered.tool_calls] == ["web_search"]
+
+
+def test_a_longer_closing_tilde_fence_closes_a_shorter_opener_and_releases_the_call():
+    text = "~~~xml\nexample\n~~~~\n" + _BLOCK
+
+    recovered = recover_text_tool_calls(_reply(text), _OFFERED)
+
+    assert recovered is not None
+    assert [c.name for c in recovered.tool_calls] == ["web_search"]
+
+
+def test_malformed_fence_scanning_is_bounded_across_distinct_prefixes(monkeypatch):
+    import raven.providers.text_tool_calls as module
+
+    text = "".join(f"  {i}. ```xml\n  word word word word\n" for i in range(1, 129))
+    assert len(text.splitlines()) == 256
+    checks = {"n": 0}
+    real = module._line_has_quote_prefix
+
+    def counting(line, prefix):
+        checks["n"] += 1
+        return real(line, prefix)
+
+    monkeypatch.setattr(module, "_line_has_quote_prefix", counting)
+    module._fenced_spans(text)
+    assert checks["n"] <= 4 * len(text.splitlines())

@@ -273,19 +273,24 @@ def _fenced_spans(text: str) -> list[tuple[int, int]]:
     lines = text.splitlines(keepends=True)
     index = 0
     memo: dict[tuple[int, str, str], tuple[int, int]] = {}
+    own_prefixes: list[str | None] = [None] * len(lines)
     while index < len(lines):
         line = lines[index]
         if opened is None:
-            for hit in THINK_TAG_RE.finditer(line):
-                think_depth += -1 if hit.group("close") else 1
-                if think_depth < 0:
-                    think_depth = 0
             prefix = _quote_prefix(line)
             mark = _fence_marker(line, quote_prefix=prefix)
-            if think_depth == 0 and mark is not None:
+            valid_mark = mark is not None and not (mark[0][0] == "`" and "`" in mark[1])
+            # A fence line is a fence context, not a think context: tags in its
+            # info string are literal, like the recovery reader treats them.
+            if not (think_depth == 0 and valid_mark):
+                for hit in THINK_TAG_RE.finditer(line):
+                    think_depth += -1 if hit.group("close") else 1
+                    if think_depth < 0:
+                        think_depth = 0
+                valid_mark = mark is not None and think_depth == 0 and not (mark[0][0] == "`" and "`" in mark[1])
+            if valid_mark:
                 marker, info = mark
-                if not (marker[0] == "`" and "`" in info):
-                    opened = (offset, len(marker), marker[0], prefix)
+                opened = (offset, len(marker), marker[0], prefix)
             offset += len(line)
             index += 1
             continue
@@ -307,7 +312,13 @@ def _fenced_spans(text: str) -> list[tuple[int, int]]:
             continue
         if prefix and not _line_has_quote_prefix(line, prefix):
             closer = _has_matching_closer(
-                lines, index + 1, fence_len=fence_len, fence_char=fence_char, prefix=prefix, memo=memo
+                lines,
+                index + 1,
+                fence_len=fence_len,
+                fence_char=fence_char,
+                prefix=prefix,
+                memo=memo,
+                own_prefixes=own_prefixes,
             )
             if closer >= 0:
                 # Malformed line dropped its container prefix but a matching
@@ -354,6 +365,8 @@ def _has_matching_closer(
     fence_char: str,
     prefix: str,
     memo: dict[tuple[int, str, str], tuple[int, int]] | None = None,
+    own_prefixes: list[str | None] | None = None,
+    tail_runs: list[tuple[str, int] | None] | None = None,
 ) -> int:
     """Index of a matching fence closer after *start*, or -1.
 
@@ -362,7 +375,11 @@ def _has_matching_closer(
     the same container. An unprefixed blank line ends the container.
 
     *memo* records where a failed scan stopped so a later opener of the same
-    fence shape does not rescan the covered stretch again (O(n^2) otherwise).
+    fence shape does not rescan the covered stretch again. *own_prefixes*
+    caches each line's container prefix so a line whose container cannot hold
+    *prefix* is skipped without re-parsing it. *tail_runs* caches each line's
+    trailing run so a line whose tail cannot be the fence marker is skipped
+    without re-reading it.
     """
     key = (fence_len, fence_char, prefix)
     if memo is not None and key in memo:
@@ -373,6 +390,26 @@ def _has_matching_closer(
     result = -1
     for i in range(start, len(lines)):
         line = lines[i]
+        # Cheap necessary condition: a closer's stripped content ends in the
+        # bare fence run, so a line whose trailing run is anything else can
+        # never close this fence.
+        if tail_runs is not None:
+            tr = tail_runs[i]
+            if tr is None:
+                content = line.rstrip()
+                run_char = content[-1] if content else ""
+                run_len = 0
+                while run_len < len(content) and content[len(content) - 1 - run_len] == run_char:
+                    run_len += 1
+                    if run_len >= fence_len:
+                        break
+                tr = (run_char, run_len)
+                tail_runs[i] = tr
+            if tr[0] != fence_char or tr[1] < fence_len:
+                continue
+        if prefix and own_prefixes is not None and own_prefixes[i] is not None and line.strip() != "":
+            if not own_prefixes[i].startswith(prefix):
+                continue
         if prefix and not _line_has_quote_prefix(line, prefix):
             if line.strip() == "":
                 stop = i
@@ -391,6 +428,10 @@ def _has_matching_closer(
             memo[key] = (start, stop)
         else:
             memo[key] = (min(prev[0], start), max(prev[1], stop))
+    if own_prefixes is not None:
+        for i in range(start, len(lines)):
+            if own_prefixes[i] is None and lines[i].strip() != "":
+                own_prefixes[i] = _quote_prefix(lines[i])
     return result
 
 
@@ -401,13 +442,30 @@ def _span_containing(spans: list[tuple[int, int]], position: int) -> tuple[int, 
     return None
 
 
+def _outside_spans(spans: list[tuple[int, int]], positions: list[int]) -> list[bool]:
+    """Whether each position (in text order) falls outside every span.
+
+    Both lists are sorted by position, so one advancing walk answers for all
+    instead of restarting the span scan for every tag.
+    """
+    outside = []
+    span_index = 0
+    for position in positions:
+        while span_index < len(spans) and spans[span_index][1] <= position:
+            span_index += 1
+        outside.append(span_index >= len(spans) or spans[span_index][0] > position)
+    return outside
+
+
 def think_blocks(text: str) -> tuple[list[tuple[int, int, int, int]], bool]:
     """The spans of *text* paired think blocks cover, and whether an opener remains.
 
     Tags inside fenced code blocks are literal text, not think markers.
     """
     fenced = _fenced_spans(text)
-    tags = [tag for tag in THINK_TAG_RE.finditer(text) if _span_containing(fenced, tag.start()) is None]
+    matches = list(THINK_TAG_RE.finditer(text))
+    outside = _outside_spans(fenced, [match.start() for match in matches])
+    tags = [match for match, is_outside in zip(matches, outside) if is_outside]
     next_closer: dict[str, int] = {}
     partners: dict[int, int] = {}
     for index in range(len(tags) - 1, -1, -1):
@@ -460,17 +518,17 @@ def split_orphan_think(text: str) -> tuple[str | None, str]:
     from answer, not meaningful content).
     """
     fenced = _fenced_spans(text)
-    match = None
-    for hit in _CLOSE_TAG_RE.finditer(text):
-        if _span_containing(fenced, hit.start()) is None:
-            match = hit
-            break
+    closers = list(_CLOSE_TAG_RE.finditer(text))
+    outside = _outside_spans(fenced, [hit.start() for hit in closers])
+    match = next((hit for hit, is_outside in zip(closers, outside) if is_outside), None)
     if match is None:
         return None, text
 
     prefix = text[: match.start()]
-    for hit in THINK_TAG_RE.finditer(prefix):
-        if hit.group("close") or _span_containing(fenced, hit.start()) is not None:
+    openers = list(THINK_TAG_RE.finditer(prefix))
+    openers_outside = _outside_spans(fenced, [hit.start() for hit in openers])
+    for hit, is_outside in zip(openers, openers_outside):
+        if hit.group("close") or not is_outside:
             continue
         return None, text
 

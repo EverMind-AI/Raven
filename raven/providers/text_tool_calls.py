@@ -397,6 +397,8 @@ def _has_matching_closer(
     fence_char: str,
     prefix: str,
     memo: dict[tuple[int, str, str], tuple[int, int]] | None = None,
+    own_prefixes: list[str | None] | None = None,
+    tail_runs: list[tuple[str, int] | None] | None = None,
 ) -> int:
     """Index of a matching fence closer after *start*, or -1.
 
@@ -405,7 +407,11 @@ def _has_matching_closer(
     the same container. An unprefixed blank line ends the container.
 
     *memo* records where a failed scan stopped so a later opener of the same
-    fence shape does not rescan the covered stretch again (O(n^2) otherwise).
+    fence shape does not rescan the covered stretch again. *own_prefixes*
+    caches each line's container prefix so a line whose container cannot hold
+    *prefix* is skipped without re-parsing it. *tail_runs* caches each line's
+    trailing run so a line whose tail cannot be the fence marker is skipped
+    without re-reading it.
     """
     key = (fence_len, fence_char, prefix)
     if memo is not None and key in memo:
@@ -416,11 +422,27 @@ def _has_matching_closer(
     result = -1
     for i in range(start, len(lines)):
         line = lines[i]
+        # Cheap necessary condition: a closer's stripped content ends in the
+        # bare fence run, so a line whose trailing run is anything else can
+        # never close this fence.
+        if tail_runs is not None:
+            tr = tail_runs[i]
+            if tr is None:
+                content = line.rstrip()
+                run_char = content[-1] if content else ""
+                run_len = 0
+                while run_len < len(content) and content[len(content) - 1 - run_len] == run_char:
+                    run_len += 1
+                    if run_len >= fence_len:
+                        break
+                tr = (run_char, run_len)
+                tail_runs[i] = tr
+            if tr[0] != fence_char or tr[1] < fence_len:
+                continue
+        if prefix and own_prefixes is not None and own_prefixes[i] is not None and line.strip() != "":
+            if not own_prefixes[i].startswith(prefix):
+                continue
         if prefix and not _line_has_quote_prefix(line, prefix):
-            # An unprefixed blank line ends the container. An unprefixed
-            # non-blank line may be malformed fence content; keep scanning for
-            # a properly prefixed closer, but never accept an unprefixed line as
-            # the closer of a prefixed fence.
             if line.strip() == "":
                 stop = i
                 break
@@ -438,6 +460,10 @@ def _has_matching_closer(
             memo[key] = (start, stop)
         else:
             memo[key] = (min(prev[0], start), max(prev[1], stop))
+    if own_prefixes is not None:
+        for i in range(start, len(lines)):
+            if own_prefixes[i] is None and lines[i].strip() != "":
+                own_prefixes[i] = _quote_prefix(lines[i])
     return result
 
 
@@ -455,6 +481,7 @@ def _fenced_spans(text: str) -> list[tuple[int, int]]:
     lines = text.splitlines(keepends=True)
     index = 0
     memo: dict[tuple[int, str, str], tuple[int, int]] = {}
+    own_prefixes: list[str | None] = [None] * len(lines)
     while index < len(lines):
         line = lines[index]
         if opened is None:
@@ -485,7 +512,13 @@ def _fenced_spans(text: str) -> list[tuple[int, int]]:
             continue
         if prefix and not _line_has_quote_prefix(line, prefix):
             closer = _has_matching_closer(
-                lines, index + 1, fence_len=fence_len, fence_char=fence_char, prefix=prefix, memo=memo
+                lines,
+                index + 1,
+                fence_len=fence_len,
+                fence_char=fence_char,
+                prefix=prefix,
+                memo=memo,
+                own_prefixes=own_prefixes,
             )
             if closer >= 0:
                 # A malformed line dropped its container prefix but a matching
