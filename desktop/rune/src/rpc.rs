@@ -6,7 +6,7 @@ use tokio::sync::mpsc;
 
 use crate::app::{Action, Update};
 use crate::protocol::{
-    ApprovalList, ApprovalResult, Cancelled, ConfigSet, ModelCheckKey, ModelDisconnect,
+    ApprovalList, ApprovalResult, Cancelled, ConfigGet, ConfigSet, ModelCheckKey, ModelDisconnect,
     ModelOptions, ModelSaveKey, Push, Sent, Session, SessionDelete, SessionList, SessionOpen,
     SessionSearch, SessionTitle, Subscription,
 };
@@ -312,6 +312,35 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     hits: reply.hits,
                     truncated: reply.truncated,
                 });
+            }
+            Action::LoadGeneral => {
+                let reply: ConfigGet = self
+                    .rpc
+                    .call("config.get", json!({"keys": ["language"]}))
+                    .await?;
+                let language = reply
+                    .config
+                    .get("language")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("en")
+                    .to_owned();
+                (self.notify)(Update::General { language });
+            }
+            Action::SetLanguage { language } => {
+                let reply: ConfigSet = self
+                    .rpc
+                    .call(
+                        "config.set",
+                        json!({"key": "language", "value": language.clone()}),
+                    )
+                    .await?;
+                if reply.applied {
+                    (self.notify)(Update::LanguageSet { language });
+                } else {
+                    (self.notify)(Update::Failed(
+                        "The gateway refused this language change.".into(),
+                    ));
+                }
             }
             Action::LoadModels => self.load_models().await?,
             Action::ChooseModel { model, provider } => {
