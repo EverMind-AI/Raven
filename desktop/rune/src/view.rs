@@ -1,11 +1,12 @@
 //! Native conversation window, session rail and composer.
 
 use std::borrow::Cow;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rune::{Color, Cx, El, GrowthSpec, ScrollSpec, TextStyle, col, el, row, text, text_input};
 use rune_kit::{Kit, Markdown};
 
-use crate::app::{Action, Connection, Role, SettingsTab, State};
+use crate::app::{Action, Connection, Role, SettingsTab, State, Theme};
 use crate::protocol::{Approval, Decision, ProviderModels, SearchHit, Session};
 
 const BASE: &str = "#1a1713";
@@ -19,8 +20,40 @@ const WASH: &str = "#332819";
 const GREEN: &str = "#8fc482";
 const ERROR: &str = "#f2ad9d";
 
+static LIGHT: AtomicBool = AtomicBool::new(false);
+
+fn light_mode() -> bool {
+    LIGHT.load(Ordering::Relaxed)
+}
+
 fn color(hex: &str) -> Color {
+    let hex = if light_mode() {
+        light_hex(hex).unwrap_or(hex)
+    } else {
+        hex
+    };
     rune::color::hex(hex).expect("valid Raven palette")
+}
+
+fn light_hex(hex: &str) -> Option<&'static str> {
+    Some(match hex {
+        "#1a1713" => "#f7f2e9",
+        "#15120f" => "#efe7da",
+        "#211d18" => "#fffaf2",
+        "#3b3329" => "#d9cdbb",
+        "#f1e9da" => "#241f18",
+        "#bdb2a0" => "#6f6556",
+        "#f0b94d" => "#a86900",
+        "#332819" => "#f0e2c6",
+        "#8fc482" => "#2f6b2a",
+        "#f2ad9d" => "#a53a2a",
+        "#ffcc68" => "#c98a1a",
+        "#332b21" => "#eadfce",
+        "#24201b" => "#ece5d9",
+        "#8e8374" => "#9a9081",
+        "#71542b" => "#b08a55",
+        _ => return None,
+    })
 }
 
 fn label(value: impl Into<String>, size: f32, weight: f32, ink: &str) -> El {
@@ -397,7 +430,7 @@ fn message(state: &State, position: usize) -> El {
                             ),
                     )
             } else {
-                let mut kit = Kit::neutral(true);
+                let mut kit = Kit::neutral(!light_mode());
                 kit.c.text_base = color(TEXT);
                 kit.c.text_muted = color(MUTED);
                 kit.c.text_accent = color(GOLD);
@@ -646,8 +679,10 @@ fn composer(state: &State) -> El {
 }
 
 pub fn build(state: &State, _: &mut Cx<State>) -> El {
+    LIGHT.store(state.theme == Theme::Light, Ordering::Relaxed);
     if state.settings_open {
         return match state.settings_tab {
+            SettingsTab::General => general_page(state),
             SettingsTab::Model => settings(state),
             SettingsTab::Providers => providers_page(state),
         };
@@ -741,31 +776,7 @@ fn settings(state: &State) -> El {
         .padding(28.0)
         .gap(14.0)
         .fill(color(BASE));
-    panel = panel.child(
-        row()
-            .w_full()
-            .center_y()
-            .justify_between()
-            .child(label("Settings", 24.0, 650.0, TEXT))
-            .child(
-                row()
-                    .gap(8.0)
-                    .child(button(
-                        "settings-providers",
-                        "Providers",
-                        false,
-                        true,
-                        State::show_providers,
-                    ))
-                    .child(button(
-                        "settings-close",
-                        "Close",
-                        false,
-                        true,
-                        State::close_settings,
-                    )),
-            ),
-    );
+    panel = panel.child(settings_header(state));
     if let Some(error) = &state.error {
         panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
     }
@@ -991,31 +1002,7 @@ fn providers_page(state: &State) -> El {
         .padding(28.0)
         .gap(14.0)
         .fill(color(BASE));
-    panel = panel.child(
-        row()
-            .w_full()
-            .center_y()
-            .justify_between()
-            .child(label("Settings", 24.0, 650.0, TEXT))
-            .child(
-                row()
-                    .gap(8.0)
-                    .child(button(
-                        "settings-models",
-                        "Models",
-                        false,
-                        true,
-                        State::show_models,
-                    ))
-                    .child(button(
-                        "settings-close",
-                        "Close",
-                        false,
-                        true,
-                        State::close_settings,
-                    )),
-            ),
-    );
+    panel = panel.child(settings_header(state));
     if let Some(error) = &state.error {
         panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
     }
@@ -1069,4 +1056,130 @@ fn providers_page(state: &State) -> El {
             .child(el().w(1.0).h_full().fill(color(RULE)))
             .child(detail),
     )
+}
+
+fn settings_header(state: &State) -> El {
+    let tab = state.settings_tab;
+    row()
+        .w_full()
+        .center_y()
+        .justify_between()
+        .child(label("Settings", 24.0, 650.0, TEXT))
+        .child(
+            row()
+                .gap(8.0)
+                .child(button(
+                    "settings-general-tab",
+                    "General",
+                    tab == SettingsTab::General,
+                    true,
+                    State::show_general,
+                ))
+                .child(button(
+                    "settings-models-tab",
+                    "Models",
+                    tab == SettingsTab::Model,
+                    true,
+                    State::show_models,
+                ))
+                .child(button(
+                    "settings-providers-tab",
+                    "Providers",
+                    tab == SettingsTab::Providers,
+                    true,
+                    State::show_providers,
+                ))
+                .child(button(
+                    "settings-close",
+                    "Close",
+                    false,
+                    true,
+                    State::close_settings,
+                )),
+        )
+}
+
+fn general_page(state: &State) -> El {
+    let mut panel = col()
+        .key("settings-general-page")
+        .w_full()
+        .h_full()
+        .padding(28.0)
+        .gap(14.0)
+        .fill(color(BASE));
+    panel = panel.child(settings_header(state));
+    if let Some(error) = &state.error {
+        panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
+    }
+    panel = panel.child(label("General", 15.0, 600.0, MUTED));
+    let language = row()
+        .w_full()
+        .center_y()
+        .justify_between()
+        .child(
+            col()
+                .gap(3.0)
+                .child(label("Language", 14.0, 600.0, TEXT))
+                .child(label(
+                    "Changes Raven's reply language; the Rune interface stays English.",
+                    12.0,
+                    450.0,
+                    MUTED,
+                )),
+        )
+        .child(
+            row()
+                .gap(8.0)
+                .child(button(
+                    "language-en",
+                    "English",
+                    state.language == "en",
+                    !state.general_busy,
+                    |s| s.set_language("en"),
+                ))
+                .child(button(
+                    "language-zh",
+                    "Chinese",
+                    state.language == "zh",
+                    !state.general_busy,
+                    |s| s.set_language("zh"),
+                )),
+        );
+    let theme = row()
+        .w_full()
+        .center_y()
+        .justify_between()
+        .child(
+            col()
+                .gap(3.0)
+                .child(label("Theme", 14.0, 600.0, TEXT))
+                .child(label(
+                    "The Rune client follows this choice; System is not offered yet.",
+                    12.0,
+                    450.0,
+                    MUTED,
+                )),
+        )
+        .child(
+            row()
+                .gap(8.0)
+                .child(button(
+                    "theme-dark",
+                    "Dark",
+                    state.theme == Theme::Dark,
+                    true,
+                    State::use_dark,
+                ))
+                .child(button(
+                    "theme-light",
+                    "Light",
+                    state.theme == Theme::Light,
+                    true,
+                    State::use_light,
+                )),
+        );
+    panel
+        .child(language)
+        .child(el().w_full().h(1.0).fill(color(RULE)))
+        .child(theme)
 }
