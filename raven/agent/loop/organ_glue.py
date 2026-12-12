@@ -268,13 +268,15 @@ class OrganGlueMixin:
         self._last_injected_skill_ids = None
         self._last_window_parts = {}
         self._last_degraded_segments: list[str] = []
-        # The first consumer of the turn's window is this call: the budget
-        # below reserves output against it, and the engine's trimmer and
-        # compaction size themselves with it. Resolving here is what keeps the
-        # wait out of turns that never reach an assembly. ``model`` is the id
-        # this request will actually reach, so an auto-routed turn is sized by
-        # that model's window rather than the session binding's; no id keeps
-        # the binding's own path, and its call shape, unchanged.
+        # The first consumer in prompt assembly is this call: the budget below
+        # reserves output against it, and the engine's trimmer and compaction
+        # size themselves with it. An engine that does not own compaction
+        # consolidates before this assembly and resolves the window there;
+        # resolving here is what keeps the wait out of turns that never reach
+        # an assembly. ``model`` is the id this request will actually reach, so
+        # an auto-routed turn is sized by that model's window rather than the
+        # session binding's; no id keeps the binding's own path, and its call
+        # shape, unchanged.
         if model is None:
             await self._prepare_turn_window()
         else:
