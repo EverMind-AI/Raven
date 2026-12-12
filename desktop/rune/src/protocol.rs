@@ -185,6 +185,25 @@ pub struct ToolUsage {
     pub counts: Vec<ToolCount>,
 }
 
+#[derive(Clone, Deserialize)]
+pub struct SkillInfo {
+    pub name: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+#[derive(Deserialize)]
+pub struct SkillList {
+    #[serde(default)]
+    pub skills: Vec<SkillInfo>,
+}
+
 #[derive(Deserialize)]
 pub struct SystemVersion {
     #[serde(default)]

@@ -8,7 +8,8 @@ use rune_kit::{Kit, Markdown};
 
 use crate::app::{Action, Connection, Role, SettingsTab, State, Theme};
 use crate::protocol::{
-    Approval, CronJob, Decision, ProviderModels, SearchHit, Session, UsageModel, UsageTotals,
+    Approval, CronJob, Decision, ProviderModels, SearchHit, Session, SkillInfo, UsageModel,
+    UsageTotals,
 };
 
 const BASE: &str = "#1a1713";
@@ -387,6 +388,7 @@ fn rail(state: &State) -> El {
         .child(search)
         .child(panels)
         .child(list)
+        .child(button("skills", "Skills", false, true, State::open_skills))
         .child(button(
             "settings",
             "Settings",
@@ -682,6 +684,9 @@ fn composer(state: &State) -> El {
 
 pub fn build(state: &State, _: &mut Cx<State>) -> El {
     LIGHT.store(state.theme == Theme::Light, Ordering::Relaxed);
+    if state.skills_open {
+        return skills_page(state);
+    }
     if state.settings_open {
         return match state.settings_tab {
             SettingsTab::General => general_page(state),
@@ -1827,4 +1832,102 @@ fn about_page(state: &State) -> El {
         .child(line("Server", server.as_str()))
         .child(line("RPC schema", schema.as_str()))
         .child(line("Repository", "https://github.com/EverMind-AI/Raven"))
+}
+
+fn skill_row(state: &State, skill: &SkillInfo) -> El {
+    let name = skill.name.clone();
+    let pinned = skill.pinned;
+    row()
+        .w_full()
+        .center_y()
+        .gap(10.0)
+        .px(12.0)
+        .py(9.0)
+        .radius(8.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(3.0)
+                .child(
+                    row()
+                        .gap(8.0)
+                        .child(label(skill.name.as_str(), 13.5, 600.0, TEXT))
+                        .child(label(skill.source.as_str(), 11.0, 450.0, MUTED))
+                        .child(label(if pinned { "pinned" } else { "" }, 11.0, 500.0, GOLD)),
+                )
+                .child(label(skill.description.as_str(), 12.0, 450.0, MUTED).wrap_anywhere()),
+        )
+        .child(button(
+            &format!("skill-{name}"),
+            if pinned { "Unpin" } else { "Pin" },
+            false,
+            !state.skills_busy,
+            move |s: &mut State| s.toggle_skill(&name, !pinned),
+        ))
+}
+
+fn skills_page(state: &State) -> El {
+    let mut panel = col()
+        .key("skills-page")
+        .w_full()
+        .h_full()
+        .padding(28.0)
+        .gap(14.0)
+        .fill(color(BASE));
+    panel = panel.child(
+        row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .child(label("Skills", 24.0, 650.0, TEXT))
+            .child(button(
+                "skills-close",
+                "Close",
+                false,
+                true,
+                State::close_skills,
+            )),
+    );
+    if let Some(error) = &state.error {
+        panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
+    }
+    let Some(skills) = &state.skills else {
+        return panel.child(label(
+            if state.skills_busy {
+                "Loading skills..."
+            } else {
+                "No skills loaded."
+            },
+            14.0,
+            500.0,
+            MUTED,
+        ));
+    };
+    panel = panel.child(label(
+        format!("{} skills", skills.len()),
+        12.0,
+        500.0,
+        MUTED,
+    ));
+    let mut list = col()
+        .key("skills-list")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .gap(6.0);
+    if skills.is_empty() {
+        list = list.child(label("No skills installed.", 13.0, 500.0, MUTED));
+    }
+    for skill in skills {
+        list = list.child(skill_row(state, skill));
+    }
+    panel = panel.child(list);
+    if let Some(status) = &state.skills_status {
+        panel = panel.child(label(status.as_str(), 12.5, 500.0, MUTED));
+    }
+    panel
 }

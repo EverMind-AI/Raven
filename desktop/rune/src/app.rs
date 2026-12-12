@@ -6,8 +6,8 @@ use rune::{TextEdit, Tx};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::protocol::{
-    Approval, CronJob, Decision, ModelOptions, SearchHit, Session, SettingsUsage, StoredMessage,
-    TurnEvent,
+    Approval, CronJob, Decision, ModelOptions, SearchHit, Session, SettingsUsage, SkillInfo,
+    StoredMessage, TurnEvent,
 };
 
 pub enum Action {
@@ -51,6 +51,11 @@ pub enum Action {
         id: String,
     },
     LoadVersion,
+    LoadSkills,
+    PinSkill {
+        name: String,
+        pinned: bool,
+    },
     LoadModels,
     ChooseModel {
         model: String,
@@ -118,6 +123,8 @@ pub enum Update {
         server: String,
         schema: String,
     },
+    Skills(Vec<SkillInfo>),
+    SkillsStatus(String),
     Models(ModelOptions),
     ModelChosen {
         model: String,
@@ -219,6 +226,10 @@ pub struct State {
     pub archive_status: Option<String>,
     pub version: Option<(String, String, String)>,
     pub version_busy: bool,
+    pub skills_open: bool,
+    pub skills: Option<Vec<SkillInfo>>,
+    pub skills_busy: bool,
+    pub skills_status: Option<String>,
     pub models: Option<ModelOptions>,
     pub model_busy: bool,
     pub provider: Option<String>,
@@ -275,6 +286,10 @@ impl Default for State {
             archive_status: None,
             version: None,
             version_busy: false,
+            skills_open: false,
+            skills: None,
+            skills_busy: false,
+            skills_status: None,
             models: None,
             model_busy: false,
             provider: None,
@@ -429,6 +444,7 @@ impl State {
 
     pub fn open_settings(&mut self) {
         self.settings_open = true;
+        self.skills_open = false;
         self.model_busy = true;
         self.general_busy = true;
         if !self.dispatch(Action::LoadGeneral) {
@@ -599,6 +615,41 @@ impl State {
         self.version_busy = self.dispatch(Action::LoadVersion);
     }
 
+    pub fn open_skills(&mut self) {
+        self.skills_open = true;
+        self.settings_open = false;
+        if self.skills.is_none() && !self.skills_busy {
+            self.load_skills();
+        }
+    }
+
+    pub fn close_skills(&mut self) {
+        self.skills_open = false;
+        self.skills_busy = false;
+    }
+
+    fn load_skills(&mut self) {
+        if self.skills_busy {
+            return;
+        }
+        self.skills_busy = self.dispatch(Action::LoadSkills);
+    }
+
+    pub fn toggle_skill(&mut self, name: &str, pinned: bool) {
+        if self.skills_busy {
+            return;
+        }
+        self.skills_status = Some(if pinned {
+            "Pinning skill...".into()
+        } else {
+            "Unpinning skill...".into()
+        });
+        self.skills_busy = self.dispatch(Action::PinSkill {
+            name: name.to_owned(),
+            pinned,
+        });
+    }
+
     pub fn use_dark(&mut self) {
         self.theme = Theme::Dark;
     }
@@ -719,6 +770,7 @@ impl State {
                 self.cron_busy = false;
                 self.archive_busy = false;
                 self.version_busy = false;
+                self.skills_busy = false;
                 self.error = Some(message);
             }
             Update::Sessions(sessions) => {
@@ -820,6 +872,14 @@ impl State {
             } => {
                 self.version = Some((raven, server, schema));
                 self.version_busy = false;
+            }
+            Update::Skills(skills) => {
+                self.skills = Some(skills);
+                self.skills_busy = false;
+            }
+            Update::SkillsStatus(message) => {
+                self.skills_status = Some(message);
+                self.skills_busy = false;
             }
             Update::Models(options) => {
                 self.models = Some(options);
