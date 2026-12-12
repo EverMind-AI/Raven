@@ -106,9 +106,10 @@ _DEEPSEEK_FLASH_ROW = {
 #: MiniMax documents five effort words for Flash and defaults to ``max``. The
 #: installed LiteLLM row already carries these levels, but Raven keeps its own
 #: row so the declaration and its minimal-flag check do not depend on that row
-#: surviving an upgrade. The row states no price or window: the generated
-#: registry already carries those, and a second copy here would answer the CN
-#: route with the global price.
+#: surviving an upgrade. The row states no price or context window: the
+#: generated registry carries the price, ``rates._DOCUMENTED_WINDOWS`` owns the
+#: window, and a second copy here would answer the CN route with the global
+#: price.
 _MINIMAX_FLASH_ROW = {
     "litellm_provider": "minimax",
     "mode": "chat",

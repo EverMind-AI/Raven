@@ -167,12 +167,17 @@ def test_minimax_flash_declares_five_reasoning_effort_levels(provider: str, pick
 
 
 def test_minimax_flash_does_not_declare_minimal_through_per_level_flags() -> None:
-    """The declared ladder wins today, but a reader of the per-level flags must
-    not infer minimal from the absence of a flag either."""
+    """The fallback row states its own ladder, and a reader of the per-level
+    flags must not infer minimal from the absence of a flag either.
+
+    The ladder is asserted on the row rather than through ``levels_for``: the
+    installed LiteLLM row answers that lookup while it is present, so deleting
+    this row's list would otherwise pass on somebody else's declaration."""
     from raven.providers import effort_levels
     from raven.providers.litellm_setup import RAVEN_MODEL_ROWS
 
     row = RAVEN_MODEL_ROWS["minimax/MiniMax-M3.1-Flash"]
+    assert row["reasoning_effort_levels"] == ["low", "medium", "high", "xhigh", "max"]
     assert row["supports_minimal_reasoning_effort"] is False
     assert "minimal" not in effort_levels._derive(row)
 
