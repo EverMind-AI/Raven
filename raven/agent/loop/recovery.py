@@ -427,6 +427,13 @@ def reply_kind(
     other. ``silence_taught`` says the turn's prompt taught the marker, which with ``origin`` picks
     the rule a marker is read by (``is_silence``).
     """
+    # The loop stop's finish is this module's verdict on the thought, not the
+    # model's: an inline loop leaves its unpaired ``<think>`` text in the
+    # content, which survives the strip and would otherwise classify as the
+    # answer (or as empty when the stop fired on the very delta). It is the
+    # dropped thought either way, so the looped finish reads thinking-only.
+    if looped(response):
+        return ReplyKind.THINKING_ONLY
     has_text = bool(visible and visible.strip())
     # ``STREAM_CUT`` is the only finish a stream that ended early carries -- a dropped
     # connection, a stall, or a clean close without a terminal chunk, which litellm
