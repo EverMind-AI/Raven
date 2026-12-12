@@ -189,6 +189,10 @@ async def stop_looping_thought(stream: AsyncGenerator[ChatDelta, None]) -> Async
                     else:
                         # The closing tag hands the reply back to the answer; its bytes are
                         # not more thought and must not push the watch past the window.
+                        # The tail accepts any think-tag spelling; a mismatched name
+                        # (e.g. <think>...</thinking>) is not a real closer for this
+                        # block, but stripping it can only undercount (< 30 bytes) and
+                        # never triggers an early stop.
                         tail = _CLOSING_TAG_TAIL_RE.search(text)
                         body = text[: tail.start()] if tail else text
                         if body and watch.stop(body, answering=answering or delta_has_spoken):
