@@ -2683,6 +2683,9 @@ class TurnPathMixin:
                 carried_gate = None
                 cut_scaffold_mark = None
                 recovery.step_asks.clear()
+                # The loop redirect is owed per step, like the asks above: a step
+                # that acted gets its own note when its next thought loops.
+                recovery.redirects = 0
                 if hook_ctx is not None:
                     hook_ctx.messages = messages
                     hook_ctx.response = response

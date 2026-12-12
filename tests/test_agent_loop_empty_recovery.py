@@ -1710,6 +1710,43 @@ async def test_a_looping_thought_is_dropped_and_the_step_asked_again_with_a_note
     assert "shattered.io" not in str(calls[1]["messages"]), "the looping thought was carried into the re-ask"
 
 
+@pytest.mark.asyncio
+async def test_a_thought_that_loops_in_the_next_step_gets_its_own_redirect(workspace, monkeypatch):
+    """The redirect note is owed per step, not once per turn: a tool call round ends the step
+    that spent it, and a thought that loops in the next step is asked again with the note at
+    the effort it had, not pushed down a rung it did not need."""
+    loop = "".join(f'Need maybe mention "section {i}" from shattered.io. Good.\n' for i in range(1600))
+
+    def _looping() -> _Stream:
+        return _Stream(
+            [*(_thought_chunk(loop[i : i + 200]) for i in range(0, len(loop), 200)), _chunk(finish_reason="length")],
+            received_finish_reason="length",
+        )
+
+    def _calling() -> _Stream:
+        return _Stream(
+            [_call_chunk("web_search", '{"query": "q"}'), _chunk(finish_reason="tool_calls")],
+            received_finish_reason="tool_calls",
+        )
+
+    calls = _served(monkeypatch, [_looping(), _calling(), _looping(), _finished_stream("the answer")])
+    _recorded_sleeps(monkeypatch)
+    agent = _litellm_agent(workspace)
+    search = _Search()
+    agent.tools.register(search)
+    sink = _Sink()
+
+    final, _used, _messages, outcome = await agent._run_agent_loop(_seed(), on_token_delta=sink.delta)
+
+    assert search.queries == ["q"], "the tool round between the two steps never ran"
+    assert final == "the answer" and outcome.status == "completed"
+    assert len(calls) == 4
+    placeholder, note = calls[3]["messages"][-2:]
+    assert (placeholder["role"], placeholder["content"]) == ("assistant", "(empty)")
+    assert (note["role"], note["content"]) == ("user", LOOP_REDIRECT_NOTE)
+    assert _efforts(calls)[3] == _efforts(calls)[0], "the second step's loop lowered the reasoning effort"
+
+
 def _streamed(calls: list[dict]) -> list[bool]:
     """Which of the adapter's calls asked for a stream."""
     return [bool(call.get("stream")) for call in calls]
