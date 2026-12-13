@@ -289,7 +289,9 @@ _PART_AFTER_RE = re.compile(
     + _PART
     + r"|on[ \t]+(?:(?:the|a|an|each|every)[ \t]+(?:[\w-]+[ \t]+)?)?"
     + _PART
-    + r"(?![ \t]+" + _PART_NUMBER + r")"
+    + r"(?![ \t]+"
+    + _PART_NUMBER
+    + r")"
     + r"|in[ \t]+(?:(?:the|a|an|each|every)[ \t]+(?:[\w-]+[ \t]+)?"
     + _PART
     + r"|(?:intro(?:duction)?|conclusion|appendix)\b|"
