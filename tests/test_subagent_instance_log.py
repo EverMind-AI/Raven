@@ -326,6 +326,19 @@ def test_an_interrupted_repair_is_finished_on_the_next_append(tmp_path: Path, ke
     ]
 
 
+def test_a_torn_record_that_only_looks_like_a_marker_is_not_completed_in_place(tmp_path: Path) -> None:
+    append_turn(tmp_path, agent="coder", handle="h1", session_key="s", title="demo", prompt="first")
+    path = transcript_path(tmp_path, "coder", "h1")
+    torn = b'{"_'
+    path.write_bytes(path.read_bytes() + torn)
+
+    append_turn(tmp_path, agent="coder", handle="h1", session_key="s", prompt="second")
+
+    lines = path.read_bytes().splitlines()
+    marker = json.dumps({"_type": "repair"}).encode()
+    assert lines[lines.index(torn) + 1] == marker
+
+
 def test_a_terminated_undecodable_line_before_the_tail_still_fails(tmp_path: Path) -> None:
     from raven.session.manager import SessionManager, read_session_file
 
