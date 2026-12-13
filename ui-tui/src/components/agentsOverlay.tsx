@@ -1338,7 +1338,8 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
     }
   }
 
-  const interrupt = (id: string) => gw.request<SubagentInterruptResponse>('subagent.interrupt', { subagent_id: id })
+  const interrupt = (id: string) =>
+    gw.request<SubagentInterruptResponse>('subagent.interrupt', { subagent_id: id, session_key: readSid() ?? '' })
 
   const killOne = (id: string) =>
     guardLive(() => {
