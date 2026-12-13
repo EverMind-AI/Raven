@@ -1608,7 +1608,8 @@ def test_complete_record_with_invalid_utf8_is_refused(tmp_path: Path):
     assert path.read_bytes() == corrupt
 
 
-def test_only_the_repair_marker_excuses_an_undecodable_line(tmp_path: Path):
+@pytest.mark.parametrize("follower", [b'{"_type": "turn_meta"}', b'{"_type": "repairing"}'])
+def test_only_the_repair_marker_excuses_an_undecodable_line(tmp_path: Path, follower: bytes):
     key = "tui:tagged_follower"
     manager = SessionManager(tmp_path)
     session = manager.get_or_create(key)
@@ -1616,7 +1617,7 @@ def test_only_the_repair_marker_excuses_an_undecodable_line(tmp_path: Path):
     manager.save(session)
     path = manager.session_path(key)
     torn = b'{"role": "assistant", "content": "price \xe2\x82"}\n'
-    path.write_bytes(path.read_bytes() + torn + b'{"_type": "turn_meta"}\n')
+    path.write_bytes(path.read_bytes() + torn + follower + b"\n")
 
     with path.open("rb") as lines, pytest.raises(UnicodeDecodeError):
         list(transcript_records(path, lines))

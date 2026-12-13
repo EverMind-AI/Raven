@@ -1372,6 +1372,51 @@ async def test_narration_with_no_later_steer_still_reads_as_the_answer(tmp_path:
     assert [turn.assistant for turn in loaded.turns] == ["I am drafting it", "second answer"]
 
 
+async def test_an_earlier_tool_call_text_does_not_finish_a_later_attempt(tmp_path: Path):
+    """Tool-call text belongs to its own turn, even when it equals a later attempt's archive."""
+    store = await _two_attempt_store(tmp_path, first_archive="final")
+    await store.write_text(store.attempt_output_path("node", 2), "final")
+    append_turn(tmp_path, agent="alpha", handle="shared", session_key="session", prompt="original")
+    with transcript_path(tmp_path, "alpha", "shared").open("a", encoding="utf-8") as fh:
+        fh.write('{"role": "assistant", "content": "final", "tool_calls": [{"id": "1"}]}\n')
+        fh.write('{"role": "user", "content": "Now: fix one"}\n')
+
+    loaded = await load_handover_turns(
+        store,
+        "node",
+        session_dir=tmp_path,
+        source_agent="alpha",
+        source_instance="shared",
+        attempt_agents=("alpha", "alpha"),
+    )
+
+    assert len(loaded.notices) == 1
+    assert [turn.assistant for turn in loaded.turns] == ["final", "final"]
+
+
+async def test_a_bare_repair_marker_disqualifies_an_otherwise_complete_log(tmp_path: Path):
+    """The marker alone records a lost row, without the torn line beside it."""
+    store = _local_store(tmp_path)
+    await store.write_text(store.prompt_path("node"), "original")
+    await store.write_text(store.attempt_prompt_path("node", 1), "original")
+    await store.write_text(store.attempt_output_path("node", 1), "archived answer")
+    append_turn(tmp_path, agent="alpha", handle="shared", session_key="session", prompt="original", answer="logged")
+    with transcript_path(tmp_path, "alpha", "shared").open("a", encoding="utf-8") as fh:
+        fh.write('{"_type": "repair"}\n')
+
+    loaded = await load_handover_turns(
+        store,
+        "node",
+        session_dir=tmp_path,
+        source_agent="alpha",
+        source_instance="shared",
+        attempt_agents=("alpha",),
+    )
+
+    assert len(loaded.notices) == 1
+    assert [turn.assistant for turn in loaded.turns] == ["archived answer"]
+
+
 async def test_a_whitespace_tail_does_not_disqualify_a_complete_log(tmp_path: Path):
     store = await _two_attempt_store(tmp_path, first_archive="first answer")
     append_turn(
