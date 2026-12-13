@@ -238,15 +238,15 @@ _EVIDENCE_ROUND_PROMPT = (
 # and on the report the write step asked for: that one follows a draft set aside, and
 # shipped "the first draft had these errors" on 2 of 51 reports. With no review yet,
 # only the draft phrases are read there - "the previous version" names a product's
-# last release as often. A marker the task itself uses is the subject's word - a
-# report on peer review or code review - not talk about this one, and a web address
-# is no sentence at all, so neither trips the check.
+# last release as often. A line that is itself about peer or code review uses the
+# markers as the subject's words, not as talk about this one, and a web address is
+# no sentence at all, so neither trips the check.
 _DRAFT_TALK_EN = tuple(
     re.compile(rf"\b{marker}\b")
     for marker in ("earlier draft", "previous draft", "original draft", "first draft", "draft above")
 )
 _REVIEW_TALK_EN = (re.compile(r"\breviewers?\b"), re.compile(r"\bthe reviews?\b"))
-_REVIEW_TOPIC_RE = re.compile(r"\b(?:peer|code)[ -]review(?:s|ers?|ing)?\b")
+_REVIEW_TOPIC_RE = re.compile(r"\b(?:peer|code)[ -]review(?:s|ers?|ing|ed)?\b")
 _REVIEW_TALK_MAX_LINES = 8
 _ADDRESS_RE = re.compile(r"(?:https?://|www\.)\S+")
 _REVIEW_TALK_PROMPT = (
@@ -262,8 +262,9 @@ _REVIEW_TALK_PROMPT = (
 def review_talk_lines(text: str, task: str = "", *, drafts_only: bool = False) -> list[str]:
     """The lines of an answer that speak about the review, or only an earlier draft, rather than to the reader."""
     asked = task.lower()
+    topic_task = not drafts_only and bool(_REVIEW_TOPIC_RE.search(asked))
     english = _DRAFT_TALK_EN
-    if not drafts_only and not _REVIEW_TOPIC_RE.search(asked):
+    if not drafts_only:
         english += _REVIEW_TALK_EN
     patterns = [pattern for pattern in english if not pattern.search(asked)]
     pool = zh_lexicon.DRAFT_TALK_MARKERS if drafts_only else zh_lexicon.REVIEW_TALK_MARKERS
@@ -271,7 +272,11 @@ def review_talk_lines(text: str, task: str = "", *, drafts_only: bool = False) -
     hits = []
     for line in text.splitlines():
         low = _ADDRESS_RE.sub(" ", line.lower())
-        if any(pattern.search(low) for pattern in patterns) or any(marker in low for marker in markers):
+        line_patterns = patterns
+        if topic_task and _REVIEW_TOPIC_RE.search(low):
+            # The line is about the task's subject, not about this answer's review.
+            line_patterns = [pattern for pattern in patterns if pattern not in _REVIEW_TALK_EN]
+        if any(pattern.search(low) for pattern in line_patterns) or any(marker in low for marker in markers):
             hits.append(line.strip()[:240])
     return hits[:_REVIEW_TALK_MAX_LINES]
 

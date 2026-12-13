@@ -194,13 +194,24 @@ def test_the_subjects_own_words_and_addresses_are_no_review_talk():
 @pytest.mark.parametrize(
     ("task", "line"),
     [
-        ("How does peer review work?", "Each reviewer scores the paper independently."),
-        ("How does code review work?", "The review catches bugs and improves maintainability."),
+        ("How does peer review work?", "Peer reviewers score each paper independently."),
+        ("How does code review work?", "Code review catches bugs and improves maintainability."),
         ("What controls video playback?", "A previewer plays the first few seconds."),
     ],
 )
 def test_review_talk_ignores_task_vocabulary_and_matches_whole_words(task, line):
     assert review_talk_lines(line, task) == []
+
+
+def test_a_review_topic_task_still_catches_a_leak_about_this_review():
+    task = "How reliable is peer review?"
+    leak = "The reviewer objected to the latency claim."
+    report = f"Peer reviewers disagree in 30% of cases.\n{leak}"
+    assert review_talk_lines(report, task) == [leak]
+
+
+def test_a_review_topic_line_with_the_ed_form_keeps_its_vocabulary():
+    assert review_talk_lines("In peer-reviewed venues, reviewers rarely agree.", "How reliable is peer review?") == []
 
 
 def test_a_clean_answer_has_no_lines_and_the_ask_is_a_harness_ask():
