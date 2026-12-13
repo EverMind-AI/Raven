@@ -1590,6 +1590,38 @@ async def test_a_fetched_paper_is_dated_by_its_arxiv_id_not_the_readers_page_tim
     assert "Published Time: 12 February 2026" in answer["text"]
 
 
+class _ReaderHeaderWithoutMarkerTransport(httpx.AsyncBaseTransport):
+    """The reader's header when its ``Markdown Content:`` marker is missing."""
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        body = "\n".join("Warning: the page could not be rendered. " for _ in range(24))
+        return httpx.Response(
+            200,
+            text=(
+                "Title: A paper\n\n"
+                "Published Time: Mon, 24 Aug 2026 20:01:50 GMT\n\n"
+                f"{body}\n\nPublished Time: 12 February 2026"
+            ),
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_jina_response_without_the_reader_marker_still_labels_its_header(monkeypatch):
+    """An error page or another envelope has no marker; the old whole-text pass still dated it."""
+
+    def _no_resolver(*args, **kwargs):
+        raise socket.gaierror(socket.EAI_AGAIN, "Temporary failure in name resolution")
+
+    monkeypatch.setattr(socket, "getaddrinfo", _no_resolver)
+    _patch_client(monkeypatch, _ReaderHeaderWithoutMarkerTransport())
+    set_current_session("t")
+
+    answer = json.loads(await WebFetchTool().execute(url="https://example.com/article"))
+
+    assert "not when the work was published): Mon, 24 Aug 2026" in answer["text"]
+    assert "Published Time: 12 February 2026" in answer["text"], "the body's own label is left alone"
+
+
 @pytest.mark.asyncio
 async def test_a_non_jina_fetch_keeps_the_pages_publication_label(monkeypatch):
     def send(request):

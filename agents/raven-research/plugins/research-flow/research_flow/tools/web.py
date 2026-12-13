@@ -1513,12 +1513,21 @@ def first_version(url: str) -> str | None:
     return f"20{m.group(1)}-{m.group(2)}" if m else None
 
 
+#: How many leading lines a Jina response without the reader's ``Markdown Content:``
+#: marker may relabel. That shape is an error page or another envelope; its header
+#: sits in the first few lines, while a body quoting the label sits below them.
+_PAGE_TIME_FALLBACK_LINES = 20
+
+
 def _dated(url: str, text: str, *, jina: bool) -> tuple[str, dict[str, str]]:
     """Label the Jina header's page time and report the arXiv month."""
     if jina:
         header, separator, body = text.partition("\nMarkdown Content:")
-        if separator:
-            text = _PAGE_TIME_RE.sub(lambda m: _PAGE_TIME_LABEL + m.group(1), header) + separator + body
+        if not separator:
+            lines = text.splitlines(keepends=True)
+            header = "".join(lines[:_PAGE_TIME_FALLBACK_LINES])
+            body = "".join(lines[_PAGE_TIME_FALLBACK_LINES:])
+        text = _PAGE_TIME_RE.sub(lambda m: _PAGE_TIME_LABEL + m.group(1), header) + separator + body
     month = first_version(url)
     return text, ({"first_version": month} if month else {})
 
