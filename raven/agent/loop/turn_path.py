@@ -1103,6 +1103,24 @@ def _record_turn_end(outcome: LoopOutcome) -> None:
         semconv.turn_end(span, stopped_by=outcome.stopped_by, failure=outcome.failure)
 
 
+def _exception_state(exc: BaseException) -> dict[str, Any]:
+    """The exception's own ``__dict__``, past a subclass's ``__dict__`` descriptor."""
+    return BaseException.__dict__["__dict__"].__get__(exc)
+
+
+def _is_model_call_fault(exc: BaseException) -> bool:
+    """Whether ``exc`` was marked by this turn's model call.
+
+    The mark lives in the instance ``__dict__`` and is read from there
+    directly. Reading through the type would take a class-level
+    ``_model_call_fault`` attribute -- or a property of that name -- for this
+    turn's mark, and a caller-defined subclass owns either. The base
+    exception's own descriptor is what reaches the storage even when the
+    subclass owns ``__dict__``.
+    """
+    return _exception_state(exc).get("_model_call_fault", False) is True
+
+
 class TurnPathMixin:
     """The turn execution path: dispatch, the agent loop, streaming, recovery,
     persistence."""
@@ -1315,20 +1333,34 @@ class TurnPathMixin:
         own.
         """
         limits = self._recovery_limits
-        return await stream_llm_call(
-            self.provider,
-            messages=messages,
-            tools=tools,
-            model=model,
-            on_token_delta=on_token_delta,
-            on_reasoning_delta=on_reasoning_delta,
-            max_reconnects=self._MAX_STREAM_RECONNECTS,
-            retry_delays=tuple(limits.llm_error_retry_delays),
-            retry_after_output=bool(limits.llm_retry_after_output),
-            fallback_first=fallback_first,
-            hand_back_partial=hand_back_partial,
-            **generation,
-        )
+        try:
+            return await stream_llm_call(
+                self.provider,
+                messages=messages,
+                tools=tools,
+                model=model,
+                on_token_delta=on_token_delta,
+                on_reasoning_delta=on_reasoning_delta,
+                max_reconnects=self._MAX_STREAM_RECONNECTS,
+                retry_delays=tuple(limits.llm_error_retry_delays),
+                retry_after_output=bool(limits.llm_retry_after_output),
+                fallback_first=fallback_first,
+                hand_back_partial=hand_back_partial,
+                **generation,
+            )
+        except Exception as exc:
+            # Everything this call raises is a fault of the model call's own
+            # path -- a provider error, a timeout, a broken transport, a relay
+            # host that refused the request or ended the stream on an unknown
+            # frame, a delta callback this turn wired, a local bug in the
+            # accumulation -- and none of it is evidence about the sandbox. The
+            # executor and the stdio servers it holds are not the suspect, so
+            # ``run_turn`` keeps them. Write through the base exception's own
+            # descriptor so neither a subclass's ``__setattr__`` nor its
+            # ``__dict__`` descriptor can raise in place of the fault being
+            # marked.
+            _exception_state(exc)["_model_call_fault"] = True
+            raise
 
     async def _synthesize_final_on_exhaustion(
         self,
@@ -6064,7 +6096,13 @@ class TurnPathMixin:
                     # A turn the loop gave up on is not a crash: the executor and
                     # the servers it holds are fine, and the next turn needs them.
                     raise
-                except Exception:
+                except Exception as exc:
+                    # Marked by ``_llm_call_stream``: the failure came out of this
+                    # turn's model call, so it says nothing about the executor and
+                    # the servers it holds. Tearing them down here is what lost a
+                    # healthy stdio server until the agent restarted.
+                    if _is_model_call_fault(exc):
+                        raise
                     # Before the executor goes: the prewarm this turn started is
                     # still running, and a stdio handshake inside it is spawned
                     # into that executor. Closing under it lands the server in
