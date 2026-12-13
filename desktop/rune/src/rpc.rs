@@ -10,7 +10,8 @@ use crate::protocol::{
     CronList, CronRun, DagGet, DagRunList, FsList, FsRead, KnowledgeBases, KnowledgeDocuments,
     KnowledgeSearch, KnowledgeStatus, MemoryList, MemoryStats, ModelCheckKey, ModelDisconnect,
     ModelOptions, ModelSaveKey, Push, Sent, Session, SessionDelete, SessionList, SessionOpen,
-    SessionSearch, SessionTitle, SettingsUsage, SkillList, Subscription, SystemVersion, TaskBoards,
+    SessionSearch, SessionTitle, SettingsUsage, SkillList, SubagentContext, SubagentList,
+    Subscription, SystemVersion, TaskBoards,
 };
 
 #[derive(Debug)]
@@ -600,6 +601,42 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     )
                     .await?;
                 (self.notify)(Update::KnowledgeHits(reply.hits));
+            }
+            Action::LoadSubagents => {
+                let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {
+                    (self.notify)(Update::Subagents(Vec::new()));
+                    return Ok(());
+                };
+                let reply: SubagentList = self
+                    .rpc
+                    .call("subagent.list", json!({"session_id": session}))
+                    .await?;
+                (self.notify)(Update::Subagents(reply.items));
+            }
+            Action::LoadSubagentContext { id } => {
+                let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {
+                    return Ok(());
+                };
+                let reply: SubagentContext = self
+                    .rpc
+                    .call("subagent.context", json!({"id": id, "session_id": session}))
+                    .await?;
+                (self.notify)(Update::SubagentContext(Box::new(reply)));
+            }
+            Action::InterruptSubagent { id } => {
+                let _: Value = self
+                    .rpc
+                    .call("subagent.interrupt", json!({"subagent_id": id.clone()}))
+                    .await?;
+                (self.notify)(Update::SubagentStatus("Subagent interrupted.".into()));
+                let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {
+                    return Ok(());
+                };
+                let reply: SubagentContext = self
+                    .rpc
+                    .call("subagent.context", json!({"id": id, "session_id": session}))
+                    .await?;
+                (self.notify)(Update::SubagentContext(Box::new(reply)));
             }
             Action::LoadModels => self.load_models().await?,
             Action::ChooseModel { model, provider } => {
