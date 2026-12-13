@@ -69,6 +69,18 @@ describe('the dock observer', () => {
     expect(measured).toBe(1)
   })
 
+  it('measures again when a popover finishes its exit transition', async () => {
+    $('#slashPop').dispatchEvent(new Event('transitionend', { bubbles: true }))
+    await settle()
+    expect(measured).toBe(1)
+  })
+
+  it('ignores a transition that did not come from a popover', async () => {
+    $('#go').dispatchEvent(new Event('transitionend', { bubbles: true }))
+    await settle()
+    expect(measured).toBe(0)
+  })
+
   it('answers a row docking above the card', async () => {
     $('#sheetRack').appendChild(document.createElement('div'))
     await settle()

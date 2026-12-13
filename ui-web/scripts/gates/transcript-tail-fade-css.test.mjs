@@ -93,14 +93,17 @@ describe('the transcript fades out above the composer', () => {
     expect(std[1].trim()).toBe(webkit[1].trim())
   })
 
-  it('reserves the same --lift as padding, so the tail is never under the ramp', () => {
+  it('reserves a small gap over --lift, so the tail row stays above the ramp', () => {
     /* This is what keeps the fade from hiding the newest message. `.col` ends
-       its column `--lift` plus a margin above the chat's bottom edge, so at the
-       tail the last line is already clear of the ramp and the mask costs
-       nothing; it only engages once the reader scrolls back. */
+       its column `--lift` plus 12px above the chat's bottom edge, and the 20px
+       ramp starts just above the last row's text, so at the tail the mask
+       costs the newest row nothing; it only engages once the reader scrolls
+       back. */
     const col = rule('.col')
     expect(col).not.toBeNull()
-    expect(col).toMatch(/padding:[^;]*calc\(var\(--lift,\s*96px\) \+ 26px\)/)
+    expect(col).toMatch(/padding:[^;]*calc\(var\(--lift,\s*96px\) \+ 12px\)/)
+    const masked = rules(/^\.scroll$/).find((r) => r[1].includes('mask-image'))
+    expect(masked[1]).toMatch(/--tail-fade:\s*20px/)
   })
 
   it('does not mask the scrolled column, which would travel with the text', () => {
