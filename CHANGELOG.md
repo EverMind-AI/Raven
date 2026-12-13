@@ -540,7 +540,8 @@ All notable changes to Raven are documented here.
 - A message containing U+2028, U+2029 or another Unicode line separator (common
   in pasted text) no longer splits its record when trajectory tools read
   `session.jsonl` and `spans.jsonl`: bug reports keep the message instead of
-  dropping it, and a bundle is no longer flagged as corrupt.
+  dropping it, and a bundle is no longer flagged as corrupt. A sub-agent
+  node's transcript keeps such a turn as well.
 
 - An agent launch whose answer was lost on the link no longer leaves an agent
   the machine had already started running with nobody holding it: the endpoint

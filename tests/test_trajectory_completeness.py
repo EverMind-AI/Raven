@@ -606,3 +606,15 @@ def test_sanitize_rewrite_adds_no_blank_line(tmp_path):
 
     span["attributes"]["extra.artifact_path"] = None
     assert path.read_text(encoding="utf-8") == json.dumps(span, ensure_ascii=False) + "\n"
+
+
+def test_unicode_line_separators_in_the_only_turn_record(tmp_path):
+    # No duplicate spanId here: a split record cannot be covered by another one.
+    tree = _bundle(tmp_path, llm_calls=())
+    spans_path = tree / "spans.jsonl"
+    span = json.loads(spans_path.read_text(encoding="utf-8").split("\n")[-2])
+    span["attributes"]["note"] = "a\u2028b"
+    spans_path.write_text(json.dumps(span, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    assert tcomp._turn_span_count(tree) == 1
+    assert len(load_recording(tree).turns) == 1
