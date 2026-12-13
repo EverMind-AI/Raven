@@ -8,8 +8,9 @@ use rune_kit::{Kit, Markdown};
 
 use crate::app::{Action, Connection, Role, SettingsTab, State, Theme};
 use crate::protocol::{
-    Approval, CronJob, DagRunRow, DagSnapshotNode, Decision, MemoryItem, ProviderModels, SearchHit,
-    Session, SkillInfo, TaskBoardCard, UsageModel, UsageTotals,
+    Approval, CronJob, DagRunRow, DagSnapshotNode, Decision, KnowledgeBase, KnowledgeDocument,
+    KnowledgeHit, MemoryItem, ProviderModels, SearchHit, Session, SkillInfo, TaskBoardCard,
+    UsageModel, UsageTotals,
 };
 
 const BASE: &str = "#1a1713";
@@ -388,6 +389,13 @@ fn rail(state: &State) -> El {
         .child(search)
         .child(panels)
         .child(list)
+        .child(button(
+            "knowledge",
+            "Knowledge",
+            false,
+            true,
+            State::open_knowledge,
+        ))
         .child(button("memory", "Memory", false, true, State::open_memory))
         .child(button("dag", "DAG", false, true, State::open_dag))
         .child(button("tasks", "Tasks", false, true, State::open_tasks))
@@ -694,6 +702,9 @@ fn composer(state: &State) -> El {
 
 pub fn build(state: &State, _: &mut Cx<State>) -> El {
     LIGHT.store(state.theme == Theme::Light, Ordering::Relaxed);
+    if state.knowledge_open {
+        return knowledge_page(state);
+    }
     if state.memory_open {
         return memory_page(state);
     }
@@ -2768,6 +2779,288 @@ fn memory_page(state: &State) -> El {
             .grow(1.0)
             .center()
             .child(label("Select a memory", 13.0, 500.0, MUTED)),
+    };
+    panel.child(
+        row()
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .gap(18.0)
+            .child(list)
+            .child(el().w(1.0).h_full().fill(color(RULE)))
+            .child(detail),
+    )
+}
+
+fn knowledge_base_row(state: &State, base: &KnowledgeBase) -> El {
+    let selected = state.knowledge_base.as_deref() == Some(base.id.as_str());
+    let id = base.id.clone();
+    let mut item = row()
+        .key(format!("kb-{}", base.id))
+        .role("button")
+        .label(base.name.as_str())
+        .focusable(true)
+        .h(44.0)
+        .center_y()
+        .gap(8.0)
+        .px(9.0)
+        .w_full()
+        .radius(7.0)
+        .fill(if selected {
+            color(WASH)
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover_fill(color(WASH))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(1.0)
+                .child(
+                    label(
+                        base.name.as_str(),
+                        12.5,
+                        550.0,
+                        if selected { TEXT } else { MUTED },
+                    )
+                    .truncate(),
+                )
+                .child(label(
+                    format!("{} docs / {} chunks", base.documents, base.chunks),
+                    10.5,
+                    450.0,
+                    MUTED,
+                )),
+        );
+    item = item.on_press(move |s: &mut State| s.select_knowledge_base(&id));
+    item
+}
+
+fn knowledge_doc_row(doc: &KnowledgeDocument) -> El {
+    let ink = if doc.status == "indexed" {
+        GREEN
+    } else if doc.status == "failed" {
+        ERROR
+    } else {
+        MUTED
+    };
+    let mut panel = col()
+        .w_full()
+        .padding(9.0)
+        .gap(2.0)
+        .radius(7.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(8.0)
+                .child(
+                    label(doc.source.as_str(), 12.5, 550.0, TEXT)
+                        .grow(1.0)
+                        .truncate(),
+                )
+                .child(label(doc.status.as_str(), 10.5, 600.0, ink)),
+        )
+        .child(label(
+            format!(
+                "{} / {} chunks / {}",
+                doc.media_type,
+                doc.chunk_count,
+                file_size(doc.size)
+            ),
+            10.5,
+            450.0,
+            MUTED,
+        ));
+    if !doc.error.is_empty() {
+        panel = panel.child(label(doc.error.as_str(), 11.0, 450.0, ERROR).wrap_anywhere());
+    }
+    if !doc.warning.is_empty() {
+        panel = panel.child(label(doc.warning.as_str(), 11.0, 450.0, MUTED).wrap_anywhere());
+    }
+    panel
+}
+
+fn knowledge_hit_row(hit: &KnowledgeHit) -> El {
+    col()
+        .w_full()
+        .padding(9.0)
+        .gap(3.0)
+        .radius(7.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(8.0)
+                .child(
+                    label(hit.source.as_str(), 12.0, 600.0, TEXT)
+                        .grow(1.0)
+                        .truncate(),
+                )
+                .child(label(
+                    format!("{:.3} {}", hit.score, hit.retrieval),
+                    10.5,
+                    450.0,
+                    MUTED,
+                )),
+        )
+        .child(label(hit.text.as_str(), 11.5, 450.0, MUTED).wrap_anywhere())
+}
+
+fn knowledge_page(state: &State) -> El {
+    let mut panel = col()
+        .key("knowledge-page")
+        .w_full()
+        .h_full()
+        .padding(28.0)
+        .gap(14.0)
+        .fill(color(BASE));
+    panel = panel.child(
+        row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .child(label("Knowledge", 24.0, 650.0, TEXT))
+            .child(button(
+                "knowledge-close",
+                "Close",
+                false,
+                true,
+                State::close_knowledge,
+            )),
+    );
+    if let Some(error) = &state.error {
+        panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
+    }
+    if let Some(status) = &state.knowledge_status {
+        panel = panel.child(label(
+            if status.configured {
+                format!("Embedding: {} ({})", status.model, status.provider)
+            } else {
+                "No embedding model configured.".to_string()
+            },
+            12.0,
+            450.0,
+            MUTED,
+        ));
+    }
+    let Some(bases) = &state.knowledge_bases else {
+        return panel.child(label(
+            if state.knowledge_busy {
+                "Loading knowledge bases..."
+            } else {
+                "No knowledge bases loaded."
+            },
+            14.0,
+            500.0,
+            MUTED,
+        ));
+    };
+    let mut list = col()
+        .key("knowledge-bases")
+        .w(300.0)
+        .h_full()
+        .scroll(ScrollSpec::default())
+        .gap(3.0);
+    if bases.is_empty() {
+        list = list.child(label("No knowledge bases.", 12.0, 450.0, MUTED));
+    }
+    for base in bases {
+        list = list.child(knowledge_base_row(state, base));
+    }
+    let detail = match state
+        .knowledge_base
+        .as_deref()
+        .and_then(|id| bases.iter().find(|base| base.id == id))
+    {
+        Some(base) => {
+            let mut detail = col()
+                .w_full()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(8.0)
+                .child(label(base.name.as_str(), 16.0, 620.0, TEXT).truncate());
+            if !base.description.is_empty() {
+                detail = detail
+                    .child(label(base.description.as_str(), 12.0, 450.0, MUTED).wrap_anywhere());
+            }
+            let mut search = text_input(&state.knowledge_query, TextStyle::new(12.5, 450.0))
+                .key("knowledge-search")
+                .label("Search this base")
+                .w_full()
+                .h(32.0)
+                .px(9.0)
+                .color(color(TEXT))
+                .placeholder("Search this base", color(MUTED))
+                .on_edit(|s: &mut State| &mut s.knowledge_query)
+                .on_submit(|s: &mut State, _| s.search_knowledge());
+            if state.knowledge_busy {
+                search = search.disabled(true);
+            }
+            detail = detail.child(search);
+            let mut content = col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .gap(5.0);
+            if let Some(hits) = &state.knowledge_hits {
+                content = content.child(label(format!("{} hits", hits.len()), 12.0, 500.0, MUTED));
+                if hits.is_empty() {
+                    content = content.child(label("No hits.", 12.0, 450.0, MUTED));
+                }
+                for hit in hits {
+                    content = content.child(knowledge_hit_row(hit));
+                }
+            } else {
+                match &state.knowledge_docs {
+                    Some(docs) => {
+                        content = content.child(label(
+                            format!("{} documents", docs.len()),
+                            12.0,
+                            500.0,
+                            MUTED,
+                        ));
+                        if docs.is_empty() {
+                            content = content.child(label(
+                                "No documents in this base.",
+                                12.0,
+                                450.0,
+                                MUTED,
+                            ));
+                        }
+                        for doc in docs {
+                            content = content.child(knowledge_doc_row(doc));
+                        }
+                    }
+                    None => {
+                        content = content.child(label(
+                            if state.knowledge_busy {
+                                "Loading documents..."
+                            } else {
+                                "No documents loaded."
+                            },
+                            12.0,
+                            450.0,
+                            MUTED,
+                        ));
+                    }
+                }
+            }
+            detail = detail.child(content);
+            detail
+        }
+        None => {
+            col()
+                .grow(1.0)
+                .center()
+                .child(label("Select a knowledge base", 13.0, 500.0, MUTED))
+        }
     };
     panel.child(
         row()

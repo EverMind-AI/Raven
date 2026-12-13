@@ -6,9 +6,9 @@ use rune::{TextEdit, Tx};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::protocol::{
-    Approval, CronJob, DagRunRow, DagRunSnapshot, Decision, FsEntry, MemoryItem, MemoryStats,
-    ModelOptions, SearchHit, Session, SettingsUsage, SkillInfo, StoredMessage, TaskBoards,
-    TurnEvent,
+    Approval, CronJob, DagRunRow, DagRunSnapshot, Decision, FsEntry, KnowledgeBase,
+    KnowledgeDocument, KnowledgeHit, KnowledgeStatus, MemoryItem, MemoryStats, ModelOptions,
+    SearchHit, Session, SettingsUsage, SkillInfo, StoredMessage, TaskBoards, TurnEvent,
 };
 
 pub enum Action {
@@ -79,6 +79,14 @@ pub enum Action {
     LoadMemoryStats,
     LoadMemory {
         kind: String,
+        query: String,
+    },
+    LoadKnowledge,
+    LoadKnowledgeDocs {
+        base_id: String,
+    },
+    SearchKnowledge {
+        base_id: String,
         query: String,
     },
     LoadModels,
@@ -171,6 +179,10 @@ pub enum Update {
         total: u64,
         note: Option<String>,
     },
+    KnowledgeStatus(KnowledgeStatus),
+    KnowledgeBases(Vec<KnowledgeBase>),
+    KnowledgeDocs(Vec<KnowledgeDocument>),
+    KnowledgeHits(Vec<KnowledgeHit>),
     Models(ModelOptions),
     ModelChosen {
         model: String,
@@ -304,6 +316,14 @@ pub struct State {
     pub memory_query: TextEdit,
     pub memory_busy: bool,
     pub memory_selected: Option<String>,
+    pub knowledge_open: bool,
+    pub knowledge_status: Option<KnowledgeStatus>,
+    pub knowledge_bases: Option<Vec<KnowledgeBase>>,
+    pub knowledge_base: Option<String>,
+    pub knowledge_docs: Option<Vec<KnowledgeDocument>>,
+    pub knowledge_hits: Option<Vec<KnowledgeHit>>,
+    pub knowledge_query: TextEdit,
+    pub knowledge_busy: bool,
     pub models: Option<ModelOptions>,
     pub model_busy: bool,
     pub provider: Option<String>,
@@ -392,6 +412,14 @@ impl Default for State {
             memory_query: TextEdit::new(""),
             memory_busy: false,
             memory_selected: None,
+            knowledge_open: false,
+            knowledge_status: None,
+            knowledge_bases: None,
+            knowledge_base: None,
+            knowledge_docs: None,
+            knowledge_hits: None,
+            knowledge_query: TextEdit::new(""),
+            knowledge_busy: false,
             models: None,
             model_busy: false,
             provider: None,
@@ -551,6 +579,7 @@ impl State {
         self.tasks_open = false;
         self.dag_open = false;
         self.memory_open = false;
+        self.knowledge_open = false;
         self.model_busy = true;
         self.general_busy = true;
         if !self.dispatch(Action::LoadGeneral) {
@@ -728,6 +757,7 @@ impl State {
         self.tasks_open = false;
         self.dag_open = false;
         self.memory_open = false;
+        self.knowledge_open = false;
         if self.skills.is_none() && !self.skills_busy {
             self.load_skills();
         }
@@ -767,6 +797,7 @@ impl State {
         self.tasks_open = false;
         self.dag_open = false;
         self.memory_open = false;
+        self.knowledge_open = false;
         if self.workspace_entries.is_none() && !self.workspace_busy {
             self.load_workspace(String::new());
         }
@@ -813,6 +844,7 @@ impl State {
         self.workspace_open = false;
         self.dag_open = false;
         self.memory_open = false;
+        self.knowledge_open = false;
         if self.boards.is_none() && !self.boards_busy {
             self.load_boards();
         }
@@ -861,6 +893,7 @@ impl State {
         self.workspace_open = false;
         self.tasks_open = false;
         self.memory_open = false;
+        self.knowledge_open = false;
         if self.selected.is_none() {
             self.dag_runs = Some(Vec::new());
             self.dag_status = Some("Open a session to see its DAG runs.".into());
@@ -913,6 +946,7 @@ impl State {
         self.workspace_open = false;
         self.tasks_open = false;
         self.dag_open = false;
+        self.knowledge_open = false;
         if self.memory_stats.is_none() {
             self.dispatch(Action::LoadMemoryStats);
         }
@@ -953,6 +987,51 @@ impl State {
 
     pub fn select_memory(&mut self, id: &str) {
         self.memory_selected = Some(id.to_owned());
+    }
+
+    pub fn open_knowledge(&mut self) {
+        self.knowledge_open = true;
+        self.settings_open = false;
+        self.skills_open = false;
+        self.workspace_open = false;
+        self.tasks_open = false;
+        self.dag_open = false;
+        self.memory_open = false;
+        if self.knowledge_bases.is_none() && !self.knowledge_busy {
+            self.knowledge_busy = self.dispatch(Action::LoadKnowledge);
+        }
+    }
+
+    pub fn close_knowledge(&mut self) {
+        self.knowledge_open = false;
+        self.knowledge_busy = false;
+    }
+
+    pub fn select_knowledge_base(&mut self, id: &str) {
+        self.knowledge_base = Some(id.to_owned());
+        self.knowledge_docs = None;
+        self.knowledge_hits = None;
+        self.knowledge_query = TextEdit::new("");
+        self.knowledge_busy = self.dispatch(Action::LoadKnowledgeDocs {
+            base_id: id.to_owned(),
+        });
+    }
+
+    pub fn search_knowledge(&mut self) {
+        let Some(base) = self.knowledge_base.clone() else {
+            return;
+        };
+        let query = self.knowledge_query.text.trim().to_owned();
+        if query.is_empty() {
+            self.knowledge_hits = None;
+            self.knowledge_docs = None;
+            self.knowledge_busy = self.dispatch(Action::LoadKnowledgeDocs { base_id: base });
+            return;
+        }
+        self.knowledge_busy = self.dispatch(Action::SearchKnowledge {
+            base_id: base,
+            query,
+        });
     }
 
     pub fn use_dark(&mut self) {
@@ -1081,6 +1160,7 @@ impl State {
                 self.dag_busy = false;
                 self.dag_snapshot_busy = false;
                 self.memory_busy = false;
+                self.knowledge_busy = false;
                 self.error = Some(message);
             }
             Update::Sessions(sessions) => {
@@ -1243,6 +1323,21 @@ impl State {
                 self.memory_total = total;
                 self.memory_note = note;
                 self.memory_busy = false;
+            }
+            Update::KnowledgeStatus(status) => {
+                self.knowledge_status = Some(status);
+            }
+            Update::KnowledgeBases(bases) => {
+                self.knowledge_bases = Some(bases);
+                self.knowledge_busy = false;
+            }
+            Update::KnowledgeDocs(documents) => {
+                self.knowledge_docs = Some(documents);
+                self.knowledge_busy = false;
+            }
+            Update::KnowledgeHits(hits) => {
+                self.knowledge_hits = Some(hits);
+                self.knowledge_busy = false;
             }
             Update::Models(options) => {
                 self.models = Some(options);

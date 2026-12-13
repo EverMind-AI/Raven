@@ -7,10 +7,10 @@ use tokio::sync::mpsc;
 use crate::app::{Action, Update};
 use crate::protocol::{
     ApprovalList, ApprovalResult, Cancelled, ConfigGet, ConfigSet, CronDeleted, CronEnabled,
-    CronList, CronRun, DagGet, DagRunList, FsList, FsRead, MemoryList, MemoryStats, ModelCheckKey,
-    ModelDisconnect, ModelOptions, ModelSaveKey, Push, Sent, Session, SessionDelete, SessionList,
-    SessionOpen, SessionSearch, SessionTitle, SettingsUsage, SkillList, Subscription,
-    SystemVersion, TaskBoards,
+    CronList, CronRun, DagGet, DagRunList, FsList, FsRead, KnowledgeBases, KnowledgeDocuments,
+    KnowledgeSearch, KnowledgeStatus, MemoryList, MemoryStats, ModelCheckKey, ModelDisconnect,
+    ModelOptions, ModelSaveKey, Push, Sent, Session, SessionDelete, SessionList, SessionOpen,
+    SessionSearch, SessionTitle, SettingsUsage, SkillList, Subscription, SystemVersion, TaskBoards,
 };
 
 #[derive(Debug)]
@@ -576,6 +576,30 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     total: reply.total,
                     note: reply.note,
                 });
+            }
+            Action::LoadKnowledge => {
+                let status: KnowledgeStatus = self.rpc.call("knowledge.status", json!({})).await?;
+                (self.notify)(Update::KnowledgeStatus(status));
+                let bases: KnowledgeBases =
+                    self.rpc.call("knowledge.bases.list", json!({})).await?;
+                (self.notify)(Update::KnowledgeBases(bases.bases));
+            }
+            Action::LoadKnowledgeDocs { base_id } => {
+                let reply: KnowledgeDocuments = self
+                    .rpc
+                    .call("knowledge.documents.list", json!({"base_id": base_id}))
+                    .await?;
+                (self.notify)(Update::KnowledgeDocs(reply.documents));
+            }
+            Action::SearchKnowledge { base_id, query } => {
+                let reply: KnowledgeSearch = self
+                    .rpc
+                    .call(
+                        "knowledge.search",
+                        json!({"base_ids": [base_id], "query": query, "top_k": 10}),
+                    )
+                    .await?;
+                (self.notify)(Update::KnowledgeHits(reply.hits));
             }
             Action::LoadModels => self.load_models().await?,
             Action::ChooseModel { model, provider } => {
