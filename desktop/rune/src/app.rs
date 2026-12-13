@@ -6,8 +6,9 @@ use rune::{TextEdit, Tx};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::protocol::{
-    Approval, CronJob, DagRunRow, DagRunSnapshot, Decision, FsEntry, ModelOptions, SearchHit,
-    Session, SettingsUsage, SkillInfo, StoredMessage, TaskBoards, TurnEvent,
+    Approval, CronJob, DagRunRow, DagRunSnapshot, Decision, FsEntry, MemoryItem, MemoryStats,
+    ModelOptions, SearchHit, Session, SettingsUsage, SkillInfo, StoredMessage, TaskBoards,
+    TurnEvent,
 };
 
 pub enum Action {
@@ -74,6 +75,11 @@ pub enum Action {
     },
     InterruptDag {
         run_id: String,
+    },
+    LoadMemoryStats,
+    LoadMemory {
+        kind: String,
+        query: String,
     },
     LoadModels,
     ChooseModel {
@@ -159,6 +165,12 @@ pub enum Update {
     DagRuns(Vec<DagRunRow>),
     DagSnapshot(Box<DagRunSnapshot>),
     DagStatus(String),
+    MemoryStats(MemoryStats),
+    MemoryList {
+        items: Vec<MemoryItem>,
+        total: u64,
+        note: Option<String>,
+    },
     Models(ModelOptions),
     ModelChosen {
         model: String,
@@ -283,6 +295,15 @@ pub struct State {
     pub dag_selected: Option<String>,
     pub dag_snapshot: Option<DagRunSnapshot>,
     pub dag_snapshot_busy: bool,
+    pub memory_open: bool,
+    pub memory_stats: Option<MemoryStats>,
+    pub memory_items: Option<Vec<MemoryItem>>,
+    pub memory_note: Option<String>,
+    pub memory_total: u64,
+    pub memory_kind: String,
+    pub memory_query: TextEdit,
+    pub memory_busy: bool,
+    pub memory_selected: Option<String>,
     pub models: Option<ModelOptions>,
     pub model_busy: bool,
     pub provider: Option<String>,
@@ -362,6 +383,15 @@ impl Default for State {
             dag_selected: None,
             dag_snapshot: None,
             dag_snapshot_busy: false,
+            memory_open: false,
+            memory_stats: None,
+            memory_items: None,
+            memory_note: None,
+            memory_total: 0,
+            memory_kind: "episode".into(),
+            memory_query: TextEdit::new(""),
+            memory_busy: false,
+            memory_selected: None,
             models: None,
             model_busy: false,
             provider: None,
@@ -520,6 +550,7 @@ impl State {
         self.workspace_open = false;
         self.tasks_open = false;
         self.dag_open = false;
+        self.memory_open = false;
         self.model_busy = true;
         self.general_busy = true;
         if !self.dispatch(Action::LoadGeneral) {
@@ -696,6 +727,7 @@ impl State {
         self.workspace_open = false;
         self.tasks_open = false;
         self.dag_open = false;
+        self.memory_open = false;
         if self.skills.is_none() && !self.skills_busy {
             self.load_skills();
         }
@@ -734,6 +766,7 @@ impl State {
         self.skills_open = false;
         self.tasks_open = false;
         self.dag_open = false;
+        self.memory_open = false;
         if self.workspace_entries.is_none() && !self.workspace_busy {
             self.load_workspace(String::new());
         }
@@ -779,6 +812,7 @@ impl State {
         self.skills_open = false;
         self.workspace_open = false;
         self.dag_open = false;
+        self.memory_open = false;
         if self.boards.is_none() && !self.boards_busy {
             self.load_boards();
         }
@@ -826,6 +860,7 @@ impl State {
         self.skills_open = false;
         self.workspace_open = false;
         self.tasks_open = false;
+        self.memory_open = false;
         if self.selected.is_none() {
             self.dag_runs = Some(Vec::new());
             self.dag_status = Some("Open a session to see its DAG runs.".into());
@@ -869,6 +904,55 @@ impl State {
         }
         self.dag_status = Some("Interrupting run...".into());
         self.dag_busy = self.dispatch(Action::InterruptDag { run_id });
+    }
+
+    pub fn open_memory(&mut self) {
+        self.memory_open = true;
+        self.settings_open = false;
+        self.skills_open = false;
+        self.workspace_open = false;
+        self.tasks_open = false;
+        self.dag_open = false;
+        if self.memory_stats.is_none() {
+            self.dispatch(Action::LoadMemoryStats);
+        }
+        if self.memory_items.is_none() && !self.memory_busy {
+            self.load_memory();
+        }
+    }
+
+    pub fn close_memory(&mut self) {
+        self.memory_open = false;
+        self.memory_busy = false;
+    }
+
+    fn load_memory(&mut self) {
+        if self.memory_busy {
+            return;
+        }
+        self.memory_busy = self.dispatch(Action::LoadMemory {
+            kind: self.memory_kind.clone(),
+            query: self.memory_query.text.trim().to_owned(),
+        });
+    }
+
+    pub fn set_memory_kind(&mut self, kind: &str) {
+        if self.memory_kind == kind {
+            return;
+        }
+        self.memory_kind = kind.to_owned();
+        self.memory_selected = None;
+        self.memory_items = None;
+        self.load_memory();
+    }
+
+    pub fn search_memory(&mut self) {
+        self.memory_selected = None;
+        self.load_memory();
+    }
+
+    pub fn select_memory(&mut self, id: &str) {
+        self.memory_selected = Some(id.to_owned());
     }
 
     pub fn use_dark(&mut self) {
@@ -996,6 +1080,7 @@ impl State {
                 self.boards_busy = false;
                 self.dag_busy = false;
                 self.dag_snapshot_busy = false;
+                self.memory_busy = false;
                 self.error = Some(message);
             }
             Update::Sessions(sessions) => {
@@ -1149,6 +1234,15 @@ impl State {
             Update::DagStatus(message) => {
                 self.dag_status = Some(message);
                 self.dag_busy = false;
+            }
+            Update::MemoryStats(stats) => {
+                self.memory_stats = Some(stats);
+            }
+            Update::MemoryList { items, total, note } => {
+                self.memory_items = Some(items);
+                self.memory_total = total;
+                self.memory_note = note;
+                self.memory_busy = false;
             }
             Update::Models(options) => {
                 self.models = Some(options);

@@ -186,6 +186,57 @@ pub struct ToolUsage {
 }
 
 #[derive(Clone, Deserialize)]
+pub struct MemoryStats {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub backend: Option<String>,
+    #[serde(default)]
+    pub episodes: u64,
+    #[serde(default)]
+    pub profiles: u64,
+    #[serde(default)]
+    pub agent_cases: u64,
+    #[serde(default)]
+    pub agent_skills: u64,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct MemoryItem {
+    pub id: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub subject: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub key_insight: String,
+    #[serde(default)]
+    pub timestamp: Option<String>,
+    #[serde(default)]
+    pub score: Option<f64>,
+}
+
+#[derive(Deserialize)]
+pub struct MemoryList {
+    #[serde(default)]
+    pub items: Vec<MemoryItem>,
+    #[serde(default)]
+    pub total: u64,
+    #[serde(default)]
+    pub page: u64,
+    #[serde(default)]
+    pub page_size: u64,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+#[derive(Clone, Deserialize)]
 pub struct DagRunRow {
     pub id: String,
     #[serde(default)]

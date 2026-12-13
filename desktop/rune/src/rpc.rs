@@ -7,9 +7,10 @@ use tokio::sync::mpsc;
 use crate::app::{Action, Update};
 use crate::protocol::{
     ApprovalList, ApprovalResult, Cancelled, ConfigGet, ConfigSet, CronDeleted, CronEnabled,
-    CronList, CronRun, DagGet, DagRunList, FsList, FsRead, ModelCheckKey, ModelDisconnect,
-    ModelOptions, ModelSaveKey, Push, Sent, Session, SessionDelete, SessionList, SessionOpen,
-    SessionSearch, SessionTitle, SettingsUsage, SkillList, Subscription, SystemVersion, TaskBoards,
+    CronList, CronRun, DagGet, DagRunList, FsList, FsRead, MemoryList, MemoryStats, ModelCheckKey,
+    ModelDisconnect, ModelOptions, ModelSaveKey, Push, Sent, Session, SessionDelete, SessionList,
+    SessionOpen, SessionSearch, SessionTitle, SettingsUsage, SkillList, Subscription,
+    SystemVersion, TaskBoards,
 };
 
 #[derive(Debug)]
@@ -559,6 +560,22 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     .await?;
                 (self.notify)(Update::DagStatus("Run interrupted.".into()));
                 self.load_dag(run_id).await?;
+            }
+            Action::LoadMemoryStats => {
+                let reply: MemoryStats = self.rpc.call("memory.stats", json!({})).await?;
+                (self.notify)(Update::MemoryStats(reply));
+            }
+            Action::LoadMemory { kind, query } => {
+                let mut params = json!({"kind": kind, "page": 1, "page_size": 50});
+                if !query.is_empty() {
+                    params["q"] = json!(query);
+                }
+                let reply: MemoryList = self.rpc.call("memory.list", params).await?;
+                (self.notify)(Update::MemoryList {
+                    items: reply.items,
+                    total: reply.total,
+                    note: reply.note,
+                });
             }
             Action::LoadModels => self.load_models().await?,
             Action::ChooseModel { model, provider } => {
