@@ -298,3 +298,95 @@ def test_responses_tools_default_strict_false_and_preserve_explicit_strict():
     assert body["tools"][0]["strict"] is False
     assert body["tools"][1]["strict"] is True
     assert body["tools"][2]["strict"] is False
+
+
+def _reasoning_item() -> dict[str, Any]:
+    return {
+        "type": "reasoning",
+        "id": "rs_1",
+        "status": "completed",
+        "content": [{"type": "reasoning_text", "text": "Thinking"}],
+        "summary": [],
+        "encrypted_content": "enc-1",
+    }
+
+
+@pytest.mark.asyncio
+async def test_reasoning_deltas_stream_and_the_item_rides_the_terminal_delta(monkeypatch):
+    item = _reasoning_item()
+    events = [
+        {"type": "response.output_item.added", "item": {**item, "status": "in_progress", "content": []}},
+        {"type": "response.reasoning_text.delta", "delta": "Think"},
+        {"type": "response.reasoning_text.delta", "delta": "ing"},
+        {"type": "response.output_item.done", "item": item},
+        {"type": "response.output_text.delta", "delta": "42"},
+        {"type": "response.completed", "response": {"status": "completed"}},
+    ]
+    monkeypatch.setattr(mod.httpx, "AsyncClient", _client_for(events))
+    provider = mod.OpenAIResponsesProvider(
+        api_key="k", default_model="deepseek/deepseek-flash", provider_name="deepseek"
+    )
+
+    deltas = [d async for d in provider.chat_stream(messages=[{"role": "user", "content": "hi"}])]
+
+    assert [d.reasoning_content for d in deltas if d.reasoning_content] == ["Think", "ing"]
+    assert [d.content for d in deltas if d.content] == ["42"]
+    assert deltas[-1].thinking_blocks == [{**item, "_raven_provider": "deepseek"}]
+
+
+@pytest.mark.asyncio
+async def test_reasoning_summary_streams_when_the_route_sends_no_raw_reasoning(monkeypatch):
+    events = [
+        {"type": "response.reasoning_summary_text.delta", "delta": "Summ"},
+        {"type": "response.reasoning_summary_text.delta", "delta": "ary"},
+        {"type": "response.completed", "response": {"status": "completed"}},
+    ]
+    monkeypatch.setattr(mod.httpx, "AsyncClient", _client_for(events))
+    provider = mod.OpenAIResponsesProvider(api_key="k", default_model="openai/gpt-5.1")
+
+    deltas = [d async for d in provider.chat_stream(messages=[{"role": "user", "content": "hi"}])]
+
+    assert [d.reasoning_content for d in deltas if d.reasoning_content] == ["Summ", "ary"]
+
+
+def test_build_request_replays_the_rows_own_reasoning_items():
+    item = {**_reasoning_item(), "_raven_provider": "deepseek"}
+    provider = mod.OpenAIResponsesProvider(
+        api_key="k", default_model="deepseek/deepseek-flash", provider_name="deepseek"
+    )
+
+    _, body, _ = provider._build_request(
+        messages=[
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "42", "thinking_blocks": [item]},
+        ],
+        tools=None,
+        stored_model="deepseek/deepseek-flash",
+        max_tokens=None,
+        temperature=0.7,
+        reasoning_effort=None,
+        tool_choice=None,
+    )
+
+    assert [entry.get("type") for entry in body["input"]] == [None, "reasoning", "message"]
+    assert body["input"][1] == {k: v for k, v in item.items() if k != "_raven_provider"}
+
+
+@pytest.mark.asyncio
+async def test_chat_returns_the_reasoning_text_and_the_items(monkeypatch):
+    item = _reasoning_item()
+    events = [
+        {"type": "response.output_item.done", "item": item},
+        {"type": "response.output_text.delta", "delta": "42"},
+        {"type": "response.completed", "response": {"status": "completed"}},
+    ]
+    monkeypatch.setattr(mod.httpx, "AsyncClient", _client_for(events))
+    provider = mod.OpenAIResponsesProvider(
+        api_key="k", default_model="deepseek/deepseek-flash", provider_name="deepseek"
+    )
+
+    response = await provider.chat(messages=[{"role": "user", "content": "hi"}])
+
+    assert response.content == "42"
+    assert response.reasoning_content == "Thinking"
+    assert response.thinking_blocks == [{**item, "_raven_provider": "deepseek"}]

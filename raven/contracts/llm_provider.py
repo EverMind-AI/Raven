@@ -186,7 +186,9 @@ class LLMResponse:
     finish_reason: str = "stop"
     usage: dict[str, Any] = field(default_factory=dict)
     reasoning_content: str | None = None  # Kimi, DeepSeek-R1 etc.
-    thinking_blocks: list[dict] | None = None  # Anthropic extended thinking
+    # Thought blocks the next request replays: Anthropic's signed blocks, or a
+    # Responses destination's reasoning items.
+    thinking_blocks: list[dict] | None = None
     # Set when finish_reason == "error". Providers that have the live exception
     # attach a precise classification here; otherwise the retry layer fills it
     # in from the error string.
@@ -235,8 +237,9 @@ class ChatDelta:
     tool_call_delta: dict[str, Any] | None = None
     usage: dict[str, Any] | None = None
     reasoning_content: str | None = None  # Kimi, DeepSeek-R1, qwen, o-series thinking stream
-    # Anthropic extended thinking, signed blocks the next request must replay;
-    # carried on the terminal delta only, like `usage`.
+    # Thought blocks the next request replays: Anthropic's signed blocks, or a
+    # Responses destination's reasoning items; carried on the terminal delta
+    # only, like `usage`.
     thinking_blocks: list[dict[str, Any]] | None = None
     finish_reason: str | None = None
     truncation_reason: str | None = None

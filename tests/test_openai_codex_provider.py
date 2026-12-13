@@ -969,6 +969,56 @@ def test_every_replayed_assistant_message_carries_them_not_only_the_first() -> N
     assert all(p["annotations"] == [] for p in parts)
 
 
+def _reasoning_item(provider: str = "deepseek") -> dict:
+    return {
+        "type": "reasoning",
+        "id": "rs_1",
+        "status": "completed",
+        "content": [{"type": "reasoning_text", "text": "Thinking"}],
+        "summary": [],
+        "encrypted_content": "enc-1",
+        "_raven_provider": provider,
+    }
+
+
+def test_convert_messages_replays_reasoning_items_from_the_same_provider():
+    _system, items = _convert_messages(
+        [
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "42", "thinking_blocks": [_reasoning_item()]},
+        ],
+        reasoning_provider="deepseek",
+    )
+
+    assert [item.get("type") for item in items] == [None, "reasoning", "message"]
+    assert items[1] == {k: v for k, v in _reasoning_item().items() if k != "_raven_provider"}
+
+
+def test_convert_messages_drops_reasoning_items_from_another_provider():
+    messages = [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "42", "thinking_blocks": [_reasoning_item("openai")]},
+    ]
+
+    for provider in ("deepseek", None):
+        _system, items = _convert_messages(messages, reasoning_provider=provider)
+        assert [item.get("type") for item in items] == [None, "message"]
+
+
+def test_convert_messages_leaves_anthropic_thinking_blocks_out():
+    blocks = [{"type": "thinking", "thinking": "x", "signature": "signed"}]
+
+    _system, items = _convert_messages(
+        [
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "42", "thinking_blocks": blocks},
+        ],
+        reasoning_provider="deepseek",
+    )
+
+    assert [item.get("type") for item in items] == [None, "message"]
+
+
 @pytest.fixture
 def impostor(tmp_path, monkeypatch):
     """An HTTPS endpoint whose certificate no trust store vouches for.

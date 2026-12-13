@@ -238,7 +238,10 @@ def _convert_tools(tools: list[dict[str, Any]], *, default_strict: bool | None =
 
 
 def _convert_messages(
-    messages: list[dict[str, Any]], *, openai_item_ids: bool = True
+    messages: list[dict[str, Any]],
+    *,
+    openai_item_ids: bool = True,
+    reasoning_provider: str | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     """History -> Responses ``instructions`` and ``input``.
 
@@ -247,6 +250,12 @@ def _convert_messages(
     id outside their own shape, so under ``openai_item_ids`` another vendor's
     UUID is replaced. Other vendors keep their original item ids when unique.
     Replacement ids encode the call's position in the request history.
+
+    A stored assistant row's ``thinking_blocks`` may hold Responses reasoning
+    items. Only the ones this destination minted go back -- a vendor's encrypted
+    content is not another vendor's to verify -- so the row records its origin
+    under ``_raven_provider`` and the mark is stripped before sending. An
+    Anthropic thought block is not a Responses item and never rides this list.
     """
     system_prompt = ""
     input_items: list[dict[str, Any]] = []
@@ -265,6 +274,14 @@ def _convert_messages(
             continue
 
         if role == "assistant":
+            for block in msg.get("thinking_blocks") or []:
+                if (
+                    isinstance(block, dict)
+                    and block.get("type") == "reasoning"
+                    and reasoning_provider is not None
+                    and block.get("_raven_provider") == reasoning_provider
+                ):
+                    input_items.append({key: value for key, value in block.items() if key != "_raven_provider"})
             # Handle text first.
             if isinstance(content, str) and content:
                 input_items.append(
@@ -450,6 +467,20 @@ async def _iter_sse(
         buffer.append(line)
 
 
+async def _consume_sse_state(
+    response: httpx.Response,
+    timeout: float,
+    *,
+    usage_sink: dict[str, Any] | None = None,
+    first_byte: float = 0.0,
+) -> _ResponsesStreamState:
+    """Consume one Responses SSE body into the state both readers can ask."""
+    state = _ResponsesStreamState(usage_sink)
+    async for event in _iter_sse(response, timeout, first_byte):
+        state.feed(event)
+    return state
+
+
 async def _consume_sse(
     response: httpx.Response,
     timeout: float,
@@ -458,9 +489,7 @@ async def _consume_sse(
     first_byte: float = 0.0,
 ) -> tuple[str, list[ToolCallRequest], str]:
     """Consume one Responses SSE body into the reply ``chat`` returns."""
-    state = _ResponsesStreamState(usage_sink)
-    async for event in _iter_sse(response, timeout, first_byte):
-        state.feed(event)
+    state = await _consume_sse_state(response, timeout, usage_sink=usage_sink, first_byte=first_byte)
     return state.result()
 
 
