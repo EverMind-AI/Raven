@@ -2084,7 +2084,7 @@ class TestBackgroundRun:
         elif stop == "all":
             stopped = await mgr.cancel_all()
         else:
-            stopped = int(await mgr.cancel_by_id(run_id))
+            stopped = int(await mgr.cancel_by_id(run_id, session_key="web:sess1"))
 
         assert stopped == 1, "the stop path did not reach the background run"
         assert tool.active_run_ids() == []

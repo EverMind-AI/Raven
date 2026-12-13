@@ -39,9 +39,9 @@ class _FakeManager:
         self._paused = bool(paused)
         return self._paused
 
-    async def cancel_by_id(self, task_id: str) -> bool:
+    async def cancel_by_id(self, task_id: str, *, session_key: str) -> bool:
         self.cancelled.append(task_id)
-        return task_id in self.live
+        return task_id in self.live and session_key == "s1"
 
     async def cancel_by_session(self, session_key: str) -> int:
         self.cancelled.append(f"session:{session_key}")
@@ -91,14 +91,20 @@ async def test_pause_treats_a_missing_flag_as_resume() -> None:
 async def test_interrupt_reports_found_for_a_live_spawn() -> None:
     manager = _FakeManager()
     manager.live.add("abc123")
-    result = await subagent_interrupt({"subagent_id": "abc123"}, agent_loop_factory=_factory(manager))
+    result = await subagent_interrupt(
+        {"subagent_id": "abc123", "session_key": "s1"},
+        agent_loop_factory=_factory(manager),
+    )
     assert result == {"found": True, "subagent_id": "abc123"}
     assert manager.cancelled == ["abc123"]
 
 
 async def test_interrupt_of_an_already_finished_spawn_is_not_an_error() -> None:
     manager = _FakeManager()
-    result = await subagent_interrupt({"subagent_id": "gone"}, agent_loop_factory=_factory(manager))
+    result = await subagent_interrupt(
+        {"subagent_id": "gone", "session_key": "s1"},
+        agent_loop_factory=_factory(manager),
+    )
     assert result == {"found": False, "subagent_id": "gone"}
 
 
@@ -107,6 +113,24 @@ async def test_interrupt_without_an_id_never_reaches_the_manager() -> None:
     result = await subagent_interrupt({}, agent_loop_factory=_factory(manager))
     assert result == {"found": False, "subagent_id": ""}
     assert manager.cancelled == []
+
+
+async def test_interrupt_without_a_session_never_reaches_the_manager() -> None:
+    manager = _FakeManager()
+    manager.live.add("abc123")
+    result = await subagent_interrupt({"subagent_id": "abc123"}, agent_loop_factory=_factory(manager))
+    assert result == {"found": False, "subagent_id": "abc123"}
+    assert manager.cancelled == []
+
+
+async def test_interrupt_from_another_session_does_not_stop_the_spawn() -> None:
+    manager = _FakeManager()
+    manager.live.add("abc123")
+    result = await subagent_interrupt(
+        {"subagent_id": "abc123", "session_key": "other"},
+        agent_loop_factory=_factory(manager),
+    )
+    assert result == {"found": False, "subagent_id": "abc123"}
 
 
 async def test_no_live_loop_is_a_typed_error_not_a_traceback() -> None:
@@ -152,7 +176,7 @@ async def test_resuming_lets_spawns_through_again() -> None:
 
 async def test_cancel_by_id_reports_whether_the_task_was_live() -> None:
     manager = _real_manager()
-    assert await manager.cancel_by_id("no-such-id") is False
+    assert await manager.cancel_by_id("no-such-id", session_key="s1") is False
 
     started = asyncio.Event()
 
@@ -162,8 +186,10 @@ async def test_cancel_by_id_reports_whether_the_task_was_live() -> None:
 
     task = asyncio.create_task(_never_ends())
     manager._running_tasks["tid"] = task
+    manager._session_tasks["s1"] = ["tid"]
     await started.wait()
-    assert await manager.cancel_by_id("tid") is True
+    assert await manager.cancel_by_id("tid", session_key="other") is False
+    assert await manager.cancel_by_id("tid", session_key="s1") is True
     assert task.cancelled()
 
 

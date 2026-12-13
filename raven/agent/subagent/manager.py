@@ -3295,15 +3295,24 @@ Read it against the plan this instance serves. If it reports finished work, resu
         self._paused = bool(paused)
         return self._paused
 
-    async def cancel_by_id(self, task_id: str, *, reason: str = "a user stopped this run") -> bool:
+    async def cancel_by_id(
+        self,
+        task_id: str,
+        *,
+        session_key: str,
+        reason: str = "a user stopped this run",
+    ) -> bool:
         """Cancel one spawn by the id ``spawn`` handed back. Returns whether it was live.
 
         The instance-keyed variant cannot serve the overlay's kill button: rows
         there are keyed by task id, and a spawn made without an ``agent`` has no
-        instance key at all.
+        instance key at all. ``session_key`` is required so a caller can only
+        stop a task its own session started: a task id is not a capability.
         """
         task = self._running_tasks.get(task_id)
         if task is None or task.done():
+            return False
+        if task_id not in self._session_tasks.get(session_key, []):
             return False
         await self._cancel({task_id: task}, reason)
         return True

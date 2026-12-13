@@ -5018,7 +5018,7 @@ async def test_cancel_while_queued_emits_a_cancelled_status(monkeypatch) -> None
     for _ in range(3):
         await asyncio.sleep(0)
 
-    assert await mgr.cancel_by_id(second_task_id)
+    assert await mgr.cancel_by_id(second_task_id, session_key="tui:s3")
     await _settle(lambda: any(p["status"] == "cancelled" for p in _status_events(events)))
 
     cancelled = [p for p in _status_events(events) if p["status"] == "cancelled"]
@@ -6451,7 +6451,7 @@ async def test_a_cancelled_run_is_announced_to_its_parent_with_the_reason(tmp_pa
     mgr, backend, submitted = _cancel_harness(tmp_path, monkeypatch)
     task_id = await _spawn_and_wait(mgr, backend)
 
-    assert await mgr.cancel_by_id(task_id, reason="a test stopped it")
+    assert await mgr.cancel_by_id(task_id, session_key="tui:s1", reason="a test stopped it")
 
     (req,) = submitted
     assert req.conversation == "tui:s1"
@@ -6518,7 +6518,7 @@ async def test_a_run_cancelled_while_queued_behind_the_gate_is_announced_too(tmp
         for _ in range(5):
             await asyncio.sleep(0)
 
-        assert await mgr.cancel_by_id(second, reason="a test stopped the queued one")
+        assert await mgr.cancel_by_id(second, session_key="tui:s1", reason="a test stopped the queued one")
 
         (req,) = submitted
         assert "[Subagent 'second' was cancelled]" in req.text
@@ -6570,7 +6570,7 @@ async def test_a_run_cancelled_before_its_first_step_is_still_announced(tmp_path
     task_id, entered = await _spawn_without_yielding(mgr, monkeypatch)
 
     # No await between spawn and cancel: the task has not run.
-    assert await mgr.cancel_by_id(task_id, reason="a test stopped it at once")
+    assert await mgr.cancel_by_id(task_id, session_key="tui:s1", reason="a test stopped it at once")
     await asyncio.sleep(0)
 
     assert entered == [], "the body never ran, so this is the unstarted case, not the one the inner handler covers"
@@ -6606,7 +6606,7 @@ async def test_a_run_that_did_start_is_reported_once(tmp_path, monkeypatch):
     task_id = await _spawn_and_wait(mgr, backend)
     assert mgr._unstarted == {}
 
-    assert await mgr.cancel_by_id(task_id, reason="a test stopped it")
+    assert await mgr.cancel_by_id(task_id, session_key="tui:s1", reason="a test stopped it")
 
     assert len(submitted) == 1
 

@@ -624,14 +624,17 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 (self.notify)(Update::SubagentContext(Box::new(reply)));
             }
             Action::InterruptSubagent { id } => {
-                let _: Value = self
-                    .rpc
-                    .call("subagent.interrupt", json!({"subagent_id": id.clone()}))
-                    .await?;
-                (self.notify)(Update::SubagentStatus("Subagent interrupted.".into()));
                 let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {
                     return Ok(());
                 };
+                let _: Value = self
+                    .rpc
+                    .call(
+                        "subagent.interrupt",
+                        json!({"subagent_id": id.clone(), "session_key": session.clone()}),
+                    )
+                    .await?;
+                (self.notify)(Update::SubagentStatus("Subagent interrupted.".into()));
                 let reply: SubagentContext = self
                     .rpc
                     .call("subagent.context", json!({"id": id, "session_id": session}))

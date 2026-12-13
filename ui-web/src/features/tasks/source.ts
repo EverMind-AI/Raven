@@ -42,7 +42,7 @@ export const tasksSource: TasksSource = {
      named one -- `TaskRow.handle` already resolved that). */
   stop: (row: TaskRow) => {
     if (row.kind === 'dag') {
-      return gateway().call('subagent.interrupt', { subagent_id: row.id }).then((r) => !!r.found)
+      return gateway().call('subagent.interrupt', { subagent_id: row.id, session_key: openKey() }).then((r) => !!r.found)
     }
     return gateway()
       .call('subagent.cancel_instance', { session_key: openKey(), agent: row.agent || '', handle: row.handle || '' })
