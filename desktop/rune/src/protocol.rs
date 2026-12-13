@@ -186,6 +186,58 @@ pub struct ToolUsage {
 }
 
 #[derive(Clone, Deserialize)]
+pub struct SubagentCall {
+    pub id: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub agent: Option<String>,
+    #[serde(default)]
+    pub instance: Option<String>,
+    #[serde(default)]
+    pub message_count: u64,
+}
+
+#[derive(Deserialize)]
+pub struct SubagentList {
+    #[serde(default)]
+    pub items: Vec<SubagentCall>,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct SubagentMessage {
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub text: String,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct SubagentContext {
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub agent: String,
+    #[serde(default)]
+    pub tokens: Option<u64>,
+    #[serde(default)]
+    pub tokens_in: Option<u64>,
+    #[serde(default)]
+    pub tokens_out: Option<u64>,
+    #[serde(default)]
+    pub tool_calls: Vec<String>,
+    #[serde(default)]
+    pub messages: Vec<SubagentMessage>,
+}
+
+#[derive(Clone, Deserialize)]
 pub struct KnowledgeStatus {
     #[serde(default)]
     pub configured: bool,

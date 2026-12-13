@@ -9,8 +9,8 @@ use rune_kit::{Kit, Markdown};
 use crate::app::{Action, Connection, Role, SettingsTab, State, Theme};
 use crate::protocol::{
     Approval, CronJob, DagRunRow, DagSnapshotNode, Decision, KnowledgeBase, KnowledgeDocument,
-    KnowledgeHit, MemoryItem, ProviderModels, SearchHit, Session, SkillInfo, TaskBoardCard,
-    UsageModel, UsageTotals,
+    KnowledgeHit, MemoryItem, ProviderModels, SearchHit, Session, SkillInfo, SubagentCall,
+    SubagentMessage, TaskBoardCard, UsageModel, UsageTotals,
 };
 
 const BASE: &str = "#1a1713";
@@ -390,6 +390,13 @@ fn rail(state: &State) -> El {
         .child(panels)
         .child(list)
         .child(button(
+            "subagents",
+            "Subagents",
+            false,
+            true,
+            State::open_subagents,
+        ))
+        .child(button(
             "knowledge",
             "Knowledge",
             false,
@@ -702,6 +709,9 @@ fn composer(state: &State) -> El {
 
 pub fn build(state: &State, _: &mut Cx<State>) -> El {
     LIGHT.store(state.theme == Theme::Light, Ordering::Relaxed);
+    if state.subagents_open {
+        return subagents_page(state);
+    }
     if state.knowledge_open {
         return knowledge_page(state);
     }
@@ -3061,6 +3071,239 @@ fn knowledge_page(state: &State) -> El {
                 .center()
                 .child(label("Select a knowledge base", 13.0, 500.0, MUTED))
         }
+    };
+    panel.child(
+        row()
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .gap(18.0)
+            .child(list)
+            .child(el().w(1.0).h_full().fill(color(RULE)))
+            .child(detail),
+    )
+}
+
+fn subagent_row(state: &State, call: &SubagentCall) -> El {
+    let selected = state.subagent_selected.as_deref() == Some(call.id.as_str());
+    let id = call.id.clone();
+    let ink = match call.status.as_str() {
+        "run" => GOLD,
+        "ok" => GREEN,
+        "error" | "cancelled" => ERROR,
+        _ => MUTED,
+    };
+    let title = if call.label.is_empty() {
+        call.id.as_str()
+    } else {
+        call.label.as_str()
+    };
+    let mut item = row()
+        .key(format!("subagent-{}", call.id))
+        .role("button")
+        .label(title)
+        .focusable(true)
+        .h(46.0)
+        .center_y()
+        .gap(8.0)
+        .px(9.0)
+        .w_full()
+        .radius(7.0)
+        .fill(if selected {
+            color(WASH)
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover_fill(color(WASH))
+        .child(el().size(6.0, 6.0).radius(3.0).fill(color(ink)))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(1.0)
+                .child(label(title, 12.5, 550.0, if selected { TEXT } else { MUTED }).truncate())
+                .child(label(
+                    format!("{} / {} messages", call.status, call.message_count),
+                    10.5,
+                    450.0,
+                    MUTED,
+                )),
+        )
+        .child(label(
+            call.agent.as_deref().unwrap_or("raven"),
+            10.5,
+            450.0,
+            MUTED,
+        ));
+    item = item.on_press(move |s: &mut State| s.select_subagent(&id));
+    item
+}
+
+fn subagent_message_row(message: &SubagentMessage) -> El {
+    let role = if message.role.is_empty() {
+        "message"
+    } else {
+        message.role.as_str()
+    };
+    col()
+        .w_full()
+        .gap(2.0)
+        .padding(8.0)
+        .radius(6.0)
+        .fill(color(PANEL))
+        .child(label(role, 10.5, 600.0, MUTED))
+        .child(label(message.text.as_str(), 12.0, 450.0, TEXT).wrap_anywhere())
+}
+
+fn subagents_page(state: &State) -> El {
+    let mut panel = col()
+        .key("subagents-page")
+        .w_full()
+        .h_full()
+        .padding(28.0)
+        .gap(14.0)
+        .fill(color(BASE));
+    panel = panel.child(
+        row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .child(label("Subagents", 24.0, 650.0, TEXT))
+            .child(button(
+                "subagents-close",
+                "Close",
+                false,
+                true,
+                State::close_subagents,
+            )),
+    );
+    if let Some(error) = &state.error {
+        panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
+    }
+    if state.selected.is_none() {
+        return panel.child(label(
+            "Open a session to see its subagent calls.",
+            13.0,
+            500.0,
+            MUTED,
+        ));
+    }
+    let Some(calls) = &state.subagent_calls else {
+        return panel.child(label(
+            if state.subagent_busy {
+                "Loading subagent calls..."
+            } else {
+                "No subagent calls loaded."
+            },
+            14.0,
+            500.0,
+            MUTED,
+        ));
+    };
+    panel = panel.child(label(
+        format!("{} subagent calls", calls.len()),
+        12.0,
+        500.0,
+        MUTED,
+    ));
+    let mut list = col()
+        .key("subagent-calls")
+        .w(380.0)
+        .h_full()
+        .scroll(ScrollSpec::default())
+        .gap(3.0);
+    if calls.is_empty() {
+        list = list.child(label("No background subagent calls.", 12.0, 450.0, MUTED));
+    }
+    for call in calls {
+        list = list.child(subagent_row(state, call));
+    }
+    let detail = match &state.subagent_context {
+        Some(context) => {
+            let title = if context.label.is_empty() {
+                context.id.as_str()
+            } else {
+                context.label.as_str()
+            };
+            let mut detail = col()
+                .w_full()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(8.0)
+                .child(label(title, 15.0, 620.0, TEXT).wrap_anywhere())
+                .child(label(
+                    format!(
+                        "{} / {} / {} messages",
+                        context.status,
+                        if context.agent.is_empty() {
+                            "raven"
+                        } else {
+                            context.agent.as_str()
+                        },
+                        context.messages.len()
+                    ),
+                    11.5,
+                    450.0,
+                    MUTED,
+                ));
+            if let Some(tokens) = context.tokens {
+                detail = detail.child(label(
+                    format!(
+                        "{} tokens ({} in / {} out)",
+                        tokens,
+                        context.tokens_in.unwrap_or(0),
+                        context.tokens_out.unwrap_or(0)
+                    ),
+                    11.0,
+                    450.0,
+                    MUTED,
+                ));
+            }
+            if !context.tool_calls.is_empty() {
+                detail = detail.child(
+                    label(
+                        format!("Tools: {}", context.tool_calls.join(", ")),
+                        11.0,
+                        450.0,
+                        MUTED,
+                    )
+                    .wrap_anywhere(),
+                );
+            }
+            if context.status == "run" {
+                detail = detail.child(button(
+                    "subagent-interrupt",
+                    "Interrupt",
+                    false,
+                    !state.subagent_busy,
+                    State::interrupt_subagent,
+                ));
+            }
+            let mut messages = col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .gap(5.0);
+            for message in &context.messages {
+                messages = messages.child(subagent_message_row(message));
+            }
+            detail = detail.child(messages);
+            if let Some(status) = &state.subagent_status {
+                detail = detail.child(label(status.as_str(), 12.0, 450.0, MUTED));
+            }
+            detail
+        }
+        None => col().grow(1.0).center().child(label(
+            if state.subagent_context_busy {
+                "Loading subagent..."
+            } else {
+                "Select a subagent call"
+            },
+            13.0,
+            500.0,
+            MUTED,
+        )),
     };
     panel.child(
         row()
