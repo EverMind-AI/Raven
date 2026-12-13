@@ -6,7 +6,7 @@ use rune::{TextEdit, Tx};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::protocol::{
-    Approval, CronJob, DagRunRow, DagRunSnapshot, Decision, FsEntry, KnowledgeBase,
+    Approval, CronJob, DagRunRow, DagRunSnapshot, Decision, ExtAgentRow, FsEntry, KnowledgeBase,
     KnowledgeDocument, KnowledgeHit, KnowledgeStatus, MemoryItem, MemoryStats, ModelOptions,
     SearchHit, Session, SettingsUsage, SkillInfo, StoredMessage, SubagentCall, SubagentContext,
     TaskBoards, TurnEvent,
@@ -97,6 +97,7 @@ pub enum Action {
     InterruptSubagent {
         id: String,
     },
+    LoadExtAgents,
     LoadModels,
     ChooseModel {
         model: String,
@@ -194,6 +195,7 @@ pub enum Update {
     Subagents(Vec<SubagentCall>),
     SubagentContext(Box<SubagentContext>),
     SubagentStatus(String),
+    ExtAgents(Vec<ExtAgentRow>),
     Models(ModelOptions),
     ModelChosen {
         model: String,
@@ -342,6 +344,9 @@ pub struct State {
     pub subagent_context: Option<SubagentContext>,
     pub subagent_context_busy: bool,
     pub subagent_status: Option<String>,
+    pub extagents_open: bool,
+    pub extagents_rows: Option<Vec<ExtAgentRow>>,
+    pub extagents_busy: bool,
     pub models: Option<ModelOptions>,
     pub model_busy: bool,
     pub provider: Option<String>,
@@ -445,6 +450,9 @@ impl Default for State {
             subagent_context: None,
             subagent_context_busy: false,
             subagent_status: None,
+            extagents_open: false,
+            extagents_rows: None,
+            extagents_busy: false,
             models: None,
             model_busy: false,
             provider: None,
@@ -606,6 +614,7 @@ impl State {
         self.memory_open = false;
         self.knowledge_open = false;
         self.subagents_open = false;
+        self.extagents_open = false;
         self.model_busy = true;
         self.general_busy = true;
         if !self.dispatch(Action::LoadGeneral) {
@@ -785,6 +794,7 @@ impl State {
         self.memory_open = false;
         self.knowledge_open = false;
         self.subagents_open = false;
+        self.extagents_open = false;
         if self.skills.is_none() && !self.skills_busy {
             self.load_skills();
         }
@@ -826,6 +836,7 @@ impl State {
         self.memory_open = false;
         self.knowledge_open = false;
         self.subagents_open = false;
+        self.extagents_open = false;
         if self.workspace_entries.is_none() && !self.workspace_busy {
             self.load_workspace(String::new());
         }
@@ -874,6 +885,7 @@ impl State {
         self.memory_open = false;
         self.knowledge_open = false;
         self.subagents_open = false;
+        self.extagents_open = false;
         if self.boards.is_none() && !self.boards_busy {
             self.load_boards();
         }
@@ -924,6 +936,7 @@ impl State {
         self.memory_open = false;
         self.knowledge_open = false;
         self.subagents_open = false;
+        self.extagents_open = false;
         if self.selected.is_none() {
             self.dag_runs = Some(Vec::new());
             self.dag_status = Some("Open a session to see its DAG runs.".into());
@@ -978,6 +991,7 @@ impl State {
         self.dag_open = false;
         self.knowledge_open = false;
         self.subagents_open = false;
+        self.extagents_open = false;
         if self.memory_stats.is_none() {
             self.dispatch(Action::LoadMemoryStats);
         }
@@ -1029,6 +1043,7 @@ impl State {
         self.dag_open = false;
         self.memory_open = false;
         self.subagents_open = false;
+        self.extagents_open = false;
         if self.knowledge_bases.is_none() && !self.knowledge_busy {
             self.knowledge_busy = self.dispatch(Action::LoadKnowledge);
         }
@@ -1075,6 +1090,7 @@ impl State {
         self.dag_open = false;
         self.memory_open = false;
         self.knowledge_open = false;
+        self.extagents_open = false;
         if self.selected.is_none() {
             self.subagent_calls = Some(Vec::new());
             self.subagent_status = Some("Open a session to see its subagent calls.".into());
@@ -1109,6 +1125,33 @@ impl State {
         }
         self.subagent_status = Some("Interrupting subagent...".into());
         self.subagent_busy = self.dispatch(Action::InterruptSubagent { id });
+    }
+
+    pub fn open_extagents(&mut self) {
+        self.extagents_open = true;
+        self.settings_open = false;
+        self.skills_open = false;
+        self.workspace_open = false;
+        self.tasks_open = false;
+        self.dag_open = false;
+        self.memory_open = false;
+        self.knowledge_open = false;
+        self.subagents_open = false;
+        if self.extagents_rows.is_none() && !self.extagents_busy {
+            self.extagents_busy = self.dispatch(Action::LoadExtAgents);
+        }
+    }
+
+    pub fn close_extagents(&mut self) {
+        self.extagents_open = false;
+        self.extagents_busy = false;
+    }
+
+    pub fn refresh_extagents(&mut self) {
+        if self.extagents_busy {
+            return;
+        }
+        self.extagents_busy = self.dispatch(Action::LoadExtAgents);
     }
 
     pub fn use_dark(&mut self) {
@@ -1240,6 +1283,7 @@ impl State {
                 self.knowledge_busy = false;
                 self.subagent_busy = false;
                 self.subagent_context_busy = false;
+                self.extagents_busy = false;
                 self.error = Some(message);
             }
             Update::Sessions(sessions) => {
@@ -1430,6 +1474,10 @@ impl State {
             Update::SubagentStatus(message) => {
                 self.subagent_status = Some(message);
                 self.subagent_busy = false;
+            }
+            Update::ExtAgents(rows) => {
+                self.extagents_rows = Some(rows);
+                self.extagents_busy = false;
             }
             Update::Models(options) => {
                 self.models = Some(options);
