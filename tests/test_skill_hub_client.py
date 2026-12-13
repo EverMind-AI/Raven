@@ -452,3 +452,86 @@ def test_workspace_below_a_staging_named_ancestor_keeps_its_skills(tmp_path: Pat
 
     assert "notes" in [s.name for s in registry.list_all()]
     assert registry.resolve_source_for_path(skill_md) == "workspace"
+
+
+def test_extract_refreshes_published_skill_md_after_rename(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A directory rename does not emit a SKILL.md event on Windows, and the
+    # watcher ignores the write that happened inside .staging-*. Rewriting the
+    # published file is what makes the published path show up.
+    dest = tmp_path / "foo@v1"
+    bundle = _zip({"foo/SKILL.md": "---\nname: foo\n---\nbody\n", "foo/scripts/run.sh": "echo hi"})
+    real_rename = Path.rename
+    identity_at_rename: list[tuple[int, int]] = []
+
+    def _spy(self: Path, target: Path) -> Path:
+        result = real_rename(self, target)
+        if target == dest and self.name == "bundle":
+            published = SkillHubClient._bundle_root(dest) / "SKILL.md"
+            stat = published.stat()
+            identity_at_rename.append((stat.st_ino, stat.st_mtime_ns))
+        return result
+
+    monkeypatch.setattr(Path, "rename", _spy)
+    client = SkillHubClient("https://hub.example", cache_dir=tmp_path)
+
+    client._extract_into_cache(bundle, dest)
+
+    published = SkillHubClient._bundle_root(dest) / "SKILL.md"
+    assert identity_at_rename
+    ino, mtime_ns = identity_at_rename[-1]
+    assert (published.stat().st_ino, published.stat().st_mtime_ns) != (ino, mtime_ns)
+    assert published.read_text() == "---\nname: foo\n---\nbody\n"
+    assert (dest / "foo" / "scripts" / "run.sh").read_text() == "echo hi"
+    assert (dest / ".complete").is_file()
+
+
+def test_extract_retries_publish_rename_after_a_sharing_violation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dest = tmp_path / "foo@v1"
+    bundle = _zip({"SKILL.md": "body\n"})
+    real_rename = Path.rename
+    denied = {"n": 0}
+    slept: list[float] = []
+    import raven.skill_hub.client as client_mod
+
+    if hasattr(client_mod, "time"):
+        monkeypatch.setattr(client_mod.time, "sleep", lambda seconds: slept.append(seconds))
+
+    def _locked(self: Path, target: Path) -> Path:
+        if target == dest and self.name == "bundle" and denied["n"] < 2:
+            denied["n"] += 1
+            raise PermissionError(13, "Access is denied")
+        return real_rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", _locked)
+    client = SkillHubClient("https://hub.example", cache_dir=tmp_path)
+
+    client._extract_into_cache(bundle, dest)
+
+    assert denied["n"] == 2
+    assert slept
+    assert (dest / "SKILL.md").read_text() == "body\n"
+
+
+def test_extract_cleanup_error_does_not_replace_the_install_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import tempfile
+
+    import raven.skill_hub.client as client_mod
+
+    class _CleanupRaises(tempfile.TemporaryDirectory):
+        def cleanup(self) -> None:
+            if not self._ignore_cleanup_errors:
+                raise PermissionError(13, "cleanup denied")
+            super().cleanup()
+
+    monkeypatch.setattr(client_mod.tempfile, "TemporaryDirectory", _CleanupRaises)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("../escape.md", "owned")
+    client = SkillHubClient("https://hub.example", cache_dir=tmp_path)
+
+    with pytest.raises(SkillHubError, match="unsafe zip path"):
+        client._extract_into_cache(buf.getvalue(), tmp_path / "foo@v1")

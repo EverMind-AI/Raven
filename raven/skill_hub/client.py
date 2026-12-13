@@ -23,6 +23,7 @@ import io
 import logging
 import os
 import tempfile
+import time
 import uuid
 import zipfile
 from pathlib import Path
@@ -35,6 +36,10 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_TIMEOUT_S = 2.0
 _CACHE_COMPLETE_MARKER = ".complete"
+# A Windows sharing violation (an indexer still has a file open) clears if the
+# rename is retried. Two waits, then a last attempt. Other errors are not retried.
+_PUBLISH_RENAME_ATTEMPTS = 3
+_PUBLISH_RENAME_BACKOFF_S = 0.02
 
 
 def resolve_hub_endpoint(configured: str | None) -> str | None:
@@ -334,6 +339,50 @@ class SkillHubClient:
         except (OSError, UnicodeDecodeError):
             return False
 
+    @staticmethod
+    def _rename_when_free(src: Path, dst: Path) -> None:
+        """Rename a directory, waiting out a Windows sharing violation.
+
+        ``Path.rename`` raises ``PermissionError`` while any file under the
+        directory is open. Retrying at once does not give an indexer time to
+        drop that handle. Any other ``OSError`` (the destination already
+        exists) is left to the caller.
+        """
+        delay = _PUBLISH_RENAME_BACKOFF_S
+        for attempt in range(_PUBLISH_RENAME_ATTEMPTS):
+            try:
+                src.rename(dst)
+                return
+            except PermissionError:
+                if attempt + 1 == _PUBLISH_RENAME_ATTEMPTS:
+                    raise
+                time.sleep(delay)
+                delay *= 2
+
+    def _surface_published_skill_md(self, dest: Path) -> None:
+        """Rewrite the published SKILL.md so a SKILL.md-only watcher sees it.
+
+        The file is written under ``.staging-*`` and the directory is then
+        renamed into place. On Windows that rename reports the directory, not
+        ``SKILL.md``, and the registry ignores the staging path, so ``hub``
+        is never invalidated. Replacing the file with the same bytes emits a
+        ``SKILL.md`` event at the published path. A sharing violation must
+        not fail an install that has already published the bundle.
+        """
+        skill_md = self._bundle_root(dest) / "SKILL.md"
+        try:
+            data = skill_md.read_bytes()
+        except OSError:
+            return
+        fd, name = tempfile.mkstemp(prefix=".skill-md-", dir=self._cache_dir)
+        os.close(fd)
+        refreshed = Path(name)
+        try:
+            refreshed.write_bytes(data)
+            refreshed.replace(skill_md)
+        except OSError:
+            refreshed.unlink(missing_ok=True)
+
     def _extract_into_cache(self, zip_bytes: bytes, dest: Path) -> None:
         """Extract aside and rename into place, so a failed extraction never
         reaches ``dest``. The staging tree is marked complete before the
@@ -341,7 +390,9 @@ class SkillHubClient:
         marker is replaced only if it does not validate as a legacy bundle."""
         self._cache_dir.mkdir(parents=True, exist_ok=True)
         # No "@" in the prefix: ``<slug>@<version>`` names are read as skills.
-        with tempfile.TemporaryDirectory(prefix=".staging-", dir=self._cache_dir) as tmp:
+        # ignore_cleanup_errors: a Windows sharing violation while deleting the
+        # staging tree must not replace the SkillHubError already in flight.
+        with tempfile.TemporaryDirectory(prefix=".staging-", dir=self._cache_dir, ignore_cleanup_errors=True) as tmp:
             staging = Path(tmp) / "bundle"
             self._safe_extract(zip_bytes, staging)
             (staging / _CACHE_COMPLETE_MARKER).write_text("complete\n", encoding="utf-8")
@@ -350,7 +401,7 @@ class SkillHubClient:
             with contextlib.suppress(OSError):
                 dest.rmdir()
             try:
-                staging.rename(dest)
+                self._rename_when_free(staging, dest)
             except OSError:
                 # A concurrent install got there first, or a non-empty legacy
                 # directory that failed validation is in the way.
@@ -358,12 +409,14 @@ class SkillHubClient:
                     return
                 stale = Path(tmp) / "stale"
                 with contextlib.suppress(OSError):
-                    dest.rename(stale)
+                    self._rename_when_free(dest, stale)
                 try:
-                    staging.rename(dest)
+                    self._rename_when_free(staging, dest)
                 except OSError:
                     if not self._is_usable_cache_dir(dest):
                         raise
+                    return
+            self._surface_published_skill_md(dest)
 
     @staticmethod
     def _bundle_root(dest: Path) -> Path:
