@@ -15,9 +15,12 @@ from pathlib import Path
 import pytest
 
 from raven.trajectory import completeness as tcomp
+from raven.trajectory.bugreport import _bundle_traces
 from raven.trajectory.cassette import _deduped_spans, _leading_metadata
 from raven.trajectory.redact import RedactionReport
+from raven.trajectory.regression import _span_problems
 from raven.trajectory.replay import _session_records, load_recording, run_replay, validate_recording
+from raven.trajectory.review import _ordered_spans
 from raven.trajectory.sanitize import sanitize_export_tree
 from raven.trajectory.selection import _read_session
 
@@ -582,3 +585,24 @@ def test_unicode_line_separators_keep_cassette_metadata(tmp_path):
     path.write_text(line + "\n", encoding="utf-8")
 
     assert _leading_metadata(path) == line
+
+
+def test_unicode_line_separators_keep_spans_for_report_review_and_regression(tmp_path):
+    span = {"spanId": "s1", "traceId": "t1", "attributes": {"note": "a\u2028b"}}
+    path = tmp_path / "spans.jsonl"
+    path.write_text(json.dumps(span, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    assert _bundle_traces(tmp_path) == ("t1",)
+    assert _ordered_spans(path) == [span]
+    assert _span_problems(tmp_path, path) == ([], [])
+
+
+def test_sanitize_rewrite_adds_no_blank_line(tmp_path):
+    span = {"spanId": "s1", "attributes": {"extra.artifact_path": "/srv/example/payload.json"}}
+    path = tmp_path / "spans.jsonl"
+    path.write_text(json.dumps(span) + "\n", encoding="utf-8")
+
+    sanitize_export_tree(tmp_path)
+
+    span["attributes"]["extra.artifact_path"] = None
+    assert path.read_text(encoding="utf-8") == json.dumps(span, ensure_ascii=False) + "\n"
