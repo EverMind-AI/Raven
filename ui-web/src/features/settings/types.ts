@@ -175,6 +175,12 @@ export interface SettingsSnapshot {
      answered by settings.get: the vendor it would use, whether a key
      resolves, and whether that vendor is a Serper fallback. */
   pictureSearch: { vendor: string; ready: boolean; fallback: boolean }
+  /* The fixed context window, answered by settings.get from the read the turn
+     uses: a positive int, or null for no pin -- which also covers a value the
+     runtime refuses, such as a JSON float. The page must not parse the number
+     out of `raw`: JSON.parse has one number type, so it cannot tell the float
+     the runtime ignores from the int it takes. */
+  contextWindowTokens: number | null
   everos: EverosInfo | null
   everosCloud?: EverosCloudInfo | null
   providers: ProviderRow[]

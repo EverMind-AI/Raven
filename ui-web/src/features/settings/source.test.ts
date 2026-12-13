@@ -202,6 +202,30 @@ describe('settings source', () => {
     expect(current.settingsSnapshot().pictureSearch).toEqual(answer)
   })
 
+  it('the fixed window is the server answer, not a reading of the raw file', async () => {
+    /* The runtime takes only a positive int, so a JSON float is no pin even
+       though the browser reads it as 300000: the server's answer is the only
+       one the drawer can draw without claiming a setting the turn ignores. */
+    const settings = { agents: { defaults: { contextWindowTokens: 300000 } } }
+
+    const refused = await load({
+      'settings.get': { settings, config_path: '/c.json', context_window_tokens: null },
+    })
+    await refused.loadSettings()
+    expect(refused.settingsSnapshot().contextWindowTokens).toBe(null)
+
+    const pinned = await load({
+      'settings.get': { settings, config_path: '/c.json', context_window_tokens: 300000 },
+    })
+    await pinned.loadSettings()
+    expect(pinned.settingsSnapshot().contextWindowTokens).toBe(300000)
+
+    /* A gateway that predates the field sends none, which reads as no pin. */
+    const older = await load({ 'settings.get': { settings, config_path: '/c.json' } })
+    await older.loadSettings()
+    expect(older.settingsSnapshot().contextWindowTokens).toBe(null)
+  })
+
   it('a draft that picked a mode keeps it when the chip is re-read', async () => {
     /* With no session the read is default-scoped, so its answer is the
        configured default. Painting that over a staged pick made the chip claim

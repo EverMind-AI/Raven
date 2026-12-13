@@ -167,6 +167,16 @@ const pictureSearchOf = (config: Record<string, Json>): ResultOf<'settings.get'>
   return { vendor: '', ready: false, fallback: false, reason: 'not_ready' }
 }
 
+/* The offline stand-in for the fixed window: the server's read over the
+   fixture's own config, camel spelling first and a positive int only. */
+const fixedWindowOf = (config: Record<string, Json>): number | null => {
+  for (const key of ['agents.defaults.contextWindowTokens', 'agents.defaults.context_window_tokens']) {
+    const v = pick(config, key)
+    if (typeof v === 'number' && Number.isInteger(v) && v > 0) return v
+  }
+  return null
+}
+
 /* A ledger with nothing in it. The four `*_missing_calls` counts are part of
    the shape rather than decoration: they are how the panel says an answer is
    incomplete, and zero is the truthful value where nothing was spent. */
@@ -229,6 +239,7 @@ export function createSettings(env: FixtureEnv, ext: ExtFixture): SettingsFixtur
         skill_hub_on: hubOn(config),
         project_skills_on: pick(config, 'skillForge.projectSkills.enabled') !== false,
         picture_search: pictureSearchOf(config),
+        context_window_tokens: fixedWindowOf(config),
       }),
       'settings.set': (p) => {
         put(config, p.key, p.value)

@@ -687,7 +687,7 @@ async def settings_get(params: dict, *, agent_loop_factory=None) -> dict:
     del agent_loop_factory  # the answer no longer depends on the serving loop
     from importlib.metadata import version as pkg_version
 
-    from raven.config.live import project_skills_on, skill_hub_on
+    from raven.config.live import LiveConfig, context_window_tokens, project_skills_on, skill_hub_on
     from raven.config.loader import get_config_path, read_raw_or_raise
 
     path = get_config_path()
@@ -704,6 +704,11 @@ async def settings_get(params: dict, *, agent_loop_factory=None) -> dict:
     # either in the page drifts from it.
     hub_on = skill_hub_on(raw)
     proj_on = project_skills_on(raw)
+    # The pin is taken from the same live read the turn uses, not from
+    # `load_config`: pydantic turns a JSON float into an int, and the runtime
+    # refuses that float, so the typed value is the one answer the page must not
+    # be shown.
+    window = context_window_tokens(LiveConfig(path))
     from raven.agent.subagent.vendored_agents import picture_search_report, product_secret
     from raven.agent.tools.web import SEARCH_PROVIDERS
     from raven.config.loader import load_config
@@ -743,6 +748,7 @@ async def settings_get(params: dict, *, agent_loop_factory=None) -> dict:
             "fallback": reason in ("fallback_no_key", "no_surface"),
             "reason": reason,
         },
+        "context_window_tokens": window,
     }
 
 
@@ -903,7 +909,13 @@ async def settings_set(params: dict, *, agent_loop_factory=None) -> dict:
 
     checker = _SETTINGS_SIMPLE_KEYS.get(key)
     if checker is not None:
-        written = _write_raw_key(key, checker(value), merge=key in _MERGED_KEYS)
+        clear_aliases = _CONTEXT_WINDOW_ALIASES if key == _CONTEXT_WINDOW_KEY and value is None else ()
+        written = _write_raw_key(
+            key,
+            checker(value),
+            merge=key in _MERGED_KEYS,
+            clear_aliases=clear_aliases,
+        )
         if key in MIRRORED_KEYS:
             # POSIX cli/acp sub-agents read every web credential from the
             # environment their login shell builds, not from the config, so the
@@ -980,8 +992,21 @@ _MERGED_KEYS = frozenset(
     }
 )
 
+#: The two spellings the live reader accepts for the fixed context window.
+#: Clearing the pin has to clear both: the reader falls through to the snake
+#: spelling when the camel one is null, so a null write to one alone would
+#: leave the other pin in force.
+_CONTEXT_WINDOW_KEY = "agents.defaults.contextWindowTokens"
+_CONTEXT_WINDOW_ALIASES = (_CONTEXT_WINDOW_KEY, "agents.defaults.context_window_tokens")
 
-def _write_raw_key(key: str, value: Any, *, merge: bool = False) -> dict:
+
+def _write_raw_key(
+    key: str,
+    value: Any,
+    *,
+    merge: bool = False,
+    clear_aliases: tuple[str, ...] = (),
+) -> dict:
     """Dotted-path read-modify-write into config.json, under the config lock.
 
     The same ``atomic_update`` transaction the ``update.py`` writers run, so a
@@ -990,6 +1015,10 @@ def _write_raw_key(key: str, value: Any, *, merge: bool = False) -> dict:
 
     Null intermediate sections are initialized like absent sections, retaining
     their existing spelling. Other non-object values remain invalid.
+
+    ``clear_aliases`` names other spellings of the same leaf to remove in the
+    same transaction. It is how a null write clears a value the live reader
+    would otherwise still find under the sibling spelling.
     """
     from raven.config.loader import get_config_path, read_raw_or_raise
 
@@ -1022,6 +1051,13 @@ def _write_raw_key(key: str, value: Any, *, merge: bool = False) -> dict:
             prev = {k: existing.get(k) for k in fields}
         else:
             node[leaf] = value
+        for alias in clear_aliases:
+            alias_parts = alias.split(".")
+            if alias_parts[:-1] != parts[:-1]:
+                continue
+            other = _as_written(node, alias_parts[-1], top_level=False)
+            if other != leaf:
+                node.pop(other, None)
         return json.dumps(raw, indent=2, ensure_ascii=False), prev
 
     prev = atomic_update(path, _apply)

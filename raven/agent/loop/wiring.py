@@ -668,7 +668,7 @@ class WiringMixin:
 
     @property
     def context_window_tokens(self) -> int:
-        """How much the binding of the running turn can hold.
+        """How much the model the running turn sends to can hold.
 
         A property for the same reason ``provider`` and ``model`` are: two
         sessions can be on models of different sizes at once, so a single int
@@ -677,6 +677,96 @@ class WiringMixin:
         """
         binding = active_binding() or self._default_binding
         return binding.context_window
+
+    @property
+    def context_window_model(self) -> str | None:
+        """The model the running turn's window was resolved for.
+
+        Normally the session binding's model. An auto-routed turn resolves and
+        holds the window of the model it will actually call and names it here;
+        the report reads the pair together so a figure is never attributed to a
+        model other than the one it was resolved for.
+        """
+        binding = active_binding() or self._default_binding
+        return binding.held_window_model
+
+    @property
+    def context_window_pinned(self) -> bool:
+        """Whether the running turn's window is the user's explicit number.
+
+        ``agents.defaults.contextWindowTokens`` sizes the prompt whatever model
+        serves the request, so a figure derived from it describes the budget the
+        turn divided even when the answering model cannot be named. Every other
+        figure was resolved for one model and is withheld from that report
+        instead (see the usage branch in the turn loop).
+        """
+        binding = active_binding() or self._default_binding
+        return bool(binding.configured_window)
+
+    async def _prepare_turn_window(self, model: str | None = None) -> int:
+        """Resolve this turn's window at its first real consumer.
+
+        Called from the paths that assemble a prompt or consolidate against the
+        window, not from the generic turn entry: a turn that returns before
+        either (``/help``, a ``before_user_inbound`` short-circuit, a subagent
+        intake reply, a verbatim delivery, a direct sub-agent chat, and a
+        personalization question when the engine owns compaction or when a
+        replacement engine's pre-assembly consolidation has no messages to
+        read or no positive window) never reaches this and never waits for
+        LiteLLM. A replacement engine that does not own compaction prepares the
+        window for its pre-assembly token consolidation only when that
+        consolidation will read it.
+
+        ``model`` is the id the turn will actually send to -- the router's pick
+        when it made one. It is resolved through the same provider and the same
+        route answer the request path uses, and the answer is held for this turn
+        only: it lives on the turn's context, never on the session binding's
+        retained route, its engine or its consolidator. Without ``model`` the
+        binding's own window is prepared, as before.
+
+        Hold the numeric answer for this turn. Another session using the
+        same binding may refresh a provisional answer while this turn still
+        has consumers to run.
+        """
+        binding = active_binding() or self._default_binding
+        target = model or binding.model
+        if binding.held_window_model == target and (window := binding.held_context_window) is not None:
+            return window
+        if target != binding.model:
+            routed = ModelBinding(
+                provider=binding.provider,
+                model=target,
+                configured_window=binding.configured_window,
+            )
+            window = await self._ensure_binding_window(routed)
+            binding.hold_context_window(window, model=target)
+            return window
+        window = await self._ensure_binding_window(binding)
+        binding.hold_context_window(window)
+        return window
+
+    async def _ensure_binding_window(self, binding: ModelBinding) -> int:
+        """Resolve one binding's window once, off the event loop.
+
+        Called through :meth:`_prepare_turn_window` before the first prompt
+        budget, trimming or token consolidation that reads the window of a
+        turn. The first call waits
+        for LiteLLM's local metadata in a worker thread; later calls return a
+        remembered window, while a provisional miss is re-asked at the next
+        turn. The context engine and consolidator use the default binding's
+        retained window for out-of-turn work.
+        """
+        window = await binding.ensure_context_window()
+        if binding is self._default_binding:
+            fallback = binding.context_window
+            engine = getattr(self, "context_engine", None)
+            setter = getattr(engine, "set_context_window", None)
+            if setter is not None:
+                setter(fallback)
+            consolidator = getattr(self, "memory_consolidator", None)
+            if consolidator is not None:
+                consolidator.context_window_tokens = fallback
+        return window
 
     def _turn_scope(self):
         """Hold the settings a turn reads more than once, from here on.

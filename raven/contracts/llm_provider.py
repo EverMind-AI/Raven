@@ -396,6 +396,64 @@ class LLMProvider(ABC):
         """
         return model
 
+    def wire_route(self, model: str) -> tuple[str, Any | None] | None:
+        """The id and the gateway this provider's request goes out under.
+
+        ``wire_model_id`` answers the first half; this adds the gateway fact a
+        window lookup needs, because a gateway's own row must not fall through
+        to the vendor's documented table. A ``None`` gateway means the section
+        sends to the vendor directly. ``None`` for the whole answer means the
+        route is not known before the provider is built (a lazy wrapper whose
+        section was not resolved at construction); a caller must then treat the
+        stored id as a placeholder and not retain what it resolves from it.
+
+        The id and the metadata id are not always the same string. A native
+        transport strips the section's own prefix before posting it in its
+        body, while the gateway files the window under the spelling it routes
+        with; a provider built that way still reports the gateway here, and
+        ``rates`` rebuilds the metadata id from it through ``providers.wire``.
+        A client that did not declare its gateway would therefore be read as a
+        direct route and sized by the vendor's figure for a request that never
+        reached the vendor.
+        """
+        return self.wire_model_id(model), None
+
+    def window_api_base(self, model: str) -> str | None:
+        """The one address this provider's request for ``model`` carries, if it can say.
+
+        A window a local daemon reported is a fact about one address and one
+        model id, so a sizing read may use that answer only when the request
+        reaches the same daemon asking the same model. This is that address,
+        answered from what the provider holds now: no build, no refresh, no
+        network. A built adapter answers with its own field; a wrapper carries
+        none of its own and answers ``None`` unless it overrides this with the
+        address of the adapter it would pick, and a caller must then keep the
+        id-keyed answer instead of guessing. The answer also depends on the
+        driver that sends the request (only the Ollama chat wire dials the
+        instance the window memo's probe did, see
+        ``providers.endpoints.wire_address_identity``) and on the request's
+        final parameters: a matched ``model_overrides`` entry that is not proven
+        to keep the id, address and driver answers ``None`` rather than let
+        another request's figure size this turn.
+        """
+        base = getattr(self, "api_base", None)
+        return base if isinstance(base, str) and base.strip() else None
+
+    def window_route(self, model: str) -> tuple[tuple[str, Any | None] | None, str | None]:
+        """The route and the address one request for ``model`` takes, read once.
+
+        Both facts have to describe the same request, so a per-call router
+        answers them from the one adapter it would hand this model
+        (``ResolvingProvider``); asked as two questions it could name one
+        adapter's gateway beside another's address when its live config moved in
+        between. This default composes the two reads a single adapter gives.
+
+        Either half may be ``None`` for the reasons ``wire_route`` and
+        ``window_api_base`` give. A caller must then treat the stored id as a
+        placeholder and keep the id-keyed window rather than a daemon's report.
+        """
+        return self.wire_route(model), self.window_api_base(model)
+
     def emits_unparsed_reasoning(self) -> bool:
         """Whether this provider's backend may leak bare think tags into content.
 

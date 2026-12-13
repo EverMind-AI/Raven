@@ -19,7 +19,7 @@ import uuid
 from typing import Any
 
 from raven.providers import prompt_cache
-from raven.providers.base import LLMProvider
+from raven.providers.base import LLMProvider, override_may_change_identity
 from raven.providers.registry import (
     canonical_provider_name,
     find_by_model,
@@ -162,6 +162,25 @@ class LiteLLMShape(LLMProvider):
     def wire_model_id(self, model: str) -> str:
         """See ``LLMProvider.wire_model_id``."""
         return self._resolve_model(model)
+
+    def wire_route(self, model: str) -> "tuple[str, Any | None]":
+        """See ``LLMProvider.wire_route``: this shape knows its gateway."""
+        return self.wire_model_id(model), self._gateway
+
+    def window_identity_confirmed(self, model: str) -> bool:
+        """See ``LLMProvider.window_identity_confirmed``.
+
+        Both send paths here apply exactly one matched entry, the longest
+        pattern (``litellm_provider._apply_model_overrides``). A shorter entry
+        carrying a routing key is therefore not part of the request when a
+        longer one wins, and it must not veto a daemon window whose model,
+        address and driver those sends leave unchanged. The id asked is this
+        shape's ``override_match_model`` answer -- the wire id -- which is what
+        the merge actually matches on.
+        """
+        return not override_may_change_identity(
+            getattr(self, "model_overrides", None), self.override_match_model(model)
+        )
 
     def can_serve(self, model: str) -> bool:
         """See ``LLMProvider.can_serve``.

@@ -142,6 +142,41 @@ async def test_settings_get_and_set(workspace: Path, monkeypatch: pytest.MonkeyP
     _check("settings.set", await console.settings_set({"key": "plugins.disabled", "value": ["x"]}))
 
 
+async def test_settings_get_reports_the_fixed_window_the_turn_will_use(workspace: Path) -> None:
+    """The declared field carries the runtime's answer, not the file's spelling.
+
+    ``settings`` keeps whatever the file holds -- a JSON float included -- while
+    ``context_window_tokens`` is the live read the next turn uses. A handler
+    that echoed the typed config value would report 300000 for a float the
+    runtime refuses, which is the display this field exists to stop.
+    """
+    from raven.config.loader import get_config_path
+    from raven.rpc.methods import console
+
+    cfg = get_config_path()
+
+    async def answer(defaults: dict[str, object]) -> dict:
+        cfg.write_text(
+            json.dumps({"language": "en", "agents": {"defaults": {"workspace": str(workspace), **defaults}}}),
+            encoding="utf-8",
+        )
+        return await console.settings_get({})
+
+    float_ans = await answer({"contextWindowTokens": 300000.0})
+    _check("settings.get", float_ans)
+    assert float_ans["context_window_tokens"] is None, "a JSON float is not a window the turn takes"
+    raw_pin = float_ans["settings"]["agents"]["defaults"]["contextWindowTokens"]
+    assert isinstance(raw_pin, float) and raw_pin == 300000.0, "the raw block still shows the float the file holds"
+
+    int_ans = await answer({"contextWindowTokens": 300000})
+    _check("settings.get", int_ans)
+    assert int_ans["context_window_tokens"] == 300000
+
+    none_ans = await answer({})
+    _check("settings.get", none_ans)
+    assert none_ans["context_window_tokens"] is None
+
+
 async def test_settings_usage(workspace: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from raven.rpc.methods.console import settings_usage
 

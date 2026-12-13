@@ -15,9 +15,9 @@ slice so the view matches what the consolidator left behind.
 
 ``token_budget`` accounts for local reply headroom, the tool definitions and
 the system prompt before allocating room for history. Reply headroom combines
-the configured floor with what context refusals have taught us about the
-bound model. The inputs are read through callables so the budget follows the
-current model binding and generation settings.
+the configured floor with what context refusals have taught us about the model
+the turn actually sends to. The inputs are read through callables so the budget
+follows the current model binding and generation settings.
 
 Still with the shell on purpose: the assembly orchestration around ``assemble``
 (building the TurnContext, save for the brief this role fills in; the
@@ -71,6 +71,7 @@ class DefaultMemory:
         system_prompt: Callable[[list[Any] | None], str],
         compaction: Callable[[], Any],
         headroom: Callable[[], Any] | None = None,
+        context_model: Callable[[], str | None] | None = None,
     ) -> None:
         self._engine = engine
         self._headroom = headroom
@@ -80,6 +81,7 @@ class DefaultMemory:
         self._window = context_window_tokens
         self._tool_definitions = tool_definitions
         self._system_prompt = system_prompt
+        self._context_model = context_model
 
     @property
     def owns_compaction(self) -> bool:
@@ -93,14 +95,30 @@ class DefaultMemory:
     def _wire_model(self, model: str) -> str:
         return getattr(self._provider(), "wire_model_id", lambda name: name)(model)
 
+    def _effective_model(self) -> str:
+        """The model this turn's window was resolved for.
+
+        An auto-routed turn holds the window of the model it will send to and
+        names that model beside the figure; the reply room read here has to be
+        that model's, or the room one model learned to need is spent on another.
+        Without a held window -- a turn that never routed one away, and anything
+        outside a turn -- this is the binding's own model, as before. Selection
+        is untouched: ``self._model`` answers a caller that names no model,
+        while the history shrink path hands the summariser this turn's model,
+        so a summary follows that model when one is given.
+        """
+        held = self._context_model() if self._context_model is not None else None
+        return held or self._model()
+
     def _reply_headroom(self, model: str, window: int) -> int:
         cfg = self._headroom() if self._headroom is not None else None
         minimum = cfg.min_tokens if cfg is not None else headroom.DEFAULT_MIN_REPLY_HEADROOM_TOKENS
-        return headroom.reply_headroom(self._wire_model(model), window=window, minimum=minimum)
+        wire = self._wire_model(model)
+        return headroom.reply_headroom(wire, window=window, minimum=minimum)
 
     def token_budget(self, selected_skills: list[Any] | None = None) -> TokenBudget:
         window = self._window()
-        reserved_output = self._reply_headroom(self._model(), window)
+        reserved_output = self._reply_headroom(self._effective_model(), window)
         tool_tokens = estimate_prompt_tokens([], self._tool_definitions())
         system_tokens = estimate_prompt_tokens([{"role": "system", "content": self._system_prompt(selected_skills)}])
         return TokenBudget(
@@ -202,7 +220,10 @@ class DefaultMemory:
         if not (cfg.enabled and state.last_context_used):
             return ShrinkResult(messages, False)
         limit = self._window()
-        reserved = compaction.reserved_tokens(cfg.reserved_tokens, self._reply_headroom(model or self._model(), limit))
+        # The reserve follows the window in force: the prompt was trimmed for
+        # that window, and a fallback or a before_llm_call model must not spend
+        # another model's learned room against it.
+        reserved = compaction.reserved_tokens(cfg.reserved_tokens, self._reply_headroom(self._effective_model(), limit))
         if not compaction.should_compact(state.last_context_used, limit, reserved, cfg.trigger_ratio):
             return ShrinkResult(messages, False)
         changed = False
@@ -345,7 +366,18 @@ class DefaultMemory:
     def _learn_from_overflow(
         self, messages: list[dict[str, Any]], model: str | None, window: int, refused_output_limit: int | None
     ) -> None:
-        wire = self._wire_model(model or self._model())
+        window_model = self._effective_model()
+        wire = self._wire_model(model or window_model)
+        if wire != self._wire_model(window_model):
+            # The sample was measured against the window in force, not the
+            # window of the model the call named; filing it under the latter
+            # would teach a model a room this request never measured.
+            logger.info(
+                "Context overflow on {}: no learning; the window in force belongs to {}",
+                wire,
+                window_model,
+            )
+            return
         cfg = self._headroom() if self._headroom is not None else None
         step = cfg.overflow_backoff_tokens if cfg is not None else headroom.DEFAULT_OVERFLOW_BACKOFF_TOKENS
         prompt = estimate_prompt_tokens(messages, self._tool_definitions())

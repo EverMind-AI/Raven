@@ -20,6 +20,7 @@ selection to the engine (``_uses_default_engine`` is always True), and
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -446,21 +447,35 @@ class TestTheWindowFollowsTheTurnsBinding:
         from raven.providers import rates
 
         windows = {"stub": 8192, "other-model": 4096}
-        monkeypatch.setattr(rates, "resolve_context_window", lambda model, **kw: windows.get(model))
+        monkeypatch.setattr(rates, "relay_active", lambda: False)
+        monkeypatch.setattr(rates, "_litellm_ready", lambda: True)
+        # The turn's window resolves through `resolve_binding_context_window`
+        # and its `_window_tiers`; a stand-in on `resolve_context_window` would
+        # never be reached and this test would prove nothing.
+        monkeypatch.setattr(rates, "_window_tiers", lambda model, **kw: windows.get(model))
 
         agent = _make_loop(tmp_path, backend=None)
         history = _history_builder(agent.context_engine)
+
+        # Construction holds the placeholder; the assembly path resolves the
+        # model window and copies it to every holder built with the binding.
+        assert history.context_window_tokens == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+        asyncio.run(agent._prepare_turn_window())
 
         assert agent.context_window_tokens == 8192
         assert history.context_window_tokens == 8192
         assert history.trimmer.context_window_tokens == 8192
         assert agent.memory_consolidator.context_window_tokens == 8192
 
-        with use_binding(ModelBinding(_StubProvider(), "other-model")):
-            assert agent.context_window_tokens == 4096
-            assert history.context_window_tokens == 4096
-            assert history.trimmer.context_window_tokens == 4096
-            assert agent.memory_consolidator.context_window_tokens == 4096
+        async def check_switched_window() -> None:
+            with use_binding(ModelBinding(_StubProvider(), "other-model")):
+                await agent._prepare_turn_window()
+                assert agent.context_window_tokens == 4096
+                assert history.context_window_tokens == 4096
+                assert history.trimmer.context_window_tokens == 4096
+                assert agent.memory_consolidator.context_window_tokens == 4096
+
+        asyncio.run(check_switched_window())
 
         # And back: leaving the turn leaves nothing behind on the holders.
         assert agent.context_window_tokens == 8192
@@ -473,7 +488,7 @@ class TestTheWindowFollowsTheTurnsBinding:
 
         monkeypatch.setattr(
             rates,
-            "resolve_context_window",
+            "_window_tiers",
             lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not be asked when pinned")),
         )
 

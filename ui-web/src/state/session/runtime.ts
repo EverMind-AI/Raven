@@ -280,7 +280,7 @@ export function finishTurn(payload: unknown, rt: SessionRuntime = viewRuntime())
   turn.dispatch({ type: 'idle' })
   const inTok = usage.input_tokens || usage.prompt_tokens || 0
   /* The window fill is the turn's prompt, not the running total. */
-  applyUsage(usage, inTok)
+  applyUsage(usage, inTok, true)
   const s = sess(sessionCurrent())
   /* A silent turn delivered nothing: it writes no preview, does not move its
      row up the rail (the server's list skips it for its time too) and raises no

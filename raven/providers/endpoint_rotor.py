@@ -32,7 +32,7 @@ from typing import Any
 from loguru import logger
 
 from raven.providers.base import ChatDelta, ErrorClassification, GenerationSettings, LLMProvider, LLMResponse
-from raven.providers.endpoints import ResolvedEndpoint
+from raven.providers.endpoints import ResolvedEndpoint, address_identity
 
 #: Seconds a failed endpoint sits out before it is tried again, doubling per
 #: consecutive failure (30, 60, 120, 240, 300-capped). Doubling lets a
@@ -355,6 +355,83 @@ class EndpointRotorProvider(LLMProvider):
         which id a request goes out under is a property of the wire, and every
         endpoint under one rotor shares it."""
         return self._inners[0].wire_model_id(model)
+
+    def wire_route(self, model: str) -> "tuple[str, Any | None] | None":
+        """The route every endpoint agrees on, or ``None`` when they differ.
+
+        Unlike ``wire_model_id``, this answer is retained across operations as a
+        window, so naming the first inner's gateway would pin its row even after
+        rotation sent the request through an endpoint with another key or
+        address -- the window the first endpoint files need not be the one the
+        answering endpoint uses. Endpoints that resolve to one route answer for
+        the section; a section whose endpoints split between gateways (or
+        between a gateway and a direct route) has no window it can state before
+        the request picks one, so the caller sizes that operation provisionally
+        and asks again next time.
+
+        Endpoints that differ only in address do state one route, and that is
+        the same window: the figure retained here is filed by the id and the
+        gateway, so rotation between two instances of one model does not change
+        the number a turn is sized with. A daemon's reported value is a
+        different question and ``window_api_base`` answers it only for a group
+        that agrees on one address -- see there.
+        """
+        first = self._inners[0].wire_route(model)
+        if first is None:
+            return None
+        if any(inner.wire_route(model) != first for inner in self._inners[1:]):
+            return None
+        return first
+
+    def window_api_base(self, model: str) -> str | None:
+        """The one address every endpoint this rotor may answer from carries, or ``None``.
+
+        A window a daemon reported belongs to one address, so it may answer for
+        a request from this section only when the endpoint that answers is that
+        daemon. Every endpoint has to name the same server for that: several
+        keys for one local Ollama service are one instance and one window, and
+        the factory's cold declaration (``factory._stated_address``) already
+        reports that single address for them, so this keeps the build agreeing
+        with it instead of dropping the figure after the build.
+
+        Each inner answers with its own wire's criterion, so an endpoint built
+        for another local deployment, a gateway, or a native transport names no
+        address at all (see ``LLMProvider.window_api_base``), and the group
+        cannot confirm an instance. The addresses that do answer are compared
+        under ``providers.endpoints.address_identity`` -- the spelling the
+        window memo files its answers under -- and the one an endpoint actually
+        states is returned, because that is what the request carries.
+
+        Endpoints spread over different servers, any endpoint that names no
+        address, and any endpoint whose wire cannot confirm the probed instance
+        are a group this read cannot confirm. It then answers ``None`` rather
+        than let the first endpoint stand for the rest: the window read keeps
+        the id-keyed answer, and rotation between two instances cannot be sized
+        by one of them.
+        """
+        addresses = []
+        for inner in self._inners:
+            ask = getattr(inner, "window_api_base", None)
+            base = ask(model) if callable(ask) else None
+            if not isinstance(base, str) or not base.strip():
+                return None
+            addresses.append(base)
+        identities = {address_identity(base) for base in addresses}
+        return addresses[0] if len(identities) == 1 else None
+
+    def window_identity_confirmed(self, model: str) -> bool:
+        """Whether every endpoint's overrides leave the request's identity alone.
+
+        The endpoints share one section's ``model_overrides``, but each inner
+        was built for its own driver; one unconfirmed endpoint is enough to make
+        the group's request unconfirmed. Read without rotating or building, like
+        ``window_api_base`` beside it.
+        """
+        for inner in self._inners:
+            ask = getattr(inner, "window_identity_confirmed", None)
+            if callable(ask) and not ask(model):
+                return False
+        return True
 
     def supports_prompt_caching(self, model: str) -> bool:
         """Delegates to the first endpoint's inner, same reasoning as ``can_serve``:

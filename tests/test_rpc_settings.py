@@ -1433,6 +1433,37 @@ async def test_settings_get_reports_the_hub_switch_as_the_runtime_reads_it(cfg, 
     assert skill_hub_enabled(LiveConfig(cfg)) is on
 
 
+@pytest.mark.parametrize(
+    ("payload", "pin"),
+    [
+        ({}, None),
+        ({"agents": {"defaults": {"contextWindowTokens": 300000}}}, 300000),
+        ({"agents": {"defaults": {"context_window_tokens": 300000}}}, 300000),
+        ({"agents": {"defaults": {"contextWindowTokens": 300000.0}}}, None),
+        ({"agents": {"defaults": {"context_window_tokens": 300000.0}}}, None),
+        ({"agents": {"defaults": {"contextWindowTokens": 0}}}, None),
+        ({"agents": {"defaults": {"contextWindowTokens": -1}}}, None),
+        ({"agents": {"defaults": {"contextWindowTokens": True}}}, None),
+        ({"agents": {"defaults": {"contextWindowTokens": "300000"}}}, None),
+        ({"agents": {"defaults": {"contextWindowTokens": 300000.0, "context_window_tokens": 262144}}}, 262144),
+    ],
+)
+async def test_settings_get_reports_the_fixed_window_as_the_runtime_reads_it(cfg, payload, pin):
+    """The page draws the fixed window from this answer instead of from the raw
+    file: the runtime takes only a positive int, and the browser's JSON parser
+    reads 300000.0 and 300000 as the same number, so a page-side copy of the
+    rule cannot reproduce it -- a float would show as fixed while the turn runs
+    auto."""
+    from raven.config.live import LiveConfig, context_window_tokens
+
+    cfg.write_text(json.dumps(payload), encoding="utf-8")
+
+    result = await rpc_console.settings_get({})
+
+    assert result["context_window_tokens"] == pin
+    assert context_window_tokens(LiveConfig(cfg)) == pin
+
+
 def _deck_lane(tmp_path, monkeypatch, provider: str = "host"):
     """The shipped deck folder, and the agents root the secret reader walks."""
     from raven.agent.subagent import vendored_agents as va
@@ -1957,6 +1988,30 @@ async def test_settings_leaf_write_lands_on_the_alias_pydantic_reads(cfg, camel,
     assert _read(cfg) == {"agents": {"defaults": {camel: value, snake: previous}}}
     assert getattr(load_config(cfg).agents.defaults, snake) == value
     assert live_reader(live.LiveConfig(path=cfg)) == value
+
+
+async def test_settings_set_null_clears_the_pin_behind_either_spelling(cfg):
+    """Switching the fixed window off must clear the value the live reader finds.
+
+    The reader falls through to the snake spelling when the camel one is null,
+    so a null write to the camel leaf alone would leave an effective pin while
+    the page showed Auto. Both spellings are cleared in one transaction.
+    """
+    from raven.config import live
+
+    cfg.write_text(
+        json.dumps({"agents": {"defaults": {"contextWindowTokens": None, "context_window_tokens": 300000}}}),
+        encoding="utf-8",
+    )
+    assert live.context_window_tokens(live.LiveConfig(path=cfg)) == 300000
+
+    result = await rpc_console.settings_set({"key": "agents.defaults.contextWindowTokens", "value": None})
+
+    assert result == {"applied": True, "previous": None}
+    assert live.context_window_tokens(live.LiveConfig(path=cfg)) is None
+    defaults = _read(cfg)["agents"]["defaults"]
+    assert defaults["contextWindowTokens"] is None
+    assert "context_window_tokens" not in defaults
 
 
 @pytest.mark.parametrize("raw", [{"tools": None}, {"tools": {"media": None}}])

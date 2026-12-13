@@ -11,11 +11,41 @@ from __future__ import annotations
 
 import threading
 from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass
 from typing import Any
 
 from loguru import logger
 
 from raven.providers.base import ChatDelta, GenerationSettings, LLMProvider, LLMResponse
+
+
+@dataclass(frozen=True)
+class RequestRoute:
+    """What the factory can say about a model's request route before a build.
+
+    ``gateway`` is the gateway or local section LiteLLM routes through
+    (``registry.find_gateway``'s answer), or ``None`` for a section that sends
+    to the vendor directly. A ``LazyProvider`` built without one has not been
+    told its route: its stored id is a placeholder, not a fact, and a window
+    resolved from it must not be retained.
+
+    ``api_base`` is the one address every endpoint the build may pick sends to,
+    or ``None`` when the section's endpoints carry different ones -- or when the
+    route's wire is not the Ollama driver the window probe travels. A window a
+    daemon reported may answer for this route only when it is the address the
+    probe dialled, and the declared value is what lets a read say so before the
+    build.
+
+    ``identity_unconfirmed`` says a matching ``model_overrides`` entry may
+    replace the id, address or driver the build would otherwise state. The
+    factory resolves it with the same winner rule the LiteLLM builder applies;
+    a route carrying it makes every window read from the stored id provisional,
+    so nothing resolved before the build is retained.
+    """
+
+    gateway: Any | None
+    api_base: str | None = None
+    identity_unconfirmed: bool = False
 
 
 class LazyProvider(LLMProvider):
@@ -28,12 +58,14 @@ class LazyProvider(LLMProvider):
         generation: GenerationSettings,
         *,
         initial_endpoint_label: str | None = None,
+        route: "RequestRoute | None" = None,
     ):
         super().__init__()
         self._factory = factory
         self._default_model = default_model
         self.generation = generation
         self._initial_endpoint_label = initial_endpoint_label
+        self._route = route
         self._provider: LLMProvider | None = None
         self._disable_auto_cache_control = False
         self._lock = threading.Lock()
@@ -148,6 +180,62 @@ class LazyProvider(LLMProvider):
         call is what builds the inner. Before that, no request has been sized.
         """
         return model if self._provider is None else self._provider.wire_model_id(model)
+
+    def wire_route(self, model: str) -> "tuple[str, Any | None] | None":
+        """See ``LLMProvider.wire_route``.
+
+        Pre-build, the declared route is the only fact there is. A direct
+        section keeps the stored id: its documented window and the catalogue are
+        keyed by the metadata spelling, not by a synthetic wire id. A gateway
+        section is prefixed through ``providers.wire``, the rule the built
+        provider applies. Without a declared route the answer is ``None``: only
+        the build can say, so a caller must not persist what it resolves from
+        the stored id.
+        """
+        if self._provider is not None:
+            route = getattr(self._provider, "wire_route", None)
+            if callable(route):
+                return route(model)
+            resolve = getattr(self._provider, "wire_model_id", None)
+            return (resolve(model) if callable(resolve) else model), None
+        if self._route is None:
+            return None
+        if self._route.gateway is None:
+            return model, None
+        from raven.providers.wire import wire_model
+
+        return wire_model(model, gateway=self._route.gateway), self._route.gateway
+
+    def window_api_base(self, model: str) -> str | None:
+        """See ``LLMProvider.window_api_base``.
+
+        Pre-build, the declared route's address is the answer: the factory made
+        the same judgement the build will, so a window worker can tell whether
+        a probed daemon is the one this request reaches without building
+        anything. Post-build the inner adapter carries the same address, and
+        forwarding keeps the two states answering alike.
+        """
+        if self._provider is None:
+            base = self._route.api_base if self._route is not None else None
+        else:
+            ask = getattr(self._provider, "window_api_base", None)
+            base = ask(model) if callable(ask) else getattr(self._provider, "api_base", None)
+        return base if isinstance(base, str) and base.strip() else None
+
+    def window_identity_confirmed(self, model: str) -> bool:
+        """See ``LLMProvider.window_identity_confirmed``.
+
+        Pre-build the factory's declaration is the only evidence: a matched
+        override it could not prove neutral makes the stored id a placeholder,
+        so no route read from it may be retained. Post-build the inner adapter
+        answers, which is what lets a hot edit reach the next read without a
+        per-turn route snapshot.
+        """
+        if self._provider is not None:
+            ask = getattr(self._provider, "window_identity_confirmed", None)
+            if callable(ask):
+                return bool(ask(model))
+        return not (self._route is not None and self._route.identity_unconfirmed)
 
     def request_generation(self, **asked: Any) -> dict[str, Any]:
         """Forwarded post-materialization, like ``wire_model_id``: only the inner

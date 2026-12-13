@@ -54,6 +54,70 @@ from pydantic.alias_generators import to_camel
 
 from raven.providers.errors import MissingCredentialsError
 
+#: Path suffixes a base address may be written with. LiteLLM's own
+#: ``get_server_api_base`` drops them before it dials, so an address written
+#: with one names the same server as the bare base.
+_ADDRESS_SUFFIXES = ("/api/generate", "/api/chat", "/api/embed", "/api/embeddings", "/api/show", "/api/tags")
+
+
+def address_identity(api_base: str | None) -> str:
+    """The spelling under which two configured addresses name one server.
+
+    A base address may be written with a trailing slash and with one of the
+    ``/api/...`` paths LiteLLM itself strips before dialling; both name the
+    server the shorter spelling names. Callers that have to decide whether two
+    endpoints reach the same instance compare this answer rather than the raw
+    strings, so one rule decides it everywhere.
+
+    It is the same rule the window memo files its answers under (see
+    ``rates._endpoint_base``), which is why a comparison made here and a lookup
+    made there cannot disagree.
+
+    It is the Ollama chat driver's rule, and the memo's probe travels that
+    driver. Whether a request is carried by it is ``wire_address_identity``'s
+    question; only one that is may use this spelling to compare with the
+    probe.
+
+    Nothing is contacted, and nothing is resolved against the environment: an
+    absent address answers ``""``, which callers must read as "no address
+    stated" rather than as a server.
+    """
+    base = (api_base or "").strip().rstrip("/")
+    for suffix in _ADDRESS_SUFFIXES:
+        if base.endswith(suffix):
+            return base[: -len(suffix)]
+    return base
+
+
+def wire_address_identity(api_base: str | None, gateway: Any, protocol: str) -> str | None:
+    """The spelling the probe filed ``api_base`` under, or ``None``.
+
+    The window memo holds what the Ollama driver's probe answered at one
+    address, and ``address_identity`` is the spelling it filed that answer
+    under. A request may read it only when the driver that carries it is the
+    same one: ``gateway`` is the spec ``find_gateway`` reports for the section,
+    and the prefix its wire ids carry (``providers.wire.gateway_wire_prefix``)
+    names the driver -- ``ollama_chat`` is the Ollama driver, while a gateway in
+    front or another local deployment sends under its own prefix. The stored id
+    does not decide this, and ``protocol`` must be ``chat``: the native
+    Responses and Messages clients are their own drivers.
+
+    ``None`` answers "this base cannot be confirmed as the probed instance",
+    and the caller keeps the id-keyed window rather than take another
+    instance's figure. A trailing slash is one address on this wire, since the
+    driver strips it before dialling, and an absent address answers ``""``,
+    which callers read as "no address stated".
+    """
+    from raven.providers.registry import normalize_provider_name
+    from raven.providers.wire import gateway_wire_prefix
+
+    if protocol != "chat" or normalize_provider_name(gateway_wire_prefix(gateway)) != "ollama_chat":
+        return None
+    base = (api_base or "").strip().rstrip("/")
+    if not base:
+        return ""
+    return address_identity(base)
+
 
 @dataclass(frozen=True)
 class ResolvedEndpoint:

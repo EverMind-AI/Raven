@@ -3173,6 +3173,502 @@ async def test_session_compress_reports_what_the_consolidator_archived(
     assert result["summary"]["token_line"] == "900 -> 300 tokens"
 
 
+async def test_session_compress_resolves_the_default_window_before_it_compacts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Explicit compression sizes itself with the window the default binding's
+    first prompt turn would resolve, not the construction placeholder.
+
+    The consolidator reads that binding outside a turn. The window is resolved
+    after the LiteLLM wait, from local data only, and the consolidator reads it
+    through the binding for the pass only.
+    """
+    from raven.memory_engine.consolidate.consolidator import MemoryConsolidator
+    from raven.providers import rates
+    from raven.providers.binding import ModelBinding, active_binding
+
+    cfg = load_config()
+    cfg.agents.defaults.workspace = str(tmp_path)
+    monkeypatch.setattr(session_module, "load_config", lambda: cfg)
+
+    session_key = "tui:compress_default_window"
+    _write_session(tmp_path, session_key, [{"role": "user", "content": "one"}, {"role": "assistant", "content": "two"}])
+
+    state = {"ready": False}
+    ensured: list[None] = []
+    reads: list[tuple[bool, bool]] = []
+
+    def ensure() -> None:
+        ensured.append(None)
+        state["ready"] = True
+
+    def metadata(
+        model,
+        *,
+        allow_import=True,
+        allow_fetch=True,
+        allow_endpoint_memo=True,
+        endpoint_api_base=None,
+    ):
+        reads.append((allow_import, allow_fetch))
+        return 1_000_000 if state["ready"] else None
+
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: state["ready"])
+    monkeypatch.setattr(rates, "ensure_litellm_ready", ensure)
+    # The binding resolves through `resolve_binding_context_window` and its
+    # metadata tier, not through `resolve_context_window`; the stand-in goes
+    # where the call is actually made.
+    monkeypatch.setattr(rates, "_try_litellm_context_window", metadata)
+
+    binding = ModelBinding(SimpleNamespace(), "vendor/compress-model")
+    sessions = SessionManager(tmp_path)
+    consolidator = MemoryConsolidator(
+        workspace=tmp_path,
+        provider=SimpleNamespace(),
+        model="vendor/compress-model",
+        sessions=sessions,
+        context_window_tokens=rates.DEFAULT_CONTEXT_WINDOW_TOKENS,
+        build_messages=lambda **kwargs: [],
+        get_tool_definitions=lambda: [],
+    )
+    windows: list[int] = []
+    forces: list[bool] = []
+
+    async def record(session, *, force=False):
+        windows.append(consolidator.context_window_tokens)
+        forces.append(force)
+        return {"before_tokens": 10, "after_tokens": 10, "compacted": 0}
+
+    monkeypatch.setattr(consolidator, "maybe_consolidate_by_tokens", record)
+
+    loop = SimpleNamespace(
+        sessions=sessions,
+        memory_consolidator=consolidator,
+        context_engine=SimpleNamespace(owns_compaction=False),
+        default_binding=binding,
+    )
+
+    result = await session_module.session_compress({"session_id": session_key}, agent_loop_factory=lambda: loop)
+
+    assert ensured == [None], "the pass must wait for LiteLLM before sizing"
+    assert reads == [(False, False)], "the resolved window must come from local data only, and only after the wait"
+    assert windows == [1_000_000]
+    assert forces == [True]
+    assert binding.context_window == 1_000_000
+    assert active_binding() is None, "the compression must not leave its binding behind"
+    assert consolidator.context_window_tokens == rates.DEFAULT_CONTEXT_WINDOW_TOKENS, (
+        "the pass must not leave the resolved window on the consolidator fallback"
+    )
+    assert result["removed"] == 0
+
+
+async def test_session_compress_applies_the_live_window_override(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A settings override sizes the manual pass exactly as it sizes a turn.
+
+    Automatic turns enter through ``AgentLoop._with_live_window``; compression
+    asks the same method for the default binding, so a number set since the
+    last turn applies without waiting for LiteLLM, and the summariser keeps the
+    default provider and model it already had.
+    """
+    from raven.agent.loop import AgentLoop
+    from raven.agent.loop.bundles import ToolWiring
+    from raven.config.live import LiveConfig
+    from raven.providers import rates
+    from raven.providers.base import LLMProvider
+    from raven.providers.binding import active_window
+
+    class _Stub(LLMProvider):
+        async def chat(self, *args, **kwargs):
+            raise NotImplementedError
+
+        def get_default_model(self) -> str:
+            return "vendor/compress-model"
+
+    cfg = load_config()
+    cfg.agents.defaults.workspace = str(tmp_path)
+    monkeypatch.setattr(session_module, "load_config", lambda: cfg)
+
+    session_key = "tui:compress_live_override"
+    _write_session(tmp_path, session_key, [{"role": "user", "content": "one"}])
+
+    live = tmp_path / "live-config.json"
+    live.write_text(json.dumps({"agents": {"defaults": {"contextWindowTokens": 4096}}}), encoding="utf-8")
+
+    ensured: list[None] = []
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: False)
+    monkeypatch.setattr(rates, "ensure_litellm_ready", lambda: ensured.append(None))
+    monkeypatch.setattr(rates, "resolve_context_window", lambda *args, **kwargs: 1_000_000)
+
+    loop = AgentLoop(
+        provider=_Stub(api_key="test"),
+        workspace=tmp_path,
+        model="vendor/compress-model",
+        tools=ToolWiring(restrict_to_workspace=True),
+    )
+    loop._live_config = LiveConfig(path=live)
+
+    windows: list[int] = []
+
+    class _Consolidator:
+        async def maybe_consolidate_by_tokens(self, session, force=False):
+            windows.append(active_window(0))
+            return {"before_tokens": 10, "after_tokens": 10, "compacted": 0}
+
+    loop.context_engine = SimpleNamespace(owns_compaction=False)
+    loop.memory_consolidator = _Consolidator()
+
+    result = await session_module.session_compress({"session_id": session_key}, agent_loop_factory=lambda: loop)
+
+    assert ensured == [], "an explicit window must not wait for LiteLLM"
+    assert windows == [4096]
+    assert "_context_window" not in loop.default_binding.__dict__
+    assert result["summary"]["noop"] is True
+
+
+async def test_session_compress_re_resolves_after_the_override_is_cleared(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Clearing the setting must fall back to the resolved window.
+
+    The binding was built while the setting was in force; once the file no
+    longer carries it, the compression pass must use the provider's window
+    rather than the number the earlier turn happened to hold.
+    """
+    from raven.agent.loop import AgentLoop
+    from raven.agent.loop.bundles import EngineWiring, ToolWiring
+    from raven.config.live import LiveConfig
+    from raven.providers import rates
+    from raven.providers.base import LLMProvider
+    from raven.providers.binding import active_window
+
+    class _Stub(LLMProvider):
+        async def chat(self, *args, **kwargs):
+            raise NotImplementedError
+
+        def get_default_model(self) -> str:
+            return "vendor/compress-model"
+
+    cfg = load_config()
+    cfg.agents.defaults.workspace = str(tmp_path)
+    monkeypatch.setattr(session_module, "load_config", lambda: cfg)
+
+    session_key = "tui:compress_live_cleared"
+    _write_session(tmp_path, session_key, [{"role": "user", "content": "one"}])
+
+    live = tmp_path / "live-config.json"
+    live.write_text(json.dumps({}), encoding="utf-8")
+
+    ensured: list[None] = []
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: False)
+    monkeypatch.setattr(rates, "ensure_litellm_ready", lambda: ensured.append(None))
+    # The pass resolves at the metadata tier; a stand-in on
+    # ``resolve_context_window`` would never be reached.
+    monkeypatch.setattr(rates, "_try_litellm_context_window", lambda *args, **kwargs: 1_000_000)
+
+    loop = AgentLoop(
+        provider=_Stub(api_key="test"),
+        workspace=tmp_path,
+        model="vendor/compress-model",
+        tools=ToolWiring(restrict_to_workspace=True),
+        engine=EngineWiring(context_window_tokens=8_192),
+    )
+    loop._live_config = LiveConfig(path=live)
+    assert loop.default_binding.configured_window == 8_192
+
+    windows: list[int] = []
+
+    class _Consolidator:
+        async def maybe_consolidate_by_tokens(self, session, force=False):
+            windows.append(active_window(0))
+            return {"before_tokens": 10, "after_tokens": 10, "compacted": 0}
+
+    loop.context_engine = SimpleNamespace(owns_compaction=False)
+    loop.memory_consolidator = _Consolidator()
+
+    await session_module.session_compress({"session_id": session_key}, agent_loop_factory=lambda: loop)
+
+    assert ensured == [None], "without the override the pass resolves the real window"
+    assert windows == [1_000_000]
+
+
+async def test_session_compress_refuses_a_turn_that_starts_during_the_window_wait(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The window wait yields to the loop, so the busy check runs again after
+    it: a compression must not start under a turn that arrived in between."""
+    from raven.providers import rates
+    from raven.providers.binding import ModelBinding
+
+    cfg = load_config()
+    cfg.agents.defaults.workspace = str(tmp_path)
+    monkeypatch.setattr(session_module, "load_config", lambda: cfg)
+
+    session_key = "tui:compress_busy_after_wait"
+    _write_session(tmp_path, session_key, [{"role": "user", "content": "one"}])
+
+    checks = {"n": 0}
+
+    def busy_after_the_first_check(_key: str) -> bool:
+        checks["n"] += 1
+        return checks["n"] > 1
+
+    monkeypatch.setattr(turn_module, "is_session_busy", busy_after_the_first_check)
+
+    state = {"ready": False}
+
+    def ensure() -> None:
+        state["ready"] = True
+
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: state["ready"])
+    monkeypatch.setattr(rates, "ensure_litellm_ready", ensure)
+    # The refusal is decided after this resolution, so the tier the pass
+    # actually calls is where the stand-in belongs.
+    monkeypatch.setattr(rates, "_try_litellm_context_window", lambda *args, **kwargs: 1_000_000)
+    binding = ModelBinding(SimpleNamespace(), "vendor/compress-model")
+
+    class _Consolidator:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def maybe_consolidate_by_tokens(self, session, force=False):
+            self.calls += 1
+            return {"before_tokens": 0, "after_tokens": 0, "compacted": 0}
+
+    consolidator = _Consolidator()
+    loop = SimpleNamespace(
+        sessions=SessionManager(tmp_path),
+        memory_consolidator=consolidator,
+        context_engine=SimpleNamespace(owns_compaction=False),
+        default_binding=binding,
+    )
+
+    with pytest.raises(TurnInProgressError):
+        await session_module.session_compress({"session_id": session_key}, agent_loop_factory=lambda: loop)
+
+    assert checks["n"] == 2, "the handler checks before and after the wait"
+    assert consolidator.calls == 0, "no compression may run under the turn that arrived"
+
+
+async def test_session_compress_sees_a_channel_turn_on_the_scheduler_lane(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A channel or cron turn is on the scheduler's lane, not in _active_turns.
+
+    The handler used to ask only this surface's own map, so compression could
+    run under a turn the scheduler was already answering.
+    """
+    cfg = load_config()
+    cfg.agents.defaults.workspace = str(tmp_path)
+    monkeypatch.setattr(session_module, "load_config", lambda: cfg)
+    session_key = "tui:compress_channel_busy"
+    _write_session(tmp_path, session_key, [{"role": "user", "content": "one"}])
+
+    monkeypatch.setattr(turn_module, "_active_turns", {})
+    monkeypatch.setattr(turn_module, "_scheduler", _LaneScheduler(session_key))
+    compressed: list[None] = []
+
+    async def compress(session, *, force=False):
+        compressed.append(None)
+
+    async def window() -> int:
+        return 1_000_000
+
+    loop = SimpleNamespace(
+        sessions=SessionManager(tmp_path),
+        memory_consolidator=SimpleNamespace(maybe_consolidate_by_tokens=compress),
+        context_engine=SimpleNamespace(owns_compaction=False),
+        default_binding=SimpleNamespace(model="stub", ensure_context_window=window),
+    )
+
+    with pytest.raises(TurnInProgressError):
+        await session_module.session_compress({"session_id": session_key}, agent_loop_factory=lambda: loop)
+
+    assert compressed == [], "no compression may run under the scheduler's turn"
+
+
+async def test_session_compress_refuses_a_channel_turn_that_starts_during_the_wait(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The wait yields; a turn filed by the scheduler meanwhile must still stop it."""
+    cfg = load_config()
+    cfg.agents.defaults.workspace = str(tmp_path)
+    monkeypatch.setattr(session_module, "load_config", lambda: cfg)
+    session_key = "tui:compress_channel_late"
+    _write_session(tmp_path, session_key, [{"role": "user", "content": "one"}])
+
+    checks = {"n": 0}
+
+    class _LateScheduler:
+        def has_inflight(self, conversation_id: str) -> bool:
+            assert conversation_id == session_key
+            checks["n"] += 1
+            return checks["n"] > 1
+
+    monkeypatch.setattr(turn_module, "_active_turns", {})
+    monkeypatch.setattr(turn_module, "_scheduler", _LateScheduler())
+    preparing = asyncio.Event()
+    release = asyncio.Event()
+
+    async def prepare_window() -> int:
+        preparing.set()
+        await release.wait()
+        return 128_000
+
+    class _Consolidator:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def maybe_consolidate_by_tokens(self, session, force=False):
+            self.calls += 1
+            return {"before_tokens": 0, "after_tokens": 0, "compacted": 0}
+
+    consolidator = _Consolidator()
+    loop = SimpleNamespace(
+        sessions=SessionManager(tmp_path),
+        memory_consolidator=consolidator,
+        context_engine=SimpleNamespace(owns_compaction=False),
+        default_binding=SimpleNamespace(model="stub", ensure_context_window=prepare_window),
+    )
+    task = asyncio.create_task(
+        session_module.session_compress({"session_id": session_key}, agent_loop_factory=lambda: loop)
+    )
+    try:
+        await asyncio.wait_for(preparing.wait(), timeout=2)
+        release.set()
+        with pytest.raises(TurnInProgressError):
+            await task
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    assert checks["n"] == 2, "the handler asks the scheduler before and after the wait"
+    assert consolidator.calls == 0, "no compression may run under the turn that arrived"
+
+
+@pytest.mark.parametrize("change", ["delete", "replace", "clear", "append"])
+async def test_session_compress_rechecks_the_session_after_preparing_the_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    from raven.session.manager import SessionWriterConflictError
+
+    cfg = load_config()
+    cfg.agents.defaults.workspace = str(tmp_path)
+    monkeypatch.setattr(session_module, "load_config", lambda: cfg)
+    session_key = "tui:compress_session_revision"
+    _write_session(tmp_path, session_key, [{"role": "user", "content": "original"}])
+    mgr = SessionManager(tmp_path)
+    previous = mgr.get_or_create(session_key)
+    preparing = asyncio.Event()
+    release = asyncio.Event()
+    compressed = []
+
+    async def prepare_window() -> int:
+        preparing.set()
+        await release.wait()
+        return 128_000
+
+    async def compress(session, *, force):
+        assert force
+        compressed.append(session)
+        return {"compacted": 0}
+
+    loop = SimpleNamespace(
+        sessions=mgr,
+        memory_consolidator=SimpleNamespace(maybe_consolidate_by_tokens=compress),
+        default_binding=SimpleNamespace(model="stub", ensure_context_window=prepare_window),
+    )
+    task = asyncio.create_task(
+        session_module.session_compress({"session_id": session_key}, agent_loop_factory=lambda: loop)
+    )
+    try:
+        await asyncio.wait_for(preparing.wait(), timeout=2)
+        if change == "append":
+            previous.record({"role": "assistant", "content": "appended"})
+            mgr.save(previous)
+        elif change == "clear":
+            await session_module.session_clear({"session_id": session_key}, agent_loop_factory=lambda: loop)
+            assert mgr.peek(session_key) is previous
+        else:
+            result = await session_delete({"session_id": session_key}, agent_loop_factory=lambda: loop)
+            assert result["deleted"] == session_key
+            if change == "replace":
+                replacement = mgr.get_or_create(session_key)
+                replacement.record({"role": "user", "content": "replacement"})
+                mgr.save(replacement)
+        release.set()
+        if change == "append":
+            result = await task
+            assert result["before_messages"] == result["after_messages"] == 2
+        else:
+            with pytest.raises(SessionWriterConflictError, match="changed while preparing compression"):
+                await task
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    if change == "append":
+        assert compressed == [previous]
+    else:
+        assert not compressed
+    if change == "delete":
+        assert mgr.peek(session_key) is None
+        assert not mgr.exists(session_key)
+    elif change == "replace":
+        assert mgr.peek(session_key) is replacement
+        assert [message["content"] for message in replacement.messages] == ["replacement"]
+    elif change == "clear":
+        assert mgr.peek(session_key) is previous
+        assert previous.messages == []
+
+
+async def test_session_compress_does_not_wait_for_a_window_on_an_empty_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The consolidator returns on an empty session before reading a window, so
+    compression must not resolve one for it."""
+    from raven.providers import rates
+    from raven.providers.binding import ModelBinding, active_binding
+
+    cfg = load_config()
+    cfg.agents.defaults.workspace = str(tmp_path)
+    monkeypatch.setattr(session_module, "load_config", lambda: cfg)
+
+    session_key = "tui:compress_empty"
+    mgr = SessionManager(tmp_path)
+    mgr.get_or_create(session_key)
+
+    ensured: list[None] = []
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: False)
+    monkeypatch.setattr(rates, "ensure_litellm_ready", lambda: ensured.append(None))
+
+    binding = ModelBinding(SimpleNamespace(), "vendor/compress-model")
+    seen: list[int | None] = []
+
+    class _Consolidator:
+        async def maybe_consolidate_by_tokens(self, session, force=False):
+            bound = active_binding()
+            seen.append(bound.context_window if bound is not None else None)
+            return {"before_tokens": 0, "after_tokens": 0, "compacted": 0}
+
+    loop = SimpleNamespace(
+        sessions=mgr,
+        memory_consolidator=_Consolidator(),
+        context_engine=SimpleNamespace(owns_compaction=False),
+        default_binding=binding,
+    )
+
+    result = await session_module.session_compress({"session_id": session_key}, agent_loop_factory=lambda: loop)
+
+    assert ensured == [], "an empty session has no window consumer to wait for"
+    assert seen == [None]
+    assert "_context_window" not in binding.__dict__
+    assert result["summary"]["noop"] is True
+
+
 async def test_session_list_reaches_the_channels_it_was_asked_for(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

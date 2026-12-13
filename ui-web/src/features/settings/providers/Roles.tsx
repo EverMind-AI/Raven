@@ -1,7 +1,7 @@
 /* The model roles: which model each job runs on, and the picker that changes
    it. Nine rows; each knows where its pair is written and which providers
    may serve it. The media tools' rows on the Tools page draw the same pill. */
-import { useRef } from 'react'
+import { useRef, useState } from 'react'
 
 import { t } from '../../../i18n/t'
 import {
@@ -258,13 +258,14 @@ function iterCap(raw: Record<string, unknown>): IterCap {
 }
 
 /* The three values the parameters drawer edits. Read out here rather than
-   inside it, because the closed trigger says what they are. */
-function chatParams(raw: Record<string, unknown>): { effort: string; iters: IterCap; pin: number | null } {
-  const pinned = dig(raw, 'agents.defaults.contextWindowTokens')
+   inside it, because the closed trigger says what they are. The window is the
+   server's answer: the runtime accepts only a positive int, and JSON.parse
+   cannot tell the float it refuses from the int it takes. */
+function chatParams(snap: SettingsSnapshot): { effort: string; iters: IterCap; pin: number | null } {
   return {
-    effort: (dig(raw, 'agents.defaults.reasoningEffort') as string) || '',
-    iters: iterCap(raw),
-    pin: typeof pinned === 'number' && pinned > 0 ? pinned : null,
+    effort: (dig(snap.raw, 'agents.defaults.reasoningEffort') as string) || '',
+    iters: iterCap(snap.raw),
+    pin: snap.contextWindowTokens,
   }
 }
 
@@ -275,7 +276,7 @@ function chatParams(raw: Record<string, unknown>): { effort: string; iters: Iter
 function ParamsDisc(): JSX.Element {
   const s = store.get()
   const open = s.chatCfg
-  const { effort, iters, pin } = chatParams(s.snap.raw)
+  const { effort, iters, pin } = chatParams(s.snap)
   const sum: Array<[string, string]> = [
     [t('gui.settings.roles.sum_effort'), effortWord(effort)],
     [t('gui.settings.roles.sum_iters'), iters.unlimited
@@ -298,13 +299,27 @@ function ParamsDisc(): JSX.Element {
   )
 }
 
+const CTX_KEY = 'agents.defaults.contextWindowTokens'
+
 /* The chat model's parameters: effort, the tool-iteration cap, the context
    window. Refusals are the page's: outside 1-200, below 1024 tokens. */
 function ChatParams(): JSX.Element {
   const s = store.get()
-  const raw = s.snap.raw
-  const { effort, iters, pin } = chatParams(raw)
+  const { effort, iters, pin } = chatParams(s.snap)
   const win = modelWindow(s.snap)
+  const writeKey = `set:${CTX_KEY}`
+  const writeBusy = store.isBusy(writeKey)
+  const writeAllowed = (): boolean => !store.isBusy(writeKey)
+  /* A window nothing can stand behind -- a model the routing sends elsewhere, a
+     section whose wires disagree, an override that may rename the request --
+     is drawn as unknown, and the mode switch must not turn that absence into a
+     number: writing the generic 128000 there made an explicit setting out of a
+     guess, and the runtime trusts that setting above every later resolution.
+     Asking for a fixed window only opens the number box; the value is written
+     from what the person types, through the validation below. */
+  const [asked, setAsked] = useState(false)
+  const sent = useRef<number | null>(null)
+  const pending = asked && pin === null
   const bump = (d: number): void => {
     const step = iters.value >= 100 ? 10 : 1
     const v = iters.value + d * step
@@ -312,10 +327,38 @@ function ChatParams(): JSX.Element {
     if (v > ITER_RANGE[1]) { store.refuse(t('gui.settings.roles.max', { n: ITER_RANGE[1] })); return }
     void store.write('agents.defaults.maxToolIterations', v)
   }
-  const pinChange = (text: string): void => {
+  const pinChange = async (text: string): Promise<void> => {
     const v = parseInt(text.replace(/[^0-9]/g, ''), 10)
+    /* A refused number keeps the box open on what was typed, so the person can
+       correct it instead of asking for a fixed window again. */
     if (!v || v < CTX_MIN) { store.refuse(t('gui.settings.roles.ctx_min', { n: CTX_MIN })); return }
-    void store.write('agents.defaults.contextWindowTokens', v)
+    if (v === pin || v === sent.current) return
+    /* One synchronous gate, read from the store's key state, so a click that
+       lands before the disabled render is still rejected. */
+    if (!writeAllowed()) return
+    const ok = await store.write(CTX_KEY, v)
+    if (!ok) return
+    sent.current = v
+    setAsked(false)
+  }
+  const pinPick = (v: string): void => {
+    if (!writeAllowed()) return
+    if (v === 'auto') {
+      setAsked(false)
+      sent.current = null
+      if (pin !== null) void store.write(CTX_KEY, null)
+      return
+    }
+    /* Already fixed: the number in force is the person's, and re-picking the
+       mode must not swap it for the model's figure. */
+    if (pin !== null) return
+    if (win) {
+      setAsked(false)
+      void store.write(CTX_KEY, win)
+      return
+    }
+    /* No confirmed number to offer: ask for one instead of inventing it. */
+    setAsked(true)
   }
   return (
     <div className="settings-cfg">
@@ -337,25 +380,39 @@ function ChatParams(): JSX.Element {
       )}
       <Row label={t('gui.settings.roles.ctx')}>
         <span className="settings-taglist">
-          {pin ? (
+          {pin !== null ? (
             <>
               <input className="settings-tbox settings-ctxbox" defaultValue={pin} inputMode="numeric"
-                aria-label={t('gui.settings.roles.ctx_fixed')}
-                onBlur={(e) => { if (Number(e.currentTarget.value) !== pin) pinChange(e.currentTarget.value) }}
-                onKeyDown={(e) => { if (e.key === 'Enter') pinChange(e.currentTarget.value) }} />
+                aria-label={t('gui.settings.roles.ctx_fixed')} disabled={writeBusy}
+                onBlur={(e) => { if (Number(e.currentTarget.value) !== pin) void pinChange(e.currentTarget.value) }}
+                onKeyDown={(e) => { if (e.key === 'Enter') void pinChange(e.currentTarget.value) }} />
               <span className="settings-fl2">tok</span>
             </>
           ) : (
             <Rov>{win ? `${win.toLocaleString()} tok` : t('gui.settings.roles.ctx_unknown')}</Rov>
           )}
+          {pending && (
+            <>
+              <input className="settings-tbox settings-ctxbox" defaultValue="" inputMode="numeric" autoFocus
+                aria-label={t('gui.settings.roles.ctx_fixed')} disabled={writeBusy}
+                onBlur={(e) => {
+                  const text = e.currentTarget.value.trim()
+                  if (text === '') setAsked(false)
+                  else void pinChange(text)
+                }}
+                onKeyDown={(e) => { if (e.key === 'Enter') void pinChange(e.currentTarget.value) }} />
+              <span className="settings-fl2">tok</span>
+            </>
+          )}
           <Seg
             opts={[['auto', t('gui.settings.roles.ctx_auto')], ['pin', t('gui.settings.roles.ctx_pin')]]}
-            value={pin ? 'pin' : 'auto'}
-            onPick={(v) => void store.write('agents.defaults.contextWindowTokens', v === 'auto' ? null : (win || 128000))}
+            value={pin !== null ? 'pin' : 'auto'}
+            onPick={pinPick}
+            disabled={writeBusy}
           />
         </span>
       </Row>
-      {pin && win && pin > win && (
+      {pin !== null && win && pin > win && (
         <div className="settings-cfnote">{t('gui.settings.roles.ctx_over', { n: win.toLocaleString() })}</div>
       )}
     </div>

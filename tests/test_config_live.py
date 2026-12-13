@@ -1072,6 +1072,23 @@ class TestTheWindowIsResolvedPerTurn:
         _write(path, {})
         assert context_window_tokens(LiveConfig(path)) is None
 
+    def test_a_json_float_is_not_the_window(self, tmp_path: Path) -> None:
+        """The page parses 300000.0 and 300000 as one JS number; the turn reads
+        the raw JSON and takes only an int, so a float leaves the window auto."""
+        path = tmp_path / "config.json"
+        for spelling in ("contextWindowTokens", "context_window_tokens"):
+            _write(path, {"agents": {"defaults": {spelling: 300000.0}}})
+            assert context_window_tokens(LiveConfig(path)) is None
+
+    def test_the_camel_value_wins_and_an_invalid_one_falls_through(self, tmp_path: Path) -> None:
+        path = tmp_path / "config.json"
+        _write(path, {"agents": {"defaults": {"contextWindowTokens": 300000, "context_window_tokens": 200000}}})
+        assert context_window_tokens(LiveConfig(path)) == 300000
+
+        for invalid in (300000.0, None, 0, True, "300000"):
+            _write(path, {"agents": {"defaults": {"contextWindowTokens": invalid, "context_window_tokens": 200000}}})
+            assert context_window_tokens(LiveConfig(path)) == 200000
+
     def test_a_turn_takes_the_window_the_file_has_when_it_starts(self, tmp_path: Path) -> None:
         from types import SimpleNamespace
 
@@ -1087,6 +1104,21 @@ class TestTheWindowIsResolvedPerTurn:
 
         assert pinned.configured_window == 50000
         assert pinned.model == built.model and pinned.provider is built.provider
+
+    def test_a_turn_does_not_take_a_json_float_window(self, tmp_path: Path) -> None:
+        from types import SimpleNamespace
+
+        from raven.agent.loop import AgentLoop
+        from raven.providers.binding import ModelBinding
+
+        path = tmp_path / "config.json"
+        _write(path, {"agents": {"defaults": {"contextWindowTokens": 50000.0}}})
+        loop = SimpleNamespace(_live_config=LiveConfig(path))
+        built = ModelBinding(object(), "some/model")
+
+        auto = AgentLoop._with_live_window(loop, built)
+
+        assert auto.configured_window is None
 
     def test_an_unchanged_number_keeps_the_binding_it_was_given(self, tmp_path: Path) -> None:
         """Same object, so the window it already resolved from the rates

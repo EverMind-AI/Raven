@@ -327,7 +327,7 @@ export const STAGES: readonly Stage[] = [
        moves on with it rather than staying on the turn before -- otherwise a
        reload reads a number the ring never showed. Ahead of the stop's own
        early exits: a stopped turn's reading rides only this event. */
-    applyUsage(p.usage)
+    applyUsage(p.usage, undefined, true)
     /* A cancelled turn is the one "error" a person asked for; the event still
        matters when the cancel came from ANOTHER client on the same session. */
     if (p.reason === 'cancelled_by_client') {

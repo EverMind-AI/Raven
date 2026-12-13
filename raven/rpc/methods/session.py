@@ -45,6 +45,7 @@ from raven.config.loader import drain_migration_notices, load_config, raven_home
 from raven.config.raven import load_raven_config
 from raven.config.schema import REASONING_EFFORTS
 from raven.providers import effort_levels
+from raven.providers.binding import use_binding
 from raven.providers.overlay import declared_for
 from raven.providers.rates import resolve_context_window
 from raven.providers.usage import reported_cost, token_count
@@ -1513,6 +1514,50 @@ async def session_undo(
     return {"removed": removed}
 
 
+def _compress_window_binding(agent_loop: Any) -> Any | None:
+    """The binding whose window a manual compression must read.
+
+    The consolidator sizes itself against the running turn's window and, outside
+    a turn, against the binding this loop was built with. Construction holds the
+    configured window or the placeholder until a prompt-assembling turn resolves
+    the real value, so an explicit compression before that turn would size
+    itself with the placeholder. Resolving the same binding here restores the
+    window compression read when construction resolved it from local data.
+
+    A session with a model of its own is covered by the same binding: outside a
+    turn the consolidator has always read this default fallback, and binding the
+    session's model here would also move which provider and model summarise it.
+    That is a separate, pre-existing behavior.
+
+    ``None`` covers a caller with no real binding to resolve (a duck-typed loop
+    in a test or an embedder), so the caller keeps the previous path unchanged.
+    """
+    return getattr(agent_loop, "default_binding", None)
+
+
+def _live_window_binding(agent_loop: Any, binding: Any) -> Any:
+    """The binding carrying the window override the next automatic turn reads.
+
+    One resolution for both surfaces: an automatic turn enters through
+    ``AgentLoop._with_live_window``, which holds the current
+    ``agents.defaults.contextWindowTokens`` for that turn. A manual compression
+    asks the same method for the same binding, so an override set or cleared
+    since the last turn sizes this pass too, while the summariser keeps the
+    default provider and model it already had. A loop without that method keeps
+    the binding it handed over -- the previous path.
+    """
+    with_live = getattr(agent_loop, "_with_live_window", None)
+    if not callable(with_live):
+        return binding
+    try:
+        return with_live(binding)
+    except Exception:
+        logger.opt(exception=True).warning(
+            "session.compress: cannot read the live window setting; using the binding's own"
+        )
+        return binding
+
+
 async def session_compress(
     params: dict,
     *,
@@ -1536,6 +1581,11 @@ async def session_compress(
             "session.compress requires params.session_id",
             data={"field": "session_id"},
         )
+    # ``is_session_busy`` already covers both views: it asks
+    # ``is_session_answering`` for the main lane -- where a channel or cron turn
+    # runs, visible to the scheduler and not to ``_active_turns`` -- and the
+    # surface's own lanes after it. Asking the second question again here would
+    # consult the scheduler twice for one answer.
     if turn_module.is_session_busy(session_key):
         raise TurnInProgressError(
             f"session {session_key!r} has an active turn; interrupt it before compressing",
@@ -1546,11 +1596,11 @@ async def session_compress(
     config = load_config()
     mgr = manager_for(agent_loop, config)
     session = mgr.get_or_create(session_key)
-    before_messages = len(session.messages)
 
     consolidator = getattr(agent_loop, "memory_consolidator", None)
     owns = bool(getattr(getattr(agent_loop, "context_engine", None), "owns_compaction", False))
     if consolidator is None or owns:
+        before_messages = len(session.messages)
         note = "the context engine manages context on its own" if owns else "no memory consolidator in this runtime"
         return {
             "before_messages": before_messages,
@@ -1561,7 +1611,42 @@ async def session_compress(
             "summary": {"headline": "nothing to compress", "noop": True, "note": note},
         }
 
-    stats = await consolidator.maybe_consolidate_by_tokens(session, force=True)
+    # The consolidator reads the running turn's window, and outside a turn that
+    # is its construction fallback. An empty session returns before it reads
+    # anything, so the window is not resolved for it.
+    binding = _compress_window_binding(agent_loop) if session.messages else None
+    if binding is not None:
+        binding = _live_window_binding(agent_loop, binding)
+    window = None
+    if binding is not None:
+        revision = session.revision
+        persisted = mgr.exists(session_key)
+        try:
+            window = await binding.ensure_context_window()
+        except Exception:
+            # A window this could not resolve is the fallback the handler used
+            # before; it must not fail an explicit compaction.
+            logger.opt(exception=True).warning(
+                "session.compress: cannot resolve the window for {}; using the fallback", session_key
+            )
+            binding = None
+        # The wait above yields to the loop. A turn may have started on this
+        # session in the meantime -- including on the scheduler's own lane,
+        # which ``_active_turns`` alone does not see.
+        if turn_module.is_session_busy(session_key):
+            raise TurnInProgressError(
+                f"session {session_key!r} has an active turn; interrupt it before compressing",
+                data={"session_key": session_key},
+            )
+        if (
+            mgr.peek(session_key) is not session
+            or session.revision != revision
+            or (persisted and not mgr.exists(session_key))
+        ):
+            raise SessionWriterConflictError(f"session {session_key!r} changed while preparing compression")
+    before_messages = len(session.messages)
+    with use_binding(binding, context_window=window) if binding is not None else nullcontext():
+        stats = await consolidator.maybe_consolidate_by_tokens(session, force=True)
     before_tokens = int(stats.get("before_tokens", 0))
     after_tokens = int(stats.get("after_tokens", before_tokens))
     compacted = int(stats.get("compacted", 0))

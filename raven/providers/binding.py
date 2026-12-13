@@ -23,6 +23,7 @@ runs under.
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -57,33 +58,186 @@ class ModelBinding:
 
     @property
     def context_window(self) -> int:
-        """This model's real window, resolved once and remembered.
+        """Read the window in force without entering a metadata lookup.
 
-        Resolved on demand rather than at construction: building a provider is
-        what imports LiteLLM, and a lazily-built one has not done it yet, so a
-        window resolved eagerly would be the catalogue-miss default for every
-        model. By the first read there is a turn in flight and the import has
-        happened.
+        The stored-id documented answer is a static fallback only, and is not
+        written to ``_context_window``: which documented figure applies depends
+        on the route the provider will take, and that question is answered by
+        :meth:`ensure_context_window` (in its worker) once the provider can name
+        it. Caching this guess here would let a pre-turn read outrank the
+        resolved answer. It also does not ask the provider, whose route lookup
+        belongs to the request path -- this property is read on the event loop.
 
-        ``allow_fetch=False`` keeps this off the network -- it is read inside a
-        running turn, on the event loop. A miss is therefore not cached: the
-        next read, once a catalogue is warm, can still find the real number.
+        What a daemon reported is not shown here either, and for the same
+        reason: that figure belongs to one running instance, and naming the one
+        the request will reach needs the provider's declared address, which
+        this property does not ask for. The retained number
+        ``ensure_context_window`` resolved (under that address, when it named
+        one) answers instead.
+
+        A window held for the running turn answers before any of the above,
+        including when the turn sends to a model other than ``self.model``: an
+        auto-routed turn sizes its prompt, trimming and report for the model it
+        will actually call, and ``held_window_model`` names that model. The
+        held figure lives on the turn's context, never on this binding's
+        retained route, so alternating routed models cannot leave a residual
+        answer behind.
         """
-        from raven.providers.rates import DEFAULT_CONTEXT_WINDOW_TOKENS, resolve_context_window
+        from raven.providers.rates import (
+            DEFAULT_CONTEXT_WINDOW_TOKENS,
+            documented_context_window,
+        )
 
+        if (window := self.held_context_window) is not None:
+            return window
         if self.configured_window:
             return self.configured_window
         remembered = self.__dict__.get("_context_window")
         if remembered:
             return int(remembered)
-        window = resolve_context_window(self.model, allow_fetch=False)
-        if window:
+        return documented_context_window(self.model) or DEFAULT_CONTEXT_WINDOW_TOKENS
+
+    @property
+    def held_context_window(self) -> int | None:
+        held = _ACTIVE_WINDOW.get()
+        return held[1] if held is not None and _ACTIVE.get() is self else None
+
+    @property
+    def held_window_model(self) -> str | None:
+        """Who the window in force belongs to, or ``None`` when none is held.
+
+        Normally ``self.model``. It differs while an auto-routed turn holds the
+        window of the model it is about to send to (see
+        ``AgentLoop._prepare_turn_window``): the request, its trimming and the
+        turn's report are all sized for that model, while the session binding
+        and everything else that reads ``self.model`` stay on the session's own
+        pair.
+        """
+        held = _ACTIVE_WINDOW.get()
+        return held[0] if held is not None and _ACTIVE.get() is self else None
+
+    def hold_context_window(self, window: int, *, model: str | None = None) -> None:
+        """Hold a window for the rest of this turn, naming the model it sizes.
+
+        ``model`` defaults to this binding's own. A caller that resolved the
+        window for another model -- the one an auto-router picked for this
+        turn -- passes it, without writing the figure to this binding's retained
+        route or to any session record: the hold is scoped to the ``use_binding``
+        block the turn runs in.
+        """
+        if _ACTIVE.get() is self:
+            _ACTIVE_WINDOW.set((model or self.model, int(window)))
+
+    def _forget_window(self) -> None:
+        """Drop a retained window that no longer describes this binding's route.
+
+        Called when the worker reports a different or unknown route, or cannot
+        confirm one. A concurrent resolver may already have cleared it.
+        """
+        if "_context_window" in self.__dict__:
+            object.__delattr__(self, "_context_window")
+        if "_context_window_route" in self.__dict__:
+            object.__delattr__(self, "_context_window_route")
+
+    @property
+    def construction_window(self) -> int:
+        """What construction may size with before a turn resolves the window.
+
+        The configured number or the placeholder, never a catalogue answer.
+        The first prompt-assembling turn resolves the real value with LiteLLM
+        ready and copies it into the context engine, so a construction-time
+        read cannot freeze an ``allow_fetch=False`` row for the life of the
+        binding.
+        """
+        from raven.providers.rates import DEFAULT_CONTEXT_WINDOW_TOKENS
+
+        return self.configured_window or DEFAULT_CONTEXT_WINDOW_TOKENS
+
+    async def ensure_context_window(self) -> int:
+        """Resolve this binding's window before a turn sizes anything with it.
+
+        An explicit window answers directly. Everything else -- the documented
+        lookup, the wait for LiteLLM and any relay or disk I/O -- is resolved in
+        a worker under the route this binding's provider declares
+        (``wire_route``), so an explicit gateway section cannot be sized by the
+        vendor figure its stored model prefix names. A route the provider cannot
+        name before its build, and any other provisional answer, is not retained
+        and can be retried on the next turn.
+
+        A window a daemon reported is used only for the daemon this request
+        reaches: the same worker asks the provider for the route and the address
+        it will carry in one read (``window_route``), answered statically from
+        the config or the declared route, and a figure a probe learned at
+        another address does not answer. The address is named only when the
+        route's wire is the Ollama driver the probe travelled
+        (``providers.endpoints.wire_address_identity``), so a fixed single
+        Ollama endpoint names one and its daemon's report sizes the turn, as it
+        did before this branch. A section whose endpoints send to different
+        addresses, a gateway or another driver, and a route not known before the
+        build name none, and the id-keyed tiers answer instead. The address is
+        checked without building or refreshing anything: this worker runs beside
+        the request path, which owns those adapters.
+
+        A retained window carries the route -- and the address, when one was
+        named -- it was resolved under. The worker asks the provider for that
+        route again and returns the number unchanged only while it still
+        matches, so a hot-edited section that rebuilds its adapter onto another
+        gateway or moves it to another daemon is re-resolved instead of keeping
+        the old answer. One route stays cached; the check itself is on the
+        worker. The request path may adopt a gateway edit after this read, so
+        the first turn after such an edit can still be sized by the previous
+        route's row; the next turn resolves against the adopted one.
+
+        A route that becomes unknown, or an operation whose worker raised
+        before it could confirm the route, forgets the retained number rather
+        than leaving it for the synchronous reads on the event loop or for the
+        out-of-turn fallbacks a turn preparation copies down from those reads.
+        The next operation asks again.
+        """
+        from raven.providers import rates
+
+        if self.configured_window:
+            return self.configured_window
+        remembered = self.__dict__.get("_context_window")
+        remembered_key = self.__dict__.get("_context_window_route")
+        prior = (remembered_key, int(remembered)) if remembered and remembered_key is not None else None
+
+        try:
+            answer = await asyncio.to_thread(
+                rates.resolve_binding_context_window,
+                self.model,
+                self.provider,
+                remembered=prior,
+            )
+        except Exception:
+            answer = None
+
+        # A concurrent consumer can resolve this binding while the worker runs.
+        remembered = self.__dict__.get("_context_window")
+        remembered_key = self.__dict__.get("_context_window_route")
+        if answer is not None and remembered and remembered_key is not None:
+            if remembered_key == answer[2]:
+                return int(remembered)
+        if answer is None:
+            # The worker raised before it could confirm the route: the retained
+            # number cannot be shown to belong to the request's current route.
+            self._forget_window()
+            return rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+        window, retain, key = answer
+        if retain and key is not None:
             object.__setattr__(self, "_context_window", window)
-            return window
-        return DEFAULT_CONTEXT_WINDOW_TOKENS
+            object.__setattr__(self, "_context_window_route", key)
+        else:
+            # The route moved or became unknown and this operation could not
+            # replace the window. The old row describes a route the request no
+            # longer takes, so it must not keep answering the sync reads; the
+            # next operation asks again.
+            self._forget_window()
+        return window or rates.DEFAULT_CONTEXT_WINDOW_TOKENS
 
 
 _ACTIVE: ContextVar["ModelBinding | None"] = ContextVar("raven_active_model_binding", default=None)
+_ACTIVE_WINDOW: ContextVar["tuple[str, int] | None"] = ContextVar("raven_active_context_window", default=None)
 
 
 def active_binding() -> "ModelBinding | None":
@@ -96,12 +250,21 @@ def active_binding() -> "ModelBinding | None":
 
 
 @contextmanager
-def use_binding(binding: "ModelBinding") -> Iterator["ModelBinding"]:
-    """Run a block -- and everything it awaits or spawns -- on one binding."""
+def use_binding(binding: "ModelBinding", *, context_window: int | None = None) -> Iterator["ModelBinding"]:
+    """Run a block -- and everything it awaits or spawns -- on one binding.
+
+    ``context_window`` is a window the caller resolved for this block; it is
+    filed under ``binding.model``, the model the block was entered for. A turn
+    that sends to another model replaces it through
+    ``ModelBinding.hold_context_window(..., model=...)`` rather than entering a
+    second binding, so model selection and window sizing stay separate facts.
+    """
     token = _ACTIVE.set(binding)
+    window_token = _ACTIVE_WINDOW.set((binding.model, int(context_window)) if context_window is not None else None)
     try:
         yield binding
     finally:
+        _ACTIVE_WINDOW.reset(window_token)
         _ACTIVE.reset(token)
 
 
