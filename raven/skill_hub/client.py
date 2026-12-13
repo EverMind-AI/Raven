@@ -34,6 +34,7 @@ import httpx
 logger = logging.getLogger(__name__)
 
 _DEFAULT_TIMEOUT_S = 2.0
+_CACHE_COMPLETE_MARKER = ".complete"
 
 
 def resolve_hub_endpoint(configured: str | None) -> str | None:
@@ -306,23 +307,44 @@ class SkillHubClient:
             "skill_md": meta.get("skill_md", ""),
         }
 
-    @staticmethod
-    def _is_usable_cache_dir(dest: Path) -> bool:
+    @classmethod
+    def _is_usable_cache_dir(cls, dest: Path) -> bool:
         # Listing directly, with no ``is_dir`` check first: a concurrent
         # install can remove an empty ``dest`` between the two calls.
         try:
-            return any(dest.iterdir())
+            if not any(dest.iterdir()):
+                return False
         except (FileNotFoundError, NotADirectoryError):
+            return False
+        if (dest / _CACHE_COMPLETE_MARKER).is_file():
+            return True
+        # A bundle published before the marker existed: accept it once its
+        # SKILL.md reads as text, then record the marker so it is checked once.
+        if not cls._legacy_bundle_looks_complete(dest):
+            return False
+        with contextlib.suppress(OSError):
+            (dest / _CACHE_COMPLETE_MARKER).write_text("legacy\n", encoding="utf-8")
+        return True
+
+    @classmethod
+    def _legacy_bundle_looks_complete(cls, dest: Path) -> bool:
+        """Whether a pre-marker directory holds at least a readable SKILL.md."""
+        try:
+            return bool((cls._bundle_root(dest) / "SKILL.md").read_text(encoding="utf-8").strip())
+        except (OSError, UnicodeDecodeError):
             return False
 
     def _extract_into_cache(self, zip_bytes: bytes, dest: Path) -> None:
         """Extract aside and rename into place, so a failed extraction never
-        reaches ``dest``. An empty ``dest`` is not a cache hit and is replaced."""
+        reaches ``dest``. The staging tree is marked complete before the
+        rename. An empty ``dest`` is replaced; a non-empty one without the
+        marker is replaced only if it does not validate as a legacy bundle."""
         self._cache_dir.mkdir(parents=True, exist_ok=True)
         # No "@" in the prefix: ``<slug>@<version>`` names are read as skills.
         with tempfile.TemporaryDirectory(prefix=".staging-", dir=self._cache_dir) as tmp:
             staging = Path(tmp) / "bundle"
             self._safe_extract(zip_bytes, staging)
+            (staging / _CACHE_COMPLETE_MARKER).write_text("complete\n", encoding="utf-8")
             # ``rmdir`` only removes an empty directory, so it cannot delete a
             # bundle that a concurrent install has just published.
             with contextlib.suppress(OSError):
@@ -330,9 +352,18 @@ class SkillHubClient:
             try:
                 staging.rename(dest)
             except OSError:
-                # A concurrent install of the same bundle got there first.
-                if not self._is_usable_cache_dir(dest):
-                    raise
+                # A concurrent install got there first, or a non-empty legacy
+                # directory that failed validation is in the way.
+                if self._is_usable_cache_dir(dest):
+                    return
+                stale = Path(tmp) / "stale"
+                with contextlib.suppress(OSError):
+                    dest.rename(stale)
+                try:
+                    staging.rename(dest)
+                except OSError:
+                    if not self._is_usable_cache_dir(dest):
+                        raise
 
     @staticmethod
     def _bundle_root(dest: Path) -> Path:

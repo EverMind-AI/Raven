@@ -263,6 +263,58 @@ async def test_install_recovers_legacy_empty_cache_dir(tmp_path: Path) -> None:
     assert cached["scripts_dir"] == str(tmp_path / "foo@v1" / "scripts")
 
 
+async def test_install_replaces_a_legacy_partial_cache_dir(tmp_path: Path) -> None:
+    partial = tmp_path / "foo@v1"
+    (partial / "scripts").mkdir(parents=True)
+    (partial / "scripts" / "run.sh").write_text("half-written")
+    downloads = 0
+    bundle = _zip({"SKILL.md": "---\nname: foo\n---\nbody\n", "scripts/run.sh": "echo hi"})
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        nonlocal downloads
+        downloads += 1
+        return httpx.Response(200, content=bundle)
+
+    client = SkillHubClient(
+        "https://hub.example", cache_dir=tmp_path, client=httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+    )
+    meta = {"slug": "foo", "version": "v1"}
+
+    info = await client.install("foo", prefetched_meta=meta)
+
+    assert downloads == 1
+    assert info["scripts_dir"] == str(tmp_path / "foo@v1" / "scripts")
+    assert (tmp_path / "foo@v1" / "scripts" / "run.sh").read_text() == "echo hi"
+    assert (tmp_path / "foo@v1" / ".complete").is_file()
+
+    cached = await client.install("foo", prefetched_meta=meta)
+    assert downloads == 1
+    assert cached["scripts_dir"] == str(tmp_path / "foo@v1" / "scripts")
+
+
+async def test_install_accepts_a_legacy_complete_cache_dir_and_marks_it(tmp_path: Path) -> None:
+    legacy = tmp_path / "foo@v1"
+    (legacy / "scripts").mkdir(parents=True)
+    (legacy / "SKILL.md").write_text("---\nname: foo\n---\nbody\n")
+    (legacy / "scripts" / "run.sh").write_text("echo hi")
+    downloads = 0
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        nonlocal downloads
+        downloads += 1
+        return httpx.Response(200, content=b"unexpected")
+
+    client = SkillHubClient(
+        "https://hub.example", cache_dir=tmp_path, client=httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+    )
+
+    info = await client.install("foo", prefetched_meta={"slug": "foo", "version": "v1"})
+
+    assert downloads == 0
+    assert info["scripts_dir"] == str(legacy / "scripts")
+    assert (legacy / ".complete").is_file()
+
+
 async def test_extract_keeps_concurrent_winner_on_rename_conflict(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -343,6 +395,23 @@ def test_staging_named_skill_outside_hub_cache_stays_visible(tmp_path: Path) -> 
 
     assert "staging-notes" in [s.name for s in registry.list_all()]
     assert registry.resolve_source_for_path(skill_md) == "workspace"
+
+
+def test_published_staging_named_bundles_under_hub_stay_visible(tmp_path: Path) -> None:
+    from raven.memory_engine.skill_local.registry import SkillRegistry
+
+    hub = tmp_path / "skills" / "hub"
+    for name in (".staging-notes", ".staging-foo@v1"):
+        skill_md = hub / name / "SKILL.md"
+        skill_md.parent.mkdir(parents=True)
+        skill_md.write_text(f"---\nname: {name}\ndescription: x\n---\nbody\n")
+    registry = SkillRegistry(tmp_path)
+
+    ids = [skill.id for skill in registry.list_all() if skill.source == "hub"]
+    assert "hub/.staging-notes" in ids
+    assert "hub/.staging-foo@v1" in ids
+    assert registry.resolve_source_for_path(hub / ".staging-notes" / "SKILL.md") == "hub"
+    assert registry.resolve_source_for_path(hub / ".staging-foo@v1" / "SKILL.md") == "hub"
 
 
 @pytest.mark.asyncio

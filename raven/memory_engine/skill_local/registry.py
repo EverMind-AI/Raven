@@ -55,13 +55,24 @@ _DEFAULT_BUILTIN_SKILLS_DIR = Path(__file__).parent.parent / "skills"
 
 
 def _in_hub_staging(path: Path, hub_cache: Path) -> bool:
-    """Whether ``path`` is under ``<hub_cache>/.staging-*``, where
-    ``SkillHubClient`` extracts a bundle before publishing it."""
+    """Whether ``path`` is inside ``<hub_cache>/.staging-*/bundle``, where
+    ``SkillHubClient`` extracts a bundle before publishing it.
+
+    A published name always contains ``@`` while the staging prefix
+    deliberately does not, and the extraction root is always the ``bundle``
+    child. Requiring both keeps a finished ``.staging-foo@v1`` bundle
+    visible instead of hiding it for its name alone.
+    """
     try:
         rel = path.resolve(strict=False).relative_to(hub_cache.resolve(strict=False))
     except (OSError, ValueError):
         return False
-    return bool(rel.parts) and rel.parts[0].startswith(".staging-")
+    return (
+        len(rel.parts) >= 2
+        and rel.parts[0].startswith(".staging-")
+        and "@" not in rel.parts[0]
+        and rel.parts[1] == "bundle"
+    )
 
 
 def build_skill_meta(
