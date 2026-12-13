@@ -381,7 +381,8 @@ class SkillHubClient:
             refreshed.write_bytes(data)
             refreshed.replace(skill_md)
         except OSError:
-            refreshed.unlink(missing_ok=True)
+            with contextlib.suppress(OSError):
+                refreshed.unlink(missing_ok=True)
 
     def _extract_into_cache(self, zip_bytes: bytes, dest: Path) -> None:
         """Extract aside and rename into place, so a failed extraction never

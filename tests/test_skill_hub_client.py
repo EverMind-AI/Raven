@@ -535,3 +535,32 @@ def test_extract_cleanup_error_does_not_replace_the_install_error(
 
     with pytest.raises(SkillHubError, match="unsafe zip path"):
         client._extract_into_cache(buf.getvalue(), tmp_path / "foo@v1")
+
+
+def test_surface_published_skill_md_ignores_locked_temp_unlink(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    dest = tmp_path / "foo@v1"
+    bundle = _zip({"SKILL.md": "body\n"})
+    real_replace = Path.replace
+    real_unlink = Path.unlink
+    unlink_attempted = {"n": 0}
+
+    def _replace_fails(self: Path, target: Path) -> Path:
+        if self.name.startswith(".skill-md-"):
+            raise PermissionError(13, "sharing violation")
+        return real_replace(self, target)
+
+    def _unlink_locked(self: Path, missing_ok: bool = False) -> None:
+        if self.name.startswith(".skill-md-"):
+            unlink_attempted["n"] += 1
+            raise PermissionError(13, "locked temp file")
+        return real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "replace", _replace_fails)
+    monkeypatch.setattr(Path, "unlink", _unlink_locked)
+    client = SkillHubClient("https://hub.example", cache_dir=tmp_path)
+
+    client._extract_into_cache(bundle, dest)
+
+    assert unlink_attempted["n"] == 1
+    assert (dest / "SKILL.md").read_text() == "body\n"
+    assert (dest / ".complete").is_file()
