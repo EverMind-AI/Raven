@@ -89,16 +89,19 @@ async def subagent_interrupt(
 ) -> dict:
     """``subagent.interrupt`` -- cancel one running spawn by id.
 
-    ``found: false`` covers both an unknown id and one that finished between
-    the overlay rendering the row and the user pressing the key; the client
-    shows those the same way, and neither is an error.
+    ``found: false`` covers an unknown id, one that finished between the
+    overlay rendering the row and the user pressing the key, and one whose
+    session does not match ``session_key``; the client shows the first two the
+    same way, and a task id alone is not a capability to stop another session's
+    spawn.
     """
     subagent_id = str(params.get("subagent_id") or "").strip()
-    if not subagent_id:
-        return {"found": False, "subagent_id": ""}
+    session_key = str(params.get("session_key") or "").strip()
+    if not subagent_id or not session_key:
+        return {"found": False, "subagent_id": subagent_id}
     manager = _manager(agent_loop_factory)
     return {
-        "found": await manager.cancel_by_id(subagent_id),
+        "found": await manager.cancel_by_id(subagent_id, session_key=session_key),
         "subagent_id": subagent_id,
     }
 

@@ -4734,7 +4734,7 @@ async def test_acp_interrupt_from_rpc_stops_session_work(
         pid = await _wait_for_pid(pid_file, timeout=15)
         assert pid_alive(pid)
         if route == "spawn-id":
-            result = await subagent_interrupt({"subagent_id": call_id}, agent_loop_factory=loop_factory)
+            result = await subagent_interrupt({"subagent_id": call_id, "session_key": session_key}, agent_loop_factory=loop_factory)
             assert result["found"]
         elif route == "spawn-session":
             result = await subagent_cancel_session({"session_key": session_key}, agent_loop_factory=loop_factory)
@@ -4791,7 +4791,7 @@ async def test_acp_interrupt_of_a_graph_reaches_its_running_node(
         pid = await _wait_for_pid(pid_file, timeout=15)
         assert pid_alive(pid)
         if route == "web-rpc":
-            assert (await subagent_interrupt({"subagent_id": run_id}, agent_loop_factory=loop_factory))["found"]
+            assert (await subagent_interrupt({"subagent_id": run_id, "session_key": session_key}, agent_loop_factory=loop_factory))["found"]
         elif route == "session-rpc":
             assert (await subagent_cancel_session({"session_key": session_key}, agent_loop_factory=loop_factory))[
                 "cancelled"

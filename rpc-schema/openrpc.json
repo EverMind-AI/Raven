@@ -11186,10 +11186,17 @@
     },
     {
       "name": "subagent.interrupt",
-      "summary": "Cancel one running sub-agent by id.",
+      "summary": "Cancel one running sub-agent by id within its session.",
       "params": [
         {
           "name": "subagent_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "session_key",
           "required": true,
           "schema": {
             "type": "string"

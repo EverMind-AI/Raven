@@ -8998,6 +8998,7 @@ export interface SkillsManageResult {
  */
 export interface SubagentInterruptParams {
   subagent_id: string;
+  session_key: string;
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
