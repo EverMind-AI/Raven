@@ -8,9 +8,9 @@ use rune_kit::{Kit, Markdown};
 
 use crate::app::{Action, Connection, Role, SettingsTab, State, Theme};
 use crate::protocol::{
-    Approval, CronJob, DagRunRow, DagSnapshotNode, Decision, KnowledgeBase, KnowledgeDocument,
-    KnowledgeHit, MemoryItem, ProviderModels, SearchHit, Session, SkillInfo, SubagentCall,
-    SubagentMessage, TaskBoardCard, UsageModel, UsageTotals,
+    Approval, CronJob, DagRunRow, DagSnapshotNode, Decision, ExtAgentRow, KnowledgeBase,
+    KnowledgeDocument, KnowledgeHit, MemoryItem, ProviderModels, SearchHit, Session, SkillInfo,
+    SubagentCall, SubagentMessage, TaskBoardCard, UsageModel, UsageTotals,
 };
 
 const BASE: &str = "#1a1713";
@@ -390,6 +390,13 @@ fn rail(state: &State) -> El {
         .child(panels)
         .child(list)
         .child(button(
+            "agents",
+            "Agents",
+            false,
+            true,
+            State::open_extagents,
+        ))
+        .child(button(
             "subagents",
             "Subagents",
             false,
@@ -709,6 +716,9 @@ fn composer(state: &State) -> El {
 
 pub fn build(state: &State, _: &mut Cx<State>) -> El {
     LIGHT.store(state.theme == Theme::Light, Ordering::Relaxed);
+    if state.extagents_open {
+        return extagents_page(state);
+    }
     if state.subagents_open {
         return subagents_page(state);
     }
@@ -3315,4 +3325,163 @@ fn subagents_page(state: &State) -> El {
             .child(el().w(1.0).h_full().fill(color(RULE)))
             .child(detail),
     )
+}
+
+fn extagent_row(agent: &ExtAgentRow) -> El {
+    let (state_label, state_ink) = if agent.enabled {
+        ("enabled", GREEN)
+    } else {
+        ("disabled", MUTED)
+    };
+    let (probe_label, probe_ink) = match agent.probe_status.as_str() {
+        "ready" | "ok" => ("ready", GREEN),
+        "unready" | "error" => ("unready", ERROR),
+        other if !other.is_empty() => (other, MUTED),
+        _ => ("", MUTED),
+    };
+    let origin = if agent.builtin {
+        "builtin"
+    } else if agent.configured {
+        "configured"
+    } else {
+        "preset"
+    };
+    let mut panel = col()
+        .w_full()
+        .padding(12.0)
+        .gap(4.0)
+        .radius(8.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(8.0)
+                .child(
+                    label(agent.name.as_str(), 14.0, 600.0, TEXT)
+                        .grow(1.0)
+                        .truncate(),
+                )
+                .child(label(agent.kind.as_str(), 10.5, 500.0, MUTED))
+                .child(label(state_label, 10.5, 600.0, state_ink))
+                .child(label(probe_label, 10.5, 600.0, probe_ink)),
+        )
+        .child(label(agent.description.as_str(), 12.0, 450.0, MUTED).wrap_anywhere())
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(10.0)
+                .child(label(origin, 10.5, 450.0, MUTED))
+                .child(label(
+                    agent.machine.as_deref().unwrap_or("this computer"),
+                    10.5,
+                    450.0,
+                    MUTED,
+                ))
+                .child(label(
+                    if agent.has_api_key { "key saved" } else { "" },
+                    10.5,
+                    450.0,
+                    MUTED,
+                ))
+                .child(label(
+                    if agent.test_running { "testing" } else { "" },
+                    10.5,
+                    500.0,
+                    GOLD,
+                )),
+        );
+    if !agent.probe_detail.is_empty() {
+        panel = panel.child(label(agent.probe_detail.as_str(), 11.0, 450.0, MUTED).wrap_anywhere());
+    }
+    panel
+}
+
+fn extagents_page(state: &State) -> El {
+    let mut panel = col()
+        .key("extagents-page")
+        .w_full()
+        .h_full()
+        .padding(28.0)
+        .gap(14.0)
+        .fill(color(BASE));
+    panel = panel.child(
+        row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .child(label("Agents", 24.0, 650.0, TEXT))
+            .child(
+                row()
+                    .gap(8.0)
+                    .child(button(
+                        "extagents-refresh",
+                        "Refresh",
+                        false,
+                        !state.extagents_busy,
+                        State::refresh_extagents,
+                    ))
+                    .child(button(
+                        "extagents-close",
+                        "Close",
+                        false,
+                        true,
+                        State::close_extagents,
+                    )),
+            ),
+    );
+    if let Some(error) = &state.error {
+        panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
+    }
+    let Some(rows) = &state.extagents_rows else {
+        return panel.child(label(
+            if state.extagents_busy {
+                "Loading agents..."
+            } else {
+                "No agents loaded."
+            },
+            14.0,
+            500.0,
+            MUTED,
+        ));
+    };
+    let mut ordered = rows.clone();
+    ordered.sort_by(|a, b| a.group.cmp(&b.group).then(a.name.cmp(&b.name)));
+    panel = panel.child(label(
+        format!("{} agents", ordered.len()),
+        12.0,
+        500.0,
+        MUTED,
+    ));
+    let mut list = col()
+        .key("extagents-list")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .gap(6.0);
+    let mut current = "";
+    for row in &ordered {
+        if row.group != current {
+            current = row.group.as_str();
+            list = list.child(
+                label(
+                    if current.is_empty() {
+                        "Agents"
+                    } else {
+                        current
+                    },
+                    12.5,
+                    600.0,
+                    MUTED,
+                )
+                .px(4.0)
+                .pt(8.0),
+            );
+        }
+        list = list.child(extagent_row(row));
+    }
+    panel.child(list)
 }

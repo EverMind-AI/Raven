@@ -7,11 +7,11 @@ use tokio::sync::mpsc;
 use crate::app::{Action, Update};
 use crate::protocol::{
     ApprovalList, ApprovalResult, Cancelled, ConfigGet, ConfigSet, CronDeleted, CronEnabled,
-    CronList, CronRun, DagGet, DagRunList, FsList, FsRead, KnowledgeBases, KnowledgeDocuments,
-    KnowledgeSearch, KnowledgeStatus, MemoryList, MemoryStats, ModelCheckKey, ModelDisconnect,
-    ModelOptions, ModelSaveKey, Push, Sent, Session, SessionDelete, SessionList, SessionOpen,
-    SessionSearch, SessionTitle, SettingsUsage, SkillList, SubagentContext, SubagentList,
-    Subscription, SystemVersion, TaskBoards,
+    CronList, CronRun, DagGet, DagRunList, ExtAgentRows, FsList, FsRead, KnowledgeBases,
+    KnowledgeDocuments, KnowledgeSearch, KnowledgeStatus, MemoryList, MemoryStats, ModelCheckKey,
+    ModelDisconnect, ModelOptions, ModelSaveKey, Push, Sent, Session, SessionDelete, SessionList,
+    SessionOpen, SessionSearch, SessionTitle, SettingsUsage, SkillList, SubagentContext,
+    SubagentList, Subscription, SystemVersion, TaskBoards,
 };
 
 #[derive(Debug)]
@@ -640,6 +640,13 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     .call("subagent.context", json!({"id": id, "session_id": session}))
                     .await?;
                 (self.notify)(Update::SubagentContext(Box::new(reply)));
+            }
+            Action::LoadExtAgents => {
+                let reply: ExtAgentRows = self
+                    .rpc
+                    .call("subagents.list", json!({"probe": false}))
+                    .await?;
+                (self.notify)(Update::ExtAgents(reply.rows));
             }
             Action::LoadModels => self.load_models().await?,
             Action::ChooseModel { model, provider } => {

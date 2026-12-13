@@ -186,6 +186,43 @@ pub struct ToolUsage {
 }
 
 #[derive(Clone, Deserialize)]
+pub struct ExtAgentRow {
+    pub name: String,
+    #[serde(default)]
+    pub preset: Option<String>,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub configured: bool,
+    #[serde(default)]
+    pub builtin: bool,
+    #[serde(default)]
+    pub vendored: bool,
+    #[serde(default)]
+    pub machine: Option<String>,
+    #[serde(default)]
+    pub probe_status: String,
+    #[serde(default)]
+    pub probe_detail: String,
+    #[serde(default)]
+    pub group: String,
+    #[serde(default)]
+    pub has_api_key: bool,
+    #[serde(default)]
+    pub test_running: bool,
+}
+
+#[derive(Deserialize)]
+pub struct ExtAgentRows {
+    #[serde(default)]
+    pub rows: Vec<ExtAgentRow>,
+}
+
+#[derive(Clone, Deserialize)]
 pub struct SubagentCall {
     pub id: String,
     #[serde(default)]
