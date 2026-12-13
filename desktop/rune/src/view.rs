@@ -8,8 +8,8 @@ use rune_kit::{Kit, Markdown};
 
 use crate::app::{Action, Connection, Role, SettingsTab, State, Theme};
 use crate::protocol::{
-    Approval, CronJob, DagRunRow, DagSnapshotNode, Decision, ProviderModels, SearchHit, Session,
-    SkillInfo, TaskBoardCard, UsageModel, UsageTotals,
+    Approval, CronJob, DagRunRow, DagSnapshotNode, Decision, MemoryItem, ProviderModels, SearchHit,
+    Session, SkillInfo, TaskBoardCard, UsageModel, UsageTotals,
 };
 
 const BASE: &str = "#1a1713";
@@ -388,6 +388,7 @@ fn rail(state: &State) -> El {
         .child(search)
         .child(panels)
         .child(list)
+        .child(button("memory", "Memory", false, true, State::open_memory))
         .child(button("dag", "DAG", false, true, State::open_dag))
         .child(button("tasks", "Tasks", false, true, State::open_tasks))
         .child(button(
@@ -693,6 +694,9 @@ fn composer(state: &State) -> El {
 
 pub fn build(state: &State, _: &mut Cx<State>) -> El {
     LIGHT.store(state.theme == Theme::Light, Ordering::Relaxed);
+    if state.memory_open {
+        return memory_page(state);
+    }
     if state.dag_open {
         return dag_page(state);
     }
@@ -2537,6 +2541,233 @@ fn dag_page(state: &State) -> El {
             500.0,
             MUTED,
         )),
+    };
+    panel.child(
+        row()
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .gap(18.0)
+            .child(list)
+            .child(el().w(1.0).h_full().fill(color(RULE)))
+            .child(detail),
+    )
+}
+
+fn memory_kind_label(kind: &str) -> &'static str {
+    match kind {
+        "profile" => "Profiles",
+        "agent_case" => "Agent cases",
+        "agent_skill" => "Agent skills",
+        _ => "Episodes",
+    }
+}
+
+fn memory_row(state: &State, item: &MemoryItem) -> El {
+    let selected = state.memory_selected.as_deref() == Some(item.id.as_str());
+    let id = item.id.clone();
+    let subject = if item.subject.is_empty() {
+        item.summary.as_str()
+    } else {
+        item.subject.as_str()
+    };
+    let mut row = row()
+        .key(format!("memory-{}", item.id))
+        .role("button")
+        .label(subject)
+        .focusable(true)
+        .h(46.0)
+        .center_y()
+        .gap(8.0)
+        .px(9.0)
+        .w_full()
+        .radius(7.0)
+        .fill(if selected {
+            color(WASH)
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover_fill(color(WASH))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(1.0)
+                .child(label(subject, 12.5, 550.0, if selected { TEXT } else { MUTED }).truncate())
+                .child(label(item.summary.as_str(), 11.0, 450.0, MUTED).truncate()),
+        )
+        .child(label(
+            item.timestamp.as_deref().unwrap_or(""),
+            10.5,
+            450.0,
+            MUTED,
+        ));
+    row = row.on_press(move |s: &mut State| s.select_memory(&id));
+    row
+}
+
+fn memory_page(state: &State) -> El {
+    let mut panel = col()
+        .key("memory-page")
+        .w_full()
+        .h_full()
+        .padding(28.0)
+        .gap(14.0)
+        .fill(color(BASE));
+    panel = panel.child(
+        row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .child(label("Memory", 24.0, 650.0, TEXT))
+            .child(button(
+                "memory-close",
+                "Close",
+                false,
+                true,
+                State::close_memory,
+            )),
+    );
+    if let Some(error) = &state.error {
+        panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
+    }
+    if let Some(stats) = &state.memory_stats {
+        panel = panel.child(
+            row()
+                .w_full()
+                .gap(10.0)
+                .child(usage_tile("Episodes", &stats.episodes.to_string()))
+                .child(usage_tile("Profiles", &stats.profiles.to_string()))
+                .child(usage_tile("Agent cases", &stats.agent_cases.to_string()))
+                .child(usage_tile("Agent skills", &stats.agent_skills.to_string())),
+        );
+        let mut meta = Vec::new();
+        if let Some(backend) = &stats.backend {
+            meta.push(format!("Backend: {backend}"));
+        }
+        if !stats.ok {
+            meta.push("Memory store is not available.".to_string());
+        }
+        if !meta.is_empty() {
+            panel = panel.child(label(meta.join("  "), 12.0, 450.0, MUTED).wrap_anywhere());
+        }
+    }
+    let kinds = ["episode", "profile", "agent_case", "agent_skill"];
+    let mut tabs = row().w_full().gap(6.0);
+    for kind in kinds {
+        tabs = tabs.child(button(
+            &format!("memory-kind-{kind}"),
+            memory_kind_label(kind),
+            state.memory_kind == kind,
+            !state.memory_busy,
+            move |s: &mut State| s.set_memory_kind(kind),
+        ));
+    }
+    panel = panel.child(tabs);
+    let mut search = text_input(&state.memory_query, TextStyle::new(12.5, 450.0))
+        .key("memory-search")
+        .label("Search memories")
+        .w_full()
+        .h(32.0)
+        .px(9.0)
+        .color(color(TEXT))
+        .placeholder("Search memories", color(MUTED))
+        .on_edit(|s: &mut State| &mut s.memory_query)
+        .on_submit(|s: &mut State, _| s.search_memory());
+    if state.memory_busy {
+        search = search.disabled(true);
+    }
+    panel = panel.child(search);
+    let Some(items) = &state.memory_items else {
+        return panel.child(label(
+            if state.memory_busy {
+                "Loading memories..."
+            } else {
+                "No memories loaded."
+            },
+            14.0,
+            500.0,
+            MUTED,
+        ));
+    };
+    let mut list = col()
+        .key("memory-list")
+        .w(360.0)
+        .h_full()
+        .scroll(ScrollSpec::default())
+        .gap(3.0);
+    if items.is_empty() {
+        list = list.child(
+            label(
+                state
+                    .memory_note
+                    .as_deref()
+                    .unwrap_or("No memories in this kind."),
+                12.0,
+                450.0,
+                MUTED,
+            )
+            .wrap_anywhere(),
+        );
+    }
+    for item in items {
+        list = list.child(memory_row(state, item));
+    }
+    let detail = match state
+        .memory_selected
+        .as_deref()
+        .and_then(|id| items.iter().find(|item| item.id == id))
+    {
+        Some(item) => {
+            let subject = if item.subject.is_empty() {
+                item.summary.as_str()
+            } else {
+                item.subject.as_str()
+            };
+            let mut detail = col()
+                .w_full()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(8.0)
+                .child(label(subject, 16.0, 620.0, TEXT).wrap_anywhere())
+                .child(label(
+                    format!(
+                        "{} {}",
+                        memory_kind_label(&item.kind),
+                        item.timestamp.as_deref().unwrap_or("")
+                    ),
+                    11.0,
+                    450.0,
+                    MUTED,
+                ));
+            if let Some(score) = item.score {
+                detail = detail.child(label(format!("Score: {score:.3}"), 11.0, 450.0, MUTED));
+            }
+            if !item.summary.is_empty() {
+                detail =
+                    detail.child(label(item.summary.as_str(), 12.5, 500.0, TEXT).wrap_anywhere());
+            }
+            let body = if item.body.is_empty() {
+                item.key_insight.as_str()
+            } else {
+                item.body.as_str()
+            };
+            if !body.is_empty() {
+                detail = detail.child(
+                    col()
+                        .w_full()
+                        .grow(1.0)
+                        .min_h(0.0)
+                        .scroll(ScrollSpec::default())
+                        .child(label(body, 12.5, 450.0, MUTED).wrap_anywhere()),
+                );
+            }
+            detail
+        }
+        None => col()
+            .grow(1.0)
+            .center()
+            .child(label("Select a memory", 13.0, 500.0, MUTED)),
     };
     panel.child(
         row()
