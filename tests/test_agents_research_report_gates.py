@@ -511,6 +511,15 @@ def test_mid_word_ticks_in_three_column_row_keep_their_cells():
     assert table.rows[1] == ("a`b", "c`d", "e")
 
 
+def test_mid_word_ticks_in_two_column_row_with_surplus_keep_their_cells():
+    source = "| A | B |\n| --- | --- |\n| a`b | c`d | e |"
+    (table,) = parse_blocks(source)
+    assert table.rows[1] == ("a`b", "c`d")
+    page = render_page(source)
+    assert "<td>a`b</td><td>c`d</td>" in page
+    assert "<code>b | c</code>" not in page
+
+
 @pytest.mark.parametrize("lead", ["1.2 results for each query", "1.2\u78c5\u91cd"])
 def test_standalone_decimal_quantity_stays_prose(lead):
     block = Block("paragraph", f"**{lead}**")
@@ -623,6 +632,19 @@ def test_highlight_rejects_partial_match_within_grouped_number(space):
     ],
 )
 def test_length_bound_leaves_out_limits_on_one_part(task, bound):
+    assert length_bound(task) == bound
+
+
+@pytest.mark.parametrize(
+    ("task", "bound"),
+    [
+        ("Write 200-300 words on the conclusion. Keep the report at most 500 words.", (None, 500)),
+        ("Draft 200-300 words on the introduction. Keep the report at most 500 words.", (None, 500)),
+        ("Write 200-300 words on sections 3 and 4 of the manual.", (200, 300)),
+        ("Write 200-300 words on section 2 of the manual. Keep the report at most 500 words.", (200, 300)),
+    ],
+)
+def test_length_on_a_named_part_is_local_but_a_numbered_section_is_not(task, bound):
     assert length_bound(task) == bound
 
 

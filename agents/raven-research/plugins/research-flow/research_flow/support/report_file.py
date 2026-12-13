@@ -269,8 +269,9 @@ def _range_bound(hit: re.Match[str]) -> tuple[int, int] | None:
 
 
 # A length can govern one part of the report: a part named straight after it ("500 words per
-# section"), or one whose name leads into the number. Naming a part is not enough, and "on"
-# after the number introduces a subject ("800 words on sections 3 and 4 of the manual").
+# section", "300 words on the conclusion"), or one whose name leads into the number. Naming a
+# part is not enough, and a numbered section after "on" introduces a subject ("800 words on
+# sections 3 and 4 of the manual").
 _PART = r"(?:(?:sub)?sections?|paragraphs?|intro(?:duction)?|conclusion|appendix)\b"
 # A number tells one part from the rest, so it needs no determiner ("in section 2").
 _PART_NUMBER = r"(?:\d+(?:\.\d+)*|(?-i:[IVX]+)\b)"
@@ -286,6 +287,9 @@ _PART_AFTER_RE = re.compile(
     r"[ \t]*(?:"
     r"(?:(?:for|per|of)[ \t]+)?(?:(?:the|a|an|each|every)[ \t]+(?:[\w-]+[ \t]+)?)?"
     + _PART
+    + r"|on[ \t]+(?:(?:the|a|an|each|every)[ \t]+(?:[\w-]+[ \t]+)?)?"
+    + _PART
+    + r"(?![ \t]+" + _PART_NUMBER + r")"
     + r"|in[ \t]+(?:(?:the|a|an|each|every)[ \t]+(?:[\w-]+[ \t]+)?"
     + _PART
     + r"|(?:intro(?:duction)?|conclusion|appendix)\b|"

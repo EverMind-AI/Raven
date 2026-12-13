@@ -300,6 +300,13 @@ def _cells(line: str, width: int = 0) -> tuple[str, ...]:
                 if open_width is None:
                     break
             cell = "|".join(parts[index : merged + 1])
+            # A tick that opens and closes inside adjacent words pairs across the pipe without
+            # opening a code span; keeping the parts apart stops it from swallowing a cell.
+            if open_width is None and not _spans_stand_apart(cell):
+                cells.append(parts[index])
+                unpaired.append(parts[index])
+                index += 1
+                continue
             cells.append(cell)
             if open_width is None and _spans_stand_apart(cell):
                 unpaired.append(cell)
