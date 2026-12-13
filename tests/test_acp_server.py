@@ -124,6 +124,11 @@ class TestFrameLoop:
         from raven.providers.litellm_setup import import_litellm
         from raven.rpc.methods.model import model_options
 
+        # Building every provider's catalogue is CPU work, and four workers on
+        # one runner can take longer than the production shutdown grace; that
+        # grace bounds the exit, not how fast the catalogue's thread runs.
+        monkeypatch.setattr(server, "SHUTDOWN_GRACE_S", 30.0)
+
         model = "ollama/raven-uncached-model"
         config_path = tmp_path / "config.json"
         config_path.write_text(

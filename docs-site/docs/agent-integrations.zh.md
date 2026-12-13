@@ -65,14 +65,18 @@ launcher。readiness probe 成功或收到委派回执，都不代表任务已�
 ### 与宿主共享内存 { #sharing-memory-with-the-host }
 
 每个原生 Agent 都是一个独立的 Raven 进程。宿主 `config.json` 中 `subagents.runtime`
-下的三个设置让它不必每个 Agent 都占用一整份 Raven 的内存。三者默认开启，并实时读取，
+下的四个设置让它不必每个 Agent 都占用一整份 Raven 的内存。四者默认生效，并实时读取，
 修改后从下一次启动起生效。
 
 | 键 | 默认值 | 作用 |
 | --- | --- | --- |
 | `idleCloseS` | `600` | Agent 空闲达到该秒数（双方都没有在途请求，也没有任何消息）后关闭其进程。仍持有已设定的提醒或正在运行的插件服务的 Agent 会被保留。只关闭能重新打开会话的 Agent（声明了 `loadSession` 或 `sessionCapabilities.resume`），因此下一轮会在新进程中续上原会话。`0` 或 `null` 表示一直保留到宿主退出。 |
+| `maxSlotsPerAgent` | `64` | 单个 Agent 可持有的存活池化进程数，按 workspace、binding 和事件循环各占一个槽。达到上限时，新槽会关闭发起请求的事件循环上最近最少使用、且没有在途 turn、也没有已设定的提醒或正在运行的插件服务的槽；即使该 Agent 无法重新打开原会话也照此处理，因为否则长期运行的宿主会为它服务过的每个 workspace 各留一个进程。adopt 可以暂时越过上限；由于被 adopt 的槽最新，下一次 launch 可能保留它并关闭多个更旧的 idle 槽。另一个事件循环持有的槽由那个循环自行关闭，因此当只有那些槽能腾出位置时，本次启动会失败，而不是掐断 turn。`0` 或 `null` 表示不设上限。 |
 | `llmRelay` | `true` | 由宿主代为发出原生 Agent 的 LiteLLM 调用，Agent 自身不再加载 LiteLLM。请求组装、重试和用量记录仍由 Agent 自己完成。若 Agent 自己的 `env` 设置了 LLM 端点、云凭据、代理或 CA 证书，它会自己发起调用。 |
 | `forkTemplate` | `true` | 在 Linux 上，原生 Agent 从一个已加载 Raven 的进程 fork 出来，共享这些内存页，而不是各自加载一份。其他系统仍按原方式启动。 |
+
+workspace 的槽键沿用宿主平台的路径大小写规则。在 Windows 上，仅大小写不同的目录会共享一个槽。普通的
+大小写不敏感卷上这是正确的；但在大小写敏感的 Windows 卷上，两个不同目录可能共享一个进程槽。这个窄场景是已知限制。
 
 模板只预加载至少两个原生 Agent 共用的模块，某个 Agent 独有的模块由它在 fork 之后自行
 导入，因此模板的大小取决于各 Agent 的共同部分，而不是 Agent 的种类数。模板本身也是一个

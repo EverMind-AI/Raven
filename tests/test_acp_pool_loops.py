@@ -221,6 +221,61 @@ async def test_a_dead_loops_slot_is_forgotten_after_its_connection_went_first(tm
     assert identity not in acp_agent._SESSION_STATE, "a dead loop's records outlived its reaped connection"
 
 
+async def test_forgetting_the_last_session_prunes_state_spend_and_retired_slot_records(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Empty per-workspace records must not survive their last session and connection."""
+    pool = AcpConnectionPool()
+    backend = acp_agent.AcpAgentBackend(name="stub", command="stub")
+    loop = asyncio.get_running_loop()
+    token = "loop-prune-test"
+    identities: list[tuple[str, ...]] = []
+
+    class _Client:
+        name = "stub"
+        busy = False
+
+        def __init__(self, identity: tuple[str, ...]) -> None:
+            self.session_identity = identity
+            self.alive = True
+
+        async def close(self) -> None:
+            self.alive = False
+
+    monkeypatch.setattr(AcpConnectionPool, "_closable", staticmethod(lambda *args: True))
+    try:
+        for index in range(5):
+            ckey = f"/workspace/{index}"
+            identity = ("stub", "{}", ckey, token)
+            identities.append(identity)
+            client = _Client(identity)
+            connection = SimpleNamespace(
+                loop=loop,
+                alive=True,
+                client=client,
+                holds_a_session=lambda: False,
+                initialize={},
+            )
+            pool._connections.setdefault("stub", {})[("{}", ckey, token)] = connection
+            pool._loop_slots.setdefault(token, set()).add(("stub", "{}", ckey))
+            for session in range(2):
+                session_id = f"s{session}"
+                acp_agent._fresh_session_state(client, session_id)
+                backend._session_spend[(identity, session_id)] = float(session + 1)
+                backend._forget_session_and_spend(client, session_id)
+
+        assert not any(identity in acp_agent._SESSION_STATE for identity in identities)
+        assert backend._session_spend == {}
+
+        assert len(await pool.close_idle(0)) == 5
+        assert pool._loop_slots == {}, "a retired connection left an empty loop-slot record behind"
+    finally:
+        for identity in identities:
+            acp_agent._SESSION_STATE.pop(identity, None)
+        pool._loop_slots.clear()
+        await pool.close_all()
+
+
 async def test_a_live_loops_slot_survives_a_reap(tmp_path: Path) -> None:
     """The reap drops the slots of loops that have gone, and only those."""
     pool = AcpConnectionPool()
@@ -255,7 +310,7 @@ class _QuietClient:
 
     def __init__(self, started: threading.Event, resume: threading.Event) -> None:
         self.name = "stub"
-        self.session_identity: tuple[str, str, str] | None = None
+        self.session_identity: tuple[str, ...] | None = None
         self.closed = False
         self._started = started
         self._resume = resume
@@ -401,6 +456,95 @@ async def test_a_session_delete_with_only_another_loops_connection_is_skipped(mo
         foreign_loop.close()
 
 
+async def test_a_session_delete_routes_to_the_slot_that_opened_the_id(monkeypatch) -> None:
+    """Two pooled connections can both hold ``s1``; the delete follows the session that opened it."""
+    pool = AcpConnectionPool()
+    loop = asyncio.get_running_loop()
+
+    class _Client:
+        def __init__(self, name: str) -> None:
+            self.name = name
+            self.calls: list[tuple[str, dict[str, Any]]] = []
+
+        async def request(self, method: str, params: dict[str, Any], *, timeout: float | None = None) -> Any:
+            self.calls.append((method, params))
+            return {}
+
+    client_a = _Client("a")
+    client_b = _Client("b")
+    router_a = pool_mod._SessionRouter("agent")
+    router_b = pool_mod._SessionRouter("agent")
+    router_a.reserve("stub-session-1", "workspace-a")
+    router_b.reserve("stub-session-1", "workspace-b")
+    pool._connections["agent"] = {
+        ("b", "cwd-a"): SimpleNamespace(loop=loop, alive=True, client=client_a, router=router_a, initialize={}),
+        ("b", "cwd-b"): SimpleNamespace(loop=loop, alive=True, client=client_b, router=router_b, initialize={}),
+    }
+    monkeypatch.setattr(pool_mod, "handshake_of", lambda initialize: SimpleNamespace(can_delete=True))
+
+    assert await pool.delete_session("agent", "stub-session-1", session_key="workspace-b") is True
+
+    assert client_a.calls == [], "the delete was sent to the other workspace's process"
+    assert client_b.calls == [("session/delete", {"sessionId": "stub-session-1"})]
+
+
+async def test_a_session_delete_with_no_unique_holder_is_not_guessed(monkeypatch) -> None:
+    """Without a session hint two connections hold the id; sending to either cancels the wrong turn."""
+    pool = AcpConnectionPool()
+    loop = asyncio.get_running_loop()
+
+    class _Client:
+        def __init__(self) -> None:
+            self.name = "client"
+            self.calls: list[str] = []
+
+        async def request(self, method: str, params: dict[str, Any], *, timeout: float | None = None) -> Any:
+            self.calls.append(method)
+            return {}
+
+    first = _Client()
+    second = _Client()
+    router_a = pool_mod._SessionRouter("agent")
+    router_b = pool_mod._SessionRouter("agent")
+    router_a.reserve("s1")
+    router_b.reserve("s1")
+    pool._connections["agent"] = {
+        ("b", "cwd-a"): SimpleNamespace(loop=loop, alive=True, client=first, router=router_a, initialize={}),
+        ("b", "cwd-b"): SimpleNamespace(loop=loop, alive=True, client=second, router=router_b, initialize={}),
+    }
+    monkeypatch.setattr(pool_mod, "handshake_of", lambda initialize: SimpleNamespace(can_delete=True))
+
+    assert await pool.delete_session("agent", "s1") is False
+
+    assert first.calls == [] and second.calls == []
+
+
+async def test_a_session_delete_with_a_hint_never_falls_back_to_a_single_connection(monkeypatch) -> None:
+    """The one live connection may be another workspace's; the hint must own the id or nothing is sent."""
+    pool = AcpConnectionPool()
+    loop = asyncio.get_running_loop()
+
+    class _Client:
+        def __init__(self) -> None:
+            self.name = "client"
+            self.calls: list[str] = []
+
+        async def request(self, method: str, params: dict[str, Any], *, timeout: float | None = None) -> Any:
+            self.calls.append(method)
+            return {}
+
+    client = _Client()
+    router = pool_mod._SessionRouter("agent")
+    router.seen.add("stub-session-1")
+    pool._connections["agent"] = {
+        ("b", "cwd-a"): SimpleNamespace(loop=loop, alive=True, client=client, router=router, initialize={})
+    }
+    monkeypatch.setattr(pool_mod, "handshake_of", lambda initialize: SimpleNamespace(can_delete=True))
+
+    assert await pool.delete_session("agent", "stub-session-1", session_key="workspace-b") is False
+    assert client.calls == []
+
+
 async def test_a_drop_starts_every_close_before_waiting_for_one() -> None:
     """One slow close must not keep the others' from being started."""
     pool = AcpConnectionPool()
@@ -520,6 +664,85 @@ async def test_a_drop_survives_a_close_that_raises() -> None:
     await pool.drop("stub")
 
     assert pool.connections("stub") == []
+
+
+async def test_the_slot_cap_holds_when_two_loops_launch_at_the_same_moment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The per-agent lock is per loop, so a cap read under it can be passed twice.
+
+    Both loops used to read the same live count before either registered and
+    both launched at cap 1. A launch now holds a reservation from before it
+    looks for room until it registers, so the earlier one fits and the later
+    one is refused instead of starting a second process. The cap read waits
+    until both loops have reserved, so process-start timing cannot hide the race.
+    """
+    from raven.acp_client.pool import AcpPoolFullError
+
+    barrier = threading.Barrier(2)
+
+    def cap_after_both_reserved() -> int:
+        barrier.wait(timeout=10)
+        return 1
+
+    monkeypatch.setattr(AcpConnectionPool, "_slot_cap", staticmethod(cap_after_both_reserved))
+    pool = AcpConnectionPool()
+    workspaces = [tmp_path / f"cap_race_{name}" for name in "ab"]
+    for workspace in workspaces:
+        workspace.mkdir()
+    command = _command()
+    threads = [_LoopThread() for _ in workspaces]
+    for thread in threads:
+        thread.start()
+
+    async def acquire(thread: _LoopThread, cwd: Path) -> Any:
+        try:
+            return await pool.acquire(name="cap-agent", command=command, cwd=str(cwd), env={"ACP_STUB_MODE": "ok"})
+        except AcpPoolFullError as exc:
+            return exc
+
+    try:
+        results = await asyncio.gather(*(thread.run(acquire(thread, cwd)) for thread, cwd in zip(threads, workspaces)))
+        refused = [result for result in results if isinstance(result, AcpPoolFullError)]
+        started = [result for result in results if not isinstance(result, BaseException)]
+        assert len(started) == 1 and len(refused) == 1, f"exactly one launch may pass the cap: {results}"
+        assert len(pool.connections("cap-agent")) == 1
+        await pool.close_all()
+    finally:
+        for thread in threads:
+            thread.stop()
+
+
+async def test_the_slot_cap_refuses_a_second_loop_when_only_another_loops_slot_is_free(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the asking loop's slots are candidates: another loop's pipes are not ours to close.
+
+    The cap still counts that loop's live slot, so with nothing of this loop to
+    close the launch is refused rather than started past the cap.
+    """
+    from raven.acp_client.pool import AcpPoolFullError
+
+    monkeypatch.setattr(AcpConnectionPool, "_slot_cap", staticmethod(lambda: 1))
+    pool = AcpConnectionPool()
+    command = _command()
+    env = {"ACP_STUB_MODE": "ok"}
+    other = tmp_path / "cap_other_loop"
+    other.mkdir()
+    thread = _LoopThread()
+    thread.start()
+    try:
+        held = await pool.acquire(name="cap-agent", command=command, cwd=str(tmp_path), env=env)
+        assert held.alive and not held.client.busy, "the slot the second loop cannot use is idle"
+
+        with pytest.raises(AcpPoolFullError, match="no slot of this loop"):
+            await thread.run(pool.acquire(name="cap-agent", command=command, cwd=str(other), env=env))
+
+        assert held.alive, "the other loop's idle slot must not be closed from this loop"
+        assert pool.connections("cap-agent") == [held]
+        await pool.close_all()
+    finally:
+        thread.stop()
 
 
 async def test_an_idle_close_leaves_a_slot_replaced_while_it_asked(
