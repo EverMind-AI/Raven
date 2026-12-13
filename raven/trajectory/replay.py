@@ -396,7 +396,7 @@ def load_recording(bundle_dir: Path) -> Recording:
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
 
     deduped: dict[str, dict[str, Any]] = {}
-    for line in spans_path.read_text(encoding="utf-8").splitlines():
+    for line in spans_path.read_text(encoding="utf-8").split("\n"):
         line = line.strip()
         if not line:
             continue
@@ -941,7 +941,7 @@ def _session_records(session_path: Path) -> list[dict[str, Any]]:
     it builds a history.
     """
     records: list[dict[str, Any]] = []
-    for line in session_path.read_text(encoding="utf-8").splitlines():
+    for line in session_path.read_text(encoding="utf-8").split("\n"):
         line = line.strip()
         if not line:
             continue

@@ -115,7 +115,7 @@ def _item_id(value: str) -> str:
 def _ordered_spans(spans_file: Path) -> list[dict[str, Any]]:
     spans: list[dict[str, Any]] = []
     try:
-        lines = spans_file.read_text(encoding="utf-8").splitlines()
+        lines = spans_file.read_text(encoding="utf-8").split("\n")
     except (OSError, UnicodeDecodeError):
         return spans
     for line in lines:

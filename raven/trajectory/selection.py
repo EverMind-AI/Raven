@@ -400,7 +400,7 @@ def _read_packed_store_file(target: Path, root: Path) -> tuple[bytes, float] | N
 
 def _read_session(path: Path) -> tuple[dict[str, Any] | None, list[dict[str, Any]]] | None:
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        lines = path.read_text(encoding="utf-8").split("\n")
     except (OSError, UnicodeDecodeError):
         return None
     metadata: dict[str, Any] | None = None

@@ -721,7 +721,7 @@ def _definition_ids(state_dir: Path) -> set[str]:
 
 def _bundle_traces(bundle_dir: Path) -> tuple[str, ...]:
     traces: set[str] = set()
-    for line in (bundle_dir / "spans.jsonl").read_text(encoding="utf-8").splitlines():
+    for line in (bundle_dir / "spans.jsonl").read_text(encoding="utf-8").split("\n"):
         try:
             span = json.loads(line)
         except json.JSONDecodeError:
