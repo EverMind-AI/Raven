@@ -186,6 +186,80 @@ pub struct ToolUsage {
 }
 
 #[derive(Clone, Deserialize)]
+pub struct KnowledgeStatus {
+    #[serde(default)]
+    pub configured: bool,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub provider: String,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct KnowledgeBase {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub documents: u64,
+    #[serde(default)]
+    pub chunks: u64,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct KnowledgeDocument {
+    pub id: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub media_type: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub chunk_count: u64,
+    #[serde(default)]
+    pub error: String,
+    #[serde(default)]
+    pub warning: String,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct KnowledgeHit {
+    #[serde(default)]
+    pub score: f64,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub document_id: String,
+    #[serde(default)]
+    pub retrieval: String,
+}
+
+#[derive(Deserialize)]
+pub struct KnowledgeBases {
+    #[serde(default)]
+    pub bases: Vec<KnowledgeBase>,
+}
+
+#[derive(Deserialize)]
+pub struct KnowledgeDocuments {
+    #[serde(default)]
+    pub documents: Vec<KnowledgeDocument>,
+}
+
+#[derive(Deserialize)]
+pub struct KnowledgeSearch {
+    #[serde(default)]
+    pub hits: Vec<KnowledgeHit>,
+}
+
+#[derive(Clone, Deserialize)]
 pub struct MemoryStats {
     #[serde(default)]
     pub ok: bool,
