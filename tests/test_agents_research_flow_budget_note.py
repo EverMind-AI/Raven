@@ -152,6 +152,25 @@ def test_an_evidence_round_offers_one_fetch_iteration_after_its_last_search():
     assert _offered(obs, metadata) == ["write_file"]
 
 
+def test_a_close_before_the_fetch_iteration_does_not_leave_a_fetch_behind():
+    """The round's last search funds one fetch while research is open, not one after it closes."""
+    from research_flow.support.evidence_round import EvidenceRound
+
+    rounds = EvidenceRound(searches=1)
+    obs = BudgetNoteObserver(
+        max_iterations=60, context_window_tokens=_RESOLVED_WINDOW, close_after=2, evidence_round=rounds
+    )
+    metadata: dict = {}
+    _step(obs, 48, metadata)
+    rounds.open()
+    rounds.consume()
+    assert rounds.fetch_pending is True
+    closed = _step(obs, 50, metadata, tool="web_search")
+    assert "research is closed" in closed
+    assert rounds.fetch_pending is False
+    assert _offered(obs, metadata) == ["write_file"]
+
+
 def _held(obs: BudgetNoteObserver, prompt_tokens: int, results: list[str], metadata: dict) -> str:
     messages = [{"role": "assistant", "content": "", "tool_calls": []}]
     messages += [{"role": "tool", "name": "web_fetch", "content": body} for body in results]

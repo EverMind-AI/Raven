@@ -154,6 +154,9 @@ class BudgetNoteObserver(Gate):
             if self._context_window_tokens - held < self._reserve_tokens:
                 state.update(full=True, closed=True, full_at=ctx.iteration or 0, held_tokens=held)
                 state.setdefault("closed_at", ctx.iteration or 0)
+                # A fetch left pending by the round's last search must not outlive the close.
+                if self._evidence_round is not None:
+                    self._evidence_round.fetch_pending = False
                 logger.warning(
                     "budget-note: ~%d of %d context tokens held, under %d left; research tools withdrawn at iteration %s",
                     held,
@@ -181,6 +184,8 @@ class BudgetNoteObserver(Gate):
         ):
             state["closed"] = True
             state["closed_at"] = ctx.iteration or 0
+            if self._evidence_round is not None:
+                self._evidence_round.fetch_pending = False
             note = f"{note}\n{_CLOSED_NOTE}"
             logger.warning("budget-note: research tools withdrawn at iteration %s", ctx.iteration)
 
