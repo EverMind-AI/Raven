@@ -367,3 +367,31 @@ def test_a_whitespace_only_tail_is_closed_without_a_marker(tmp_path: Path) -> No
     session = read_session_file(path, "s")
     assert session is not None
     assert [row.get("content") for row in session.messages] == ["first", "one", "second", "two"]
+
+
+def test_a_newline_terminated_whitespace_tail_adds_no_blank_line(tmp_path: Path) -> None:
+    append_turn(tmp_path, agent="coder", handle="h1", session_key="s", title="demo", prompt="first", answer="one")
+    path = transcript_path(tmp_path, "coder", "h1")
+    path.write_bytes(path.read_bytes() + b" \t\n")
+
+    append_turn(tmp_path, agent="coder", handle="h1", session_key="s", prompt="second", answer="two")
+
+    lines = path.read_bytes().splitlines()
+    assert lines[lines.index(b" \t") + 1].startswith(b'{"role":')
+    assert b'"_type": "repair"' not in path.read_bytes()
+    assert [row["content"] for row in message_rows(tmp_path, "coder", "h1")] == ["first", "one", "second", "two"]
+
+
+def test_a_newline_terminated_partial_marker_is_followed_by_a_whole_marker(tmp_path: Path) -> None:
+    append_turn(tmp_path, agent="coder", handle="h1", session_key="s", title="demo", prompt="first")
+    path = transcript_path(tmp_path, "coder", "h1")
+    torn = b'{"role": "assistant", "content": "n\xc3'
+    partial = b'{"_type": "rep'
+    path.write_bytes(path.read_bytes() + torn + b"\n" + partial + b"\n")
+
+    append_turn(tmp_path, agent="coder", handle="h1", session_key="s", prompt="second")
+
+    lines = path.read_bytes().splitlines()
+    marker = json.dumps({"_type": "repair"}).encode()
+    assert lines[lines.index(partial) + 1] == marker
+    assert lines.count(marker) == 1
