@@ -822,6 +822,43 @@ def test_tail_matches_full_read_on_malformed_records(tmp_path, case):
     assert read_session_tail(p, 2) is None
 
 
+def test_peek_metadata_matches_full_read_on_bad_metadata_timestamp(tmp_path):
+    from raven.session.manager import read_session_file
+
+    m = SessionManager(tmp_path)
+    key = "tui:bad_ts"
+    p = m.session_path(key)
+    _write(p, 3, key=key)
+    with p.open("a", encoding="utf-8") as f:
+        f.write(
+            json.dumps(
+                {
+                    "_type": "metadata",
+                    "key": key,
+                    "created_at": "not a date",
+                    "metadata": {"channel": "tui", "chat_id": "bad_ts", "title": "T"},
+                }
+            )
+            + "\n"
+        )
+    assert read_session_file(p, key) is None
+    assert m.peek_metadata(key) is None
+
+
+def test_peek_metadata_matches_full_read_on_bad_turn_meta_patches(tmp_path):
+    from raven.session.manager import read_session_file
+
+    m = SessionManager(tmp_path)
+    for case, patches in (("scalar", 5), ("list", ["not-a-dict"])):
+        key = f"tui:bad_turn_meta_{case}"
+        p = m.session_path(key)
+        _write(p, 3, key=key)
+        with p.open("a", encoding="utf-8") as f:
+            f.write(json.dumps({"_type": "turn_meta", "patches": patches}) + "\n")
+        assert read_session_file(p, key) is None
+        assert m.peek_metadata(key) is None
+
+
 def test_tail_skips_tagged_records_in_tail_and_prefix(tmp_path):
     from raven.session.manager import read_session_file
 

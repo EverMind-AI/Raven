@@ -943,11 +943,13 @@ def _read_last_metadata(path: Path) -> tuple[dict[str, Any], str, tuple[int, ...
     unterminated crash tail is dropped instead. Records are recognised from the
     parsed dict, so an escaped ``_type`` key counts too.
 
-    Only lines from EOF through the newest metadata record are visited: damage
-    earlier in the file (a terminated undecodable line or a non-object JSON
-    record) and non-object records on the way are not fatal here, so this
-    best-effort read can return metadata where :func:`read_session_file` returns
-    None.
+    Only lines from EOF through the newest metadata record are visited: an
+    invalid newest metadata timestamp or a visited ``turn_meta`` record whose
+    patches cannot be applied returns None as :func:`read_session_file` does,
+    while damage earlier in the file (a terminated undecodable line or a
+    non-object JSON record) and non-object records on the way are not fatal here,
+    so this best-effort read can still return metadata where
+    :func:`read_session_file` returns None.
     """
     try:
         with open(path, "rb") as f:
@@ -1003,8 +1005,13 @@ def _read_last_metadata(path: Path) -> tuple[dict[str, Any], str, tuple[int, ...
                             next_nonempty_is_repair = False
                         continue
                     if isinstance(row, dict) and row.get("_type") == "metadata":
+                        if not _metadata_timestamp_valid(row):
+                            return None
                         meta = row.get("metadata")
                         return meta if isinstance(meta, dict) else {}, str(row.get("key") or ""), stamp
+                    if isinstance(row, dict) and row.get("_type") == "turn_meta":
+                        if not _turn_meta_patches_valid(row):
+                            return None
                     if nonempty:
                         next_nonempty_is_repair = isinstance(row, dict) and row.get("_type") == "repair"
             return {}, "", stamp
