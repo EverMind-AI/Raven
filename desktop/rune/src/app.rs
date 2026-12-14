@@ -7,8 +7,8 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::protocol::{
     Approval, BrowserConsoleLine, BrowserRef, BrowserState, BrowserTab, ChannelRow, ClarifyRequest,
-    ConfirmRequest, CredentialRequest, CronJob, DagRunRow, DagRunSnapshot, Decision, ExtAgentRow,
-    FsEntry, ImportScan, ImportStatus, KnowledgeBase, KnowledgeDocument, KnowledgeHit,
+    ConfirmRequest, CredentialRequest, CronJob, DagRunRow, DagRunSnapshot, Decision, Deliverable,
+    ExtAgentRow, FsEntry, ImportScan, ImportStatus, KnowledgeBase, KnowledgeDocument, KnowledgeHit,
     KnowledgeStatus, MemoryItem, MemoryStats, ModelOptions, SearchHit, Session, SettingsUsage,
     SkillInfo, StoredMessage, SubagentCall, SubagentContext, TaskBoards, TrajectoryDetail,
     TrajectoryEntry, TrajectoryExportStatus, TrajectoryState, TurnEvent,
@@ -19,6 +19,56 @@ pub enum AskKind {
     Clarify,
     Credential,
     Confirm,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum DeskPaneKind {
+    File,
+    Change,
+    Task,
+}
+
+#[derive(Clone)]
+pub struct DeskPane {
+    pub id: u64,
+    pub kind: DeskPaneKind,
+    pub title: String,
+    pub path: String,
+    pub body: String,
+    pub loading: bool,
+    pub added: u64,
+    pub deleted: u64,
+}
+
+#[derive(Clone)]
+pub struct DeskChange {
+    pub path: String,
+    pub kind: String,
+    pub added: u64,
+    pub deleted: u64,
+    pub diff: String,
+}
+
+fn line_delta(before: &str, after: &str) -> (u64, u64) {
+    use std::collections::HashMap;
+
+    let mut counts: HashMap<&str, i64> = HashMap::new();
+    for line in before.lines() {
+        *counts.entry(line).or_default() += 1;
+    }
+    for line in after.lines() {
+        *counts.entry(line).or_default() -= 1;
+    }
+    let mut added = 0;
+    let mut deleted = 0;
+    for delta in counts.values() {
+        if *delta < 0 {
+            added += (-delta) as u64;
+        } else {
+            deleted += *delta as u64;
+        }
+    }
+    (added, deleted)
 }
 
 pub enum Action {
@@ -108,6 +158,11 @@ pub enum Action {
     },
     LoadExtAgents,
     LoadTrajectory,
+    LoadDesk,
+    LoadDeskFile {
+        pane_id: u64,
+        path: String,
+    },
     LoadBrowser,
     BrowserOpen {
         url: String,
@@ -290,6 +345,16 @@ pub enum Update {
         frame: Option<(u32, u32, Vec<u8>)>,
     },
     BrowserStatus(String),
+    DeskDeliverables(Vec<Deliverable>),
+    DeskFile {
+        pane_id: u64,
+        content: String,
+        truncated: bool,
+    },
+    DeskFileError {
+        pane_id: u64,
+        message: String,
+    },
     TrajectoryExportStarted {
         job_id: Option<String>,
         notice: String,
@@ -517,6 +582,15 @@ pub struct State {
     pub browser_url: TextEdit,
     pub browser_busy: bool,
     pub browser_status: Option<String>,
+    pub desk_open: bool,
+    pub desk_tab: String,
+    pub desk_panes: Vec<DeskPane>,
+    pub desk_solo: Option<u64>,
+    pub desk_next_id: u64,
+    pub desk_deliverables: Option<Vec<Deliverable>>,
+    pub desk_changes: Vec<DeskChange>,
+    pub desk_busy: bool,
+    pub desk_status: Option<String>,
     pub trajectory_open: bool,
     pub trajectory_session: Option<String>,
     pub trajectory_state: Option<TrajectoryState>,
@@ -671,6 +745,15 @@ impl Default for State {
             browser_url: TextEdit::new(""),
             browser_busy: false,
             browser_status: None,
+            desk_open: false,
+            desk_tab: "deliverables".into(),
+            desk_panes: Vec::new(),
+            desk_solo: None,
+            desk_next_id: 1,
+            desk_deliverables: None,
+            desk_changes: Vec::new(),
+            desk_busy: false,
+            desk_status: None,
             trajectory_open: false,
             trajectory_session: None,
             trajectory_state: None,
@@ -1770,6 +1853,228 @@ impl State {
         });
     }
 
+    pub fn toggle_desk(&mut self) {
+        if self.desk_open {
+            self.desk_open = false;
+            self.desk_solo = None;
+            return;
+        }
+        self.desk_open = true;
+        self.desk_tab = "deliverables".into();
+        self.desk_solo = None;
+        if self.desk_deliverables.is_none() && !self.desk_busy {
+            self.refresh_desk();
+        }
+    }
+
+    pub fn close_desk(&mut self) {
+        self.desk_open = false;
+        self.desk_solo = None;
+    }
+
+    pub fn show_desk_tab(&mut self, tab: &str) {
+        self.desk_tab = tab.to_owned();
+        if self.desk_deliverables.is_none() && !self.desk_busy {
+            self.refresh_desk();
+        }
+    }
+
+    pub fn refresh_desk(&mut self) {
+        if self.desk_busy {
+            return;
+        }
+        self.desk_busy = self.dispatch(Action::LoadDesk);
+    }
+
+    fn desk_push(&mut self, pane: DeskPane) -> u64 {
+        let id = pane.id;
+        self.desk_panes.push(pane);
+        self.desk_solo = None;
+        id
+    }
+
+    pub fn desk_open_deliverable(&mut self, path: &str) {
+        let Some(file) = self
+            .desk_deliverables
+            .as_ref()
+            .and_then(|files| files.iter().find(|file| file.path == path))
+            .cloned()
+        else {
+            return;
+        };
+        if file.missing {
+            self.desk_status = Some("This deliverable is missing on disk.".into());
+            return;
+        }
+        if self
+            .desk_panes
+            .iter()
+            .any(|pane| pane.kind == DeskPaneKind::File && pane.path == path)
+        {
+            return;
+        }
+        let title = file
+            .title
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or_else(|| file.name.clone());
+        let id = self.desk_next_id;
+        self.desk_next_id += 1;
+        let dispatched = self.desk_push(DeskPane {
+            id,
+            kind: DeskPaneKind::File,
+            title,
+            path: path.to_owned(),
+            body: String::new(),
+            loading: true,
+            added: 0,
+            deleted: 0,
+        }) != 0
+            && self.dispatch(Action::LoadDeskFile {
+                pane_id: id,
+                path: path.to_owned(),
+            });
+        if !dispatched && let Some(pane) = self.desk_panes.iter_mut().find(|pane| pane.id == id) {
+            pane.loading = false;
+            pane.body = "The gateway worker is unavailable.".into();
+        }
+    }
+
+    pub fn desk_open_change(&mut self, path: &str) {
+        let Some(change) = self
+            .desk_changes
+            .iter()
+            .find(|change| change.path == path)
+            .cloned()
+        else {
+            return;
+        };
+        if self
+            .desk_panes
+            .iter()
+            .any(|pane| pane.kind == DeskPaneKind::Change && pane.path == path)
+        {
+            return;
+        }
+        let body = if change.diff.trim().is_empty() {
+            "No diff was captured for this change.".to_owned()
+        } else {
+            change.diff
+        };
+        let id = self.desk_next_id;
+        self.desk_next_id += 1;
+        self.desk_push(DeskPane {
+            id,
+            kind: DeskPaneKind::Change,
+            title: path.rsplit('/').next().unwrap_or(path).to_owned(),
+            path: path.to_owned(),
+            body,
+            loading: false,
+            added: change.added,
+            deleted: change.deleted,
+        });
+    }
+
+    pub fn desk_open_task(&mut self, session_key: &str, group_id: &str) {
+        let Some(card) = self
+            .boards
+            .as_ref()
+            .and_then(|boards| {
+                boards
+                    .cards
+                    .iter()
+                    .find(|card| card.session_key == session_key && card.group_id == group_id)
+            })
+            .cloned()
+        else {
+            return;
+        };
+        if self
+            .desk_panes
+            .iter()
+            .any(|pane| pane.kind == DeskPaneKind::Task && pane.path == group_id)
+        {
+            return;
+        }
+        let title = if card.title.trim().is_empty() {
+            card.group_id.clone()
+        } else {
+            card.title.clone()
+        };
+        let body = format!(
+            "Status: {}\nCategory: {}\nEvents: {}\nSub-agents: {}\n\n{}\n{}",
+            card.status, card.category, card.events, card.sub_agents, card.title, card.summary
+        );
+        let id = self.desk_next_id;
+        self.desk_next_id += 1;
+        self.desk_push(DeskPane {
+            id,
+            kind: DeskPaneKind::Task,
+            title,
+            path: group_id.to_owned(),
+            body,
+            loading: false,
+            added: 0,
+            deleted: 0,
+        });
+    }
+
+    pub fn desk_close_pane(&mut self, id: u64) {
+        self.desk_panes.retain(|pane| pane.id != id);
+        if self.desk_solo == Some(id) {
+            self.desk_solo = None;
+        }
+    }
+
+    pub fn desk_toggle_solo(&mut self, id: u64) {
+        self.desk_solo = if self.desk_solo == Some(id) {
+            None
+        } else {
+            Some(id)
+        };
+    }
+
+    fn record_change(
+        &mut self,
+        path: &str,
+        kind: &str,
+        added: u64,
+        deleted: u64,
+        diff: Option<&str>,
+    ) {
+        if let Some(existing) = self
+            .desk_changes
+            .iter_mut()
+            .find(|change| change.path == path)
+        {
+            if kind == "delete" {
+                existing.kind = "delete".into();
+            } else if existing.kind != "add" {
+                existing.kind = kind.to_owned();
+            }
+            existing.added += added;
+            existing.deleted += deleted;
+            if let Some(diff) = diff
+                && !diff.is_empty()
+            {
+                if !existing.diff.is_empty() {
+                    existing.diff.push('\n');
+                }
+                existing.diff.push_str(diff);
+            }
+            return;
+        }
+        self.desk_changes.insert(
+            0,
+            DeskChange {
+                path: path.to_owned(),
+                kind: kind.to_owned(),
+                added,
+                deleted,
+                diff: diff.unwrap_or("").to_owned(),
+            },
+        );
+    }
+
     pub fn open_browser(&mut self) {
         self.browser_open = true;
         self.settings_open = false;
@@ -2002,6 +2307,7 @@ impl State {
                 self.trajectory_busy = false;
                 self.trajectory_detail_busy = false;
                 self.browser_busy = false;
+                self.desk_busy = false;
                 self.ask_busy = false;
                 self.error = Some(message);
             }
@@ -2138,6 +2444,30 @@ impl State {
             Update::BrowserStatus(message) => {
                 self.browser_status = Some(message);
                 self.browser_busy = false;
+            }
+            Update::DeskDeliverables(files) => {
+                self.desk_deliverables = Some(files);
+                self.desk_busy = false;
+            }
+            Update::DeskFile {
+                pane_id,
+                content,
+                truncated,
+            } => {
+                if let Some(pane) = self.desk_panes.iter_mut().find(|pane| pane.id == pane_id) {
+                    pane.body = if truncated {
+                        format!("{content}\n\n[truncated]")
+                    } else {
+                        content
+                    };
+                    pane.loading = false;
+                }
+            }
+            Update::DeskFileError { pane_id, message } => {
+                if let Some(pane) = self.desk_panes.iter_mut().find(|pane| pane.id == pane_id) {
+                    pane.body = message;
+                    pane.loading = false;
+                }
             }
             Update::TrajectoryExportStarted { job_id, notice } => {
                 if let Some(id) = job_id {
@@ -2391,6 +2721,12 @@ impl State {
                     self.trajectory_export_status = None;
                     self.trajectory_export_notice = None;
                     self.trajectory_export_busy = false;
+                    self.desk_changes.clear();
+                    self.desk_panes.clear();
+                    self.desk_solo = None;
+                    self.desk_deliverables = None;
+                    self.desk_busy = false;
+                    self.desk_status = None;
                     self.clarify = None;
                     self.clarify_answer = TextEdit::new("");
                     self.clarify_selected.clear();
@@ -2595,8 +2931,47 @@ impl State {
                 self.live = None;
                 self.tools.insert(tool_call_id, name);
             }
-            TurnEvent::ToolDone { tool_call_id } => {
+            TurnEvent::ToolDone {
+                tool_call_id,
+                diff,
+                file_change,
+                file_removed,
+                file_written,
+            } => {
                 self.tools.remove(&tool_call_id);
+                if let Some(change) = file_change {
+                    let (added, deleted) = match &change.before {
+                        Some(before) => line_delta(before, &change.after),
+                        None => (change.after.lines().count() as u64, 0),
+                    };
+                    let kind = if change.before.is_none() {
+                        "add"
+                    } else {
+                        "write"
+                    };
+                    self.record_change(&change.path, kind, added, deleted, diff.as_deref());
+                }
+                if let Some(removed) = file_removed {
+                    for item in removed {
+                        let deleted = item
+                            .before
+                            .as_deref()
+                            .map_or(0, |before| before.lines().count() as u64);
+                        self.record_change(&item.path, "delete", 0, deleted, None);
+                    }
+                }
+                if let Some(written) = file_written {
+                    for item in written {
+                        let kind = if item.created { "add" } else { "write" };
+                        self.record_change(
+                            &item.path,
+                            kind,
+                            item.added.unwrap_or(0),
+                            item.removed.unwrap_or(0),
+                            item.diff.as_deref(),
+                        );
+                    }
+                }
             }
             TurnEvent::Complete {
                 turn_id,
@@ -2662,5 +3037,30 @@ impl State {
             .into(),
         );
         self.composer = TextEdit::new("Show me the session test results.");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_added_and_deleted_lines() {
+        assert_eq!(line_delta("a\nb\n", "b\nc\n"), (1, 1));
+        assert_eq!(line_delta("", "x\ny\n"), (2, 0));
+        assert_eq!(line_delta("same\n", "same\n"), (0, 0));
+    }
+
+    #[test]
+    fn a_change_row_merges_by_path() {
+        let mut state = State::default();
+        state.record_change("/tmp/a.rs", "add", 2, 0, Some("+one\n+two"));
+        state.record_change("/tmp/a.rs", "write", 1, 1, Some("+three"));
+        assert_eq!(state.desk_changes.len(), 1);
+        let change = &state.desk_changes[0];
+        assert_eq!(change.kind, "add");
+        assert_eq!(change.added, 3);
+        assert_eq!(change.deleted, 1);
+        assert!(change.diff.contains("+three"));
     }
 }
