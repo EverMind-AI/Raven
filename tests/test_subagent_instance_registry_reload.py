@@ -1718,3 +1718,103 @@ async def test_restore_dag_node_move_detaches_receipt_nested_fields(tmp_path: Pa
 
     (row,) = [r for r in registry.list_instances("s1") if r.get("kind") == "dag-node"]
     assert (row["agent"], row["selectedRoutes"], row["attemptAgents"]) == ("alpha", ["a"], ["alpha"])
+
+
+@pytest.mark.asyncio
+async def test_move_dag_node_detaches_carried_routes_from_the_old_row(tmp_path: Path) -> None:
+    registry = InstanceRegistry(tmp_path / "reg.json")
+    await registry.upsert_dag_node("s1", "r1", "fix", "alpha", "exception", selected_routes=["a"])
+    records = registry._load()
+    held = records[("s1", "alpha", "r1/fix")]
+
+    await registry.move_dag_node(
+        "s1",
+        run_id="r1",
+        node_id="fix",
+        old_agent="alpha",
+        new_agent="beta",
+        status="running",
+        instance=None,
+        instance_auto=False,
+        attempt_agents=["alpha", "beta"],
+    )
+    held["selectedRoutes"].append("mutated")
+
+    fresh = registry.read_records()[("s1", "beta", "r1/fix")]
+    assert fresh["selectedRoutes"] == ["a"]
+
+
+@pytest.mark.asyncio
+async def test_move_dag_node_run_detaches_nested_fields_from_the_old_row(tmp_path: Path) -> None:
+    registry = InstanceRegistry(tmp_path / "reg.json")
+    await registry.upsert_dag_node(
+        "s1", "r1", "fix", "alpha", "exception", selected_routes=["a"], attempt_agents=["alpha"]
+    )
+    records = registry._load()
+    held = records[("s1", "alpha", "r1/fix")]
+
+    await registry.move_dag_node_run("s1", agent="alpha", node_id="fix", old_run_id="r1", new_run_id="r2")
+    held["selectedRoutes"].append("mutated")
+    held["attemptAgents"].append("mutated")
+
+    fresh = registry.read_records()[("s1", "alpha", "r2/fix")]
+    assert fresh["selectedRoutes"] == ["a"]
+    assert fresh["attemptAgents"] == ["alpha"]
+
+
+@pytest.mark.asyncio
+async def test_link_dag_node_detaches_nested_fields_from_the_existing_row(tmp_path: Path) -> None:
+    path = tmp_path / "reg.json"
+    _write(
+        path,
+        [
+            {
+                **_row("s1", "h1"),
+                "agent": "agent",
+                "status": "running",
+                "selectedRoutes": ["a"],
+                "attemptAgents": ["alpha"],
+            }
+        ],
+    )
+    registry = InstanceRegistry(path)
+    records = registry._load()
+    existing = records[("s1", "agent", "h1")]
+
+    await registry.link_dag_node("s1", "agent", "h1", "r1", "fix")
+    existing["selectedRoutes"].append("mutated")
+    existing["attemptAgents"].append("mutated")
+
+    fresh = registry.read_records()[("s1", "agent", "h1")]
+    assert (fresh["runId"], fresh["nodeId"]) == ("r1", "fix")
+    assert fresh["selectedRoutes"] == ["a"]
+    assert fresh["attemptAgents"] == ["alpha"]
+
+
+@pytest.mark.asyncio
+async def test_unbind_detaches_nested_fields_from_the_existing_row(tmp_path: Path) -> None:
+    path = tmp_path / "reg.json"
+    _write(
+        path,
+        [
+            {
+                **_row("s1", "h1"),
+                "agent": "agent",
+                "agentId": "aid-1",
+                "selectedRoutes": ["a"],
+                "attemptAgents": ["alpha"],
+            }
+        ],
+    )
+    registry = InstanceRegistry(path)
+    records = registry._load()
+    existing = records[("s1", "agent", "h1")]
+
+    assert await registry.unbind("s1", "agent", "h1") is True
+    existing["selectedRoutes"].append("mutated")
+    existing["attemptAgents"].append("mutated")
+
+    fresh = registry.read_records()[("s1", "agent", "h1")]
+    assert fresh["agentId"] is None
+    assert fresh["selectedRoutes"] == ["a"]
+    assert fresh["attemptAgents"] == ["alpha"]

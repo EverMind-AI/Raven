@@ -38,6 +38,7 @@ from raven.agent.subagent.history import SpawnRecord, session_history_root, spaw
 from raven.agent.subagent.instance_state import InstanceState, instance_state_path
 from raven.agent.subagent.instances import (
     RegistryConflictError,
+    _spawn_row_owned_by,
     bounded_write_lock,
     get_registry,
     hold_handle,
@@ -354,18 +355,37 @@ async def _close_cancelled_spawn_status(
     return False
 
 
-async def _close_cancelled_spawn_row(session_key: str | None, agent: str, handle: str) -> bool:
-    """Close the spawn's current row as cancelled after refreshing it under the handle lock.
+def _owns_spawn_pending(
+    prior_entry: dict[str, Any] | None,
+    spawn_pending: dict[str, Any] | None,
+    *,
+    spawn_pending_known: bool,
+) -> bool:
+    """Whether ``prior_entry`` is the pending row this spawn wrote.
 
-    A turn's backend may rewrite its own row while it runs (``commit`` builds a
-    binding-only row and ``unbind`` clears ``agentId``), so the pre-backend
-    snapshot is stale by the time cancellation settles. Re-reading here keeps the
-    compare-and-swap protecting against writers that land after this read.
+    A direct ``_run_subagent_inner`` call without a ``spawn()`` snapshot keeps
+    the historical pending check; a spawn that recorded its own pending write
+    owns only the row equal to that snapshot.
+    """
+    if prior_entry is None or prior_entry.get("status") != "pending":
+        return False
+    if not spawn_pending_known:
+        return True
+    return spawn_pending is not None and prior_entry == spawn_pending
+
+
+async def _close_cancelled_spawn_row(session_key: str | None, agent: str, handle: str, owned: dict[str, Any]) -> bool:
+    """Close the spawn's current row as cancelled while it still belongs to this turn.
+
+    The caller must hold the handle lock across this call. ``owned`` is the row
+    this turn wrote (pending or running); the current row must equal it or be a
+    binding/unbind rewrite of it, so another turn's row -- including a DAG
+    node's status-less binding row -- is never closed.
     """
     if not session_key:
         return False
     entry, _interrupted = await _read_spawn_entry_settled(session_key, agent, handle)
-    if entry is None:
+    if entry is None or not _spawn_row_owned_by(entry, owned):
         return False
     return await _close_cancelled_spawn_status(session_key, agent, handle, entry)
 
@@ -563,6 +583,10 @@ class SubagentManager:
         # the run: such a run never opened a ``subagent.run``, so its report
         # links back to the dispatch instead.
         self._unstarted: dict[str, tuple[str, str, dict[str, Any], tuple[str, str] | None]] = {}
+        # The pending row each spawned task wrote, keyed by task id; ``None``
+        # when the pending write did not land. A cancelled spawn closes only
+        # this row (or its binding/unbind rewrite), never another turn's.
+        self._spawn_pending_rows: dict[str, dict[str, Any] | None] = {}
         # (session_key, agent, handle) -> {task_id, ...}, for one-instance
         # cancellation (a stop button) without touching the rest of the
         # session's spawns. A set, not a single id: the main agent can spawn
@@ -1270,7 +1294,8 @@ class SubagentManager:
         # (or a sandbox VM still booting) would otherwise have no registry row
         # at all until it starts running, making it invisible and unstoppable
         # from the UI for however long it waits.
-        await _write_spawn_status(session_key, agent, handle, "pending")
+        pending_receipt: list[dict[str, Any]] = []
+        await _write_spawn_status(session_key, agent, handle, "pending", receipt=pending_receipt)
         self._emit_status(origin, task_id, display_summary, "pending")
 
         # The binding of the turn that asked for this spawn, snapshotted here
@@ -1302,6 +1327,7 @@ class SubagentManager:
             return _SHUTDOWN_REFUSAL
 
         dispatched_by = trace.dispatch_link()
+        self._spawn_pending_rows[task_id] = pending_receipt[0] if pending_receipt else None
         # The last thing done to the task before it leaves. `origin` already
         # holds the undecorated wording, so the announcement quotes what was
         # asked rather than this line as well.
@@ -1988,6 +2014,8 @@ class SubagentManager:
             if not dispatched:
                 self._emit_status(origin, task_id, task_summary, "failed", ended_at=int(time.time() * 1000))
             await self._announce_result(task_id, task_summary, task, error_msg, origin, "error", dispatch_link=link)
+        finally:
+            self._spawn_pending_rows.pop(task_id, None)
 
     def _home_volume(self, mount_root: Path) -> tuple[tuple[str, str, str], ...]:
         """Mount agent home into the sub-agent's VM unless the run's own mount covers it.
@@ -2139,8 +2167,11 @@ class SubagentManager:
         # instance so the conversation view can: a spawned call is a turn of
         # the same instance a direct chat talks to, and watching it there is
         # the same question.
+        spawn_pending_known = task_id in self._spawn_pending_rows
+        spawn_pending = self._spawn_pending_rows.get(task_id)
         cancelled = False
         skip_cancelled_row = False
+        owned_entry: dict[str, Any] | None = None
         completed_receipt: list[dict[str, Any]] = []
         completed_emitted = False
         completed_recorded = False
@@ -2202,8 +2233,11 @@ class SubagentManager:
                             # cancelled; a resumed or rewritten row, a missing
                             # one, or an unreadable one is left as it is.
                             skip_cancelled_row = True
-                            if prior_entry is not None and prior_entry.get("status") == "pending":
-                                await _close_cancelled_spawn_row(session_key, agent, handle)
+                            if (
+                                _owns_spawn_pending(prior_entry, spawn_pending, spawn_pending_known=spawn_pending_known)
+                                and prior_entry is not None
+                            ):
+                                await _close_cancelled_spawn_row(session_key, agent, handle, prior_entry)
                             raise interrupted
                     else:
                         prior_entry = None
@@ -2220,11 +2254,16 @@ class SubagentManager:
                         )
                         # A pending row this spawn wrote must close as cancelled;
                         # restoring it would leave it reading as interrupted.
-                        prior_pending = prior_entry is not None and prior_entry.get("status") == "pending"
+                        prior_pending = _owns_spawn_pending(
+                            prior_entry, spawn_pending, spawn_pending_known=spawn_pending_known
+                        )
                         skip_cancelled_row = True
                         if prior_pending and settled in ("restored", "failed"):
-                            await _close_cancelled_spawn_row(session_key, agent, handle)
+                            owned_after = prior_entry if settled == "restored" else after_entry
+                            if owned_after is not None:
+                                await _close_cancelled_spawn_row(session_key, agent, handle, owned_after)
                         raise
+                    owned_entry = after_receipt[0] if after_receipt else prior_entry
                     self._emit_status(
                         origin, task_id, task_summary, "running", call_id=call_id, started_at=int(time.time() * 1000)
                     )
@@ -2286,7 +2325,8 @@ class SubagentManager:
                         left_on_machine = remote_runs.was_left(task_id)
                         if not left_on_machine:
                             skip_cancelled_row = True
-                            await _close_cancelled_spawn_row(session_key, agent, handle)
+                            if owned_entry is not None:
+                                await _close_cancelled_spawn_row(session_key, agent, handle, owned_entry)
                         raise
                 if (failure := llm_error_reply(final_result)) is not None:
                     # A child engine ends its turn normally on a failed model
@@ -2366,7 +2406,18 @@ class SubagentManager:
                     raise
                 if not skip_cancelled_row and session_key:
                     async with hold_handle(session_key, agent, handle):
-                        await _close_cancelled_spawn_row(session_key, agent, handle)
+                        owned = owned_entry
+                        if owned is None:
+                            if spawn_pending_known:
+                                owned = spawn_pending
+                            else:
+                                pending_entry, _interrupted = await _read_spawn_entry_settled(
+                                    session_key, agent, handle
+                                )
+                                if pending_entry is not None and pending_entry.get("status") == "pending":
+                                    owned = pending_entry
+                        if owned is not None:
+                            await _close_cancelled_spawn_row(session_key, agent, handle, owned)
                 self._emit_status(
                     origin, task_id, task_summary, "cancelled", call_id=call_id, ended_at=int(time.time() * 1000)
                 )
@@ -2742,6 +2793,7 @@ Result:
         report, only the ``pending`` row and status ``spawn`` wrote; this is
         what turns both into ``cancelled`` and tells the parent.
         """
+        self._spawn_pending_rows.pop(task_id, None)
         await _write_spawn_status(
             origin.get("session_key"),
             origin.get("agent") or GENERIC_AGENT,

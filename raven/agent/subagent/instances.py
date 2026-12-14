@@ -146,12 +146,52 @@ def _carried_outcome(
 def _spawn_row_closable(row: dict[str, Any]) -> bool:
     """Whether a spawn row is still open enough for a cancellation to close it.
 
-    ``_bind`` rebuilds a row as a binding alone (no ``status``) during its turn,
-    so a status-less cli/acp binding row stays closable and keeps its binding.
+    A status-less cli/acp binding row stays closable and keeps its binding;
+    ``_bind``, ``link_dag_node`` and remote pick-up ``bind_if_absent`` all
+    produce such rows. This checks the row shape only: the caller's ``expected``
+    snapshot and ownership guard decide whether the row is the turn's own.
     """
     if row.get("status") in ("pending", "running"):
         return True
     return "status" not in row and row.get("kind") in ("cli", "acp")
+
+
+def _spawn_row_owned_by(current: dict[str, Any], owned: dict[str, Any]) -> bool:
+    """Whether ``current`` is this turn's ``owned`` row or a rewrite of it.
+
+    ``_bind`` replaces a running row with a status-less binding row and
+    ``unbind`` clears its ``agentId``; either rewrite belongs to the turn that
+    wrote ``owned``. A pending row's only owned state is the row itself, so a
+    binding row another writer derived from it is not accepted.
+    """
+    if current == owned:
+        return True
+    if owned.get("status") != "running":
+        return False
+    if "status" not in current and current.get("kind") in ("cli", "acp"):
+        if "agentId" not in current:
+            return False
+        for field in ("sessionKey", "agent", "handle", "createdAtMs", "runId", "nodeId"):
+            if current.get(field) != owned.get(field):
+                return False
+        allowed = {
+            "kind",
+            "sessionKey",
+            "agent",
+            "handle",
+            "agentId",
+            "createdAtMs",
+            "updatedAtMs",
+            "runId",
+            "nodeId",
+        }
+        return set(current) <= allowed
+    if current.get("status") == "running" and current.get("agentId") is None and owned.get("agentId") is not None:
+        stripped_current = {key: value for key, value in current.items() if key != "updatedAtMs"}
+        stripped_owned = {key: value for key, value in owned.items() if key != "updatedAtMs"}
+        stripped_owned["agentId"] = None
+        return stripped_current == stripped_owned
+    return False
 
 
 class InstanceRegistry:
