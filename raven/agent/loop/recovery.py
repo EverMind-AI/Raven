@@ -417,15 +417,17 @@ def reply_kind(
 ) -> ReplyKind:
     """What a reply that carries no tool call is, by the first of these rules it meets.
 
-    ``visible`` is ``response.content`` once think blocks are out. A stream cut is named first: its
-    text is the start of a reply the model may have been going on past, never a whole one, so it is
-    not read as a marker. A refusal is named before text because the text is the model's explanation
-    of it, and thinking before a cut because a reply that thought and was cut is thinking-only:
-    TRUNCATED is a cut with no reasoning behind it, or one at the context window, which is a cut
-    whatever it thought, since re-feeding the thought or thinking less sends the same full window
-    back. ``reply_awaited`` is a turn whose caller waits on its text, where a marker is text like any
-    other. ``silence_taught`` says the turn's prompt taught the marker, which with ``origin`` picks
-    the rule a marker is read by (``is_silence``).
+    ``visible`` is ``response.content`` once think blocks are out. A looped finish is named first: its
+    stream was stopped on a repeating thought and the thought dropped, so the inline text left in
+    the content is not read as an answer. A stream cut is named next: its text is the start of a
+    reply the model may have been going on past, never a whole one, so it is not read as a marker.
+    A refusal is named before text because the text is the model's explanation of it, and thinking
+    before a cut because a reply that thought and was cut is thinking-only: TRUNCATED is a cut with
+    no reasoning behind it, or one at the context window, which is a cut whatever it thought, since
+    re-feeding the thought or thinking less sends the same full window back. ``reply_awaited`` is a
+    turn whose caller waits on its text, where a marker is text like any other. ``silence_taught``
+    says the turn's prompt taught the marker, which with ``origin`` picks the rule a marker is read
+    by (``is_silence``).
     """
     # The loop stop's finish is this module's verdict on the thought, not the
     # model's: an inline loop leaves its unpaired ``<think>`` text in the

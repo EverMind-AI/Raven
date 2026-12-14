@@ -1792,7 +1792,7 @@ async def test_a_looping_thought_is_dropped_and_the_step_asked_again_with_a_note
     )
 
     assert final == "the answer" and outcome.status == "completed"
-    assert next(looping._chunks, None) is not None, "the looping stream was read to its end"
+    assert next(looping._chunks, None) is not None, "the looping stream was stopped before its end"
     assert len(calls) == 2
     placeholder, note = calls[1]["messages"][-2:]
     assert (placeholder["role"], placeholder["content"]) == ("assistant", "(empty)")
@@ -1820,7 +1820,7 @@ async def test_an_inline_looping_thought_is_dropped_and_the_step_asked_again_wit
     )
 
     assert final == "the answer" and outcome.status == "completed"
-    assert next(looping._chunks, None) is not None, "the looping stream was read to its end"
+    assert next(looping._chunks, None) is not None, "the looping stream was stopped before its end"
     assert len(calls) == 2
     placeholder, note = calls[1]["messages"][-2:]
     assert (placeholder["role"], placeholder["content"]) == ("assistant", "(empty)")
