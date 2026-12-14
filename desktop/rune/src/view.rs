@@ -8,10 +8,10 @@ use rune_kit::{Kit, Markdown};
 
 use crate::app::{Action, Connection, Role, SettingsTab, State, Theme};
 use crate::protocol::{
-    Approval, ChannelRow, CronJob, DagRunRow, DagSnapshotNode, Decision, ExtAgentRow,
-    KnowledgeBase, KnowledgeDocument, KnowledgeHit, MemoryItem, ProviderModels, SearchHit, Session,
-    SkillInfo, SubagentCall, SubagentMessage, TaskBoardCard, TrajectoryBlockDescriptor,
-    TrajectoryEntry, UsageModel, UsageTotals,
+    Approval, ChannelRow, ClarifyRequest, ConfirmRequest, CredentialRequest, CronJob, DagRunRow,
+    DagSnapshotNode, Decision, ExtAgentRow, KnowledgeBase, KnowledgeDocument, KnowledgeHit,
+    MemoryItem, ProviderModels, SearchHit, Session, SkillInfo, SubagentCall, SubagentMessage,
+    TaskBoardCard, TrajectoryBlockDescriptor, TrajectoryEntry, UsageModel, UsageTotals,
 };
 
 const BASE: &str = "#1a1713";
@@ -639,6 +639,191 @@ fn approval(state: &State, pending: &Approval) -> El {
         )
 }
 
+fn confirm_card(state: &State, request: &ConfirmRequest) -> El {
+    col()
+        .key("confirm-card")
+        .w_full()
+        .padding(12.0)
+        .gap(8.0)
+        .radius(9.0)
+        .fill(color(WASH))
+        .border_sides([1.0; 4], color("#71542b"))
+        .child(label("Confirmation required", 13.0, 650.0, GOLD))
+        .child(label(request.prompt.as_str(), 13.0, 500.0, TEXT).wrap_anywhere())
+        .child(
+            row()
+                .w_full()
+                .justify_end()
+                .gap(8.0)
+                .child(button(
+                    "confirm-cancel",
+                    "Cancel",
+                    false,
+                    !state.ask_busy,
+                    |s: &mut State| s.answer_confirm(false),
+                ))
+                .child(button(
+                    "confirm-ok",
+                    "Confirm",
+                    true,
+                    !state.ask_busy,
+                    |s: &mut State| s.answer_confirm(true),
+                )),
+        )
+}
+
+fn clarify_card(state: &State, request: &ClarifyRequest) -> El {
+    let mut card = col()
+        .key("clarify-card")
+        .w_full()
+        .padding(12.0)
+        .gap(8.0)
+        .radius(9.0)
+        .fill(color(WASH))
+        .border_sides([1.0; 4], color("#71542b"))
+        .child(label("Question", 13.0, 650.0, GOLD));
+    if !request.header.is_empty() {
+        card = card.child(label(request.header.as_str(), 13.0, 600.0, TEXT).wrap_anywhere());
+    }
+    if request.total > 1 {
+        card = card.child(label(
+            format!("Question {} of {}", request.index + 1, request.total),
+            11.5,
+            500.0,
+            MUTED,
+        ));
+    }
+    card = card.child(label(request.question.as_str(), 13.0, 500.0, TEXT).wrap_anywhere());
+    if !request.choices.is_empty() {
+        let mut choices = col().w_full().gap(6.0);
+        for (index, choice) in request.choices.iter().enumerate() {
+            let value = choice.clone();
+            let picked = state
+                .clarify_selected
+                .iter()
+                .any(|selected| selected == choice);
+            choices = choices.child(
+                button(
+                    &format!("clarify-choice-{index}"),
+                    choice,
+                    picked,
+                    !state.ask_busy,
+                    move |s: &mut State| s.toggle_clarify_choice(&value),
+                )
+                .w_full(),
+            );
+        }
+        card = card.child(choices);
+    }
+    let mut answer = text_input(&state.clarify_answer, TextStyle::new(13.0, 450.0).lh(19.0))
+        .key("clarify-answer")
+        .label("Answer")
+        .w_full()
+        .h(34.0)
+        .px(9.0)
+        .color(color(TEXT))
+        .placeholder(
+            if request.choices.is_empty() {
+                "Type an answer"
+            } else {
+                "Add your own answer"
+            },
+            color(MUTED),
+        )
+        .on_edit(|s: &mut State| &mut s.clarify_answer)
+        .on_submit(|s: &mut State, _| s.submit_clarify());
+    if state.ask_busy {
+        answer = answer.disabled(true);
+    }
+    card = card
+        .child(
+            col()
+                .w_full()
+                .radius(6.0)
+                .fill(color(BASE))
+                .border_sides([1.0; 4], color(RULE))
+                .child(answer),
+        )
+        .child(row().w_full().justify_end().child(button(
+            "clarify-submit",
+            if request.multi_select {
+                "Submit answers"
+            } else {
+                "Answer"
+            },
+            true,
+            !state.ask_busy,
+            State::submit_clarify,
+        )));
+    card
+}
+
+fn credential_card(state: &State, request: &CredentialRequest) -> El {
+    let mut input = text_input(
+        &state.credential_value,
+        TextStyle::new(13.0, 450.0).lh(19.0),
+    )
+    .key("credential-value")
+    .label(request.label.clone())
+    .secure()
+    .w_full()
+    .h(34.0)
+    .px(9.0)
+    .color(color(TEXT))
+    .placeholder("Paste the credential", color(MUTED))
+    .on_edit(|s: &mut State| &mut s.credential_value)
+    .on_submit(|s: &mut State, _| s.submit_credential());
+    if state.ask_busy {
+        input = input.disabled(true);
+    }
+    let mut card = col()
+        .key("credential-card")
+        .w_full()
+        .padding(12.0)
+        .gap(8.0)
+        .radius(9.0)
+        .fill(color(WASH))
+        .border_sides([1.0; 4], color("#71542b"))
+        .child(label("Credential needed", 13.0, 650.0, GOLD))
+        .child(label(request.label.as_str(), 13.0, 600.0, TEXT).wrap_anywhere());
+    if !request.note.is_empty() {
+        card = card.child(label(request.note.as_str(), 12.5, 500.0, MUTED).wrap_anywhere());
+    }
+    if request.replaces {
+        card = card.child(label("This replaces the stored value.", 11.5, 500.0, MUTED));
+    }
+    card = card
+        .child(
+            col()
+                .w_full()
+                .radius(6.0)
+                .fill(color(BASE))
+                .border_sides([1.0; 4], color(RULE))
+                .child(input),
+        )
+        .child(
+            row()
+                .w_full()
+                .justify_end()
+                .gap(8.0)
+                .child(button(
+                    "credential-skip",
+                    "Skip",
+                    false,
+                    !state.ask_busy,
+                    State::skip_credential,
+                ))
+                .child(button(
+                    "credential-save",
+                    "Save",
+                    true,
+                    !state.ask_busy,
+                    State::submit_credential,
+                )),
+        );
+    card
+}
+
 fn composer(state: &State) -> El {
     let mut footer = col()
         .key("composer-area")
@@ -649,6 +834,33 @@ fn composer(state: &State) -> El {
         .gap(9.0);
     if let Some(message) = &state.error {
         footer = footer.child(label(message, 13.0, 500.0, ERROR).wrap_anywhere());
+    }
+    let mut asks = col().w_full().gap(9.0);
+    let mut has_asks = false;
+    if let Some(request) = &state.confirm {
+        asks = asks.child(confirm_card(state, request));
+        has_asks = true;
+    }
+    if let Some(request) = &state.clarify {
+        asks = asks.child(clarify_card(state, request));
+        has_asks = true;
+    }
+    if let Some(request) = &state.credential {
+        asks = asks.child(credential_card(state, request));
+        has_asks = true;
+    }
+    if let Some(message) = &state.ask_error {
+        asks = asks.child(label(message, 12.5, 500.0, ERROR).wrap_anywhere());
+        has_asks = true;
+    }
+    if has_asks {
+        footer = footer.child(
+            col()
+                .w_full()
+                .max_h(360.0)
+                .scroll(ScrollSpec::default())
+                .child(asks),
+        );
     }
     if let Some(pending) = state.approvals.values().next() {
         footer = footer.child(approval(state, pending));
