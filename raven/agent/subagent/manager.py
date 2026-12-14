@@ -2120,7 +2120,10 @@ class SubagentManager:
                         settled = await _settle_cancelled_spawn_status(
                             session_key, agent, handle, prior_entry, after_entry
                         )
-                        skip_cancelled_row = settled in ("restored", "conflict")
+                        # A pending row this spawn wrote must close as cancelled;
+                        # restoring it would leave it reading as interrupted.
+                        prior_pending = prior_entry is not None and prior_entry.get("status") == "pending"
+                        skip_cancelled_row = settled == "conflict" or (settled == "restored" and not prior_pending)
                         raise
                     self._emit_status(
                         origin, task_id, task_summary, "running", call_id=call_id, started_at=int(time.time() * 1000)

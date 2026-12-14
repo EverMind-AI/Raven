@@ -7908,6 +7908,69 @@ async def test_a_spawn_cancelled_while_its_running_row_flushes_restores_the_prio
     assert registry.spawn_entry("s1", GENERIC_AGENT, "h1") == before
 
 
+async def test_a_spawn_cancelled_while_its_running_row_flushes_marks_a_pending_row_cancelled(tmp_path, monkeypatch):
+    """spawn() writes a pending row before the task exists. Cancelling the task while
+    the running status is being flushed must close that row as cancelled rather than
+    restoring it to pending, which later reads as interrupted."""
+    import threading
+
+    from raven.agent.subagent import instances as instances_mod
+    from raven.agent.subagent.instances import InstanceRegistry
+    from raven.config.agent_names import GENERIC_AGENT
+
+    registry = InstanceRegistry(tmp_path / "registry.json")
+    monkeypatch.setattr(manager_mod, "get_registry", lambda: registry)
+    monkeypatch.setattr(instances_mod, "_registry", registry)
+    mgr = _stub_mgr(monkeypatch)
+    backend = _CountingBackend()
+    monkeypatch.setattr(mgr, "_resolve_backend", lambda agent: backend)
+    monkeypatch.setattr(mgr, "session_dir_for", lambda key: tmp_path / "sess")
+    await registry.upsert_spawn("s1", GENERIC_AGENT, "h1", "pending")
+
+    entered, release = threading.Event(), threading.Event()
+    real_flush = registry._flush
+    armed = False
+
+    def held_flush() -> None:
+        nonlocal armed
+        if armed:
+            armed = False
+            entered.set()
+            assert release.wait(5.0)
+        real_flush()
+
+    monkeypatch.setattr(registry, "_flush", held_flush)
+    real_upsert = registry.upsert_spawn
+
+    async def arming_upsert(*a, **k):
+        nonlocal armed
+        armed = True
+        await real_upsert(*a, **k)
+
+    monkeypatch.setattr(registry, "upsert_spawn", arming_upsert)
+    origin = {
+        "session_key": "s1",
+        "agent": GENERIC_AGENT,
+        "handle": "h1",
+        "instance": "h1",
+        "channel": "tui",
+        "chat_id": "c",
+    }
+    task = asyncio.create_task(
+        SubagentManager._run_subagent_inner(mgr, "t1", "do it", "do", origin, None, mgr.provider, mgr.model)
+    )
+    assert await asyncio.to_thread(entered.wait, 5.0)
+    task.cancel()
+    await asyncio.sleep(0.05)
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 10)
+
+    assert backend.runs == 0
+    row = registry.spawn_entry("s1", GENERIC_AGENT, "h1")
+    assert row is not None and row["status"] == "cancelled"
+
+
 @pytest.mark.parametrize("pending", [True, False], ids=["pending-row", "no-row"])
 async def test_a_spawn_cancelled_during_its_pending_read_closes_only_an_existing_row(tmp_path, monkeypatch, pending):
     """spawn() writes a pending row before the task exists. Cancelling the task at its

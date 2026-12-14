@@ -786,8 +786,9 @@ def test_a_shared_registry_serializes_contention_from_other_event_loops(
     results: list[str | None] = []
     errors: list[Exception] = []
     started = [threading.Event(), threading.Event()]
+    finished = [threading.Event(), threading.Event()]
 
-    def run_lookup(timeout: float, mark: threading.Event | None = None) -> None:
+    def run_lookup(timeout: float, mark: threading.Event | None = None, done: threading.Event | None = None) -> None:
         async def main() -> str | None:
             lookup = asyncio.create_task(registry.lookup("s1", "Raven-Research", "h"))
             if mark is not None:
@@ -799,17 +800,24 @@ def test_a_shared_registry_serializes_contention_from_other_event_loops(
             results.append(asyncio.run(main()))
         except Exception as exc:  # noqa: BLE001 - recorded for the assertion
             errors.append(exc)
+        finally:
+            if done is not None:
+                done.set()
 
     holder = threading.Thread(target=run_lookup, args=(5.0,))
     holder.start()
     contenders: list[threading.Thread] = []
     try:
         assert entered.wait(2.0)
-        contenders = [threading.Thread(target=run_lookup, args=(3.0, started[i])) for i in range(len(started))]
+        contenders = [
+            threading.Thread(target=run_lookup, args=(3.0, started[i], finished[i])) for i in range(len(started))
+        ]
         for thread in contenders:
             thread.start()
         for mark in started:
             assert mark.wait(2.0)
+        for done in finished:
+            assert not done.wait(0.5), "a contender finished while the first lookup still held the registry lock"
     finally:
         release.set()
         holder.join(5.0)
