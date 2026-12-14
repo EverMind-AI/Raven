@@ -1957,10 +1957,12 @@ async def test_a_spawn_queued_behind_a_direct_chat_stays_pending_and_leaves_the_
     manager.set_submit(lambda req: None)
 
     direct = asyncio.create_task(manager.chat(session_key="s1", agent="raven", handle="notes", text="hold"))
-    for _ in range(200):
-        if manager.live_direct_turns("s1"):
-            break
-        await asyncio.sleep(0.01)
+
+    async def _both_live() -> None:
+        while not (manager.live_direct_turns("s1") and activity.live_instance("s1", "raven", "notes")):
+            await asyncio.sleep(0.01)
+
+    await asyncio.wait_for(_both_live(), timeout=5)
     live = manager.live_direct_turns("s1")
     assert [(a, h) for a, h, _ in live] == [(GENERIC_AGENT, "notes")]
     answering = activity.live_instance("s1", "raven", "notes")

@@ -1105,6 +1105,8 @@ async def _replannable_tool(
     hand over: the run reconciled with this tool's own liveness, while the index
     still reads the run as being written.
     """
+    import asyncio
+
     from raven.agent.subagent.dag_resume import read_run_reconciled
     from raven.agent.subagent.dag_tool import SubAgentDagTool
     from raven.agent.subagent.dag_verdict import Verdict
@@ -1134,7 +1136,18 @@ async def _replannable_tool(
     await _wait_until(
         lambda: tool._desks[run_id].is_open("a") and tool._run_contexts[run_id].state.status.get("b") == "completed"
     )
-    live = await read_run_reconciled(tool, run_id, None, live_runs=lambda: set(tool.active_run_ids()))
+
+    def _live_runs() -> set[str]:
+        return set(tool.active_run_ids())
+
+    async def _b_completed() -> dict:
+        while True:
+            read = await read_run_reconciled(tool, run_id, None, live_runs=_live_runs)
+            if any(entry["node"] == "b" and entry["status"] == "completed" for entry in read["files"]):
+                return read
+            await asyncio.sleep(0.01)
+
+    live = await asyncio.wait_for(_b_completed(), timeout=10)
     return tool, run_id, live
 
 
