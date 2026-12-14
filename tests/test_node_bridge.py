@@ -441,8 +441,9 @@ async def test_the_bridge_reads_only_its_stream_s_frames_off_the_daemon_and_leav
     out = _Out()
     for name, handler, want in (("a", answering, 0), ("b", silent, 1), ("c", refusing, 1)):
         root = tmp_path / name
-        server.own_dir(root / server.RUN_DIR)
-        daemon = await asyncio.start_unix_server(handler, path=str(server.socket_path(root)))
+        sock = server.socket_path(root)
+        server.own_dir(sock.parent)
+        daemon = await asyncio.start_unix_server(handler, path=str(sock))
         try:
             assert await asyncio.wait_for(_carry(root, asyncio.StreamReader(), out), timeout=15) == want
         finally:
