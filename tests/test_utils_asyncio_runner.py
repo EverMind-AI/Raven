@@ -681,40 +681,38 @@ def test_a_handler_installed_during_the_run_is_chained_by_the_sweep() -> None:
     records: list[str] = []
     sink_id = logger.add(lambda m: records.append(m.record["message"]), level="ERROR")
     original_hook = sys.excepthook
-    captured_loop: asyncio.AbstractEventLoop | None = None
-    captured_late: object = None
-
-    async def main() -> str:
-        nonlocal captured_loop, captured_late
-        loop = asyncio.get_running_loop()
-        captured_loop = loop
-        server.install_crash_handlers()
-        captured_late = loop.get_exception_handler()
-
-        async def deaf() -> None:
-            while True:
-                try:
-                    await asyncio.Event().wait()
-                except asyncio.CancelledError:
-                    continue
-
-        loop.create_task(deaf())
-        await asyncio.sleep(0)
-        return "done"
-
+    loop = asyncio.new_event_loop()
     try:
-        assert asyncio_runner.run(main(), sweep_timeout=0.05) == "done"
-        assert captured_loop is not None
-        loop = captured_loop
+        loop.set_exception_handler(
+            functools.partial(asyncio_runner._runtime_exception_handler, previous=None)
+        )
+
+        async def main() -> None:
+            server.install_crash_handlers()
+
+            async def deaf() -> None:
+                while True:
+                    try:
+                        await asyncio.Event().wait()
+                    except asyncio.CancelledError:
+                        continue
+
+            loop.create_task(deaf())
+            await asyncio.sleep(0)
+
+        loop.run_until_complete(main())
+        late = loop.get_exception_handler()
+        asyncio_runner._sweep(loop, timeout=0.05)
         handler = loop.get_exception_handler()
         assert isinstance(handler, functools.partial)
         assert handler.func is asyncio_runner._drop_destroyed_pending
-        assert handler.keywords["previous"] is captured_late
-        handler(loop, {"message": "Task was destroyed but it is pending!"})
-        handler(loop, {"message": "late handler error", "exception": RuntimeError("boom")})
+        assert handler.keywords["previous"] is late
+        loop.call_exception_handler({"message": "Task was destroyed but it is pending!"})
+        loop.call_exception_handler({"message": "late handler error", "exception": RuntimeError("boom")})
         assert not any("Task was destroyed" in line for line in records)
         assert any("late handler error" in line for line in records)
     finally:
+        loop.close()
         sys.excepthook = original_hook
         logger.remove(sink_id)
 
