@@ -171,6 +171,27 @@ def test_a_close_before_the_fetch_iteration_does_not_leave_a_fetch_behind():
     assert _offered(obs, metadata) == ["write_file"]
 
 
+def test_a_reserve_close_drops_a_pending_fetch():
+    """The other close transition must clear the flag too, not only the iteration deadline."""
+    from research_flow.support.evidence_round import EvidenceRound
+
+    rounds = EvidenceRound(searches=1)
+    obs = BudgetNoteObserver(
+        max_iterations=60, context_window_tokens=100_000, reserve_tokens=30_000, evidence_round=rounds
+    )
+    metadata: dict = {}
+    rounds.open()
+    rounds.consume()
+    assert rounds.fetch_pending is True
+
+    note = _held(obs, 75_000, ["page"], metadata)
+
+    assert "nearly full" in note
+    assert metadata["budget_note"]["full"] is True
+    assert rounds.fetch_pending is False
+    assert _offered(obs, metadata) == ["write_file"]
+
+
 def _held(obs: BudgetNoteObserver, prompt_tokens: int, results: list[str], metadata: dict) -> str:
     messages = [{"role": "assistant", "content": "", "tool_calls": []}]
     messages += [{"role": "tool", "name": "web_fetch", "content": body} for body in results]
