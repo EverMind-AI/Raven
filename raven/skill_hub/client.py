@@ -323,9 +323,9 @@ class SkillHubClient:
     def _is_usable_cache_dir(cls, dest: Path) -> bool:
         """Whether an already-published directory can serve an install.
 
-        Only ``complete`` was written after this release extracted the whole
-        archive, so it is trusted as is. A ``legacy`` stamp, or no stamp at
-        all, comes from a pre-marker bundle whose completeness was inferred
+        Only the ``complete`` stamp is written after this release extracts the
+        whole archive, so it is trusted as is. A ``legacy`` stamp, or no stamp
+        at all, comes from a pre-marker bundle whose completeness was inferred
         from a readable ``SKILL.md`` alone; that check runs again on every use
         instead of being trusted forever. It still cannot tell a fully
         unpacked legacy bundle from one that crashed after writing
@@ -357,7 +357,7 @@ class SkillHubClient:
     def _sweep_stale_staging(self) -> None:
         """Remove staging trees a crashed install left behind.
 
-        The registry already hides ``.staging-*`` dirs, so an abandoned tree
+        The registry already ignores a staging bundle, so an abandoned tree
         only occupies disk. Only trees older than ``_STAGING_STALE_AFTER_S``
         are removed, which keeps a tree another process is still extracting.
         A locked tree is left for a later pass.
