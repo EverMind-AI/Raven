@@ -186,6 +186,95 @@ pub struct ToolUsage {
 }
 
 #[derive(Clone, Deserialize)]
+pub struct TrajectoryEntry {
+    pub entry_id: String,
+    #[serde(default)]
+    pub revision: u64,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub span_name: String,
+    #[serde(default)]
+    pub slot: String,
+    #[serde(default)]
+    pub turn_number: Option<u64>,
+    #[serde(default)]
+    pub origin: String,
+    #[serde(default)]
+    pub event_time: String,
+    #[serde(default)]
+    pub operation_status: String,
+    #[serde(default)]
+    pub failure_entry: bool,
+}
+
+#[derive(Clone, Default, Deserialize)]
+pub struct TrajectoryIndexState {
+    #[serde(default)]
+    pub phase: String,
+    #[serde(default)]
+    pub failure: Option<String>,
+}
+
+#[derive(Clone, Default, Deserialize)]
+pub struct TrajectoryList {
+    #[serde(default)]
+    pub entries: Vec<TrajectoryEntry>,
+    #[serde(default)]
+    pub next_cursor: Option<String>,
+    #[serde(default)]
+    pub index_state: TrajectoryIndexState,
+}
+
+#[derive(Clone, Default, Deserialize)]
+pub struct TrajectoryState {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub recording_enabled: bool,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct TrajectoryBlockDescriptor {
+    pub id: String,
+    #[serde(default)]
+    pub renderer: String,
+    #[serde(default)]
+    pub availability: String,
+    #[serde(default)]
+    pub preview: Option<Value>,
+    #[serde(default)]
+    pub total_items: Option<u64>,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct TrajectoryDetail {
+    pub entry_id: String,
+    #[serde(default)]
+    pub entry_revision: u64,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub span_name: String,
+    #[serde(default)]
+    pub slot: String,
+    #[serde(default)]
+    pub operation_status: String,
+    #[serde(default)]
+    pub failure_entry: bool,
+    #[serde(default)]
+    pub integrity: Vec<String>,
+    #[serde(default)]
+    pub notes: Vec<String>,
+    #[serde(default)]
+    pub blocks: Vec<TrajectoryBlockDescriptor>,
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+#[derive(Clone, Deserialize)]
 pub struct ExtAgentRow {
     pub name: String,
     #[serde(default)]

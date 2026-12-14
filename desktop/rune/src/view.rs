@@ -10,7 +10,8 @@ use crate::app::{Action, Connection, Role, SettingsTab, State, Theme};
 use crate::protocol::{
     Approval, CronJob, DagRunRow, DagSnapshotNode, Decision, ExtAgentRow, KnowledgeBase,
     KnowledgeDocument, KnowledgeHit, MemoryItem, ProviderModels, SearchHit, Session, SkillInfo,
-    SubagentCall, SubagentMessage, TaskBoardCard, UsageModel, UsageTotals,
+    SubagentCall, SubagentMessage, TaskBoardCard, TrajectoryBlockDescriptor, TrajectoryEntry,
+    UsageModel, UsageTotals,
 };
 
 const BASE: &str = "#1a1713";
@@ -390,6 +391,13 @@ fn rail(state: &State) -> El {
         .child(panels)
         .child(list)
         .child(button(
+            "trajectory",
+            "Trajectory",
+            false,
+            true,
+            State::open_trajectory,
+        ))
+        .child(button(
             "agents",
             "Agents",
             false,
@@ -716,6 +724,9 @@ fn composer(state: &State) -> El {
 
 pub fn build(state: &State, _: &mut Cx<State>) -> El {
     LIGHT.store(state.theme == Theme::Light, Ordering::Relaxed);
+    if state.trajectory_open {
+        return trajectory_page(state);
+    }
     if state.extagents_open {
         return extagents_page(state);
     }
@@ -3484,4 +3495,293 @@ fn extagents_page(state: &State) -> El {
         list = list.child(extagent_row(row));
     }
     panel.child(list)
+}
+
+fn trajectory_entry_row(state: &State, entry: &TrajectoryEntry) -> El {
+    let selected = state.trajectory_selected.as_deref() == Some(entry.entry_id.as_str());
+    let id = entry.entry_id.clone();
+    let revision = entry.revision;
+    let ink = match entry.operation_status.as_str() {
+        "ok" => GREEN,
+        "error" => ERROR,
+        "running" => GOLD,
+        _ => MUTED,
+    };
+    let title = if entry.span_name.is_empty() {
+        entry.kind.clone()
+    } else {
+        format!("{} {}", entry.kind, entry.span_name)
+    };
+    let turn = entry
+        .turn_number
+        .map(|number| number.to_string())
+        .unwrap_or_else(|| "-".into());
+    let mut item = row()
+        .key(format!("trajectory-{}", entry.entry_id))
+        .role("button")
+        .label(title.as_str())
+        .focusable(true)
+        .h(46.0)
+        .center_y()
+        .gap(8.0)
+        .px(9.0)
+        .w_full()
+        .radius(7.0)
+        .fill(if selected {
+            color(WASH)
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover_fill(color(WASH))
+        .child(el().size(6.0, 6.0).radius(3.0).fill(color(ink)))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(1.0)
+                .child(
+                    label(
+                        title.as_str(),
+                        12.5,
+                        550.0,
+                        if selected { TEXT } else { MUTED },
+                    )
+                    .truncate(),
+                )
+                .child(
+                    label(
+                        format!(
+                            "{} / {} / turn {}",
+                            entry.operation_status, entry.origin, turn
+                        ),
+                        10.5,
+                        450.0,
+                        MUTED,
+                    )
+                    .truncate(),
+                ),
+        )
+        .child(label(entry.event_time.as_str(), 10.0, 450.0, MUTED).truncate());
+    item = item.on_press(move |s: &mut State| s.select_trajectory(&id, revision));
+    item
+}
+
+fn trajectory_block_row(block: &TrajectoryBlockDescriptor) -> El {
+    let preview = block
+        .preview
+        .as_ref()
+        .map(|value| value.to_string().chars().take(240).collect::<String>())
+        .unwrap_or_default();
+    let mut panel = col()
+        .w_full()
+        .padding(8.0)
+        .gap(2.0)
+        .radius(6.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(8.0)
+                .child(
+                    label(block.id.as_str(), 12.0, 600.0, TEXT)
+                        .grow(1.0)
+                        .truncate(),
+                )
+                .child(label(block.renderer.as_str(), 10.5, 450.0, MUTED))
+                .child(label(
+                    block.availability.as_str(),
+                    10.5,
+                    500.0,
+                    if block.availability == "available" {
+                        GREEN
+                    } else {
+                        MUTED
+                    },
+                )),
+        );
+    if !preview.is_empty() {
+        panel = panel.child(label(preview.as_str(), 11.0, 450.0, MUTED).wrap_anywhere());
+    }
+    if let Some(reason) = &block.reason {
+        panel = panel.child(label(reason.as_str(), 10.5, 450.0, MUTED).wrap_anywhere());
+    }
+    panel
+}
+
+fn trajectory_page(state: &State) -> El {
+    let mut panel = col()
+        .key("trajectory-page")
+        .w_full()
+        .h_full()
+        .padding(28.0)
+        .gap(14.0)
+        .fill(color(BASE));
+    panel = panel.child(
+        row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .child(label("Trajectory", 24.0, 650.0, TEXT))
+            .child(
+                row()
+                    .gap(8.0)
+                    .child(button(
+                        "trajectory-refresh",
+                        "Refresh",
+                        false,
+                        !state.trajectory_busy,
+                        State::refresh_trajectory,
+                    ))
+                    .child(button(
+                        "trajectory-close",
+                        "Close",
+                        false,
+                        true,
+                        State::close_trajectory,
+                    )),
+            ),
+    );
+    if let Some(error) = &state.error {
+        panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
+    }
+    if state.selected.is_none() {
+        return panel.child(label(
+            "Open a session to see its trajectory.",
+            13.0,
+            500.0,
+            MUTED,
+        ));
+    }
+    if let Some(trajectory) = &state.trajectory_state {
+        panel = panel.child(label(
+            format!(
+                "View {} / recording {} / index {}",
+                if trajectory.enabled {
+                    "enabled"
+                } else {
+                    "disabled"
+                },
+                if trajectory.recording_enabled {
+                    "on"
+                } else {
+                    "off"
+                },
+                if state.trajectory_phase.is_empty() {
+                    "-"
+                } else {
+                    state.trajectory_phase.as_str()
+                }
+            ),
+            12.0,
+            450.0,
+            MUTED,
+        ));
+    }
+    let Some(entries) = &state.trajectory_entries else {
+        return panel.child(label(
+            if state.trajectory_busy {
+                "Loading trajectory..."
+            } else {
+                "No trajectory loaded."
+            },
+            14.0,
+            500.0,
+            MUTED,
+        ));
+    };
+    panel = panel.child(label(
+        format!("{} entries", entries.len()),
+        12.0,
+        500.0,
+        MUTED,
+    ));
+    let mut list = col()
+        .key("trajectory-entries")
+        .w(440.0)
+        .h_full()
+        .scroll(ScrollSpec::default())
+        .gap(3.0);
+    if entries.is_empty() {
+        list = list.child(label("No trajectory entries.", 12.0, 450.0, MUTED));
+    }
+    for entry in entries {
+        list = list.child(trajectory_entry_row(state, entry));
+    }
+    let detail = match &state.trajectory_detail {
+        Some(detail) => {
+            let title = if detail.span_name.is_empty() {
+                detail.kind.clone()
+            } else {
+                format!("{} {}", detail.kind, detail.span_name)
+            };
+            let mut detail_view = col()
+                .w_full()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(6.0)
+                .child(label(title.as_str(), 15.0, 620.0, TEXT).wrap_anywhere())
+                .child(label(
+                    format!(
+                        "slot {} / {} / revision {}",
+                        detail.slot, detail.operation_status, detail.entry_revision
+                    ),
+                    11.0,
+                    450.0,
+                    MUTED,
+                ));
+            if detail.failure_entry {
+                detail_view = detail_view.child(label("Failure entry", 11.0, 600.0, ERROR));
+            }
+            for note in &detail.notes {
+                detail_view =
+                    detail_view.child(label(note.as_str(), 11.0, 450.0, MUTED).wrap_anywhere());
+            }
+            for issue in &detail.integrity {
+                detail_view =
+                    detail_view.child(label(issue.as_str(), 11.0, 450.0, GOLD).wrap_anywhere());
+            }
+            if detail.truncated {
+                detail_view = detail_view.child(label("Detail truncated.", 11.0, 450.0, MUTED));
+            }
+            let mut blocks = col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .gap(5.0);
+            if detail.blocks.is_empty() {
+                blocks = blocks.child(label("No blocks.", 12.0, 450.0, MUTED));
+            }
+            for block in &detail.blocks {
+                blocks = blocks.child(trajectory_block_row(block));
+            }
+            detail_view = detail_view.child(blocks);
+            if let Some(status) = &state.trajectory_status {
+                detail_view = detail_view.child(label(status.as_str(), 11.0, 450.0, MUTED));
+            }
+            detail_view
+        }
+        None => col().grow(1.0).center().child(label(
+            if state.trajectory_detail_busy {
+                "Loading entry..."
+            } else {
+                "Select an entry"
+            },
+            13.0,
+            500.0,
+            MUTED,
+        )),
+    };
+    panel.child(
+        row()
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .gap(18.0)
+            .child(list)
+            .child(el().w(1.0).h_full().fill(color(RULE)))
+            .child(detail),
+    )
 }
