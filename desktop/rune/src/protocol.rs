@@ -186,6 +186,62 @@ pub struct ToolUsage {
 }
 
 #[derive(Clone, Deserialize)]
+pub struct ChannelField {
+    pub key: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default)]
+    pub secret: bool,
+    #[serde(default)]
+    pub set: bool,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct ChannelRow {
+    pub name: String,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub configured: bool,
+    #[serde(default)]
+    pub missing: Vec<String>,
+    #[serde(default)]
+    pub fields: Vec<ChannelField>,
+    #[serde(default)]
+    pub running: Option<bool>,
+    #[serde(default)]
+    pub connected: Option<bool>,
+    #[serde(default)]
+    pub qr_login: Option<bool>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub cannot_start: bool,
+    #[serde(default)]
+    pub cannot_start_reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct ChannelsStatus {
+    #[serde(default)]
+    pub channels: Vec<ChannelRow>,
+    #[serde(default)]
+    pub gateway_running: bool,
+}
+
+#[derive(Deserialize)]
+pub struct ChannelsConfigure {
+    #[serde(default)]
+    pub applied: bool,
+    #[serde(default)]
+    pub outcome: Option<String>,
+    #[serde(default)]
+    pub detail: Option<String>,
+}
+
+#[derive(Clone, Deserialize)]
 pub struct ImportPlatform {
     pub platform: String,
     #[serde(default)]

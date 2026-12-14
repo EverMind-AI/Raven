@@ -8,10 +8,10 @@ use rune_kit::{Kit, Markdown};
 
 use crate::app::{Action, Connection, Role, SettingsTab, State, Theme};
 use crate::protocol::{
-    Approval, CronJob, DagRunRow, DagSnapshotNode, Decision, ExtAgentRow, KnowledgeBase,
-    KnowledgeDocument, KnowledgeHit, MemoryItem, ProviderModels, SearchHit, Session, SkillInfo,
-    SubagentCall, SubagentMessage, TaskBoardCard, TrajectoryBlockDescriptor, TrajectoryEntry,
-    UsageModel, UsageTotals,
+    Approval, ChannelRow, CronJob, DagRunRow, DagSnapshotNode, Decision, ExtAgentRow,
+    KnowledgeBase, KnowledgeDocument, KnowledgeHit, MemoryItem, ProviderModels, SearchHit, Session,
+    SkillInfo, SubagentCall, SubagentMessage, TaskBoardCard, TrajectoryBlockDescriptor,
+    TrajectoryEntry, UsageModel, UsageTotals,
 };
 
 const BASE: &str = "#1a1713";
@@ -763,6 +763,7 @@ pub fn build(state: &State, _: &mut Cx<State>) -> El {
             SettingsTab::Archive => archive_page(state),
             SettingsTab::Model => settings(state),
             SettingsTab::Providers => providers_page(state),
+            SettingsTab::Connections => connections_page(state),
             SettingsTab::ImportExport => import_export_page(state),
             SettingsTab::About => about_page(state),
         };
@@ -1182,6 +1183,13 @@ fn settings_header(state: &State) -> El {
                     tab == SettingsTab::Providers,
                     true,
                     State::show_providers,
+                ))
+                .child(button(
+                    "settings-connections-tab",
+                    "Connections",
+                    tab == SettingsTab::Connections,
+                    true,
+                    State::show_connections,
                 ))
                 .child(button(
                     "settings-archive-tab",
@@ -1869,6 +1877,310 @@ fn archive_page(state: &State) -> El {
         panel = panel.child(label(status.as_str(), 12.5, 500.0, MUTED));
     }
     panel
+}
+
+fn channel_label(name: &str) -> String {
+    match name {
+        "feishu" => "Feishu",
+        "wecom" => "WeCom",
+        "weixin" => "WeChat",
+        "slack" => "Slack",
+        "dingtalk" => "DingTalk",
+        "qq" => "QQ",
+        "telegram" => "Telegram",
+        "discord" => "Discord",
+        "whatsapp" => "WhatsApp",
+        "email" => "Email",
+        "matrix" => "Matrix",
+        "mochat" => "MoChat",
+        other => other,
+    }
+    .into()
+}
+
+fn channel_field_label(row: &ChannelRow, key: &str) -> String {
+    row.fields
+        .iter()
+        .find(|field| field.key == key)
+        .map(|field| field.label.clone())
+        .filter(|label| !label.is_empty())
+        .unwrap_or_else(|| key.to_owned())
+}
+
+fn channel_state(row: &ChannelRow) -> String {
+    if let Some(error) = &row.error {
+        return format!("Field read failed: {error}");
+    }
+    if row.cannot_start && row.enabled {
+        return row
+            .cannot_start_reason
+            .clone()
+            .unwrap_or_else(|| "This channel cannot start in this build.".into());
+    }
+    let mut parts = vec![if row.enabled {
+        "enabled".to_owned()
+    } else {
+        "off".to_owned()
+    }];
+    if let Some(running) = row.running {
+        parts.push(if running { "running" } else { "not running" }.into());
+    }
+    if let Some(connected) = row.connected {
+        parts.push(if connected { "paired" } else { "not paired" }.into());
+    }
+    if !row.missing.is_empty() {
+        let labels: Vec<String> = row
+            .missing
+            .iter()
+            .map(|key| channel_field_label(row, key))
+            .collect();
+        parts.push(format!("needs {}", labels.join(", ")));
+    }
+    parts.join(" | ")
+}
+
+fn connections_page(state: &State) -> El {
+    let mut panel = col()
+        .key("settings-connections-page")
+        .w_full()
+        .h_full()
+        .padding(28.0)
+        .gap(14.0)
+        .fill(color(BASE));
+    panel = panel.child(settings_header(state));
+    if let Some(error) = &state.error {
+        panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
+    }
+    panel = panel.child(
+        row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .child(label("Connections", 15.0, 600.0, MUTED))
+            .child(button(
+                "channels-refresh",
+                "Refresh",
+                false,
+                !state.channels_busy,
+                State::refresh_channels,
+            )),
+    );
+    if !state.channels_gateway {
+        panel = panel.child(label(
+            "No channel host is running. A connect or disconnect is saved and applies when one starts.",
+            12.5,
+            500.0,
+            MUTED,
+        )
+        .wrap_anywhere());
+    }
+
+    if let Some((name, edits)) = &state.channel_form {
+        panel = panel.child(label(
+            format!("Configure {}", channel_label(name)),
+            14.0,
+            600.0,
+            TEXT,
+        ));
+        if let Some(row) = state
+            .channels
+            .as_ref()
+            .and_then(|rows| rows.iter().find(|row| &row.name == name))
+            && !row.missing.is_empty()
+        {
+            let labels: Vec<String> = row
+                .missing
+                .iter()
+                .map(|key| channel_field_label(row, key))
+                .collect();
+            panel = panel.child(
+                label(
+                    format!("Missing: {}", labels.join(", ")),
+                    12.0,
+                    500.0,
+                    ERROR,
+                )
+                .wrap_anywhere(),
+            );
+        }
+        let mut form = col()
+            .w_full()
+            .max_h(430.0)
+            .scroll(ScrollSpec::default())
+            .padding(14.0)
+            .gap(8.0)
+            .radius(10.0)
+            .fill(color(PANEL))
+            .border_sides([1.0; 4], color(GOLD));
+        for edit in edits {
+            let key = edit.key.clone();
+            let title = if edit.label.is_empty() {
+                edit.key.clone()
+            } else {
+                edit.label.clone()
+            };
+            let title = if edit.required {
+                format!("{title} *")
+            } else {
+                title
+            };
+            let mut field = col()
+                .w_full()
+                .gap(3.0)
+                .child(label(title, 12.0, 600.0, TEXT));
+            if edit.stored {
+                field = field.child(label(
+                    "A value is stored. Leave blank to keep it.",
+                    11.0,
+                    450.0,
+                    MUTED,
+                ));
+            }
+            let mut input = text_input(&edit.value, TextStyle::new(13.0, 450.0).lh(19.0))
+                .key(format!("channel-field-{}", edit.key))
+                .label(edit.label.clone())
+                .w_full()
+                .h(34.0)
+                .px(9.0)
+                .color(color(TEXT))
+                .placeholder(
+                    if edit.stored {
+                        "Stored"
+                    } else if edit.required {
+                        "Required"
+                    } else {
+                        "Optional"
+                    },
+                    color(MUTED),
+                )
+                .on_edit(move |s: &mut State| s.channel_field(&key));
+            if edit.secret {
+                input = input.secure();
+            }
+            field = field.child(
+                col()
+                    .w_full()
+                    .radius(6.0)
+                    .fill(color(BASE))
+                    .border_sides([1.0; 4], color(RULE))
+                    .child(input),
+            );
+            form = form.child(field);
+        }
+        form = form.child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .child(button(
+                    "channel-save",
+                    "Save and connect",
+                    true,
+                    !state.channels_busy,
+                    State::save_channel,
+                ))
+                .child(button(
+                    "channel-cancel",
+                    "Cancel",
+                    false,
+                    true,
+                    State::close_channel_form,
+                )),
+        );
+        panel = panel.child(form);
+    }
+    if let Some(status) = &state.channels_status {
+        panel = panel.child(label(status.as_str(), 12.5, 500.0, MUTED).wrap_anywhere());
+    }
+
+    let Some(rows) = &state.channels else {
+        return panel.child(label(
+            if state.channels_busy {
+                "Loading channels..."
+            } else {
+                "Channels have not been loaded."
+            },
+            14.0,
+            500.0,
+            MUTED,
+        ));
+    };
+    if rows.is_empty() {
+        return panel.child(label(
+            "No channels are available in this build.",
+            13.0,
+            500.0,
+            MUTED,
+        ));
+    }
+    let mut list = col()
+        .key("channels-list")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(6.0)
+        .scroll(ScrollSpec::default());
+    for channel in rows {
+        let name = channel.name.clone();
+        let connect_name = name.clone();
+        let edit_name = name.clone();
+        let mut state_line = channel_state(channel);
+        if channel.qr_login == Some(true) {
+            state_line.push_str(" | scan-code login");
+        }
+        let mut entry = row()
+            .w_full()
+            .center_y()
+            .gap(10.0)
+            .px(10.0)
+            .py(8.0)
+            .radius(8.0)
+            .fill(color(PANEL))
+            .border_sides([1.0; 4], color(RULE))
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .child(label(channel_label(&name), 13.0, 600.0, TEXT))
+                    .child(label(state_line, 11.5, 450.0, MUTED).truncate()),
+            );
+        if channel.enabled {
+            entry = entry.child(button(
+                &format!("channel-toggle-{name}"),
+                "Disconnect",
+                false,
+                !state.channels_busy,
+                move |s: &mut State| s.toggle_channel(&connect_name),
+            ));
+        } else if channel.missing.is_empty() {
+            entry = entry.child(button(
+                &format!("channel-toggle-{name}"),
+                "Connect",
+                true,
+                !state.channels_busy,
+                move |s: &mut State| s.toggle_channel(&connect_name),
+            ));
+        } else {
+            entry = entry.child(button(
+                &format!("channel-configure-{name}"),
+                "Configure",
+                false,
+                !state.channels_busy,
+                move |s: &mut State| s.open_channel_form(&connect_name),
+            ));
+        }
+        if !channel.fields.is_empty() && (channel.enabled || channel.missing.is_empty()) {
+            entry = entry.child(button(
+                &format!("channel-edit-{name}"),
+                "Edit",
+                false,
+                !state.channels_busy,
+                move |s: &mut State| s.open_channel_form(&edit_name),
+            ));
+        }
+        list = list.child(entry);
+    }
+    panel.child(list)
 }
 
 fn import_export_page(state: &State) -> El {

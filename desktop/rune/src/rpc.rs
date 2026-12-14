@@ -6,13 +6,14 @@ use tokio::sync::mpsc;
 
 use crate::app::{Action, Update};
 use crate::protocol::{
-    ApprovalList, ApprovalResult, Cancelled, ConfigGet, ConfigSet, CronDeleted, CronEnabled,
-    CronList, CronRun, DagGet, DagRunList, ExtAgentRows, FsList, FsRead, ImportRun, ImportScan,
-    ImportStatus, ImportStop, KnowledgeBases, KnowledgeDocuments, KnowledgeSearch, KnowledgeStatus,
-    MemoryList, MemoryStats, ModelCheckKey, ModelDisconnect, ModelOptions, ModelSaveKey, Push,
-    Sent, Session, SessionDelete, SessionExport, SessionList, SessionOpen, SessionSearch,
-    SessionTitle, SettingsUsage, SkillList, SubagentContext, SubagentList, Subscription,
-    SystemVersion, TaskBoards, TrajectoryDetail, TrajectoryList, TrajectoryState,
+    ApprovalList, ApprovalResult, Cancelled, ChannelsConfigure, ChannelsStatus, ConfigGet,
+    ConfigSet, CronDeleted, CronEnabled, CronList, CronRun, DagGet, DagRunList, ExtAgentRows,
+    FsList, FsRead, ImportRun, ImportScan, ImportStatus, ImportStop, KnowledgeBases,
+    KnowledgeDocuments, KnowledgeSearch, KnowledgeStatus, MemoryList, MemoryStats, ModelCheckKey,
+    ModelDisconnect, ModelOptions, ModelSaveKey, Push, Sent, Session, SessionDelete, SessionExport,
+    SessionList, SessionOpen, SessionSearch, SessionTitle, SettingsUsage, SkillList,
+    SubagentContext, SubagentList, Subscription, SystemVersion, TaskBoards, TrajectoryDetail,
+    TrajectoryList, TrajectoryState,
 };
 
 #[derive(Debug)]
@@ -61,6 +62,31 @@ impl Failure {
 }
 
 pub type Result<T> = std::result::Result<T, Failure>;
+
+fn channel_outcome(reply: &ChannelsConfigure) -> String {
+    let base = match reply.outcome.as_deref() {
+        Some("started") => "Channel started.".into(),
+        Some("already") => "Channel was already running.".into(),
+        Some("stopped") => "Channel stopped.".into(),
+        Some("absent") => "This build does not include the channel.".into(),
+        Some("disabled") => "The channel is disabled in the configuration.".into(),
+        Some("deny_all") => "The channel refused to start: its allow list denies everyone.".into(),
+        Some("missing_dep") => "The channel's dependency is not installed.".into(),
+        Some("bad_config") => "The channel configuration is invalid.".into(),
+        Some("unknown") => "The gateway does not know this channel.".into(),
+        Some("no_manager") => "No channel manager is running in the gateway.".into(),
+        Some("unreachable") => {
+            "The gateway did not answer; the change applies on its next launch.".into()
+        }
+        Some(other) => format!("Channel outcome: {other}"),
+        None if reply.applied => "Saved.".into(),
+        None => "The gateway did not apply the change.".into(),
+    };
+    match reply.detail.as_deref() {
+        Some(detail) if !detail.is_empty() => format!("{base} {detail}"),
+        _ => base,
+    }
+}
 
 #[allow(async_fn_in_trait)]
 pub trait Wire {
@@ -266,6 +292,15 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
     async fn load_skills(&mut self) -> Result<()> {
         let reply: SkillList = self.rpc.call("skill.list", json!({})).await?;
         (self.notify)(Update::Skills(reply.skills));
+        Ok(())
+    }
+
+    async fn load_channels(&mut self) -> Result<()> {
+        let reply: ChannelsStatus = self.rpc.call("channels.status", json!({})).await?;
+        (self.notify)(Update::Channels {
+            rows: reply.channels,
+            gateway_running: reply.gateway_running,
+        });
         Ok(())
     }
 
@@ -500,6 +535,33 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     path: reply.path,
                     reason,
                 });
+            }
+            Action::LoadChannels => self.load_channels().await?,
+            Action::ToggleChannel { name, enabled } => {
+                let reply: ChannelsConfigure = self
+                    .rpc
+                    .call(
+                        "channels.configure",
+                        json!({"name": name, "fields": {}, "enabled": enabled}),
+                    )
+                    .await?;
+                (self.notify)(Update::ChannelStatus(channel_outcome(&reply)));
+                self.load_channels().await?;
+            }
+            Action::SaveChannel { name, fields } => {
+                let fields: serde_json::Map<String, Value> = fields
+                    .into_iter()
+                    .map(|(key, value)| (key, Value::String(value)))
+                    .collect();
+                let reply: ChannelsConfigure = self
+                    .rpc
+                    .call(
+                        "channels.configure",
+                        json!({"name": name, "fields": fields, "enabled": true}),
+                    )
+                    .await?;
+                (self.notify)(Update::ChannelSaved(channel_outcome(&reply)));
+                self.load_channels().await?;
             }
             Action::LoadImport => self.load_import().await?,
             Action::RunImport { platforms, tier } => {
