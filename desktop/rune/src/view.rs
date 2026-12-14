@@ -8,13 +8,15 @@ use rune::{
 };
 use rune_kit::{Kit, Markdown};
 
-use crate::app::{Action, Connection, Role, SettingsTab, State, Theme};
+use crate::app::{
+    Action, Connection, DeskChange, DeskPane, DeskPaneKind, Role, SettingsTab, State, Theme,
+};
 use crate::protocol::{
     Approval, BrowserRef, BrowserTab, ChannelRow, ClarifyRequest, ConfirmRequest,
-    CredentialRequest, CronJob, DagRunRow, DagSnapshotNode, Decision, ExtAgentRow, KnowledgeBase,
-    KnowledgeDocument, KnowledgeHit, MemoryItem, ProviderModels, SearchHit, Session, SkillInfo,
-    SubagentCall, SubagentMessage, TaskBoardCard, TrajectoryBlockDescriptor, TrajectoryEntry,
-    UsageModel, UsageTotals,
+    CredentialRequest, CronJob, DagRunRow, DagSnapshotNode, Decision, Deliverable, ExtAgentRow,
+    KnowledgeBase, KnowledgeDocument, KnowledgeHit, MemoryItem, ProviderModels, SearchHit, Session,
+    SkillInfo, SubagentCall, SubagentMessage, TaskBoardCard, TrajectoryBlockDescriptor,
+    TrajectoryEntry, UsageModel, UsageTotals,
 };
 
 const BASE: &str = "#1a1713";
@@ -942,6 +944,409 @@ fn composer(state: &State) -> El {
     )
 }
 
+fn desk_diff_line(line: &str) -> El {
+    let ink = if line.starts_with("@@") {
+        GOLD
+    } else if line.starts_with('+') && !line.starts_with("+++") {
+        "#7fbf87"
+    } else if line.starts_with('-') && !line.starts_with("---") {
+        ERROR
+    } else {
+        MUTED
+    };
+    label(line, 11.0, 450.0, ink).wrap_anywhere()
+}
+
+fn desk_deliverable_row(file: &Deliverable) -> El {
+    let title = file
+        .title
+        .clone()
+        .filter(|title| !title.trim().is_empty())
+        .unwrap_or_else(|| file.name.clone());
+    let path = file.path.clone();
+    let mut entry = row()
+        .key(format!("desk-deliverable-{}", file.path))
+        .role("button")
+        .label(title.clone())
+        .w_full()
+        .center_y()
+        .gap(8.0)
+        .px(8.0)
+        .py(6.0)
+        .radius(6.0)
+        .fill(color(BASE))
+        .border_sides([1.0; 4], color(RULE))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(label(title, 12.5, 600.0, TEXT).truncate())
+                .child(
+                    label(
+                        format!("{}  {}", file.name, file_size(file.size)),
+                        11.0,
+                        450.0,
+                        MUTED,
+                    )
+                    .truncate(),
+                ),
+        )
+        .child(label(
+            if file.missing {
+                "missing".to_owned()
+            } else {
+                file.media_type.clone()
+            },
+            10.5,
+            500.0,
+            if file.missing { ERROR } else { MUTED },
+        ));
+    if !file.missing {
+        entry = entry.on_press(move |s: &mut State| s.desk_open_deliverable(&path));
+    }
+    entry
+}
+
+fn desk_task_row(card: &TaskBoardCard) -> El {
+    let session_key = card.session_key.clone();
+    let group_id = card.group_id.clone();
+    let title = if card.title.trim().is_empty() {
+        card.group_id.clone()
+    } else {
+        card.title.clone()
+    };
+    let meta = format!(
+        "{} | {} | {} events",
+        card.status, card.category, card.events
+    );
+    row()
+        .key(format!("desk-task-{}-{}", card.session_key, card.group_id))
+        .role("button")
+        .label(title.clone())
+        .w_full()
+        .center_y()
+        .gap(8.0)
+        .px(8.0)
+        .py(6.0)
+        .radius(6.0)
+        .fill(color(BASE))
+        .border_sides([1.0; 4], color(RULE))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(label(title, 12.5, 600.0, TEXT).truncate())
+                .child(label(meta, 11.0, 450.0, MUTED).truncate()),
+        )
+        .on_press(move |s: &mut State| s.desk_open_task(&session_key, &group_id))
+}
+
+fn desk_change_row(change: &DeskChange) -> El {
+    let path = change.path.clone();
+    let glyph = match change.kind.as_str() {
+        "delete" => "D",
+        "add" => "A",
+        _ => "M",
+    };
+    row()
+        .key(format!("desk-change-{}", change.path))
+        .role("button")
+        .label(path.clone())
+        .w_full()
+        .center_y()
+        .gap(8.0)
+        .px(8.0)
+        .py(6.0)
+        .radius(6.0)
+        .fill(color(BASE))
+        .border_sides([1.0; 4], color(RULE))
+        .child(label(glyph, 11.0, 650.0, GOLD))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(label(change.path.as_str(), 12.0, 500.0, TEXT).truncate())
+                .child(
+                    label(
+                        format!("+{} -{}", change.added, change.deleted),
+                        11.0,
+                        450.0,
+                        MUTED,
+                    )
+                    .truncate(),
+                ),
+        )
+        .on_press(move |s: &mut State| s.desk_open_change(&path))
+}
+
+fn desk_palette(state: &State) -> El {
+    let mut panel = col()
+        .key("desk-palette")
+        .absolute(250.0, 74.0)
+        .w(340.0)
+        .h(560.0)
+        .padding(12.0)
+        .gap(8.0)
+        .radius(12.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color("#71542b"));
+    panel = panel.child(
+        row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .child(label("Desk", 16.0, 650.0, TEXT))
+            .child(
+                row()
+                    .gap(6.0)
+                    .child(button(
+                        "desk-refresh",
+                        "Refresh",
+                        false,
+                        !state.desk_busy,
+                        State::refresh_desk,
+                    ))
+                    .child(button("desk-hide", "Hide", false, true, State::close_desk)),
+            ),
+    );
+    let mut tabs = row().w_full().gap(6.0);
+    for (id, tab_label) in [
+        ("deliverables", "Deliverables"),
+        ("tasks", "Tasks"),
+        ("changes", "Changes"),
+    ] {
+        tabs = tabs.child(
+            button(
+                &format!("desk-tab-{id}"),
+                tab_label,
+                state.desk_tab == id,
+                true,
+                move |s: &mut State| s.show_desk_tab(id),
+            )
+            .grow(1.0),
+        );
+    }
+    panel = panel.child(tabs);
+    if let Some(status) = &state.desk_status {
+        panel = panel.child(label(status.as_str(), 12.0, 500.0, MUTED).wrap_anywhere());
+    }
+    let mut list = col()
+        .key("desk-list")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(4.0)
+        .scroll(ScrollSpec::default());
+    match state.desk_tab.as_str() {
+        "tasks" => match &state.boards {
+            None => {
+                list = list.child(label(
+                    if state.desk_busy {
+                        "Loading tasks..."
+                    } else {
+                        "No tasks loaded. Press Refresh."
+                    },
+                    12.0,
+                    500.0,
+                    MUTED,
+                ));
+            }
+            Some(boards) if boards.cards.is_empty() => {
+                list = list.child(label("No task boards yet.", 12.0, 500.0, MUTED));
+            }
+            Some(boards) => {
+                for card in &boards.cards {
+                    list = list.child(desk_task_row(card));
+                }
+            }
+        },
+        "changes" => {
+            if state.desk_changes.is_empty() {
+                list = list.child(label(
+                    "No files changed in this session's live turns yet.",
+                    12.0,
+                    500.0,
+                    MUTED,
+                ));
+            } else {
+                for change in &state.desk_changes {
+                    list = list.child(desk_change_row(change));
+                }
+            }
+        }
+        _ => match &state.desk_deliverables {
+            None => {
+                list = list.child(label(
+                    if state.desk_busy {
+                        "Loading deliverables..."
+                    } else {
+                        "No deliverables loaded. Press Refresh."
+                    },
+                    12.0,
+                    500.0,
+                    MUTED,
+                ));
+            }
+            Some(files) if files.is_empty() => {
+                list = list.child(label(
+                    "Nothing delivered in this session yet.",
+                    12.0,
+                    500.0,
+                    MUTED,
+                ));
+            }
+            Some(files) => {
+                for file in files {
+                    list = list.child(desk_deliverable_row(file));
+                }
+            }
+        },
+    }
+    panel.child(list)
+}
+
+fn desk_pane_view(pane: &DeskPane, solo: bool, height: f32) -> El {
+    let id = pane.id;
+    let kind = match pane.kind {
+        DeskPaneKind::File => "File",
+        DeskPaneKind::Change => "Change",
+        DeskPaneKind::Task => "Task",
+    };
+    let mut head = row()
+        .w_full()
+        .center_y()
+        .gap(8.0)
+        .child(label(kind, 11.0, 650.0, GOLD))
+        .child(
+            label(pane.title.as_str(), 12.5, 600.0, TEXT)
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
+        );
+    if pane.kind == DeskPaneKind::Change {
+        head = head.child(label(
+            format!("+{} -{}", pane.added, pane.deleted),
+            11.0,
+            450.0,
+            MUTED,
+        ));
+    }
+    head = head
+        .child(button(
+            &format!("desk-pane-{id}-solo"),
+            if solo { "Restore" } else { "Expand" },
+            false,
+            true,
+            move |s: &mut State| s.desk_toggle_solo(id),
+        ))
+        .child(button(
+            &format!("desk-pane-{id}-close"),
+            "Close",
+            false,
+            true,
+            move |s: &mut State| s.desk_close_pane(id),
+        ));
+    let body = if pane.loading {
+        label("Loading...", 12.5, 500.0, MUTED)
+    } else if pane.kind == DeskPaneKind::Change {
+        let mut lines = col().w_full().gap(1.0);
+        for line in pane.body.lines().take(400) {
+            lines = lines.child(desk_diff_line(line));
+        }
+        if pane.body.lines().count() > 400 {
+            lines = lines.child(label("[diff truncated]", 11.0, 450.0, MUTED));
+        }
+        lines
+    } else if pane.kind == DeskPaneKind::File {
+        text(pane.body.as_str())
+            .color(color(TEXT))
+            .font(TextStyle::new(11.5, 450.0).mono().lh(17.0))
+            .wrap_anywhere()
+            .selectable(true)
+    } else {
+        text(pane.body.as_str())
+            .color(color(TEXT))
+            .font(TextStyle::new(12.5, 450.0).lh(19.0))
+            .wrap_anywhere()
+            .selectable(true)
+    };
+    col()
+        .key(format!("desk-pane-{id}"))
+        .w_full()
+        .h(height)
+        .padding(12.0)
+        .gap(8.0)
+        .radius(10.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(if solo { GOLD } else { RULE }))
+        .child(head)
+        .child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .child(body),
+        )
+}
+
+fn desk_panes(state: &State) -> El {
+    let solo = state.desk_solo.is_some();
+    let left = if solo { 16.0 } else { 610.0 };
+    let width = if solo { 1248.0 } else { 640.0 };
+    let mut area = col()
+        .key("desk-panes")
+        .absolute(left, 74.0)
+        .w(width)
+        .h(700.0)
+        .gap(10.0)
+        .scroll(ScrollSpec::default());
+    let visible = if solo {
+        1
+    } else {
+        state.desk_panes.len().max(1)
+    };
+    let pane_height = if solo {
+        680.0
+    } else {
+        ((700.0 - 10.0 * visible.saturating_sub(1) as f32) / visible as f32).min(300.0)
+    };
+    if state.desk_panes.is_empty() {
+        area = area.child(
+            col()
+                .w_full()
+                .h(100.0)
+                .center()
+                .radius(10.0)
+                .fill(color(PANEL))
+                .border_sides([1.0; 4], color(RULE))
+                .child(label(
+                    "Open a deliverable, task or change from the desk.",
+                    12.5,
+                    500.0,
+                    MUTED,
+                )),
+        );
+    } else {
+        for pane in &state.desk_panes {
+            if let Some(only) = state.desk_solo
+                && only != pane.id
+            {
+                continue;
+            }
+            area = area.child(desk_pane_view(
+                pane,
+                state.desk_solo == Some(pane.id),
+                pane_height,
+            ));
+        }
+    }
+    area
+}
+
 pub fn build(state: &State, _: &mut Cx<State>) -> El {
     LIGHT.store(state.theme == Theme::Light, Ordering::Relaxed);
     if state.browser_open {
@@ -996,12 +1401,20 @@ pub fn build(state: &State, _: &mut Cx<State>) -> El {
         .justify_between()
         .border_sides([0.0, 0.0, 1.0, 0.0], color(RULE))
         .child(label(title, 16.0, 620.0, TEXT).shrink().truncate());
+    let mut header_actions = row().gap(8.0).child(button(
+        "desk-toggle",
+        if state.desk_open { "Hide desk" } else { "Desk" },
+        state.desk_open,
+        true,
+        State::toggle_desk,
+    ));
     if state.connection == Connection::Offline {
-        header = header.child(button("reconnect", "Reconnect", true, true, |s| {
+        header_actions = header_actions.child(button("reconnect", "Reconnect", true, true, |s| {
             s.dispatch(Action::Reconnect);
         }));
     }
-    row()
+    header = header.child(header_actions);
+    let mut root = row()
         .key("raven-window")
         .w_full()
         .h_full()
@@ -1018,7 +1431,14 @@ pub fn build(state: &State, _: &mut Cx<State>) -> El {
                 .child(header)
                 .child(transcript(state))
                 .child(composer(state)),
-        )
+        );
+    if state.desk_open {
+        if state.desk_solo.is_none() {
+            root = root.child(desk_palette(state));
+        }
+        root = root.child(desk_panes(state));
+    }
+    root
 }
 
 fn model_row(state: &State, provider: &ProviderModels, model: &str) -> El {

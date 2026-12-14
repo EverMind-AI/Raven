@@ -8,13 +8,13 @@ use crate::app::{Action, AskKind, Update};
 use crate::protocol::{
     ApprovalList, ApprovalResult, AskResult, BrowserFrameReply, BrowserReadReply, BrowserState,
     BrowserTabsReply, Cancelled, ChannelsConfigure, ChannelsStatus, ConfigGet, ConfigSet,
-    CronDeleted, CronEnabled, CronList, CronRun, DagGet, DagRunList, ExtAgentRows, FsList, FsRead,
-    ImportRun, ImportScan, ImportStatus, ImportStop, KnowledgeBases, KnowledgeDocuments,
-    KnowledgeSearch, KnowledgeStatus, MemoryList, MemoryStats, ModelCheckKey, ModelDisconnect,
-    ModelOptions, ModelSaveKey, Push, Sent, Session, SessionDelete, SessionExport, SessionList,
-    SessionOpen, SessionSearch, SessionTitle, SettingsUsage, SkillList, SubagentContext,
-    SubagentList, Subscription, SystemVersion, TaskBoards, TrajectoryDetail, TrajectoryExportJob,
-    TrajectoryExportStatus, TrajectoryList, TrajectoryState, TrajectoryTurns,
+    CronDeleted, CronEnabled, CronList, CronRun, DagGet, DagRunList, DeliverablesList,
+    ExtAgentRows, FsList, FsRead, ImportRun, ImportScan, ImportStatus, ImportStop, KnowledgeBases,
+    KnowledgeDocuments, KnowledgeSearch, KnowledgeStatus, MemoryList, MemoryStats, ModelCheckKey,
+    ModelDisconnect, ModelOptions, ModelSaveKey, Push, Sent, Session, SessionDelete, SessionExport,
+    SessionList, SessionOpen, SessionSearch, SessionTitle, SettingsUsage, SkillList,
+    SubagentContext, SubagentList, Subscription, SystemVersion, TaskBoards, TrajectoryDetail,
+    TrajectoryExportJob, TrajectoryExportStatus, TrajectoryList, TrajectoryState, TrajectoryTurns,
 };
 
 #[derive(Debug)]
@@ -676,6 +676,40 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     .call("trajectory.export_cancel", json!({"job_id": job_id}))
                     .await?;
                 (self.notify)(Update::TrajectoryExportNotice("Export cancelled.".into()));
+            }
+            Action::LoadDesk => {
+                let session = self
+                    .current
+                    .as_ref()
+                    .map(|entry| entry.id.clone())
+                    .unwrap_or_default();
+                let reply: DeliverablesList = self
+                    .rpc
+                    .call("deliverables.list", json!({"session_key": session}))
+                    .await?;
+                (self.notify)(Update::DeskDeliverables(reply.files));
+                self.load_boards().await?;
+            }
+            Action::LoadDeskFile { pane_id, path } => {
+                let session = self.current.as_ref().map(|entry| entry.id.clone());
+                let mut params = json!({"path": path, "max_bytes": 40_000});
+                if let Some(id) = session {
+                    params["session"] = json!(id);
+                }
+                match self.rpc.call::<FsRead>("fs.read", params).await {
+                    Ok(reply) => (self.notify)(Update::DeskFile {
+                        pane_id,
+                        content: reply.content,
+                        truncated: reply.truncated,
+                    }),
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::DeskFileError {
+                            pane_id,
+                            message: error.message(),
+                        });
+                    }
+                    Err(error) => return Err(error),
+                }
             }
             Action::LoadBrowser => self.load_browser().await?,
             Action::BrowserOpen { url } => {
