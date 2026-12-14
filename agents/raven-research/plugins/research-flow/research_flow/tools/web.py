@@ -1,7 +1,7 @@
 """Web tools: ``web_search`` and ``web_fetch`` for the research flow.
 
 These replace the kernel's built-in tools of the same names. Both route through a
-vendor the deployment picks, the same nine search and six fetch backends the
+vendor the deployment picks, the same eleven search and eight fetch backends the
 built-ins offer, declared in :data:`SEARCH_PROVIDERS` and
 :data:`FETCH_PROVIDERS`; Serper and Jina remain the defaults and their wire
 traffic is byte-identical to what this pair has always sent. What the pair adds
@@ -287,6 +287,13 @@ SEARCH_PROVIDERS: dict[str, SearchProviderSpec] = {
         # unavailable rather than attempted; ``widen`` stays useful.
         paginates=False,
     ),
+    "sofya": SearchProviderSpec(
+        vendor="sofya",
+        label="Sofya",
+        env_var="SOFYA_API_KEY",
+        # No result offset; ``max_results`` is honoured up to 20.
+        paginates=False,
+    ),
 }
 
 
@@ -368,6 +375,13 @@ FETCH_PROVIDERS: dict[str, FetchProviderSpec] = {
         label="DeepSeek",
         env_var="DEEPSEEK_API_KEY",
         extractor="deepseek-fetch",
+        needs_key=True,
+    ),
+    "sofya": FetchProviderSpec(
+        vendor="sofya",
+        label="Sofya",
+        env_var="SOFYA_API_KEY",
+        extractor="sofya-fetch",
         needs_key=True,
     ),
 }
@@ -1317,6 +1331,17 @@ class WebSearchTool(Tool):
                 },
                 timeout=10.0,
             )
+        if self.provider == "sofya":
+            return await client.post(
+                "https://sofya.co/v1/search",
+                json={"query": query, "max_results": n, "search_depth": "snippets"},
+                headers={
+                    "Accept": "application/json",
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {self.api_key}",
+                },
+                timeout=10.0,
+            )
         # AnySearch.
         return await client.post(
             "https://api.anysearch.com/v1/search",
@@ -1416,6 +1441,19 @@ class WebSearchTool(Tool):
                     }
                 )
             return {"organic": organic}
+        if self.provider == "sofya":
+            # ``description`` is the snippet and may be null; ``content`` then carries it.
+            return {
+                "organic": [
+                    {
+                        "title": str(item.get("title") or ""),
+                        "link": str(item.get("url") or ""),
+                        "snippet": " ".join(str(item.get("description") or item.get("content") or "").split()),
+                    }
+                    for item in (data.get("results") or [])
+                    if isinstance(item, dict)
+                ]
+            }
         # AnySearch publishes the request shape but not the response. Parse
         # tolerantly: results may sit at the top level or inside the
         # ``{code, message, data}`` envelope its auth endpoint uses, and an item
@@ -2283,6 +2321,25 @@ class WebFetchTool(Tool):
             text = str(data.get("content") or "") if isinstance(data, dict) else ""
             if not text:
                 raise _ProviderPageError("DeepSeek returned no page content")
+            return text, r.status_code
+
+        if self.provider == "sofya":
+            headers = {**json_headers, "Authorization": f"Bearer {self.api_key}"}
+
+            async def _send_sofya() -> httpx.Response:
+                async with httpx.AsyncClient(timeout=30.0, proxy=self.proxy) as client:
+                    return await client.post("https://sofya.co/v1/fetch", json={"urls": [url]}, headers=headers)
+
+            r = await _send_with_retry(_send_sofya, op="fetch_retry", key=url, budget=budget)
+            data = r.json()
+            results = data.get("results") if isinstance(data, dict) else None
+            hit = results[0] if isinstance(results, list) and results and isinstance(results[0], dict) else None
+            text = str(hit.get("content") or "") if hit else ""
+            if hit is None or hit.get("success") is False or not text:
+                # A page that could not be read still answers 200: its row says
+                # why in ``error`` (a sentence) and ``reason`` (a fixed code).
+                why = (hit.get("error") or hit.get("reason")) if hit else None
+                raise _ProviderPageError(f"Sofya: {why}" if why else "Sofya returned no page content")
             return text, r.status_code
 
         # AnySearch. No cache-bust header is published, so the garbled-page

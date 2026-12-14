@@ -170,8 +170,9 @@ _WEB_SEARCH = (
     "serply",
     "keenable",
     "deepseek",
+    "sofya",
 )
-_WEB_FETCH = ("jina", "anysearch", "tavily", "exa", "firecrawl", "keenable", "deepseek")
+_WEB_FETCH = ("jina", "anysearch", "tavily", "exa", "firecrawl", "keenable", "deepseek", "sofya")
 _WEB_VENDORS = (
     "serper",
     "anysearch",
@@ -184,6 +185,7 @@ _WEB_VENDORS = (
     "serply",
     "keenable",
     "deepseek",
+    "sofya",
 )
 
 _E = Effect
@@ -1299,6 +1301,7 @@ _VENDOR_NAMES = {
     "serply": "Serply",
     "keenable": "Keenable",
     "deepseek": "DeepSeek",
+    "sofya": "Sofya",
 }
 
 

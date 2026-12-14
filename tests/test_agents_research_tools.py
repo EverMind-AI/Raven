@@ -872,6 +872,10 @@ _SEARCH_PAYLOADS: dict[str, tuple[dict, dict]] = {
         {"results": [{"title": "T", "url": "https://e.com/a", "snippet": "short", "summary": "S"}]},
         {"title": "T", "link": "https://e.com/a", "snippet": "S"},
     ),
+    "sofya": (
+        {"results": [{"title": "T", "url": "https://e.com/a", "content": "S", "description": None}]},
+        {"title": "T", "link": "https://e.com/a", "snippet": "S"},
+    ),
 }
 
 
@@ -1116,6 +1120,10 @@ async def test_a_fetch_backend_with_no_anonymous_tier_refuses_before_the_request
         ("anysearch", {"code": 0, "data": {"content": "page body"}}),
         ("keenable", {"url": "https://example.com/a", "title": "T", "content": "page body", "description": ""}),
         ("deepseek", {"title": "T", "content": "page body"}),
+        (
+            "sofya",
+            {"results": [{"url": "https://example.com/a", "title": "T", "content": "page body", "success": True}]},
+        ),
     ],
 )
 @pytest.mark.asyncio
@@ -1129,6 +1137,59 @@ async def test_each_fetch_vendor_reads_a_page_its_own_way(monkeypatch, vendor, p
     # The extractor column is an instrument, not a label: the backends are not
     # interchangeable, so a row must say which one served the page.
     assert answer["extractor"] == FETCH_PROVIDERS[vendor].extractor
+
+
+@pytest.mark.asyncio
+async def test_sofya_searches_with_a_bearer_key(monkeypatch):
+    transport = _CaptureTransport(_SEARCH_PAYLOADS["sofya"][0])
+    _patch_client(monkeypatch, transport)
+    set_current_session("t")
+
+    rendered = await WebSearchTool(api_key="sofya_live_test", provider="sofya").execute(query="q", count=3)
+
+    assert "https://e.com/a" in rendered
+    sent = transport.seen[0]
+    assert (sent.method, str(sent.url)) == ("POST", "https://sofya.co/v1/search")
+    assert json.loads(sent.content) == {"query": "q", "max_results": 3, "search_depth": "snippets"}
+    assert sent.headers["Authorization"] == "Bearer sofya_live_test"
+
+
+@pytest.mark.asyncio
+async def test_sofya_reads_a_page_with_a_bearer_key(monkeypatch):
+    payload = {"results": [{"url": "https://example.com/a", "content": "page body", "success": True, "status": 200}]}
+    transport = _CaptureTransport(payload)
+    _patch_client(monkeypatch, transport)
+    set_current_session("t")
+
+    answer = json.loads(
+        await WebFetchTool(api_key="sofya_live_test", provider="sofya").execute(url="https://example.com/a")
+    )
+
+    assert answer["text"] == "page body" and answer["extractor"] == "sofya-fetch"
+    sent = transport.seen[0]
+    assert (sent.method, str(sent.url)) == ("POST", "https://sofya.co/v1/fetch")
+    assert json.loads(sent.content) == {"urls": ["https://example.com/a"]}
+    assert sent.headers["Authorization"] == "Bearer sofya_live_test"
+
+
+@pytest.mark.asyncio
+async def test_a_sofya_page_that_could_not_be_read_is_an_error(monkeypatch):
+    row = {
+        "url": "https://example.com/a",
+        "content": "",
+        "success": False,
+        "error": "The site did not answer in time",
+        "reason": "timeout",
+        "status": None,
+    }
+    _patch_client(monkeypatch, _CaptureTransport({"results": [row], "credits_used": 1}))
+    set_current_session("t")
+
+    answer = json.loads(
+        await WebFetchTool(api_key="sofya_live_test", provider="sofya").execute(url="https://example.com/a")
+    )
+
+    assert "Sofya: The site did not answer in time" in answer["error"] and "text" not in answer
 
 
 @pytest.mark.asyncio

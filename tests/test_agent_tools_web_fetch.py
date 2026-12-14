@@ -96,6 +96,7 @@ async def test_vendor_http_errors_use_direct_html(transport, vendor, status):
         "api.anysearch.com",
         "api.keenable.ai",
         "api.deepseek.com",
+        "sofya.co",
     ]:
         responses[host] = httpx.Response(status)
     tool = web.WebFetchTool(api_key="secret", provider=vendor)

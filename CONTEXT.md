@@ -976,8 +976,8 @@ _Avoid_: "function" — a Tool is the agent-facing capability, not a Python func
 
 **Web Vendor** (`config/schema.py`, `WebProvidersConfig`):
 Who issues a web credential, as opposed to which tool spends it. Keys live at
-`tools.web.providers.<vendor>.apiKey` because one AnySearch, Tavily, Exa, Firecrawl, Keenable or
-DeepSeek account serves both `web_search` and `web_fetch`; a key held per tool would have to be
+`tools.web.providers.<vendor>.apiKey` because one AnySearch, Tavily, Exa, Firecrawl, Keenable,
+DeepSeek or Sofya account serves both `web_search` and `web_fetch`; a key held per tool would have to be
 pasted twice and could drift into two values for one credential. The pre-vendor leaves
 (`tools.web.search.apiKey`, `tools.web.jinaApiKey`) are still read, after the vendor
 slot, and only for Serper and Jina. `~/.raven/env` mirrors every vendor key out under
@@ -990,8 +990,8 @@ _Avoid_: "provider" unqualified — that is the LLM Provider in this vocabulary;
 **Web Search Provider** / **Web Fetch Provider** (`agent/tools/web.py`, `SEARCH_PROVIDERS` / `FETCH_PROVIDERS`):
 Which interchangeable backend each web tool calls: `tools.web.search.provider` selects
 `serper` (default), `anysearch`, `serpapi`, `tavily`, `exa`, `brave`, `firecrawl`, `serply`,
-`keenable` or `deepseek`, and `tools.web.fetch.provider` selects `jina` (default), `anysearch`,
-`tavily`, `exa`, `firecrawl`, `keenable` or `deepseek`. Every endpoint is a literal in the tool,
+`keenable`, `deepseek` or `sofya`, and `tools.web.fetch.provider` selects `jina` (default), `anysearch`,
+`tavily`, `exa`, `firecrawl`, `keenable`, `deepseek` or `sofya`. Every endpoint is a literal in the tool,
 so a selection names a vendor and never a URL. `web_search` is registered whatever the config
 holds and *withheld* from the offered set while the selected vendor's key does not resolve
 (Keenable searches without one and is offered keyless, as Jina reads pages keyless). Whether

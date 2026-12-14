@@ -461,12 +461,13 @@ export const WEB_VENDOR: Record<string, WebVendorPick> = {
     path: 'tools.web.search.provider',
     vendors: [
       'serper', 'anysearch', 'serpapi', 'tavily', 'exa', 'brave', 'firecrawl', 'serply', 'keenable', 'deepseek',
+      'sofya',
     ],
     fallback: 'serper',
   },
   web_fetch: {
     path: 'tools.web.fetch.provider',
-    vendors: ['jina', 'anysearch', 'tavily', 'exa', 'firecrawl', 'keenable', 'deepseek'],
+    vendors: ['jina', 'anysearch', 'tavily', 'exa', 'firecrawl', 'keenable', 'deepseek', 'sofya'],
     fallback: 'jina',
   },
 }
@@ -482,6 +483,7 @@ export const WEB_VENDOR_LABEL: Record<string, string> = {
   serply: 'Serply',
   keenable: 'Keenable',
   deepseek: 'DeepSeek',
+  sofya: 'Sofya',
 }
 /* Where each vendor hands out keys. */
 export const WEB_VENDOR_URL: Record<string, string> = {
@@ -490,6 +492,7 @@ export const WEB_VENDOR_URL: Record<string, string> = {
   brave: 'https://brave.com/search/api', firecrawl: 'https://firecrawl.dev', serply: 'https://serply.io',
   keenable: 'https://keenable.ai',
   deepseek: 'https://platform.deepseek.com/api_keys',
+  sofya: 'https://sofya.co/dashboard',
 }
 /* Jina and Keenable read without a key; every other reader needs one. */
 export const FETCH_KEYLESS = new Set(['jina', 'keenable'])
