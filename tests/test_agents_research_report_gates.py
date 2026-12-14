@@ -998,6 +998,8 @@ def test_report_participial_continuation_still_keeps_whole_report_bound():
         ("see` a | b `", ("see` a | b `", "x")),
         ("see` a | b ` plus", ("see` a | b ` plus", "x")),
         ("see` a | b `, note", ("see` a | b `, note", "x")),
+        ("see` a | b `). note", ("see` a | b `). note", "x")),
+        ("see` a | b `; note", ("see` a | b `; note", "x")),
     ],
 )
 def test_padded_word_adjacent_code_span_ending_before_space_keeps_next_cell(cell, expected):
@@ -1018,3 +1020,29 @@ def test_bold_numbered_lowercase_subheading_allows_common_phrases(name):
 def test_bold_cjk_unit_after_space_stays_in_paragraph(lead):
     block = Block("paragraph", lead)
     assert _subheaded(block) == [block]
+
+
+@pytest.mark.parametrize(
+    "task",
+    [
+        "Spend at most 200 words about the article conclusion.",
+        "Include at most 200 words about the document summary.",
+        "Write at most 200 words about the paper conclusion.",
+        "Draft 200-300 words on the document introduction.",
+        "Cover 200-300 words on the article findings.",
+        "Spend 200-300 words on the paper methodology.",
+    ],
+)
+def test_report_noun_compounds_outside_report_are_local(task):
+    assert length_bound(task) is None
+
+
+@pytest.mark.parametrize("verb", ["Include", "Cover"])
+def test_body_language_topic_stays_whole_report_bound(verb):
+    assert length_bound(f"{verb} 800-1000 words on the body language of CEOs.") == (800, 1000)
+
+
+@pytest.mark.parametrize("verb", ["Spend", "Include", "Cover"])
+@pytest.mark.parametrize("part", ["section 2", "sections 3 and 4"])
+def test_topic_verbs_keep_numbered_section_after_on_as_report_subject(verb, part):
+    assert length_bound(f"{verb} 200-300 words on {part} of the manual.") == (200, 300)

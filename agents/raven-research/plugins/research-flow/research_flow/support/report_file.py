@@ -331,6 +331,7 @@ _TOPIC_LOCAL_RE = re.compile(
     r"[ \t]+(?!(?:" + _PART_DET + r"|these|those|some|any|no|all|both|one|such)\b|[0-9])[A-Za-z]",
     re.I,
 )
+_NUMBERED_PART_AFTER_RE = re.compile(r"[ \t]+" + _NUMBERED_PART, re.I)
 # "Cover costs in 100 words" may size one topic or the whole report ("Cover the tradeoffs in
 # 800-1000 words"): such a number counts only when the task states no other length.
 _TOPIC_BEFORE_RE = re.compile(
@@ -397,7 +398,7 @@ def _report_target_status(text: str, at: int) -> str:
             return _REPORT_PARTIAL
         word = _REPORT_WORD_RE.match(text, candidate)
         if word is not None and _REPORT_CONTINUE_RE.match(word.group(1)) is None:
-            if (hit.group("report_noun") or "").lower() == "report":
+            if (hit.group("report_noun") or "").lower() in ("report", "document", "article", "paper"):
                 return _REPORT_PARTIAL
             return _REPORT_NONE
         of = _REPORT_OF_RE.match(text, candidate)
@@ -435,7 +436,11 @@ def _is_local_scope(hit: re.Match[str]) -> bool:
             status = _report_target_status(hit.string, target.end())
             if status == _REPORT_PARTIAL:
                 return True
-            if status == _REPORT_NONE and _TOPIC_LOCAL_RE.match(hit.string, target.end()) is not None:
+            if (
+                status == _REPORT_NONE
+                and _TOPIC_LOCAL_RE.match(hit.string, target.end()) is not None
+                and _NUMBERED_PART_AFTER_RE.match(hit.string, target.end()) is None
+            ):
                 return True
     return _PART_BEFORE_RE.search(_clause_before(hit)) is not None
 

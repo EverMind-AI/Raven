@@ -302,8 +302,13 @@ def _cells(line: str, width: int = 0) -> tuple[str, ...]:
                 closes_at_word = runs[0].end() < len(parts[end]) and _in_word(parts[end][runs[0].end()])
                 close_padded = runs[0].start() == 0 or parts[end][runs[0].start() - 1].isspace()
                 # A run set off from the word before it opens that cell's own code, closing nothing;
-                # a word-adjacent span still closes at a run that ends a word.
-                if _opens_a_word(parts[end], runs[0]) and not (open_word and closes_at_word):
+                # a word-adjacent span still closes at a run that ends a word or is padded
+                # before punctuation.
+                if (
+                    _opens_a_word(parts[end], runs[0])
+                    and not (open_word and closes_at_word)
+                    and not (close_padded and not _in_word(parts[end][runs[0].end()]))
+                ):
                     break
                 # An even count is balanced on its own, unless the first run ends a word or the
                 # second starts one: the first then closes the open span.
