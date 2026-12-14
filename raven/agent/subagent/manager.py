@@ -75,6 +75,7 @@ from raven.sandbox import SandboxConfig, SandboxExecutor, build_executor
 from raven.security.trust import wrap_untrusted
 from raven.spine.message import Media
 from raven.tracing import trace
+from raven.utils.portable_lock import LockTimeoutError
 
 if TYPE_CHECKING:
     from raven.config.live import LiveConfig
@@ -202,6 +203,35 @@ async def _write_spawn_status(
         )
 
 
+async def _read_spawn_entry_settled(
+    session_key: str, agent: str, handle: str
+) -> tuple[dict[str, Any] | None, asyncio.CancelledError | None]:
+    """Read one spawn entry off the event loop, settling the read when cancelled.
+
+    Returns the entry (``None`` when unreadable or cancelled away) and the
+    cancellation that landed during the read, if any: the read finishes before
+    returning, so the caller can still close a pending row and re-raise.
+    """
+    read = asyncio.ensure_future(asyncio.to_thread(get_registry().spawn_entry, session_key, agent, handle))
+    try:
+        return await asyncio.shield(read), None
+    except asyncio.CancelledError as exc:
+        while not read.done():
+            try:
+                await asyncio.shield(read)
+            except asyncio.CancelledError:
+                continue
+            except Exception:  # noqa: BLE001 - cancellation wins
+                break
+        entry: dict[str, Any] | None = None
+        if read.done() and not read.cancelled():
+            try:
+                entry = read.result()
+            except Exception:  # noqa: BLE001 - cancellation wins
+                entry = None
+        return entry, exc
+
+
 _SpawnRowSettle = Literal["restored", "conflict", "failed"]
 
 
@@ -275,8 +305,9 @@ async def _close_cancelled_spawn_status(
 
     One registry transaction performs the compare-and-swap; a newer row another
     writer left is kept, and a conflict is not retried. The write runs shielded
-    and is retried after a cancellation, so a second cancel cannot abandon the
-    row mid-close. The caller holds the handle lock across this call.
+    and is retried after a cancellation or a lock timeout, so a second cancel or
+    a briefly held file lock cannot abandon the row mid-close. The caller holds
+    the handle lock across this call.
     """
     if not session_key or expected is None:
         return False
@@ -306,7 +337,7 @@ async def _close_cancelled_spawn_status(
             return True
         if isinstance(failure, RegistryConflictError):
             return False
-        if isinstance(failure, asyncio.CancelledError) and attempt < 3:
+        if isinstance(failure, (asyncio.CancelledError, TimeoutError, LockTimeoutError)) and attempt < 3:
             sleeper = asyncio.ensure_future(asyncio.sleep(0.25 * (attempt + 1)))
             while not sleeper.done():
                 try:
@@ -2145,32 +2176,15 @@ class SubagentManager:
                     # written earlier re-labelled an instance mid-answer with a
                     # turn it had not started (2026-09-08).
                     if session_key:
-                        read = asyncio.ensure_future(
-                            asyncio.to_thread(get_registry().spawn_entry, session_key, agent, handle)
-                        )
-                        try:
-                            prior_entry = await asyncio.shield(read)
-                        except asyncio.CancelledError:
-                            while not read.done():
-                                try:
-                                    await asyncio.shield(read)
-                                except asyncio.CancelledError:
-                                    continue
-                                except Exception:  # noqa: BLE001 - cancellation wins
-                                    break
-                            entry: dict[str, Any] | None = None
-                            if read.done() and not read.cancelled():
-                                try:
-                                    entry = read.result()
-                                except Exception:  # noqa: BLE001 - cancellation wins
-                                    entry = None
+                        prior_entry, interrupted = await _read_spawn_entry_settled(session_key, agent, handle)
+                        if interrupted is not None:
                             # Only a pending row this spawn owns may close as
                             # cancelled; a resumed or rewritten row, a missing
                             # one, or an unreadable one is left as it is.
                             skip_cancelled_row = True
-                            if entry is not None and entry.get("status") == "pending":
-                                await _close_cancelled_spawn_status(session_key, agent, handle, entry)
-                            raise
+                            if prior_entry is not None and prior_entry.get("status") == "pending":
+                                await _close_cancelled_spawn_status(session_key, agent, handle, prior_entry)
+                            raise interrupted
                     else:
                         prior_entry = None
                     after_receipt: list[dict[str, Any]] = []
@@ -2299,9 +2313,15 @@ class SubagentManager:
                         "Subagent [{}] stays running on its machine; picked up when this computer starts again", task_id
                     )
                     raise
-                if not skip_cancelled_row and session_key and owned_entry is not None:
+                if not skip_cancelled_row and session_key:
                     async with hold_handle(session_key, agent, handle):
-                        await _close_cancelled_spawn_status(session_key, agent, handle, owned_entry)
+                        expected_entry = owned_entry
+                        if expected_entry is None:
+                            entry, _interrupted = await _read_spawn_entry_settled(session_key, agent, handle)
+                            if entry is not None and entry.get("status") == "pending":
+                                expected_entry = entry
+                        if expected_entry is not None:
+                            await _close_cancelled_spawn_status(session_key, agent, handle, expected_entry)
                 self._emit_status(
                     origin, task_id, task_summary, "cancelled", call_id=call_id, ended_at=int(time.time() * 1000)
                 )

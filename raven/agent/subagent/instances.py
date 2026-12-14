@@ -157,10 +157,10 @@ class InstanceRegistry:
         self._snapshot = (stamp, tuple(dict(rec) for rec in records.values()))
 
     def _invalidate_cache(self) -> None:
+        """Drop the disk-backed cache, keeping failed-flush mappings live for the next flush."""
         self._records = None
         self._stamp = None
         self._snapshot = None
-        self._unflushed.clear()
 
     async def _run_write(self, fn: Callable[[], Any]) -> Any:
         """Run one registry write, settling a commit before the caller leaves.
@@ -324,7 +324,13 @@ class InstanceRegistry:
             if self._records is not None and stamp == self._stamp:
                 return self._records
         stamp, records = self._read_disk_records()
-        for key, row in self._unflushed.items():
+        for key, row in list(self._unflushed.items()):
+            disk = records.get(key)
+            if disk is not None and int(disk.get("updatedAtMs") or 0) > int(row.get("updatedAtMs") or 0):
+                # Another process wrote a newer row for this key: its row owns
+                # the mapping now, so the failed local write must not cover it.
+                del self._unflushed[key]
+                continue
             records[key] = dict(row)
         self._records = records
         # Stamped from the stat taken BEFORE the read: a writer that lands
@@ -349,12 +355,21 @@ class InstanceRegistry:
             # A value the file cannot hold, such as text UTF-8 cannot encode. Each write
             # flushes the whole cache, so a row left in it would fail every later write in
             # the process, whichever session made it; the next read reloads the file instead.
+            self._drop_unencodable_unflushed()
             self._invalidate_cache()
             raise
         # Our own write is not a reason to re-read on the next call.
         self._stamp = self._file_stamp()
         self._unflushed.clear()
         self._publish_snapshot(self._stamp, self._records)
+
+    def _drop_unencodable_unflushed(self) -> None:
+        """Drop only the failed-flush mappings the file cannot encode."""
+        for key, row in list(self._unflushed.items()):
+            try:
+                json.dumps(row, ensure_ascii=False).encode("utf-8")
+            except (TypeError, ValueError):
+                del self._unflushed[key]
 
     async def lookup(self, session_key: str, agent: str, handle: str, *, kind: str = "cli") -> str | None:
         """The transport session id bound to this handle, or ``None``.
@@ -441,6 +456,7 @@ class InstanceRegistry:
             self._commit()
         except OSError as e:  # noqa: BLE001 - persistence is best-effort
             if strict:
+                self._unflushed.pop(key, None)
                 self._invalidate_cache()
                 logger.warning("subagent instance registry write failed (mapping dropped): {}", e)
                 raise
@@ -452,6 +468,9 @@ class InstanceRegistry:
             # Readers share the in-process mapping through the snapshot too, so a
             # failed flush does not hide it from `list_instances` until the retry.
             self._publish_snapshot(self._stamp, records)
+        except (TypeError, ValueError):
+            self._unflushed.pop(key, None)
+            raise
 
     def spawn_entry(self, session_key: str, agent: str, handle: str) -> dict[str, Any] | None:
         """A copy of the entry for this handle as it stands now, or ``None``."""

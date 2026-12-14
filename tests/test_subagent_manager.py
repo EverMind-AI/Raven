@@ -8393,3 +8393,89 @@ async def test_a_spawn_cancelled_when_its_running_row_fails_to_persist_closes_th
     assert backend.runs == 0
     row = registry.spawn_entry("s1", GENERIC_AGENT, "h1")
     assert row is not None and row["status"] == "cancelled"
+
+
+async def test_a_spawn_cancelled_while_waiting_for_the_handle_lock_closes_its_pending_row(tmp_path, monkeypatch):
+    """A spawn queued behind another turn on the same handle is still ``pending``;
+    cancelling it before it holds the handle lock must close that row as cancelled."""
+    from raven.agent.subagent import instances as instances_mod
+    from raven.agent.subagent.instances import InstanceRegistry, hold_handle
+    from raven.config.agent_names import GENERIC_AGENT
+
+    registry = InstanceRegistry(tmp_path / "registry.json")
+    monkeypatch.setattr(manager_mod, "get_registry", lambda: registry)
+    monkeypatch.setattr(instances_mod, "_registry", registry)
+    mgr = _stub_mgr(monkeypatch)
+    backend = _CountingBackend()
+    monkeypatch.setattr(mgr, "_resolve_backend", lambda agent: backend)
+    monkeypatch.setattr(mgr, "session_dir_for", lambda key: tmp_path / "sess")
+    await registry.upsert_spawn("s1", GENERIC_AGENT, "h1", "pending")
+    waiting = asyncio.Event()
+
+    def note_wait(*_a, **_k):
+        waiting.set()
+        return None
+
+    monkeypatch.setattr(mgr, "instance_state", note_wait)
+    origin = {
+        "session_key": "s1",
+        "agent": GENERIC_AGENT,
+        "handle": "h1",
+        "instance": "h1",
+        "channel": "tui",
+        "chat_id": "c",
+    }
+
+    async with hold_handle("s1", GENERIC_AGENT, "h1"):
+        task = asyncio.create_task(
+            SubagentManager._run_subagent_inner(mgr, "t1", "do it", "do", origin, None, mgr.provider, mgr.model)
+        )
+        await asyncio.wait_for(waiting.wait(), 5)
+        task.cancel()
+        await asyncio.sleep(0.05)
+
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 10)
+
+    assert backend.runs == 0
+    row = registry.spawn_entry("s1", GENERIC_AGENT, "h1")
+    assert row is not None and row["status"] == "cancelled"
+
+
+@pytest.mark.parametrize("failure_kind", ["cancelled", "timeout", "lock_timeout"])
+async def test_close_cancelled_spawn_status_retries_a_transient_write_failure(tmp_path, monkeypatch, failure_kind):
+    """A cancelled or timed-out conditional close is retried with backoff; only
+    the conflict is terminal."""
+    from raven.agent.subagent import instances as instances_mod
+    from raven.agent.subagent.instances import InstanceRegistry
+    from raven.config.agent_names import GENERIC_AGENT
+
+    registry = InstanceRegistry(tmp_path / "registry.json")
+    monkeypatch.setattr(manager_mod, "get_registry", lambda: registry)
+    await registry.upsert_spawn("s1", GENERIC_AGENT, "h1", "pending")
+    expected = registry.spawn_entry("s1", GENERIC_AGENT, "h1")
+    assert expected is not None
+
+    if failure_kind == "cancelled":
+        failure: BaseException = asyncio.CancelledError()
+    elif failure_kind == "timeout":
+        failure = TimeoutError("timed out")
+    else:
+        failure = instances_mod.LockTimeoutError("lock held")
+
+    closes = 0
+    real_cancel = registry.cancel_spawn_entry
+
+    async def flaky_cancel(*args, **kwargs):
+        nonlocal closes
+        closes += 1
+        if closes == 1:
+            raise failure
+        return await real_cancel(*args, **kwargs)
+
+    monkeypatch.setattr(registry, "cancel_spawn_entry", flaky_cancel)
+
+    assert await manager_mod._close_cancelled_spawn_status("s1", GENERIC_AGENT, "h1", expected) is True
+    assert closes == 2
+    row = registry.spawn_entry("s1", GENERIC_AGENT, "h1")
+    assert row is not None and row["status"] == "cancelled"

@@ -203,6 +203,73 @@ async def test_a_failed_commit_stays_live_in_process_and_persists_on_a_later_flu
 
 
 @pytest.mark.asyncio
+async def test_a_failed_commit_stays_live_across_a_conflict_and_a_stamp_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cache invalidation (a CAS conflict or any other failed write) must not
+    drop a non-strict mapping whose flush failed: it stays live here and the
+    next successful flush carries it to disk."""
+    path = tmp_path / "reg.json"
+    reg = InstanceRegistry(path)
+    real_flush = reg._flush
+
+    def fail() -> None:
+        raise OSError("disk failure")
+
+    monkeypatch.setattr(reg, "_flush", fail)
+    await reg.commit("s1", "agent", "h1", "aid-1")
+    assert await reg.lookup("s1", "agent", "h1") == "aid-1"
+
+    await InstanceRegistry(path).upsert_spawn("s1", "agent", "other", "idle")
+    with pytest.raises(instances_mod.RegistryConflictError):
+        await reg.cancel_spawn_entry("s1", "agent", "h1", expected={"stale": True})
+    assert await reg.lookup("s1", "agent", "h1") == "aid-1", "the failed mapping survived the invalidation"
+
+    monkeypatch.setattr(reg, "_flush", real_flush)
+    await reg.upsert_spawn("s1", "agent", "h2", "idle")
+    rows = {row["handle"]: row for row in InstanceRegistry(path).list_instances("s1")}
+    assert rows["h1"]["agentId"] == "aid-1"
+    assert set(rows) == {"h1", "other", "h2"}
+
+
+@pytest.mark.asyncio
+async def test_a_failed_commit_does_not_cover_a_newer_row_on_disk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed flush leaves the local binding live in-process, but a newer row
+    another process wrote for the same key owns the mapping on the next read."""
+    path = tmp_path / "reg.json"
+    reg = InstanceRegistry(path)
+    real_flush = reg._flush
+
+    def fail() -> None:
+        raise OSError("disk failure")
+
+    monkeypatch.setattr(reg, "_flush", fail)
+    await reg.commit("s1", "agent", "h1", "aid-old")
+    assert await reg.lookup("s1", "agent", "h1") == "aid-old"
+
+    newer = {
+        "kind": "cli",
+        "sessionKey": "s1",
+        "agent": "agent",
+        "handle": "h1",
+        "agentId": "aid-new",
+        "createdAtMs": 1,
+        "updatedAtMs": 10**15,
+    }
+    _write(path, [newer])
+    assert await reg.lookup("s1", "agent", "h1") == "aid-new"
+    assert ("s1", "agent", "h1") not in reg._unflushed
+
+    monkeypatch.setattr(reg, "_flush", real_flush)
+    await reg.upsert_spawn("s1", "agent", "h2", "idle")
+    rows = {row["handle"]: row for row in InstanceRegistry(path).list_instances("s1")}
+    assert rows["h1"]["agentId"] == "aid-new"
+    assert set(rows) == {"h1", "h2"}
+
+
+@pytest.mark.asyncio
 async def test_cancel_before_commit_cannot_write_later(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     reg = InstanceRegistry(tmp_path / "reg.json")
     entered = threading.Event()
@@ -722,22 +789,76 @@ class TestRestoreDetectsAChangedRow:
 
         assert InstanceRegistry(path).spawn_entry("s1", "agent", "h1") == newer
 
+    @pytest.mark.parametrize("entry", ["cancel_spawn_entry", "restore_spawn_entry", "restore_dag_node_move"])
     @pytest.mark.asyncio
-    async def test_cancel_spawn_entry_raises_conflict_for_a_same_length_rewrite_at_the_same_stamp(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    async def test_every_cas_entry_raises_conflict_for_a_same_length_rewrite_at_the_same_stamp(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entry: str
     ) -> None:
         path = tmp_path / "reg.json"
         registry = InstanceRegistry(path)
-        await registry.upsert_spawn("s1", "agent", "h1", "pending")
-        expected = registry.spawn_entry("s1", "agent", "h1")
-        assert expected is not None and expected["status"] == "pending"
-        before = path.stat()
+        if entry == "cancel_spawn_entry":
+            await registry.upsert_spawn("s1", "agent", "h1", "pending")
+            expected = registry.spawn_entry("s1", "agent", "h1")
+            assert expected is not None and expected["status"] == "pending"
+            before = path.stat()
+            other = InstanceRegistry(path)
+            await other.upsert_spawn("s1", "agent", "h1", "running")
+            changed = other.spawn_entry("s1", "agent", "h1")
+            assert changed is not None and changed["status"] == "running"
+            expected_rows = [changed]
 
-        other = InstanceRegistry(path)
-        await other.upsert_spawn("s1", "agent", "h1", "running")
-        running = other.spawn_entry("s1", "agent", "h1")
-        assert running is not None and running["status"] == "running"
-        assert path.stat().st_size == before.st_size, "pending and running must have the same length"
+            async def cas() -> None:
+                await registry.cancel_spawn_entry("s1", "agent", "h1", expected=expected)
+
+            def rows() -> list[dict[str, Any]]:
+                return [r for r in InstanceRegistry(path).list_instances("s1") if r.get("handle") == "h1"]
+        elif entry == "restore_spawn_entry":
+            await registry.upsert_spawn("s1", "agent", "h1", "pending")
+            prior = registry.spawn_entry("s1", "agent", "h1")
+            assert prior is not None
+            receipt: list[dict[str, Any]] = []
+            await registry.upsert_spawn("s1", "agent", "h1", "running", receipt=receipt)
+            after = receipt[0]
+            before = path.stat()
+            other = InstanceRegistry(path)
+            await other.upsert_spawn("s1", "agent", "h1", "pending")
+            changed = other.spawn_entry("s1", "agent", "h1")
+            assert changed is not None and changed["status"] == "pending"
+            expected_rows = [changed]
+
+            async def cas() -> None:
+                await registry.restore_spawn_entry("s1", "agent", "h1", prior, after=after)
+
+            def rows() -> list[dict[str, Any]]:
+                return [r for r in InstanceRegistry(path).list_instances("s1") if r.get("handle") == "h1"]
+        else:
+            await registry.upsert_dag_node("s1", "r1", "fix", "alpha", "exception")
+            move_receipt: list[instances_mod.MoveReceipt] = []
+            await registry.move_dag_node(
+                "s1",
+                run_id="r1",
+                node_id="fix",
+                old_agent="alpha",
+                new_agent="beta",
+                status="running",
+                instance=None,
+                instance_auto=False,
+                attempt_agents=["alpha", "beta"],
+                receipt=move_receipt,
+            )
+            before = path.stat()
+            other = InstanceRegistry(path)
+            await other.upsert_dag_node("s1", "r1", "fix", "beta", "pending", attempt_agents=["alpha", "beta"])
+            expected_rows = [row for row in other.list_instances("s1") if row.get("kind") == "dag-node"]
+            assert len(expected_rows) == 1 and expected_rows[0]["status"] == "pending"
+
+            async def cas() -> None:
+                await registry.restore_dag_node_move(move_receipt[0])
+
+            def rows() -> list[dict[str, Any]]:
+                return [r for r in InstanceRegistry(path).list_instances("s1") if r.get("kind") == "dag-node"]
+
+        assert path.stat().st_size == before.st_size, "both rows must have the same length"
         os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
         assert registry._file_stamp() == registry._stamp, "the cached stamp cannot see the rewrite"
 
@@ -761,11 +882,11 @@ class TestRestoreDetectsAChangedRow:
         monkeypatch.setattr(registry, "_flush", counted_flush)
 
         with pytest.raises(instances_mod.RegistryConflictError):
-            await registry.cancel_spawn_entry("s1", "agent", "h1", expected=expected)
+            await cas()
 
         assert reads == 1
         assert flushes == 0
-        assert InstanceRegistry(path).spawn_entry("s1", "agent", "h1") == running
+        assert rows() == expected_rows
 
     @pytest.mark.asyncio
     async def test_restore_dag_node_move_raises_conflict_and_keeps_a_newer_row(self, tmp_path: Path) -> None:
