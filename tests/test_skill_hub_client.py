@@ -403,8 +403,8 @@ async def test_install_keeps_a_traversal_version_inside_the_cache(tmp_path: Path
         "https://hub.example", cache_dir=cache, client=httpx.AsyncClient(transport=httpx.MockTransport(_handler))
     )
 
-    # Version "x" creates the ``cache/foo@x`` component that the traversal
-    # below walks through with ``..``.
+    # Version "x" creates ``cache/foo@x``; the traversal version below is
+    # flattened to ``foo@x_.._.._escape`` and stays a sibling of it.
     await client.install("foo", prefetched_meta={"slug": "foo", "version": "x"})
     info = await client.install("foo", prefetched_meta={"slug": "foo", "version": "x/../../escape"})
 
@@ -500,6 +500,26 @@ async def test_install_sweeps_only_stale_staging_dirs(tmp_path: Path) -> None:
     assert not stale.exists()
     assert (live / "bundle" / "SKILL.md").read_text() == "being extracted"
     assert (published / "SKILL.md").read_text() == "published"
+    assert (tmp_path / "foo@v1" / "SKILL.md").read_text() == "body\n"
+
+
+async def test_install_sweep_keeps_stale_non_client_staging_dir(tmp_path: Path) -> None:
+    import time
+
+    from raven.skill_hub import client as client_mod
+
+    notes = tmp_path / ".staging-notes"
+    notes.mkdir()
+    (notes / "SKILL.md").write_text("user skill\n")
+    old = time.time() - client_mod._STAGING_STALE_AFTER_S - 60
+    os.utime(notes, (old, old))
+    bundle = _zip({"SKILL.md": "body\n"})
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, content=bundle))
+    client = SkillHubClient("https://hub.example", cache_dir=tmp_path, client=httpx.AsyncClient(transport=transport))
+
+    await client.install("foo", prefetched_meta={"slug": "foo", "version": "v1"})
+
+    assert (notes / "SKILL.md").read_text() == "user skill\n"
     assert (tmp_path / "foo@v1" / "SKILL.md").read_text() == "body\n"
 
 

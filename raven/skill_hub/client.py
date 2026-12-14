@@ -342,7 +342,9 @@ class SkillHubClient:
         The registry already ignores a staging bundle, so an abandoned tree
         only occupies disk. Only trees older than ``_STAGING_STALE_AFTER_S``
         are removed, which keeps a tree another process is still extracting.
-        A locked tree is left for a later pass.
+        A directory whose name resembles staging but lacks the client's
+        ``bundle`` or ``stale`` child is kept, matching the registry. A locked
+        tree is left for a later pass.
         """
         try:
             entries = list(self._cache_dir.iterdir())
@@ -356,6 +358,8 @@ class SkillHubClient:
                 continue
             try:
                 if not entry.is_dir() or entry.stat().st_mtime >= cutoff:
+                    continue
+                if not any((entry / child).is_dir() for child in ("bundle", "stale")):
                     continue
             except OSError:
                 continue
