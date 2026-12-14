@@ -366,14 +366,18 @@ class EndpointRotorProvider(LLMProvider):
         return self._inners[0].wire_model_id(model)
 
     def reasoning_destination(self, model: str | None = None) -> "LLMProvider | None":
-        """The endpoint that served this task's latest request, else the next one.
+        """The endpoint that served this context's latest request, else the next one.
 
-        A measurement runs in the task whose call it reports: after a response,
-        the endpoint that actually answered -- not the round-robin cursor
-        already advanced for the next request -- decided which reasoning items
-        the request carried. Before any call in this task, or when read from a
-        new context or a task created independently of this one, it names the
-        endpoint the next request would start on without advancing the rotation.
+        A measurement runs in the context whose call it reports: after a
+        response, the endpoint that actually answered -- not the round-robin
+        cursor already advanced for the next request -- decided which reasoning
+        items the request carried. Before any call in this context it names the
+        endpoint the next request would start on without advancing the rotation,
+        except when it inherited a served endpoint from its creator.
+
+        ``asyncio.create_task`` copies contextvars, so a child context inherits
+        the creator's most recently served endpoint and reports it until the
+        child makes its own call through this rotor.
         """
         served = self._served_index.get()
         if served is not None:
