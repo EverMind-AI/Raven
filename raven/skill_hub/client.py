@@ -34,6 +34,7 @@ from urllib.parse import quote, quote_plus, urlencode
 
 import httpx
 
+from raven.skill_hub.staging import STAGING_MARKER, STAGING_PREFIX, is_hub_staging_path
 from raven.utils.paths import safe_path_segment
 
 logger = logging.getLogger(__name__)
@@ -41,7 +42,6 @@ logger = logging.getLogger(__name__)
 _DEFAULT_TIMEOUT_S = 2.0
 _CACHE_COMPLETE_MARKER = ".complete"
 _CACHE_COMPLETE_CONTENT = "complete\n"
-_STAGING_PREFIX = ".staging-"
 _STAGING_STALE_AFTER_S = 24 * 60 * 60
 # A Windows sharing violation (an indexer still has a file open) clears if the
 # rename is retried. Two waits, then a last attempt. Other errors are not retried.
@@ -339,12 +339,14 @@ class SkillHubClient:
     def _sweep_stale_staging(self) -> None:
         """Remove staging trees a crashed install left behind.
 
-        The registry already ignores a staging bundle, so an abandoned tree
-        only occupies disk. Only trees older than ``_STAGING_STALE_AFTER_S``
-        are removed, which keeps a tree another process is still extracting.
-        A directory whose name resembles staging but lacks the client's
-        ``bundle`` or ``stale`` child is kept, matching the registry. A locked
-        tree is left for a later pass.
+        Only a tree carrying the client's marker is owned by the client, so a
+        user's own ``.staging-*`` directory is kept whatever it holds. A
+        marked tree is removed even when it has no ``bundle`` child, covering
+        a crash before extraction and leftovers after the bundle was renamed
+        out. The registry already ignores marked staging trees, so an
+        abandoned tree only occupies disk. Only trees older than
+        ``_STAGING_STALE_AFTER_S`` are removed, which keeps a tree another
+        process is still extracting. A locked tree is left for a later pass.
         """
         try:
             entries = list(self._cache_dir.iterdir())
@@ -352,14 +354,10 @@ class SkillHubClient:
             return
         cutoff = time.time() - _STAGING_STALE_AFTER_S
         for entry in entries:
-            # A published ``<slug>@<version>`` can itself start with the
-            # prefix; only a name without ``@`` is a staging tree.
-            if not entry.name.startswith(_STAGING_PREFIX) or "@" in entry.name:
+            if not is_hub_staging_path(entry, self._cache_dir):
                 continue
             try:
                 if not entry.is_dir() or entry.stat().st_mtime >= cutoff:
-                    continue
-                if not any((entry / child).is_dir() for child in ("bundle", "stale")):
                     continue
             except OSError:
                 continue
@@ -442,8 +440,11 @@ class SkillHubClient:
         # ignore_cleanup_errors: a Windows sharing violation while deleting the
         # staging tree must not replace the SkillHubError already in flight.
         with tempfile.TemporaryDirectory(
-            prefix=_STAGING_PREFIX, dir=self._cache_dir, ignore_cleanup_errors=True
+            prefix=STAGING_PREFIX, dir=self._cache_dir, ignore_cleanup_errors=True
         ) as tmp:
+            # Written before extraction so the sweep owns this tree even if the
+            # install fails before creating ``bundle`` or before cleanup runs.
+            (Path(tmp) / STAGING_MARKER).write_text("skillhub-staging\n", encoding="utf-8")
             staging = Path(tmp) / "bundle"
             self._safe_extract(zip_bytes, staging)
             (staging / _CACHE_COMPLETE_MARKER).write_text(_CACHE_COMPLETE_CONTENT, encoding="utf-8")

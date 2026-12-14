@@ -13,6 +13,7 @@ import httpx
 import pytest
 
 from raven.skill_hub.client import SkillHubClient, SkillHubError, resolve_hub_endpoint
+from raven.skill_hub.staging import STAGING_MARKER
 
 
 def _zip(files: dict[str, str]) -> bytes:
@@ -482,11 +483,13 @@ async def test_install_sweeps_only_stale_staging_dirs(tmp_path: Path) -> None:
     stale = tmp_path / ".staging-dead"
     (stale / "bundle").mkdir(parents=True)
     (stale / "bundle" / "SKILL.md").write_text("half-written")
+    (stale / STAGING_MARKER).write_text("skillhub-staging\n")
     old = time.time() - client_mod._STAGING_STALE_AFTER_S - 60
     os.utime(stale, (old, old))
     live = tmp_path / ".staging-live"
     (live / "bundle").mkdir(parents=True)
     (live / "bundle" / "SKILL.md").write_text("being extracted")
+    (live / STAGING_MARKER).write_text("skillhub-staging\n")
     published = tmp_path / ".staging-foo@v1"
     published.mkdir()
     (published / "SKILL.md").write_text("published")
@@ -520,6 +523,67 @@ async def test_install_sweep_keeps_stale_non_client_staging_dir(tmp_path: Path) 
     await client.install("foo", prefetched_meta={"slug": "foo", "version": "v1"})
 
     assert (notes / "SKILL.md").read_text() == "user skill\n"
+    assert (tmp_path / "foo@v1" / "SKILL.md").read_text() == "body\n"
+
+
+async def test_install_sweep_keeps_stale_user_staging_dir_with_bundle_child(tmp_path: Path) -> None:
+    import time
+
+    from raven.skill_hub import client as client_mod
+
+    notes = tmp_path / ".staging-notes"
+    (notes / "bundle").mkdir(parents=True)
+    (notes / "bundle" / "SKILL.md").write_text("user skill\n")
+    old = time.time() - client_mod._STAGING_STALE_AFTER_S - 60
+    os.utime(notes, (old, old))
+    bundle = _zip({"SKILL.md": "body\n"})
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, content=bundle))
+    client = SkillHubClient("https://hub.example", cache_dir=tmp_path, client=httpx.AsyncClient(transport=transport))
+
+    await client.install("foo", prefetched_meta={"slug": "foo", "version": "v1"})
+
+    assert (notes / "bundle" / "SKILL.md").read_text() == "user skill\n"
+    assert (tmp_path / "foo@v1" / "SKILL.md").read_text() == "body\n"
+
+
+async def test_install_sweep_removes_stale_empty_marked_staging_dir(tmp_path: Path) -> None:
+    import time
+
+    from raven.skill_hub import client as client_mod
+
+    empty = tmp_path / ".staging-empty"
+    empty.mkdir()
+    (empty / STAGING_MARKER).write_text("skillhub-staging\n")
+    old = time.time() - client_mod._STAGING_STALE_AFTER_S - 60
+    os.utime(empty, (old, old))
+    bundle = _zip({"SKILL.md": "body\n"})
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, content=bundle))
+    client = SkillHubClient("https://hub.example", cache_dir=tmp_path, client=httpx.AsyncClient(transport=transport))
+
+    await client.install("foo", prefetched_meta={"slug": "foo", "version": "v1"})
+
+    assert not empty.exists()
+    assert (tmp_path / "foo@v1" / "SKILL.md").read_text() == "body\n"
+
+
+async def test_install_sweep_removes_stale_marked_staging_dir_with_only_temp_file(tmp_path: Path) -> None:
+    import time
+
+    from raven.skill_hub import client as client_mod
+
+    leftovers = tmp_path / ".staging-published"
+    leftovers.mkdir()
+    (leftovers / STAGING_MARKER).write_text("skillhub-staging\n")
+    (leftovers / ".skill-md-abc123").write_text("SKILL.md body")
+    old = time.time() - client_mod._STAGING_STALE_AFTER_S - 60
+    os.utime(leftovers, (old, old))
+    bundle = _zip({"SKILL.md": "body\n"})
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, content=bundle))
+    client = SkillHubClient("https://hub.example", cache_dir=tmp_path, client=httpx.AsyncClient(transport=transport))
+
+    await client.install("foo", prefetched_meta={"slug": "foo", "version": "v1"})
+
+    assert not leftovers.exists()
     assert (tmp_path / "foo@v1" / "SKILL.md").read_text() == "body\n"
 
 
@@ -633,13 +697,44 @@ def test_hub_staging_stale_bundle_stays_hidden(tmp_path: Path) -> None:
     from raven.memory_engine.skill_local.registry import SkillRegistry
 
     hub = tmp_path / "skills" / "hub"
-    stale_skill_md = hub / ".staging-abc" / "stale" / "old-skill" / "SKILL.md"
+    staging = hub / ".staging-abc"
+    stale_skill_md = staging / "stale" / "old-skill" / "SKILL.md"
     stale_skill_md.parent.mkdir(parents=True)
     stale_skill_md.write_text("---\nname: old-skill\ndescription: x\n---\nbody\n")
+    (staging / STAGING_MARKER).write_text("skillhub-staging\n")
     registry = SkillRegistry(tmp_path)
 
     assert [s.name for s in registry.list_all() if s.source == "hub"] == []
     assert registry.resolve_source_for_path(stale_skill_md) is None
+
+
+def test_hub_staging_marker_hides_tree_before_bundle_exists(tmp_path: Path) -> None:
+    from raven.memory_engine.skill_local.registry import SkillRegistry
+
+    hub = tmp_path / "skills" / "hub"
+    staging = hub / ".staging-half"
+    staging.mkdir(parents=True)
+    (staging / STAGING_MARKER).write_text("skillhub-staging\n")
+    partial_skill_md = staging / "SKILL.md"
+    partial_skill_md.write_text("---\nname: half\ndescription: x\n---\nbody\n")
+    registry = SkillRegistry(tmp_path)
+
+    assert [s.name for s in registry.list_all() if s.source == "hub"] == []
+    assert registry.resolve_source_for_path(partial_skill_md) is None
+
+
+def test_user_staging_named_bundle_under_hub_stays_visible(tmp_path: Path) -> None:
+    from raven.memory_engine.skill_local.registry import SkillRegistry
+
+    hub = tmp_path / "skills" / "hub"
+    skill_md = hub / ".staging-notes" / "bundle" / "SKILL.md"
+    skill_md.parent.mkdir(parents=True)
+    skill_md.write_text("---\nname: notes\ndescription: x\n---\nbody\n")
+    registry = SkillRegistry(tmp_path)
+
+    ids = [skill.id for skill in registry.list_all() if skill.source == "hub"]
+    assert "hub/bundle" in ids
+    assert registry.resolve_source_for_path(skill_md) == "hub"
 
 
 @pytest.mark.asyncio

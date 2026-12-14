@@ -38,6 +38,7 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 
 from raven.memory_engine.skill_local.types import SkillMeta
+from raven.skill_hub.staging import is_hub_staging_path
 from raven.utils.skill_meta import (
     nested_metadata as _parse_nested_metadata,
 )
@@ -57,24 +58,12 @@ _DEFAULT_BUILTIN_SKILLS_DIR = Path(__file__).parent.parent / "skills"
 def _in_hub_staging(path: Path, hub_cache: Path) -> bool:
     """Whether ``path`` is inside a ``SkillHubClient`` staging scratch tree.
 
-    The client extracts into ``<hub_cache>/.staging-*/bundle`` and moves a
-    directory it is about to replace into ``<hub_cache>/.staging-*/stale``;
-    neither is a skill. A published name always contains ``@`` while the
-    staging prefix deliberately does not, and other children of a
-    ``.staging-*`` directory may be a user's own skill. Requiring both the
-    missing ``@`` and one of those two scratch children keeps a finished
-    ``.staging-foo@v1`` bundle and a user's ``.staging-notes`` visible.
+    The client writes its marker at the staging root before extracting; that
+    marker is the ownership evidence, so a marked tree is hidden even before
+    its ``bundle`` exists while a user's ``.staging-*`` directory stays
+    visible. Published names carry ``@`` and are never staging trees.
     """
-    try:
-        rel = path.resolve(strict=False).relative_to(hub_cache.resolve(strict=False))
-    except (OSError, ValueError):
-        return False
-    return (
-        len(rel.parts) >= 2
-        and rel.parts[0].startswith(".staging-")
-        and "@" not in rel.parts[0]
-        and rel.parts[1] in {"bundle", "stale"}
-    )
+    return is_hub_staging_path(path, hub_cache)
 
 
 def build_skill_meta(
