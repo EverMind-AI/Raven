@@ -258,7 +258,7 @@ def _instance_log_available(session_dir: Path, *, agent: str, handle: str) -> bo
             header = next(records)
             if not isinstance(header, dict) or header.get("_type") != "metadata":
                 return False
-            return all(isinstance(row, dict) and row.get("role") for row in records)
+            return all(isinstance(row, dict) and not row.get("_type") and row.get("role") for row in records)
     except (OSError, UnicodeError, ValueError, StopIteration):
         return False
 

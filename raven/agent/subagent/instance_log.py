@@ -208,12 +208,14 @@ def _trailing_repair(path: Path) -> str:
     unmarked. A whitespace-only tail is closed the same way: it is not
     damage. A tail that does not parse is terminated and followed by a
     repair marker, which is what lets a strict reader skip that line. A
-    repair that was cut short is finished instead of started again: the
-    separator without its marker gets the marker, and a marker cut inside
-    its record is completed in place, so the torn line stays immediately
-    followed by one marker. When the tail cannot be read, the newline is
-    still written, without a marker for a tear that was not seen. ``""``
-    when the file already ends on a closed record.
+    repair that was cut short is finished instead of started again: a
+    separator without its marker gets the marker, and a partial marker
+    that ends the file without its newline is completed in place, so the
+    torn line stays immediately followed by one marker. A partial marker
+    that is already newline-terminated cannot be completed in place; a
+    whole marker follows it on the next line. When the tail cannot be
+    read, the newline is still written, without a marker for a tear that
+    was not seen. ``""`` when the file already ends on a closed record.
     """
     try:
         with path.open("rb") as fh:

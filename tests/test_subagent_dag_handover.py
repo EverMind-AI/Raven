@@ -1417,6 +1417,29 @@ async def test_a_bare_repair_marker_disqualifies_an_otherwise_complete_log(tmp_p
     assert [turn.assistant for turn in loaded.turns] == ["archived answer"]
 
 
+async def test_a_tagged_row_with_a_role_does_not_prove_message_history(tmp_path: Path):
+    """Every reader skips tagged rows, so the gate must not count one as a message."""
+    store = _local_store(tmp_path)
+    await store.write_text(store.prompt_path("node"), "original")
+    await store.write_text(store.attempt_prompt_path("node", 1), "original")
+    await store.write_text(store.attempt_output_path("node", 1), "archived answer")
+    append_turn(tmp_path, agent="alpha", handle="shared", session_key="session", prompt="original", answer="logged")
+    with transcript_path(tmp_path, "alpha", "shared").open("a", encoding="utf-8") as fh:
+        fh.write('{"_type": "repair", "role": "user", "content": "not a message"}\n')
+
+    loaded = await load_handover_turns(
+        store,
+        "node",
+        session_dir=tmp_path,
+        source_agent="alpha",
+        source_instance="shared",
+        attempt_agents=("alpha",),
+    )
+
+    assert len(loaded.notices) == 1
+    assert [turn.assistant for turn in loaded.turns] == ["archived answer"]
+
+
 async def test_a_whitespace_tail_does_not_disqualify_a_complete_log(tmp_path: Path):
     store = await _two_attempt_store(tmp_path, first_archive="first answer")
     append_turn(
