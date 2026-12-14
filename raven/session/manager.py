@@ -939,6 +939,12 @@ def _read_last_metadata(path: Path) -> tuple[dict[str, Any], str, tuple[int, ...
     A terminated line whose bytes are not UTF-8 fails the read, as it does for
     the full reader; an unterminated crash tail is dropped instead. Records are
     recognised from the parsed dict, so an escaped ``_type`` key counts too.
+
+    Only lines from EOF through the newest metadata record are visited: damage
+    earlier in the file (a terminated undecodable line or a non-object JSON
+    record) and non-object records on the way are not fatal here, so this
+    best-effort read can return metadata where :func:`read_session_file` returns
+    None.
     """
     try:
         with open(path, "rb") as f:
@@ -1025,6 +1031,24 @@ def _count_prefix_messages(lines: list[bytes]) -> tuple[int, bool]:
     return count, False
 
 
+def _newest_metadata_key(lines: list[bytes]) -> str:
+    """The newest metadata record's stored key among ``lines``, skipping unreadable lines."""
+    for idx in range(len(lines) - 1, -1, -1):
+        try:
+            text = _decode_line(lines[idx], idx == 0)
+        except UnicodeDecodeError:
+            continue
+        if not text:
+            continue
+        try:
+            row = json.loads(text)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(row, dict) and row.get("_type") == "metadata":
+            return str(row.get("key") or "")
+    return ""
+
+
 def _tail_from_data(data: bytes, path: Path, key: str, limit: int, stamp: tuple[int, ...]) -> TailView | None:
     """Exact fallback over the bytes already read; never opens ``path`` again."""
     try:
@@ -1036,6 +1060,21 @@ def _tail_from_data(data: bytes, path: Path, key: str, limit: int, stamp: tuple[
     msgs = list(full.messages[-limit:]) if limit > 0 else []
     oldest = max(0, total - len(msgs))
     return TailView(msgs, full.metadata or {}, total, stamp, key, oldest=oldest)
+
+
+def _fallback_tail(
+    data: bytes,
+    path: Path,
+    lines: list[bytes],
+    metadata: dict[str, Any] | None,
+    stored_key: str,
+    limit: int,
+    stamp: tuple[int, ...],
+) -> TailView | None:
+    """Exact fallback, recovering the stored key when the reverse scan stopped before it."""
+    if metadata is None:
+        stored_key = _newest_metadata_key(lines)
+    return _tail_from_data(data, path, stored_key, limit, stamp)
 
 
 def read_session_tail(path: Path, limit: int) -> TailView | None:
@@ -1072,7 +1111,7 @@ def read_session_tail(path: Path, limit: int) -> TailView | None:
         try:
             text = _decode_line(lines[idx], idx == 0)
         except UnicodeDecodeError:
-            return _tail_from_data(data, path, stored_key, limit, stamp)
+            return _fallback_tail(data, path, lines, metadata, stored_key, limit, stamp)
         if not text:
             continue
         try:
@@ -1080,7 +1119,7 @@ def read_session_tail(path: Path, limit: int) -> TailView | None:
         except json.JSONDecodeError:
             continue
         if not isinstance(row, dict):
-            return _tail_from_data(data, path, stored_key, limit, stamp)
+            return _fallback_tail(data, path, lines, metadata, stored_key, limit, stamp)
         kind = row.get("_type")
         if kind == "turn_meta":
             records.append(row.get("patches") or [])
@@ -1106,11 +1145,11 @@ def read_session_tail(path: Path, limit: int) -> TailView | None:
     repaired_tail = repair_dangling_tool_calls(rows, mark_synthetic=True)
     if len(repaired_tail) != len(rows):
         # A dangling call inside the tail needs the full reader's repair rules.
-        return _tail_from_data(data, path, stored_key, limit, stamp)
+        return _fallback_tail(data, path, lines, metadata, stored_key, limit, stamp)
     prefix_count, needs_exact = _count_prefix_messages(lines[:tail_start_idx])
     if needs_exact:
         # Never an approximate index: the exact pass over the bytes already read answers.
-        return _tail_from_data(data, path, stored_key, limit, stamp)
+        return _fallback_tail(data, path, lines, metadata, stored_key, limit, stamp)
     total = prefix_count + len(repaired_tail)
     return TailView(repaired_tail, metadata or {}, total, stamp, stored_key, oldest=prefix_count)
 
@@ -1226,20 +1265,32 @@ class SessionManager:
         self.resume_tail = 50
         self.is_running: Callable[[str], bool] = lambda key: False
 
-    def configure_resume_cache(self, warm_recent: int, resume_tail: int) -> None:
-        """Apply the ``sessions`` settings; a smaller ``warm_recent`` or changed tail evicts at once."""
+    def configure_resume_cache(self, warm_recent: int, resume_tail: int) -> bool:
+        """Apply the ``sessions`` settings; a smaller ``warm_recent`` or changed tail evicts at once.
+
+        Returns whether either setting changed, so a warm-up that already ran
+        under the old settings can run again.
+        """
+        warm_recent, resume_tail = max(0, warm_recent), max(0, resume_tail)
         with self._tails_lock:
+            changed = (warm_recent, resume_tail) != (self.warm_recent, self.resume_tail)
             if resume_tail != self.resume_tail:
                 self._tails.clear()
-            self.warm_recent, self.resume_tail = max(0, warm_recent), max(0, resume_tail)
+            self.warm_recent, self.resume_tail = warm_recent, resume_tail
             self._trim_tails()
+        return changed
 
     def _trim_tails(self) -> None:
         while len(self._tails) > self.warm_recent:
             self._tails.popitem(last=False)
 
     def peek_metadata(self, key: str) -> dict[str, Any] | None:
-        """Newest stored metadata dict for ``key`` without parsing the transcript messages."""
+        """Newest stored metadata dict for ``key`` without parsing the transcript messages.
+
+        Best effort: the backward scan stops at the newest metadata record and
+        does not validate earlier lines, so a transcript that a full read
+        rejects can still answer metadata here.
+        """
         live = self._live(key)
         if live is not None:
             return dict(live.metadata or {})

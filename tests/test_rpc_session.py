@@ -316,6 +316,48 @@ async def test_session_resume_keeps_the_session_when_cache_config_is_invalid(
     assert any("could not read sessions settings" in warning for warning in warnings), warnings
 
 
+async def test_session_resume_rewarms_after_sessions_settings_recover(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from raven.config.raven import RavenConfig
+
+    cfg = load_config()
+    cfg.agents.defaults.workspace = str(tmp_path)
+    monkeypatch.setattr(session_module, "load_config", lambda: cfg)
+    key = "tui:20260610_143052_reheat"
+    _write_session(
+        tmp_path,
+        key,
+        [{"role": "user", "content": "m0"}, {"role": "assistant", "content": "m1"}],
+    )
+
+    mgr = SessionManager(tmp_path)
+    mgr.configure_resume_cache(3, 7)
+    monkeypatch.setattr(session_module, "manager_for", lambda _loop, _cfg: mgr)
+
+    monkeypatch.setattr(
+        session_module,
+        "load_raven_config",
+        lambda: RavenConfig.model_validate({"sessions": {"warmRecent": 201}}),
+    )
+    assert (await session_resume({"session_id": key}))["session_id"] == key
+    first_future = mgr._warm_future
+    assert first_future is not None
+    await first_future
+    assert key in mgr._tails and (mgr.warm_recent, mgr.resume_tail) == (3, 7)
+
+    valid = RavenConfig()
+    valid.sessions.warm_recent = 3
+    valid.sessions.resume_tail = 2
+    monkeypatch.setattr(session_module, "load_raven_config", lambda: valid)
+    assert (await session_resume({"session_id": key}))["session_id"] == key
+    second_future = mgr._warm_future
+    assert second_future is not first_future
+    await second_future
+    assert (mgr.warm_recent, mgr.resume_tail) == (3, 2)
+    assert key in mgr._tails and mgr._tails[key][0] == 2
+
+
 async def test_resume_before_without_limit_uses_the_configured_page_width(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

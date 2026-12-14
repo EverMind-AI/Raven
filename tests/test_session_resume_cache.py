@@ -100,6 +100,15 @@ def test_tail_early_fallback_keeps_the_stored_key(tmp_path, monkeypatch):
     assert seen == ["tui:a", "tui:a"]
 
 
+def test_tail_fallback_keeps_the_stored_key_for_an_unterminated_corrupt_tail(tmp_path):
+    p = tmp_path / "a.jsonl"
+    _write(p, 3)
+    p.write_bytes(p.read_bytes() + b'{"role": "user", "content": "\xff"}')
+    v = read_session_tail(p, 2)
+    assert v is not None and v.key == "tui:a"
+    assert v.total == 3 and len(v.messages) == 2
+
+
 def test_tail_dangling_tool_call_inside_tail_matches_full_read(tmp_path):
     from raven.session.manager import read_session_file
 
@@ -282,7 +291,7 @@ def test_peek_metadata_reads_an_escaped_type_key(tmp_path):
     p = m.session_path("tui:a")
     _write(p, 2)
     line = (
-        '{"\\u005f_type": "metadata", "key": "tui:a", "metadata": {"title": "ESCAPED"}, '
+        '{"\\u005ftype": "metadata", "key": "tui:a", "metadata": {"title": "ESCAPED"}, '
         '"created_at": "2026-01-01T00:00:00"}'
     )
     assert '"_type"' not in line
@@ -308,6 +317,23 @@ def test_peek_metadata_matches_full_read_on_invalid_utf8(tmp_path):
     assert full is not None and full.metadata["title"] == "T"
     meta = m.peek_metadata("tui:unterminated")
     assert meta is not None and meta["title"] == "T"
+
+
+def test_peek_metadata_skips_damage_before_the_newest_record(tmp_path):
+    from raven.session.manager import read_session_file
+
+    m = SessionManager(tmp_path)
+    for name, bad_line in (
+        ("bad_utf8", b'{"role": "user", "content": "\xff"}'),
+        ("non_dict", b"[1, 2]"),
+    ):
+        p = m.session_path(f"tui:{name}")
+        _write(p, 2, key=f"tui:{name}")
+        lines = p.read_bytes().split(b"\n")
+        lines.insert(2, bad_line)
+        p.write_bytes(b"\n".join(lines))
+        assert read_session_file(p, f"tui:{name}") is None
+        assert m.peek_metadata(f"tui:{name}")["title"] == "T"
 
 
 def test_resume_cache_lives_on_the_raven_config_and_is_writable():

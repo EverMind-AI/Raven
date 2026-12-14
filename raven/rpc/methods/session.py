@@ -826,12 +826,12 @@ async def session_resume(
             mgr = manager_for(agent_loop, config)
             mgr.is_running = turn_module.is_session_answering
             cache = _session_cache_settings()
-            if cache is not None:
-                mgr.configure_resume_cache(cache.warm_recent, cache.resume_tail)
+            if cache is not None and mgr.configure_resume_cache(cache.warm_recent, cache.resume_tail):
+                mgr._warmed = False
             before, limit = parsed.before, parsed.limit
             tail = mgr.resume_tail
             if not getattr(mgr, "_warmed", False):
-                mgr._warmed = True  # once per process, off the loop
+                mgr._warmed = True  # off the loop; reset when the cache settings change
                 future = asyncio.get_running_loop().run_in_executor(None, mgr.warm_recent_tails)
                 mgr._warm_future = future  # kept, and its outcome observed below
                 future.add_done_callback(_observe_warm_up)
