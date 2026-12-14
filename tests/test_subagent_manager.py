@@ -8090,3 +8090,70 @@ async def test_a_spawn_cancelled_after_a_conflicting_row_change_keeps_the_other_
     assert backend.runs == 0
     row = registry.spawn_entry("s1", GENERIC_AGENT, "h1")
     assert row is not None and row["status"] == "completed"
+
+
+async def test_a_spawn_cancelled_when_its_running_row_fails_to_persist_closes_the_pending_row(tmp_path, monkeypatch):
+    """A failed running-row flush leaves the pending row on disk. Cancelling then
+    restores against that prior row (no unpersisted receipt) and closes it as
+    cancelled instead of reading a conflict that leaves it pending."""
+    import threading
+
+    from raven.agent.subagent import instances as instances_mod
+    from raven.agent.subagent.instances import InstanceRegistry
+    from raven.config.agent_names import GENERIC_AGENT
+
+    registry = InstanceRegistry(tmp_path / "registry.json")
+    monkeypatch.setattr(manager_mod, "get_registry", lambda: registry)
+    monkeypatch.setattr(instances_mod, "_registry", registry)
+    mgr = _stub_mgr(monkeypatch)
+    backend = _CountingBackend()
+    monkeypatch.setattr(mgr, "_resolve_backend", lambda agent: backend)
+    monkeypatch.setattr(mgr, "session_dir_for", lambda key: tmp_path / "sess")
+    await registry.upsert_spawn("s1", GENERIC_AGENT, "h1", "pending")
+
+    entered, release = threading.Event(), threading.Event()
+    real_flush = registry._flush
+    armed = False
+    failed = False
+
+    def failing_flush() -> None:
+        nonlocal armed, failed
+        if armed and not failed:
+            armed = False
+            failed = True
+            entered.set()
+            assert release.wait(5.0)
+            raise OSError("disk failure")
+        real_flush()
+
+    monkeypatch.setattr(registry, "_flush", failing_flush)
+    real_upsert = registry.upsert_spawn
+
+    async def arming_upsert(*a, **k):
+        nonlocal armed
+        if not failed:
+            armed = True
+        await real_upsert(*a, **k)
+
+    monkeypatch.setattr(registry, "upsert_spawn", arming_upsert)
+    origin = {
+        "session_key": "s1",
+        "agent": GENERIC_AGENT,
+        "handle": "h1",
+        "instance": "h1",
+        "channel": "tui",
+        "chat_id": "c",
+    }
+    task = asyncio.create_task(
+        SubagentManager._run_subagent_inner(mgr, "t1", "do it", "do", origin, None, mgr.provider, mgr.model)
+    )
+    assert await asyncio.to_thread(entered.wait, 5.0)
+    task.cancel()
+    await asyncio.sleep(0.05)
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 10)
+
+    assert backend.runs == 0
+    row = registry.spawn_entry("s1", GENERIC_AGENT, "h1")
+    assert row is not None and row["status"] == "cancelled"

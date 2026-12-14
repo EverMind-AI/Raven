@@ -489,10 +489,12 @@ class InstanceRegistry:
     ) -> None:
         """Record or update one third-party CLI spawn's status.
 
-        ``receipt`` receives a copy of the row this write stored, appended before
-        the write returns -- so a caller whose cancellation lands after the commit
-        can still name the row it wrote, even though the cancellation then
-        replaces the call's result.
+        ``receipt`` receives a copy of the row this write persisted, appended
+        before the write returns only when the commit succeeded -- so a caller
+        whose cancellation lands after the commit can still name the row it
+        wrote, even though the cancellation then replaces the call's result. A
+        failed commit appends nothing, leaving the caller's prior snapshot as the
+        row to settle against.
 
         A row's status is one of ``idle`` | ``running`` | ``completed`` |
         ``failed`` | ``cancelled``. ``idle`` is an instance the user created and
@@ -528,6 +530,7 @@ class InstanceRegistry:
             except OSError as e:  # noqa: BLE001 - persistence is best-effort
                 self._invalidate_cache()
                 logger.warning("subagent instance registry write failed (spawn status dropped): {}", e)
+                return
             if receipt is not None:
                 receipt.append(dict(records[key]))
 
