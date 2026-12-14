@@ -186,6 +186,83 @@ pub struct ToolUsage {
 }
 
 #[derive(Clone, Deserialize)]
+pub struct ImportPlatform {
+    pub platform: String,
+    #[serde(default)]
+    pub scannable: bool,
+    #[serde(default)]
+    pub memory_files: u64,
+    #[serde(default)]
+    pub conversations: u64,
+    #[serde(default)]
+    pub estimated_size: u64,
+    #[serde(default)]
+    pub skills: u64,
+}
+
+#[derive(Deserialize)]
+pub struct ImportScan {
+    #[serde(default)]
+    pub ready: bool,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub platforms: Vec<ImportPlatform>,
+}
+
+#[derive(Clone, Default, Deserialize)]
+pub struct ImportPlatformProgress {
+    #[serde(default)]
+    pub total: u64,
+    #[serde(default)]
+    pub submitted: u64,
+    #[serde(default)]
+    pub failed: u64,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct ImportStatus {
+    #[serde(default)]
+    pub running: bool,
+    #[serde(default)]
+    pub total: u64,
+    #[serde(default)]
+    pub submitted: u64,
+    #[serde(default)]
+    pub failed: u64,
+    #[serde(default)]
+    pub by_platform: std::collections::BTreeMap<String, ImportPlatformProgress>,
+}
+
+#[derive(Deserialize)]
+pub struct ImportRun {
+    #[serde(default)]
+    pub started: bool,
+    #[serde(default)]
+    pub total: u64,
+    #[serde(default)]
+    pub detail: String,
+}
+
+#[derive(Deserialize)]
+pub struct ImportStop {
+    #[serde(default)]
+    pub stopped: bool,
+}
+
+#[derive(Deserialize)]
+pub struct SessionExport {
+    #[serde(default)]
+    pub exported: bool,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub candidates: Vec<String>,
+}
+
+#[derive(Clone, Deserialize)]
 pub struct TrajectoryEntry {
     pub entry_id: String,
     #[serde(default)]
