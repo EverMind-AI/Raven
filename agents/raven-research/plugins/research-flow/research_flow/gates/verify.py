@@ -282,15 +282,7 @@ _REVIEW_TALK_PROMPT = (
 
 
 def _topic_passages(lows: list[str]) -> list[bool]:
-    """Whether each line sits in a paragraph or section about peer or code review."""
-    in_paragraph = [False] * len(lows)
-    start = 0
-    for end in range(len(lows) + 1):
-        if end == len(lows) or not lows[end].strip():
-            topic = any(_REVIEW_TOPIC_RE.search(lows[i]) for i in range(start, end))
-            for i in range(start, end):
-                in_paragraph[i] = topic
-            start = end + 1
+    """Whether each line sits in a heading-delimited section about peer or code review."""
     in_section = [False] * len(lows)
     start = 0
     for end in range(len(lows) + 1):
@@ -299,7 +291,7 @@ def _topic_passages(lows: list[str]) -> list[bool]:
             for i in range(start, end):
                 in_section[i] = topic
             start = end
-    return [paragraph or section for paragraph, section in zip(in_paragraph, in_section)]
+    return in_section
 
 
 def _points_at_this_review(low: str) -> bool:
