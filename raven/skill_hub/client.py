@@ -22,7 +22,6 @@ import contextlib
 import io
 import logging
 import os
-import shutil
 import stat
 import tempfile
 import time
@@ -34,7 +33,11 @@ from urllib.parse import quote, quote_plus, urlencode
 
 import httpx
 
-from raven.skill_hub.staging import STAGING_MARKER, STAGING_PREFIX, is_hub_staging_path
+from raven.skill_hub.staging import (
+    is_owned_staging_tree,
+    remove_staging_tree,
+    staged_directory,
+)
 from raven.utils.paths import safe_path_segment
 
 logger = logging.getLogger(__name__)
@@ -346,7 +349,9 @@ class SkillHubClient:
         out. The registry already ignores marked staging trees, so an
         abandoned tree only occupies disk. Only trees older than
         ``_STAGING_STALE_AFTER_S`` are removed, which keeps a tree another
-        process is still extracting. A locked tree is left for a later pass.
+        process is still extracting. A locked tree is left for a later pass
+        with its marker intact, and an unconfirmed marker probe never
+        deletes the tree.
         """
         try:
             entries = list(self._cache_dir.iterdir())
@@ -354,14 +359,14 @@ class SkillHubClient:
             return
         cutoff = time.time() - _STAGING_STALE_AFTER_S
         for entry in entries:
-            if not is_hub_staging_path(entry, self._cache_dir):
+            if not is_owned_staging_tree(entry, self._cache_dir):
                 continue
             try:
-                if not entry.is_dir() or entry.stat().st_mtime >= cutoff:
+                if entry.is_symlink() or not entry.is_dir() or entry.stat().st_mtime >= cutoff:
                     continue
             except OSError:
                 continue
-            shutil.rmtree(entry, ignore_errors=True)
+            remove_staging_tree(entry)
 
     @staticmethod
     def _rename_when_free(src: Path, dst: Path) -> None:
@@ -436,16 +441,8 @@ class SkillHubClient:
         else in the way is moved aside and replaced."""
         self._require_cache_dest(dest)
         self._cache_dir.mkdir(parents=True, exist_ok=True)
-        # No "@" in the prefix: ``<slug>@<version>`` names are read as skills.
-        # ignore_cleanup_errors: a Windows sharing violation while deleting the
-        # staging tree must not replace the SkillHubError already in flight.
-        with tempfile.TemporaryDirectory(
-            prefix=STAGING_PREFIX, dir=self._cache_dir, ignore_cleanup_errors=True
-        ) as tmp:
-            # Written before extraction so the sweep owns this tree even if the
-            # install fails before creating ``bundle`` or before cleanup runs.
-            (Path(tmp) / STAGING_MARKER).write_text("skillhub-staging\n", encoding="utf-8")
-            staging = Path(tmp) / "bundle"
+        with staged_directory(self._cache_dir) as tmp:
+            staging = tmp / "bundle"
             self._safe_extract(zip_bytes, staging)
             (staging / _CACHE_COMPLETE_MARKER).write_text(_CACHE_COMPLETE_CONTENT, encoding="utf-8")
             # ``rmdir`` only removes an empty directory, so it cannot delete a
@@ -459,7 +456,7 @@ class SkillHubClient:
                 # directory is in the way.
                 if self._is_usable_cache_dir(dest):
                     return
-                stale = Path(tmp) / "stale"
+                stale = tmp / "stale"
                 with contextlib.suppress(OSError):
                     self._rename_when_free(dest, stale)
                 try:
@@ -468,7 +465,7 @@ class SkillHubClient:
                     if not self._is_usable_cache_dir(dest):
                         raise
                     return
-            self._surface_published_skill_md(dest, temp_dir=Path(tmp))
+            self._surface_published_skill_md(dest, temp_dir=tmp)
 
     @staticmethod
     def _bundle_root(dest: Path) -> Path:

@@ -13,7 +13,7 @@ import httpx
 import pytest
 
 from raven.skill_hub.client import SkillHubClient, SkillHubError, resolve_hub_endpoint
-from raven.skill_hub.staging import STAGING_MARKER
+from raven.skill_hub.staging import STAGING_MARKER, remove_staging_tree
 
 
 def _zip(files: dict[str, str]) -> bytes:
@@ -587,6 +587,122 @@ async def test_install_sweep_removes_stale_marked_staging_dir_with_only_temp_fil
     assert (tmp_path / "foo@v1" / "SKILL.md").read_text() == "body\n"
 
 
+async def test_sweep_keeps_marker_when_child_removal_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import time
+
+    from raven.memory_engine.skill_local.registry import SkillRegistry
+    from raven.skill_hub import client as client_mod
+
+    cache_dir = tmp_path / "skills" / "hub"
+    stale = cache_dir / ".staging-dead"
+    locked = stale / "bundle"
+    locked.mkdir(parents=True)
+    skill_md = locked / "SKILL.md"
+    skill_md.write_text("---\nname: partial\ndescription: x\n---\nbody\n")
+    (stale / STAGING_MARKER).write_text("skillhub-staging\n")
+    old = time.time() - client_mod._STAGING_STALE_AFTER_S - 60
+    os.utime(stale, (old, old))
+    real_rmtree = shutil.rmtree
+
+    def _locked_rmtree(path, *args, **kwargs) -> None:
+        if Path(path) == locked:
+            return
+        real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "rmtree", _locked_rmtree)
+    bundle = _zip({"SKILL.md": "body\n"})
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, content=bundle))
+    client = SkillHubClient("https://hub.example", cache_dir=cache_dir, client=httpx.AsyncClient(transport=transport))
+
+    await client.install("foo", prefetched_meta={"slug": "foo", "version": "v1"})
+
+    assert (stale / STAGING_MARKER).is_file()
+    registry = SkillRegistry(tmp_path)
+    assert all(not skill.path.is_relative_to(stale) for skill in registry.list_all())
+    assert registry.resolve_source_for_path(skill_md) is None
+
+    monkeypatch.setattr(shutil, "rmtree", real_rmtree)
+    client._sweep_stale_staging()
+    assert not stale.exists()
+    assert sorted(p.name for p in cache_dir.iterdir()) == ["foo@v1"]
+
+
+def test_extract_cleanup_keeps_marker_when_removal_fails_partway(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    from raven.memory_engine.skill_local.registry import SkillRegistry
+    from raven.skill_hub import client as client_mod
+
+    cache_dir = tmp_path / "skills" / "hub"
+    dest = cache_dir / "foo@v1"
+    real_rmtree = shutil.rmtree
+    locked: list[Path] = []
+
+    def _locked_rmtree(path, *args, **kwargs) -> None:
+        candidate = Path(path)
+        if candidate.name == "bundle" and candidate.parent.name.startswith(".staging-"):
+            locked.append(candidate)
+            return
+        real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "rmtree", _locked_rmtree)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("SKILL.md", "---\nname: partial\ndescription: x\n---\nbody\n")
+        zf.writestr("../escape.md", "owned")
+    client = SkillHubClient("https://hub.example", cache_dir=cache_dir)
+
+    with pytest.raises(SkillHubError, match="unsafe zip path"):
+        client._extract_into_cache(buf.getvalue(), dest)
+
+    assert len(locked) == 1
+    staging = locked[0].parent
+    assert (staging / STAGING_MARKER).is_file()
+    registry = SkillRegistry(tmp_path)
+    assert [s.name for s in registry.list_all() if s.source == "hub"] == []
+    assert registry.resolve_source_for_path(staging / "bundle" / "SKILL.md") is None
+
+    monkeypatch.setattr(shutil, "rmtree", real_rmtree)
+    old = time.time() - client_mod._STAGING_STALE_AFTER_S - 60
+    os.utime(staging, (old, old))
+    client._sweep_stale_staging()
+    assert not staging.exists()
+
+
+def test_remove_staging_tree_restores_marker_when_rmdir_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    staging = tmp_path / ".staging-empty"
+    staging.mkdir()
+    (staging / STAGING_MARKER).write_text("skillhub-staging\n")
+    real_rmdir = Path.rmdir
+
+    def _rmdir_fails(self: Path) -> None:
+        if self == staging:
+            raise PermissionError(13, "directory locked")
+        real_rmdir(self)
+
+    monkeypatch.setattr(Path, "rmdir", _rmdir_fails)
+
+    remove_staging_tree(staging)
+
+    assert (staging / STAGING_MARKER).is_file()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="symlink creation needs privileges on Windows")
+def test_remove_staging_tree_skips_symlink(tmp_path: Path) -> None:
+    target = tmp_path / ".staging-target"
+    target.mkdir()
+    (target / "keep.txt").write_text("keep\n")
+    link = tmp_path / ".staging-link"
+    link.symlink_to(target, target_is_directory=True)
+
+    remove_staging_tree(link)
+
+    assert (target / "keep.txt").read_text() == "keep\n"
+    assert link.is_symlink()
+
+
 async def test_extract_keeps_concurrent_winner_on_rename_conflict(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -723,6 +839,54 @@ def test_hub_staging_marker_hides_tree_before_bundle_exists(tmp_path: Path) -> N
     assert registry.resolve_source_for_path(partial_skill_md) is None
 
 
+def test_hub_staging_marker_probe_error_stays_hidden(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from raven.memory_engine.skill_local.registry import SkillRegistry
+
+    hub = tmp_path / "skills" / "hub"
+    staging = hub / ".staging-half"
+    staging.mkdir(parents=True)
+    (staging / STAGING_MARKER).write_text("skillhub-staging\n")
+    skill_md = staging / "SKILL.md"
+    skill_md.write_text("---\nname: half\ndescription: x\n---\nbody\n")
+    real_is_file = Path.is_file
+
+    def _probe_denied(self: Path, *args, **kwargs) -> bool:
+        if self.name == STAGING_MARKER:
+            raise PermissionError(13, "marker probe denied")
+        return real_is_file(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "is_file", _probe_denied)
+    registry = SkillRegistry(tmp_path)
+
+    assert [s.name for s in registry.list_all() if s.source == "hub"] == []
+    assert registry.resolve_source_for_path(skill_md) is None
+
+
+def test_sweep_skips_staging_tree_when_marker_probe_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import time
+
+    from raven.skill_hub import client as client_mod
+
+    notes = tmp_path / ".staging-notes"
+    notes.mkdir()
+    (notes / "SKILL.md").write_text("user skill\n")
+    old = time.time() - client_mod._STAGING_STALE_AFTER_S - 60
+    os.utime(notes, (old, old))
+    real_is_file = Path.is_file
+
+    def _probe_denied(self: Path, *args, **kwargs) -> bool:
+        if self.name == STAGING_MARKER:
+            raise PermissionError(13, "marker probe denied")
+        return real_is_file(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "is_file", _probe_denied)
+    client = SkillHubClient("https://hub.example", cache_dir=tmp_path)
+
+    client._sweep_stale_staging()
+
+    assert (notes / "SKILL.md").read_text() == "user skill\n"
+
+
 def test_user_staging_named_bundle_under_hub_stays_visible(tmp_path: Path) -> None:
     from raven.memory_engine.skill_local.registry import SkillRegistry
 
@@ -840,17 +1004,12 @@ def test_extract_retries_publish_rename_after_a_sharing_violation(
 def test_extract_cleanup_error_does_not_replace_the_install_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import tempfile
+    import raven.skill_hub.staging as staging_mod
 
-    import raven.skill_hub.client as client_mod
+    def _cleanup_raises(root: Path) -> None:
+        raise PermissionError(13, "cleanup denied")
 
-    class _CleanupRaises(tempfile.TemporaryDirectory):
-        def cleanup(self) -> None:
-            if not self._ignore_cleanup_errors:
-                raise PermissionError(13, "cleanup denied")
-            super().cleanup()
-
-    monkeypatch.setattr(client_mod.tempfile, "TemporaryDirectory", _CleanupRaises)
+    monkeypatch.setattr(staging_mod, "remove_staging_tree", _cleanup_raises)
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
         zf.writestr("../escape.md", "owned")
