@@ -468,12 +468,19 @@ def render_config(source: Path) -> Path:
         if key := vendor_key(config, vendor, host):
             render.put(flow_slice, slice_path, key)
     log(f"[run] web: search={search_vendor} fetch={fetch_vendor}")
-    # A borrowed key belongs to the endpoint in the same provider block.
+    # A borrowed key belongs to the endpoint in the same provider block; an env key
+    # follows the configured provider endpoint too.
     digest = flow_slice.get("digest") if isinstance(flow_slice.get("digest"), dict) else {}
     if (vendor := digest.get("provider")) and not digest.get("apiKey"):
+        slot = ("providers", vendor)
         key = env_value(DIGEST_KEY_ENV)
-        if not key:
-            slot = ("providers", vendor)
+        if key:
+            if not digest.get("apiBase"):
+                for provider_config in (config, host):
+                    if base := render.dig(provider_config, (*slot, "apiBase")):
+                        render.put(flow_slice, ("digest", "apiBase"), base)
+                        break
+        else:
             for provider_config in (config, host):
                 if key := render.dig(provider_config, (*slot, "apiKey")):
                     if not digest.get("apiBase") and (base := render.dig(provider_config, (*slot, "apiBase"))):

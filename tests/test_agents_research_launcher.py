@@ -159,6 +159,46 @@ def test_a_borrowed_digest_key_keeps_its_provider_endpoint(grounded, tmp_path, m
     assert digest["apiBase"] == f"https://{'digest' if override else source}.example/v1"
 
 
+@pytest.mark.parametrize("override", [False, True])
+def test_an_env_digest_key_keeps_its_provider_endpoint(grounded, tmp_path, monkeypatch, override):
+    monkeypatch.setenv("RESEARCH_DIGEST_API_KEY", "dk-env")
+    config = json.loads((RUN_PY.parent / "config.json").read_text())
+    flow = config["plugins"]["config"]["research-flow"]
+    flow["digest"] = {"provider": "deepseek", "model": "deepseek/deepseek-v4-flash"}
+    if override:
+        flow["digest"]["apiBase"] = "https://digest.example/v1"
+    config["providers"]["deepseek"] = {"apiBase": "https://cfg.example/v1"}
+    config_path = tmp_path / "config.json"
+    config_path.write_text(json.dumps(config))
+    host_path = tmp_path / "home" / "config.json"
+    host_path.parent.mkdir(parents=True, exist_ok=True)
+    host_path.write_text(json.dumps({"providers": {"deepseek": {"apiBase": "https://host.example/v1"}}}))
+
+    rendered = json.loads(grounded.render_config(config_path).read_text())
+    digest = rendered["plugins"]["config"]["research-flow"]["digest"]
+    assert digest["apiKey"] == "dk-env"
+    assert digest["apiBase"] == ("https://digest.example/v1" if override else "https://cfg.example/v1")
+
+
+def test_a_borrowed_digest_key_prefers_the_agent_config_over_the_host(grounded, tmp_path, monkeypatch):
+    monkeypatch.delenv("RESEARCH_DIGEST_API_KEY", raising=False)
+    config = json.loads((RUN_PY.parent / "config.json").read_text())
+    flow = config["plugins"]["config"]["research-flow"]
+    flow["digest"] = {"provider": "deepseek", "model": "deepseek/deepseek-v4-flash"}
+    config["providers"]["deepseek"] = {"apiKey": "dk-cfg", "apiBase": "https://cfg.example/v1"}
+    config_path = tmp_path / "config.json"
+    config_path.write_text(json.dumps(config))
+    host_path = tmp_path / "home" / "config.json"
+    host_path.parent.mkdir(parents=True, exist_ok=True)
+    host_path.write_text(
+        json.dumps({"providers": {"deepseek": {"apiKey": "dk-host", "apiBase": "https://host.example/v1"}}})
+    )
+
+    digest = json.loads(grounded.render_config(config_path).read_text())["plugins"]["config"]["research-flow"]["digest"]
+    assert digest["apiKey"] == "dk-cfg"
+    assert digest["apiBase"] == "https://cfg.example/v1"
+
+
 def test_the_render_boards_the_flow_plugin_and_the_modes(grounded, tmp_path):
     rendered = grounded.render_config(RUN_PY.parent / "config.json")
     data = json.loads(rendered.read_text())
