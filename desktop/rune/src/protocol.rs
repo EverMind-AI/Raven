@@ -319,6 +319,71 @@ pub struct SessionExport {
 }
 
 #[derive(Clone, Deserialize)]
+pub struct ClarifyRequest {
+    pub conversation_id: String,
+    pub request_id: String,
+    #[serde(default)]
+    pub question: String,
+    #[serde(default)]
+    pub choices: Vec<String>,
+    #[serde(default)]
+    pub header: String,
+    #[serde(default)]
+    pub recommended: String,
+    #[serde(default)]
+    pub multi_select: bool,
+    #[serde(default)]
+    pub index: u64,
+    #[serde(default)]
+    pub total: u64,
+}
+
+#[derive(Deserialize)]
+pub struct ClarifyClosed {
+    pub conversation_id: String,
+    pub request_id: String,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct CredentialRequest {
+    pub request_id: String,
+    pub conversation_id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub replaces: bool,
+}
+
+#[derive(Deserialize)]
+pub struct CredentialClosed {
+    pub request_id: String,
+    pub conversation_id: String,
+    #[serde(default)]
+    pub reason: String,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct ConfirmRequest {
+    pub request_id: String,
+    #[serde(default)]
+    pub prompt: String,
+    #[serde(default)]
+    pub default: bool,
+    #[serde(default)]
+    pub conversation_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct AskResult {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Deserialize)]
 pub struct TrajectoryTurn {
     pub trace_id: String,
     #[serde(default)]
@@ -963,6 +1028,22 @@ pub enum Push {
     Approval(Approval),
     #[serde(rename = "approval.closed")]
     ApprovalClosed { approval_id: String },
+    #[serde(rename = "clarify.request")]
+    Clarify(ClarifyRequest),
+    #[serde(rename = "clarify.closed")]
+    ClarifyClosed {
+        conversation_id: String,
+        request_id: String,
+    },
+    #[serde(rename = "credential.request")]
+    Credential(CredentialRequest),
+    #[serde(rename = "credential.closed")]
+    CredentialClosed {
+        conversation_id: String,
+        request_id: String,
+    },
+    #[serde(rename = "confirm.request")]
+    Confirm(ConfirmRequest),
     #[serde(other)]
     Other,
 }
@@ -1001,4 +1082,104 @@ pub enum TurnEvent {
     Named { session_id: String, title: String },
     #[serde(other)]
     Other,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_a_clarify_request() {
+        let push: Push = serde_json::from_value(json!({
+            "jsonrpc": "2.0",
+            "method": "clarify.request",
+            "params": {
+                "conversation_id": "tui:one",
+                "request_id": "ask-1",
+                "question": "Which file?",
+                "choices": ["a.rs", "b.rs"],
+                "header": "Pick a file",
+                "recommended": "a.rs",
+                "multi_select": false,
+                "timeout_s": 600,
+                "index": 0,
+                "total": 2,
+                "batch": []
+            }
+        }))
+        .expect("clarify request parses");
+        match push {
+            Push::Clarify(request) => {
+                assert_eq!(request.request_id, "ask-1");
+                assert_eq!(request.choices, ["a.rs", "b.rs"]);
+                assert!(!request.multi_select);
+            }
+            _ => panic!("expected a clarify request"),
+        }
+    }
+
+    #[test]
+    fn parses_credential_request_and_close() {
+        let push: Push = serde_json::from_value(json!({
+            "method": "credential.request",
+            "params": {
+                "request_id": "cred-1",
+                "conversation_id": "tui:one",
+                "turn_id": "turn-1",
+                "label": "API key",
+                "note": "Used for the test provider.",
+                "replaces": true
+            }
+        }))
+        .expect("credential request parses");
+        match push {
+            Push::Credential(request) => {
+                assert_eq!(request.label, "API key");
+                assert!(request.replaces);
+            }
+            _ => panic!("expected a credential request"),
+        }
+
+        let closed: Push = serde_json::from_value(json!({
+            "method": "credential.closed",
+            "params": {
+                "request_id": "cred-1",
+                "conversation_id": "tui:one",
+                "reason": "saved"
+            }
+        }))
+        .expect("credential close parses");
+        match closed {
+            Push::CredentialClosed {
+                conversation_id,
+                request_id,
+            } => {
+                assert_eq!(conversation_id, "tui:one");
+                assert_eq!(request_id, "cred-1");
+            }
+            _ => panic!("expected a credential close"),
+        }
+    }
+
+    #[test]
+    fn parses_a_confirm_request_without_a_conversation() {
+        let push: Push = serde_json::from_value(json!({
+            "method": "confirm.request",
+            "params": {
+                "request_id": "confirm-1",
+                "prompt": "Delete the archive?",
+                "default": false
+            }
+        }))
+        .expect("confirm request parses");
+        match push {
+            Push::Confirm(request) => {
+                assert_eq!(request.request_id, "confirm-1");
+                assert!(!request.default);
+                assert!(request.conversation_id.is_none());
+            }
+            _ => panic!("expected a confirm request"),
+        }
+    }
 }

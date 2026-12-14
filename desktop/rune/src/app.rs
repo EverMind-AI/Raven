@@ -6,12 +6,20 @@ use rune::{TextEdit, Tx};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::protocol::{
-    Approval, ChannelRow, CronJob, DagRunRow, DagRunSnapshot, Decision, ExtAgentRow, FsEntry,
-    ImportScan, ImportStatus, KnowledgeBase, KnowledgeDocument, KnowledgeHit, KnowledgeStatus,
-    MemoryItem, MemoryStats, ModelOptions, SearchHit, Session, SettingsUsage, SkillInfo,
-    StoredMessage, SubagentCall, SubagentContext, TaskBoards, TrajectoryDetail, TrajectoryEntry,
-    TrajectoryExportStatus, TrajectoryState, TurnEvent,
+    Approval, ChannelRow, ClarifyRequest, ConfirmRequest, CredentialRequest, CronJob, DagRunRow,
+    DagRunSnapshot, Decision, ExtAgentRow, FsEntry, ImportScan, ImportStatus, KnowledgeBase,
+    KnowledgeDocument, KnowledgeHit, KnowledgeStatus, MemoryItem, MemoryStats, ModelOptions,
+    SearchHit, Session, SettingsUsage, SkillInfo, StoredMessage, SubagentCall, SubagentContext,
+    TaskBoards, TrajectoryDetail, TrajectoryEntry, TrajectoryExportStatus, TrajectoryState,
+    TurnEvent,
 };
+
+#[derive(Clone, Copy)]
+pub enum AskKind {
+    Clarify,
+    Credential,
+    Confirm,
+}
 
 pub enum Action {
     Reconnect,
@@ -158,6 +166,21 @@ pub enum Action {
         approval: String,
         decision: Decision,
     },
+    AnswerClarify {
+        request_id: String,
+        answer: String,
+    },
+    SubmitCredential {
+        request_id: String,
+        value: String,
+    },
+    SkipCredential {
+        request_id: String,
+    },
+    AnswerConfirm {
+        request_id: String,
+        answer: bool,
+    },
 }
 
 pub enum Update {
@@ -277,6 +300,13 @@ pub enum Update {
     Event(TurnEvent),
     Approval(Approval),
     ApprovalClosed(String),
+    Clarify(Box<ClarifyRequest>),
+    ClarifyClosed(String),
+    Credential(Box<CredentialRequest>),
+    CredentialClosed(String),
+    Confirm(Box<ConfirmRequest>),
+    AskAnswered(AskKind),
+    AskError(String),
     Failed(String),
 }
 
@@ -339,6 +369,14 @@ pub struct State {
     pub composer: TextEdit,
     pub approvals: BTreeMap<String, Approval>,
     pub answering: Option<String>,
+    pub clarify: Option<ClarifyRequest>,
+    pub clarify_answer: TextEdit,
+    pub clarify_selected: Vec<String>,
+    pub credential: Option<CredentialRequest>,
+    pub credential_value: TextEdit,
+    pub confirm: Option<ConfirmRequest>,
+    pub ask_busy: bool,
+    pub ask_error: Option<String>,
     pub tools: BTreeMap<String, String>,
     pub error: Option<String>,
     pub running: bool,
@@ -475,6 +513,14 @@ impl Default for State {
             composer: TextEdit::new(""),
             approvals: BTreeMap::new(),
             answering: None,
+            clarify: None,
+            clarify_answer: TextEdit::new(""),
+            clarify_selected: Vec::new(),
+            credential: None,
+            credential_value: TextEdit::new(""),
+            confirm: None,
+            ask_busy: false,
+            ask_error: None,
             tools: BTreeMap::new(),
             error: None,
             running: false,
@@ -738,6 +784,92 @@ impl State {
 
     pub fn cancel_delete(&mut self) {
         self.confirm_delete = false;
+    }
+
+    pub fn toggle_clarify_choice(&mut self, choice: &str) {
+        let Some(request) = &self.clarify else {
+            return;
+        };
+        if !request.multi_select {
+            let request_id = request.request_id.clone();
+            self.submit_clarify_answer(request_id, choice.to_owned());
+            return;
+        }
+        if let Some(index) = self
+            .clarify_selected
+            .iter()
+            .position(|entry| entry == choice)
+        {
+            self.clarify_selected.remove(index);
+        } else {
+            self.clarify_selected.push(choice.to_owned());
+        }
+    }
+
+    pub fn submit_clarify(&mut self) {
+        let Some(request) = &self.clarify else {
+            return;
+        };
+        let request_id = request.request_id.clone();
+        let answer = if request.multi_select {
+            let mut answers = self.clarify_selected.clone();
+            let typed = self.clarify_answer.text.trim();
+            if !typed.is_empty() {
+                answers.push(typed.to_owned());
+            }
+            answers.join(", ")
+        } else {
+            self.clarify_answer.text.trim().to_owned()
+        };
+        if answer.is_empty() {
+            return;
+        }
+        self.submit_clarify_answer(request_id, answer);
+    }
+
+    fn submit_clarify_answer(&mut self, request_id: String, answer: String) {
+        if self.ask_busy {
+            return;
+        }
+        self.ask_error = None;
+        self.ask_busy = self.dispatch(Action::AnswerClarify { request_id, answer });
+    }
+
+    pub fn submit_credential(&mut self) {
+        let Some(request) = &self.credential else {
+            return;
+        };
+        let request_id = request.request_id.clone();
+        let value = self.credential_value.text.trim().to_owned();
+        if value.is_empty() || self.ask_busy {
+            return;
+        }
+        self.ask_error = None;
+        self.ask_busy = self.dispatch(Action::SubmitCredential { request_id, value });
+    }
+
+    pub fn skip_credential(&mut self) {
+        let Some(request) = &self.credential else {
+            return;
+        };
+        let request_id = request.request_id.clone();
+        if self.ask_busy {
+            return;
+        }
+        self.ask_error = None;
+        self.ask_busy = self.dispatch(Action::SkipCredential { request_id });
+    }
+
+    pub fn answer_confirm(&mut self, answer: bool) {
+        let Some(request) = &self.confirm else {
+            return;
+        };
+        let request_id = request.request_id.clone();
+        if self.ask_busy {
+            return;
+        }
+        self.ask_error = None;
+        self.ask_busy = self.dispatch(Action::AnswerConfirm { request_id, answer });
     }
 
     pub fn open_settings(&mut self) {
@@ -1691,6 +1823,7 @@ impl State {
                 self.extagents_busy = false;
                 self.trajectory_busy = false;
                 self.trajectory_detail_busy = false;
+                self.ask_busy = false;
                 self.error = Some(message);
             }
             Update::Sessions(sessions) => {
@@ -2042,6 +2175,14 @@ impl State {
                     self.trajectory_export_status = None;
                     self.trajectory_export_notice = None;
                     self.trajectory_export_busy = false;
+                    self.clarify = None;
+                    self.clarify_answer = TextEdit::new("");
+                    self.clarify_selected.clear();
+                    self.credential = None;
+                    self.credential_value = TextEdit::new("");
+                    self.confirm = None;
+                    self.ask_busy = false;
+                    self.ask_error = None;
                     let draft = self
                         .drafts
                         .remove(&session.id)
@@ -2096,6 +2237,64 @@ impl State {
                 if self.answering.as_ref() == Some(&id) {
                     self.answering = None;
                 }
+            }
+            Update::Clarify(request) => {
+                self.clarify_answer = TextEdit::new("");
+                self.clarify_selected.clear();
+                self.ask_error = None;
+                self.clarify = Some(*request);
+            }
+            Update::ClarifyClosed(request_id) => {
+                if self
+                    .clarify
+                    .as_ref()
+                    .is_some_and(|request| request.request_id == request_id)
+                {
+                    self.clarify = None;
+                    self.clarify_answer = TextEdit::new("");
+                    self.clarify_selected.clear();
+                    self.ask_busy = false;
+                }
+            }
+            Update::Credential(request) => {
+                self.credential_value = TextEdit::new("");
+                self.ask_error = None;
+                self.credential = Some(*request);
+            }
+            Update::CredentialClosed(request_id) => {
+                if self
+                    .credential
+                    .as_ref()
+                    .is_some_and(|request| request.request_id == request_id)
+                {
+                    self.credential = None;
+                    self.credential_value = TextEdit::new("");
+                    self.ask_busy = false;
+                }
+            }
+            Update::Confirm(request) => {
+                self.ask_error = None;
+                self.confirm = Some(*request);
+            }
+            Update::AskAnswered(kind) => {
+                match kind {
+                    AskKind::Clarify => {
+                        self.clarify = None;
+                        self.clarify_answer = TextEdit::new("");
+                        self.clarify_selected.clear();
+                    }
+                    AskKind::Credential => {
+                        self.credential = None;
+                        self.credential_value = TextEdit::new("");
+                    }
+                    AskKind::Confirm => self.confirm = None,
+                }
+                self.ask_error = None;
+                self.ask_busy = false;
+            }
+            Update::AskError(message) => {
+                self.ask_error = Some(message);
+                self.ask_busy = false;
             }
         }
     }
