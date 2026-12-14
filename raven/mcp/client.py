@@ -278,6 +278,15 @@ def _host_sourced(cfg) -> bool:
     return (value if isinstance(value, str) else "host") == "host"
 
 
+def server_env(cfg) -> dict[str, str]:
+    """The environment a launch receives: host-sourced values expand ``${VAR}``; carried stay literal.
+
+    Only the host's own env may name host variables; a carried config stays literal
+    (Agent Plugins spec 9.2) so it cannot read host secrets.
+    """
+    return _expand_env(cfg.env) if _host_sourced(cfg) else dict(cfg.env or {})
+
+
 def _child_stderr() -> Any:
     """A stderr a spawned server can inherit, whatever this process's ``sys.stderr`` is.
 
@@ -345,9 +354,7 @@ async def open_mcp_transport(
             # market/vetting.py).
             sandboxed = executor is not None and executor.supports_process_spawning
             host_sourced = _host_sourced(cfg)
-            # Only the host's own env may name host variables; a carried config
-            # stays literal (Agent Plugins spec 9.2) so it cannot read host secrets.
-            env = _expand_env(cfg.env) if host_sourced else dict(cfg.env or {})
+            env = server_env(cfg)
             probe_cwd = _configured_cwd(cfg) if host_sourced else None
             command, *args = await mirrors.package_launch_async(
                 [cfg.command, *cfg.args],

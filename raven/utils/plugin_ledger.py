@@ -10,6 +10,21 @@ from loguru import logger
 
 from raven.home import get_config_path
 
+_WARNED: set[tuple[str, ...]] = set()
+_MAX_WARNED = 256
+_LedgerSnapshot = tuple[tuple[str, int, int, int, int], ...]
+_OWNED_CACHE: dict[tuple[str, _LedgerSnapshot], frozenset[str]] = {}
+_MAX_OWNED_CACHE = 8
+
+
+def _warn_once(key: tuple[str, ...], message: str, *args: object) -> None:
+    if key in _WARNED:
+        return
+    if len(_WARNED) >= _MAX_WARNED:
+        _WARNED.clear()
+    _WARNED.add(key)
+    logger.warning(message, *args)
+
 
 def _plugins_dir() -> Path:
     return get_config_path().parent / "plugins"
@@ -40,17 +55,26 @@ def ledger_path(catalog_id: str, root: Path | None = None) -> Path:
 
 def read_ledger(catalog_id: str, root: Path | None = None) -> dict | None:
     """The ledger for ``catalog_id``, or None when there is not one."""
+    path: Path | None = None
     try:
-        data = json.loads(ledger_path(catalog_id, root).read_text(encoding="utf-8"))
+        path = ledger_path(catalog_id, root)
+        data = json.loads(path.read_text(encoding="utf-8"))
     except LedgerIdError:
         return None
     except FileNotFoundError:
         return None
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
-        logger.warning("plughub: unreadable ledger for '{}' ({})", catalog_id, e)
+        where = str(path) if path is not None else catalog_id
+        _warn_once(
+            ("unreadable", where, type(e).__name__, str(e)),
+            "plughub: unreadable ledger for '{}' ({})",
+            catalog_id,
+            e,
+        )
         return None
     if not isinstance(data, dict):
-        logger.warning("plughub: malformed ledger for '{}' (expected object)", catalog_id)
+        where = str(path) if path is not None else catalog_id
+        _warn_once(("malformed", where), "plughub: malformed ledger for '{}' (expected object)", catalog_id)
         return None
     return data
 
@@ -68,14 +92,35 @@ def read_ledgers(root: Path | None = None) -> dict[str, dict]:
     return out
 
 
-def stamp_catalog_sources(servers: dict, root: Path | None = None) -> dict:
-    """Copy of raw ``mcpServers`` with ``source="catalog"`` recovered from the ledgers."""
-    owned = set()
+def _ledger_snapshot(root: Path) -> _LedgerSnapshot:
+    if not root.is_dir():
+        return ()
+    try:
+        paths = sorted(root.glob("*.json"))
+    except OSError:
+        return ()
+    snapshot: list[tuple[str, int, int, int, int]] = []
+    for path in paths:
+        try:
+            stat = path.stat()
+        except OSError:
+            snapshot.append((path.name, -1, -1, -1, -1))
+            continue
+        snapshot.append((path.name, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size, stat.st_ino))
+    return tuple(snapshot)
+
+
+def _owned_servers_for(root: Path) -> frozenset[str]:
+    owned: set[str] = set()
     for catalog_id, led in read_ledgers(root).items():
         pieces = led.get("pieces")
         if not isinstance(pieces, list):
             if pieces is not None:
-                logger.warning("plughub: malformed ledger pieces for '{}' (expected list)", catalog_id)
+                _warn_once(
+                    ("pieces", str(root), catalog_id),
+                    "plughub: malformed ledger pieces for '{}' (expected list)",
+                    catalog_id,
+                )
             continue
         for record in pieces:
             if not isinstance(record, dict) or record.get("kind") != "mcp":
@@ -92,6 +137,25 @@ def stamp_catalog_sources(servers: dict, root: Path | None = None) -> dict:
                         if server_name:
                             owned.add(server_name)
                         break
+    return frozenset(owned)
+
+
+def _owned_servers(root: Path) -> frozenset[str]:
+    key = (str(root), _ledger_snapshot(root))
+    cached = _OWNED_CACHE.get(key)
+    if cached is not None:
+        return cached
+    owned = _owned_servers_for(root)
+    if len(_OWNED_CACHE) >= _MAX_OWNED_CACHE:
+        _OWNED_CACHE.clear()
+    _OWNED_CACHE[key] = owned
+    return owned
+
+
+def stamp_catalog_sources(servers: dict, root: Path | None = None) -> dict:
+    """Copy of raw ``mcpServers`` with ``source="catalog"`` recovered from the ledgers."""
+    root = _plugins_dir() if root is None else root
+    owned = _owned_servers(root)
     return {n: {**c, "source": "catalog"} if n in owned and isinstance(c, dict) else c for n, c in servers.items()}
 
 

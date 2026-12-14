@@ -1,3 +1,5 @@
+"""Host MCP env expansion and PlugHub catalog-source stamping."""
+
 import contextlib
 import json
 import sys
@@ -216,6 +218,34 @@ def test_stamp_catalog_sources_overrides_an_explicit_host_marker(tmp_path, monke
         "owned": {"source": "catalog"},
         "mine": {"source": "host"},
     }
+
+
+def test_stamp_catalog_sources_caches_until_the_ledger_directory_changes(tmp_path, monkeypatch):
+    monkeypatch.setattr(market_ledger, "_plugins_dir", lambda: tmp_path)
+    monkeypatch.setattr(plugin_ledger_mod, "_OWNED_CACHE", {})
+    monkeypatch.setattr(plugin_ledger_mod, "_MAX_OWNED_CACHE", 1)
+    market_ledger.write_ledger("one", "1.0.0", [{"kind": "mcp", "server": "a"}])
+    assert market_ledger.stamp_catalog_sources({"a": {}, "b": {}}) == {"a": {"source": "catalog"}, "b": {}}
+    assert market_ledger.stamp_catalog_sources({"a": {}, "b": {}}) == {"a": {"source": "catalog"}, "b": {}}
+    market_ledger.write_ledger("two", "1.0.0", [{"kind": "mcp", "server": "b"}])
+    assert market_ledger.stamp_catalog_sources({"a": {}, "b": {}}) == {
+        "a": {"source": "catalog"},
+        "b": {"source": "catalog"},
+    }
+
+
+def test_malformed_ledger_warning_is_deduplicated(tmp_path, monkeypatch):
+    warnings = []
+    monkeypatch.setattr(plugin_ledger_mod, "logger", SimpleNamespace(warning=lambda *args: warnings.append(args)))
+    monkeypatch.setattr(plugin_ledger_mod, "_WARNED", set())
+    monkeypatch.setattr(plugin_ledger_mod, "_MAX_WARNED", 1)
+    (tmp_path / "bad.json").write_text("[]", encoding="utf-8")
+    (tmp_path / "other.json").write_text('"str"', encoding="utf-8")
+    assert plugin_ledger_mod.read_ledger("bad", tmp_path) is None
+    assert plugin_ledger_mod.read_ledger("bad", tmp_path) is None
+    assert len(warnings) == 1
+    assert plugin_ledger_mod.read_ledger("other", tmp_path) is None
+    assert len(warnings) == 2
 
 
 def test_ledger_path_refuses_a_symlink_escaping_the_ledger_directory(tmp_path, monkeypatch):

@@ -1518,7 +1518,8 @@ class MCPServerConfig(Base):
     # server's project .npmrc (it runs in the server's cwd) but stays out of a
     # package root and out of a directory a playbook definition names. Raven
     # composes this marker; it is not a user-facing knob, and hand-writing a
-    # non-host value only turns the probe-cwd behaviour off for that server.
+    # non-host value turns off both the probe-cwd behaviour and host ``${VAR}``
+    # expansion for that server.
     source: _SOURCES = "host"
 
     @model_validator(mode="before")
