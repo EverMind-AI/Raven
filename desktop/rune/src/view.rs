@@ -3,15 +3,18 @@
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use rune::{Color, Cx, El, GrowthSpec, ScrollSpec, TextStyle, col, el, row, text, text_input};
+use rune::{
+    Color, Cx, El, GrowthSpec, ScrollSpec, SurfaceFit, TextStyle, col, el, row, text, text_input,
+};
 use rune_kit::{Kit, Markdown};
 
 use crate::app::{Action, Connection, Role, SettingsTab, State, Theme};
 use crate::protocol::{
-    Approval, ChannelRow, ClarifyRequest, ConfirmRequest, CredentialRequest, CronJob, DagRunRow,
-    DagSnapshotNode, Decision, ExtAgentRow, KnowledgeBase, KnowledgeDocument, KnowledgeHit,
-    MemoryItem, ProviderModels, SearchHit, Session, SkillInfo, SubagentCall, SubagentMessage,
-    TaskBoardCard, TrajectoryBlockDescriptor, TrajectoryEntry, UsageModel, UsageTotals,
+    Approval, BrowserRef, BrowserTab, ChannelRow, ClarifyRequest, ConfirmRequest,
+    CredentialRequest, CronJob, DagRunRow, DagSnapshotNode, Decision, ExtAgentRow, KnowledgeBase,
+    KnowledgeDocument, KnowledgeHit, MemoryItem, ProviderModels, SearchHit, Session, SkillInfo,
+    SubagentCall, SubagentMessage, TaskBoardCard, TrajectoryBlockDescriptor, TrajectoryEntry,
+    UsageModel, UsageTotals,
 };
 
 const BASE: &str = "#1a1713";
@@ -394,6 +397,7 @@ fn rail(state: &State) -> El {
             row()
                 .w_full()
                 .gap(6.0)
+                .child(button("browser", "Browser", false, true, State::open_browser).grow(1.0))
                 .child(
                     button(
                         "trajectory",
@@ -403,43 +407,43 @@ fn rail(state: &State) -> El {
                         State::open_trajectory,
                     )
                     .grow(1.0),
-                )
-                .child(button("agents", "Agents", false, true, State::open_extagents).grow(1.0)),
+                ),
         )
         .child(
             row()
                 .w_full()
                 .gap(6.0)
+                .child(button("agents", "Agents", false, true, State::open_extagents).grow(1.0))
                 .child(
                     button("subagents", "Subagents", false, true, State::open_subagents).grow(1.0),
-                )
+                ),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
                 .child(
                     button("knowledge", "Knowledge", false, true, State::open_knowledge).grow(1.0),
-                ),
+                )
+                .child(button("memory", "Memory", false, true, State::open_memory).grow(1.0)),
         )
         .child(
             row()
                 .w_full()
                 .gap(6.0)
-                .child(button("memory", "Memory", false, true, State::open_memory).grow(1.0))
-                .child(button("dag", "DAG", false, true, State::open_dag).grow(1.0)),
+                .child(button("dag", "DAG", false, true, State::open_dag).grow(1.0))
+                .child(button("tasks", "Tasks", false, true, State::open_tasks).grow(1.0)),
         )
         .child(
             row()
                 .w_full()
                 .gap(6.0)
-                .child(button("tasks", "Tasks", false, true, State::open_tasks).grow(1.0))
                 .child(
                     button("workspace", "Workspace", false, true, State::open_workspace).grow(1.0),
-                ),
+                )
+                .child(button("skills", "Skills", false, true, State::open_skills).grow(1.0)),
         )
-        .child(
-            row()
-                .w_full()
-                .gap(6.0)
-                .child(button("skills", "Skills", false, true, State::open_skills).grow(1.0))
-                .child(button("settings", "Settings", false, true, State::open_settings).grow(1.0)),
-        )
+        .child(button("settings", "Settings", false, true, State::open_settings).w_full())
         .child(
             row()
                 .h(25.0)
@@ -940,6 +944,9 @@ fn composer(state: &State) -> El {
 
 pub fn build(state: &State, _: &mut Cx<State>) -> El {
     LIGHT.store(state.theme == Theme::Light, Ordering::Relaxed);
+    if state.browser_open {
+        return browser_page(state);
+    }
     if state.trajectory_open {
         return trajectory_page(state);
     }
@@ -2393,6 +2400,394 @@ fn connections_page(state: &State) -> El {
         list = list.child(entry);
     }
     panel.child(list)
+}
+
+fn browser_tab_row(state: &State, tab: &BrowserTab, total: usize) -> El {
+    let index = tab.index;
+    let activate_index = index;
+    let close_index = index;
+    let title = if tab.title.trim().is_empty() {
+        tab.url.as_str()
+    } else {
+        tab.title.as_str()
+    };
+    let mut entry = row()
+        .w_full()
+        .center_y()
+        .gap(8.0)
+        .px(8.0)
+        .py(5.0)
+        .radius(6.0)
+        .fill(color(if tab.active { WASH } else { PANEL }))
+        .child(
+            label(format!("{title}  {}", tab.url), 11.5, 450.0, MUTED)
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
+        );
+    if tab.loading == Some(true) {
+        entry = entry.child(label("loading", 11.0, 450.0, GOLD));
+    }
+    if !tab.active {
+        entry = entry.child(button(
+            &format!("browser-tab-{index}-activate"),
+            "Activate",
+            false,
+            !state.browser_busy,
+            move |s: &mut State| s.browser_activate_tab(activate_index),
+        ));
+    }
+    if total > 1 {
+        entry = entry.child(button(
+            &format!("browser-tab-{index}-close"),
+            "Close",
+            false,
+            !state.browser_busy,
+            move |s: &mut State| s.browser_close_tab(close_index),
+        ));
+    }
+    entry
+}
+
+fn browser_ref_row(state: &State, entry: &BrowserRef) -> El {
+    let reference = entry.reference.clone();
+    let mut title = format!("{} {}", entry.role, entry.name);
+    if let Some(value) = &entry.value {
+        title.push_str(&format!(" = {value}"));
+    }
+    if let Some(href) = &entry.href {
+        title.push_str(&format!(" -> {href}"));
+    }
+    let title: String = title.chars().take(120).collect();
+    button(
+        &format!("browser-ref-{}", entry.reference),
+        &title,
+        false,
+        !state.browser_busy && entry.disabled != Some(true),
+        move |s: &mut State| s.browser_click(&reference),
+    )
+    .w_full()
+}
+
+fn browser_page(state: &State) -> El {
+    let mut panel = col()
+        .key("browser-page")
+        .w_full()
+        .h_full()
+        .padding(28.0)
+        .gap(12.0)
+        .fill(color(BASE));
+    panel = panel.child(
+        row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .child(label("Browser", 24.0, 650.0, TEXT))
+            .child(
+                row()
+                    .gap(8.0)
+                    .child(button(
+                        "browser-refresh",
+                        "Refresh",
+                        false,
+                        !state.browser_busy,
+                        State::refresh_browser,
+                    ))
+                    .child(button(
+                        "browser-close-page",
+                        "Close",
+                        false,
+                        true,
+                        State::close_browser,
+                    )),
+            ),
+    );
+    if let Some(error) = &state.error {
+        panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
+    }
+    let Some(browser) = &state.browser else {
+        return panel.child(label(
+            if state.browser_busy {
+                "Reading the browser state..."
+            } else {
+                "Browser state has not been loaded."
+            },
+            14.0,
+            500.0,
+            MUTED,
+        ));
+    };
+
+    let available = browser.available != Some(false);
+    let started = browser.started.unwrap_or(false);
+    let headful = browser.headful.unwrap_or(false);
+    let loading = browser.loading.unwrap_or(false);
+    let mut body = col()
+        .key("browser-body")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(12.0)
+        .scroll(ScrollSpec::default());
+
+    let mut facts = vec![if started {
+        "running".to_owned()
+    } else {
+        "stopped".to_owned()
+    }];
+    if headful {
+        facts.push("separate window".into());
+    }
+    if loading {
+        facts.push("loading".into());
+    }
+    if let Some(title) = browser.title.as_ref().filter(|title| !title.is_empty()) {
+        facts.push(title.clone());
+    }
+    body = body.child(label(facts.join(" | "), 12.5, 500.0, MUTED).wrap_anywhere());
+    if let Some(url) = &browser.url {
+        body = body.child(label(url.as_str(), 12.0, 450.0, MUTED).wrap_anywhere());
+    }
+    if let Some(message) = &state.browser_status {
+        body = body.child(
+            label(
+                message.as_str(),
+                12.5,
+                500.0,
+                if browser.ok { MUTED } else { ERROR },
+            )
+            .wrap_anywhere(),
+        );
+    }
+    if !available {
+        body = body.child(label(
+            "A browser cannot be started on this gateway.",
+            15.0,
+            600.0,
+            TEXT,
+        ));
+        if let Some(reason) = &browser.reason {
+            body = body.child(label(reason.as_str(), 12.5, 500.0, MUTED).wrap_anywhere());
+        }
+        return panel.child(body);
+    }
+
+    let mut controls = row()
+        .w_full()
+        .center_y()
+        .gap(6.0)
+        .child(button(
+            "browser-back",
+            "Back",
+            false,
+            started && browser.can_back.unwrap_or(false) && !state.browser_busy,
+            |s: &mut State| s.browser_nav("back"),
+        ))
+        .child(button(
+            "browser-forward",
+            "Forward",
+            false,
+            started && browser.can_forward.unwrap_or(false) && !state.browser_busy,
+            |s: &mut State| s.browser_nav("forward"),
+        ))
+        .child(button(
+            "browser-reload",
+            "Reload",
+            false,
+            started && !state.browser_busy,
+            |s: &mut State| s.browser_nav("reload"),
+        ));
+    if loading {
+        controls = controls.child(button(
+            "browser-stop",
+            "Stop",
+            false,
+            !state.browser_busy,
+            |s: &mut State| s.browser_nav("stop"),
+        ));
+    }
+    let mut address = text_input(&state.browser_url, TextStyle::new(13.0, 450.0).lh(19.0))
+        .key("browser-url")
+        .label("Address")
+        .grow(1.0)
+        .min_w(0.0)
+        .h(34.0)
+        .px(9.0)
+        .color(color(TEXT))
+        .placeholder("Enter a URL", color(MUTED))
+        .on_edit(|s: &mut State| &mut s.browser_url)
+        .on_submit(|s: &mut State, _| s.browser_open_url());
+    if state.browser_busy {
+        address = address.disabled(true);
+    }
+    controls = controls
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .radius(6.0)
+                .fill(color(PANEL))
+                .border_sides([1.0; 4], color(RULE))
+                .child(address),
+        )
+        .child(button(
+            "browser-open-url",
+            "Open",
+            true,
+            !state.browser_busy,
+            State::browser_open_url,
+        ));
+    body = body.child(controls);
+    if started {
+        let mut extra = row().w_full().gap(6.0).child(button(
+            "browser-new-tab",
+            "New tab",
+            false,
+            !state.browser_busy,
+            State::browser_new_tab,
+        ));
+        extra = if headful {
+            extra.child(button(
+                "browser-show-here",
+                "Show here",
+                false,
+                !state.browser_busy,
+                |s: &mut State| s.browser_mode(false),
+            ))
+        } else {
+            extra.child(button(
+                "browser-pop-out",
+                "Pop out",
+                false,
+                !state.browser_busy,
+                |s: &mut State| s.browser_mode(true),
+            ))
+        };
+        extra = extra.child(button(
+            "browser-close-surface",
+            "Close browser",
+            false,
+            !state.browser_busy,
+            State::browser_close_surface,
+        ));
+        body = body.child(extra);
+    }
+
+    if started
+        && let Some(tabs) = &state.browser_tabs
+        && !tabs.is_empty()
+    {
+        body = body.child(label("Tabs", 15.0, 600.0, MUTED));
+        let mut strip = col()
+            .w_full()
+            .gap(4.0)
+            .max_h(140.0)
+            .scroll(ScrollSpec::default());
+        for tab in tabs {
+            strip = strip.child(browser_tab_row(state, tab, tabs.len()));
+        }
+        body = body.child(strip);
+    }
+
+    if started && headful {
+        body = body.child(label(
+            "The browser is showing in its own window. Use Show here to bring it back into this page.",
+            12.5,
+            500.0,
+            MUTED,
+        )
+        .wrap_anywhere());
+    } else if started {
+        let mut stage = col()
+            .w_full()
+            .h(340.0)
+            .radius(8.0)
+            .fill(color(PANEL))
+            .border_sides([1.0; 4], color(RULE));
+        if let Some(pixels) = &state.browser_pixels {
+            stage = stage.child(el().w_full().h_full().pixels_fit(pixels, SurfaceFit::Fit));
+        } else {
+            stage = stage.child(col().w_full().h_full().center().child(label(
+                if state.browser_busy {
+                    "Capturing the page..."
+                } else {
+                    "No frame yet. Press Refresh."
+                },
+                12.5,
+                500.0,
+                MUTED,
+            )));
+        }
+        body = body.child(stage);
+    } else {
+        body = body.child(label(
+            "The browser is not running. Enter a URL above to start it.",
+            13.0,
+            500.0,
+            MUTED,
+        ));
+    }
+
+    if started
+        && let Some(refs) = &state.browser_refs
+        && !refs.is_empty()
+    {
+        body = body.child(label("Page actions", 15.0, 600.0, MUTED));
+        let mut list = col()
+            .w_full()
+            .gap(4.0)
+            .max_h(200.0)
+            .scroll(ScrollSpec::default());
+        for reference in refs.iter().take(60) {
+            list = list.child(browser_ref_row(state, reference));
+        }
+        body = body.child(list);
+    }
+
+    if started
+        && let Some(page_text) = &state.browser_text
+        && !page_text.trim().is_empty()
+    {
+        body = body.child(label("Page text", 15.0, 600.0, MUTED));
+        body = body.child(
+            col()
+                .w_full()
+                .max_h(240.0)
+                .scroll(ScrollSpec::default())
+                .padding(10.0)
+                .radius(8.0)
+                .fill(color(PANEL))
+                .border_sides([1.0; 4], color(RULE))
+                .child(
+                    text(page_text)
+                        .color(color(TEXT))
+                        .font(TextStyle::new(12.0, 450.0).lh(18.0))
+                        .wrap_anywhere()
+                        .selectable(true),
+                ),
+        );
+    }
+
+    if started
+        && let Some(console) = &state.browser_console
+        && !console.is_empty()
+    {
+        body = body.child(label("Console", 15.0, 600.0, MUTED));
+        let start = console.len().saturating_sub(20);
+        let mut lines = col()
+            .w_full()
+            .gap(2.0)
+            .max_h(120.0)
+            .scroll(ScrollSpec::default());
+        for line in &console[start..] {
+            lines = lines.child(
+                label(format!("[{}] {}", line.kind, line.text), 11.0, 450.0, MUTED).wrap_anywhere(),
+            );
+        }
+        body = body.child(lines);
+    }
+
+    panel.child(body)
 }
 
 fn import_export_page(state: &State) -> El {

@@ -2678,9 +2678,11 @@ checksum = "ca45419789ae5a7899559e9512e58ca889e41f04f1f2445e9f4b290ceccd1d08"
 name = "raven-rune"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "futures-util",
  "gloo-net",
  "gloo-timers",
+ "image",
  "js-sys",
  "reqwest",
  "rune",

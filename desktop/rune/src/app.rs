@@ -2,16 +2,16 @@
 
 use std::collections::BTreeMap;
 
-use rune::{TextEdit, Tx};
+use rune::{Pixels, TextEdit, Tx};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::protocol::{
-    Approval, ChannelRow, ClarifyRequest, ConfirmRequest, CredentialRequest, CronJob, DagRunRow,
-    DagRunSnapshot, Decision, ExtAgentRow, FsEntry, ImportScan, ImportStatus, KnowledgeBase,
-    KnowledgeDocument, KnowledgeHit, KnowledgeStatus, MemoryItem, MemoryStats, ModelOptions,
-    SearchHit, Session, SettingsUsage, SkillInfo, StoredMessage, SubagentCall, SubagentContext,
-    TaskBoards, TrajectoryDetail, TrajectoryEntry, TrajectoryExportStatus, TrajectoryState,
-    TurnEvent,
+    Approval, BrowserConsoleLine, BrowserRef, BrowserState, BrowserTab, ChannelRow, ClarifyRequest,
+    ConfirmRequest, CredentialRequest, CronJob, DagRunRow, DagRunSnapshot, Decision, ExtAgentRow,
+    FsEntry, ImportScan, ImportStatus, KnowledgeBase, KnowledgeDocument, KnowledgeHit,
+    KnowledgeStatus, MemoryItem, MemoryStats, ModelOptions, SearchHit, Session, SettingsUsage,
+    SkillInfo, StoredMessage, SubagentCall, SubagentContext, TaskBoards, TrajectoryDetail,
+    TrajectoryEntry, TrajectoryExportStatus, TrajectoryState, TurnEvent,
 };
 
 #[derive(Clone, Copy)]
@@ -108,6 +108,24 @@ pub enum Action {
     },
     LoadExtAgents,
     LoadTrajectory,
+    LoadBrowser,
+    BrowserOpen {
+        url: String,
+    },
+    BrowserNav {
+        action: String,
+    },
+    BrowserTabs {
+        action: String,
+        index: Option<u64>,
+    },
+    BrowserClick {
+        reference: String,
+    },
+    BrowserMode {
+        headful: bool,
+    },
+    CloseBrowser,
     LoadTrajectoryDetail {
         entry_id: String,
         revision: u64,
@@ -263,6 +281,15 @@ pub enum Update {
         scan: ImportScan,
         status: ImportStatus,
     },
+    Browser {
+        state: BrowserState,
+        tabs: Option<Vec<BrowserTab>>,
+        text: Option<String>,
+        refs: Option<Vec<BrowserRef>>,
+        console: Option<Vec<BrowserConsoleLine>>,
+        frame: Option<(u32, u32, Vec<u8>)>,
+    },
+    BrowserStatus(String),
     TrajectoryExportStarted {
         job_id: Option<String>,
         notice: String,
@@ -480,6 +507,16 @@ pub struct State {
     pub extagents_open: bool,
     pub extagents_rows: Option<Vec<ExtAgentRow>>,
     pub extagents_busy: bool,
+    pub browser_open: bool,
+    pub browser: Option<BrowserState>,
+    pub browser_tabs: Option<Vec<BrowserTab>>,
+    pub browser_text: Option<String>,
+    pub browser_refs: Option<Vec<BrowserRef>>,
+    pub browser_console: Option<Vec<BrowserConsoleLine>>,
+    pub browser_pixels: Option<Pixels>,
+    pub browser_url: TextEdit,
+    pub browser_busy: bool,
+    pub browser_status: Option<String>,
     pub trajectory_open: bool,
     pub trajectory_session: Option<String>,
     pub trajectory_state: Option<TrajectoryState>,
@@ -624,6 +661,16 @@ impl Default for State {
             extagents_open: false,
             extagents_rows: None,
             extagents_busy: false,
+            browser_open: false,
+            browser: None,
+            browser_tabs: None,
+            browser_text: None,
+            browser_refs: None,
+            browser_console: None,
+            browser_pixels: None,
+            browser_url: TextEdit::new(""),
+            browser_busy: false,
+            browser_status: None,
             trajectory_open: false,
             trajectory_session: None,
             trajectory_state: None,
@@ -874,6 +921,7 @@ impl State {
 
     pub fn open_settings(&mut self) {
         self.settings_open = true;
+        self.browser_open = false;
         self.skills_open = false;
         self.workspace_open = false;
         self.tasks_open = false;
@@ -1248,6 +1296,7 @@ impl State {
 
     pub fn open_skills(&mut self) {
         self.skills_open = true;
+        self.browser_open = false;
         self.settings_open = false;
         self.workspace_open = false;
         self.tasks_open = false;
@@ -1291,6 +1340,7 @@ impl State {
 
     pub fn open_workspace(&mut self) {
         self.workspace_open = true;
+        self.browser_open = false;
         self.settings_open = false;
         self.skills_open = false;
         self.tasks_open = false;
@@ -1341,6 +1391,7 @@ impl State {
 
     pub fn open_tasks(&mut self) {
         self.tasks_open = true;
+        self.browser_open = false;
         self.settings_open = false;
         self.skills_open = false;
         self.workspace_open = false;
@@ -1393,6 +1444,7 @@ impl State {
 
     pub fn open_dag(&mut self) {
         self.dag_open = true;
+        self.browser_open = false;
         self.settings_open = false;
         self.skills_open = false;
         self.workspace_open = false;
@@ -1449,6 +1501,7 @@ impl State {
 
     pub fn open_memory(&mut self) {
         self.memory_open = true;
+        self.browser_open = false;
         self.settings_open = false;
         self.skills_open = false;
         self.workspace_open = false;
@@ -1502,6 +1555,7 @@ impl State {
 
     pub fn open_knowledge(&mut self) {
         self.knowledge_open = true;
+        self.browser_open = false;
         self.settings_open = false;
         self.skills_open = false;
         self.workspace_open = false;
@@ -1550,6 +1604,7 @@ impl State {
 
     pub fn open_subagents(&mut self) {
         self.subagents_open = true;
+        self.browser_open = false;
         self.settings_open = false;
         self.skills_open = false;
         self.workspace_open = false;
@@ -1597,6 +1652,7 @@ impl State {
 
     pub fn open_extagents(&mut self) {
         self.extagents_open = true;
+        self.browser_open = false;
         self.settings_open = false;
         self.skills_open = false;
         self.workspace_open = false;
@@ -1625,6 +1681,7 @@ impl State {
 
     pub fn open_trajectory(&mut self) {
         self.trajectory_open = true;
+        self.browser_open = false;
         self.settings_open = false;
         self.skills_open = false;
         self.workspace_open = false;
@@ -1711,6 +1768,127 @@ impl State {
             model: model.to_owned(),
             provider: provider.to_owned(),
         });
+    }
+
+    pub fn open_browser(&mut self) {
+        self.browser_open = true;
+        self.settings_open = false;
+        self.skills_open = false;
+        self.workspace_open = false;
+        self.tasks_open = false;
+        self.dag_open = false;
+        self.memory_open = false;
+        self.knowledge_open = false;
+        self.subagents_open = false;
+        self.extagents_open = false;
+        self.trajectory_open = false;
+        if self.browser.is_none() && !self.browser_busy {
+            self.refresh_browser();
+        }
+    }
+
+    pub fn close_browser(&mut self) {
+        self.browser_open = false;
+    }
+
+    pub fn refresh_browser(&mut self) {
+        if self.browser_busy {
+            return;
+        }
+        self.browser_busy = self.dispatch(Action::LoadBrowser);
+    }
+
+    pub fn browser_open_url(&mut self) {
+        if self.browser_busy {
+            return;
+        }
+        let url = self.browser_url.text.trim().to_owned();
+        if url.is_empty() {
+            return;
+        }
+        self.browser_status = Some("Opening page...".into());
+        self.browser_busy = self.dispatch(Action::BrowserOpen { url });
+    }
+
+    pub fn browser_nav(&mut self, action: &str) {
+        if self.browser_busy {
+            return;
+        }
+        self.browser_status = Some(
+            match action {
+                "back" => "Going back...",
+                "forward" => "Going forward...",
+                "reload" => "Reloading...",
+                _ => "Stopping...",
+            }
+            .into(),
+        );
+        self.browser_busy = self.dispatch(Action::BrowserNav {
+            action: action.to_owned(),
+        });
+    }
+
+    fn browser_tab_action(&mut self, action: &str, index: Option<u64>) {
+        if self.browser_busy {
+            return;
+        }
+        self.browser_status = Some(
+            match action {
+                "new" => "Opening a tab...",
+                "activate" => "Switching tabs...",
+                _ => "Closing the tab...",
+            }
+            .into(),
+        );
+        self.browser_busy = self.dispatch(Action::BrowserTabs {
+            action: action.to_owned(),
+            index,
+        });
+    }
+
+    pub fn browser_new_tab(&mut self) {
+        self.browser_tab_action("new", None);
+    }
+
+    pub fn browser_activate_tab(&mut self, index: u64) {
+        self.browser_tab_action("activate", Some(index));
+    }
+
+    pub fn browser_close_tab(&mut self, index: u64) {
+        self.browser_tab_action("close", Some(index));
+    }
+
+    pub fn browser_click(&mut self, reference: &str) {
+        if self.browser_busy {
+            return;
+        }
+        self.browser_status = Some("Clicking...".into());
+        self.browser_busy = self.dispatch(Action::BrowserClick {
+            reference: reference.to_owned(),
+        });
+    }
+
+    pub fn browser_mode(&mut self, headful: bool) {
+        if self.browser_busy {
+            return;
+        }
+        self.browser_status = Some(
+            if headful {
+                "Moving the browser to its own window..."
+            } else {
+                "Showing the browser here..."
+            }
+            .into(),
+        );
+        self.browser_busy = self.dispatch(Action::BrowserMode { headful });
+    }
+
+    pub fn browser_close_surface(&mut self) {
+        if self.browser_busy {
+            return;
+        }
+        self.browser_status = Some("Closing the browser...".into());
+        self.browser_busy = self.dispatch(Action::CloseBrowser);
     }
 
     pub fn show_models(&mut self) {
@@ -1823,6 +2001,7 @@ impl State {
                 self.extagents_busy = false;
                 self.trajectory_busy = false;
                 self.trajectory_detail_busy = false;
+                self.browser_busy = false;
                 self.ask_busy = false;
                 self.error = Some(message);
             }
@@ -1922,6 +2101,43 @@ impl State {
                 self.export_path = path;
                 self.export_reason = reason;
                 self.export_busy = false;
+            }
+            Update::Browser {
+                state,
+                tabs,
+                text,
+                refs,
+                console,
+                frame,
+            } => {
+                let started = state.started.unwrap_or(false);
+                let headful = state.headful.unwrap_or(false);
+                if let Some(url) = &state.url
+                    && self.browser_url.text != *url
+                {
+                    self.browser_url = TextEdit::new(url.clone());
+                }
+                if let Some(message) = &state.error {
+                    self.browser_status = Some(message.clone());
+                } else {
+                    self.browser_status = None;
+                }
+                if !started || headful {
+                    self.browser_pixels = None;
+                }
+                if let Some((width, height, rgba)) = frame {
+                    self.browser_pixels = Some(Pixels::from_rgba(width, height, rgba));
+                }
+                self.browser = Some(state);
+                self.browser_tabs = tabs;
+                self.browser_text = text;
+                self.browser_refs = refs;
+                self.browser_console = console;
+                self.browser_busy = false;
+            }
+            Update::BrowserStatus(message) => {
+                self.browser_status = Some(message);
+                self.browser_busy = false;
             }
             Update::TrajectoryExportStarted { job_id, notice } => {
                 if let Some(id) = job_id {

@@ -8,7 +8,9 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+base64 = "0.22"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 rune = { git = "https://github.com/anomalyco/rune", rev = "540093331ba330cd57fd031376f57a01512df418", default-features = false, features = ["accessibility", "embedded-fonts", "metal-backend", "png", "tooling", "x11"] }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "540093331ba330cd57fd031376f57a01512df418", default-features = false, features = ["markdown"] }
 serde = { version = "1", features = ["derive"] }

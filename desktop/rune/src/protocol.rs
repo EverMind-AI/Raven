@@ -185,6 +185,105 @@ pub struct ToolUsage {
     pub counts: Vec<ToolCount>,
 }
 
+#[derive(Clone, Default, Deserialize)]
+pub struct BrowserState {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub started: Option<bool>,
+    #[serde(default)]
+    pub headful: Option<bool>,
+    #[serde(default)]
+    pub available: Option<bool>,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub loading: Option<bool>,
+    #[serde(default)]
+    pub can_back: Option<bool>,
+    #[serde(default)]
+    pub can_forward: Option<bool>,
+    #[serde(default)]
+    pub tab_count: Option<u64>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct BrowserTab {
+    #[serde(default)]
+    pub id: Option<u64>,
+    pub index: u64,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub active: bool,
+    #[serde(default)]
+    pub loading: Option<bool>,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct BrowserRef {
+    #[serde(rename = "ref")]
+    pub reference: String,
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub x: i64,
+    #[serde(default)]
+    pub y: i64,
+    #[serde(default)]
+    pub href: Option<String>,
+    #[serde(default)]
+    pub value: Option<String>,
+    #[serde(default)]
+    pub disabled: Option<bool>,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct BrowserConsoleLine {
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default)]
+    pub text: String,
+}
+
+#[derive(Deserialize)]
+pub struct BrowserTabsReply {
+    #[serde(flatten)]
+    pub state: BrowserState,
+    #[serde(default)]
+    pub tabs: Option<Vec<BrowserTab>>,
+}
+
+#[derive(Deserialize)]
+pub struct BrowserReadReply {
+    #[serde(flatten)]
+    pub state: BrowserState,
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub refs: Option<Vec<BrowserRef>>,
+    #[serde(default)]
+    pub console: Option<Vec<BrowserConsoleLine>>,
+}
+
+#[derive(Deserialize)]
+pub struct BrowserFrameReply {
+    #[serde(flatten)]
+    pub state: BrowserState,
+    #[serde(default)]
+    pub jpeg: Option<String>,
+}
+
 #[derive(Clone, Deserialize)]
 pub struct ChannelField {
     pub key: String,
@@ -1181,5 +1280,48 @@ mod tests {
             }
             _ => panic!("expected a confirm request"),
         }
+    }
+}
+
+#[cfg(test)]
+mod browser_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_browser_tabs_and_read_replies() {
+        let tabs: BrowserTabsReply = serde_json::from_value(json!({
+            "ok": true,
+            "started": true,
+            "tabs": [{
+                "id": 1,
+                "index": 0,
+                "url": "https://example.test/",
+                "title": "Example",
+                "active": true,
+                "loading": false
+            }]
+        }))
+        .expect("tabs reply parses");
+        assert_eq!(tabs.state.started, Some(true));
+        assert_eq!(tabs.tabs.expect("tabs")[0].title, "Example");
+
+        let read: BrowserReadReply = serde_json::from_value(json!({
+            "ok": true,
+            "started": true,
+            "text": "Hello",
+            "refs": [{
+                "ref": "r1",
+                "role": "link",
+                "name": "Read more",
+                "x": 4,
+                "y": 8,
+                "href": "/more"
+            }],
+            "console": [{"type": "log", "text": "loaded"}]
+        }))
+        .expect("read reply parses");
+        assert_eq!(read.refs.expect("refs")[0].reference, "r1");
+        assert_eq!(read.console.expect("console")[0].kind, "log");
     }
 }

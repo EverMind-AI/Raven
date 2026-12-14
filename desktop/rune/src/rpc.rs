@@ -6,14 +6,15 @@ use tokio::sync::mpsc;
 
 use crate::app::{Action, AskKind, Update};
 use crate::protocol::{
-    ApprovalList, ApprovalResult, AskResult, Cancelled, ChannelsConfigure, ChannelsStatus,
-    ConfigGet, ConfigSet, CronDeleted, CronEnabled, CronList, CronRun, DagGet, DagRunList,
-    ExtAgentRows, FsList, FsRead, ImportRun, ImportScan, ImportStatus, ImportStop, KnowledgeBases,
-    KnowledgeDocuments, KnowledgeSearch, KnowledgeStatus, MemoryList, MemoryStats, ModelCheckKey,
-    ModelDisconnect, ModelOptions, ModelSaveKey, Push, Sent, Session, SessionDelete, SessionExport,
-    SessionList, SessionOpen, SessionSearch, SessionTitle, SettingsUsage, SkillList,
-    SubagentContext, SubagentList, Subscription, SystemVersion, TaskBoards, TrajectoryDetail,
-    TrajectoryExportJob, TrajectoryExportStatus, TrajectoryList, TrajectoryState, TrajectoryTurns,
+    ApprovalList, ApprovalResult, AskResult, BrowserFrameReply, BrowserReadReply, BrowserState,
+    BrowserTabsReply, Cancelled, ChannelsConfigure, ChannelsStatus, ConfigGet, ConfigSet,
+    CronDeleted, CronEnabled, CronList, CronRun, DagGet, DagRunList, ExtAgentRows, FsList, FsRead,
+    ImportRun, ImportScan, ImportStatus, ImportStop, KnowledgeBases, KnowledgeDocuments,
+    KnowledgeSearch, KnowledgeStatus, MemoryList, MemoryStats, ModelCheckKey, ModelDisconnect,
+    ModelOptions, ModelSaveKey, Push, Sent, Session, SessionDelete, SessionExport, SessionList,
+    SessionOpen, SessionSearch, SessionTitle, SettingsUsage, SkillList, SubagentContext,
+    SubagentList, Subscription, SystemVersion, TaskBoards, TrajectoryDetail, TrajectoryExportJob,
+    TrajectoryExportStatus, TrajectoryList, TrajectoryState, TrajectoryTurns,
 };
 
 #[derive(Debug)]
@@ -62,6 +63,17 @@ impl Failure {
 }
 
 pub type Result<T> = std::result::Result<T, Failure>;
+
+fn decode_browser_jpeg(data: &str) -> Option<(u32, u32, Vec<u8>)> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .ok()?;
+    let decoded = image::load_from_memory(&bytes).ok()?;
+    let rgba = decoded.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    Some((width, height, rgba.into_raw()))
+}
 
 fn channel_outcome(reply: &ChannelsConfigure) -> String {
     let base = match reply.outcome.as_deref() {
@@ -293,6 +305,55 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
         let reply: SkillList = self.rpc.call("skill.list", json!({})).await?;
         (self.notify)(Update::Skills(reply.skills));
         Ok(())
+    }
+
+    async fn load_browser(&mut self) -> Result<()> {
+        let state: BrowserState = self.rpc.call("browser.state", json!({})).await?;
+        let started = state.started.unwrap_or(false);
+        let headful = state.headful.unwrap_or(false);
+        let mut tabs = None;
+        let mut text = None;
+        let mut refs = None;
+        let mut console = None;
+        let mut frame = None;
+        if started {
+            let tab_reply: BrowserTabsReply = self
+                .rpc
+                .call("browser.tabs", json!({"action": "list"}))
+                .await?;
+            tabs = tab_reply.tabs;
+            let read_reply: BrowserReadReply = self.rpc.call("browser.read", json!({})).await?;
+            text = read_reply.text;
+            refs = read_reply.refs;
+            console = read_reply.console;
+            if !headful {
+                let frame_reply: BrowserFrameReply = self
+                    .rpc
+                    .call("browser.frame", json!({"quality": 60}))
+                    .await?;
+                frame = frame_reply.jpeg.as_deref().and_then(decode_browser_jpeg);
+            }
+        }
+        (self.notify)(Update::Browser {
+            state,
+            tabs,
+            text,
+            refs,
+            console,
+            frame,
+        });
+        Ok(())
+    }
+
+    fn browser_failed(&self, state: BrowserState) {
+        (self.notify)(Update::Browser {
+            state,
+            tabs: None,
+            text: None,
+            refs: None,
+            console: None,
+            frame: None,
+        });
     }
 
     async fn load_channels(&mut self) -> Result<()> {
@@ -615,6 +676,76 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     .call("trajectory.export_cancel", json!({"job_id": job_id}))
                     .await?;
                 (self.notify)(Update::TrajectoryExportNotice("Export cancelled.".into()));
+            }
+            Action::LoadBrowser => self.load_browser().await?,
+            Action::BrowserOpen { url } => {
+                let reply: BrowserState =
+                    self.rpc.call("browser.open", json!({"url": url})).await?;
+                if reply.ok {
+                    self.load_browser().await?;
+                } else {
+                    self.browser_failed(reply);
+                }
+            }
+            Action::BrowserNav { action } => {
+                let reply: BrowserState = self
+                    .rpc
+                    .call("browser.open", json!({"action": action}))
+                    .await?;
+                if reply.ok {
+                    self.load_browser().await?;
+                } else {
+                    self.browser_failed(reply);
+                }
+            }
+            Action::BrowserTabs { action, index } => {
+                let mut params = json!({"action": action});
+                if let Some(index) = index {
+                    params["index"] = json!(index);
+                }
+                let reply: BrowserTabsReply = self.rpc.call("browser.tabs", params).await?;
+                if reply.state.ok {
+                    self.load_browser().await?;
+                } else {
+                    (self.notify)(Update::Browser {
+                        state: reply.state,
+                        tabs: reply.tabs,
+                        text: None,
+                        refs: None,
+                        console: None,
+                        frame: None,
+                    });
+                }
+            }
+            Action::BrowserClick { reference } => {
+                let reply: BrowserState = self
+                    .rpc
+                    .call("browser.input", json!({"kind": "click", "ref": reference}))
+                    .await?;
+                if reply.ok {
+                    self.load_browser().await?;
+                } else {
+                    self.browser_failed(reply);
+                }
+            }
+            Action::BrowserMode { headful } => {
+                let reply: BrowserState = self
+                    .rpc
+                    .call("browser.mode", json!({"headful": headful}))
+                    .await?;
+                if reply.ok {
+                    self.load_browser().await?;
+                } else {
+                    self.browser_failed(reply);
+                }
+            }
+            Action::CloseBrowser => {
+                let reply: BrowserState = self.rpc.call("browser.close", json!({})).await?;
+                if reply.ok {
+                    self.load_browser().await?;
+                } else {
+                    self.browser_failed(reply);
+                }
             }
             Action::LoadChannels => self.load_channels().await?,
             Action::ToggleChannel { name, enabled } => {
@@ -1108,5 +1239,18 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_a_browser_frame() {
+        let jpeg = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDABALDA4MChAODQ4SERATGCgaGBYWGDEjJR0oOjM9PDkzODdASFxOQERXRTc4UG1RV19iZ2hnPk1xeXBkeFxlZ2P/2wBDARASEhgVGC8aGi9jQjhCY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2P/wAARCAABAAIDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDiKKKK0IP/2Q==";
+        let (width, height, rgba) = decode_browser_jpeg(jpeg).expect("jpeg decodes");
+        assert_eq!((width, height), (2, 1));
+        assert_eq!(rgba.len(), 8);
     }
 }
