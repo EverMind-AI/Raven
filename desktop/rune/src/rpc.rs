@@ -4,11 +4,11 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use crate::app::{Action, Update};
+use crate::app::{Action, AskKind, Update};
 use crate::protocol::{
-    ApprovalList, ApprovalResult, Cancelled, ChannelsConfigure, ChannelsStatus, ConfigGet,
-    ConfigSet, CronDeleted, CronEnabled, CronList, CronRun, DagGet, DagRunList, ExtAgentRows,
-    FsList, FsRead, ImportRun, ImportScan, ImportStatus, ImportStop, KnowledgeBases,
+    ApprovalList, ApprovalResult, AskResult, Cancelled, ChannelsConfigure, ChannelsStatus,
+    ConfigGet, ConfigSet, CronDeleted, CronEnabled, CronList, CronRun, DagGet, DagRunList,
+    ExtAgentRows, FsList, FsRead, ImportRun, ImportScan, ImportStatus, ImportStop, KnowledgeBases,
     KnowledgeDocuments, KnowledgeSearch, KnowledgeStatus, MemoryList, MemoryStats, ModelCheckKey,
     ModelDisconnect, ModelOptions, ModelSaveKey, Push, Sent, Session, SessionDelete, SessionExport,
     SessionList, SessionOpen, SessionSearch, SessionTitle, SettingsUsage, SkillList,
@@ -350,6 +350,33 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             }
             Push::ApprovalClosed { approval_id } => {
                 (self.notify)(Update::ApprovalClosed(approval_id))
+            }
+            Push::Clarify(request) if request.conversation_id == active.id => {
+                (self.notify)(Update::Clarify(Box::new(request)));
+            }
+            Push::ClarifyClosed {
+                conversation_id,
+                request_id,
+            } if conversation_id == active.id => {
+                (self.notify)(Update::ClarifyClosed(request_id));
+            }
+            Push::Credential(request) if request.conversation_id == active.id => {
+                (self.notify)(Update::Credential(Box::new(request)));
+            }
+            Push::CredentialClosed {
+                conversation_id,
+                request_id,
+            } if conversation_id == active.id => {
+                (self.notify)(Update::CredentialClosed(request_id));
+            }
+            Push::Confirm(request) => {
+                if request
+                    .conversation_id
+                    .as_deref()
+                    .is_none_or(|id| id == active.id)
+                {
+                    (self.notify)(Update::Confirm(Box::new(request)));
+                }
             }
             _ => {}
         }
@@ -986,6 +1013,65 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 (self.notify)(Update::ApprovalClosed(approval));
                 if !result.ok {
                     (self.notify)(Update::Failed("This approval is no longer pending.".into()));
+                }
+            }
+            Action::AnswerClarify { request_id, answer } => {
+                let reply: AskResult = self
+                    .rpc
+                    .call(
+                        "clarify.respond",
+                        json!({"request_id": request_id, "answer": answer}),
+                    )
+                    .await?;
+                if reply.ok {
+                    (self.notify)(Update::AskAnswered(AskKind::Clarify));
+                } else {
+                    (self.notify)(Update::AskError("This question is no longer open.".into()));
+                }
+            }
+            Action::SubmitCredential { request_id, value } => {
+                let reply: AskResult = self
+                    .rpc
+                    .call(
+                        "credential.submit",
+                        json!({"request_id": request_id, "value": value}),
+                    )
+                    .await?;
+                if reply.ok {
+                    (self.notify)(Update::AskAnswered(AskKind::Credential));
+                } else {
+                    (self.notify)(Update::AskError(reply.error.unwrap_or_else(|| {
+                        "The gateway could not save this credential.".into()
+                    })));
+                }
+            }
+            Action::SkipCredential { request_id } => {
+                let reply: AskResult = self
+                    .rpc
+                    .call("credential.skip", json!({"request_id": request_id}))
+                    .await?;
+                if reply.ok {
+                    (self.notify)(Update::AskAnswered(AskKind::Credential));
+                } else {
+                    (self.notify)(Update::AskError(
+                        "This credential request is no longer open.".into(),
+                    ));
+                }
+            }
+            Action::AnswerConfirm { request_id, answer } => {
+                let reply: AskResult = self
+                    .rpc
+                    .call(
+                        "confirm.respond",
+                        json!({"request_id": request_id, "answer": answer}),
+                    )
+                    .await?;
+                if reply.ok {
+                    (self.notify)(Update::AskAnswered(AskKind::Confirm));
+                } else {
+                    (self.notify)(Update::AskError(
+                        "This confirmation is no longer open.".into(),
+                    ));
                 }
             }
             _ => (self.notify)(Update::Failed(
