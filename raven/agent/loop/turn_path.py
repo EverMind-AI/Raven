@@ -287,6 +287,18 @@ def _marker_failure(reason: str | None) -> str:
     return reason or "unknown error"
 
 
+def _without_tool_ok(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """``rows`` with the loop-only tool verdict removed from a provider payload."""
+    out: list[dict[str, Any]] | None = None
+    for index, row in enumerate(rows):
+        if not isinstance(row, dict) or _TOOL_OK_KEY not in row:
+            continue
+        if out is None:
+            out = list(rows)
+        out[index] = {key: value for key, value in row.items() if key != _TOOL_OK_KEY}
+    return rows if out is None else out
+
+
 def _display_tokens(message: dict[str, Any]) -> int:
     """What one row costs the annotator, which reads the display form.
 
@@ -1852,7 +1864,7 @@ class TurnPathMixin:
                 if out is None:
                     out = list(rows)
                 out[index] = {**row, "content": preview}
-            return rows if out is None else out
+            return _without_tool_ok(rows if out is None else out)
 
         def _filed_tool_result(row: dict[str, Any]) -> str | None:
             """The body the session files for a recorded tool row.
@@ -5221,7 +5233,7 @@ class TurnPathMixin:
                     rows, request_tools, model
                 )
                 return await self.provider.chat_with_retry(
-                    messages=merge_mid_turn(call_messages, replay=True),
+                    messages=_without_tool_ok(merge_mid_turn(call_messages, replay=True)),
                     tools=call_tools,
                     model=call_model,
                     fallback_models=fallback_models,
@@ -5233,7 +5245,7 @@ class TurnPathMixin:
             with _llm_purpose("task_board"), usage_context.bind(key):
                 call_messages, _, call_model = await self.strategies.before_llm_call(rows, [], model)
                 response = await self.provider.chat_with_retry(
-                    messages=call_messages,
+                    messages=_without_tool_ok(call_messages),
                     tools=[],
                     model=call_model,
                     fallback_models=fallback_models,

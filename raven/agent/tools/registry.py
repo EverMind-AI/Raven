@@ -1727,23 +1727,20 @@ class ToolRegistry:
             # rule that asks for a prior ``read_file`` is asking whether the
             # file was read; a read that errored read nothing, and letting it
             # satisfy the rule would hand the next call exactly the permission
-            # the rule exists to withhold. Judged by ``call_failed`` rather than
-            # by ``ok`` alone, for the reason that function was written: a tool
-            # answering with a bare error string carries no ``ok`` to read.
-            #
-            # The result itself, not its text: ``call_failed`` reads ``ok``
-            # first and falls back to the text only when there is no ``ok`` to
-            # read, so handing it the unwrapped string is what would lose the
-            # verdict -- a ``run_shell`` that exited non-zero says so through
-            # ``ok`` and its output rarely begins with the word Error.
+            # the rule exists to withhold. The verdict is the one this call
+            # finally returns: an Error-prefixed result fails unless the
+            # producing tool's ok is authoritative, and a bare refusal string
+            # carries that prefix because it has no ``ok`` to read.
             owner_fn = getattr(tool, "metadata_owner", None)
             owner = owner_fn(params) if owner_fn is not None else tool
             owner_spec = self._specs.get(owner.name) if self._tools.get(owner.name) is owner else None
             ok_authoritative = bool(getattr(owner_spec or owner, "ok_authoritative", False))
-            if (ok_authoritative and ok) or not call_failed(result):
+            error_prefixed = model_text.startswith("Error")
+            authoritative_success = ok and ok_authoritative
+            if ok and not (error_prefixed and not authoritative_success):
                 _record_call(name, params)
 
-            if model_text.startswith("Error") and not (ok and ok_authoritative):
+            if error_prefixed and not authoritative_success:
                 # ``Error:`` describes presentation, not retry semantics.
                 # Policy-aware tools return explicit control metadata so the
                 # registry does not accidentally turn a security decision into

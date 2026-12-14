@@ -693,6 +693,23 @@ async def test_tool_call_forwards_the_targets_ok_authority():
     assert "try a different approach" not in result
 
 
+@pytest.mark.asyncio
+async def test_a_downgraded_error_prefixed_result_is_not_recorded_as_a_prior_call():
+    from raven.agent.subagent.charter import Charter, charter_scope, prior_calls
+
+    plain = _registry(_ToolOutputErrorText())
+    with charter_scope(Charter(prompt="brief")):
+        result = await plain.execute("tool-output-error", {})
+        assert result.ok is False  # type: ignore[attr-defined]
+        assert prior_calls() == ()
+
+    authoritative = _registry(_AuthoritativeErrorText())
+    with charter_scope(Charter(prompt="brief")):
+        result = await authoritative.execute("authoritative", {})
+        assert result.ok is True  # type: ignore[attr-defined]
+        assert prior_calls() == (("authoritative", {}),)
+
+
 class _Asks(Tool):
     """A nested schema shaped like ask_user's, so an error can sit inside an item."""
 
