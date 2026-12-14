@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use rune::{Pixels, TextEdit, Tx};
+use serde_json::{Map, Value};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::protocol::{
@@ -47,6 +48,42 @@ pub struct DeskChange {
     pub added: u64,
     pub deleted: u64,
     pub diff: String,
+}
+
+fn config_str(config: &Map<String, Value>, path: &str) -> String {
+    let mut parts = path.split('.');
+    let head = parts.next().unwrap_or("");
+    let snake: String = head
+        .chars()
+        .enumerate()
+        .fold(String::new(), |mut out, (index, ch)| {
+            if ch.is_uppercase() {
+                if index > 0 {
+                    out.push('_');
+                }
+                out.push(ch.to_ascii_lowercase());
+            } else {
+                out.push(ch);
+            }
+            out
+        });
+    let mut node = config.get(head).or_else(|| config.get(&snake));
+    for key in parts {
+        node = node.and_then(|value| value.get(key));
+    }
+    node.and_then(Value::as_str).unwrap_or("").to_owned()
+}
+
+fn onboard_search_key(config: &Map<String, Value>, vendor: &str) -> String {
+    let direct = config_str(config, &format!("tools.web.providers.{vendor}.apiKey"));
+    if !direct.is_empty() {
+        return direct;
+    }
+    if vendor == "serper" {
+        config_str(config, "tools.web.search.apiKey")
+    } else {
+        String::new()
+    }
 }
 
 fn line_delta(before: &str, after: &str) -> (u64, u64) {
@@ -158,6 +195,16 @@ pub enum Action {
     },
     LoadExtAgents,
     LoadTrajectory,
+    CheckSetup,
+    LoadOnboardConfig,
+    FinishOnboard,
+    SetOnboardSearchVendor {
+        vendor: String,
+    },
+    SaveOnboardSearchKey {
+        vendor: String,
+        key: String,
+    },
     LoadDesk,
     LoadDeskFile {
         pane_id: u64,
@@ -345,6 +392,12 @@ pub enum Update {
         frame: Option<(u32, u32, Vec<u8>)>,
     },
     BrowserStatus(String),
+    SetupStatus {
+        provider_configured: bool,
+    },
+    OnboardConfig(Map<String, Value>),
+    OnboardStatus(String),
+    OnboardDone,
     DeskDeliverables(Vec<Deliverable>),
     DeskFile {
         pane_id: u64,
@@ -582,6 +635,14 @@ pub struct State {
     pub browser_url: TextEdit,
     pub browser_busy: bool,
     pub browser_status: Option<String>,
+    pub onboard_open: bool,
+    pub onboard_step: u8,
+    pub onboard_checked: bool,
+    pub onboard_busy: bool,
+    pub onboard_status: Option<String>,
+    pub onboard_config: Option<Map<String, Value>>,
+    pub onboard_search_vendor: String,
+    pub onboard_search_key: TextEdit,
     pub desk_open: bool,
     pub desk_tab: String,
     pub desk_panes: Vec<DeskPane>,
@@ -745,6 +806,14 @@ impl Default for State {
             browser_url: TextEdit::new(""),
             browser_busy: false,
             browser_status: None,
+            onboard_open: false,
+            onboard_step: 0,
+            onboard_checked: false,
+            onboard_busy: false,
+            onboard_status: None,
+            onboard_config: None,
+            onboard_search_vendor: "serper".into(),
+            onboard_search_key: TextEdit::new(""),
             desk_open: false,
             desk_tab: "deliverables".into(),
             desk_panes: Vec::new(),
@@ -1853,6 +1922,114 @@ impl State {
         });
     }
 
+    pub fn check_setup(&mut self) {
+        if self.onboard_checked {
+            return;
+        }
+        self.onboard_checked = true;
+        self.dispatch(Action::CheckSetup);
+    }
+
+    pub fn open_onboard(&mut self) {
+        self.onboard_open = true;
+        self.onboard_step = 0;
+        self.onboard_status = None;
+        self.settings_open = false;
+        self.skills_open = false;
+        self.workspace_open = false;
+        self.tasks_open = false;
+        self.dag_open = false;
+        self.memory_open = false;
+        self.knowledge_open = false;
+        self.subagents_open = false;
+        self.extagents_open = false;
+        self.trajectory_open = false;
+        self.browser_open = false;
+        self.desk_open = false;
+        self.model_busy = true;
+        if !self.dispatch(Action::LoadModels) {
+            self.model_busy = false;
+        }
+        self.onboard_busy = self.dispatch(Action::LoadOnboardConfig);
+    }
+
+    pub fn close_onboard(&mut self) {
+        self.onboard_open = false;
+        self.onboard_busy = false;
+        self.onboard_status = None;
+    }
+
+    pub fn onboard_model_done(&self) -> bool {
+        self.models.as_ref().is_some_and(|options| {
+            !options.model.is_empty()
+                && options
+                    .providers
+                    .iter()
+                    .find(|provider| provider.slug == options.provider)
+                    .is_some_and(|provider| provider.authenticated || provider.has_key)
+        })
+    }
+
+    pub fn onboard_search_ready(&self) -> bool {
+        let Some(config) = &self.onboard_config else {
+            return false;
+        };
+        if self.onboard_search_vendor == "keenable" {
+            return true;
+        }
+        !onboard_search_key(config, &self.onboard_search_vendor).is_empty()
+    }
+
+    pub fn onboard_next(&mut self) {
+        if self.onboard_step == 0 {
+            if self.onboard_model_done() {
+                self.onboard_step = 1;
+                self.onboard_status = None;
+            }
+        } else {
+            self.finish_onboard();
+        }
+    }
+
+    pub fn onboard_back(&mut self) {
+        self.onboard_step = 0;
+        self.onboard_status = None;
+    }
+
+    pub fn finish_onboard(&mut self) {
+        if self.onboard_busy {
+            return;
+        }
+        self.onboard_status = Some("Finishing setup...".into());
+        self.onboard_busy = self.dispatch(Action::FinishOnboard);
+    }
+
+    pub fn set_onboard_search_vendor(&mut self, vendor: &str) {
+        if self.onboard_busy || self.onboard_search_vendor == vendor {
+            return;
+        }
+        self.onboard_search_vendor = vendor.to_owned();
+        self.onboard_status = Some("Saving the search vendor...".into());
+        self.onboard_busy = self.dispatch(Action::SetOnboardSearchVendor {
+            vendor: vendor.to_owned(),
+        });
+    }
+
+    pub fn save_onboard_search_key(&mut self) {
+        if self.onboard_busy {
+            return;
+        }
+        let key = self.onboard_search_key.text.trim().to_owned();
+        if key.is_empty() {
+            return;
+        }
+        self.onboard_status = Some("Saving the search key...".into());
+        self.onboard_busy = self.dispatch(Action::SaveOnboardSearchKey {
+            vendor: self.onboard_search_vendor.clone(),
+            key,
+        });
+    }
+
     pub fn toggle_desk(&mut self) {
         if self.desk_open {
             self.desk_open = false;
@@ -2273,7 +2450,10 @@ impl State {
                 self.reset_requests();
                 self.approvals.clear();
             }
-            Update::Connected => self.connection = Connection::Online,
+            Update::Connected => {
+                self.connection = Connection::Online;
+                self.check_setup();
+            }
             Update::Offline(message) => {
                 self.connection = Connection::Offline;
                 self.reset_requests();
@@ -2308,6 +2488,7 @@ impl State {
                 self.trajectory_detail_busy = false;
                 self.browser_busy = false;
                 self.desk_busy = false;
+                self.onboard_busy = false;
                 self.ask_busy = false;
                 self.error = Some(message);
             }
@@ -2444,6 +2625,34 @@ impl State {
             Update::BrowserStatus(message) => {
                 self.browser_status = Some(message);
                 self.browser_busy = false;
+            }
+            Update::SetupStatus {
+                provider_configured,
+            } => {
+                self.onboard_checked = true;
+                if !provider_configured && !self.onboard_open {
+                    self.open_onboard();
+                }
+            }
+            Update::OnboardConfig(config) => {
+                if self.onboard_config.is_none() {
+                    let vendor = config_str(&config, "tools.web.search.provider");
+                    if !vendor.is_empty() {
+                        self.onboard_search_vendor = vendor;
+                    }
+                }
+                self.onboard_config = Some(config);
+                self.onboard_busy = false;
+            }
+            Update::OnboardStatus(message) => {
+                self.onboard_status = Some(message);
+                self.onboard_busy = false;
+            }
+            Update::OnboardDone => {
+                self.onboard_open = false;
+                self.onboard_busy = false;
+                self.onboard_status = None;
+                self.onboard_checked = true;
             }
             Update::DeskDeliverables(files) => {
                 self.desk_deliverables = Some(files);
@@ -3062,5 +3271,51 @@ mod tests {
         assert_eq!(change.added, 3);
         assert_eq!(change.deleted, 1);
         assert!(change.diff.contains("+three"));
+    }
+}
+
+#[cfg(test)]
+mod onboard_state_tests {
+    use super::*;
+    use crate::protocol::ProviderModels;
+
+    #[test]
+    fn reads_onboard_web_config() {
+        let config: Map<String, Value> = serde_json::from_value(serde_json::json!({
+            "tools": {
+                "web": {
+                    "search": {"provider": "tavily"},
+                    "providers": {"serper": {"apiKey": "direct-key"}}
+                }
+            },
+            "skill_forge": {"router": {"hub": {"init": "yes"}}}
+        }))
+        .expect("config parses");
+        assert_eq!(config_str(&config, "tools.web.search.provider"), "tavily");
+        assert_eq!(onboard_search_key(&config, "serper"), "direct-key");
+        assert_eq!(onboard_search_key(&config, "tavily"), "");
+        assert_eq!(config_str(&config, "skillForge.router.hub.init"), "yes");
+    }
+
+    #[test]
+    fn a_connected_provider_with_a_model_finishes_the_step() {
+        let mut state = State::default();
+        assert!(!state.onboard_model_done());
+        state.models = Some(ModelOptions {
+            model: "acme-chat-1".into(),
+            provider: "acme".into(),
+            providers: vec![ProviderModels {
+                slug: "acme".into(),
+                name: "Acme".into(),
+                authenticated: false,
+                has_key: true,
+                is_current: true,
+                api_base: None,
+                default_api_base: None,
+                models: vec!["acme-chat-1".into()],
+                total_models: 1,
+            }],
+        });
+        assert!(state.onboard_model_done());
     }
 }

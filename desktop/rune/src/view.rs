@@ -944,6 +944,330 @@ fn composer(state: &State) -> El {
     )
 }
 
+fn onboard_step_mark(state: &State, index: u8) -> El {
+    let (fill, ink, mark) = if state.onboard_step == index {
+        (GOLD, BASE, (index + 1).to_string())
+    } else if state.onboard_step > index {
+        (GREEN, BASE, "ok".to_owned())
+    } else {
+        (PANEL, MUTED, (index + 1).to_string())
+    };
+    el().size(22.0, 22.0)
+        .radius(11.0)
+        .center()
+        .fill(color(fill))
+        .child(label(mark, 10.5, 650.0, ink))
+}
+
+fn onboard_model_step(state: &State) -> El {
+    let mut body = col()
+        .w_full()
+        .gap(14.0)
+        .child(label("Connect a model provider", 22.0, 650.0, TEXT))
+        .child(label(
+            "Raven needs one model provider before its first reply. Add a key, then choose a model.",
+            13.0,
+            450.0,
+            MUTED,
+        )
+        .wrap_anywhere());
+    let Some(options) = &state.models else {
+        return body.child(label(
+            if state.model_busy {
+                "Loading providers..."
+            } else {
+                "No model catalogue is available from this gateway."
+            },
+            13.0,
+            500.0,
+            MUTED,
+        ));
+    };
+    body = body.child(label(
+        format!("Current: {} ({})", options.model, options.provider),
+        13.0,
+        600.0,
+        TEXT,
+    ));
+    let mut providers = col()
+        .w_full()
+        .max_h(240.0)
+        .scroll(ScrollSpec::default())
+        .gap(4.0);
+    for provider in &options.providers {
+        providers = providers.child(provider_row(state, provider));
+    }
+    body = body
+        .child(label("Providers", 15.0, 600.0, MUTED))
+        .child(providers);
+    if let Some(slug) = &state.provider
+        && let Some(provider) = options
+            .providers
+            .iter()
+            .find(|provider| &provider.slug == slug)
+    {
+        body = body.child(provider_detail(state, provider));
+        body = body.child(label(
+            format!("Models from {}", provider.name),
+            15.0,
+            600.0,
+            MUTED,
+        ));
+        let mut models = col()
+            .w_full()
+            .max_h(260.0)
+            .scroll(ScrollSpec::default())
+            .gap(4.0);
+        for model in &provider.models {
+            let chosen = options.model == *model && options.provider == provider.slug;
+            let value = model.clone();
+            let slug = provider.slug.clone();
+            models = models.child(
+                button(
+                    &format!("onboard-model-{slug}-{model}"),
+                    model,
+                    chosen,
+                    !state.model_busy,
+                    move |s: &mut State| s.choose_model(&value, &slug),
+                )
+                .w_full(),
+            );
+        }
+        if provider.models.is_empty() {
+            models = models.child(label(
+                "No models listed for this provider.",
+                12.5,
+                500.0,
+                MUTED,
+            ));
+        }
+        body = body.child(models);
+    } else {
+        body = body.child(label(
+            "Select a provider to see its models and key form.",
+            12.5,
+            500.0,
+            MUTED,
+        ));
+    }
+    if !state.onboard_model_done() {
+        body = body.child(label(
+            "A provider with a saved key and a chosen model is required to continue.",
+            12.5,
+            500.0,
+            ERROR,
+        ));
+    }
+    body
+}
+
+fn onboard_search_step(state: &State) -> El {
+    let vendors = [
+        ("serper", "Serper"),
+        ("anysearch", "AnySearch"),
+        ("serpapi", "SerpApi"),
+        ("tavily", "Tavily"),
+        ("exa", "Exa"),
+        ("brave", "Brave Search"),
+        ("firecrawl", "Firecrawl"),
+        ("serply", "Serply"),
+        ("keenable", "Keenable"),
+        ("deepseek", "DeepSeek"),
+    ];
+    let mut body = col()
+        .w_full()
+        .gap(14.0)
+        .child(label("Web search", 22.0, 650.0, TEXT))
+        .child(label(
+            "Optional. A search vendor lets Raven look things up during a turn. You can change it later in Settings.",
+            13.0,
+            450.0,
+            MUTED,
+        )
+        .wrap_anywhere());
+    let mut grid = col().w_full().gap(6.0);
+    for pair in vendors.chunks(2) {
+        let mut line = row().w_full().gap(6.0);
+        for &(id, title) in pair {
+            line = line.child(
+                button(
+                    &format!("onboard-vendor-{id}"),
+                    title,
+                    state.onboard_search_vendor == id,
+                    !state.onboard_busy,
+                    move |s: &mut State| s.set_onboard_search_vendor(id),
+                )
+                .grow(1.0),
+            );
+        }
+        if pair.len() == 1 {
+            line = line.child(el().grow(1.0));
+        }
+        grid = grid.child(line);
+    }
+    body = body
+        .child(label("Search vendor", 15.0, 600.0, MUTED))
+        .child(grid);
+    if state.onboard_search_vendor == "keenable" {
+        body = body.child(label(
+            "Keenable searches without a key; nothing else is needed on this step.",
+            12.5,
+            500.0,
+            MUTED,
+        ));
+    } else {
+        let mut key = text_input(
+            &state.onboard_search_key,
+            TextStyle::new(13.0, 450.0).lh(19.0),
+        )
+        .key("onboard-search-key")
+        .label("Search API key")
+        .secure()
+        .w_full()
+        .h(34.0)
+        .px(9.0)
+        .color(color(TEXT))
+        .placeholder("Paste the vendor's API key", color(MUTED))
+        .on_edit(|s: &mut State| &mut s.onboard_search_key)
+        .on_submit(|s: &mut State, _| s.save_onboard_search_key());
+        if state.onboard_busy {
+            key = key.disabled(true);
+        }
+        body = body.child(
+            col()
+                .w_full()
+                .gap(6.0)
+                .child(
+                    col()
+                        .w_full()
+                        .radius(6.0)
+                        .fill(color(PANEL))
+                        .border_sides([1.0; 4], color(RULE))
+                        .child(key),
+                )
+                .child(row().w_full().justify_end().child(button(
+                    "onboard-search-save",
+                    "Save key",
+                    true,
+                    !state.onboard_busy && !state.onboard_search_key.text.trim().is_empty(),
+                    State::save_onboard_search_key,
+                ))),
+        );
+    }
+    body = body.child(label(
+        if state.onboard_search_ready() {
+            "A search key is on file."
+        } else {
+            "No key is on file yet. You can finish setup without one."
+        },
+        12.5,
+        500.0,
+        if state.onboard_search_ready() {
+            MUTED
+        } else {
+            MUTED
+        },
+    ));
+    body
+}
+
+fn onboard_page(state: &State) -> El {
+    let mut panel = col()
+        .key("onboard-page")
+        .w_full()
+        .h_full()
+        .padding(28.0)
+        .gap(14.0)
+        .fill(color(BASE));
+    panel = panel.child(
+        row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .child(
+                row()
+                    .center_y()
+                    .gap(18.0)
+                    .child(label("Raven", 26.0, 650.0, TEXT))
+                    .child(
+                        row()
+                            .center_y()
+                            .gap(8.0)
+                            .child(onboard_step_mark(state, 0))
+                            .child(label("Model", 13.0, 600.0, TEXT))
+                            .child(onboard_step_mark(state, 1))
+                            .child(label("Web search", 13.0, 600.0, TEXT)),
+                    ),
+            )
+            .child(button(
+                "onboard-close",
+                "Close",
+                false,
+                true,
+                State::close_onboard,
+            )),
+    );
+    if let Some(error) = &state.error {
+        panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
+    }
+    let mut body = col()
+        .key("onboard-body")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(14.0)
+        .scroll(ScrollSpec::default());
+    body = if state.onboard_step == 0 {
+        body.child(onboard_model_step(state))
+    } else {
+        body.child(onboard_search_step(state))
+    };
+    panel = panel.child(body);
+    let mut footer = row().w_full().center_y().gap(8.0);
+    if state.onboard_step > 0 {
+        footer = footer.child(button(
+            "onboard-back",
+            "Back",
+            false,
+            !state.onboard_busy,
+            State::onboard_back,
+        ));
+    }
+    let note = state.onboard_status.clone().unwrap_or_else(|| {
+        if state.onboard_step == 0 && !state.onboard_model_done() {
+            "Connect a provider and choose a model to continue.".into()
+        } else if state.onboard_step == 0 {
+            "Ready to continue.".into()
+        } else {
+            "Search is optional; you can finish setup now.".into()
+        }
+    });
+    footer = footer.child(
+        col()
+            .grow(1.0)
+            .min_w(0.0)
+            .child(label(note, 12.5, 500.0, MUTED).truncate()),
+    );
+    footer = if state.onboard_step == 0 {
+        footer.child(button(
+            "onboard-next",
+            "Next",
+            true,
+            !state.onboard_busy && state.onboard_model_done(),
+            State::onboard_next,
+        ))
+    } else {
+        footer.child(button(
+            "onboard-finish",
+            "Enter Raven",
+            true,
+            !state.onboard_busy,
+            State::finish_onboard,
+        ))
+    };
+    panel.child(footer)
+}
+
 fn desk_diff_line(line: &str) -> El {
     let ink = if line.starts_with("@@") {
         GOLD
@@ -1349,6 +1673,9 @@ fn desk_panes(state: &State) -> El {
 
 pub fn build(state: &State, _: &mut Cx<State>) -> El {
     LIGHT.store(state.theme == Theme::Light, Ordering::Relaxed);
+    if state.onboard_open {
+        return onboard_page(state);
+    }
     if state.browser_open {
         return browser_page(state);
     }
@@ -1940,10 +2267,36 @@ fn general_page(state: &State) -> El {
                     State::use_light,
                 )),
         );
-    panel
+    panel = panel
         .child(language)
         .child(el().w_full().h(1.0).fill(color(RULE)))
         .child(theme)
+        .child(el().w_full().h(1.0).fill(color(RULE)))
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .justify_between()
+                .child(
+                    col()
+                        .gap(3.0)
+                        .child(label("Setup", 14.0, 600.0, TEXT))
+                        .child(label(
+                            "Reopen the first-run wizard to connect a provider or a search vendor.",
+                            12.0,
+                            450.0,
+                            MUTED,
+                        )),
+                )
+                .child(button(
+                    "general-onboard",
+                    "Setup wizard",
+                    false,
+                    true,
+                    State::open_onboard,
+                )),
+        );
+    panel
 }
 
 fn money(value: Option<f64>) -> String {
