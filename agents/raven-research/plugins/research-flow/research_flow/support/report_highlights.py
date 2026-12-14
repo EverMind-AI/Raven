@@ -114,7 +114,13 @@ class _Report:
                     r"\s*".join(map(re.escape, re.findall(r"\d+|.", _squeeze(part))))
                     for part in _GROUP_SPLIT_RE.split(raw)
                 )
-                + (r"(?!\d|[.,]\d|" + _GROUP_SPACE + r"\d{3}(?!\d))" if text[-1:].isdigit() else "")
+                + (
+                    r"(?!\d|[.,]\d"
+                    + (r"|" + _GROUP_SPACE + r"\d{3}(?!\d)" if re.search(r"(?<!\d)\d{1,3}$", raw.rstrip()) else "")
+                    + r")"
+                    if text[-1:].isdigit()
+                    else ""
+                )
             )
             for raw, text in zip(texts, wanted)
         ]

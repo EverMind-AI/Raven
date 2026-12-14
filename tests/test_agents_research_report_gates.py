@@ -614,6 +614,15 @@ def test_highlight_rejects_partial_match_within_grouped_number(space):
     assert report.holds("Imported shipments", f"1{space}500")
 
 
+def test_highlight_matches_four_digit_number_before_three_digit_number():
+    report = _Report(parse_blocks("Latency fell in 2024 500 responses were logged."))
+    assert report.holds("Latency fell", "2024")
+    grouped = _Report(parse_blocks("Traffic reached 1 500 responses."))
+    assert not grouped.holds("Traffic reached", "1")
+    large = _Report(parse_blocks("Traffic reached 1 500 000 responses."))
+    assert not large.holds("Traffic reached", "1 500")
+
+
 @pytest.mark.parametrize(
     ("task", "bound"),
     [
