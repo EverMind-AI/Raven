@@ -283,7 +283,8 @@ def server_env(cfg) -> dict[str, str]:
 
     Only the host's own env may name host variables; a carried config stays literal
     (Agent Plugins spec 9.2) so it cannot read host secrets. A child-exported
-    config already resolved its env and keeps its values verbatim.
+    config is marked ``env_expanded`` so its values are kept verbatim instead of
+    being expanded again.
     """
     if getattr(cfg, "env_expanded", False) or not _host_sourced(cfg):
         return dict(cfg.env or {})

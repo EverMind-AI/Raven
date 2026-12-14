@@ -1521,8 +1521,9 @@ class MCPServerConfig(Base):
     # non-host value turns off both the probe-cwd behaviour and host ``${VAR}``
     # expansion for that server.
     source: _SOURCES = "host"
-    # Set on a config exported to a CLI child after its env was resolved, so the
-    # child keeps the literal values instead of expanding placeholders again.
+    # Set on a config exported to a CLI child: host-sourced env is already
+    # expanded, carried values remain literal, and the child must not expand
+    # placeholders again.
     env_expanded: bool = Field(default=False, exclude=True)
 
     @model_validator(mode="before")
