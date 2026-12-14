@@ -1027,7 +1027,7 @@ def _count_prefix_messages(lines: list[bytes]) -> tuple[int, bool]:
             continue
         if not isinstance(row, dict) or "tool_calls" in row:
             return count, True
-        if row.get("_type") in ("metadata", "turn_meta"):
+        if "_type" in row:
             continue
         count += 1
     return count, False
@@ -1130,6 +1130,8 @@ def read_session_tail(path: Path, limit: int) -> TailView | None:
                 meta = row.get("metadata")
                 metadata = meta if isinstance(meta, dict) else {}
                 stored_key = str(row.get("key") or "")
+        elif "_type" in row:
+            continue
         elif len(rows) < limit:
             rows.append(row)
             tail_start_idx = idx
