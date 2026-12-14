@@ -6,10 +6,11 @@ use rune::{TextEdit, Tx};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::protocol::{
-    Approval, CronJob, DagRunRow, DagRunSnapshot, Decision, ExtAgentRow, FsEntry, KnowledgeBase,
-    KnowledgeDocument, KnowledgeHit, KnowledgeStatus, MemoryItem, MemoryStats, ModelOptions,
-    SearchHit, Session, SettingsUsage, SkillInfo, StoredMessage, SubagentCall, SubagentContext,
-    TaskBoards, TrajectoryDetail, TrajectoryEntry, TrajectoryState, TurnEvent,
+    Approval, CronJob, DagRunRow, DagRunSnapshot, Decision, ExtAgentRow, FsEntry, ImportScan,
+    ImportStatus, KnowledgeBase, KnowledgeDocument, KnowledgeHit, KnowledgeStatus, MemoryItem,
+    MemoryStats, ModelOptions, SearchHit, Session, SettingsUsage, SkillInfo, StoredMessage,
+    SubagentCall, SubagentContext, TaskBoards, TrajectoryDetail, TrajectoryEntry, TrajectoryState,
+    TurnEvent,
 };
 
 pub enum Action {
@@ -103,6 +104,13 @@ pub enum Action {
         entry_id: String,
         revision: u64,
     },
+    ExportSession,
+    LoadImport,
+    RunImport {
+        platforms: Vec<String>,
+        tier: String,
+    },
+    StopImport,
     LoadModels,
     ChooseModel {
         model: String,
@@ -208,6 +216,22 @@ pub enum Update {
     },
     TrajectoryDetail(Box<TrajectoryDetail>),
     TrajectoryStatus(String),
+    ExportDone {
+        path: Option<String>,
+        reason: Option<String>,
+    },
+    Import {
+        scan: ImportScan,
+        status: ImportStatus,
+    },
+    ImportRun {
+        started: bool,
+        total: u64,
+        detail: String,
+    },
+    ImportStopped {
+        stopped: bool,
+    },
     Models(ModelOptions),
     ModelChosen {
         model: String,
@@ -236,6 +260,7 @@ pub enum SettingsTab {
     Archive,
     Model,
     Providers,
+    ImportExport,
     About,
 }
 
@@ -307,6 +332,16 @@ pub struct State {
     pub archive_busy: bool,
     pub archive_confirm: Option<String>,
     pub archive_status: Option<String>,
+    pub export_path: Option<String>,
+    pub export_reason: Option<String>,
+    pub export_busy: bool,
+    pub import_scan: Option<ImportScan>,
+    pub import_status: Option<ImportStatus>,
+    pub import_selected: Vec<String>,
+    pub import_tier: String,
+    pub import_notice: Option<String>,
+    pub import_busy: bool,
+    pub import_stopping: bool,
     pub version: Option<(String, String, String)>,
     pub version_busy: bool,
     pub skills_open: bool,
@@ -423,6 +458,16 @@ impl Default for State {
             archive_busy: false,
             archive_confirm: None,
             archive_status: None,
+            export_path: None,
+            export_reason: None,
+            export_busy: false,
+            import_scan: None,
+            import_status: None,
+            import_selected: Vec::new(),
+            import_tier: "memory_files".into(),
+            import_notice: None,
+            import_busy: false,
+            import_stopping: false,
             version: None,
             version_busy: false,
             skills_open: false,
@@ -802,6 +847,68 @@ impl State {
 
     pub fn cancel_delete_archive(&mut self) {
         self.archive_confirm = None;
+    }
+
+    pub fn show_import_export(&mut self) {
+        self.settings_tab = SettingsTab::ImportExport;
+        if (self.import_scan.is_none() || self.import_status.is_none()) && !self.import_busy {
+            self.refresh_import();
+        }
+    }
+
+    pub fn refresh_import(&mut self) {
+        if self.import_busy {
+            return;
+        }
+        self.import_busy = self.dispatch(Action::LoadImport);
+    }
+
+    pub fn export_session(&mut self) {
+        if self.export_busy || self.selected.is_none() {
+            return;
+        }
+        self.export_path = None;
+        self.export_reason = None;
+        self.export_busy = self.dispatch(Action::ExportSession);
+    }
+
+    pub fn toggle_import_platform(&mut self, platform: &str) {
+        if let Some(index) = self
+            .import_selected
+            .iter()
+            .position(|entry| entry == platform)
+        {
+            self.import_selected.remove(index);
+        } else {
+            self.import_selected.push(platform.to_owned());
+        }
+    }
+
+    pub fn set_import_tier(&mut self, tier: &str) {
+        self.import_tier = tier.to_owned();
+    }
+
+    pub fn run_import(&mut self) {
+        let running = self
+            .import_status
+            .as_ref()
+            .is_some_and(|status| status.running);
+        if self.import_busy || self.import_stopping || running || self.import_selected.is_empty() {
+            return;
+        }
+        self.import_notice = Some("Starting import...".into());
+        self.import_busy = self.dispatch(Action::RunImport {
+            platforms: self.import_selected.clone(),
+            tier: self.import_tier.clone(),
+        });
+    }
+
+    pub fn stop_import(&mut self) {
+        if self.import_stopping || self.import_busy {
+            return;
+        }
+        self.import_notice = Some("Stopping import...".into());
+        self.import_stopping = self.dispatch(Action::StopImport);
     }
 
     pub fn show_about(&mut self) {
@@ -1377,6 +1484,9 @@ impl State {
                 self.usage_busy = false;
                 self.cron_busy = false;
                 self.archive_busy = false;
+                self.export_busy = false;
+                self.import_busy = false;
+                self.import_stopping = false;
                 self.version_busy = false;
                 self.skills_busy = false;
                 self.workspace_busy = false;
@@ -1483,6 +1593,50 @@ impl State {
             Update::ArchiveStatus(message) => {
                 self.archive_status = Some(message);
                 self.archive_busy = false;
+            }
+            Update::ExportDone { path, reason } => {
+                self.export_path = path;
+                self.export_reason = reason;
+                self.export_busy = false;
+            }
+            Update::Import { scan, status } => {
+                if self.import_selected.is_empty() {
+                    self.import_selected = scan
+                        .platforms
+                        .iter()
+                        .filter(|entry| {
+                            entry.scannable
+                                && (entry.conversations > 0
+                                    || entry.memory_files > 0
+                                    || entry.skills > 0)
+                        })
+                        .map(|entry| entry.platform.clone())
+                        .collect();
+                }
+                self.import_scan = Some(scan);
+                self.import_status = Some(status);
+                self.import_busy = false;
+            }
+            Update::ImportRun {
+                started,
+                total,
+                detail,
+            } => {
+                self.import_notice = Some(if started {
+                    format!("Import started with {total} sources queued.")
+                } else {
+                    format!("Import did not start: {detail}")
+                });
+                self.import_busy = false;
+            }
+            Update::ImportStopped { stopped } => {
+                self.import_notice = Some(if stopped {
+                    "Import stop requested.".into()
+                } else {
+                    "No import was running.".into()
+                });
+                self.import_stopping = false;
+                self.import_busy = false;
             }
             Update::Version {
                 raven,

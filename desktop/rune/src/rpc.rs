@@ -7,12 +7,12 @@ use tokio::sync::mpsc;
 use crate::app::{Action, Update};
 use crate::protocol::{
     ApprovalList, ApprovalResult, Cancelled, ConfigGet, ConfigSet, CronDeleted, CronEnabled,
-    CronList, CronRun, DagGet, DagRunList, ExtAgentRows, FsList, FsRead, KnowledgeBases,
-    KnowledgeDocuments, KnowledgeSearch, KnowledgeStatus, MemoryList, MemoryStats, ModelCheckKey,
-    ModelDisconnect, ModelOptions, ModelSaveKey, Push, Sent, Session, SessionDelete, SessionList,
-    SessionOpen, SessionSearch, SessionTitle, SettingsUsage, SkillList, SubagentContext,
-    SubagentList, Subscription, SystemVersion, TaskBoards, TrajectoryDetail, TrajectoryList,
-    TrajectoryState,
+    CronList, CronRun, DagGet, DagRunList, ExtAgentRows, FsList, FsRead, ImportRun, ImportScan,
+    ImportStatus, ImportStop, KnowledgeBases, KnowledgeDocuments, KnowledgeSearch, KnowledgeStatus,
+    MemoryList, MemoryStats, ModelCheckKey, ModelDisconnect, ModelOptions, ModelSaveKey, Push,
+    Sent, Session, SessionDelete, SessionExport, SessionList, SessionOpen, SessionSearch,
+    SessionTitle, SettingsUsage, SkillList, SubagentContext, SubagentList, Subscription,
+    SystemVersion, TaskBoards, TrajectoryDetail, TrajectoryList, TrajectoryState,
 };
 
 #[derive(Debug)]
@@ -269,6 +269,13 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
         Ok(())
     }
 
+    async fn load_import(&mut self) -> Result<()> {
+        let scan: ImportScan = self.rpc.call("import.scan", json!({})).await?;
+        let status: ImportStatus = self.rpc.call("import.status", json!({})).await?;
+        (self.notify)(Update::Import { scan, status });
+        Ok(())
+    }
+
     async fn load_archive(&mut self) -> Result<()> {
         let reply: SessionList = self
             .rpc
@@ -459,6 +466,60 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     "The job was already gone.".into()
                 }));
                 self.load_cron().await?;
+            }
+            Action::ExportSession => {
+                let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {
+                    return Ok(());
+                };
+                let reply: SessionExport = self
+                    .rpc
+                    .call("session.export", json!({"session_id": session}))
+                    .await?;
+                let reason = if reply.exported {
+                    reply
+                        .path
+                        .as_ref()
+                        .map(|path| format!("Exported to {path}"))
+                } else {
+                    Some(match reply.reason.as_deref() {
+                        Some("not_found") => {
+                            "This session is not on disk yet. Send a message, then export.".into()
+                        }
+                        Some("ambiguous") => format!(
+                            "Several sessions match this id: {}",
+                            reply.candidates.join(", ")
+                        ),
+                        Some("write_failed") => {
+                            "The gateway could not write the export file.".into()
+                        }
+                        Some(other) => format!("Export failed: {other}"),
+                        None => "The gateway did not export this session.".into(),
+                    })
+                };
+                (self.notify)(Update::ExportDone {
+                    path: reply.path,
+                    reason,
+                });
+            }
+            Action::LoadImport => self.load_import().await?,
+            Action::RunImport { platforms, tier } => {
+                let reply: ImportRun = self
+                    .rpc
+                    .call("import.run", json!({"platforms": platforms, "tier": tier}))
+                    .await?;
+                (self.notify)(Update::ImportRun {
+                    started: reply.started,
+                    total: reply.total,
+                    detail: reply.detail,
+                });
+                self.load_import().await?;
+            }
+            Action::StopImport => {
+                let reply: ImportStop = self.rpc.call("import.stop", json!({})).await?;
+                (self.notify)(Update::ImportStopped {
+                    stopped: reply.stopped,
+                });
+                self.load_import().await?;
             }
             Action::LoadArchive => self.load_archive().await?,
             Action::RestoreSession { id } => {
