@@ -943,8 +943,8 @@ async def test_instance_log_covering_every_archived_attempt_is_loaded_without_no
     await store.write_text(store.prompt_path("node"), "original")
     await store.write_text(store.attempt_prompt_path("node", 1), "original")
     await store.write_text(store.attempt_prompt_path("node", 2), "Now: fix one")
-    await store.write_text(store.attempt_output_path("node", 1), "one")
-    await store.write_text(store.attempt_output_path("node", 2), "two")
+    await store.write_text(store.attempt_output_path("node", 1), "first answer")
+    await store.write_text(store.attempt_output_path("node", 2), "second answer")
     append_turn(
         tmp_path,
         agent="alpha",
@@ -1139,8 +1139,8 @@ async def test_a_steer_row_inside_a_finished_attempt_does_not_trigger_the_archiv
     await store.write_text(store.prompt_path("node"), "original")
     await store.write_text(store.attempt_prompt_path("node", 1), "original")
     await store.write_text(store.attempt_prompt_path("node", 2), "Now: fix one")
-    await store.write_text(store.attempt_output_path("node", 1), "archived first")
-    await store.write_text(store.attempt_output_path("node", 2), "archived second")
+    await store.write_text(store.attempt_output_path("node", 1), "first answer")
+    await store.write_text(store.attempt_output_path("node", 2), "second answer")
     await store.record_follow_up("node", "Now: fix one")
     # The first attempt was steered: its closing answer sits on the steer turn.
     path = transcript_path(tmp_path, "alpha", "shared")
@@ -1196,6 +1196,20 @@ async def test_an_answer_written_on_a_tool_call_row_does_not_trigger_the_archive
     assert [turn.user for turn in loaded.turns] == ["original"]
 
 
+async def test_narration_followed_by_closing_tool_call_row_does_not_trigger_the_archive_fallback(tmp_path: Path):
+    loaded = await _steered_log_case(
+        tmp_path,
+        [
+            '{"role": "assistant", "content": "I am drafting it"}',
+            '{"role": "assistant", "content": "final answer", "tool_calls": [{"id": "1"}]}',
+        ],
+        archived="final answer",
+    )
+
+    assert loaded.notices == ()
+    assert [turn.user for turn in loaded.turns] == ["original"]
+
+
 async def test_narration_on_a_tool_call_row_does_not_prove_the_attempt_finished(tmp_path: Path):
     loaded = await _steered_log_case(
         tmp_path,
@@ -1225,7 +1239,7 @@ async def test_a_steered_attempt_finished_on_a_tool_call_row_does_not_trigger_th
     await store.write_text(store.attempt_prompt_path("node", 1), "original")
     await store.write_text(store.attempt_prompt_path("node", 2), "Now: fix one")
     await store.write_text(store.attempt_output_path("node", 1), "first answer")
-    await store.write_text(store.attempt_output_path("node", 2), "archived second")
+    await store.write_text(store.attempt_output_path("node", 2), "second answer")
     await store.record_follow_up("node", "Now: fix one")
     append_turn(tmp_path, agent="alpha", handle="shared", session_key="session", prompt="original")
     with transcript_path(tmp_path, "alpha", "shared").open("a", encoding="utf-8") as fh:
@@ -1329,7 +1343,7 @@ async def test_narration_before_a_finished_steer_still_counts_as_complete(tmp_pa
     with transcript_path(tmp_path, "alpha", "shared").open("a", encoding="utf-8") as fh:
         fh.write('{"role": "assistant", "content": "Final draft"}\n')
     append_turn(
-        tmp_path, agent="alpha", handle="shared", session_key="session", prompt="Now: fix one", answer="second answer"
+        tmp_path, agent="alpha", handle="shared", session_key="session", prompt="Now: fix one", answer="second archive"
     )
 
     loaded = await load_handover_turns(
@@ -1342,10 +1356,10 @@ async def test_narration_before_a_finished_steer_still_counts_as_complete(tmp_pa
     )
 
     assert loaded.notices == ()
-    assert [turn.assistant for turn in loaded.turns] == ["I am drafting it", "Final draft", "second answer"]
+    assert [turn.assistant for turn in loaded.turns] == ["I am drafting it", "Final draft", "second archive"]
 
 
-async def test_narration_with_no_later_steer_still_reads_as_the_answer(tmp_path: Path):
+async def test_narration_that_differs_from_archived_output_falls_back_to_archive(tmp_path: Path):
     store = await _two_attempt_store(tmp_path)
     append_turn(
         tmp_path,
@@ -1356,7 +1370,34 @@ async def test_narration_with_no_later_steer_still_reads_as_the_answer(tmp_path:
         messages=turn_rows.rows([turn_rows.say("I am drafting it"), turn_rows.message_break()]),
     )
     append_turn(
-        tmp_path, agent="alpha", handle="shared", session_key="session", prompt="Now: fix one", answer="second answer"
+        tmp_path, agent="alpha", handle="shared", session_key="session", prompt="Now: fix one", answer="second archive"
+    )
+
+    loaded = await load_handover_turns(
+        store,
+        "node",
+        session_dir=tmp_path,
+        source_agent="alpha",
+        source_instance="shared",
+        attempt_agents=("alpha", "alpha"),
+    )
+
+    assert len(loaded.notices) == 1
+    assert [turn.assistant for turn in loaded.turns] == ["Final draft", "second archive"]
+
+
+async def test_narration_matching_archived_output_with_no_later_steer_stays_complete(tmp_path: Path):
+    store = await _two_attempt_store(tmp_path, first_archive="I am drafting it")
+    append_turn(
+        tmp_path,
+        agent="alpha",
+        handle="shared",
+        session_key="session",
+        prompt="original",
+        messages=turn_rows.rows([turn_rows.say("I am drafting it"), turn_rows.message_break()]),
+    )
+    append_turn(
+        tmp_path, agent="alpha", handle="shared", session_key="session", prompt="Now: fix one", answer="second archive"
     )
 
     loaded = await load_handover_turns(
@@ -1369,7 +1410,7 @@ async def test_narration_with_no_later_steer_still_reads_as_the_answer(tmp_path:
     )
 
     assert loaded.notices == ()
-    assert [turn.assistant for turn in loaded.turns] == ["I am drafting it", "second answer"]
+    assert [turn.assistant for turn in loaded.turns] == ["I am drafting it", "second archive"]
 
 
 async def test_an_earlier_tool_call_text_does_not_finish_a_later_attempt(tmp_path: Path):
@@ -1448,7 +1489,7 @@ async def test_a_whitespace_tail_does_not_disqualify_a_complete_log(tmp_path: Pa
     path = transcript_path(tmp_path, "alpha", "shared")
     path.write_bytes(path.read_bytes() + b" \t")
     append_turn(
-        tmp_path, agent="alpha", handle="shared", session_key="session", prompt="Now: fix one", answer="second answer"
+        tmp_path, agent="alpha", handle="shared", session_key="session", prompt="Now: fix one", answer="second archive"
     )
 
     loaded = await load_handover_turns(
@@ -1462,7 +1503,7 @@ async def test_a_whitespace_tail_does_not_disqualify_a_complete_log(tmp_path: Pa
 
     assert b'"_type": "repair"' not in path.read_bytes()
     assert loaded.notices == ()
-    assert [turn.assistant for turn in loaded.turns] == ["first answer", "second answer"]
+    assert [turn.assistant for turn in loaded.turns] == ["first answer", "second archive"]
 
 
 async def test_a_malformed_follow_up_entry_raises_instead_of_shifting_later_messages(tmp_path: Path):

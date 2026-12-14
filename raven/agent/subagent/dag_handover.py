@@ -332,17 +332,18 @@ async def _lacks_archived_answer(
     ends = (*indices[1:], len(turns))
     for attempt, index, end in zip(attempts, indices, ends, strict=True):
         ending = _attempt_ending(turns, index, end)
-        if ending.assistant != _NO_ANSWER:
-            continue
         try:
             archived = await store.read_text(store.attempt_output_path(node_id, attempt))
         except (FileNotFoundError, KeyError):
             continue
-        if not archived:
+        expected = archived.strip()
+        if not expected:
+            continue
+        if ending.assistant != _NO_ANSWER and ending.assistant.strip() == expected:
             continue
         # The archived output is the attempt's last message, so a tool-call row
         # on that same ending, carrying exactly that text, is the attempt's own.
-        if any(text.strip() == archived.strip() for text in ending.tool_call_texts):
+        if any(text.strip() == expected for text in ending.tool_call_texts):
             continue
         return True
     return False
