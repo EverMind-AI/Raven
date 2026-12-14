@@ -286,6 +286,7 @@ async def test_pending_reconnect_is_reaped_or_replaces_itself_after_waiter_cance
 async def test_cancelled_detach_never_strands_connected_record():
     async with _up([_Session(_ok()), _Session(_ok())]) as (reg, mgr, spawned):
         conn = mgr._conns["srv"]
+        stack = conn.stack
         gate = asyncio.Event()
         real = mgr._close_stack
 
@@ -301,6 +302,7 @@ async def test_cancelled_detach_never_strands_connected_record():
             await task
         assert conn.state != "connected" and not reg.names_from("srv")
         mgr._close_stack = real
+        await real(stack)
         await mgr.connect("srv", MCPServerConfig(command="x"))
         assert mgr.status()[0]["state"] == "connected"
         assert reg.names_from("srv")
