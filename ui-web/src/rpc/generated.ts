@@ -1281,7 +1281,7 @@ export interface DirectTarget {
   handle: string;
 }
 /**
- * One sub-agent instance this session has used, a registry row with two wire adjustments: `resumable` is computed and added because statefulness depends on the agent's configured backend, and the internal `spawnOwner` token is stripped before publication. camelCase because the web RPC serves the same record unchanged. `runId` / `nodeId` name the DAG node an instance belongs to: set on a dag-node row, and on the ordinary row of a stateful node, which is what lets one invocation's two rows be reported as one.
+ * One sub-agent instance this session has used, a registry row with two wire adjustments: `resumable` is computed and added because statefulness depends on the agent's configured backend, and the internal `spawnOwner` token is stripped before publication. camelCase because the registry's own spelling is camelCase. `runId` / `nodeId` name the DAG node an instance belongs to: set on a dag-node row, and on the ordinary row of a stateful node, which is what lets one invocation's two rows be reported as one.
  */
 export interface InstanceRow {
   sessionKey: string;
