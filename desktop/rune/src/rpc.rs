@@ -7,7 +7,8 @@ use tokio::sync::mpsc;
 use crate::app::{Action, AskKind, Update};
 use crate::protocol::{
     ApprovalList, ApprovalResult, AskResult, BrowserFrameReply, BrowserReadReply, BrowserState,
-    BrowserTabsReply, Cancelled, ChannelsConfigure, ChannelsStatus, ConfigGet, ConfigSet,
+    BrowserTabsReply, BugReportItemResult, BugReportOk, BugReportProbe, BugReportStart,
+    BugReportStatus, Cancelled, ChannelsConfigure, ChannelsStatus, ConfigGet, ConfigSet,
     CronDeleted, CronEnabled, CronList, CronRun, DagGet, DagRunList, DeliverablesList,
     ExtAgentRows, FsList, FsRead, ImportRun, ImportScan, ImportStatus, ImportStop, KnowledgeBases,
     KnowledgeDocuments, KnowledgeSearch, KnowledgeStatus, MemoryList, MemoryStats, ModelCheckKey,
@@ -57,6 +58,26 @@ impl Failure {
             } => {
                 "The workspace folder is not ready yet. Run a turn in this session, then reopen Workspace."
                     .into()
+            }
+            Self::Rejected { method, code }
+                if method.starts_with("bugreport.") || method.starts_with("trajectory.export") =>
+            {
+                match *code {
+                    -32020 => "Trajectory recording is off on this gateway.".into(),
+                    -32024 => "That export or report is gone. Start a new one.".into(),
+                    -32025 => "Too many exports or reports are running; wait for one to finish."
+                        .into(),
+                    -32026 => "This gateway has no bug report receiver configured.".into(),
+                    -32027 => {
+                        "Linked items were given different decisions; decide them together.".into()
+                    }
+                    -32028 => "The report moved to another phase; refresh its status.".into(),
+                    -32602 => {
+                        "The gateway refused the selection; some turns may not belong to this session."
+                            .into()
+                    }
+                    _ => format!("The gateway refused {method} ({code})."),
+                }
             }
             Self::Rejected { method, code } => format!("The gateway refused {method} ({code})."),
         }
@@ -290,6 +311,24 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
         }
         let reply: DagGet = self.rpc.call("dag.get", params).await?;
         (self.notify)(Update::DagSnapshot(Box::new(reply.run)));
+        Ok(())
+    }
+
+    async fn load_export_turns(&mut self, session_key: String) -> Result<()> {
+        let reply: TrajectoryTurns = self
+            .rpc
+            .call("trajectory.turns", json!({"session_key": session_key}))
+            .await?;
+        (self.notify)(Update::ExportTurns(reply.turns));
+        Ok(())
+    }
+
+    async fn refresh_report(&mut self, report_id: String) -> Result<()> {
+        let status: BugReportStatus = self
+            .rpc
+            .call("bugreport.status", json!({"report_id": report_id}))
+            .await?;
+        (self.notify)(Update::ReportStatus(Box::new(status)));
         Ok(())
     }
 
@@ -683,6 +722,158 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     .call("trajectory.export_cancel", json!({"job_id": job_id}))
                     .await?;
                 (self.notify)(Update::TrajectoryExportNotice("Export cancelled.".into()));
+            }
+            Action::LoadExportTurns { session_key } => {
+                self.load_export_turns(session_key).await?;
+            }
+            Action::StartExport {
+                session_key,
+                trace_ids,
+                file_name,
+            } => {
+                let job: TrajectoryExportJob = self
+                    .rpc
+                    .call(
+                        "trajectory.export",
+                        json!({
+                            "session_key": session_key,
+                            "trace_ids": trace_ids,
+                            "file_name": file_name,
+                        }),
+                    )
+                    .await?;
+                (self.notify)(Update::ExportJob {
+                    job_id: job.job_id.clone(),
+                });
+                let status: TrajectoryExportStatus = self
+                    .rpc
+                    .call("trajectory.export_status", json!({"job_id": job.job_id}))
+                    .await?;
+                (self.notify)(Update::ExportJobStatus(Box::new(status)));
+            }
+            Action::CheckExportStatus { job_id } => {
+                let status: TrajectoryExportStatus = self
+                    .rpc
+                    .call("trajectory.export_status", json!({"job_id": job_id}))
+                    .await?;
+                (self.notify)(Update::ExportJobStatus(Box::new(status)));
+            }
+            Action::CancelExport { job_id } => {
+                let _: Value = self
+                    .rpc
+                    .call(
+                        "trajectory.export_cancel",
+                        json!({"job_id": job_id.clone()}),
+                    )
+                    .await?;
+                let status: TrajectoryExportStatus = self
+                    .rpc
+                    .call("trajectory.export_status", json!({"job_id": job_id}))
+                    .await?;
+                (self.notify)(Update::ExportJobStatus(Box::new(status)));
+                (self.notify)(Update::ExportNotice("Export cancelled.".into()));
+            }
+            Action::ProbeBugReport => {
+                let probe: BugReportProbe = self.rpc.call("bugreport.probe", json!({})).await?;
+                (self.notify)(Update::BugProbe(probe));
+            }
+            Action::StartReport {
+                session_key,
+                trace_ids,
+                problem,
+            } => {
+                let reply: BugReportStart = self
+                    .rpc
+                    .call(
+                        "bugreport.start",
+                        json!({
+                            "session_key": session_key,
+                            "trace_ids": trace_ids,
+                            "problem": problem,
+                        }),
+                    )
+                    .await?;
+                let report_id = reply.report_id;
+                (self.notify)(Update::ReportStarted {
+                    report_id: report_id.clone(),
+                });
+                self.refresh_report(report_id).await?;
+            }
+            Action::RefreshReport { report_id } => {
+                self.refresh_report(report_id).await?;
+            }
+            Action::LoadReportItem { report_id, item_id } => {
+                let answer: BugReportItemResult = self
+                    .rpc
+                    .call(
+                        "bugreport.item",
+                        json!({"report_id": report_id, "item_id": item_id.clone()}),
+                    )
+                    .await?;
+                (self.notify)(Update::ReportItem { item_id, answer });
+            }
+            Action::DecideReport {
+                report_id,
+                decisions,
+                acknowledged,
+            } => {
+                let reply: BugReportOk = self
+                    .rpc
+                    .call(
+                        "bugreport.decide",
+                        json!({
+                            "report_id": report_id,
+                            "decisions": decisions,
+                            "acknowledged": acknowledged,
+                        }),
+                    )
+                    .await?;
+                if !reply.ok {
+                    (self.notify)(Update::ReportNotice(
+                        "The gateway did not apply the decisions.".into(),
+                    ));
+                }
+                self.refresh_report(report_id).await?;
+            }
+            Action::UploadReport {
+                report_id,
+                risk_accepted,
+            } => {
+                let reply: BugReportOk = self
+                    .rpc
+                    .call(
+                        "bugreport.upload",
+                        json!({"report_id": report_id, "risk_accepted": risk_accepted}),
+                    )
+                    .await?;
+                if !reply.ok {
+                    (self.notify)(Update::ReportNotice(
+                        "The gateway did not start the upload.".into(),
+                    ));
+                }
+                self.refresh_report(report_id).await?;
+            }
+            Action::RetryUpload { report_id } => {
+                let reply: BugReportOk = self
+                    .rpc
+                    .call(
+                        "bugreport.retry_upload",
+                        json!({"report_id": report_id.clone()}),
+                    )
+                    .await?;
+                if !reply.ok {
+                    (self.notify)(Update::ReportNotice(
+                        "The gateway did not retry the upload.".into(),
+                    ));
+                }
+                self.refresh_report(report_id).await?;
+            }
+            Action::CancelReport { report_id } => {
+                let _: Value = self
+                    .rpc
+                    .call("bugreport.cancel", json!({"report_id": report_id.clone()}))
+                    .await?;
+                self.refresh_report(report_id).await?;
             }
             Action::CheckSetup => {
                 let status: SetupStatus = self.rpc.call("setup.status", json!({})).await?;
