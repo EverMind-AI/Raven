@@ -36,7 +36,13 @@ from raven.agent.subagent.direct_chat import (
 )
 from raven.agent.subagent.history import SpawnRecord, session_history_root, spawn_live_key
 from raven.agent.subagent.instance_state import InstanceState, instance_state_path
-from raven.agent.subagent.instances import bounded_write_lock, get_registry, hold_handle, mint_handle
+from raven.agent.subagent.instances import (
+    RegistryConflictError,
+    bounded_write_lock,
+    get_registry,
+    hold_handle,
+    mint_handle,
+)
 from raven.agent.subagent.live_control import LiveDelegation, cancel_execution, controlling
 from raven.agent.subagent.mode_tiers import resolve_tier, turn_tier_in_force
 from raven.agent.subagent.prompt_backend import LocalFileBackend
@@ -171,14 +177,20 @@ async def _drain_cancelled(tasks: list[asyncio.Task], what: str) -> None:
         )
 
 
-async def _write_spawn_status(session_key: str | None, agent: str, handle: str, status: str) -> None:
+async def _write_spawn_status(
+    session_key: str | None,
+    agent: str,
+    handle: str,
+    status: str,
+    receipt: list[dict[str, Any]] | None = None,
+) -> None:
     """Best-effort registry write for one spawn's status, swallowing any failure."""
     if not session_key:
         return
     try:
         with bounded_write_lock(_REGISTRY_WRITE_TIMEOUT_S):
             await asyncio.wait_for(
-                get_registry().upsert_spawn(session_key, agent, handle, status),
+                get_registry().upsert_spawn(session_key, agent, handle, status, receipt=receipt),
                 timeout=_REGISTRY_WRITE_TIMEOUT_S,
             )
     except Exception:  # noqa: BLE001 - a status row must never fail or hang a spawn
@@ -191,22 +203,29 @@ async def _write_spawn_status(session_key: str | None, agent: str, handle: str, 
 
 
 async def _settle_cancelled_spawn_status(
-    session_key: str | None, agent: str, handle: str, prior: dict[str, Any] | None
-) -> None:
-    """Put a spawn's entry back as it was before ``running``, so no phantom row outlives a cancel.
+    session_key: str | None,
+    agent: str,
+    handle: str,
+    prior: dict[str, Any] | None,
+    after: dict[str, Any] | None,
+) -> bool:
+    """Put a spawn's entry back as it was before ``running``; whether it is back.
 
     ``prior`` is the entry snapshot taken before the ``running`` write (``None``:
-    the spawn created it, so it is removed). Runs while the task is being
-    cancelled: shielded and retried with backoff, so a file lock another process
-    holds briefly cannot leave the ``running`` row behind.
+    the spawn created it, so it is removed), and ``after`` is the entry that
+    write left, which the restore compares against so a concurrent writer's
+    change is not overwritten. Runs while the task is being cancelled: shielded
+    and retried with backoff, so a file lock another process holds briefly cannot
+    leave the ``running`` row behind. A compare-and-swap mismatch is not retried:
+    the row changed under the snapshot, so the retry would fail the same way.
     """
     if not session_key:
-        return
+        return True
     for attempt in range(4):
         with bounded_write_lock(_REGISTRY_WRITE_TIMEOUT_S):
             write = asyncio.ensure_future(
                 asyncio.wait_for(
-                    get_registry().restore_spawn_entry(session_key, agent, handle, prior),
+                    get_registry().restore_spawn_entry(session_key, agent, handle, prior, after=after),
                     timeout=_REGISTRY_WRITE_TIMEOUT_S,
                 )
             )
@@ -221,19 +240,22 @@ async def _settle_cancelled_spawn_status(
                 break
         if failure is None and not write.cancelled():
             failure = write.exception()
-        if failure is None:
-            return
+        if failure is None and not write.cancelled():
+            return True
+        if isinstance(failure, RegistryConflictError):
+            return False
         if attempt == 3:
             logger.opt(exception=failure).warning(
                 "Could not clear the running row of cancelled spawn {}/{!r}", agent, handle
             )
-            return
+            return False
         sleeper = asyncio.ensure_future(asyncio.sleep(0.25 * (attempt + 1)))
         while not sleeper.done():
             try:
                 await asyncio.shield(sleeper)
             except asyncio.CancelledError:
                 continue
+    return False
 
 
 def _mark_outcome(outcome: str) -> None:
@@ -2055,12 +2077,29 @@ class SubagentManager:
                     # still the ``pending`` spawn() reported, and a status
                     # written earlier re-labelled an instance mid-answer with a
                     # turn it had not started (2026-09-08).
-                    prior_entry = get_registry().spawn_entry(session_key, agent, handle) if session_key else None
+                    if session_key:
+                        try:
+                            prior_entry = await asyncio.to_thread(
+                                get_registry().spawn_entry, session_key, agent, handle
+                            )
+                        except asyncio.CancelledError:
+                            # Nothing was written yet: there is no ``running`` row
+                            # to clear, and no ``cancelled`` one to claim either.
+                            row_restored = True
+                            raise
+                    else:
+                        prior_entry = None
+                    after_receipt: list[dict[str, Any]] = []
                     try:
-                        await _write_spawn_status(session_key, agent, handle, "running")
+                        await _write_spawn_status(session_key, agent, handle, "running", receipt=after_receipt)
                     except asyncio.CancelledError:
-                        await _settle_cancelled_spawn_status(session_key, agent, handle, prior_entry)
-                        row_restored = True
+                        # Nothing in the receipt means the run never committed:
+                        # the row should still be the prior snapshot, and a
+                        # writer that changed it since then owns it.
+                        after_entry = after_receipt[0] if after_receipt else prior_entry
+                        row_restored = await _settle_cancelled_spawn_status(
+                            session_key, agent, handle, prior_entry, after_entry
+                        )
                         raise
                     self._emit_status(
                         origin, task_id, task_summary, "running", call_id=call_id, started_at=int(time.time() * 1000)

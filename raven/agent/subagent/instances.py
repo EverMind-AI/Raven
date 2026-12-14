@@ -34,9 +34,16 @@ _FILENAME = "subagent_instances.json"
 
 _Key = tuple[str, str, str]
 
+_ReceiptRows = dict[_Key, dict[str, Any] | None]
+MoveReceipt = tuple[_ReceiptRows, _ReceiptRows]
+
 _MAX_SLUG_CHARS = 32
 
 _WRITE_LOCK_TIMEOUT_S: ContextVar[float | None] = ContextVar("subagent_registry_write_lock_timeout_s", default=None)
+
+
+class RegistryConflictError(RuntimeError):
+    """A row changed between the caller's snapshot and its rollback."""
 
 
 @contextmanager
@@ -155,6 +162,18 @@ class InstanceRegistry:
         self._snapshot = None
 
     async def _run_write(self, fn: Callable[[], Any]) -> Any:
+        """Run one registry write, settling a commit before the caller leaves.
+
+        A cancellation that arrives after ``fn`` has begun committing waits for
+        the commit to finish rather than abandoning a half-applied file. The
+        settle is not a success for the caller: when the task's cancellation
+        count grew while the write was in flight, the cancellation is re-raised
+        once the write is durable, so an unbounded caller cannot mistake a
+        cancelled commit for a completed one and carry on. A cancellation that
+        arrives before the commit begins aborts the transaction instead.
+        """
+        task = asyncio.current_task()
+        cancelling_at_entry = task.cancelling() if task is not None else 0
         lock_timeout = _WRITE_LOCK_TIMEOUT_S.get()
         deadline = None if lock_timeout is None else time.monotonic() + max(0.0, lock_timeout)
         gate = threading.Lock()
@@ -238,6 +257,8 @@ class InstanceRegistry:
                 return_value, error = await asyncio.shield(commit_done)
             if error is not None:
                 raise error
+            if task is not None and task.cancelling() > cancelling_at_entry:
+                raise asyncio.CancelledError
             return return_value
 
     def _file_stamp(self) -> tuple[int, int] | None:
@@ -384,8 +405,11 @@ class InstanceRegistry:
     ) -> None:
         """Write ``key``'s binding into ``records`` and to disk; the caller holds the lock and the transaction.
 
-        A failed write drops the mapping. ``strict`` re-raises it for a caller that
-        reports the binding onward and must not claim one that does not exist.
+        A failed write keeps a non-strict mapping live in-process: a later
+        successful flush carries it to disk, and the documented cost is that it
+        does not survive a restart before that. ``strict`` re-raises the failure
+        and drops the mapping for a caller that reports the binding onward and
+        must not claim one that does not exist.
         """
         session_key, agent, handle = key
         now = int(time.time() * 1000)
@@ -403,10 +427,17 @@ class InstanceRegistry:
         try:
             self._commit()
         except OSError as e:  # noqa: BLE001 - persistence is best-effort
-            self._invalidate_cache()
-            logger.warning("subagent instance registry write failed (mapping dropped): {}", e)
             if strict:
+                self._invalidate_cache()
+                logger.warning("subagent instance registry write failed (mapping dropped): {}", e)
                 raise
+            logger.warning(
+                "subagent instance registry write failed (mapping live in-process, will not survive restart): {}",
+                e,
+            )
+            # Readers share the in-process mapping through the snapshot too, so a
+            # failed flush does not hide it from `list_instances` until the retry.
+            self._publish_snapshot(self._stamp, records)
 
     def spawn_entry(self, session_key: str, agent: str, handle: str) -> dict[str, Any] | None:
         """A copy of the entry for this handle as it stands now, or ``None``."""
@@ -417,13 +448,27 @@ class InstanceRegistry:
         return None
 
     async def restore_spawn_entry(
-        self, session_key: str, agent: str, handle: str, prior: dict[str, Any] | None
+        self,
+        session_key: str,
+        agent: str,
+        handle: str,
+        prior: dict[str, Any] | None,
+        *,
+        after: dict[str, Any] | None,
     ) -> None:
-        """Put the entry back exactly as ``prior`` (a ``spawn_entry`` copy); remove it when ``prior`` is ``None``."""
+        """Put the entry back exactly as ``prior`` (a ``spawn_entry`` copy); remove it when ``prior`` is ``None``.
+
+        ``after`` is the entry as the caller's own write left it. The restore is a
+        compare-and-swap against it: another writer that changed the row meanwhile
+        owns it by then, and its change is kept rather than overwritten by a
+        rollback of a write it never saw.
+        """
         key = (session_key, canonical_agent_name(agent), handle)
 
         def _apply() -> None:
             records = self._load()
+            if records.get(key) != after:
+                raise RegistryConflictError("registry spawn entry changed during cancellation")
             if prior is None:
                 records.pop(key, None)
             else:
@@ -433,9 +478,21 @@ class InstanceRegistry:
         await self._run_write(_apply)
 
     async def upsert_spawn(
-        self, session_key: str, agent: str, handle: str, status: str, agent_id: str | None = None
+        self,
+        session_key: str,
+        agent: str,
+        handle: str,
+        status: str,
+        agent_id: str | None = None,
+        *,
+        receipt: list[dict[str, Any]] | None = None,
     ) -> None:
         """Record or update one third-party CLI spawn's status.
+
+        ``receipt`` receives a copy of the row this write stored, appended before
+        the write returns -- so a caller whose cancellation lands after the commit
+        can still name the row it wrote, even though the cancellation then
+        replaces the call's result.
 
         A row's status is one of ``idle`` | ``running`` | ``completed`` |
         ``failed`` | ``cancelled``. ``idle`` is an instance the user created and
@@ -471,6 +528,8 @@ class InstanceRegistry:
             except OSError as e:  # noqa: BLE001 - persistence is best-effort
                 self._invalidate_cache()
                 logger.warning("subagent instance registry write failed (spawn status dropped): {}", e)
+            if receipt is not None:
+                receipt.append(dict(records[key]))
 
         await self._run_write(_apply)
 
@@ -612,7 +671,7 @@ class InstanceRegistry:
         reason: str | None = None,
         selected_routes: list[str] | None = None,
         route_evidence: str | None = None,
-        receipt: list[tuple[dict[_Key, dict[str, Any] | None], dict[_Key, dict[str, Any] | None]]] | None = None,
+        receipt: list[MoveReceipt] | None = None,
     ) -> None:
         """Move a node's ``dag-node`` row onto the agent about to run it.
 
@@ -673,15 +732,13 @@ class InstanceRegistry:
 
         await self._run_write(_apply)
 
-    async def restore_dag_node_move(
-        self, receipt: tuple[dict[_Key, dict[str, Any] | None], dict[_Key, dict[str, Any] | None]]
-    ) -> None:
+    async def restore_dag_node_move(self, receipt: MoveReceipt) -> None:
         before, after = receipt
 
         def _restore() -> None:
             records = self._load()
             if any(records.get(key) != row for key, row in after.items()):
-                raise RuntimeError("registry assignment changed during cancellation")
+                raise RegistryConflictError("registry assignment changed during cancellation")
             for key, row in before.items():
                 if row is None:
                     records.pop(key, None)
@@ -988,4 +1045,12 @@ async def hold_handle(session_key: str, agent: str, handle: str) -> AsyncIterato
             _handle_locks.pop(key, None)
 
 
-__all__ = ["InstanceRegistry", "bounded_write_lock", "get_registry", "default_registry_path", "hold_handle"]
+__all__ = [
+    "InstanceRegistry",
+    "MoveReceipt",
+    "RegistryConflictError",
+    "bounded_write_lock",
+    "get_registry",
+    "default_registry_path",
+    "hold_handle",
+]

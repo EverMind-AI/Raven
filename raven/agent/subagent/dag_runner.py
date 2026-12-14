@@ -64,7 +64,13 @@ from raven.agent.subagent.dag_store import (
 )
 from raven.agent.subagent.dag_verdict import RouteUndeterminedError, Verdict
 from raven.agent.subagent.instance_log import message_rows
-from raven.agent.subagent.instances import bounded_write_lock, get_registry, hold_handle
+from raven.agent.subagent.instances import (
+    MoveReceipt,
+    RegistryConflictError,
+    bounded_write_lock,
+    get_registry,
+    hold_handle,
+)
 from raven.agent.subagent.live_control import LiveDelegation, cancel_execution, controlling, stop_requested
 from raven.agent.subagent.prompt_errors import DagValidationError
 from raven.agent.subagent.run_ending import RunEnding, classify_ending
@@ -355,7 +361,9 @@ async def _write_node_statuses(session_key: str | None, run_id: str, rows: list[
     """Best-effort batched ``_write_node_status``: one lock hold, one flush for all rows.
 
     Each row holds ``node_id``, ``agent``, ``status`` plus the optional ``reason``,
-    ``selected_routes``, ``route_evidence`` and ``assignment``.
+    ``selected_routes``, ``route_evidence`` and ``assignment``. A batch the
+    registry refuses is retried row by row, so one row it cannot take does not
+    drop every node's reconciliation.
     """
     if not session_key or not rows:
         return
@@ -375,8 +383,26 @@ async def _write_node_statuses(session_key: str | None, run_id: str, rows: list[
     try:
         with bounded_write_lock(_REGISTRY_WRITE_TIMEOUT_S):
             await asyncio.wait_for(get_registry().upsert_dag_nodes(updates), timeout=_REGISTRY_WRITE_TIMEOUT_S)
+        return
     except Exception:  # noqa: BLE001 - a status row must never fail or hang a run
-        logger.opt(exception=True).warning("DAG registry batch write failed for run {} ({} nodes)", run_id, len(rows))
+        # One batch is all-or-nothing: a row the batch could not take would
+        # otherwise leave every node's reconciliation unwritten. Retry each row
+        # on its own so the ones the registry can take still land.
+        logger.opt(exception=True).warning(
+            "DAG registry batch write failed for run {} ({} nodes); retrying one by one", run_id, len(rows)
+        )
+    for row in rows:
+        await _write_node_status(
+            session_key,
+            run_id,
+            row["node_id"],
+            row["agent"],
+            row["status"],
+            reason=row.get("reason"),
+            selected_routes=row.get("selected_routes"),
+            route_evidence=row.get("route_evidence"),
+            assignment=row.get("assignment"),
+        )
 
 
 async def _link_node_instance(
@@ -3449,7 +3475,7 @@ async def _start_attempt_row(
     if replaced is not None and replaced.subagent == node.subagent:
         return True
     registry = get_registry()
-    receipt: list = []
+    receipt: list[MoveReceipt] = []
     task = asyncio.current_task()
     cancelling = task.cancelling() if task is not None else 0
     try:
@@ -3487,6 +3513,13 @@ async def _start_attempt_row(
                         break
                 try:
                     restore.result()
+                    break
+                except RegistryConflictError:
+                    # The row changed under the receipt: another writer owns it
+                    # now, and a retry compares against the same stale image.
+                    logger.opt(exception=True).warning(
+                        "DAG assignment changed while a cancelled node was being restored"
+                    )
                     break
                 except (asyncio.CancelledError, Exception):
                     if attempt + 1 == _ROLLBACK_ATTEMPTS:

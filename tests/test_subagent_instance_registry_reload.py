@@ -145,7 +145,7 @@ class TestARowTheFileCannotHoldGoesNoFurther:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("operation", ["spawn", "link", "commit", "unbind", "forget", "delete_session"])
+@pytest.mark.parametrize("operation", ["spawn", "link", "unbind", "forget", "delete_session"])
 async def test_failed_write_is_not_persisted_later(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str
 ) -> None:
@@ -164,8 +164,6 @@ async def test_failed_write_is_not_persisted_later(
         await reg.upsert_spawn("s1", "agent", "h1", "running")
     elif operation == "link":
         await reg.link_dag_node("s1", "agent", "h1", "run", "node")
-    elif operation == "commit":
-        await reg.commit("s1", "agent", "h1", "aid-2")
     elif operation == "unbind":
         assert await reg.unbind("s1", "agent", "h1") is False
     elif operation == "forget":
@@ -176,6 +174,30 @@ async def test_failed_write_is_not_persisted_later(
     monkeypatch.setattr(reg, "_flush", real_flush)
     await reg.upsert_spawn("s1", "agent", "h2", "idle")
     assert next(row for row in InstanceRegistry(path).list_instances("s1") if row["handle"] == "h1") == before
+
+
+@pytest.mark.asyncio
+async def test_a_failed_commit_stays_live_in_process_and_persists_on_a_later_flush(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A non-strict commit is best-effort: the mapping it wrote stays readable in
+    this process, and the next successful flush carries it to disk. A strict
+    writer, which reports the binding onward, is the one that must claim none."""
+    path = tmp_path / "reg.json"
+    reg = InstanceRegistry(path)
+    real_flush = reg._flush
+
+    def fail() -> None:
+        raise OSError("disk failure")
+
+    monkeypatch.setattr(reg, "_flush", fail)
+    await reg.commit("s1", "agent", "h1", "aid-1")
+    assert await reg.lookup("s1", "agent", "h1") == "aid-1"
+    monkeypatch.setattr(reg, "_flush", real_flush)
+    await reg.upsert_spawn("s1", "agent", "h2", "idle")
+    on_disk = InstanceRegistry(path).list_instances("s1")
+    held = next(row for row in on_disk if row["handle"] == "h1")
+    assert held["agentId"] == "aid-1"
 
 
 @pytest.mark.asyncio
@@ -306,6 +328,42 @@ async def test_cancelled_worker_waits_for_held_flush_without_blocking_loop(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["commit", "bind_if_absent"])
+async def test_cancel_during_an_unbounded_commit_is_raised_after_it_settles(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str
+) -> None:
+    """``commit`` and ``bind_if_absent`` use no ``bounded_write_lock``; the registry
+    must return the cancellation itself instead of reporting a completed write."""
+    reg = InstanceRegistry(tmp_path / "reg.json")
+    entered = threading.Event()
+    release = threading.Event()
+    real_flush = reg._flush
+
+    def blocked_flush() -> None:
+        entered.set()
+        assert release.wait(5)
+        real_flush()
+
+    monkeypatch.setattr(reg, "_flush", blocked_flush)
+    write = (
+        reg.commit("s1", "agent", "h1", "aid-1")
+        if operation == "commit"
+        else reg.bind_if_absent("s1", "agent", "h1", "aid-1")
+    )
+    task = asyncio.create_task(write)
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        task.cancel()
+        await asyncio.sleep(0.05)
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert await reg.lookup("s1", "agent", "h1") == "aid-1"
+    assert [row["handle"] for row in InstanceRegistry(reg._path).list_instances("s1")] == ["h1"]
+
+
+@pytest.mark.asyncio
 async def test_slow_commit_settles_after_timeout_without_blocking_rpc(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -342,7 +400,8 @@ async def test_slow_commit_settles_after_timeout_without_blocking_rpc(
         assert [row["handle"] for row in mid_rpc_after_timeout["instances"]] == ["seed"]
     finally:
         release.set()
-        await writer
+        with pytest.raises(TimeoutError):
+            await writer
     after_rpc = await asyncio.wait_for(instances_list({"session_key": "s1"}), timeout=1.0)
     assert sorted(row["handle"] for row in after_rpc["instances"]) == ["h1", "seed"]
     assert sorted(row["handle"] for row in InstanceRegistry(reg._path).list_instances("s1")) == ["h1", "seed"]
