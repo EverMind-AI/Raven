@@ -46,6 +46,17 @@ afterEach(() => {
 })
 
 describe('the model chip', () => {
+  it('does not borrow the previous account label while the named account is missing', () => {
+    install([{
+      id: 'previous', name: 'Previous', on: true, models: ['chat'],
+      labels: { chat: { label: 'Previous Model', kind: 'text' } },
+    }])
+    store.setCurrent('chat', 'next')
+    mount()
+    expect(name()).toBe('chat')
+    expect(mark()).toBeNull()
+  })
+
   it('shows a disabled loading state until the real selection arrives', () => {
     install([])
     mount()

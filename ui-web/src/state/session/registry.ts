@@ -14,7 +14,7 @@
  */
 
 import { drawMeter, goPaint as goState, loadDraft, parkDraft, queueClear, queueRestore, setLiveAnchor, turn } from '../../features/composer/mount'
-import { loadProviders } from '../../features/model/source'
+import { loadProviders, selectionForStream } from '../../features/model/source'
 import { rowFrom, SESS_CHANNELS } from '../../features/rail/source'
 import { draw as sessionDraw, endRename, markNew as markNewCurrent, reconcileRows } from '../../features/rail/store'
 import { plainTitle } from '../../features/rail/title'
@@ -42,7 +42,7 @@ import { noteRow, pitch, readOnly, unpitch } from './conversation'
 import { applyUsage } from './ctxReport'
 import { drop as dropHost, dropAll as dropHeldHosts } from './hosts'
 import * as jump from './jump'
-import { park, resume as resumeInPlace } from './residency'
+import { park as parkInPlace, resume as resumeInPlace } from './residency'
 import { refreshDag, resume as resumeConversation } from './resume'
 import { open as sessionOpen, replace as sessionReplace, rows as sessionRows, sess } from './rows'
 import { drain, SessionRuntime, reset as resetTurnState } from './runtime'
@@ -306,6 +306,7 @@ export function switchToDraft(): void {
 
 export function discardLane(rt: SessionRuntime): void {
   rt.historyGap = null
+  rt.parkedModel = null
   rt.events = null
   if (rt.host) {
     rt.host.remove()
@@ -355,7 +356,7 @@ export async function switchTo(s: SessRow, turnOver = false, reload = false): Pr
   if (!rt.promoting) {
     rt.staged.model = null; rt.staged.tier = null; rt.staged.perm = null; rt.staged.effort = null
   }
-  void loadProviders(s.id, gen)
+  void loadProviders(s.id, gen, rt.events ? rt.parkedModel : null)
   /* Read here rather than from `session.onChange`, which is what the tier used
      and what left it stale: `setCurrent` returns early when the id is unchanged,
      and the reconnect path reopens the SAME id. The loop holds session policies
@@ -424,6 +425,7 @@ export async function switchTo(s: SessRow, turnOver = false, reload = false): Pr
          and any subsequent send must agree on the new key. */
       s.id = r.session_id
       rt = adopt(s.id)
+      void loadProviders(s.id, gen)
       queueClear()
       loadDraft(s.id)
     }
@@ -600,7 +602,14 @@ export async function reconnect(): Promise<void> {
 
 /* ---- residency --------------------------------------------------------- */
 
-export { park }
+export function park(): void {
+  const rt = activeRt
+  parkInPlace()
+  if (rt?.events) {
+    rt.parkedModel = rt.key && !rt.promoting && !rt.staged.pendingModel ? selectionForStream(rt.key) : null
+  }
+}
+
 export { dispatchTo } from './residency'
 
 /* The half of a return that residency cannot do on its own: what a buffered

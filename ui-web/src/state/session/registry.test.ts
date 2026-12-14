@@ -27,9 +27,10 @@ interface Staged { model: unknown; tier: string | null; perm: string | null }
 interface Listed { id: string; title?: string; message_count?: number; running?: boolean }
 
 async function harness(
-  { rows, deferSubscribe, subscribeRunning, realResidency, listed }: {
+  { rows, deferSubscribe, subscribeRunning, realResidency, listed, modelOptions }: {
     rows?: Row[]; deferSubscribe?: boolean; subscribeRunning?: boolean
     realResidency?: boolean; listed?: () => Listed[]
+    modelOptions?: (key: string) => Promise<unknown>
   } = {},
 ) {
   const calls: unknown[][] = []
@@ -215,6 +216,9 @@ async function harness(
   absorb(['model.options.selection_only'])
   await fakeGateway((method: string, params: Record<string, string> = {}) => {
     calls.push(['rpc', method, params || {}])
+    if (method === 'model.options' && modelOptions && 'include_providers' in params) {
+      return modelOptions(params.session_id!)
+    }
     if (method === 'session.resume') {
       return new Promise((res, rej) => pending.push({ id: params.session_id!, res, rej }))
     }
@@ -335,6 +339,78 @@ const bundles = (calls: unknown[][]) =>
 afterEach(() => { vi.useRealTimers() })
 
 describe('the live session switch', () => {
+  it('keeps the visible chip with each streaming conversation during rapid rail clicks', async () => {
+    const reads: string[] = []
+    const h = await harness({
+      realResidency: true, subscribeRunning: true,
+      modelOptions: async key => {
+        reads.push(key)
+        return { model: 'vendor/model-' + key, provider: 'vendor', providers: [] }
+      },
+    })
+    const { createElement } = await import('react')
+    const { createRoot } = await import('react-dom/client')
+    const { flushSync } = await import('react-dom')
+    const { ModelChip } = await import('../../chrome/ModelChip')
+    const root = createRoot(document.body.appendChild(document.createElement('div')))
+    flushSync(() => root.render(createElement(ModelChip)))
+    const label = () => document.getElementById('modelName')!.textContent
+    const chip = document.getElementById('modelChip') as HTMLButtonElement
+    try {
+      for (const id of ['a', 'b']) {
+        const opening = h.click({ id })
+        await h.settle(id, { info: { running: true } })
+        await opening
+        expect(label()).toBe('model-' + id)
+      }
+      for (let i = 0; i < 40; i += 1) {
+        const id = i % 2 ? 'b' : 'a'
+        let opening!: Promise<void>
+        flushSync(() => { opening = h.click({ id }) })
+        expect(label()).toBe('model-' + id)
+        expect(chip.title).toBe('vendor/model-' + id)
+        expect(chip.disabled).toBe(false)
+        await opening
+        expect(h.turnState().phase).toBe('streaming')
+      }
+      expect(reads).toEqual(['a', 'b'])
+      expect(h.asked('config.set')).toEqual([])
+      const { reset, state } = await import('./runtime')
+      reset(state())
+      expect(reads).toEqual(['a', 'b', 'b'])
+    } finally {
+      root.unmount()
+    }
+  })
+
+  it('reads a fresh model on a rapid return between two streaming sessions', async () => {
+    const reads: Array<{ key: string; resolve: (v: unknown) => void }> = []
+    const h = await harness({
+      realResidency: true, subscribeRunning: true,
+      modelOptions: key => new Promise(resolve => reads.push({ key, resolve })),
+    })
+    const model = await import('../../features/model/store')
+    const a = h.click({ id: 'a' })
+    await h.settle('a', { info: { running: true } })
+    await a
+    const b = h.click({ id: 'b' })
+    await h.settle('b', { info: { running: true } })
+    await b
+    reads[1]!.resolve({ model: 'model-b', provider: 'p-b' })
+    await vi.waitFor(() => expect(model.current()).toBe('model-b'))
+    await h.click({ id: 'a' })
+    expect(h.turnState().phase).toBe('streaming')
+    expect(reads.map(r => r.key)).toEqual(['a', 'b', 'a'])
+    expect(model.current()).toBe('')
+    expect(model.currentProvider()).toBe('')
+    reads[2]!.resolve({ model: 'model-a', provider: 'p-a' })
+    await vi.waitFor(() => expect(model.current()).toBe('model-a'))
+    reads[0]!.resolve({ model: 'stale', provider: 'p-old' })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect([model.current(), model.currentProvider()]).toEqual(['model-a', 'p-a'])
+    expect(h.asked('config.set')).toEqual([])
+  })
+
   it('paints one conversation when one is opened', async () => {
     const h = await harness({ rows: [{ id: 'a' }] })
 
@@ -910,6 +986,7 @@ describe('the live session switch', () => {
     h.click({ id: 'old' })
     await h.settle('old', { session_id: 'fresh', info: {}, messages: [] })
     expect(h.env.sessionCurrent()).toBe('fresh')
+    expect(h.asked('model.options')).toContainEqual({ session_id: 'fresh', include_providers: false })
     expect(registry.viewRuntime()).toBe(registry.bySubscriptionRuntime('sub:fresh'))
     expect(h.queue()).toEqual([])
     expect(h.drainSpy).not.toHaveBeenCalled()

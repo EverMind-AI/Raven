@@ -13,6 +13,7 @@ import { sources } from '../../state/sources'
 import { show as toast } from '../../state/toast'
 import { KIND_ORDER, offered, sameModel, statedTags, withCurrent } from './types'
 
+import type { Recent } from './recent'
 import type { ApiProtocol, Kind, ModelSource, Offer, Provider } from './types'
 
 export interface OpenAt {
@@ -53,6 +54,7 @@ let epoch = 0
 let selected = ''
 let status: 'loading' | 'ready' | 'empty' | 'error' = 'loading'
 let selectionRead = 0
+let sessionPick = 0
 /* The account the conversation is on. A pick names one, and two accounts can
    list the same id, so the model alone cannot say which row is the one in
    force. Empty means nothing has said -- the served frame, and a page that has
@@ -94,9 +96,15 @@ export const current = (): string => selected
 export const loadStatus = (): typeof status => status
 export const loadToken = (): number => selectionRead
 
-export function beginLoad(preserveReady = false): number {
+export function beginLoad(preserveReady = false, live?: Recent | null): number {
   selectionRead += 1
-  if (!preserveReady || status !== 'ready') status = 'loading'
+  if (!preserveReady) {
+    sessionPick += 1
+    selected = live?.model ?? ''
+    selectedAt = live?.provider ?? ''
+    if (at.scope === 'both') at = CLOSED
+  }
+  if (!preserveReady || status !== 'ready') status = live ? 'ready' : 'loading'
   announce()
   return selectionRead
 }
@@ -239,6 +247,7 @@ export async function setProtocol(model: string, provider: string, protocol: Api
    the next turn already uses it. A rejected write puts the old one back and
    says so rather than leaving the page claiming a model the config never took. */
 export async function choose(m: string, provider: string, typed = false, kind?: Kind): Promise<void> {
+  if (!at.host) return
   const src = source()
   const prev = current()
   const prevAt = currentProvider()
@@ -258,6 +267,8 @@ export async function choose(m: string, provider: string, typed = false, kind?: 
     }
     return
   }
+  const switchesSession = scope !== 'default'
+  const pick = switchesSession ? ++sessionPick : sessionPick
   /* The typed id joins the provider's list before the switch: a conversation
      must not name a model its provider does not list. */
   if (typed) {
@@ -266,6 +277,7 @@ export async function choose(m: string, provider: string, typed = false, kind?: 
          cycled. The offer's kind is only this opening's default, and stating
          a guess would outrank a catalogue that knows better. */
       await src.addModel?.(m, provider, kind)
+      if (switchesSession && pick !== sessionPick) return
     } catch (e) {
       toast(t('gui.op.switch_failed', { detail: detail(e) }))
       return
@@ -276,13 +288,13 @@ export async function choose(m: string, provider: string, typed = false, kind?: 
      rolls back if it is refused. A default switch must not touch the chip (a
      different value), so it commits nothing locally and only reflects the
      settled default through `after` once the write lands. */
-  const switchesSession = scope !== 'default'
   if (switchesSession) {
     setCurrent(m, provider)
     after?.()
   }
   try {
     const settled = await src.persist(m, provider, scope)
+    if (switchesSession && pick !== sessionPick) return
     if (scope === 'default') after?.()
     /* A staged pick (a draft, applied when its session is created) is not an
        applied switch, and saying so here is what keeps a later refusal from
@@ -291,7 +303,7 @@ export async function choose(m: string, provider: string, typed = false, kind?: 
       ? t('gui.model.pick_staged', { name: short(m) })
       : t('gui.model.pick_switched', { name: short(m) }))
   } catch (e) {
-    if (switchesSession) {
+    if (switchesSession && pick === sessionPick && current() === m && currentProvider() === provider) {
       setCurrent(prev, prevAt)
       after?.()
     }
@@ -315,5 +327,6 @@ export function _resetForTests(): void {
   selectedAt = ''
   status = 'loading'
   selectionRead = 0
+  sessionPick = 0
   subs.clear()
 }

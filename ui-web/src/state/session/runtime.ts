@@ -20,7 +20,7 @@ import { claimDraft as claimComposerDraft } from '../../features/composer/mount'
 import { drawMeter, goPaint as goState, queuePush, queueShift, turn } from '../../features/composer/mount'
 import { reduce } from '../../features/composer/turn'
 import { claimDraft as claimDeskDraft } from '../../features/desk/store'
-import { adoptSelection, chipModel, loadProviders, rememberUsed } from '../../features/model/source'
+import { adoptSelection, chipModel, loadProviders, loadSelection, rememberUsed } from '../../features/model/source'
 import { rowPreview, touchSession } from '../../features/rail/source'
 import { draw as sessionDraw } from '../../features/rail/store'
 import { plainTitle } from '../../features/rail/title'
@@ -163,6 +163,7 @@ export class SessionRuntime {
   /* A model, tier and permission mode picked while this was still a draft.
      Applied to the conversation the first message mints, then forgotten. */
   staged: Staging = { model: null, tier: null, perm: null, effort: null }
+  parkedModel: Recent | null = null
 
   wsRoot: string | null = null
   knowledgeBases: string[] = []
@@ -209,6 +210,12 @@ export const state = (): SessionRuntime => viewRuntime()
 
 /** Back to a conversation with no turn running. */
 export function reset(rt: SessionRuntime = viewRuntime()): void {
+  // A resumed stream kept the model it started with. The next turn can
+  // follow a different default or a switch from another client.
+  if (rt.parkedModel) {
+    rt.parkedModel = null
+    if (rt.key && isActiveRuntime(rt)) void loadSelection(rt.key, generation())
+  }
   transcript.stopStream()
   rt.st = null; rt.steps = []; rt.say = ''; rt.open.clear(); rt.sawEpisode = false; rt.silent = false
   rt.openedTurn = null
@@ -702,6 +709,8 @@ export async function promote(preview?: string, atPointer?: (id: string) => void
     claimDeskDraft(s.id)
   }
   await applyStagedModel(draftRt, s.id, gen)
+  // A return during the write may have read the newly minted session's default.
+  if (isActiveRuntime(draftRt) && generation() !== gen) void loadProviders(s.id, generation())
   await applyStagedTier(draftRt, s.id, gen)
   await applyStagedEffort(draftRt, s.id, gen)
   await applyStagedPerm(draftRt, s.id, gen)
@@ -728,6 +737,7 @@ export function setWsRoot(rt: SessionRuntime, root: unknown): void {
    refusal reconciles the chip to what THAT session actually runs, and the
    reader may have opened another conversation while the write was in flight. */
 export async function applyStagedModel(rt: SessionRuntime, sessionId: string, gen: number): Promise<void> {
+  while (rt.staged.pendingModel) await rt.staged.pendingModel
   if (!rt.staged.model) return
   const pm = rt.staged.model; rt.staged.model = null
   try {

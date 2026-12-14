@@ -410,6 +410,40 @@ describe('the model picker, choosing', () => {
     expect(h.persistedScopes).toEqual(['default'])
   })
 
+  it('closes the composer picker and ignores a late click after navigation', async () => {
+    const h = install()
+    store.open()
+    store.beginLoad()
+    expect(store.isOpen()).toBe(false)
+    await store.choose('minimax-m2', 'minimax')
+    expect(h.persisted).toEqual([])
+  })
+
+  it('does not roll a failed switch back over the next conversation', async () => {
+    let refuse!: () => void
+    install({ persist: () => new Promise((_, reject) => { refuse = () => reject(new Error('refused')) }) })
+    store.open()
+    const write = store.choose('minimax-m2', 'minimax')
+    store.beginLoad()
+    store.setCurrent('claude-sonnet-5', 'anthropic')
+    refuse()
+    await write
+    expect([store.current(), store.currentProvider()]).toEqual(['claude-sonnet-5', 'anthropic'])
+  })
+
+  it('never applies a typed model to a conversation opened during registration', async () => {
+    let added!: () => void
+    const h = install({ addModel: () => new Promise(resolve => { added = resolve }) })
+    store.open()
+    const write = store.choose('typed-model', 'minimax', true)
+    store.beginLoad()
+    store.setCurrent('claude-sonnet-5', 'anthropic')
+    added()
+    await write
+    expect(h.persisted).toEqual([])
+    expect([store.current(), store.currentProvider()]).toEqual(['claude-sonnet-5', 'anthropic'])
+  })
+
   it('rolls the pick back when the write is refused, and says that too', async () => {
     const h = install({ persist: async () => Promise.reject({ data: { detail: 'no such model' } }) })
     mount()

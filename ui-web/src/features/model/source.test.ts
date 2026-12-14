@@ -546,6 +546,22 @@ describe('the live model persist', () => {
     expect(second.model).toBeNull()
   })
 
+  it('binds a pending composer pick to the session created before the write returns', async () => {
+    const h = await live()
+    const first = h.overrides.staged
+    const write = h.settings.persistModel('m2', 'minimax', 'both')
+    const promotion = h.overrides.applyStagedModel('made', h.gen())
+    h.bump()
+    await h.settle(0, { applied: true })
+    await write
+    expect(h.inFlight()).toEqual(['config.set', 'config.set'])
+    expect(h.param(1)).toEqual({ key: 'model', value: 'm2', provider: 'minimax', session_id: 'made' })
+    await h.settle(1, { applied: true })
+    await promotion
+    expect(first.model).toBeNull()
+    expect(h.overrides.staged.model).toBeNull()
+  })
+
   it('rejects a refused composer pick so the chip rolls back', async () => {
     const h = await live({ session: 'sess-1', answers: { 'config.set': { applied: false, previous: null, scope: 'both' } } })
     const { t } = await import('../../i18n/t')
