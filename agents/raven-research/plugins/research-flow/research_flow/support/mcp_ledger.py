@@ -14,13 +14,26 @@ from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 from raven.security.redact import REPLACEMENT, redact
 from raven.security.trust import unwrap_untrusted
 
-# Stops at whitespace, quotes, backticks, parentheses and CJK punctuation / full-width forms.
-_URL_RE = re.compile(r"https?://[^\s<>\"'`)\u3000-\u303f\uff00-\uffef]+", re.IGNORECASE)
-_TRAIL = ".,;:)"
-# Tools that read one page: their ``url`` argument counts as opened.
-# ``sanitary_form`` keeps the dash, so the server is ``lacuna-research`` in a tool name.
-_READERS = re.compile(r"^mcp_(markitdown_|firecrawl_\w*scrape|scrapling_|lacuna-research_get_)")
-_SEARCH_ACTION = re.compile(r"(?:^|_)(?:search|find|query|discover)(?:$|_)")
+# Mirrors process_appendix's verified extractor, keeping IPv6 literals whole.
+_URL_RE = re.compile(
+    r"https?://(?:\[[^\]\s]+\]|[^\s<>\"'`)\]\u3000-\u303f\uff00-\uffef\u2014\u2026\u00b7])+",
+    re.IGNORECASE,
+)
+_TRAIL = ".,;:!?`*"
+# Reader actions are matched on the tool's own action tokens, case-insensitively:
+# the server name is operator-chosen (aliases, case, underscores) and cannot identify the tool.
+_READERS = re.compile(
+    r"(?:^|_)(?:scrape|fetch|read|get|markdown|markitdown|scrapling|crawl|download|extract)(?:$|_)",
+    re.IGNORECASE,
+)
+_SEARCH_ACTION = re.compile(
+    r"(?:^|_)(?:search|find|query|discover)"
+    r"(?:_(?:papers?|results?|items?|docs?|documents?|web|pages?|sites?|articles?|sources?"
+    r"|references?|urls?|links?|entries?|records?|datasets?|code|repos?|repositories|news"
+    r"|images?|books?|arxiv|pubmed|scholar|crossref|openalex))*"
+    r"(?:_[0-9a-f]{12})?$",
+    re.IGNORECASE,
+)
 # A real failure, not a page that merely starts with the word "Error".
 _ERROR_PREFIX = re.compile(r"^(Error:|Tool\b.*\bexecution failed:|\(MCP tool call (?:timed out|was cancelled|failed:))")
 _QUERY_KEYS = ("query", "q", "search", "keywords", "prompt")
@@ -105,6 +118,22 @@ def _is_sensitive_param(key: str, value: str) -> bool:
     return bool(_BEARER_VALUE_RE.search(decoded)) or redact(decoded) != decoded
 
 
+def _sanitize_query_param(value: str) -> str | None:
+    decoded = unquote(value)
+    lower = decoded.lower()
+    if lower.startswith(("http://", "https://")):
+        return _sanitize_url(decoded) or None
+    if decoded.startswith("//"):
+        sanitized = _sanitize_url(f"https:{decoded}")
+        return sanitized.removeprefix("https:") if sanitized else None
+    if "://" in decoded:
+        return None
+    authority = decoded.split("/", 1)[0]
+    if "@" in authority and ":" in authority.split("@", 1)[0]:
+        return None
+    return value
+
+
 def _sanitize_url(raw: str) -> str:
     while raw.endswith("]") and raw.count("]") > raw.count("["):
         raw = raw[:-1]
@@ -128,13 +157,20 @@ def _sanitize_url(raw: str) -> str:
             for k, _ in pairs
         )
         if not signed:
-            kept = [(k, v) for k, v in pairs if not _is_sensitive_param(k, v)]
+            kept: list[tuple[str, str]] = []
+            for k, v in pairs:
+                if _is_sensitive_param(k, v):
+                    continue
+                sanitized_value = _sanitize_query_param(v)
+                if sanitized_value is None:
+                    continue
+                kept.append((k, sanitized_value))
             query = urlencode(kept, doseq=True)
     return urlunsplit((parts.scheme, netloc, parts.path, query, ""))
 
 
 def _sanitize_query(text: str) -> str:
-    cleaned = _URL_RE.sub(lambda m: _sanitize_url(m.group(0)), text)
+    cleaned = _URL_RE.sub(lambda m: _sanitize_url(m.group(0).rstrip(_TRAIL)), text)
     cleaned = _BEARER_VALUE_RE.sub(f"Bearer {REPLACEMENT}", cleaned)
     return redact(cleaned)
 
@@ -180,18 +216,17 @@ def _query_text(args: dict[str, Any]) -> str:
     return ""
 
 
-def _tool_action(name: str) -> str:
+def _is_reader_tool(name: str) -> bool:
     lower = name.lower()
-    if not lower.startswith("mcp_"):
-        return ""
-    rest = lower[4:]
-    if "_" not in rest:
-        return ""
-    return rest.split("_", 1)[1]
+    return lower.startswith("mcp_") and bool(_READERS.search(lower[4:]))
 
 
 def _is_search_tool(name: str) -> bool:
-    return bool(_SEARCH_ACTION.search(_tool_action(name)))
+    lower = name.lower()
+    if not lower.startswith("mcp_"):
+        return False
+    rest = lower[4:]
+    return not _READERS.search(rest) and bool(_SEARCH_ACTION.search(rest))
 
 
 def harvest_mcp_rows(messages: Iterable[dict[str, Any]], done: set[str]) -> list[dict[str, Any]]:
@@ -220,7 +255,7 @@ def harvest_mcp_rows(messages: Iterable[dict[str, Any]], done: set[str]) -> list
         target = call_args.get("url")
         urls = _urls(content)
         sanitized_target = _sanitize_url(target) if isinstance(target, str) else ""
-        if sanitized_target and _READERS.match(name):
+        if sanitized_target and _is_reader_tool(name):
             row: dict[str, Any] = {
                 "op": "fetch",
                 "url": sanitized_target,

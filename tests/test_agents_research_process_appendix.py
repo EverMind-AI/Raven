@@ -1474,6 +1474,35 @@ def test_ellipsis_truncated_fabricated_url_is_still_flagged_never_surfaced():
     assert t.cited_never_surfaced == ["https://invented.example/papers/", "http:///other/v2/"]
 
 
+@pytest.mark.parametrize("op", ["fetch", "search"])
+@pytest.mark.parametrize("ellipsis", ["...", "\u2026"])
+def test_ellipsis_mid_segment_truncation_matches_the_unique_prefix(op, ellipsis):
+    url = "https://ex.example/reports/2026-industry-alpha"
+    rows = (
+        [{"op": "fetch", "url": url, "chars": 900, "ok": True}]
+        if op == "fetch"
+        else [{"op": "search", "query": "industry", "urls": [url]}]
+    )
+    citation = f"See https://ex.example/reports/2026-industry-{ellipsis} for it."
+
+    trail = build_trail(rows, citation)
+
+    expected_not_opened = [] if op == "fetch" else ["https://ex.example/reports/2026-industry-"]
+    assert trail.cited_not_opened == expected_not_opened
+    assert trail.cited_never_surfaced == []
+
+
+def test_ellipsis_mid_segment_truncation_needs_a_unique_page():
+    rows = [
+        {"op": "fetch", "url": "https://ex.example/reports/2026-industry-alpha", "chars": 900, "ok": True},
+        {"op": "fetch", "url": "https://ex.example/reports/2026-industry-beta", "chars": 900, "ok": True},
+    ]
+
+    trail = build_trail(rows, "See https://ex.example/reports/2026-industry-... for it.")
+
+    assert trail.cited_not_opened == ["https://ex.example/reports/2026-industry-"]
+
+
 @pytest.mark.parametrize("op", ["search", "fetch", "earlier"])
 @pytest.mark.parametrize("path", ["/researching/42", "/research/42", "/research"])
 @pytest.mark.parametrize("slash", ["", "/"])

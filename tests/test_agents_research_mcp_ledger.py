@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 
@@ -116,6 +117,108 @@ def test_page_reading_mcp_tool_records_fetch_without_bogus_search():
     assert trail.distinct_queries == []
     assert len(trail.pages) == 1
     assert trail.cited_not_opened == ["https://other.example/ref"]
+    assert trail.cited_never_surfaced == []
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "mcp_Firecrawl_firecrawl_scrape",
+        "mcp_web_reader_firecrawl_scrape",
+        "mcp_Firecrawl_FIRECRAWL_SCRAPE",
+        "mcp_docs_MarkItDown_CONVERT_TO_MARKDOWN",
+        "mcp_docs_get_Paper",
+    ],
+)
+def test_page_reader_is_recognized_from_the_tool_action_not_the_server_alias(name):
+    target = "https://p.example/alias"
+    body = "# page body without the target URL"
+    msgs = [_call("1", name, {"url": target}), _res("1", name, body)]
+
+    rows = harvest_mcp_rows(msgs, set())
+
+    assert rows == [
+        {
+            "op": "fetch",
+            "url": target,
+            "ok": True,
+            "chars": len(body),
+            "source": "mcp",
+        }
+    ]
+    trail = build_trail(rows, f"[x]({target})")
+    assert trail.cited_not_opened == []
+    assert trail.cited_never_surfaced == []
+
+
+def test_url_stop_and_trailing_sets_match_the_verified_extractor():
+    body = (
+        "https://a.example/dash\u2014next https://a.example/ellipsis\u2026next "
+        "https://a.example/dot\u00b7next [https://a.example/bracket] "
+        "**https://a.example/bold** https://a.example/bang!"
+    )
+    msgs = [_call("1", "mcp_x_y", "{}"), _res("1", "mcp_x_y", body)]
+
+    rows = harvest_mcp_rows(msgs, set())
+
+    assert rows[0]["urls"] == [
+        "https://a.example/dash",
+        "https://a.example/ellipsis",
+        "https://a.example/dot",
+        "https://a.example/bracket",
+        "https://a.example/bold",
+        "https://a.example/bang",
+    ]
+
+
+def test_nested_url_query_param_credentials_are_stripped():
+    nested = "https://user:pass@host.example/next?token=secret#frag"
+    url = f"https://paper.example/redirect?keep=1&next={quote(nested, safe='')}"
+    body = f"redirect {url}"
+    msgs = [
+        _call("1", "mcp_firecrawl_firecrawl_scrape", {"url": url}),
+        _res("1", "mcp_firecrawl_firecrawl_scrape", body),
+    ]
+
+    rows = harvest_mcp_rows(msgs, set())
+
+    expected = "https://paper.example/redirect?keep=1&next=https%3A%2F%2Fhost.example%2Fnext"
+    assert rows == [
+        {
+            "op": "fetch",
+            "url": expected,
+            "ok": True,
+            "chars": len(body),
+            "source": "mcp",
+            "urls": [expected],
+        }
+    ]
+    serialized = str(rows)
+    for secret in ("user", "pass", "secret", "frag"):
+        assert secret not in serialized
+
+
+def test_underscore_server_name_does_not_decide_the_operation():
+    msgs = [
+        _call("1", "mcp_lacuna_research_search_papers", {"query": "transformers"}),
+        _res("1", "mcp_lacuna_research_search_papers", "https://real.example/p1"),
+        _call("2", "mcp_web_search_scrape", {"url": "https://real.example/p2"}),
+        _res("2", "mcp_web_search_scrape", "https://real.example/p2"),
+        _call("3", "mcp_web_search_metadata", {"id": "m3"}),
+        _res("3", "mcp_web_search_metadata", "https://real.example/p3"),
+    ]
+
+    rows = harvest_mcp_rows(msgs, set())
+
+    assert [(row["op"], row.get("url"), row.get("query")) for row in rows] == [
+        ("search", None, "transformers"),
+        ("fetch", "https://real.example/p2", None),
+        ("other", None, None),
+    ]
+    trail = build_trail(
+        rows,
+        "[one](https://real.example/p1) [two](https://real.example/p2) [three](https://real.example/p3)",
+    )
     assert trail.cited_never_surfaced == []
 
 
