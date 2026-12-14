@@ -30,13 +30,15 @@ class HandoverTurn:
     person's words.
     """
     tool_call_texts: tuple[str, ...] = field(default=(), compare=False)
-    """Text written on this turn's tool-call rows.
+    """Text written on this turn's closing tool-call rows.
 
     A closing answer written on a tool-call row is not the reply, so such a turn
     reads as ``_NO_ANSWER``. Narration said before a later tool call looks the
     same, so this text proves the attempt finished only when it is the archived
-    output of that attempt.
+    output of that attempt and no later answer row follows it.
     """
+    assistant_texts: tuple[str, ...] = field(default=(), compare=False)
+    """Every assistant text row of this turn in order, for archive cross-checks."""
 
 
 @dataclass(frozen=True)
@@ -65,7 +67,8 @@ _OMITTED_ANSWER = "[answer omitted]"
 _RAVEN_NOTICE_MARKER = "\n\n[raven] "
 _TRUNCATION_NOTICE = re.compile(
     r"\[raven\] Output truncated: this reply is the first (?P<kept>\d+) of (?P<total>\d+) "
-    r"characters \([^()\n]+=\d+\)\. The complete output is in this call's record, as out\.md\."
+    r"characters \((?P<reason>[A-Za-z_][A-Za-z0-9_]*)=(?P<limit>\d+)\)\. "
+    r"The complete output is in this call's record, as out\.md\."
 )
 
 # Raven's own words in a rendered handover, never carried content: a placeholder
@@ -166,6 +169,7 @@ def turns_from_rows(rows: Sequence[Mapping[str, Any]], *, agent: str) -> tuple[H
     steered = False
     answer: str | None = None
     tool_texts: list[str] = []
+    assistant_texts: list[str] = []
     for row in rows:
         if "_type" in row:
             continue
@@ -179,16 +183,19 @@ def turns_from_rows(rows: Sequence[Mapping[str, Any]], *, agent: str) -> tuple[H
                         answer if answer is not None else _NO_ANSWER,
                         steered=steered,
                         tool_call_texts=tuple(tool_texts),
+                        assistant_texts=tuple(assistant_texts),
                     )
                 )
             user = _text_content(row.get("content")) or ""
             steered = bool(row.get("steer"))
             answer = None
             tool_texts = []
+            assistant_texts = []
         elif role == "assistant" and user is not None and row.get("tool_calls"):
             text = _text_content(row.get("content"))
             if text:
                 tool_texts.append(text)
+                assistant_texts.append(text)
         elif role == "assistant" and user is not None:
             content = _text_content(row.get("content"))
             # Trailing thoughts get a row of their own with no text; it is not the reply.
@@ -196,6 +203,9 @@ def turns_from_rows(rows: Sequence[Mapping[str, Any]], *, agent: str) -> tuple[H
                 continue
             if content is not None and not content.startswith("[failed]"):
                 answer = content
+                tool_texts = []
+                if content:
+                    assistant_texts.append(content)
     if user is not None:
         turns.append(
             HandoverTurn(
@@ -204,6 +214,7 @@ def turns_from_rows(rows: Sequence[Mapping[str, Any]], *, agent: str) -> tuple[H
                 answer if answer is not None else _NO_ANSWER,
                 steered=steered,
                 tool_call_texts=tuple(tool_texts),
+                assistant_texts=tuple(assistant_texts),
             )
         )
     return tuple(turns)
@@ -332,33 +343,67 @@ def _split_trailing_raven_notices(text: str) -> tuple[str, tuple[str, ...]]:
     return text, tuple(notices)
 
 
-def _truncated_prefix_matches(body: str, notices: Sequence[str], archived: str) -> bool:
-    """Whether a capped reply is the prefix of the archived whole it was cut from."""
-    truncated = next(
-        (match for notice in notices if (match := _TRUNCATION_NOTICE.fullmatch(notice.strip())) is not None),
-        None,
+def _canonical_truncation_notice(kept: int, total: int, limit: int, reason: str) -> str:
+    return (
+        f"\n\n[raven] Output truncated: this reply is the first {kept} of {total} characters "
+        f"({reason}={limit}). The complete output is in this call's record, as out.md."
     )
-    if truncated is None:
+
+
+def _truncated_prefix_matches(body: str, notices: Sequence[str], archived: str) -> bool:
+    """Whether a capped reply is the exact canonical prefix of the archived whole."""
+    matches = [
+        (index, match)
+        for index, notice in enumerate(notices)
+        if (match := _TRUNCATION_NOTICE.fullmatch(notice.strip())) is not None
+    ]
+    if len(matches) != 1:
         return False
+    index, truncated = matches[0]
     kept = int(truncated["kept"])
     total = int(truncated["total"])
-    if kept >= total or len(body) != kept:
+    limit = int(truncated["limit"])
+    reason = truncated["reason"]
+    if not 0 < kept < total or len(body) != kept:
         return False
-    if total not in (len(archived), len(archived.strip())):
+    if total != len(archived) or archived[:kept] != body:
         return False
-    prefix = body.strip()
-    return bool(prefix) and archived.strip().startswith(prefix)
+    canonical = _canonical_truncation_notice(kept, total, limit, reason)
+    if notices[index].strip() != canonical[2:]:
+        return False
+    reserved = "".join("\n\n" + notice for notice in notices[index + 1 :])
+    expected_kept = limit - len(reserved) - len(_canonical_truncation_notice(limit, total, limit, reason))
+    return kept == expected_kept and total + len(reserved) > limit
 
 
-def _answer_matches_archive(logged: str, archived: str) -> bool:
+def _turn_contains_answer(turn: HandoverTurn, archived_body: str, notices: Sequence[str]) -> bool:
+    target = archived_body.strip()
+    if not target:
+        return False
+    suppressed = {notice.strip() for notice in notices}
+    texts = [text for text in turn.assistant_texts if text.strip() and text.strip() not in suppressed]
+    if not texts:
+        return False
+    stripped = [text.strip() for text in texts]
+    return target in stripped or target == "".join(stripped) or target == "".join(texts).strip()
+
+
+def _answer_matches_archive(logged: str, archived: str, *, ending: HandoverTurn | None = None) -> bool:
     """Whether a logged answer is the archived output, as capped or annotated by raven."""
     if logged.strip() == archived.strip():
         return True
     logged_body, logged_notices = _split_trailing_raven_notices(logged)
-    archived_body, _archived_notices = _split_trailing_raven_notices(archived)
+    archived_body, archived_notices = _split_trailing_raven_notices(archived)
     if logged_body.strip() == archived_body.strip():
         return True
-    if logged_notices and not logged_body.strip() and archived_body.strip():
+    if (
+        logged_notices
+        and not logged_body.strip()
+        and archived_body.strip()
+        and logged_notices == archived_notices
+        and ending is not None
+        and _turn_contains_answer(ending, archived_body, logged_notices)
+    ):
         return True
     return _truncated_prefix_matches(logged_body, logged_notices, archived_body)
 
@@ -395,14 +440,13 @@ async def _archived_answer_overrides(
         expected = archived.strip()
         if not expected:
             continue
-        if ending.assistant != _NO_ANSWER and _answer_matches_archive(ending.assistant, archived):
+        if ending.assistant != _NO_ANSWER and _answer_matches_archive(ending.assistant, archived, ending=ending):
             continue
         # The archived output is the attempt's last message, so only the closing
         # tool-call row on that same ending, carrying exactly that text, proves
         # the attempt finished.
         if ending.tool_call_texts and ending.tool_call_texts[-1].strip() == expected:
-            if ending.assistant == _NO_ANSWER:
-                overrides[ending_index] = archived
+            overrides[ending_index] = archived
             continue
         return None
     return overrides

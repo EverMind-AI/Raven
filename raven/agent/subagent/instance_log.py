@@ -212,12 +212,13 @@ def _trailing_repair(path: Path) -> str:
     separator without its marker gets the marker, and a partial marker
     that ends the file without its newline is completed in place when the
     line before it does not parse, so the torn line stays immediately
-    followed by one marker. A partial marker after a parseable line, or
-    one that is already newline-terminated, is not completed in place; a
-    whole marker follows it on the next line. When the tail cannot be
-    read, a newline and repair marker are written so strict readers can
-    still skip an unobserved torn line. ``""`` when the file already ends
-    on a closed record.
+    followed by one marker. A newline-terminated partial marker after an
+    unparseable line is rewritten to the whole marker in place, so that
+    line's next non-empty record is the marker too. A partial marker after
+    a parseable line is not completed in place; a whole marker follows it
+    on the next line. When the tail cannot be read, a newline and repair
+    marker are written so strict readers can still skip an unobserved torn
+    line. ``""`` when the file already ends on a closed record.
     """
     try:
         with path.open("rb") as fh:
@@ -227,6 +228,7 @@ def _trailing_repair(path: Path) -> str:
             previous, last, ends, previous_first = _read_tail(fh, size)
     except OSError:
         return "\n" + _REPAIR_RECORD.decode("ascii") + "\n"
+    marker = _REPAIR_RECORD.decode("ascii")
     if not last.strip():
         return "" if ends else "\n"
     if last == _REPAIR_RECORD:
@@ -236,16 +238,21 @@ def _trailing_repair(path: Path) -> str:
     # record that merely shares the marker's first bytes is left for the branch
     # below: its previous line still parses.
     if (
-        not ends
-        and previous is not None
+        previous is not None
         and 0 < len(last) < len(_REPAIR_RECORD)
         and _REPAIR_RECORD.startswith(last)
         and not _record_parses(previous, first=previous_first)
     ):
-        return _REPAIR_RECORD[len(last) :].decode("ascii") + "\n"
+        if not ends:
+            return _REPAIR_RECORD[len(last) :].decode("ascii") + "\n"
+        try:
+            with path.open("r+b") as fh:
+                fh.truncate(size - 1 - len(last))
+        except OSError:
+            return marker + "\n"
+        return marker + "\n"
     if _record_parses(last, first=previous is None):
         return "" if ends else "\n"
-    marker = _REPAIR_RECORD.decode("ascii")
     if ends:
         return marker + "\n"
     return "\n" + marker + "\n"

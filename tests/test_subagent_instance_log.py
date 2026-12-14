@@ -389,16 +389,32 @@ def test_a_newline_terminated_whitespace_tail_adds_no_blank_line(tmp_path: Path)
     assert [row["content"] for row in message_rows(tmp_path, "coder", "h1")] == ["first", "one", "second", "two"]
 
 
-def test_a_newline_terminated_partial_marker_is_followed_by_a_whole_marker(tmp_path: Path) -> None:
+def test_a_newline_terminated_partial_marker_after_a_torn_line_is_rewritten_as_a_whole_marker(tmp_path: Path) -> None:
+    from raven.memory_engine.consolidate.behaviors_extractor import _load_session_messages
+    from raven.session.manager import SessionManager, read_session_file
+    from raven.session.search import _parse_file
+
     append_turn(tmp_path, agent="coder", handle="h1", session_key="s", title="demo", prompt="first")
     path = transcript_path(tmp_path, "coder", "h1")
     torn = b'{"role": "assistant", "content": "n\xc3'
     partial = b'{"_type": "rep'
     path.write_bytes(path.read_bytes() + torn + b"\n" + partial + b"\n")
 
-    append_turn(tmp_path, agent="coder", handle="h1", session_key="s", prompt="second")
+    append_turn(tmp_path, agent="coder", handle="h1", session_key="s", prompt="second", answer="done")
 
     lines = path.read_bytes().splitlines()
     marker = json.dumps({"_type": "repair"}).encode()
-    assert lines[lines.index(partial) + 1] == marker
     assert lines.count(marker) == 1
+    assert partial not in lines
+    assert lines[lines.index(torn) + 1] == marker
+    assert [row["content"] for row in message_rows(tmp_path, "coder", "h1")] == ["first", "second", "done"]
+    session = read_session_file(path, "s")
+    assert session is not None
+    assert [row.get("content") for row in session.messages] == ["first", "second", "done"]
+    assert _parse_file(path)
+    assert SessionManager._scan_file(path)[1] == 3
+    assert [row.get("content") for row in _load_session_messages(path) if row.get("content")] == [
+        "first",
+        "second",
+        "done",
+    ]
