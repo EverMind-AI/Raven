@@ -227,8 +227,20 @@ def _in_word(char: str) -> bool:
     return char.isalnum() and unicodedata.east_asian_width(char) != "W"
 
 
+def _word_run(cell: str, index: int, step: int) -> int:
+    length = 0
+    while 0 <= index < len(cell) and _in_word(cell[index]):
+        length += 1
+        index += step
+    return length
+
+
 def _spans_stand_apart(cell: str) -> bool:
-    """Whether every code span holding a pipe in ``cell`` opens and closes outside a word."""
+    """Whether a code span holding a pipe in ``cell`` stands apart from stray ticks.
+
+    A span enclosed by words on both sides stays intact when each outside word has at least
+    two characters; one-letter fragments around the ticks are stray ticks in separate cells.
+    """
     runs = list(_TICK_RUN_RE.finditer(cell))
     index = 0
     while index < len(runs):
@@ -246,7 +258,7 @@ def _spans_stand_apart(cell: str) -> bool:
             and _in_word(cell[start - 1])
             and close_end < len(cell)
             and _in_word(cell[close_end])
-            and (" |" in inner or "| " in inner)
+            and (_word_run(cell, start - 1, -1) < 2 or _word_run(cell, close_end, 1) < 2)
         ):
             return False
         index = match + 1

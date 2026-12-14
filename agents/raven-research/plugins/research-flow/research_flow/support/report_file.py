@@ -337,6 +337,13 @@ _TOPIC_BEFORE_RE = re.compile(
     re.I,
 )
 _REPORT_SCOPE_RE = re.compile(r"\b(?:report|body|whole|total|overall|document|article|paper)\b", re.I)
+_REPORT_TARGET_RE = re.compile(
+    r"[ \t]+(?:"
+    + _PART_DET
+    + r"[ \t]+)?(?:(?:final|whole|entire|full|total|overall)[ \t]+)?"
+    r"(?:report|body|document|article|paper|whole|total|overall)\b",
+    re.I,
+)
 
 
 def _is_search_window(hit: re.Match[str]) -> bool:
@@ -359,7 +366,8 @@ def _is_local_scope(hit: re.Match[str]) -> bool:
     topic_hit = _TOPIC_BEFORE_RE.search(_clause_before(hit))
     if topic_hit is not None:
         target_re = _HANDOUT_TARGET_RE if topic_hit.group("handout") else _TOPIC_TARGET_RE
-        if target_re.match(hit.string, hit.end()):
+        target = target_re.match(hit.string, hit.end())
+        if target is not None and not _REPORT_TARGET_RE.match(hit.string, target.end()):
             return True
     return _PART_BEFORE_RE.search(_clause_before(hit)) is not None
 
