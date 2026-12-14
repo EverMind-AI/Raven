@@ -4,7 +4,7 @@ The session manager, the search scan, and the behavior extractor read the same
 append-only JSONL transcript, so which crash damage they accept must be one
 decision: an unterminated tail is dropped when it does not parse. A terminated
 line that no longer decodes stays an error rather than a silent gap, unless
-the next non-empty line starts with a repair marker (``{"_type": "repair"``).
+the next non-empty line is the repair marker record (``{"_type": "repair"}``).
 That torn line is then skipped. Any other follower, or none, re-raises
 ``UnicodeDecodeError``.
 """
@@ -37,7 +37,7 @@ def transcript_records(path: Path, lines: Iterator[bytes]) -> Iterator[Any]:
     not parse, but a complete last record written without its newline is still
     a record and is yielded. Damage before the tail is not expected. Invalid
     UTF-8 on a terminated line raises ``UnicodeDecodeError``, unless the next
-    non-empty line starts with ``{"_type": "repair"``: then the torn line is
+    non-empty line parses as the repair marker record: then the torn line is
     skipped. Any other follower, or none, re-raises that error. A terminated
     line that does not parse as JSON is skipped (with a debug log unless it
     is blank).
@@ -48,7 +48,11 @@ def transcript_records(path: Path, lines: Iterator[bytes]) -> Iterator[Any]:
         if pending_decode_error is not None:
             stripped = line.strip()
             if stripped:
-                if not stripped.startswith(b'{"_type": "repair"'):
+                try:
+                    follower = parse_transcript_record(line, first=index == 0)
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    follower = None
+                if not isinstance(follower, dict) or follower.get("_type") != "repair":
                     raise pending_decode_error
                 logger.debug("Skipping repaired torn line in transcript {}", path)
                 pending_decode_error = None

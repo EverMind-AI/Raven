@@ -1608,7 +1608,10 @@ def test_complete_record_with_invalid_utf8_is_refused(tmp_path: Path):
     assert path.read_bytes() == corrupt
 
 
-@pytest.mark.parametrize("follower", [b'{"_type": "turn_meta"}', b'{"_type": "repairing"}'])
+@pytest.mark.parametrize(
+    "follower",
+    [b'{"_type": "turn_meta"}', b'{"_type": "repairing"}', b'{"_type": "repair"'],
+)
 def test_only_the_repair_marker_excuses_an_undecodable_line(tmp_path: Path, follower: bytes):
     key = "tui:tagged_follower"
     manager = SessionManager(tmp_path)

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from html import escape as escape_xml
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -62,6 +62,11 @@ _HANDOVER_OPEN = re.compile(r"(?i)<handover\b[^>]*>")
 _HANDOVER_CLOSE = "</handover>"
 _NO_ANSWER = "(no answer)"
 _OMITTED_ANSWER = "[answer omitted]"
+_RAVEN_NOTICE_MARKER = "\n\n[raven] "
+_TRUNCATION_NOTICE = re.compile(
+    r"\[raven\] Output truncated: this reply is the first (?P<kept>\d+) of (?P<total>\d+) "
+    r"characters \([^()\n]+=\d+\)\. The complete output is in this call's record, as out\.md\."
+)
 
 # Raven's own words in a rendered handover, never carried content: a placeholder
 # for an answer that is missing or dropped by the budget. They stay unfenced --
@@ -310,7 +315,51 @@ def _archived_attempt_turns(turns: Sequence[HandoverTurn], prompts: Sequence[str
     return tuple(indices)
 
 
-async def _lacks_archived_answer(
+def _split_trailing_raven_notices(text: str) -> tuple[str, tuple[str, ...]]:
+    """Separate raven's trailing notices from the answer they were appended to."""
+    notices: list[str] = []
+    while True:
+        index = text.rfind(_RAVEN_NOTICE_MARKER)
+        if index < 0:
+            break
+        notices.append(text[index + 2 :])
+        text = text[:index]
+    notices.reverse()
+    return text, tuple(notices)
+
+
+def _truncated_prefix_matches(body: str, notices: Sequence[str], archived: str) -> bool:
+    """Whether a capped reply is the prefix of the archived whole it was cut from."""
+    truncated = next(
+        (match for notice in notices if (match := _TRUNCATION_NOTICE.fullmatch(notice.strip())) is not None),
+        None,
+    )
+    if truncated is None:
+        return False
+    kept = int(truncated["kept"])
+    total = int(truncated["total"])
+    if kept >= total or len(body) != kept:
+        return False
+    if total not in (len(archived), len(archived.strip())):
+        return False
+    prefix = body.strip()
+    return bool(prefix) and archived.strip().startswith(prefix)
+
+
+def _answer_matches_archive(logged: str, archived: str) -> bool:
+    """Whether a logged answer is the archived output, as capped or annotated by raven."""
+    if logged.strip() == archived.strip():
+        return True
+    logged_body, logged_notices = _split_trailing_raven_notices(logged)
+    archived_body, _archived_notices = _split_trailing_raven_notices(archived)
+    if logged_body.strip() == archived_body.strip():
+        return True
+    if logged_notices and not logged_body.strip() and archived_body.strip():
+        return True
+    return _truncated_prefix_matches(logged_body, logged_notices, archived_body)
+
+
+async def _archived_answer_overrides(
     store: DagRunStore,
     node_id: str,
     turns: Sequence[HandoverTurn],
@@ -318,11 +367,12 @@ async def _lacks_archived_answer(
     *,
     agents: Sequence[str],
     source_agent: str,
-) -> bool:
-    """Whether the log has no answer for an attempt whose archive holds one.
+) -> dict[int, str] | None:
+    """Check archived answers against the log, returning tool-call answers to restore.
 
-    A write that stopped between two records leaves every line well formed, so
-    only the archive can show that the turn is incomplete.
+    Returns ``None`` when the log has no answer for an attempt whose archive
+    holds one. A write that stopped between two records leaves every line well
+    formed, so only the archive can show that the turn is incomplete.
     """
     wanted = canonical_agent_name(source_agent)
     attempts = [number for number, agent in enumerate(agents, start=1) if canonical_agent_name(agent) == wanted]
@@ -330,8 +380,10 @@ async def _lacks_archived_answer(
     # is visible. Only the attempt's own ending counts: the last of those steers,
     # or the dispatched prompt when none follows it.
     ends = (*indices[1:], len(turns))
+    overrides: dict[int, str] = {}
     for attempt, index, end in zip(attempts, indices, ends, strict=True):
-        ending = _attempt_ending(turns, index, end)
+        ending_index = _attempt_ending_index(turns, index, end)
+        ending = turns[ending_index]
         try:
             archived = await store.read_text(store.attempt_output_path(node_id, attempt))
         except (FileNotFoundError, KeyError):
@@ -339,29 +391,31 @@ async def _lacks_archived_answer(
         expected = archived.strip()
         if not expected:
             continue
-        if ending.assistant != _NO_ANSWER and ending.assistant.strip() == expected:
+        if ending.assistant != _NO_ANSWER and _answer_matches_archive(ending.assistant, archived):
             continue
         # The archived output is the attempt's last message, so a tool-call row
         # on that same ending, carrying exactly that text, is the attempt's own.
         if any(text.strip() == expected for text in ending.tool_call_texts):
+            if ending.assistant == _NO_ANSWER:
+                overrides[ending_index] = archived
             continue
-        return True
-    return False
+        return None
+    return overrides
 
 
-def _attempt_ending(turns: Sequence[HandoverTurn], index: int, end: int) -> HandoverTurn:
-    """The turn that can hold this attempt's own closing evidence.
+def _attempt_ending_index(turns: Sequence[HandoverTurn], index: int, end: int) -> int:
+    """Index of the turn that can hold this attempt's own closing evidence.
 
     Steers belong to the attempt, and the closing answer sits on the last of
     them. Narration flushed onto the dispatched prompt before that steer is
     not the ending. A later user row that is not a steer is another
     conversation on the same instance, and its reply is not this attempt's.
     """
-    ending = turns[index]
-    for turn in turns[index + 1 : end]:
-        if not turn.steered:
+    ending = index
+    for position in range(index + 1, end):
+        if not turns[position].steered:
             break
-        ending = turn
+        ending = position
     return ending
 
 
@@ -385,10 +439,17 @@ async def load_handover_turns(
             prompts = await _archived_attempt_prompts(store, node_id, attempts=len(attempt_agents))
             own = _attempts_on(prompts, attempt_agents, source_agent) if prompts is not None else ()
             indices = _archived_attempt_turns(turns, own)
-            if indices is not None and not await _lacks_archived_answer(
-                store, node_id, turns, indices, agents=attempt_agents, source_agent=source_agent
-            ):
-                return LoadedHandover(turns)
+            if indices is not None:
+                overrides = await _archived_answer_overrides(
+                    store, node_id, turns, indices, agents=attempt_agents, source_agent=source_agent
+                )
+                if overrides is not None:
+                    if overrides:
+                        turns = tuple(
+                            replace(turn, assistant=overrides[index]) if index in overrides else turn
+                            for index, turn in enumerate(turns)
+                        )
+                    return LoadedHandover(turns)
     return LoadedHandover(
         await read_node_turns(store, node_id, attempt_agents=attempt_agents),
         (

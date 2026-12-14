@@ -8,7 +8,9 @@ from pathlib import Path
 
 import pytest
 
+from raven.agent.subagent import activity
 from raven.agent.subagent.backends import turn_rows
+from raven.agent.subagent.backends.base import clamp_output
 from raven.agent.subagent.dag_handover import (
     HandoverError,
     HandoverTurn,
@@ -1194,6 +1196,7 @@ async def test_an_answer_written_on_a_tool_call_row_does_not_trigger_the_archive
 
     assert loaded.notices == ()
     assert [turn.user for turn in loaded.turns] == ["original"]
+    assert [turn.assistant for turn in loaded.turns] == ["final answer"]
 
 
 async def test_narration_followed_by_closing_tool_call_row_does_not_trigger_the_archive_fallback(tmp_path: Path):
@@ -1260,6 +1263,66 @@ async def test_a_steered_attempt_finished_on_a_tool_call_row_does_not_trigger_th
 
     assert loaded.notices == ()
     assert [turn.user for turn in loaded.turns] == ["original", "steer it", "Now: fix one"]
+    assert [turn.assistant for turn in loaded.turns] == ["(no answer)", "first answer", "second answer"]
+
+
+async def test_a_reply_capped_to_a_logged_prefix_and_truncation_notice_does_not_trigger_the_archive_fallback(
+    tmp_path: Path,
+):
+    full = "the complete answer " * 30
+    with activity.collecting():
+        logged = await clamp_output(full, 200, agent="alpha")
+    assert "[raven] Output truncated" in logged
+    store = _local_store(tmp_path)
+    await store.write_text(store.prompt_path("node"), "original")
+    await store.write_text(store.attempt_prompt_path("node", 1), "original")
+    await store.write_text(store.attempt_output_path("node", 1), full)
+    append_turn(tmp_path, agent="alpha", handle="shared", session_key="session", prompt="original", answer=logged)
+
+    loaded = await load_handover_turns(
+        store,
+        "node",
+        session_dir=tmp_path,
+        source_agent="alpha",
+        source_instance="shared",
+        attempt_agents=("alpha",),
+    )
+
+    assert loaded.notices == ()
+    assert [turn.assistant for turn in loaded.turns] == [logged]
+
+
+async def test_an_acp_notice_on_an_empty_closing_does_not_trigger_the_archive_fallback(tmp_path: Path):
+    reply = "the answer said before a stop"
+    notice = "\n\n[raven] alpha stopped before finishing (stopReason=cancelled); reply is partial."
+    store = _local_store(tmp_path)
+    await store.write_text(store.prompt_path("node"), "original")
+    await store.write_text(store.attempt_prompt_path("node", 1), "original")
+    await store.write_text(store.attempt_output_path("node", 1), reply + notice)
+    append_turn(tmp_path, agent="alpha", handle="shared", session_key="session", prompt="original", answer=notice)
+
+    loaded = await load_handover_turns(
+        store,
+        "node",
+        session_dir=tmp_path,
+        source_agent="alpha",
+        source_instance="shared",
+        attempt_agents=("alpha",),
+    )
+
+    assert loaded.notices == ()
+    assert [turn.assistant for turn in loaded.turns] == [notice]
+
+
+async def test_a_narration_that_is_only_a_prefix_of_the_archive_still_falls_back(tmp_path: Path):
+    loaded = await _steered_log_case(
+        tmp_path,
+        ['{"role": "assistant", "content": "the first half"}'],
+        archived="the first half of the complete answer",
+    )
+
+    assert len(loaded.notices) == 1
+    assert [turn.assistant for turn in loaded.turns] == ["the first half of the complete answer"]
 
 
 async def test_an_interrupted_steered_attempt_falls_back_to_the_archive_with_a_notice(tmp_path: Path):
