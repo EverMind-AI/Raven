@@ -493,7 +493,7 @@ async def _read_transcript(backend: Any, path: str) -> list[dict]:
     if not raw:
         return []
     entries: list[dict] = []
-    for line in raw.splitlines():
+    for line in raw.split("\n"):
         if not line.strip():
             continue
         try:

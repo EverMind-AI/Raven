@@ -58,7 +58,7 @@ def _corrupt_span_lines(tree: Path) -> int:
     if not spans_path.is_file():
         return 0
     corrupt = 0
-    for line in spans_path.read_text(encoding="utf-8").splitlines():
+    for line in spans_path.read_text(encoding="utf-8").split("\n"):
         line = line.strip()
         if not line:
             continue
@@ -81,7 +81,7 @@ def _turn_span_count(tree: Path) -> int:
         return 0
     deduped: dict[str, dict] = {}
     anon = 0
-    for line in spans_path.read_text(encoding="utf-8").splitlines():
+    for line in spans_path.read_text(encoding="utf-8").split("\n"):
         line = line.strip()
         if not line:
             continue
@@ -114,7 +114,7 @@ def _session_state(tree: Path, manifest: dict) -> tuple[str | None, str | None]:
     if not session_path.is_file():
         return "the session conversation record is missing", None
     try:
-        lines = session_path.read_text(encoding="utf-8").splitlines()
+        lines = session_path.read_text(encoding="utf-8").split("\n")
     except (OSError, UnicodeDecodeError):
         return "the session conversation record is missing", None
     for line in lines:

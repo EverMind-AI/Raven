@@ -634,7 +634,7 @@ def _span_problems(cassette_dir: Path, spans_path: Path) -> tuple[list[str], lis
     structural: list[str] = []
     references: list[str] = []
     try:
-        lines = spans_path.read_text(encoding="utf-8").splitlines()
+        lines = spans_path.read_text(encoding="utf-8").split("\n")
     except (OSError, UnicodeDecodeError) as exc:
         return [f"cassette/spans.jsonl cannot be read: {exc}"], []
     for line_no, line in enumerate(lines, 1):

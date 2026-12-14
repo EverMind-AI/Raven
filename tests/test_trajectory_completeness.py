@@ -15,8 +15,14 @@ from pathlib import Path
 import pytest
 
 from raven.trajectory import completeness as tcomp
+from raven.trajectory.bugreport import _bundle_traces
+from raven.trajectory.cassette import _deduped_spans, _leading_metadata
 from raven.trajectory.redact import RedactionReport
-from raven.trajectory.replay import load_recording, run_replay, validate_recording
+from raven.trajectory.regression import _span_problems
+from raven.trajectory.replay import _session_records, load_recording, run_replay, validate_recording
+from raven.trajectory.review import _ordered_spans
+from raven.trajectory.sanitize import sanitize_export_tree
+from raven.trajectory.selection import _read_session
 
 # ── bundle construction ────────────────────────────────────────────────
 
@@ -539,3 +545,76 @@ def test_turn_gap_reported_alongside_other_role_misses(tmp_path):
     assert any("turn input(s) could not be loaded" in r for r in reasons)
     assert any("model call input" in r for r in reasons)
     assert any("1 referenced artifact(s) are missing" in r for r in reasons)
+
+
+# ── unicode line separators inside JSON strings ────────────────────────
+
+
+def test_unicode_line_separators_do_not_split_jsonl_records(tmp_path):
+    # ensure_ascii=False writers leave U+2028 & co raw inside a string.
+    text = "one\u2028two\u2029three\x85four"
+    message = json.dumps({"role": "user", "content": text}, ensure_ascii=False)
+    tree = _bundle(tmp_path, turns=(text,), session_lines=(message,))
+    spans_path = tree / "spans.jsonl"
+    spans = [json.loads(line) for line in spans_path.read_text(encoding="utf-8").split("\n") if line]
+    spans[-1]["attributes"]["note"] = text
+    spans_path.write_text("".join(json.dumps(s, ensure_ascii=False) + "\n" for s in spans), encoding="utf-8")
+
+    assert tcomp._corrupt_span_lines(tree) == 0
+    assert tcomp._turn_span_count(tree) == 1
+    assert _evaluate(tree) == ("complete", [])
+    assert [r["content"] for r in _session_records(tree / "session.jsonl")] == [text]
+    assert load_recording(tree).turns
+    _, messages = _read_session(tree / "session.jsonl")
+    assert [m["content"] for m in messages] == [text]
+
+    assert [s for s in _deduped_spans(spans_path) if s.get("attributes", {}).get("note") == text]
+    # An absolute artifact path forces sanitize to rewrite spans.jsonl.
+    spans[-1]["attributes"]["extra.artifact_path"] = "/srv/example/payload.json"
+    spans_path.write_text("".join(json.dumps(s, ensure_ascii=False) + "\n" for s in spans), encoding="utf-8")
+    sanitize_export_tree(tree)
+    rewritten = [json.loads(line) for line in spans_path.read_text(encoding="utf-8").split("\n") if line]
+    assert rewritten[-1]["attributes"]["extra.artifact_path"] is None
+    assert rewritten[-1]["attributes"]["note"] == text
+    assert len(rewritten) == len(spans)
+
+
+def test_unicode_line_separators_keep_cassette_metadata(tmp_path):
+    line = json.dumps({"_type": "metadata", "metadata": {"title": "a\u2028b"}}, ensure_ascii=False)
+    path = tmp_path / "session.jsonl"
+    path.write_text(line + "\n", encoding="utf-8")
+
+    assert _leading_metadata(path) == line
+
+
+def test_unicode_line_separators_keep_spans_for_report_review_and_regression(tmp_path):
+    span = {"spanId": "s1", "traceId": "t1", "attributes": {"note": "a\u2028b"}}
+    path = tmp_path / "spans.jsonl"
+    path.write_text(json.dumps(span, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    assert _bundle_traces(tmp_path) == ("t1",)
+    assert _ordered_spans(path) == [span]
+    assert _span_problems(tmp_path, path) == ([], [])
+
+
+def test_sanitize_rewrite_adds_no_blank_line(tmp_path):
+    span = {"spanId": "s1", "attributes": {"extra.artifact_path": "/srv/example/payload.json"}}
+    path = tmp_path / "spans.jsonl"
+    path.write_text(json.dumps(span) + "\n", encoding="utf-8")
+
+    sanitize_export_tree(tmp_path)
+
+    span["attributes"]["extra.artifact_path"] = None
+    assert path.read_text(encoding="utf-8") == json.dumps(span, ensure_ascii=False) + "\n"
+
+
+def test_unicode_line_separators_in_the_only_turn_record(tmp_path):
+    # No duplicate spanId here: a split record cannot be covered by another one.
+    tree = _bundle(tmp_path, llm_calls=())
+    spans_path = tree / "spans.jsonl"
+    span = json.loads(spans_path.read_text(encoding="utf-8").split("\n")[-2])
+    span["attributes"]["note"] = "a\u2028b"
+    spans_path.write_text(json.dumps(span, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    assert tcomp._turn_span_count(tree) == 1
+    assert len(load_recording(tree).turns) == 1

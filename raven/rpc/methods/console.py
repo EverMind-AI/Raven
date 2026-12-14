@@ -1472,7 +1472,7 @@ async def settings_usage(params: dict, *, agent_loop_factory=None) -> dict:
             try:
                 if p.stat().st_mtime < cutoff:
                     continue
-                lines = p.read_text(encoding="utf-8").splitlines()
+                lines = p.read_text(encoding="utf-8").split("\n")
             except Exception:
                 continue
             for line in lines:

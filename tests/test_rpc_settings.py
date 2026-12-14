@@ -2246,6 +2246,18 @@ async def test_usage_names_the_sessions_the_range_saw(telemetry, tmp_path):
     assert r["session_titles"] == {"web:s1": "s1"}
 
 
+async def test_usage_keeps_a_session_title_holding_unicode_line_separators(telemetry, tmp_path):
+    telemetry(1, [_telemetry_row("a", 1.0)])
+    _transcript(tmp_path, "s1", 0, [], channel="web")
+    [path] = tmp_path.rglob("*s1*.jsonl")
+    title = "one\u2028two"
+    record = {"_type": "metadata", "key": "web:s1", "metadata": {"title": title}}
+    path.write_text(json.dumps(record, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    r = await rpc_console.settings_usage({"from": _iso(5), "to": _iso(0)})
+    assert r["session_titles"] == {"web:s1": title}
+
+
 async def test_usage_from_is_clamped_and_reversed_range_refused(telemetry):
     r = await rpc_console.settings_usage({"from": _iso(400), "to": _iso(0)})
     assert r["from"] == _iso(89)

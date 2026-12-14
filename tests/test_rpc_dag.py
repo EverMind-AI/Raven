@@ -771,6 +771,21 @@ async def test_the_fallback_reads_a_nodes_transcript_off_disk(one_run_on_disk) -
     assert [m["role"] for m in answer["node"]["messages"]] == ["user", "tool", "assistant"]
 
 
+async def test_unicode_line_separators_keep_a_transcript_turn(one_run_on_disk) -> None:
+    """The writer uses ensure_ascii=False, so these stay raw inside a string."""
+    content = "one\u2028two\u2029three\x85four"
+    row = json.dumps({"role": "tool", "name": "read", "content": content}, ensure_ascii=False)
+    (one_run_on_disk.nodes / "survey.transcript.jsonl").write_text(row + "\n", encoding="utf-8")
+
+    answer = await dag_node(
+        {"run_id": RUN_ID, "node": "survey", "session_key": "tui:live"},
+        agent_loop_factory=_factory(None),
+    )
+
+    assert [m["role"] for m in answer["node"]["messages"]] == ["user", "tool", "assistant"]
+    assert answer["node"]["messages"][1]["text"] == content
+
+
 def test_the_dag_event_models_accept_a_cancelled_node() -> None:
     from raven.rpc.models import DagRunCompletedPayload
 

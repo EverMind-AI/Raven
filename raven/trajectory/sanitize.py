@@ -254,7 +254,7 @@ def sanitize_export_tree(root: Path, roots: Iterable[str] = ()) -> None:
     if spans_path.is_file():
         lines = []
         changed = False
-        for line in spans_path.read_text(encoding="utf-8").splitlines():
+        for line in spans_path.read_text(encoding="utf-8").removesuffix("\n").split("\n"):
             try:
                 span = json.loads(line)
             except json.JSONDecodeError:

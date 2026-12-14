@@ -105,7 +105,7 @@ def _deduped_spans(spans_path: Path) -> list[dict[str, Any]]:
     """Spans deduplicated by id, last record winning — the exact view
     ``load_recording`` iterates, so the cassette preserves replay order."""
     deduped: dict[str, dict[str, Any]] = {}
-    for line in spans_path.read_text(encoding="utf-8").splitlines():
+    for line in spans_path.read_text(encoding="utf-8").split("\n"):
         line = line.strip()
         if not line:
             continue
@@ -201,7 +201,7 @@ def _check_dest_replaceable(dest_dir: Path) -> None:
 
 
 def _leading_metadata(session_path: Path) -> str | None:
-    for line in session_path.read_text(encoding="utf-8").splitlines():
+    for line in session_path.read_text(encoding="utf-8").split("\n"):
         line = line.strip()
         if not line:
             continue
