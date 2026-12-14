@@ -302,10 +302,7 @@ def _topic_passages(lows: list[str]) -> list[bool]:
 
 def _points_at_this_review(low: str) -> bool:
     """True when a review word in a topic passage names this answer's own review."""
-    return bool(
-        _REVIEW_OWNER_RE.search(low)
-        or (_REVIEW_ACTIONS_RE.search(low) and _DRAFT_REFERENCE_RE.search(low))
-    )
+    return bool(_REVIEW_OWNER_RE.search(low) or (_REVIEW_ACTIONS_RE.search(low) and _DRAFT_REFERENCE_RE.search(low)))
 
 
 def review_talk_lines(text: str, task: str = "", *, drafts_only: bool = False) -> list[str]:
