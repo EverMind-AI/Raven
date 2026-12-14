@@ -1050,8 +1050,11 @@ async def test_reaping_the_attempt_takes_the_shielded_handshake_with_it():
     through. A shielded task outliving its waiter is exactly what a reap can
     miss, and it used to be reaped separately, after the detach.
 
-    The watchdog takes its shielded task down when its own caller is cancelled,
-    so for an attempt ``apply_config`` started, reaping the attempt is enough.
+    The watchdog only waits on the ``ready`` future through ``asyncio.shield``.
+    Cancelling an attempt still takes its handshake down: ``_run_connect`` closes
+    the owned stack on the way out, and ``signal_close()`` cancels the owner task
+    while the handshake is unfinished, so for an attempt ``apply_config`` started,
+    reaping the attempt is enough.
     This pins that half. It does NOT generalise -- ``connect()`` awaits
     ``_run_connect`` inline and has no attempt task at all, which is why
     ``reap_attempts`` sweeps the handshakes too and why
