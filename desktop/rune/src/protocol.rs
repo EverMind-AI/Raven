@@ -95,6 +95,20 @@ pub struct ModelOptions {
 }
 
 #[derive(Deserialize)]
+pub struct SetupStatus {
+    #[serde(default)]
+    pub provider_configured: bool,
+}
+
+#[derive(Deserialize)]
+pub struct SettingsSet {
+    #[serde(default)]
+    pub applied: bool,
+    #[serde(default)]
+    pub warning: Option<String>,
+}
+
+#[derive(Deserialize)]
 pub struct ConfigGet {
     #[serde(default)]
     pub config: Map<String, Value>,
@@ -1461,5 +1475,27 @@ mod desk_tests {
         .expect("deliverables parse");
         assert_eq!(reply.files[0].title.as_deref(), Some("Desk notes"));
         assert!(!reply.files[0].missing);
+    }
+}
+
+#[cfg(test)]
+mod onboard_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_setup_status_and_settings_set() {
+        let status: SetupStatus = serde_json::from_value(json!({"provider_configured": false}))
+            .expect("setup status parses");
+        assert!(!status.provider_configured);
+
+        let set: SettingsSet = serde_json::from_value(json!({
+            "applied": true,
+            "previous": null,
+            "warning": "Search waits for a reload."
+        }))
+        .expect("settings.set parses");
+        assert!(set.applied);
+        assert_eq!(set.warning.as_deref(), Some("Search waits for a reload."));
     }
 }

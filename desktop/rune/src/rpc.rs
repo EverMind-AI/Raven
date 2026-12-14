@@ -12,9 +12,10 @@ use crate::protocol::{
     ExtAgentRows, FsList, FsRead, ImportRun, ImportScan, ImportStatus, ImportStop, KnowledgeBases,
     KnowledgeDocuments, KnowledgeSearch, KnowledgeStatus, MemoryList, MemoryStats, ModelCheckKey,
     ModelDisconnect, ModelOptions, ModelSaveKey, Push, Sent, Session, SessionDelete, SessionExport,
-    SessionList, SessionOpen, SessionSearch, SessionTitle, SettingsUsage, SkillList,
-    SubagentContext, SubagentList, Subscription, SystemVersion, TaskBoards, TrajectoryDetail,
-    TrajectoryExportJob, TrajectoryExportStatus, TrajectoryList, TrajectoryState, TrajectoryTurns,
+    SessionList, SessionOpen, SessionSearch, SessionTitle, SettingsSet, SettingsUsage, SetupStatus,
+    SkillList, SubagentContext, SubagentList, Subscription, SystemVersion, TaskBoards,
+    TrajectoryDetail, TrajectoryExportJob, TrajectoryExportStatus, TrajectoryList, TrajectoryState,
+    TrajectoryTurns,
 };
 
 #[derive(Debug)]
@@ -289,6 +290,12 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
         }
         let reply: DagGet = self.rpc.call("dag.get", params).await?;
         (self.notify)(Update::DagSnapshot(Box::new(reply.run)));
+        Ok(())
+    }
+
+    async fn load_onboard_config(&mut self) -> Result<()> {
+        let reply: ConfigGet = self.rpc.call("config.get", json!({})).await?;
+        (self.notify)(Update::OnboardConfig(reply.config));
         Ok(())
     }
 
@@ -676,6 +683,63 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     .call("trajectory.export_cancel", json!({"job_id": job_id}))
                     .await?;
                 (self.notify)(Update::TrajectoryExportNotice("Export cancelled.".into()));
+            }
+            Action::CheckSetup => {
+                let status: SetupStatus = self.rpc.call("setup.status", json!({})).await?;
+                (self.notify)(Update::SetupStatus {
+                    provider_configured: status.provider_configured,
+                });
+            }
+            Action::LoadOnboardConfig => self.load_onboard_config().await?,
+            Action::SetOnboardSearchVendor { vendor } => {
+                let reply: SettingsSet = self
+                    .rpc
+                    .call(
+                        "settings.set",
+                        json!({"key": "tools.web.search.provider", "value": vendor.clone()}),
+                    )
+                    .await?;
+                let message = match reply.warning {
+                    Some(warning) => warning,
+                    None if reply.applied => format!("Using {vendor} for web search."),
+                    None => "The gateway refused this search vendor.".into(),
+                };
+                (self.notify)(Update::OnboardStatus(message));
+                self.load_onboard_config().await?;
+            }
+            Action::SaveOnboardSearchKey { vendor, key } => {
+                let reply: SettingsSet = self
+                    .rpc
+                    .call(
+                        "settings.set",
+                        json!({
+                            "key": format!("tools.web.providers.{vendor}.apiKey"),
+                            "value": key,
+                        }),
+                    )
+                    .await?;
+                let message = match reply.warning {
+                    Some(warning) => warning,
+                    None if reply.applied => "Search key saved.".into(),
+                    None => "The gateway refused this search key.".into(),
+                };
+                (self.notify)(Update::OnboardStatus(message));
+                self.load_onboard_config().await?;
+            }
+            Action::FinishOnboard => {
+                match self
+                    .rpc
+                    .call::<SettingsSet>(
+                        "settings.set",
+                        json!({"key": "skillForge.router.hub.init", "value": true}),
+                    )
+                    .await
+                {
+                    Ok(_) => {}
+                    Err(Failure::Rejected { .. }) => {}
+                    Err(error) => return Err(error),
+                }
+                (self.notify)(Update::OnboardDone);
             }
             Action::LoadDesk => {
                 let session = self
