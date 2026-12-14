@@ -282,9 +282,12 @@ def server_env(cfg) -> dict[str, str]:
     """The environment a launch receives: host-sourced values expand ``${VAR}``; carried stay literal.
 
     Only the host's own env may name host variables; a carried config stays literal
-    (Agent Plugins spec 9.2) so it cannot read host secrets.
+    (Agent Plugins spec 9.2) so it cannot read host secrets. A child-exported
+    config already resolved its env and keeps its values verbatim.
     """
-    return _expand_env(cfg.env) if _host_sourced(cfg) else dict(cfg.env or {})
+    if getattr(cfg, "env_expanded", False) or not _host_sourced(cfg):
+        return dict(cfg.env or {})
+    return _expand_env(cfg.env)
 
 
 def _child_stderr() -> Any:

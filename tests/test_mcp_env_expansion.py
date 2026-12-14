@@ -3,12 +3,14 @@
 import contextlib
 import json
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
 from raven.acp.methods import _acp_mcp_config
+from raven.agent.subagent.mcp_grant import GrantedServer, McpGrant
 from raven.config.schema import MCPServerConfig
 from raven.market import install as market_install
 from raven.market import ledger as market_ledger
@@ -70,6 +72,36 @@ async def test_non_host_stdio_stays_literal(monkeypatch, source, sandbox):
     monkeypatch.setenv("SECRET", "s3")
     cfg = MCPServerConfig(command="tool", env={"K": "${SECRET}"}, source=source)
     assert await _open(cfg, sandbox) == ("${SECRET}", "${SECRET}")
+
+
+@pytest.mark.asyncio
+async def test_cli_child_export_does_not_expand_exported_env_again(monkeypatch):
+    monkeypatch.setenv("HOST_OUTER", "prefix-${INNER_VALUE}")
+    monkeypatch.setenv("INNER_VALUE", "must-not-replace")
+    cfg = MCPServerConfig(command="tool", env={"K": "${HOST_OUTER}"})
+    grant = McpGrant(granted=(GrantedServer("svc", "stdio", cfg),))
+
+    payload = grant.for_child_config()["mcpServers"]["svc"]
+    child = MCPServerConfig.model_validate(payload)
+
+    assert payload["env"] == {"K": "prefix-${INNER_VALUE}"}
+    assert payload["envExpanded"] is True
+    assert await _open(child) == ("prefix-${INNER_VALUE}", "prefix-${INNER_VALUE}")
+
+
+@pytest.mark.asyncio
+async def test_cli_child_export_keeps_literal_placeholder_when_inner_var_is_unset(monkeypatch):
+    monkeypatch.setenv("HOST_OUTER", "prefix-${UNSET_INNER_VALUE}")
+    monkeypatch.delenv("UNSET_INNER_VALUE", raising=False)
+    monkeypatch.setattr(mcp_client, "_win_registry_env", lambda name: None)
+    cfg = MCPServerConfig(command="tool", env={"K": "${HOST_OUTER}"})
+    grant = McpGrant(granted=(GrantedServer("svc", "stdio", cfg),))
+
+    payload = grant.for_child_config()["mcpServers"]["svc"]
+    child = MCPServerConfig.model_validate(payload)
+
+    assert payload["env"] == {"K": "prefix-${UNSET_INNER_VALUE}"}
+    assert await _open(child) == ("prefix-${UNSET_INNER_VALUE}", "prefix-${UNSET_INNER_VALUE}")
 
 
 @pytest.mark.asyncio
@@ -231,6 +263,34 @@ def test_stamp_catalog_sources_caches_until_the_ledger_directory_changes(tmp_pat
     assert market_ledger.stamp_catalog_sources({"a": {}, "b": {}}) == {
         "a": {"source": "catalog"},
         "b": {"source": "catalog"},
+    }
+
+
+def test_stamp_catalog_sources_retries_after_a_failed_ledger_read_with_same_metadata(tmp_path, monkeypatch):
+    monkeypatch.setattr(plugin_ledger_mod, "_OWNED_CACHE", {})
+    ledger = tmp_path / "one.json"
+    ledger.write_text(
+        json.dumps({"catalog_id": "one", "pieces": [{"kind": "mcp", "server": "a"}]}),
+        encoding="utf-8",
+    )
+    before = plugin_ledger_mod._ledger_snapshot(tmp_path)
+    read_text = Path.read_text
+    failed = False
+
+    def flaky_read_text(self, *args, **kwargs):
+        nonlocal failed
+        if self == ledger and not failed:
+            failed = True
+            raise OSError("transient read failure")
+        return read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", flaky_read_text)
+
+    assert plugin_ledger_mod.stamp_catalog_sources({"a": {}, "b": {}}, tmp_path) == {"a": {}, "b": {}}
+    assert plugin_ledger_mod._ledger_snapshot(tmp_path) == before
+    assert plugin_ledger_mod.stamp_catalog_sources({"a": {}, "b": {}}, tmp_path) == {
+        "a": {"source": "catalog"},
+        "b": {},
     }
 
 

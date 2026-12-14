@@ -279,12 +279,14 @@ class McpGrant:
 
         Host-sourced env expands here, before the child's own launch environment
         is built (which need not carry this process's variables), while carried
-        definitions keep their literal placeholders.
+        definitions keep their literal placeholders. The exported stanza is
+        marked as resolved so a Raven-shaped child does not expand it again.
         """
         servers: dict[str, Any] = {}
         for server in self.granted:
             payload = server.config.model_dump(by_alias=True, exclude={"enabled", "auth", "oauth"})
             payload["env"] = server_env(server.config)
+            payload["envExpanded"] = True
             servers[server.name] = payload
         disabled = sorted(set(self.disabled_tools) | set(child_disabled_tools))
         return {"mcpServers": servers, "disabledTools": disabled}

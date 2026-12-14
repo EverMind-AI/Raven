@@ -110,9 +110,10 @@ def _ledger_snapshot(root: Path) -> _LedgerSnapshot:
     return tuple(snapshot)
 
 
-def _owned_servers_for(root: Path) -> frozenset[str]:
+def _owned_servers_for(root: Path, expected: set[str]) -> tuple[frozenset[str], bool]:
+    ledgers = read_ledgers(root)
     owned: set[str] = set()
-    for catalog_id, led in read_ledgers(root).items():
+    for catalog_id, led in ledgers.items():
         pieces = led.get("pieces")
         if not isinstance(pieces, list):
             if pieces is not None:
@@ -137,15 +138,19 @@ def _owned_servers_for(root: Path) -> frozenset[str]:
                         if server_name:
                             owned.add(server_name)
                         break
-    return frozenset(owned)
+    return frozenset(owned), set(ledgers) == expected
 
 
 def _owned_servers(root: Path) -> frozenset[str]:
-    key = (str(root), _ledger_snapshot(root))
+    snapshot = _ledger_snapshot(root)
+    key = (str(root), snapshot)
     cached = _OWNED_CACHE.get(key)
     if cached is not None:
         return cached
-    owned = _owned_servers_for(root)
+    expected = {Path(name).stem for name, *_ in snapshot}
+    owned, complete = _owned_servers_for(root, expected)
+    if not complete:
+        return owned
     if len(_OWNED_CACHE) >= _MAX_OWNED_CACHE:
         _OWNED_CACHE.clear()
     _OWNED_CACHE[key] = owned
