@@ -165,12 +165,15 @@ class InstanceRegistry:
         """Run one registry write, settling a commit before the caller leaves.
 
         A cancellation that arrives after ``fn`` has begun committing waits for
-        the commit to finish rather than abandoning a half-applied file. The
-        settle is not a success for the caller: when the task's cancellation
-        count grew while the write was in flight, the cancellation is re-raised
-        once the write is durable, so an unbounded caller cannot mistake a
-        cancelled commit for a completed one and carry on. A cancellation that
-        arrives before the commit begins aborts the transaction instead.
+        the commit to finish rather than abandoning a half-applied file. For an
+        unbounded write the settle is not a success for the caller: when the
+        task's cancellation count grew while the write was in flight, the
+        cancellation is re-raised once the write is durable, so a caller cannot
+        mistake a cancelled commit for a completed one and carry on. A bounded
+        write leaves that decision to its deadline: the deadline's own
+        ``wait_for`` uncancels before ``bounded_write_lock`` checks, so only an
+        external cancellation stays counted there. A cancellation that arrives
+        before the commit begins aborts the transaction instead.
         """
         task = asyncio.current_task()
         cancelling_at_entry = task.cancelling() if task is not None else 0
@@ -257,7 +260,7 @@ class InstanceRegistry:
                 return_value, error = await asyncio.shield(commit_done)
             if error is not None:
                 raise error
-            if task is not None and task.cancelling() > cancelling_at_entry:
+            if lock_timeout is None and task is not None and task.cancelling() > cancelling_at_entry:
                 raise asyncio.CancelledError
             return return_value
 

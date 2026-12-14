@@ -400,8 +400,7 @@ async def test_slow_commit_settles_after_timeout_without_blocking_rpc(
         assert [row["handle"] for row in mid_rpc_after_timeout["instances"]] == ["seed"]
     finally:
         release.set()
-        with pytest.raises(TimeoutError):
-            await writer
+        await writer
     after_rpc = await asyncio.wait_for(instances_list({"session_key": "s1"}), timeout=1.0)
     assert sorted(row["handle"] for row in after_rpc["instances"]) == ["h1", "seed"]
     assert sorted(row["handle"] for row in InstanceRegistry(reg._path).list_instances("s1")) == ["h1", "seed"]

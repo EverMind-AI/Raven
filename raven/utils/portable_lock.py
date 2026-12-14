@@ -15,6 +15,7 @@ import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from time import sleep
 from typing import Iterator
 
 import portalocker
@@ -61,7 +62,7 @@ def file_lock(lock_path: Path, *, blocking: bool = True, timeout: float | None =
                     break
                 except portalocker.exceptions.LockException as exc:
                     if blocking and sys.platform == "win32" and isinstance(exc, portalocker.exceptions.AlreadyLocked):
-                        time.sleep(_WINDOWS_RETRY_DELAY_S)
+                        sleep(_WINDOWS_RETRY_DELAY_S)
                         continue
                     raise LockTimeoutError(f"lock already held: {lock_path}") from exc
         else:
