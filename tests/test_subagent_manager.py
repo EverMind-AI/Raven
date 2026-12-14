@@ -8992,3 +8992,73 @@ async def test_a_cancelled_spawn_keeps_a_binding_row_written_by_bind_if_absent(t
         await asyncio.wait_for(task, 10)
 
     assert registry.spawn_entry("s1", GENERIC_AGENT, "h1") == binding
+
+
+async def test_two_spawns_pending_rows_in_one_millisecond_are_told_apart_by_owner(tmp_path, monkeypatch):
+    """Two pending rows on one handle written in the same millisecond can be
+    otherwise identical; each carries its spawn's own owner token, so cancelling
+    one does not close the other's row."""
+    import time
+
+    from raven.agent.subagent import instances as instances_mod
+    from raven.agent.subagent.instances import InstanceRegistry
+    from raven.config.agent_names import GENERIC_AGENT
+
+    registry = InstanceRegistry(tmp_path / "registry.json")
+    monkeypatch.setattr(manager_mod, "get_registry", lambda: registry)
+    monkeypatch.setattr(instances_mod, "_registry", registry)
+    monkeypatch.setattr(manager_mod, "build_executor", lambda *a, **k: _DummyExecutor())
+    real_monotonic = time.monotonic
+
+    class _FrozenTime:
+        @staticmethod
+        def time() -> float:
+            return 1700000000.0
+
+        @staticmethod
+        def monotonic() -> float:
+            return real_monotonic()
+
+    monkeypatch.setattr(instances_mod, "time", _FrozenTime)
+    mgr = SubagentManager(provider=_StubProvider(), workspace=tmp_path, max_concurrent=1)
+    mgr.set_submit(lambda _req: None)
+
+    class _WaitingBackend:
+        async def run(self, *a, **k):
+            await asyncio.Event().wait()
+
+    backend = _WaitingBackend()
+    monkeypatch.setattr(mgr, "_resolve_backend", lambda agent: backend)
+    monkeypatch.setattr(mgr, "session_dir_for", lambda key: tmp_path / "sess")
+
+    await mgr._gate.acquire()
+    try:
+        first_receipt = await mgr.spawn(
+            task="first", task_summary="first", session_key="s1", agent=GENERIC_AGENT, instance="h1"
+        )
+        first_match = re.search(r"\(id: ([0-9a-f]+)\)", first_receipt)
+        assert first_match, first_receipt
+        first_id = first_match.group(1)
+        first_task = mgr._running_tasks[first_id]
+        second_receipt = await mgr.spawn(
+            task="second", task_summary="second", session_key="s1", agent=GENERIC_AGENT, instance="h1"
+        )
+        second_match = re.search(r"\(id: ([0-9a-f]+)\)", second_receipt)
+        assert second_match, second_receipt
+        second_id = second_match.group(1)
+        second_task = mgr._running_tasks[second_id]
+        second_row = registry.spawn_entry("s1", GENERIC_AGENT, "h1")
+        assert second_row is not None and second_row["status"] == "pending"
+        assert isinstance(second_row.get("spawnOwner"), str) and second_row["spawnOwner"]
+        first_snapshot = mgr._spawn_pending_rows[first_id]
+        assert first_snapshot is not None and first_snapshot.get("spawnOwner") != second_row["spawnOwner"]
+        assert {k: v for k, v in first_snapshot.items() if k != "spawnOwner"} == {
+            k: v for k, v in second_row.items() if k != "spawnOwner"
+        }
+
+        assert await mgr.cancel_by_id(first_id, reason="a test stopped the first one")
+        await asyncio.gather(first_task, return_exceptions=True)
+        assert registry.spawn_entry("s1", GENERIC_AGENT, "h1") == second_row
+    finally:
+        await mgr.cancel_all()
+        mgr._gate.release()

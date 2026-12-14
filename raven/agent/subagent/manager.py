@@ -1296,9 +1296,12 @@ class SubagentManager:
         # A row before the task even exists: a spawn queued behind a full gate
         # (or a sandbox VM still booting) would otherwise have no registry row
         # at all until it starts running, making it invisible and unstoppable
-        # from the UI for however long it waits.
+        # from the UI for however long it waits. It carries this spawn's own
+        # owner token so a cancellation cannot mistake another spawn's
+        # otherwise identical pending row on the same handle for its own.
         pending_receipt: list[dict[str, Any]] = []
-        await _write_spawn_status(session_key, agent, handle, "pending", receipt=pending_receipt)
+        async with hold_spawn_owner(uuid.uuid4().hex):
+            await _write_spawn_status(session_key, agent, handle, "pending", receipt=pending_receipt)
         self._emit_status(origin, task_id, display_summary, "pending")
 
         # The binding of the turn that asked for this spawn, snapshotted here
@@ -2172,7 +2175,8 @@ class SubagentManager:
         # the same question.
         spawn_pending_known = task_id in self._spawn_pending_rows
         spawn_pending = self._spawn_pending_rows.get(task_id)
-        owner_token = uuid.uuid4().hex
+        pending_owner = spawn_pending.get("spawnOwner") if isinstance(spawn_pending, dict) else None
+        owner_token = pending_owner if isinstance(pending_owner, str) and pending_owner else uuid.uuid4().hex
         cancelled = False
         skip_cancelled_row = False
         owned_entry: dict[str, Any] | None = None

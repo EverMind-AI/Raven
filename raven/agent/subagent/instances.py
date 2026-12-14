@@ -173,8 +173,8 @@ def _spawn_row_owned_by(current: dict[str, Any], owned: dict[str, Any]) -> bool:
     ``_bind`` replaces a running row with a status-less binding row and
     ``unbind`` clears its ``agentId``; either rewrite belongs to the turn that
     wrote ``owned`` only when it carries the same spawn-owner token. A pending
-    row's only owned state is the row itself, so a binding row another writer
-    derived from it is not accepted.
+    row carries the spawn's own token, so its only owned state is the row
+    itself: a binding row another writer derived from it is not accepted.
     """
     if owned.get("status") in ("pending", "running") and current == owned:
         return True
@@ -524,7 +524,8 @@ class InstanceRegistry:
 
     async def commit(self, session_key: str, agent: str, handle: str, agent_id: str, *, kind: str = "cli") -> None:
         key = (session_key, canonical_agent_name(agent), handle)
-        await self._run_write(lambda: self._bind(self._load(), key, agent_id, kind))
+        owner = _SPAWN_OWNER.get()
+        await self._run_write(lambda: self._bind(self._load(), key, agent_id, kind, owner=owner))
 
     async def bind_if_absent(
         self, session_key: str, agent: str, handle: str, agent_id: str, *, kind: str = "cli"
@@ -556,13 +557,20 @@ class InstanceRegistry:
             if rec and rec.get("kind") == kind and rec.get("agentId") and rec["agentId"] != agent_id:
                 return str(rec["agentId"])
             # Unbound, or bound to this very id: this run's own row either way.
-            self._bind(records, key, agent_id, kind, strict=True)
+            self._bind(records, key, agent_id, kind, strict=True, owner=None)
             return agent_id
 
         return await self._run_write(_apply)
 
     def _bind(
-        self, records: dict[_Key, dict[str, Any]], key: _Key, agent_id: str, kind: str, *, strict: bool = False
+        self,
+        records: dict[_Key, dict[str, Any]],
+        key: _Key,
+        agent_id: str,
+        kind: str,
+        *,
+        strict: bool = False,
+        owner: str | None = None,
     ) -> None:
         """Write ``key``'s binding into ``records`` and to disk; the caller holds the transaction and the state lock.
 
@@ -570,12 +578,12 @@ class InstanceRegistry:
         successful flush carries it to disk, and the documented cost is that it
         does not survive a restart before that. ``strict`` re-raises the failure
         and drops the mapping for a caller that reports the binding onward and
-        must not claim one that does not exist.
+        must not claim one that does not exist. ``owner`` is the spawn-turn
+        token to stamp, or ``None`` for a binding no spawn turn owns.
         """
         session_key, agent, handle = key
         now = int(time.time() * 1000)
         existing = records.get(key) or {}
-        owner = _SPAWN_OWNER.get()
         with self._overlay_lock:
             prior_row = (
                 self._unflushed_prior.get(key)
@@ -725,6 +733,9 @@ class InstanceRegistry:
         an unfinished ``running`` is not. ``agent_id`` carries forward from any existing record
         when not given, so a status write after a successful create does not
         erase the session id ``commit`` already stored for that handle.
+        ``pending`` and ``running`` rows written inside a spawn turn carry its
+        spawn-owner token, so a cancellation can tell two spawns' pending rows
+        apart on one handle.
         """
         agent = canonical_agent_name(agent)
 
@@ -733,7 +744,7 @@ class InstanceRegistry:
             key = (session_key, agent, handle)
             now = int(time.time() * 1000)
             existing = records.get(key) or {}
-            owner = _SPAWN_OWNER.get() if status == "running" else None
+            owner = _SPAWN_OWNER.get() if status in ("pending", "running") else None
             records[key] = {
                 # Carried forward, not hardcoded: a status write shares this key
                 # with the binding `commit` made, so stamping "cli" here would

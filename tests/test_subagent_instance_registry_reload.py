@@ -1818,3 +1818,18 @@ async def test_unbind_detaches_nested_fields_from_the_existing_row(tmp_path: Pat
     assert fresh["agentId"] is None
     assert fresh["selectedRoutes"] == ["a"]
     assert fresh["attemptAgents"] == ["alpha"]
+
+
+@pytest.mark.asyncio
+async def test_bind_if_absent_writes_no_spawn_owner_inside_a_spawn_turn(tmp_path: Path) -> None:
+    from raven.agent.subagent.instances import hold_spawn_owner
+
+    registry = InstanceRegistry(tmp_path / "reg.json")
+    async with hold_spawn_owner("spawn-turn-token"):
+        await registry.commit("s1", "agent", "claimed", "aid-claimed")
+        assert await registry.bind_if_absent("s1", "agent", "picked", "aid-picked") == "aid-picked"
+
+    claimed = registry.spawn_entry("s1", "agent", "claimed")
+    picked = registry.spawn_entry("s1", "agent", "picked")
+    assert claimed is not None and claimed.get("spawnOwner") == "spawn-turn-token"
+    assert picked is not None and "spawnOwner" not in picked
