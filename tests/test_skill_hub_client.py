@@ -4,6 +4,7 @@ and lenient zip extraction (skip unsafe entries, hard-reject traversal)."""
 from __future__ import annotations
 
 import io
+import os
 import shutil
 import zipfile
 from pathlib import Path
@@ -292,40 +293,17 @@ async def test_install_replaces_a_legacy_partial_cache_dir(tmp_path: Path) -> No
     assert cached["scripts_dir"] == str(tmp_path / "foo@v1" / "scripts")
 
 
-async def test_install_accepts_a_legacy_complete_cache_dir_and_stamps_it_legacy(tmp_path: Path) -> None:
-    legacy = tmp_path / "foo@v1"
-    (legacy / "scripts").mkdir(parents=True)
-    (legacy / "SKILL.md").write_text("---\nname: foo\n---\nbody\n")
-    (legacy / "scripts" / "run.sh").write_text("echo hi")
-    downloads = 0
-
-    def _handler(request: httpx.Request) -> httpx.Response:
-        nonlocal downloads
-        downloads += 1
-        return httpx.Response(200, content=b"unexpected")
-
-    client = SkillHubClient(
-        "https://hub.example", cache_dir=tmp_path, client=httpx.AsyncClient(transport=httpx.MockTransport(_handler))
-    )
-    meta = {"slug": "foo", "version": "v1"}
-
-    info = await client.install("foo", prefetched_meta=meta)
-
-    assert downloads == 0
-    assert info["scripts_dir"] == str(legacy / "scripts")
-    assert (legacy / ".complete").read_text() == "legacy\n"
-
-    cached = await client.install("foo", prefetched_meta=meta)
-
-    assert downloads == 0
-    assert cached["scripts_dir"] == str(legacy / "scripts")
-
-
-async def test_a_legacy_stamp_is_revalidated_on_every_install(tmp_path: Path) -> None:
+@pytest.mark.parametrize("marker", [None, "legacy\n"], ids=["unmarked", "legacy-stamp"])
+async def test_install_replaces_a_legacy_bundle_that_only_has_a_skill_md(tmp_path: Path, marker: str | None) -> None:
+    """A pre-marker install can crash after SKILL.md (often the archive's
+    first entry) and before scripts/assets, so a readable SKILL.md is not
+    proof of completeness: every unmarked or legacy-stamped directory is a
+    one-time miss and the bundle is downloaded again."""
     legacy = tmp_path / "foo@v1"
     legacy.mkdir()
-    skill_md = legacy / "SKILL.md"
-    skill_md.write_text("---\nname: foo\n---\nbody\n")
+    (legacy / "SKILL.md").write_text("half-written\n")
+    if marker is not None:
+        (legacy / ".complete").write_text(marker)
     bundle = _zip({"SKILL.md": "fresh\n", "scripts/run.sh": "echo hi"})
     downloads = 0
 
@@ -339,17 +317,160 @@ async def test_a_legacy_stamp_is_revalidated_on_every_install(tmp_path: Path) ->
     )
     meta = {"slug": "foo", "version": "v1"}
 
-    await client.install("foo", prefetched_meta=meta)
-    assert downloads == 0
-    assert (legacy / ".complete").read_text() == "legacy\n"
-
-    skill_md.write_text("")
     info = await client.install("foo", prefetched_meta=meta)
 
     assert downloads == 1
-    assert info["scripts_dir"] == str(legacy / "scripts")
+    assert (legacy / "SKILL.md").read_text() == "fresh\n"
     assert (legacy / "scripts" / "run.sh").read_text() == "echo hi"
     assert (legacy / ".complete").read_text() == "complete\n"
+    assert info["scripts_dir"] == str(legacy / "scripts")
+
+    cached = await client.install("foo", prefetched_meta=meta)
+
+    assert downloads == 1
+    assert cached["scripts_dir"] == str(legacy / "scripts")
+
+
+async def test_install_replaces_a_complete_looking_legacy_bundle_once(tmp_path: Path) -> None:
+    """The stamp is the completeness proof, not a file-set guess: a legacy
+    directory that happens to contain SKILL.md and scripts is still replaced
+    the first time this release sees it."""
+    legacy = tmp_path / "foo@v1"
+    (legacy / "scripts").mkdir(parents=True)
+    (legacy / "SKILL.md").write_text("old\n")
+    (legacy / "scripts" / "run.sh").write_text("old\n")
+    bundle = _zip({"SKILL.md": "new\n", "scripts/run.sh": "new\n"})
+    downloads = 0
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        nonlocal downloads
+        downloads += 1
+        return httpx.Response(200, content=bundle)
+
+    client = SkillHubClient(
+        "https://hub.example", cache_dir=tmp_path, client=httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+    )
+    meta = {"slug": "foo", "version": "v1"}
+
+    await client.install("foo", prefetched_meta=meta)
+
+    assert downloads == 1
+    assert (legacy / "SKILL.md").read_text() == "new\n"
+    assert (legacy / "scripts" / "run.sh").read_text() == "new\n"
+    assert (legacy / ".complete").read_text() == "complete\n"
+
+    await client.install("foo", prefetched_meta=meta)
+
+    assert downloads == 1
+
+
+async def test_a_complete_stamp_is_a_cache_hit_without_a_download(tmp_path: Path) -> None:
+    complete = tmp_path / "foo@v1"
+    complete.mkdir()
+    (complete / "SKILL.md").write_text("body\n")
+    (complete / ".complete").write_text("complete\n")
+    downloads = 0
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        nonlocal downloads
+        downloads += 1
+        return httpx.Response(200, content=b"unexpected")
+
+    client = SkillHubClient(
+        "https://hub.example", cache_dir=tmp_path, client=httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+    )
+
+    info = await client.install("foo", prefetched_meta={"slug": "foo", "version": "v1"})
+
+    assert downloads == 0
+    assert info["dir"] == str(complete)
+
+
+async def test_install_keeps_a_traversal_version_inside_the_cache(tmp_path: Path) -> None:
+    cache = tmp_path / "cache"
+    escape = tmp_path / "escape"
+    escape.mkdir()
+    (escape / "keep.txt").write_text("keep\n")
+    bundle = _zip({"SKILL.md": "safe\n"})
+    downloads = 0
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        nonlocal downloads
+        downloads += 1
+        return httpx.Response(200, content=bundle)
+
+    client = SkillHubClient(
+        "https://hub.example", cache_dir=cache, client=httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+    )
+
+    # Version "x" creates the ``cache/foo@x`` component that the traversal
+    # below walks through with ``..``.
+    await client.install("foo", prefetched_meta={"slug": "foo", "version": "x"})
+    info = await client.install("foo", prefetched_meta={"slug": "foo", "version": "x/../../escape"})
+
+    assert downloads == 2
+    assert (escape / "keep.txt").read_text() == "keep\n"
+    assert not (escape / "SKILL.md").exists()
+    assert Path(info["dir"]).resolve().is_relative_to(cache.resolve())
+    assert sorted(p.name for p in cache.iterdir()) == ["foo@x", "foo@x_.._.._escape"]
+
+
+async def test_install_sanitizes_a_backslash_slug(tmp_path: Path) -> None:
+    cache = tmp_path / "cache"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("keep\n")
+    bundle = _zip({"SKILL.md": "safe\n"})
+    downloads = 0
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        nonlocal downloads
+        downloads += 1
+        return httpx.Response(200, content=bundle)
+
+    client = SkillHubClient(
+        "https://hub.example", cache_dir=cache, client=httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+    )
+
+    info = await client.install("foo", prefetched_meta={"slug": "..\\..\\outside", "version": "v1"})
+
+    assert downloads == 1
+    assert (outside / "keep.txt").read_text() == "keep\n"
+    assert Path(info["dir"]).resolve().is_relative_to(cache.resolve())
+    assert [p.name for p in cache.iterdir()] == [".._.._outside@v1"]
+
+
+def test_extract_refuses_a_destination_outside_the_cache(tmp_path: Path) -> None:
+    cache = tmp_path / "cache"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("keep\n")
+    client = SkillHubClient("https://hub.example", cache_dir=cache)
+
+    with pytest.raises(SkillHubError, match="unsafe skill cache path"):
+        client._extract_into_cache(_zip({"SKILL.md": "safe\n"}), outside)
+
+    assert [p.name for p in outside.iterdir()] == ["keep.txt"]
+    assert (outside / "keep.txt").read_text() == "keep\n"
+    assert not cache.exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="symlink creation needs privileges on Windows")
+def test_extract_refuses_a_cache_symlink_that_points_outside(tmp_path: Path) -> None:
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("keep\n")
+    dest = cache / "foo@v1"
+    dest.symlink_to(outside, target_is_directory=True)
+    client = SkillHubClient("https://hub.example", cache_dir=cache)
+
+    with pytest.raises(SkillHubError, match="unsafe skill cache path"):
+        client._extract_into_cache(_zip({"SKILL.md": "safe\n"}), dest)
+
+    assert (outside / "keep.txt").read_text() == "keep\n"
+    assert dest.is_symlink()
 
 
 async def test_install_sweeps_only_stale_staging_dirs(tmp_path: Path) -> None:
@@ -393,6 +514,7 @@ async def test_extract_keeps_concurrent_winner_on_rename_conflict(
         if target == dest:
             dest.mkdir(parents=True, exist_ok=True)
             (dest / "SKILL.md").write_text("winner")
+            (dest / ".complete").write_text("complete\n")
             raise FileExistsError("already published by concurrent install")
         return real_rename(self, target)
 
@@ -433,6 +555,7 @@ async def test_extract_cleanup_keeps_bundle_published_just_before_it(
     def _publish_winner(target: object) -> None:
         if Path(str(target)) == dest:
             (dest / "SKILL.md").write_text("winner")
+            (dest / ".complete").write_text("complete\n")
 
     def _racy_rmdir(self: Path) -> None:
         _publish_winner(self)
@@ -486,30 +609,43 @@ def test_published_staging_named_bundles_under_hub_stay_visible(tmp_path: Path) 
     assert registry.resolve_source_for_path(nested_bundle_skill) == "hub"
 
 
+def test_hub_staging_stale_bundle_stays_hidden(tmp_path: Path) -> None:
+    from raven.memory_engine.skill_local.registry import SkillRegistry
+
+    hub = tmp_path / "skills" / "hub"
+    stale_skill_md = hub / ".staging-abc" / "stale" / "old-skill" / "SKILL.md"
+    stale_skill_md.parent.mkdir(parents=True)
+    stale_skill_md.write_text("---\nname: old-skill\ndescription: x\n---\nbody\n")
+    registry = SkillRegistry(tmp_path)
+
+    assert [s.name for s in registry.list_all() if s.source == "hub"] == []
+    assert registry.resolve_source_for_path(stale_skill_md) is None
+
+
 @pytest.mark.asyncio
 async def test_install_treats_a_cache_dir_removed_during_the_probe_as_a_miss(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     dest = tmp_path / "foo@v1"
     dest.mkdir()
-    real_iterdir = Path.iterdir
+    real_read_text = Path.read_text
     removed: list[Path] = []
 
-    def _racy_iterdir(self: Path):
-        # Another installer drops the empty directory as it is being listed.
-        if self == dest and not removed:
+    def _racy_read_text(self: Path, *args, **kwargs):
+        # Another installer drops the empty directory as the stamp is read.
+        if self == dest / ".complete" and not removed:
             removed.append(self)
-            self.rmdir()
-        return real_iterdir(self)
+            dest.rmdir()
+        return real_read_text(self, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "iterdir", _racy_iterdir)
+    monkeypatch.setattr(Path, "read_text", _racy_read_text)
     bundle = _zip({"SKILL.md": "body"})
     transport = httpx.MockTransport(lambda request: httpx.Response(200, content=bundle))
     client = SkillHubClient("https://hub.example", cache_dir=tmp_path, client=httpx.AsyncClient(transport=transport))
 
     await client.install("foo", prefetched_meta={"slug": "foo", "version": "v1"})
 
-    assert removed == [dest]
+    assert removed == [dest / ".complete"]
     assert (dest / "SKILL.md").read_text() == "body"
 
 

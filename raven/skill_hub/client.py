@@ -34,12 +34,13 @@ from urllib.parse import quote, quote_plus, urlencode
 
 import httpx
 
+from raven.utils.paths import safe_path_segment
+
 logger = logging.getLogger(__name__)
 
 _DEFAULT_TIMEOUT_S = 2.0
 _CACHE_COMPLETE_MARKER = ".complete"
 _CACHE_COMPLETE_CONTENT = "complete\n"
-_CACHE_LEGACY_CONTENT = "legacy\n"
 _STAGING_PREFIX = ".staging-"
 _STAGING_STALE_AFTER_S = 24 * 60 * 60
 # A Windows sharing violation (an indexer still has a file open) clears if the
@@ -303,9 +304,10 @@ class SkillHubClient:
         """
         meta = prefetched_meta if prefetched_meta is not None else await self.get(skill_id)
         slug = meta.get("slug") or meta.get("skill_id") or skill_id
-        slug = str(slug).replace("/", "_")
-        version = str(meta.get("version") or "v0")
+        slug = safe_path_segment(str(slug))
+        version = safe_path_segment(str(meta.get("version") or "v0"))
         dest = self._cache_dir / f"{slug}@{version}"
+        self._require_cache_dest(dest)
         self._sweep_stale_staging()
         if not self._is_usable_cache_dir(dest):
             self._extract_into_cache(await self.download(skill_id), dest)
@@ -319,40 +321,20 @@ class SkillHubClient:
             "skill_md": meta.get("skill_md", ""),
         }
 
-    @classmethod
-    def _is_usable_cache_dir(cls, dest: Path) -> bool:
+    @staticmethod
+    def _is_usable_cache_dir(dest: Path) -> bool:
         """Whether an already-published directory can serve an install.
 
-        Only the ``complete`` stamp is written after this release extracts the
-        whole archive, so it is trusted as is. A ``legacy`` stamp, or no stamp
-        at all, comes from a pre-marker bundle whose completeness was inferred
-        from a readable ``SKILL.md`` alone; that check runs again on every use
-        instead of being trusted forever. It still cannot tell a fully
-        unpacked legacy bundle from one that crashed after writing
-        ``SKILL.md`` before the remaining entries, so such a partial directory
-        can keep serving as a cache hit until the version changes or the
-        directory is removed.
+        Only the ``complete`` stamp counts. A pre-marker directory, or one
+        stamped by a release that accepted a readable ``SKILL.md`` as proof,
+        may have crashed after writing that file (often the archive's first
+        entry) and before the scripts and assets, so it is a one-time miss:
+        the caller downloads the bundle again and replaces it.
         """
-        # Listing directly, with no ``is_dir`` check first: a concurrent
-        # install can remove an empty ``dest`` between the two calls.
         try:
-            if not any(dest.iterdir()):
-                return False
-        except (FileNotFoundError, NotADirectoryError):
-            return False
-        marker = dest / _CACHE_COMPLETE_MARKER
-        try:
-            stamp = marker.read_text(encoding="utf-8")
+            return (dest / _CACHE_COMPLETE_MARKER).read_text(encoding="utf-8") == _CACHE_COMPLETE_CONTENT
         except (OSError, UnicodeDecodeError):
-            stamp = None
-        if stamp == _CACHE_COMPLETE_CONTENT:
-            return True
-        if not cls._legacy_bundle_looks_complete(dest):
             return False
-        if stamp != _CACHE_LEGACY_CONTENT:
-            with contextlib.suppress(OSError):
-                marker.write_text(_CACHE_LEGACY_CONTENT, encoding="utf-8")
-        return True
 
     def _sweep_stale_staging(self) -> None:
         """Remove staging trees a crashed install left behind.
@@ -378,14 +360,6 @@ class SkillHubClient:
             except OSError:
                 continue
             shutil.rmtree(entry, ignore_errors=True)
-
-    @classmethod
-    def _legacy_bundle_looks_complete(cls, dest: Path) -> bool:
-        """Whether a pre-marker directory holds at least a readable SKILL.md."""
-        try:
-            return bool((cls._bundle_root(dest) / "SKILL.md").read_text(encoding="utf-8").strip())
-        except (OSError, UnicodeDecodeError):
-            return False
 
     @staticmethod
     def _rename_when_free(src: Path, dst: Path) -> None:
@@ -437,11 +411,28 @@ class SkillHubClient:
                 with contextlib.suppress(OSError):
                     refreshed.unlink(missing_ok=True)
 
+    def _require_cache_dest(self, dest: Path) -> None:
+        """Refuse a destination that resolves outside the Hub cache.
+
+        ``dest`` is built from hub-supplied ``slug`` and ``version``, and a
+        replacement moves whatever is already there aside and deletes it with
+        the staging tree. Containment is checked on the resolved path so a
+        symlink planted inside the cache cannot redirect that deletion.
+        """
+        try:
+            resolved = dest.resolve(strict=False)
+            cache = self._cache_dir.resolve(strict=False)
+        except (OSError, RuntimeError) as exc:
+            raise SkillHubError(f"unsafe skill cache path: {dest!r}") from exc
+        if not resolved.is_relative_to(cache):
+            raise SkillHubError(f"unsafe skill cache path: {dest!r}")
+
     def _extract_into_cache(self, zip_bytes: bytes, dest: Path) -> None:
         """Extract aside and rename into place, so a failed extraction never
         reaches ``dest``. The staging tree is marked complete before the
-        rename. An empty ``dest`` is replaced; a non-empty one without the
-        marker is replaced only if it does not validate as a legacy bundle."""
+        rename. A ``dest`` that another install completed is kept; anything
+        else in the way is moved aside and replaced."""
+        self._require_cache_dest(dest)
         self._cache_dir.mkdir(parents=True, exist_ok=True)
         # No "@" in the prefix: ``<slug>@<version>`` names are read as skills.
         # ignore_cleanup_errors: a Windows sharing violation while deleting the
@@ -459,8 +450,8 @@ class SkillHubClient:
             try:
                 self._rename_when_free(staging, dest)
             except OSError:
-                # A concurrent install got there first, or a non-empty legacy
-                # directory that failed validation is in the way.
+                # A concurrent install got there first, or an incomplete
+                # directory is in the way.
                 if self._is_usable_cache_dir(dest):
                     return
                 stale = Path(tmp) / "stale"
