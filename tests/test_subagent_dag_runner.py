@@ -18463,14 +18463,14 @@ async def test_write_node_status_times_out_on_held_lock_then_recovers(
     monkeypatch.setattr(instances_mod, "_registry", reg)
     monkeypatch.setattr(runner_mod, "_REGISTRY_WRITE_TIMEOUT_S", 0.15)
 
-    await reg._lock.acquire()
+    reg._state_lock.acquire()
     released = False
 
     def release() -> None:
         nonlocal released
         if not released:
             released = True
-            reg._lock.release()
+            reg._state_lock.release()
 
     warnings, stop = _capture_runner_warnings()
     try:

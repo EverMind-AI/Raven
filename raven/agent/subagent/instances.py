@@ -146,7 +146,6 @@ class InstanceRegistry:
 
     def __init__(self, path: Path | None = None) -> None:
         self._path = path or default_registry_path()
-        self._lock = asyncio.Lock()
         self._state_lock = threading.Lock()
         self._write_context = threading.local()
         self._records: dict[_Key, dict[str, Any]] | None = None
@@ -237,32 +236,31 @@ class InstanceRegistry:
                 except RuntimeError:
                     pass  # The loop may have closed after a pre-commit cancellation.
 
-        async with self._lock:
-            worker = asyncio.create_task(asyncio.to_thread(_run_txn))
-            try:
-                await asyncio.shield(worker)
-            except asyncio.CancelledError:
-                with gate:
-                    if not committing:
-                        cancelled = True
-                        raise
-                # The worker task can be cancelled independently of its thread.
-                # Wait for the thread's signal, not the cancelled task.
-                while True:
-                    try:
-                        return_value, error = await asyncio.shield(commit_done)
-                        break
-                    except asyncio.CancelledError:
-                        continue
-                if worker.cancelled():
+        worker = asyncio.create_task(asyncio.to_thread(_run_txn))
+        try:
+            await asyncio.shield(worker)
+        except asyncio.CancelledError:
+            with gate:
+                if not committing:
+                    cancelled = True
                     raise
-            else:
-                return_value, error = await asyncio.shield(commit_done)
-            if error is not None:
-                raise error
-            if lock_timeout is None and task is not None and task.cancelling() > cancelling_at_entry:
-                raise asyncio.CancelledError
-            return return_value
+            # The worker task can be cancelled independently of its thread.
+            # Wait for the thread's signal, not the cancelled task.
+            while True:
+                try:
+                    return_value, error = await asyncio.shield(commit_done)
+                    break
+                except asyncio.CancelledError:
+                    continue
+            if worker.cancelled():
+                raise
+        else:
+            return_value, error = await asyncio.shield(commit_done)
+        if error is not None:
+            raise error
+        if lock_timeout is None and task is not None and task.cancelling() > cancelling_at_entry:
+            raise asyncio.CancelledError
+        return return_value
 
     def _file_stamp(self) -> tuple[int, int] | None:
         """What the file looked like when we last read or wrote it."""
@@ -360,8 +358,7 @@ class InstanceRegistry:
                 rec = self._load().get(key)
                 return dict(rec) if rec is not None else None
 
-        async with self._lock:
-            rec = await asyncio.to_thread(_read)
+        rec = await asyncio.to_thread(_read)
         if not rec or rec.get("kind") != kind:
             return None
         return rec.get("agentId")
@@ -375,7 +372,7 @@ class InstanceRegistry:
     ) -> str:
         """Bind ``handle`` to ``agent_id`` unless it is bound to another id already; the id it is bound to after this.
 
-        One step under the registry's own lock, for a writer that must neither
+        One step in the registry's own transaction, for a writer that must neither
         replace a binding made meanwhile nor wait for the handle's lock: the
         pick-up of a run a stopped host left on a machine
         (``CliAgentBackend._bind_picked_up``, ``resume_remote._conclude``).
@@ -406,7 +403,7 @@ class InstanceRegistry:
     def _bind(
         self, records: dict[_Key, dict[str, Any]], key: _Key, agent_id: str, kind: str, *, strict: bool = False
     ) -> None:
-        """Write ``key``'s binding into ``records`` and to disk; the caller holds the lock and the transaction.
+        """Write ``key``'s binding into ``records`` and to disk; the caller holds the transaction and the state lock.
 
         A failed write keeps a non-strict mapping live in-process: a later
         successful flush carries it to disk, and the documented cost is that it

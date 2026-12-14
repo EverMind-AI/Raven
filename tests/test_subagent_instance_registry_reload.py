@@ -741,3 +741,21 @@ async def test_bind_if_absent_reports_a_failed_write_instead_of_a_binding(
         await registry.bind_if_absent("s1", "Raven-Research", "h", "id-1")
     monkeypatch.undo()
     assert await registry.lookup("s1", "Raven-Research", "h") is None
+
+
+def test_a_shared_registry_survives_a_second_event_loop(tmp_path: Path) -> None:
+    path = tmp_path / "reg.json"
+    registry = InstanceRegistry(path)
+
+    async def contend(suffix: str) -> None:
+        await asyncio.gather(
+            registry.upsert_spawn("s1", "agent", f"a-{suffix}", "running"),
+            registry.lookup("s1", "agent", f"a-{suffix}"),
+            registry.upsert_spawn("s1", "agent", f"b-{suffix}", "idle"),
+        )
+
+    asyncio.run(contend("one"))
+    asyncio.run(contend("two"))
+
+    rows = {row["handle"] for row in InstanceRegistry(path).list_instances("s1")}
+    assert rows == {"a-one", "b-one", "a-two", "b-two"}

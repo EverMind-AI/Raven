@@ -7,7 +7,7 @@ from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from loguru import logger
 
@@ -202,14 +202,17 @@ async def _write_spawn_status(
         )
 
 
+_SpawnRowSettle = Literal["restored", "conflict", "failed"]
+
+
 async def _settle_cancelled_spawn_status(
     session_key: str | None,
     agent: str,
     handle: str,
     prior: dict[str, Any] | None,
     after: dict[str, Any] | None,
-) -> bool:
-    """Put a spawn's entry back as it was before ``running``; whether it is back.
+) -> _SpawnRowSettle:
+    """Put a spawn's entry back as it was before ``running``; how it settled.
 
     ``prior`` is the entry snapshot taken before the ``running`` write (``None``:
     the spawn created it, so it is removed), and ``after`` is the entry that
@@ -217,10 +220,14 @@ async def _settle_cancelled_spawn_status(
     change is not overwritten. Runs while the task is being cancelled: shielded
     and retried with backoff, so a file lock another process holds briefly cannot
     leave the ``running`` row behind. A compare-and-swap mismatch is not retried:
-    the row changed under the snapshot, so the retry would fail the same way.
+    the row changed under the snapshot, so the retry would fail the same way and
+    the other writer owns the row.
+
+    Returns ``restored`` when the prior entry is back, ``conflict`` when another
+    writer changed the row, and ``failed`` when the restore did not settle.
     """
     if not session_key:
-        return True
+        return "restored"
     for attempt in range(4):
         with bounded_write_lock(_REGISTRY_WRITE_TIMEOUT_S):
             write = asyncio.ensure_future(
@@ -241,21 +248,21 @@ async def _settle_cancelled_spawn_status(
         if failure is None and not write.cancelled():
             failure = write.exception()
         if failure is None and not write.cancelled():
-            return True
+            return "restored"
         if isinstance(failure, RegistryConflictError):
-            return False
+            return "conflict"
         if attempt == 3:
             logger.opt(exception=failure).warning(
                 "Could not clear the running row of cancelled spawn {}/{!r}", agent, handle
             )
-            return False
+            return "failed"
         sleeper = asyncio.ensure_future(asyncio.sleep(0.25 * (attempt + 1)))
         while not sleeper.done():
             try:
                 await asyncio.shield(sleeper)
             except asyncio.CancelledError:
                 continue
-    return False
+    return "failed"
 
 
 def _mark_outcome(outcome: str) -> None:
@@ -2028,7 +2035,7 @@ class SubagentManager:
         # the same instance a direct chat talks to, and watching it there is
         # the same question.
         cancelled = False
-        row_restored = False
+        skip_cancelled_row = False
         left = False
         # Whether the outcome reached the conversation: only an announce the
         # draining scheduler refused says no -- of a reply, or of a failure
@@ -2078,14 +2085,27 @@ class SubagentManager:
                     # written earlier re-labelled an instance mid-answer with a
                     # turn it had not started (2026-09-08).
                     if session_key:
+                        read = asyncio.ensure_future(
+                            asyncio.to_thread(get_registry().spawn_entry, session_key, agent, handle)
+                        )
                         try:
-                            prior_entry = await asyncio.to_thread(
-                                get_registry().spawn_entry, session_key, agent, handle
-                            )
+                            prior_entry = await asyncio.shield(read)
                         except asyncio.CancelledError:
-                            # Nothing was written yet: there is no ``running`` row
-                            # to clear, and no ``cancelled`` one to claim either.
-                            row_restored = True
+                            while not read.done():
+                                try:
+                                    await asyncio.shield(read)
+                                except asyncio.CancelledError:
+                                    continue
+                                except Exception:  # noqa: BLE001 - cancellation wins
+                                    break
+                            no_row = (
+                                read.done()
+                                and not read.cancelled()
+                                and read.exception() is None
+                                and read.result() is None
+                            )
+                            if no_row:
+                                skip_cancelled_row = True
                             raise
                     else:
                         prior_entry = None
@@ -2097,9 +2117,10 @@ class SubagentManager:
                         # the row should still be the prior snapshot, and a
                         # writer that changed it since then owns it.
                         after_entry = after_receipt[0] if after_receipt else prior_entry
-                        row_restored = await _settle_cancelled_spawn_status(
+                        settled = await _settle_cancelled_spawn_status(
                             session_key, agent, handle, prior_entry, after_entry
                         )
+                        skip_cancelled_row = settled in ("restored", "conflict")
                         raise
                     self._emit_status(
                         origin, task_id, task_summary, "running", call_id=call_id, started_at=int(time.time() * 1000)
@@ -2199,7 +2220,7 @@ class SubagentManager:
                         "Subagent [{}] stays running on its machine; picked up when this computer starts again", task_id
                     )
                     raise
-                if not row_restored:
+                if not skip_cancelled_row:
                     await _write_spawn_status(session_key, agent, handle, "cancelled")
                 self._emit_status(
                     origin, task_id, task_summary, "cancelled", call_id=call_id, ended_at=int(time.time() * 1000)
