@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from typing import Any, Iterable
-from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
+from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 from raven.security.redact import REPLACEMENT, redact
 from raven.security.trust import unwrap_untrusted
@@ -20,18 +21,151 @@ _URL_RE = re.compile(
     re.IGNORECASE,
 )
 _TRAIL = ".,;:!?`*"
-# Reader actions are matched on the tool's own action tokens, case-insensitively:
-# the server name is operator-chosen (aliases, case, underscores) and cannot identify the tool.
+_READER_QUALIFIERS = (
+    "actor",
+    "actors",
+    "article",
+    "articles",
+    "board",
+    "build",
+    "chunk",
+    "chunks",
+    "content",
+    "contents",
+    "conversation",
+    "conversations",
+    "current",
+    "data",
+    "deploy",
+    "deployment",
+    "design",
+    "detail",
+    "details",
+    "doc",
+    "docs",
+    "document",
+    "documents",
+    "documentation",
+    "file",
+    "files",
+    "figma",
+    "full",
+    "html",
+    "id",
+    "ids",
+    "image",
+    "images",
+    "info",
+    "item",
+    "items",
+    "issue",
+    "issues",
+    "library",
+    "log",
+    "logs",
+    "order",
+    "page",
+    "pages",
+    "paper",
+    "papers",
+    "pdf",
+    "schema",
+    "service",
+    "structure",
+    "text",
+    "time",
+    "url",
+    "urls",
+    "wiki",
+)
+_SEARCH_QUALIFIERS = (
+    "actor",
+    "actors",
+    "archive",
+    "arxiv",
+    "article",
+    "articles",
+    "book",
+    "books",
+    "chunk",
+    "chunks",
+    "cloudflare",
+    "code",
+    "contact",
+    "contacts",
+    "conversation",
+    "conversations",
+    "crossref",
+    "dataset",
+    "datasets",
+    "doc",
+    "docs",
+    "document",
+    "documents",
+    "documentation",
+    "entry",
+    "entries",
+    "exa",
+    "fetch",
+    "image",
+    "images",
+    "issue",
+    "issues",
+    "item",
+    "items",
+    "link",
+    "links",
+    "news",
+    "openalex",
+    "page",
+    "pages",
+    "paper",
+    "papers",
+    "project",
+    "projects",
+    "pubmed",
+    "record",
+    "records",
+    "reference",
+    "references",
+    "repo",
+    "repos",
+    "repositories",
+    "repository",
+    "result",
+    "results",
+    "sample",
+    "samples",
+    "scholar",
+    "search",
+    "searches",
+    "site",
+    "sites",
+    "source",
+    "sources",
+    "task",
+    "tasks",
+    "url",
+    "urls",
+    "vercel",
+    "web",
+)
+# Action tokens are dash-normalized and matched as an action phrase at the end
+# of the tool's action part, so the server alias's tokens do not decide the tool
+# and catalog names such as ``tavily-search`` and ``web_search_exa`` match.
 _READERS = re.compile(
-    r"(?:^|_)(?:scrape|fetch|read|get|markdown|markitdown|scrapling|crawl|download|extract)(?:$|_)",
+    r"(?:^|_)(?:scrap(?:e|es|ed|ing)|fetch(?:es|ed|ing)?|read(?:s|ing)?|get(?:s)?"
+    r"|markdown|markitdown|scrapling|crawl(?:s|ed|ing)?|download(?:s|ed|ing)?|extract(?:s|ed|ing)?)"
+    r"(?:_(?:"
+    + "|".join(_READER_QUALIFIERS)
+    + r"))*(?:_[0-9a-f]{12})?$",
     re.IGNORECASE,
 )
 _SEARCH_ACTION = re.compile(
-    r"(?:^|_)(?:search|find|query|discover)"
-    r"(?:_(?:papers?|results?|items?|docs?|documents?|web|pages?|sites?|articles?|sources?"
-    r"|references?|urls?|links?|entries?|records?|datasets?|code|repos?|repositories|news"
-    r"|images?|books?|arxiv|pubmed|scholar|crossref|openalex))*"
-    r"(?:_[0-9a-f]{12})?$",
+    r"(?:^|_)(?:search(?:es|ed|ing)?|find(?:s|ing)?|query(?:ing)?|discover(?:s|ed|ing)?)"
+    r"(?:_(?:"
+    + "|".join(_SEARCH_QUALIFIERS)
+    + r"))*(?:_[0-9a-f]{12})?$",
     re.IGNORECASE,
 )
 # A real failure, not a page that merely starts with the word "Error".
@@ -76,7 +210,9 @@ _SIGNED_QUERY_KEYS = frozenset(
     }
 )
 _SIGNED_URL_PREFIXES = ("x-amz-", "x-goog-", "x-oss-", "x-cos-", "x-obs-")
-_SENSITIVE_KEY_TOKENS = ("token", "secret", "password", "passwd", "apikey", "api_key", "api-key", "auth", "signature")
+_SENSITIVE_KEY_RE = re.compile(
+    r"(?:^|[^a-z0-9])(?:token|secret|password|passwd|api[_-]?key|auth|signature)(?:$|[^a-z0-9])"
+)
 _BEARER_VALUE_RE = re.compile(r"\bbearer\s+\S+", re.IGNORECASE)
 
 
@@ -110,28 +246,76 @@ def _is_error(msg: dict[str, Any], text: str) -> bool:
 
 def _is_sensitive_param(key: str, value: str) -> bool:
     norm = unquote(key).strip().lower()
-    if norm in _SENSITIVE_QUERY_KEYS or norm.startswith(_SIGNED_URL_PREFIXES):
-        return True
-    if any(token in norm for token in _SENSITIVE_KEY_TOKENS):
+    if (
+        norm in _SENSITIVE_QUERY_KEYS
+        or norm in _SIGNED_QUERY_KEYS
+        or norm.startswith(_SIGNED_URL_PREFIXES)
+        or _SENSITIVE_KEY_RE.search(norm)
+    ):
         return True
     decoded = unquote(value)
+    if decoded.startswith(("http://", "https://", "//")) or "://" in decoded:
+        return False
     return bool(_BEARER_VALUE_RE.search(decoded)) or redact(decoded) != decoded
 
 
-def _sanitize_query_param(value: str) -> str | None:
+def _sanitize_query_param(value: str) -> tuple[str, bool] | None:
     decoded = unquote(value)
     lower = decoded.lower()
     if lower.startswith(("http://", "https://")):
-        return _sanitize_url(decoded) or None
+        sanitized = _sanitize_url(decoded)
+        if not sanitized:
+            return None
+        if sanitized == decoded:
+            return value, False
+        return quote(sanitized, safe=""), True
     if decoded.startswith("//"):
         sanitized = _sanitize_url(f"https:{decoded}")
-        return sanitized.removeprefix("https:") if sanitized else None
+        if not sanitized:
+            return None
+        sanitized = sanitized.removeprefix("https:")
+        if sanitized == decoded:
+            return value, False
+        return quote(sanitized, safe=""), True
     if "://" in decoded:
         return None
     authority = decoded.split("/", 1)[0]
     if "@" in authority and ":" in authority.split("@", 1)[0]:
         return None
-    return value
+    return value, False
+
+
+def _sanitize_query_string(query: str) -> str:
+    if not query:
+        return ""
+    kept: list[str] = []
+    for part in query.split("&"):
+        if not part:
+            continue
+        raw_key, sep, raw_value = part.partition("=")
+        if _is_sensitive_param(raw_key, raw_value if sep else ""):
+            continue
+        if not sep:
+            kept.append(part)
+            continue
+        sanitized = _sanitize_query_param(raw_value)
+        if sanitized is None:
+            continue
+        new_value, changed = sanitized
+        kept.append(f"{raw_key}={new_value}" if changed else part)
+    return "&".join(kept)
+
+
+def _sanitize_fragment(fragment: str) -> str:
+    if not fragment:
+        return ""
+    if _BEARER_VALUE_RE.search(unquote(fragment)):
+        return ""
+    for part in fragment.split("&"):
+        raw_key, sep, raw_value = part.partition("=")
+        if _is_sensitive_param(raw_key, raw_value if sep else ""):
+            return ""
+    return fragment
 
 
 def _sanitize_url(raw: str) -> str:
@@ -148,25 +332,9 @@ def _sanitize_url(raw: str) -> str:
     if ":" in host and not host.startswith("["):
         host = f"[{host}]"
     netloc = f"{host}:{port}" if port is not None else host
-    query = ""
-    if parts.query:
-        pairs = parse_qsl(parts.query, keep_blank_values=True)
-        signed = any(
-            unquote(k).strip().lower() in _SIGNED_QUERY_KEYS
-            or unquote(k).strip().lower().startswith(_SIGNED_URL_PREFIXES)
-            for k, _ in pairs
-        )
-        if not signed:
-            kept: list[tuple[str, str]] = []
-            for k, v in pairs:
-                if _is_sensitive_param(k, v):
-                    continue
-                sanitized_value = _sanitize_query_param(v)
-                if sanitized_value is None:
-                    continue
-                kept.append((k, sanitized_value))
-            query = urlencode(kept, doseq=True)
-    return urlunsplit((parts.scheme, netloc, parts.path, query, ""))
+    query = _sanitize_query_string(parts.query)
+    fragment = _sanitize_fragment(parts.fragment)
+    return urlunsplit((parts.scheme, netloc, parts.path, query, fragment))
 
 
 def _sanitize_query(text: str) -> str:
@@ -216,17 +384,23 @@ def _query_text(args: dict[str, Any]) -> str:
     return ""
 
 
-def _is_reader_tool(name: str) -> bool:
+def _tool_action(name: str) -> str:
     lower = name.lower()
-    return lower.startswith("mcp_") and bool(_READERS.search(lower[4:]))
+    if not lower.startswith("mcp_"):
+        return ""
+    rest = lower[4:].replace("-", "_")
+    if "_" not in rest:
+        return rest
+    return rest.split("_", 1)[1]
+
+
+def _is_reader_tool(name: str) -> bool:
+    action = _tool_action(name)
+    return bool(_READERS.search(action)) and not bool(_SEARCH_ACTION.search(action))
 
 
 def _is_search_tool(name: str) -> bool:
-    lower = name.lower()
-    if not lower.startswith("mcp_"):
-        return False
-    rest = lower[4:]
-    return not _READERS.search(rest) and bool(_SEARCH_ACTION.search(rest))
+    return bool(_SEARCH_ACTION.search(_tool_action(name)))
 
 
 def harvest_mcp_rows(messages: Iterable[dict[str, Any]], done: set[str]) -> list[dict[str, Any]]:
@@ -255,8 +429,20 @@ def harvest_mcp_rows(messages: Iterable[dict[str, Any]], done: set[str]) -> list
         target = call_args.get("url")
         urls = _urls(content)
         sanitized_target = _sanitize_url(target) if isinstance(target, str) else ""
-        if sanitized_target and _is_reader_tool(name):
+        if _is_search_tool(name):
+            rows.append(
+                {
+                    "ts": time.time(),
+                    "op": "search",
+                    "source": "mcp",
+                    "query": _query_text(call_args),
+                    "urls": urls,
+                    **({"zero_hit": True} if not urls else {}),
+                }
+            )
+        elif sanitized_target and _is_reader_tool(name):
             row: dict[str, Any] = {
+                "ts": time.time(),
                 "op": "fetch",
                 "url": sanitized_target,
                 "ok": True,
@@ -266,16 +452,6 @@ def harvest_mcp_rows(messages: Iterable[dict[str, Any]], done: set[str]) -> list
             if urls:
                 row["urls"] = urls
             rows.append(row)
-        elif _is_search_tool(name):
-            rows.append(
-                {
-                    "op": "search",
-                    "source": "mcp",
-                    "query": _query_text(call_args),
-                    "urls": urls,
-                    **({"zero_hit": True} if not urls else {}),
-                }
-            )
         elif urls:
-            rows.append({"op": "other", "source": "mcp", "urls": urls})
+            rows.append({"ts": time.time(), "op": "other", "source": "mcp", "urls": urls})
     return rows

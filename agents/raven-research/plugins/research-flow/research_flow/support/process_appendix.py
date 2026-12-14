@@ -945,7 +945,7 @@ def build_trail(
     for m in _URL_RE.finditer(text):
         raw = m.group(0)
         u = _clean(raw)
-        if raw.rstrip("`*").endswith("...") or text[m.end() :].startswith("\u2026"):
+        if raw.rstrip("`*,;:!?").endswith("...") or text[m.end() :].startswith("\u2026"):
             ellipsis_cited[u] = True
         if u not in raw_cited:
             raw_cited.append(u)

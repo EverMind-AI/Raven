@@ -1520,6 +1520,26 @@ def test_long_ellipsis_path_requires_a_segment_boundary(op, path, slash, ellipsi
     assert bool(trail.cited_not_opened) == (sibling or op == "search")
 
 
+@pytest.mark.parametrize("op", ["search", "fetch"])
+@pytest.mark.parametrize("punct", [",", ";", ":", "!", "?"])
+def test_ascii_ellipsis_followed_by_punctuation_keeps_segment_boundary(op, punct):
+    opened = "https://example.org/research/42"
+    rows = [{"op": "search", "urls": [opened]}] if op == "search" else [{"op": "fetch", "url": opened, "ok": True}]
+    trail = build_trail(rows, f"See https://example.org/research...{punct}")
+
+    assert trail.cited_never_surfaced == []
+    assert trail.cited_not_opened == (["https://example.org/research"] if op == "search" else [])
+
+    sibling = "https://example.org/researching/42"
+    sibling_rows = (
+        [{"op": "search", "urls": [sibling]}] if op == "search" else [{"op": "fetch", "url": sibling, "ok": True}]
+    )
+    bad = build_trail(sibling_rows, f"See https://example.org/research...{punct}")
+
+    assert bad.cited_never_surfaced == ["https://example.org/research"]
+    assert bad.cited_not_opened == ["https://example.org/research"]
+
+
 def test_ellipsis_truncated_trailing_slash_does_not_match_sibling_prefix():
     rows = [
         {
