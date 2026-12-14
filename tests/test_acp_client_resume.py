@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
 from typing import Any
 
@@ -314,6 +315,36 @@ async def test_an_awaited_answer_that_times_out_cancels_its_session(pipe, monkey
         )
     assert endpoint.written == [{"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "s1"}}]
     assert client.take_unsettled_cancel("s1") is True
+
+
+async def test_a_timed_out_awaited_answer_retrieves_the_failure_its_cancel_raised(pipe, monkeypatch):
+    endpoint, client = pipe
+    monkeypatch.setattr(client_mod, "_CANCEL_SETTLE_S", 0.05)
+    write = endpoint.write
+
+    async def stalled_cancel(data: bytes) -> None:
+        await write(data)
+        if json.loads(data)["method"] == "session/cancel":
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(endpoint, "write", stalled_cancel)
+    loop = asyncio.get_running_loop()
+    previous_handler = loop.get_exception_handler()
+    unretrieved: list[str] = []
+    loop.set_exception_handler(lambda _loop, context: unretrieved.append(str(context.get("message", ""))))
+    try:
+        with pytest.raises(AcpTimeoutError, match="session/prompt timed out"):
+            await asyncio.wait_for(
+                client.await_response(7, method="session/prompt", session="s1", timeout=0.05, cancel_session="s1"),
+                timeout=1,
+            )
+        gc.collect()
+    finally:
+        loop.set_exception_handler(previous_handler)
+
+    assert client.closed
+    assert client.take_unsettled_cancel("s1") is True
+    assert [message for message in unretrieved if "never retrieved" in message] == []
 
 
 async def test_cancelling_an_awaited_answer_cancels_its_session(pipe, monkeypatch):

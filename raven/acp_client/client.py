@@ -1053,6 +1053,8 @@ class AcpClient:
                 await self._cancel_turn(cancel_session, future)
             raise
         finally:
+            if future.done() and not future.cancelled():
+                future.exception()
             self._pending.pop(request_id, None)
             self._request_sessions.pop(request_id, None)
             self._request_methods.pop(request_id, None)

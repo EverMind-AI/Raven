@@ -1491,8 +1491,9 @@ class AcpConnectionPool:
         hands a connection out, so a connection being reused is never closed
         underneath its caller. Only the running loop's connections are
         considered: another loop's are that loop's to close. Every selected
-        connection is closed even when one close fails; the first failure is
-        raised afterwards.
+        connection is closed even when one close fails; afterwards the first
+        failure is raised, except that a non-``Exception`` ``BaseException``
+        takes priority over any ordinary exception.
         """
         budget = self._idle_budget() if budget is None else budget
         if budget is None:
