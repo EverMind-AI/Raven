@@ -390,52 +390,56 @@ fn rail(state: &State) -> El {
         .child(search)
         .child(panels)
         .child(list)
-        .child(button(
-            "trajectory",
-            "Trajectory",
-            false,
-            true,
-            State::open_trajectory,
-        ))
-        .child(button(
-            "agents",
-            "Agents",
-            false,
-            true,
-            State::open_extagents,
-        ))
-        .child(button(
-            "subagents",
-            "Subagents",
-            false,
-            true,
-            State::open_subagents,
-        ))
-        .child(button(
-            "knowledge",
-            "Knowledge",
-            false,
-            true,
-            State::open_knowledge,
-        ))
-        .child(button("memory", "Memory", false, true, State::open_memory))
-        .child(button("dag", "DAG", false, true, State::open_dag))
-        .child(button("tasks", "Tasks", false, true, State::open_tasks))
-        .child(button(
-            "workspace",
-            "Workspace",
-            false,
-            true,
-            State::open_workspace,
-        ))
-        .child(button("skills", "Skills", false, true, State::open_skills))
-        .child(button(
-            "settings",
-            "Settings",
-            false,
-            true,
-            State::open_settings,
-        ))
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .child(
+                    button(
+                        "trajectory",
+                        "Trajectory",
+                        false,
+                        true,
+                        State::open_trajectory,
+                    )
+                    .grow(1.0),
+                )
+                .child(button("agents", "Agents", false, true, State::open_extagents).grow(1.0)),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .child(
+                    button("subagents", "Subagents", false, true, State::open_subagents).grow(1.0),
+                )
+                .child(
+                    button("knowledge", "Knowledge", false, true, State::open_knowledge).grow(1.0),
+                ),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .child(button("memory", "Memory", false, true, State::open_memory).grow(1.0))
+                .child(button("dag", "DAG", false, true, State::open_dag).grow(1.0)),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .child(button("tasks", "Tasks", false, true, State::open_tasks).grow(1.0))
+                .child(
+                    button("workspace", "Workspace", false, true, State::open_workspace).grow(1.0),
+                ),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .child(button("skills", "Skills", false, true, State::open_skills).grow(1.0))
+                .child(button("settings", "Settings", false, true, State::open_settings).grow(1.0)),
+        )
         .child(
             row()
                 .h(25.0)
@@ -759,6 +763,7 @@ pub fn build(state: &State, _: &mut Cx<State>) -> El {
             SettingsTab::Archive => archive_page(state),
             SettingsTab::Model => settings(state),
             SettingsTab::Providers => providers_page(state),
+            SettingsTab::ImportExport => import_export_page(state),
             SettingsTab::About => about_page(state),
         };
     }
@@ -1184,6 +1189,13 @@ fn settings_header(state: &State) -> El {
                     tab == SettingsTab::Archive,
                     true,
                     State::show_archive,
+                ))
+                .child(button(
+                    "settings-import-export-tab",
+                    "Import/Export",
+                    tab == SettingsTab::ImportExport,
+                    true,
+                    State::show_import_export,
                 ))
                 .child(button(
                     "settings-about-tab",
@@ -1857,6 +1869,251 @@ fn archive_page(state: &State) -> El {
         panel = panel.child(label(status.as_str(), 12.5, 500.0, MUTED));
     }
     panel
+}
+
+fn import_export_page(state: &State) -> El {
+    let mut panel = col()
+        .key("settings-import-export-page")
+        .w_full()
+        .h_full()
+        .padding(28.0)
+        .gap(14.0)
+        .fill(color(BASE));
+    panel = panel.child(settings_header(state));
+    if let Some(error) = &state.error {
+        panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
+    }
+
+    let mut body = col()
+        .key("import-export-body")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(14.0)
+        .scroll(ScrollSpec::default());
+
+    body = body.child(label("Export", 15.0, 600.0, MUTED));
+    let selected = state
+        .selected
+        .as_ref()
+        .map_or("No session selected", Session::label);
+    let mut export = col()
+        .w_full()
+        .padding(14.0)
+        .gap(8.0)
+        .radius(10.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .child(
+            label(
+                "Save the open session as a Markdown transcript.",
+                13.0,
+                500.0,
+                TEXT,
+            )
+            .wrap_anywhere(),
+        )
+        .child(label(selected, 12.5, 500.0, MUTED).truncate())
+        .child(row().w_full().gap(8.0).child(button(
+            "session-export-run",
+            "Export session",
+            true,
+            state.selected.is_some() && !state.entries.is_empty() && !state.export_busy,
+            State::export_session,
+        )));
+    if state.export_busy {
+        export = export.child(label("Exporting session...", 12.5, 500.0, MUTED));
+    } else if let Some(path) = &state.export_path {
+        export =
+            export.child(label(format!("Saved to {path}"), 12.5, 500.0, MUTED).wrap_anywhere());
+    } else if let Some(reason) = &state.export_reason {
+        export = export.child(label(reason.as_str(), 12.5, 500.0, ERROR).wrap_anywhere());
+    } else if state.selected.is_some() && state.entries.is_empty() {
+        export = export.child(label(
+            "Send a message before exporting this session.",
+            12.5,
+            500.0,
+            MUTED,
+        ));
+    }
+    body = body.child(export);
+
+    body = body.child(label("Import", 15.0, 600.0, MUTED));
+    let running = state
+        .import_status
+        .as_ref()
+        .is_some_and(|status| status.running);
+    let mut import = col()
+        .w_full()
+        .padding(14.0)
+        .gap(10.0)
+        .radius(10.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE));
+
+    let mut actions = row().w_full().gap(8.0).child(button(
+        "import-refresh",
+        "Refresh",
+        false,
+        !state.import_busy,
+        State::refresh_import,
+    ));
+    actions = if running {
+        actions.child(button(
+            "import-stop",
+            "Stop",
+            false,
+            !state.import_stopping && !state.import_busy,
+            State::stop_import,
+        ))
+    } else {
+        actions.child(button(
+            "import-run",
+            "Start import",
+            true,
+            !state.import_busy && !state.import_selected.is_empty(),
+            State::run_import,
+        ))
+    };
+    import = import.child(actions);
+
+    import = import.child(
+        row()
+            .w_full()
+            .center_y()
+            .gap(8.0)
+            .child(label("Tier", 12.5, 600.0, MUTED))
+            .child(button(
+                "import-tier-memory",
+                "Memory files",
+                state.import_tier == "memory_files",
+                true,
+                |s: &mut State| s.set_import_tier("memory_files"),
+            ))
+            .child(button(
+                "import-tier-full",
+                "Full",
+                state.import_tier == "full",
+                true,
+                |s: &mut State| s.set_import_tier("full"),
+            )),
+    );
+
+    match &state.import_scan {
+        None => {
+            import = import.child(label(
+                if state.import_busy {
+                    "Scanning import sources..."
+                } else {
+                    "Import sources have not been scanned."
+                },
+                12.5,
+                500.0,
+                MUTED,
+            ));
+        }
+        Some(scan) => {
+            if !scan.ready {
+                import = import.child(
+                    label(
+                        format!("Import is not ready: {}", scan.reason),
+                        12.5,
+                        500.0,
+                        ERROR,
+                    )
+                    .wrap_anywhere(),
+                );
+            }
+            if scan.platforms.is_empty() {
+                import = import.child(label(
+                    "No other agent platforms were found on this machine.",
+                    12.5,
+                    500.0,
+                    MUTED,
+                ));
+            } else {
+                let mut list = col().w_full().gap(6.0);
+                for entry in &scan.platforms {
+                    let name = entry.platform.clone();
+                    let selected = state
+                        .import_selected
+                        .iter()
+                        .any(|platform| platform == &entry.platform);
+                    let counts = format!(
+                        "{} conversations, {} memory files, {} skills, {}",
+                        entry.conversations,
+                        entry.memory_files,
+                        entry.skills,
+                        file_size(entry.estimated_size)
+                    );
+                    let mut row_el = row()
+                        .w_full()
+                        .center_y()
+                        .gap(10.0)
+                        .px(10.0)
+                        .py(8.0)
+                        .radius(8.0)
+                        .fill(color(BASE))
+                        .border_sides([1.0; 4], color(RULE))
+                        .child(
+                            col()
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .gap(2.0)
+                                .child(label(entry.platform.clone(), 13.0, 600.0, TEXT))
+                                .child(label(counts, 11.5, 450.0, MUTED).truncate()),
+                        );
+                    row_el = row_el.child(button(
+                        &format!("import-platform-{name}"),
+                        if selected { "Selected" } else { "Add" },
+                        selected,
+                        entry.scannable && !running && !state.import_busy,
+                        move |s: &mut State| s.toggle_import_platform(&name),
+                    ));
+                    list = list.child(row_el);
+                }
+                import = import.child(list);
+            }
+        }
+    }
+
+    if let Some(status) = &state.import_status {
+        let summary = if status.total > 0 {
+            format!(
+                "{} of {} sources, {} failed",
+                status.submitted, status.total, status.failed
+            )
+        } else {
+            "No sources queued.".into()
+        };
+        import = import.child(label(
+            if status.running {
+                format!("Import running: {summary}")
+            } else {
+                format!("Last import: {summary}")
+            },
+            12.5,
+            500.0,
+            if status.running { TEXT } else { MUTED },
+        ));
+        for (platform, counts) in &status.by_platform {
+            import = import.child(label(
+                format!(
+                    "{platform}: {} of {}, {} failed",
+                    counts.submitted, counts.total, counts.failed
+                ),
+                11.5,
+                450.0,
+                MUTED,
+            ));
+        }
+    }
+
+    if let Some(notice) = &state.import_notice {
+        import = import.child(label(notice.as_str(), 12.5, 500.0, MUTED).wrap_anywhere());
+    }
+    body = body.child(import);
+    panel.child(body)
 }
 
 fn about_page(state: &State) -> El {
