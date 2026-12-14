@@ -1453,9 +1453,16 @@ class TurnPathMixin:
                     **call_kwargs,
                 )
 
+        def _visible_text(response: LLMResponse) -> str:
+            # A looped stream stops with its unclosed inline thought still in
+            # content; that is dropped thought, not a wrap-up to deliver.
+            if response.finish_reason == "error" or looped(response):
+                return ""
+            return self._strip_think(response.content) or ""
+
         async def _call_with_length_retry(rows: list[dict], *, stream: bool) -> tuple[LLMResponse, str]:
             response = await _invoke(rows, effort_kwargs, stream=stream)
-            text = (self._strip_think(response.content) or "") if response.finish_reason != "error" else ""
+            text = _visible_text(response)
             # A context-window cut is not the output ceiling: less thinking
             # cannot make the prompt fit, so that re-ask only bills it again.
             if not text and response.finish_reason == "length" and response.truncation_reason != "context_window":
@@ -1470,7 +1477,7 @@ class TurnPathMixin:
                     # The first attempt's reasoning was already shown; a second
                     # copy of it would read as the model thinking twice.
                     response = await _invoke(rows, retry_kwargs, stream=stream, stream_reasoning=False)
-                    text = (self._strip_think(response.content) or "") if response.finish_reason != "error" else ""
+                    text = _visible_text(response)
             return response, text
 
         if synthesis_policy is not None:
@@ -3300,7 +3307,9 @@ class TurnPathMixin:
                         break
                 prev_had_tool_calls = True
             else:
-                clean = self._strip_think(response.content)
+                # A looped stream leaves its unclosed inline thought in content;
+                # that is dropped thought, not a reply to deliver or persist.
+                clean = None if looped(response) else self._strip_think(response.content)
                 # Don't persist error responses to session history — they can
                 # poison the context and cause permanent 400 loops.
                 if response.finish_reason == "error":
@@ -3378,8 +3387,9 @@ class TurnPathMixin:
                     # the reply an uncut stream would have given: it is read as that one -- the
                     # thinking-only moves, then the failure -- rather than as an answer with no text.
                     so_far = "".join(recovery.parts)
+                    tail = "" if looped(response) else (response.content or "")
                     joins = leaves_think_block_open(so_far) or clean
-                    whole = (so_far + (response.content or "")) if joins else so_far
+                    whole = (so_far + tail) if joins else so_far
                     if not self._strip_think(whole):
                         response = replace(response, content=whole)
                         clean = None
@@ -3699,7 +3709,11 @@ class TurnPathMixin:
                     so_far = "".join(recovery.parts)
                     in_a_thought = leaves_think_block_open(so_far)
                     own_marker = own_marker and not in_a_thought
-                    adds = (response.content or "") if (in_a_thought or clean) and not own_marker else ""
+                    adds = (
+                        (response.content or "")
+                        if not looped(response) and (in_a_thought or clean) and not own_marker
+                        else ""
+                    )
                     clean = self._strip_think(so_far + adds) or ""
                 # The reply the turn ends on is read for silence once it is whole: a cut is
                 # continued rather than judged on its fragment, so after one -- or when one can
