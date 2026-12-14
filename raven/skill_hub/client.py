@@ -22,6 +22,7 @@ import contextlib
 import io
 import logging
 import os
+import shutil
 import stat
 import tempfile
 import time
@@ -37,6 +38,10 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_TIMEOUT_S = 2.0
 _CACHE_COMPLETE_MARKER = ".complete"
+_CACHE_COMPLETE_CONTENT = "complete\n"
+_CACHE_LEGACY_CONTENT = "legacy\n"
+_STAGING_PREFIX = ".staging-"
+_STAGING_STALE_AFTER_S = 24 * 60 * 60
 # A Windows sharing violation (an indexer still has a file open) clears if the
 # rename is retried. Two waits, then a last attempt. Other errors are not retried.
 _PUBLISH_RENAME_ATTEMPTS = 3
@@ -301,6 +306,7 @@ class SkillHubClient:
         slug = str(slug).replace("/", "_")
         version = str(meta.get("version") or "v0")
         dest = self._cache_dir / f"{slug}@{version}"
+        self._sweep_stale_staging()
         if not self._is_usable_cache_dir(dest):
             self._extract_into_cache(await self.download(skill_id), dest)
         root = self._bundle_root(dest)
@@ -315,6 +321,18 @@ class SkillHubClient:
 
     @classmethod
     def _is_usable_cache_dir(cls, dest: Path) -> bool:
+        """Whether an already-published directory can serve an install.
+
+        Only ``complete`` was written after this release extracted the whole
+        archive, so it is trusted as is. A ``legacy`` stamp, or no stamp at
+        all, comes from a pre-marker bundle whose completeness was inferred
+        from a readable ``SKILL.md`` alone; that check runs again on every use
+        instead of being trusted forever. It still cannot tell a fully
+        unpacked legacy bundle from one that crashed after writing
+        ``SKILL.md`` before the remaining entries, so such a partial directory
+        can keep serving as a cache hit until the version changes or the
+        directory is removed.
+        """
         # Listing directly, with no ``is_dir`` check first: a concurrent
         # install can remove an empty ``dest`` between the two calls.
         try:
@@ -322,15 +340,44 @@ class SkillHubClient:
                 return False
         except (FileNotFoundError, NotADirectoryError):
             return False
-        if (dest / _CACHE_COMPLETE_MARKER).is_file():
+        marker = dest / _CACHE_COMPLETE_MARKER
+        try:
+            stamp = marker.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            stamp = None
+        if stamp == _CACHE_COMPLETE_CONTENT:
             return True
-        # A bundle published before the marker existed: accept it once its
-        # SKILL.md reads as text, then record the marker so it is checked once.
         if not cls._legacy_bundle_looks_complete(dest):
             return False
-        with contextlib.suppress(OSError):
-            (dest / _CACHE_COMPLETE_MARKER).write_text("legacy\n", encoding="utf-8")
+        if stamp != _CACHE_LEGACY_CONTENT:
+            with contextlib.suppress(OSError):
+                marker.write_text(_CACHE_LEGACY_CONTENT, encoding="utf-8")
         return True
+
+    def _sweep_stale_staging(self) -> None:
+        """Remove staging trees a crashed install left behind.
+
+        The registry already hides ``.staging-*`` dirs, so an abandoned tree
+        only occupies disk. Only trees older than ``_STAGING_STALE_AFTER_S``
+        are removed, which keeps a tree another process is still extracting.
+        A locked tree is left for a later pass.
+        """
+        try:
+            entries = list(self._cache_dir.iterdir())
+        except OSError:
+            return
+        cutoff = time.time() - _STAGING_STALE_AFTER_S
+        for entry in entries:
+            # A published ``<slug>@<version>`` can itself start with the
+            # prefix; only a name without ``@`` is a staging tree.
+            if not entry.name.startswith(_STAGING_PREFIX) or "@" in entry.name:
+                continue
+            try:
+                if not entry.is_dir() or entry.stat().st_mtime >= cutoff:
+                    continue
+            except OSError:
+                continue
+            shutil.rmtree(entry, ignore_errors=True)
 
     @classmethod
     def _legacy_bundle_looks_complete(cls, dest: Path) -> bool:
@@ -399,10 +446,12 @@ class SkillHubClient:
         # No "@" in the prefix: ``<slug>@<version>`` names are read as skills.
         # ignore_cleanup_errors: a Windows sharing violation while deleting the
         # staging tree must not replace the SkillHubError already in flight.
-        with tempfile.TemporaryDirectory(prefix=".staging-", dir=self._cache_dir, ignore_cleanup_errors=True) as tmp:
+        with tempfile.TemporaryDirectory(
+            prefix=_STAGING_PREFIX, dir=self._cache_dir, ignore_cleanup_errors=True
+        ) as tmp:
             staging = Path(tmp) / "bundle"
             self._safe_extract(zip_bytes, staging)
-            (staging / _CACHE_COMPLETE_MARKER).write_text("complete\n", encoding="utf-8")
+            (staging / _CACHE_COMPLETE_MARKER).write_text(_CACHE_COMPLETE_CONTENT, encoding="utf-8")
             # ``rmdir`` only removes an empty directory, so it cannot delete a
             # bundle that a concurrent install has just published.
             with contextlib.suppress(OSError):

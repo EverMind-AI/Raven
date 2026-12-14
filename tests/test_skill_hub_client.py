@@ -292,7 +292,7 @@ async def test_install_replaces_a_legacy_partial_cache_dir(tmp_path: Path) -> No
     assert cached["scripts_dir"] == str(tmp_path / "foo@v1" / "scripts")
 
 
-async def test_install_accepts_a_legacy_complete_cache_dir_and_marks_it(tmp_path: Path) -> None:
+async def test_install_accepts_a_legacy_complete_cache_dir_and_stamps_it_legacy(tmp_path: Path) -> None:
     legacy = tmp_path / "foo@v1"
     (legacy / "scripts").mkdir(parents=True)
     (legacy / "SKILL.md").write_text("---\nname: foo\n---\nbody\n")
@@ -307,12 +307,79 @@ async def test_install_accepts_a_legacy_complete_cache_dir_and_marks_it(tmp_path
     client = SkillHubClient(
         "https://hub.example", cache_dir=tmp_path, client=httpx.AsyncClient(transport=httpx.MockTransport(_handler))
     )
+    meta = {"slug": "foo", "version": "v1"}
 
-    info = await client.install("foo", prefetched_meta={"slug": "foo", "version": "v1"})
+    info = await client.install("foo", prefetched_meta=meta)
 
     assert downloads == 0
     assert info["scripts_dir"] == str(legacy / "scripts")
-    assert (legacy / ".complete").is_file()
+    assert (legacy / ".complete").read_text() == "legacy\n"
+
+    cached = await client.install("foo", prefetched_meta=meta)
+
+    assert downloads == 0
+    assert cached["scripts_dir"] == str(legacy / "scripts")
+
+
+async def test_a_legacy_stamp_is_revalidated_on_every_install(tmp_path: Path) -> None:
+    legacy = tmp_path / "foo@v1"
+    legacy.mkdir()
+    skill_md = legacy / "SKILL.md"
+    skill_md.write_text("---\nname: foo\n---\nbody\n")
+    bundle = _zip({"SKILL.md": "fresh\n", "scripts/run.sh": "echo hi"})
+    downloads = 0
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        nonlocal downloads
+        downloads += 1
+        return httpx.Response(200, content=bundle)
+
+    client = SkillHubClient(
+        "https://hub.example", cache_dir=tmp_path, client=httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+    )
+    meta = {"slug": "foo", "version": "v1"}
+
+    await client.install("foo", prefetched_meta=meta)
+    assert downloads == 0
+    assert (legacy / ".complete").read_text() == "legacy\n"
+
+    skill_md.write_text("")
+    info = await client.install("foo", prefetched_meta=meta)
+
+    assert downloads == 1
+    assert info["scripts_dir"] == str(legacy / "scripts")
+    assert (legacy / "scripts" / "run.sh").read_text() == "echo hi"
+    assert (legacy / ".complete").read_text() == "complete\n"
+
+
+async def test_install_sweeps_only_stale_staging_dirs(tmp_path: Path) -> None:
+    import os
+    import time
+
+    from raven.skill_hub import client as client_mod
+
+    stale = tmp_path / ".staging-dead"
+    (stale / "bundle").mkdir(parents=True)
+    (stale / "bundle" / "SKILL.md").write_text("half-written")
+    old = time.time() - client_mod._STAGING_STALE_AFTER_S - 60
+    os.utime(stale, (old, old))
+    live = tmp_path / ".staging-live"
+    (live / "bundle").mkdir(parents=True)
+    (live / "bundle" / "SKILL.md").write_text("being extracted")
+    published = tmp_path / ".staging-foo@v1"
+    published.mkdir()
+    (published / "SKILL.md").write_text("published")
+    os.utime(published, (old, old))
+    bundle = _zip({"SKILL.md": "body\n"})
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, content=bundle))
+    client = SkillHubClient("https://hub.example", cache_dir=tmp_path, client=httpx.AsyncClient(transport=transport))
+
+    await client.install("foo", prefetched_meta={"slug": "foo", "version": "v1"})
+
+    assert not stale.exists()
+    assert (live / "bundle" / "SKILL.md").read_text() == "being extracted"
+    assert (published / "SKILL.md").read_text() == "published"
+    assert (tmp_path / "foo@v1" / "SKILL.md").read_text() == "body\n"
 
 
 async def test_extract_keeps_concurrent_winner_on_rename_conflict(
