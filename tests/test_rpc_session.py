@@ -379,6 +379,10 @@ async def test_a_real_agent_loop_reads_only_metadata_before_the_warm_tail(
     monkeypatch.setattr(manager_module, "read_session_file", _counting_read)
     monkeypatch.setattr(manager_module, "read_session_tail", _counting_tail)
 
+    async def _noop(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(session_module, "_warm_workdir", _noop)
     result = await session_resume({"session_id": key, "limit": 4}, agent_loop_factory=lambda: loop)
 
     assert result["session_id"] == key
