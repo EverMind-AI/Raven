@@ -157,7 +157,7 @@ class InstanceRegistry:
         self._base_read_failed = False
 
     def _publish_snapshot_locked(self, stamp: tuple[int, int] | None, records: dict[_Key, dict[str, Any]]) -> None:
-        self._snapshot = (stamp, tuple(dict(rec) for rec in records.values()))
+        self._snapshot = (stamp, tuple(copy.deepcopy(rec) for rec in records.values()))
 
     def _invalidate_cache(self) -> None:
         """Drop the disk-backed cache, keeping failed-flush mappings live for the next flush."""
@@ -290,7 +290,7 @@ class InstanceRegistry:
             except json.JSONDecodeError:
                 raw, read_ok = {}, False
             else:
-                entries = raw.get("instances", []) if isinstance(raw, dict) else None
+                entries = raw.get("instances") if isinstance(raw, dict) else None
                 read_ok = isinstance(entries, list)
                 raw = {"instances": entries if read_ok else []}
         records: dict[_Key, dict[str, Any]] = {}
@@ -538,11 +538,11 @@ class InstanceRegistry:
             raise
 
     def spawn_entry(self, session_key: str, agent: str, handle: str) -> dict[str, Any] | None:
-        """A copy of the entry for this handle as it stands now, or ``None``."""
+        """A deep copy of the entry for this handle as it stands now, or ``None``."""
         agent = canonical_agent_name(agent)
         for row in self.list_instances(session_key):
             if row.get("agent") == agent and row.get("handle") == handle:
-                return dict(row)
+                return copy.deepcopy(row)
         return None
 
     def read_records(self) -> dict[_Key, dict[str, Any]]:
@@ -1051,17 +1051,17 @@ class InstanceRegistry:
         return await self._run_write(_apply)
 
     def list_instances(self, session_key: str | None = None) -> list[dict[str, Any]]:
-        """Most-recently-used first, optionally scoped to one session."""
+        """Most-recently-used first, optionally scoped to one session; each row is a deep copy."""
         stamp = self._file_stamp()
         with self._overlay_lock:
             snapshot = self._snapshot
             if snapshot is not None and (snapshot[0] != stamp or self._unflushed):
                 snapshot = None
         if snapshot is not None:
-            records = [dict(rec) for rec in snapshot[1]]
+            records = [copy.deepcopy(rec) for rec in snapshot[1]]
         elif self._state_lock.acquire(blocking=False):
             try:
-                records = [dict(rec) for rec in self._load().values()]
+                records = [copy.deepcopy(rec) for rec in self._load().values()]
             finally:
                 self._state_lock.release()
         else:
@@ -1070,7 +1070,7 @@ class InstanceRegistry:
             # event loop stay responsive while disk I/O is stalled.
             _disk_stamp, disk_records, read_ok = self._read_disk_records()
             self._apply_unflushed_overlay(disk_records, read_ok=read_ok, evict=False)
-            records = [dict(rec) for rec in disk_records.values()]
+            records = [copy.deepcopy(rec) for rec in disk_records.values()]
         if session_key is not None:
             records = [r for r in records if r.get("sessionKey") == session_key]
         return sorted(records, key=lambda r: r.get("updatedAtMs") or 0, reverse=True)

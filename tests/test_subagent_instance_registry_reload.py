@@ -376,6 +376,8 @@ async def test_a_failed_commit_keeps_its_overlay_when_the_registry_is_not_utf8(
         b'{"version": 1, "instances": {}}',
         b'{"version": 1, "instances": "not a list"}',
         b'{"version": 1, "instances": 7}',
+        b"{}",
+        b'{"version": 1}',
         b"[]",
     ],
 )
@@ -550,6 +552,42 @@ def test_read_records_returns_detached_copies(tmp_path: Path) -> None:
     assert fresh[key]["selectedRoutes"] == ["a"]
     assert fresh[key]["attemptAgents"] == ["alpha"]
     assert ("s1", "agent", "other") not in fresh
+
+
+def test_list_instances_and_spawn_entry_return_detached_copies(tmp_path: Path) -> None:
+    path = tmp_path / "reg.json"
+    _write(
+        path,
+        [
+            {
+                **_row("s1", "h1"),
+                "agent": "agent",
+                "agentId": "aid-1",
+                "selectedRoutes": ["a"],
+                "attemptAgents": ["alpha"],
+            }
+        ],
+    )
+    registry = InstanceRegistry(path)
+
+    listed = registry.list_instances("s1")
+    assert len(listed) == 1
+    listed[0]["selectedRoutes"].append("mutated")
+    listed[0]["attemptAgents"].append("mutated")
+
+    entry = registry.spawn_entry("s1", "agent", "h1")
+    assert entry is not None
+    entry["selectedRoutes"].append("mutated")
+    entry["attemptAgents"].append("mutated")
+
+    fresh_listed = registry.list_instances("s1")
+    assert len(fresh_listed) == 1
+    assert fresh_listed[0]["selectedRoutes"] == ["a"]
+    assert fresh_listed[0]["attemptAgents"] == ["alpha"]
+    fresh_entry = registry.spawn_entry("s1", "agent", "h1")
+    assert fresh_entry is not None
+    assert fresh_entry["selectedRoutes"] == ["a"]
+    assert fresh_entry["attemptAgents"] == ["alpha"]
 
 
 def test_bind_reads_and_stores_the_overlay_under_the_overlay_lock(
