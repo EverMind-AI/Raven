@@ -152,6 +152,7 @@ class InstanceRegistry:
         self._stamp: tuple[int, int] | None = None
         self._snapshot: tuple[tuple[int, int] | None, tuple[dict[str, Any], ...]] | None = None
         self._unflushed: dict[_Key, dict[str, Any]] = {}
+        self._unflushed_prior: dict[_Key, dict[str, Any] | None] = {}
 
     def _publish_snapshot(self, stamp: tuple[int, int] | None, records: dict[_Key, dict[str, Any]]) -> None:
         self._snapshot = (stamp, tuple(dict(rec) for rec in records.values()))
@@ -315,21 +316,24 @@ class InstanceRegistry:
         A compare-and-swap passes ``reread=True`` while holding the exclusive
         file lock: two same-length rows written within one coarse timestamp tick
         share a stamp, so the cached copy would otherwise compare equal to a
-        snapshot another process already replaced. Ordinary writers keep the
-        stamp shortcut, preserving a non-strict binding that failed to flush as
-        a live in-process mapping for the next successful flush.
+        snapshot another process already replaced. A non-strict binding whose
+        flush failed stays live through the ``_unflushed`` overlay below: while
+        one is pending, ordinary reads skip the stamp shortcut so a row another
+        process changed meanwhile can take precedence over the overlay.
         """
         if not reread:
             stamp = self._file_stamp()
-            if self._records is not None and stamp == self._stamp:
+            if self._records is not None and stamp == self._stamp and not self._unflushed:
                 return self._records
         stamp, records = self._read_disk_records()
         for key, row in list(self._unflushed.items()):
             disk = records.get(key)
-            if disk is not None and int(disk.get("updatedAtMs") or 0) > int(row.get("updatedAtMs") or 0):
-                # Another process wrote a newer row for this key: its row owns
-                # the mapping now, so the failed local write must not cover it.
+            if disk is not None and disk != self._unflushed_prior.get(key):
+                # Another process changed this row after our flush failed: the
+                # disk row owns the mapping, including at an equal timestamp or
+                # a colliding file stamp.
                 del self._unflushed[key]
+                self._unflushed_prior.pop(key, None)
                 continue
             records[key] = dict(row)
         self._records = records
@@ -361,6 +365,7 @@ class InstanceRegistry:
         # Our own write is not a reason to re-read on the next call.
         self._stamp = self._file_stamp()
         self._unflushed.clear()
+        self._unflushed_prior.clear()
         self._publish_snapshot(self._stamp, self._records)
 
     def _drop_unencodable_unflushed(self) -> None:
@@ -370,6 +375,7 @@ class InstanceRegistry:
                 json.dumps(row, ensure_ascii=False).encode("utf-8")
             except (TypeError, ValueError):
                 del self._unflushed[key]
+                self._unflushed_prior.pop(key, None)
 
     async def lookup(self, session_key: str, agent: str, handle: str, *, kind: str = "cli") -> str | None:
         """The transport session id bound to this handle, or ``None``.
@@ -442,6 +448,11 @@ class InstanceRegistry:
         session_key, agent, handle = key
         now = int(time.time() * 1000)
         existing = records.get(key) or {}
+        prior_row = (
+            self._unflushed_prior.get(key)
+            if key in self._unflushed
+            else (dict(records[key]) if key in records else None)
+        )
         records[key] = {
             "kind": kind,
             "sessionKey": session_key,
@@ -457,6 +468,7 @@ class InstanceRegistry:
         except OSError as e:  # noqa: BLE001 - persistence is best-effort
             if strict:
                 self._unflushed.pop(key, None)
+                self._unflushed_prior.pop(key, None)
                 self._invalidate_cache()
                 logger.warning("subagent instance registry write failed (mapping dropped): {}", e)
                 raise
@@ -465,11 +477,13 @@ class InstanceRegistry:
                 e,
             )
             self._unflushed[key] = dict(records[key])
+            self._unflushed_prior[key] = prior_row
             # Readers share the in-process mapping through the snapshot too, so a
             # failed flush does not hide it from `list_instances` until the retry.
             self._publish_snapshot(self._stamp, records)
         except (TypeError, ValueError):
             self._unflushed.pop(key, None)
+            self._unflushed_prior.pop(key, None)
             raise
 
     def spawn_entry(self, session_key: str, agent: str, handle: str) -> dict[str, Any] | None:
@@ -662,16 +676,19 @@ class InstanceRegistry:
             ]
         )
 
-    async def upsert_dag_nodes(self, updates: list[dict[str, Any]]) -> None:
+    async def upsert_dag_nodes(self, updates: list[dict[str, Any]]) -> bool:
         """Apply many ``upsert_dag_node`` updates under one lock hold and ONE flush.
 
         Each item holds ``upsert_dag_node``'s arguments as keywords. One whole-file
-        rewrite instead of N keeps the lock hold O(1) disk replaces.
+        rewrite instead of N keeps the lock hold O(1) disk replaces. Returns
+        whether the flush landed: an ``OSError`` stays best-effort, and ``False``
+        tells a caller such as the DAG runner that the batch still owes each row
+        a retry.
         """
         if not updates:
-            return
+            return True
 
-        def _apply() -> None:
+        def _apply() -> bool:
             live = self._load()
             # Stage on a copy (rows are replaced, never mutated) and publish only
             # once every row merged: a bad row leaves the live cache untouched.
@@ -687,11 +704,13 @@ class InstanceRegistry:
                 # matches the untouched file.
                 self._records = live
                 logger.warning("subagent instance registry write failed (dag node batch dropped): {}", e)
+                return False
             except BaseException:
                 self._records = live  # failed flush: drop the staged rows
                 raise
+            return True
 
-        await self._run_write(_apply)
+        return await self._run_write(_apply)
 
     @staticmethod
     def _apply_dag_node_locked(

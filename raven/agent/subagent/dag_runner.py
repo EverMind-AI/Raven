@@ -363,10 +363,11 @@ async def _write_node_statuses(session_key: str | None, run_id: str, rows: list[
 
     Each row holds ``node_id``, ``agent``, ``status`` plus the optional ``reason``,
     ``selected_routes``, ``route_evidence`` and ``assignment``. A batch the
-    registry refuses is retried row by row, so one row it cannot take does not
-    drop every node's reconciliation. A batch whose lock wait times out is not
-    retried by row: the lock is already unavailable, and a fresh timeout per row
-    would make teardown cost scale with node count.
+    registry refuses or whose flush does not land is retried row by row, so one
+    bad row or one transient flush failure does not drop every node's
+    reconciliation. A batch whose lock wait times out is not retried by row: the
+    lock is already unavailable, and a fresh timeout per row would make teardown
+    cost scale with node count.
     """
     if not session_key or not rows:
         return
@@ -385,8 +386,11 @@ async def _write_node_statuses(session_key: str | None, run_id: str, rows: list[
     ]
     try:
         with bounded_write_lock(_REGISTRY_WRITE_TIMEOUT_S):
-            await asyncio.wait_for(get_registry().upsert_dag_nodes(updates), timeout=_REGISTRY_WRITE_TIMEOUT_S)
-        return
+            persisted = await asyncio.wait_for(
+                get_registry().upsert_dag_nodes(updates), timeout=_REGISTRY_WRITE_TIMEOUT_S
+            )
+        if persisted is not False:
+            return
     except (TimeoutError, LockTimeoutError):
         logger.opt(exception=True).warning(
             "DAG registry batch write timed out for run {} ({} nodes); not retrying row by row",
@@ -401,6 +405,8 @@ async def _write_node_statuses(session_key: str | None, run_id: str, rows: list[
         logger.opt(exception=True).warning(
             "DAG registry batch write failed for run {} ({} nodes); retrying one by one", run_id, len(rows)
         )
+    else:
+        logger.warning("DAG registry batch write failed for run {} ({} nodes); retrying one by one", run_id, len(rows))
     for row in rows:
         await _write_node_status(
             session_key,

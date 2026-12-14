@@ -270,6 +270,87 @@ async def test_a_failed_commit_does_not_cover_a_newer_row_on_disk(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("same_stamp", [False, True])
+async def test_a_failed_commit_lets_an_equal_timestamp_disk_row_win(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, same_stamp: bool
+) -> None:
+    """Another writer's row owns the mapping at an equal updatedAtMs too, even
+    when the rewrite has the same length and restores the cached mtime stamp."""
+    path = tmp_path / "reg.json"
+    reg = InstanceRegistry(path)
+    await reg.commit("s1", "agent", "h1", "aid-new")
+    before = path.stat()
+    real_flush = reg._flush
+
+    def fail() -> None:
+        raise OSError("disk failure")
+
+    monkeypatch.setattr(reg, "_flush", fail)
+    await reg.commit("s1", "agent", "h1", "aid-old")
+    key = ("s1", "agent", "h1")
+    local = dict(reg._unflushed[key])
+    disk_row = {
+        "kind": "cli",
+        "sessionKey": "s1",
+        "agent": "agent",
+        "handle": "h1",
+        "agentId": "aid-oth",
+        "createdAtMs": local["createdAtMs"],
+        "updatedAtMs": local["updatedAtMs"],
+    }
+    path.write_text(json.dumps({"version": 1, "instances": [disk_row]}, indent=2, ensure_ascii=False), encoding="utf-8")
+    if same_stamp:
+        assert path.stat().st_size == before.st_size
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        assert reg._file_stamp() == reg._stamp, "the cached stamp cannot see the rewrite"
+
+    assert await reg.lookup("s1", "agent", "h1") == "aid-oth"
+    assert key not in reg._unflushed
+
+    monkeypatch.setattr(reg, "_flush", real_flush)
+    await reg.upsert_spawn("s1", "agent", "h2", "idle")
+    rows = {row["handle"]: row for row in InstanceRegistry(path).list_instances("s1")}
+    assert rows["h1"]["agentId"] == "aid-oth"
+    assert set(rows) == {"h1", "h2"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["strict", "unencodable"])
+async def test_a_strict_or_unencodable_failure_keeps_an_unrelated_failed_mapping(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """A strict or unserialisable write drops only its own key: another failed
+    non-strict mapping stays live and reaches disk on the next flush."""
+    path = tmp_path / "reg.json"
+    reg = InstanceRegistry(path)
+    real_flush = reg._flush
+
+    def fail() -> None:
+        raise OSError("disk failure")
+
+    monkeypatch.setattr(reg, "_flush", fail)
+    await reg.commit("s1", "agent", "h1", "aid-1")
+    key = ("s1", "agent", "h1")
+    assert key in reg._unflushed
+
+    if failure == "strict":
+        with pytest.raises(OSError):
+            await reg.bind_if_absent("s1", "agent", "h2", "aid-2")
+    else:
+        monkeypatch.setattr(reg, "_flush", real_flush)
+        unencodable = "asks how " + chr(0xD83D) + " to configure it"
+        with pytest.raises(UnicodeEncodeError):
+            await reg.upsert_dag_node("s2", "r1", "triage", "Raven-Research", "completed", route_evidence=unencodable)
+    assert key in reg._unflushed
+
+    monkeypatch.setattr(reg, "_flush", real_flush)
+    await reg.upsert_spawn("s1", "agent", "h2", "idle")
+    rows = {row["handle"]: row for row in InstanceRegistry(path).list_instances("s1")}
+    assert rows["h1"]["agentId"] == "aid-1"
+    assert set(rows) == {"h1", "h2"}
+
+
+@pytest.mark.asyncio
 async def test_cancel_before_commit_cannot_write_later(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     reg = InstanceRegistry(tmp_path / "reg.json")
     entered = threading.Event()

@@ -18471,6 +18471,37 @@ async def test_node_status_batch_row_rejection_still_retries_rows_individually(
     assert _persisted(reg_path, "run-rejected") == {f"n{i}": "completed" for i in range(3)}
 
 
+async def test_node_status_batch_flush_oserror_retries_rows_individually(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from raven.agent.subagent.dag_runner import _write_node_statuses
+
+    reg_path = tmp_path / "subagent_instances.json"
+    reg = instances_mod.InstanceRegistry(path=reg_path)
+    monkeypatch.setattr(instances_mod, "_registry", reg)
+    real_flush = reg._flush
+    flushes = 0
+
+    def fail_first() -> None:
+        nonlocal flushes
+        flushes += 1
+        if flushes == 1:
+            raise OSError("disk full")
+        real_flush()
+
+    monkeypatch.setattr(reg, "_flush", fail_first)
+    rows = [dict(node_id=f"n{i}", agent="alpha", status="completed") for i in range(3)]
+    warnings, stop = _capture_runner_warnings()
+    try:
+        await _write_node_statuses("web:sess1", "run-oserror", rows)
+    finally:
+        stop()
+
+    assert flushes == 4, "a failed batch flush is followed by one flush per row"
+    assert any("retrying one by one" in warning for warning in warnings)
+    assert _persisted(reg_path, "run-oserror") == {f"n{i}": "completed" for i in range(3)}
+
+
 async def test_upsert_dag_nodes_rolls_back_cache_when_flush_raises(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -18504,7 +18535,7 @@ async def test_upsert_dag_nodes_rolls_back_cache_on_oserror(tmp_path: Path, monk
     updates = [
         dict(session_key="s", run_id="run-1", node_id=f"n{i}", agent="alpha", status="completed") for i in range(3)
     ]
-    await reg.upsert_dag_nodes(updates)  # OSError stays best-effort: no raise
+    assert await reg.upsert_dag_nodes(updates) is False  # OSError stays best-effort: no raise
 
     assert reg._load() == before, "failed batch rows must not stay visible in memory"
     monkeypatch.setattr(reg, "_flush", real_flush)
