@@ -36,6 +36,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Callable
 
 from loguru import logger
+from pydantic import ValidationError
 
 from raven.agent import session_effort
 from raven.agent.task_board.board import board_to_dict, drop_turns
@@ -43,7 +44,7 @@ from raven.agent.task_board.dispatches import dag_run_id_of, spawn_task_id_of
 from raven.agent.task_board.service import remove_unheard, reset_for
 from raven.agent.task_board.store import copy_board, load_board, save_board
 from raven.config.loader import drain_migration_notices, load_config, raven_home
-from raven.config.raven import load_raven_config
+from raven.config.raven import SessionsConfig, load_raven_config
 from raven.config.schema import REASONING_EFFORTS
 from raven.providers import effort_levels
 from raven.providers.binding import use_binding
@@ -59,6 +60,7 @@ from raven.rpc.errors import (
 )
 from raven.rpc.methods import turn as turn_module
 from raven.rpc.methods.system import _raven_version
+from raven.rpc.models import SessionResumeParams
 from raven.session.export import default_export_path, write_transcript
 from raven.session.manager import Session, SessionWriterConflictError, TailView, new_chat_id
 from raven.session.refs import tool_result_view
@@ -750,6 +752,33 @@ def _observe_warm_up(future: "asyncio.Future[Any]") -> None:
         logger.warning("session.resume: warming recent tails failed: {}", error)
 
 
+def _resume_params(params: dict[str, Any]) -> SessionResumeParams:
+    """Validate ``session.resume`` params, rejecting coercion and out-of-range paging."""
+    if isinstance(params, dict):
+        for name in ("before", "limit"):
+            value = params.get(name)
+            if value is not None and (isinstance(value, bool) or not isinstance(value, int)):
+                raise InvalidParamsError(f"{name}: must be an integer")
+    try:
+        return SessionResumeParams.model_validate(params, strict=True)
+    except ValidationError as exc:
+        first = exc.errors()[0] if exc.errors() else {}
+        raise InvalidParamsError(str(first.get("msg", "invalid params"))) from exc
+
+
+def _session_cache_settings() -> "SessionsConfig | None":
+    """The ``sessions`` cache block, or None when the config cannot be validated."""
+    try:
+        return load_raven_config().sessions
+    except Exception:
+        logger.warning("session.resume: could not read sessions settings; keeping the current settings")
+        return None
+
+
+def _resume_page_size(limit: int | None, tail: int) -> int:
+    return limit if limit is not None else (tail or 200)
+
+
 async def session_resume(
     params: dict,
     *,
@@ -780,35 +809,33 @@ async def session_resume(
     a tiktoken estimate where no call recorded one, which ``context_estimated``
     marks (:func:`_fill_resumed_context`).
     """
+    parsed = _resume_params(params)
     agent_loop = _safe_invoke_factory(agent_loop_factory)
     config = load_config()
-    session_key = params.get("session_id")
+    session_key = parsed.session_id
     if imported.is_imported_key(session_key):
-        return await _imported_resume(session_key, config, params.get("before"), params.get("limit"))
+        return await _imported_resume(session_key, config, parsed.before, parsed.limit)
     # No restore call here: ``_default_session_info`` asks the loop for this
     # session's model, and the loop reads the stored one on first ask. Restoring
     # from this handler covered only the surface that calls it -- a conversation
     # arriving on a channel came back on the default with its choice unread.
-    info = await _default_session_info(agent_loop, config, session_key if isinstance(session_key, str) else None)
+    info = await _default_session_info(agent_loop, config, session_key)
 
     if session_key:
         try:
             mgr = manager_for(agent_loop, config)
             mgr.is_running = turn_module.is_session_answering
-            cache = load_raven_config().sessions
-            mgr.configure_resume_cache(cache.warm_recent, cache.resume_tail)
-            before, limit = params.get("before"), params.get("limit")
-            if isinstance(before, bool):
-                before = None
-            if isinstance(limit, bool):
-                limit = None
+            cache = _session_cache_settings()
+            if cache is not None:
+                mgr.configure_resume_cache(cache.warm_recent, cache.resume_tail)
+            before, limit = parsed.before, parsed.limit
             tail = mgr.resume_tail
             if not getattr(mgr, "_warmed", False):
                 mgr._warmed = True  # once per process, off the loop
                 future = asyncio.get_running_loop().run_in_executor(None, mgr.warm_recent_tails)
                 mgr._warm_future = future  # kept, and its outcome observed below
                 future.add_done_callback(_observe_warm_up)
-            if isinstance(before, int) and before >= 0:
+            if before is not None:
                 # "Load earlier": a page ending just before the oldest row the client holds.
                 raw = await asyncio.to_thread(mgr.peek, session_key)
                 if raw is not None:
@@ -816,7 +843,7 @@ async def session_resume(
                     # append while the workdir warms, and page, total and usage must agree.
                     rows = list(raw.messages)
                     snap = _snapshot_session(raw, rows)
-                    size = limit if isinstance(limit, int) and limit > 0 else (tail or 200)
+                    size = _resume_page_size(limit, tail)
                     hi = min(before, len(rows))
                     lo = max(0, hi - size)
                     _fill_resumed_context(info["usage"], snap)
@@ -836,7 +863,7 @@ async def session_resume(
                         "has_more": lo > 0,
                     }
             raw = None
-            req_limit = limit if isinstance(limit, int) and limit > 0 else None
+            req_limit = limit
             view = await asyncio.to_thread(mgr.peek_tail, session_key, req_limit) if req_limit is not None else None
             if view is not None and (info["running"] or not _last_window_reading(view.messages)[0]):
                 # No window reading in the tail, or a turn in flight (its timer needs the
@@ -1172,7 +1199,9 @@ async def _imported_rows() -> list[dict[str, Any]]:
     return [_imported_row(session) for session in sessions]
 
 
-async def _imported_resume(key: str, config: "Config", before: Any = None, limit: Any = None) -> dict[str, Any]:
+async def _imported_resume(
+    key: str, config: "Config", before: int | None = None, limit: int | None = None
+) -> dict[str, Any]:
     imported_session = await asyncio.to_thread(imported.get, key)
     if imported_session is None:
         raise SessionNotFoundError(f"no imported session {key!r}")
@@ -1187,21 +1216,17 @@ async def _imported_resume(key: str, config: "Config", before: Any = None, limit
     if session is not None:
         _fill_resumed_context(info["usage"], session)
         rows = session.messages
-        paged = (isinstance(limit, int) and not isinstance(limit, bool) and limit > 0) or (
-            isinstance(before, int) and not isinstance(before, bool) and before >= 0
-        )
+        paged = limit is not None or before is not None
         if not paged:
             return {
                 "session_id": key,
                 "info": info,
                 "messages": _map_to_wire(rows, key, deliveries_on_disk=False),
             }
-        size = limit if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0 else 200
-        hi = (
-            min(before, len(rows))
-            if isinstance(before, int) and not isinstance(before, bool) and before >= 0
-            else len(rows)
-        )
+        cache = _session_cache_settings()
+        tail = cache.resume_tail if cache is not None else SessionsConfig().resume_tail
+        size = _resume_page_size(limit, tail)
+        hi = min(before, len(rows)) if before is not None else len(rows)
         lo = max(0, hi - size)
         return {
             "session_id": key,

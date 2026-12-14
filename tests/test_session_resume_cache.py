@@ -6,12 +6,12 @@ from pathlib import Path
 from raven.session.manager import SessionManager, read_session_tail
 
 
-def _write(path: Path, n: int, nl: str = "\n") -> None:
+def _write(path: Path, n: int, nl: str = "\n", *, key: str | None = "tui:a") -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     rows = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"m{i} h\u00e9llo"} for i in range(n)]
     meta = {
         "_type": "metadata",
-        "key": "tui:a",
+        **({"key": key} if key is not None else {}),
         "created_at": "2026-01-01T00:00:00",
         "updated_at": "2026-01-01T00:00:00",
         "metadata": {"channel": "tui", "chat_id": "a", "title": "T"},
@@ -80,6 +80,26 @@ def test_tail_matches_full_read_with_prefix_corrupt_and_dangling_tool_call(tmp_p
     assert full.messages[: tail.oldest_index] + tail.messages == full.messages
 
 
+def test_tail_early_fallback_keeps_the_stored_key(tmp_path, monkeypatch):
+    import raven.session.manager as mgr_mod
+
+    seen: list[str] = []
+
+    def _fallback(data, path, key, limit, stamp):
+        seen.append(key)
+        return None
+
+    monkeypatch.setattr(mgr_mod, "_tail_from_data", _fallback)
+    for name, bad_line in (("list", b"[1, 2]"), ("bad_utf8", b'{"role": "user", "content": "\xff"}')):
+        p = tmp_path / f"{name}.jsonl"
+        _write(p, 2)
+        lines = p.read_bytes().split(b"\n")
+        lines.insert(-1, bad_line)
+        p.write_bytes(b"\n".join(lines))
+        assert read_session_tail(p, 2) is None
+    assert seen == ["tui:a", "tui:a"]
+
+
 def test_tail_dangling_tool_call_inside_tail_matches_full_read(tmp_path):
     from raven.session.manager import read_session_file
 
@@ -135,9 +155,10 @@ def test_peek_metadata_reads_newest_record_without_full_parse(tmp_path, monkeypa
         )
 
     def _boom(*_args, **_kwargs):
-        raise AssertionError("read_session_file should not be called by peek_metadata")
+        raise AssertionError("peek_metadata should not parse the transcript")
 
     monkeypatch.setattr(mgr_mod, "read_session_file", _boom)
+    monkeypatch.setattr(mgr_mod, "_read_session_stream", _boom)
     meta = m.peek_metadata("tui:meta")
     assert meta == {"title": "Updated", "knowledge_bases": ["kb-9"], "reasoning_effort": "max"}
     # Second call hits metadata cache at matching stamp.
@@ -160,7 +181,7 @@ def test_manager_lru_running_pin_reconfigure_and_invalidate(tmp_path):
     m.configure_resume_cache(1, 3)
     assert not m._tails  # Y change drops stale tails
     m.is_running = lambda key: key == "tui:a"
-    m._keep_tail("tui:a", 3, read_session_tail(keys[0], 3))
+    assert m._keep_tail("tui:a", 3, read_session_tail(keys[0], 3)) is False
     assert not m._tails  # running never occupies a warm slot
 
 
@@ -217,15 +238,76 @@ def test_running_session_is_pinned_in_memory_and_unpins_when_done(tmp_path):
 
 
 def test_warm_up_keys_by_the_stored_session_key(tmp_path):
-    m = SessionManager(tmp_path)
-    p = tmp_path / "sessions" / "tui" / "a.jsonl"
+    m = SessionManager(tmp_path, project_slug="-project")
+    p = m.session_path("tui:a")
     _write(p, 4)
-    t = p.read_text(encoding="utf-8").replace(
-        '"metadata": {"channel": "tui", "chat_id": "a", "title": "T"}', '"metadata": {}'
-    )
-    p.write_text(t, encoding="utf-8")
+    assert m.key_from_path(p) != "tui:a"
     m.configure_resume_cache(3, 2)
-    assert m.warm_recent_tails() == 1 and "tui:a" in m._tails
+    assert m.warm_recent_tails() == 1
+    assert list(m._tails) == ["tui:a"]
+
+
+def test_warm_up_uses_the_path_key_for_a_keyless_metadata_record(tmp_path):
+    m = SessionManager(tmp_path)
+    p = tmp_path / "sessions" / "tui" / "legacy.jsonl"
+    _write(p, 4, key=None)
+    m.configure_resume_cache(3, 2)
+    assert m.warm_recent_tails() == 1
+    assert list(m._tails) == ["tui:legacy"]
+    view = m.peek_tail("tui:legacy", 2)
+    assert view is not None and view.total == 4 and view.metadata["title"] == "T"
+
+
+def test_warm_recent_does_not_count_a_refused_tail(tmp_path):
+    import os
+
+    m = SessionManager(tmp_path)
+    older = m.session_path("tui:a")
+    newer = m.session_path("tui:b")
+    _write(older, 4)
+    _write(newer, 4, key="tui:b")
+    base = 1_700_000_000_000_000_000
+    os.utime(older, ns=(base, base))
+    os.utime(newer, ns=(base + 1_000_000_000, base + 1_000_000_000))
+    m.configure_resume_cache(1, 2)
+    m.is_running = lambda key: key == "tui:b"
+    assert m.warm_recent_tails() == 1
+    assert list(m._tails) == ["tui:a"]
+
+
+def test_peek_metadata_reads_an_escaped_type_key(tmp_path):
+    from raven.session.manager import read_session_file
+
+    m = SessionManager(tmp_path)
+    p = m.session_path("tui:a")
+    _write(p, 2)
+    line = (
+        '{"\\u005f_type": "metadata", "key": "tui:a", "metadata": {"title": "ESCAPED"}, '
+        '"created_at": "2026-01-01T00:00:00"}'
+    )
+    assert '"_type"' not in line
+    p.write_bytes(p.read_bytes() + line.encode() + b"\n")
+    assert read_session_file(p, "tui:a").metadata["title"] == "ESCAPED"
+    assert m.peek_metadata("tui:a")["title"] == "ESCAPED"
+
+
+def test_peek_metadata_matches_full_read_on_invalid_utf8(tmp_path):
+    from raven.session.manager import read_session_file
+
+    m = SessionManager(tmp_path)
+    terminated = m.session_path("tui:terminated")
+    _write(terminated, 3, key="tui:terminated")
+    terminated.write_bytes(terminated.read_bytes() + b'{"role": "user", "content": "\xff"}\n')
+    assert read_session_file(terminated, "tui:terminated") is None
+    assert m.peek_metadata("tui:terminated") is None
+
+    unterminated = m.session_path("tui:unterminated")
+    _write(unterminated, 3, key="tui:unterminated")
+    unterminated.write_bytes(unterminated.read_bytes() + b'{"role": "user", "content": "\xff"}')
+    full = read_session_file(unterminated, "tui:unterminated")
+    assert full is not None and full.metadata["title"] == "T"
+    meta = m.peek_metadata("tui:unterminated")
+    assert meta is not None and meta["title"] == "T"
 
 
 def test_resume_cache_lives_on_the_raven_config_and_is_writable():

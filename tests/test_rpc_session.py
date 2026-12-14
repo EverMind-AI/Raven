@@ -252,6 +252,93 @@ async def test_session_resume_defaults_full_and_pages_on_opt_in(
     assert (plain["total_messages"], plain["oldest_index"], plain["has_more"]) == (10, 6, True)
 
 
+@pytest.mark.parametrize(
+    "paging",
+    [
+        {"limit": 0},
+        {"limit": -1},
+        {"limit": "3"},
+        {"limit": "bogus"},
+        {"limit": 2.5},
+        {"limit": 2.0},
+        {"limit": True},
+        {"before": -1},
+        {"before": "1"},
+        {"before": 1.5},
+        {"before": True},
+    ],
+)
+async def test_session_resume_rejects_invalid_paging_params(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, paging: dict
+) -> None:
+    from raven.rpc.errors import InvalidParamsError
+
+    cfg = load_config()
+    cfg.agents.defaults.workspace = str(tmp_path)
+    monkeypatch.setattr(session_module, "load_config", lambda: cfg)
+
+    with pytest.raises(InvalidParamsError) as exc:
+        await session_resume({"session_id": "tui:20260610_143052_paged1", **paging})
+
+    assert exc.value.code == -32602
+
+
+async def test_session_resume_keeps_the_session_when_cache_config_is_invalid(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from loguru import logger
+
+    from raven.config.raven import RavenConfig
+
+    cfg = load_config()
+    cfg.agents.defaults.workspace = str(tmp_path)
+    monkeypatch.setattr(session_module, "load_config", lambda: cfg)
+    key = "tui:20260610_143052_badcfg"
+    _write_session(tmp_path, key, [{"role": "user", "content": "kept"}, {"role": "assistant", "content": "reply"}])
+
+    mgr = SessionManager(tmp_path)
+    mgr.configure_resume_cache(3, 7)
+    mgr._warmed = True
+    monkeypatch.setattr(session_module, "manager_for", lambda _loop, _cfg: mgr)
+    monkeypatch.setattr(
+        session_module, "load_raven_config", lambda: RavenConfig.model_validate({"sessions": {"warmRecent": 201}})
+    )
+    warnings: list[str] = []
+    sink = logger.add(lambda message: warnings.append(message.record["message"]), level="WARNING")
+    try:
+        result = await session_resume({"session_id": key})
+    finally:
+        logger.remove(sink)
+
+    assert result["session_id"] == key
+    assert [m["text"] for m in result["messages"]] == ["kept", "reply"]
+    assert (mgr.warm_recent, mgr.resume_tail) == (3, 7)
+    assert any("could not read sessions settings" in warning for warning in warnings), warnings
+
+
+async def test_resume_before_without_limit_uses_the_configured_page_width(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from raven.config.raven import RavenConfig
+
+    cfg = load_config()
+    cfg.agents.defaults.workspace = str(tmp_path)
+    rc = RavenConfig()
+    rc.sessions.resume_tail = 3
+    monkeypatch.setattr(session_module, "load_config", lambda: cfg)
+    monkeypatch.setattr(session_module, "load_raven_config", lambda: rc)
+    key = "tui:20260610_143052_width1"
+    _write_session(tmp_path, key, [{"role": "user", "content": f"m{i}"} for i in range(6)])
+    mgr = SessionManager(tmp_path)
+    mgr._warmed = True
+    monkeypatch.setattr(session_module, "manager_for", lambda _loop, _cfg: mgr)
+
+    page = await session_resume({"session_id": key, "before": 5})
+
+    assert [m["text"] for m in page["messages"]] == ["m2", "m3", "m4"]
+    assert (page["total_messages"], page["oldest_index"], page["has_more"]) == (6, 2, True)
+
+
 async def test_session_resume_warm_tail_avoids_read_session_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -280,6 +367,7 @@ async def test_session_resume_warm_tail_avoids_read_session_file(
     fresh_mgr = SessionManager(tmp_path)
     fresh_mgr.configure_resume_cache(10, 4)
     assert fresh_mgr.warm_recent_tails() == 1
+    fresh_mgr._warmed = True
 
     full_reads = 0
 
@@ -290,7 +378,11 @@ async def test_session_resume_warm_tail_avoids_read_session_file(
 
     import raven.session.manager as mgr_mod
 
+    def _no_stream(*_args, **_kwargs):
+        raise AssertionError("a warm tail resume must not parse the full transcript through _read_session_stream")
+
     monkeypatch.setattr(mgr_mod, "read_session_file", _counting_read)
+    monkeypatch.setattr(mgr_mod, "_read_session_stream", _no_stream)
     monkeypatch.setattr(session_module, "manager_for", lambda _loop, _cfg: fresh_mgr)
 
     res = await session_resume({"session_id": key, "limit": 4})
@@ -379,6 +471,11 @@ async def test_a_real_agent_loop_reads_only_metadata_before_the_warm_tail(
     monkeypatch.setattr(manager_module, "read_session_file", _counting_read)
     monkeypatch.setattr(manager_module, "read_session_tail", _counting_tail)
 
+    def _no_stream(*_args, **_kwargs):
+        raise AssertionError("a metadata-only open must not parse the full transcript through _read_session_stream")
+
+    monkeypatch.setattr(manager_module, "_read_session_stream", _no_stream)
+
     async def _noop(*_args, **_kwargs):
         return None
 
@@ -397,6 +494,8 @@ async def test_session_resume_keeps_the_background_warm_up_future(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A fire-and-forget warm-up keeps its future so a failure is observed, not lost."""
+    from loguru import logger
+
     from raven.config.raven import RavenConfig
     from raven.config.schema import Config
     from raven.session.manager import TailView
@@ -421,13 +520,28 @@ async def test_session_resume_keeps_the_background_warm_up_future(
     monkeypatch.setattr(session_module, "manager_for", lambda *a, **k: mgr)
     monkeypatch.setattr(session_module, "load_raven_config", lambda: RavenConfig())
 
-    result = await session_resume({"session_id": "tui:warmfuture", "limit": 1})
+    observed: list[asyncio.Future] = []
+    real_observe = session_module._observe_warm_up
 
-    assert result["session_id"] == "tui:warmfuture"
-    future = mgr._warm_future
-    assert future is not None
-    with pytest.raises(RuntimeError, match="warm failed"):
-        await future
+    def _spy(future: asyncio.Future) -> None:
+        observed.append(future)
+        real_observe(future)
+
+    monkeypatch.setattr(session_module, "_observe_warm_up", _spy)
+    warnings: list[str] = []
+    sink = logger.add(lambda message: warnings.append(message.record["message"]), level="WARNING")
+    try:
+        result = await session_resume({"session_id": "tui:warmfuture", "limit": 1})
+        assert result["session_id"] == "tui:warmfuture"
+        future = mgr._warm_future
+        assert future is not None
+        with pytest.raises(RuntimeError, match="warm failed"):
+            await future
+        await asyncio.sleep(0)
+    finally:
+        logger.remove(sink)
+    assert observed == [future]
+    assert any("warming recent tails failed" in warning and "warm failed" in warning for warning in warnings), warnings
 
 
 async def test_session_resume_paging_consistent_with_malformed_and_repaired_rows(
@@ -5673,6 +5787,23 @@ async def test_resume_pages_an_imported_conversation(tmp_path: Path) -> None:
     assert [m["text"] for m in older["messages"]] == [m["text"] for m in full["messages"]][:2]
     assert older["has_more"] is False
     assert older["info"]["usage"] == full["info"]["usage"]
+
+
+async def test_resume_pages_an_imported_conversation_with_the_configured_page_width(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from raven.config.raven import RavenConfig
+
+    key = _import_export(tmp_path)
+    rc = RavenConfig()
+    rc.sessions.resume_tail = 3
+    monkeypatch.setattr(session_module, "load_raven_config", lambda: rc)
+    full = await session_resume({"session_id": key})
+
+    page = await session_resume({"session_id": key, "before": len(full["messages"])})
+
+    assert [m["text"] for m in page["messages"]] == [m["text"] for m in full["messages"]][1:]
+    assert (page["total_messages"], page["oldest_index"], page["has_more"]) == (len(full["messages"]), 1, True)
 
 
 @pytest.mark.parametrize("key", ["imported:" + "0" * 32, "imported:../../etc", "imported:"])

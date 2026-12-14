@@ -88,6 +88,7 @@ def test_the_mode_read_does_not_load_the_transcript(tmp_path, monkeypatch):
         raise AssertionError("a mode read must not parse the transcript")
 
     monkeypatch.setattr(mgr_mod, "read_session_file", _boom)
+    monkeypatch.setattr(mgr_mod, "_read_session_stream", _boom)
     host = SimpleNamespace(sessions=SessionManager(tmp_path))
     assert WiringMixin.stored_session_permission_mode(host, "tui:saved") == "full"
 

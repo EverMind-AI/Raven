@@ -934,7 +934,12 @@ def _path_stamp(path: Path) -> tuple[int, ...] | None:
 
 
 def _read_last_metadata(path: Path) -> tuple[dict[str, Any], str, tuple[int, ...]] | None:
-    """Read only the newest metadata record from ``path`` by scanning backwards from EOF."""
+    """Read only the newest metadata record from ``path`` by scanning backwards from EOF.
+
+    A terminated line whose bytes are not UTF-8 fails the read, as it does for
+    the full reader; an unterminated crash tail is dropped instead. Records are
+    recognised from the parsed dict, so an escaped ``_type`` key counts too.
+    """
     try:
         with open(path, "rb") as f:
             st = os.fstat(f.fileno())
@@ -945,23 +950,32 @@ def _read_last_metadata(path: Path) -> tuple[dict[str, Any], str, tuple[int, ...
             chunk_size = 65536
             pos = size
             carry = b""
+            carry_terminated = False
             while pos > 0:
                 read_len = min(chunk_size, pos)
                 pos -= read_len
                 f.seek(pos)
                 buf = f.read(read_len) + carry
-                lines = buf.split(b"\n")  # binary lines, as transcript_records
+                split_lines = buf.split(b"\n")  # binary lines, as transcript_records
+                tail_terminated = carry_terminated
                 if pos > 0:
-                    carry = lines[0]
-                    lines = lines[1:]
+                    carry = split_lines[0]
+                    carry_terminated = len(split_lines) > 1 or tail_terminated
+                    lines = split_lines[1:]
                 else:
                     carry = b""
-                for line_no, raw_line in zip(range(len(lines) - 1, -1, -1), reversed(lines)):
+                    carry_terminated = False
+                    lines = split_lines
+                last_index = len(lines) - 1
+                for line_no in range(last_index, -1, -1):
+                    terminated = line_no < last_index or tail_terminated
                     try:
-                        text = _decode_line(raw_line, pos == 0 and line_no == 0)
+                        text = _decode_line(lines[line_no], pos == 0 and line_no == 0)
                     except UnicodeDecodeError:
+                        if terminated:
+                            raise
                         continue
-                    if not text or '"_type"' not in text:
+                    if not text:
                         continue
                     try:
                         row = json.loads(text)
@@ -970,7 +984,7 @@ def _read_last_metadata(path: Path) -> tuple[dict[str, Any], str, tuple[int, ...
                     if isinstance(row, dict) and row.get("_type") == "metadata":
                         return row.get("metadata") or {}, str(row.get("key") or ""), stamp
             return {}, "", stamp
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
 
 
@@ -1058,7 +1072,7 @@ def read_session_tail(path: Path, limit: int) -> TailView | None:
         try:
             text = _decode_line(lines[idx], idx == 0)
         except UnicodeDecodeError:
-            return _tail_from_data(data, path, "", limit, stamp)
+            return _tail_from_data(data, path, stored_key, limit, stamp)
         if not text:
             continue
         try:
@@ -1066,7 +1080,7 @@ def read_session_tail(path: Path, limit: int) -> TailView | None:
         except json.JSONDecodeError:
             continue
         if not isinstance(row, dict):
-            return _tail_from_data(data, path, "", limit, stamp)
+            return _tail_from_data(data, path, stored_key, limit, stamp)
         kind = row.get("_type")
         if kind == "turn_meta":
             records.append(row.get("patches") or [])
@@ -1299,17 +1313,18 @@ class SessionManager:
             self._keep_tail(key, limit, view, epoch)
         return view
 
-    def _keep_tail(self, key: str, limit: int, view: TailView, epoch: int | None = None) -> None:
+    def _keep_tail(self, key: str, limit: int, view: TailView, epoch: int | None = None) -> bool:
         """Keep ``view`` warm, read for ``limit`` rows; never more than ``resume_tail`` rows.
 
         Refused when an invalidation ran since ``epoch`` was taken, or when the
-        file is no longer the one the view was read from.
+        file is no longer the one the view was read from. Returns whether the
+        view was stored.
         """
         with self._tails_lock:
             if epoch is not None and epoch != self._epoch:
-                return
+                return False
             if view.stamp != _path_stamp(self.session_path(key)):
-                return
+                return False
             cap = self.resume_tail
             if self.warm_recent > 0 and cap > 0 and not self.is_running(key):
                 if len(view.messages) > cap:
@@ -1325,6 +1340,8 @@ class SessionManager:
                 self._tails[key] = (limit, view)
                 self._tails.move_to_end(key)
                 self._trim_tails()
+                return True
+            return False
 
     def warm_recent_tails(self) -> int:
         """Read the newest eligible transcripts into the warm cache; returns how many.
@@ -1359,13 +1376,11 @@ class SessionManager:
                 key = view.key or self.key_from_path(path)
                 if key.partition(":")[0] == SUBAGENT_CHANNEL:
                     continue
-                if not view.key:
-                    continue
-                self._keep_tail(view.key, tail, view, epoch)
+                if self._keep_tail(key, tail, view, epoch):
+                    done += 1
             except Exception as exc:  # noqa: BLE001 - one unreadable file must not end the warm-up
                 logger.debug("session resume warm-up skipped {}: {}", path, exc)
                 continue
-            done += 1
         return done
 
     def set_delete_observers(self, observers: tuple) -> None:

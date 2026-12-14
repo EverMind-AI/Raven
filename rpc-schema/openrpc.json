@@ -233,7 +233,7 @@
     },
     {
       "name": "session.resume",
-      "summary": "Resume a session, returning its full stored transcript.",
+      "summary": "Resume a session, returning its stored transcript or a requested page of it.",
       "params": [
         {
           "name": "session_id",
