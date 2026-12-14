@@ -1275,6 +1275,32 @@ async def test_a_steer_on_the_latest_attempt_keeps_the_log_instead_of_falling_ba
     assert loaded.turns[-1].assistant == "second archive"
 
 
+async def test_a_non_steer_turn_after_the_latest_attempt_falls_back_to_the_archive(tmp_path: Path):
+    store = await _two_attempt_store(tmp_path, first_archive="first answer")
+    append_turn(
+        tmp_path, agent="alpha", handle="shared", session_key="session", prompt="original", answer="first answer"
+    )
+    append_turn(
+        tmp_path, agent="alpha", handle="shared", session_key="session", prompt="Now: fix one", answer="second archive"
+    )
+    append_turn(
+        tmp_path, agent="alpha", handle="shared", session_key="session", prompt="direct chat", answer="chat reply"
+    )
+
+    loaded = await load_handover_turns(
+        store,
+        "node",
+        session_dir=tmp_path,
+        source_agent="alpha",
+        source_instance="shared",
+        attempt_agents=("alpha", "alpha"),
+    )
+
+    assert len(loaded.notices) == 1
+    assert [turn.user for turn in loaded.turns] == ["original", "Now: fix one"]
+    assert [turn.assistant for turn in loaded.turns] == ["first answer", "second archive"]
+
+
 async def test_a_steered_attempt_finished_on_a_tool_call_row_does_not_trigger_the_archive_fallback(tmp_path: Path):
     store = _local_store(tmp_path)
     await store.write_text(store.prompt_path("node"), "original")

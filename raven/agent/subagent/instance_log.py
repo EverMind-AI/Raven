@@ -378,8 +378,7 @@ def message_rows(session_dir: Path, agent: str, handle: str) -> list[dict[str, A
 
     Tagged records (the header and any repair marker) are skipped; everything
     else is a message, which is what makes this the same grammar as a session
-    log. A line
-    that will not parse is skipped rather than fatal, for the reason
+    log. A line that will not parse is skipped rather than fatal, for the reason
     ``_map_to_wire`` skips a malformed stored message: one bad line must not
     empty a conversation.
 
