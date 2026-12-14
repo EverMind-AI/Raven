@@ -1498,7 +1498,7 @@ _THIN_PAGE_CHARS = 400
 # is often months after submission (2602.20722 read as 24 Aug 2026), and the model took it
 # as the publication date. An arXiv ID's first four digits are the first version's year
 # and month, so the date is read from the ID instead.
-_PAGE_TIME_RE = re.compile(r"^Published Time:[ \t]*(.+)$", re.M)
+_PAGE_TIME_RE = re.compile(r"^Published Time:[ \t]*(.+)$", re.M | re.I)
 _PAGE_TIME_LABEL = "Page timestamp (when the page was crawled or rendered, not when the work was published): "
 _ARXIV_ID_RE = re.compile(
     r"^https?://(?:www\.)?(?:arxiv\.org|alphaxiv\.org|huggingface\.co/papers)/"
