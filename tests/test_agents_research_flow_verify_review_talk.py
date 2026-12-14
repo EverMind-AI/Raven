@@ -210,7 +210,7 @@ def test_a_review_topic_task_still_catches_a_leak_about_this_review():
     assert review_talk_lines(report, task) == [leak]
 
 
-def test_a_review_topic_line_with_the_ed_form_keeps_its_vocabulary():
+def test_a_review_topic_task_keeps_the_ed_form_vocabulary():
     assert review_talk_lines("In peer-reviewed venues, reviewers rarely agree.", "How reliable is peer review?") == []
 
 
