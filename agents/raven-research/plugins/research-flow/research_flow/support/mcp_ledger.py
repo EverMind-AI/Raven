@@ -156,18 +156,28 @@ _SEARCH_QUALIFIERS = (
 _READERS = re.compile(
     r"(?:^|_)(?:scrap(?:e|es|ed|ing)|fetch(?:es|ed|ing)?|read(?:s|ing)?|get(?:s)?"
     r"|markdown|markitdown|scrapling|crawl(?:s|ed|ing)?|download(?:s|ed|ing)?|extract(?:s|ed|ing)?)"
-    r"(?:_(?:"
-    + "|".join(_READER_QUALIFIERS)
-    + r"))*(?:_[0-9a-f]{12})?$",
+    r"(?:_(?:" + "|".join(_READER_QUALIFIERS) + r"))*(?:_[0-9a-f]{12})?$",
     re.IGNORECASE,
 )
 _SEARCH_ACTION = re.compile(
     r"(?:^|_)(?:search(?:es|ed|ing)?|find(?:s|ing)?|query(?:ing)?|discover(?:s|ed|ing)?)"
-    r"(?:_(?:"
-    + "|".join(_SEARCH_QUALIFIERS)
-    + r"))*(?:_[0-9a-f]{12})?$",
+    r"(?:_(?:" + "|".join(_SEARCH_QUALIFIERS) + r"))*(?:_[0-9a-f]{12})?$",
     re.IGNORECASE,
 )
+_HASH_SUFFIX_RE = re.compile(r"_[0-9a-f]{12}$")
+_KNOWN_TOOL_OPERATIONS = {
+    "crawl": "fetch",
+    "download": "fetch",
+    "extract": "fetch",
+    "fetch": "fetch",
+    "get": "fetch",
+    "kagi_search_fetch": "search",
+    "markdown": "fetch",
+    "read": "fetch",
+    "scrape": "fetch",
+    "search": "search",
+    "web_search_exa": "search",
+}
 # A real failure, not a page that merely starts with the word "Error".
 _ERROR_PREFIX = re.compile(r"^(Error:|Tool\b.*\bexecution failed:|\(MCP tool call (?:timed out|was cancelled|failed:))")
 _QUERY_KEYS = ("query", "q", "search", "keywords", "prompt")
@@ -311,11 +321,22 @@ def _sanitize_fragment(fragment: str) -> str:
         return ""
     if _BEARER_VALUE_RE.search(unquote(fragment)):
         return ""
+    kept: list[str] = []
     for part in fragment.split("&"):
+        if not part:
+            continue
         raw_key, sep, raw_value = part.partition("=")
         if _is_sensitive_param(raw_key, raw_value if sep else ""):
             return ""
-    return fragment
+        if not sep:
+            kept.append(part)
+            continue
+        sanitized = _sanitize_query_param(raw_value)
+        if sanitized is None:
+            return ""
+        new_value, changed = sanitized
+        kept.append(f"{raw_key}={new_value}" if changed else part)
+    return "&".join(kept)
 
 
 def _sanitize_url(raw: str) -> str:
@@ -384,23 +405,30 @@ def _query_text(args: dict[str, Any]) -> str:
     return ""
 
 
-def _tool_action(name: str) -> str:
+def _tool_operation(name: str) -> str:
     lower = name.lower()
     if not lower.startswith("mcp_"):
         return ""
-    rest = lower[4:].replace("-", "_")
-    if "_" not in rest:
-        return rest
-    return rest.split("_", 1)[1]
+    rest = _HASH_SUFFIX_RE.sub("", lower[4:].replace("-", "_"))
+    parts = rest.split("_")
+    for start in range(1, len(parts)):
+        operation = _KNOWN_TOOL_OPERATIONS.get("_".join(parts[start:]))
+        if operation is not None:
+            return operation
+    action = "_".join(parts[1:]) if len(parts) > 1 else rest
+    if _SEARCH_ACTION.search(action):
+        return "search"
+    if _READERS.search(action):
+        return "fetch"
+    return "other"
 
 
 def _is_reader_tool(name: str) -> bool:
-    action = _tool_action(name)
-    return bool(_READERS.search(action)) and not bool(_SEARCH_ACTION.search(action))
+    return _tool_operation(name) == "fetch"
 
 
 def _is_search_tool(name: str) -> bool:
-    return bool(_SEARCH_ACTION.search(_tool_action(name)))
+    return _tool_operation(name) == "search"
 
 
 def harvest_mcp_rows(messages: Iterable[dict[str, Any]], done: set[str]) -> list[dict[str, Any]]:

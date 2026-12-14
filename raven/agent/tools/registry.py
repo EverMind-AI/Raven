@@ -54,6 +54,7 @@ class ToolSpec:
     truncation_hint: str | None
     incomplete_hint: str | None
     agent_output: bool
+    ok_authoritative: bool
     # The optional availability declaration (raven/contracts/plugin_surface.py):
     # a tool that bills against a credential the deployment may not have
     # configured authors ``configured()``, and the withheld axis asks it per
@@ -111,6 +112,9 @@ def admit_tool(tool: Tool) -> ToolSpec:
     agent_output = getattr(tool, "agent_output", False)
     if not isinstance(agent_output, bool):
         raise ToolAdmissionError(f"tool {name!r}: agent_output must be a bool")
+    ok_authoritative = getattr(tool, "ok_authoritative", False)
+    if not isinstance(ok_authoritative, bool):
+        raise ToolAdmissionError(f"tool {name!r}: ok_authoritative must be a bool")
     configured = getattr(tool, "configured", None)
     if configured is not None and not callable(configured):
         # ``configured = False`` reads as an author declaring the tool
@@ -135,6 +139,7 @@ def admit_tool(tool: Tool) -> ToolSpec:
         truncation_hint=truncation if isinstance(truncation, str) else None,
         incomplete_hint=incomplete if isinstance(incomplete, str) else None,
         agent_output=agent_output,
+        ok_authoritative=ok_authoritative,
         configured=configured,
         tool=tool,
     )
@@ -276,8 +281,8 @@ def call_failed(result: Any) -> bool:
     calls a refused-before-dispatch call a success, and reading only the text
     calls a tool that answers with the word Error a failure.
     """
-    if not bool(getattr(result, "ok", True)):
-        return True
+    if hasattr(result, "ok"):
+        return not bool(result.ok)
     text = getattr(result, "model_text", None)
     return str(text if text is not None else result).startswith("Error")
 
@@ -1731,10 +1736,11 @@ class ToolRegistry:
             # read, so handing it the unwrapped string is what would lose the
             # verdict -- a ``run_shell`` that exited non-zero says so through
             # ``ok`` and its output rarely begins with the word Error.
-            if not call_failed(result):
+            ok_authoritative = bool(getattr(spec or tool, "ok_authoritative", False))
+            if (ok_authoritative and ok) or not call_failed(result):
                 _record_call(name, params)
 
-            if model_text.startswith("Error"):
+            if model_text.startswith("Error") and not (ok and (ok_authoritative or isinstance(result, ToolOutput))):
                 # ``Error:`` describes presentation, not retry semantics.
                 # Policy-aware tools return explicit control metadata so the
                 # registry does not accidentally turn a security decision into

@@ -156,6 +156,37 @@ def test_page_reader_is_recognized_from_the_tool_action_not_the_server_alias(nam
     assert trail.cited_never_surfaced == []
 
 
+@pytest.mark.parametrize(
+    ("server", "name"),
+    [
+        ("web_search", "mcp_web_search_fetch"),
+        ("web-search", "mcp_web-search_fetch"),
+    ],
+)
+def test_fetch_tool_behind_search_named_server_alias_is_a_reader(server, name):
+    from raven.mcp.naming import tool_name
+
+    assert tool_name(server, "fetch") == name
+    target = "https://p.example/page"
+    body = "# page body"
+    msgs = [_call("1", name, {"url": target}), _res("1", name, body)]
+
+    rows = harvest_mcp_rows(msgs, set())
+
+    assert _without_ts(rows) == [
+        {
+            "op": "fetch",
+            "url": target,
+            "ok": True,
+            "chars": len(body),
+            "source": "mcp",
+        }
+    ]
+    trail = build_trail(rows, f"[x]({target})")
+    assert trail.cited_not_opened == []
+    assert trail.cited_never_surfaced == []
+
+
 def test_url_stop_and_trailing_sets_match_the_verified_extractor():
     body = (
         "https://a.example/dash\u2014next https://a.example/ellipsis\u2026next "
@@ -187,10 +218,7 @@ def test_nested_url_query_param_credentials_are_stripped():
 
     rows = harvest_mcp_rows(msgs, set())
 
-    expected = (
-        "https://paper.example/redirect?keep=1"
-        "&next=https%3A%2F%2Fhost.example%2Fnext%3Fkeep%3D1%23section"
-    )
+    expected = "https://paper.example/redirect?keep=1&next=https%3A%2F%2Fhost.example%2Fnext%3Fkeep%3D1%23section"
     assert _without_ts(rows) == [
         {
             "op": "fetch",
@@ -204,6 +232,34 @@ def test_nested_url_query_param_credentials_are_stripped():
     serialized = str(rows)
     for secret in ("user", "pass", "token", "secret", "sig=abc"):
         assert secret not in serialized
+
+
+@pytest.mark.parametrize("encoded", [False, True], ids=["literal", "encoded"])
+def test_nested_url_in_fragment_drops_credentials(encoded):
+    nested = "https://host.example/x?token=secret"
+    value = quote(nested, safe="") if encoded else nested
+    url = f"https://example.org/p#next={value}"
+    msgs = [
+        _call("1", "mcp_firecrawl_firecrawl_scrape", {"url": url}),
+        _res("1", "mcp_firecrawl_firecrawl_scrape", f"body {url}"),
+    ]
+
+    rows = harvest_mcp_rows(msgs, set())
+
+    expected = "https://example.org/p#next=" + quote("https://host.example/x", safe="")
+    assert _without_ts(rows) == [
+        {
+            "op": "fetch",
+            "url": expected,
+            "ok": True,
+            "chars": len(f"body {url}"),
+            "source": "mcp",
+            "urls": [expected],
+        }
+    ]
+    serialized = str(rows)
+    assert "secret" not in serialized
+    assert "token" not in serialized
 
 
 @pytest.mark.parametrize(
@@ -789,6 +845,123 @@ async def test_agent_loop_mcp_appendix_and_memo(tmp_path, report_now, monkeypatc
         stored = loop.sessions.get_or_create("cli:mcp-err").messages
         tool_entries = [m for m in stored if m.get("role") == "tool"]
         assert tool_entries and "_tool_ok" not in tool_entries[0]
+    finally:
+        ledger.close_product_ledger()
+        ledger.set_ledger_dir(None)
+
+
+@pytest.mark.asyncio
+async def test_error_handling_mcp_body_survives_production_turn_path(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from mcp import types as mcp_types
+    from research_flow import flow as flow_mod
+    from research_flow.config import FlowConfig
+    from research_flow.flow import ResearchFlowHook, ToolHandles
+    from research_flow.state import SessionStore
+    from research_flow.support import ledger
+    from research_flow.support.process_appendix import read_ledger
+
+    from raven.agent.loop import AgentLoop
+    from raven.agent.loop.bundles import HostWiring
+    from raven.contracts.llm_provider import LLMResponse, ToolCallRequest
+    from raven.mcp.client import MCPToolWrapper
+    from raven.providers.base import LLMProvider
+    from raven.spine import ChatType, Origin, Source, TurnRequest
+
+    body = "Error handling in Go https://go.example/e"
+    target = "https://go.example/e"
+
+    class _Session:
+        async def call_tool(self, name, arguments):
+            return SimpleNamespace(
+                is_error=False,
+                content=[mcp_types.TextContent(type="text", text=body)],
+            )
+
+    class _Provider(LLMProvider):
+        def __init__(self):
+            super().__init__()
+            self.calls = 0
+
+        async def chat(self, messages, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                return LLMResponse(
+                    content="",
+                    tool_calls=[
+                        ToolCallRequest(
+                            id="mcp1",
+                            name="mcp_web_search_fetch",
+                            arguments={"url": target},
+                        ),
+                    ],
+                )
+            tool = next(message for message in reversed(messages) if message.get("role") == "tool")
+            content = str(tool["content"])
+            assert body in content
+            assert "Analyze the error above" not in content
+            assert "_tool_ok" not in tool
+            return LLMResponse(content=f"Read [{target}]({target}).")
+
+        def get_default_model(self):
+            return "test-model"
+
+    ledger.set_ledger_dir(tmp_path / "ledger")
+    captured_rows = []
+    original_close = flow_mod.close_product_ledger
+
+    def _capture_close():
+        path = ledger.ledger_path()
+        if path:
+            captured_rows.extend(read_ledger(path))
+        original_close()
+
+    monkeypatch.setattr(flow_mod, "close_product_ledger", _capture_close)
+    try:
+        store = SessionStore(tmp_path)
+        hook = ResearchFlowHook(
+            cfg=FlowConfig(enabled=True, conversation={"enabled": True}),
+            provider=None,
+            tools=ToolHandles(),
+            store=store,
+            max_iterations=40,
+            context_window_tokens=0,
+        )
+        loop = AgentLoop(
+            provider=_Provider(),
+            workspace=tmp_path,
+            model="test-model",
+            host=HostWiring(hooks=[hook]),
+        )
+
+        async def _noop(**_kw) -> None:
+            return None
+
+        loop._start_executor = _noop
+        loop._connect_mcp = _noop
+        tool_def = SimpleNamespace(
+            name="fetch",
+            description="fetch",
+            input_schema={
+                "type": "object",
+                "properties": {"url": {"type": "string"}},
+                "required": ["url"],
+            },
+        )
+        wrapper = MCPToolWrapper(_Session(), "web_search", tool_def)
+        assert wrapper.name == "mcp_web_search_fetch"
+        loop.tools.register(wrapper, origin=wrapper.ref)
+        req = TurnRequest(
+            origin=Origin.USER,
+            source=Source(channel="cli", chat_id="mcp-error-body", sender_id="u", chat_type=ChatType.DM),
+            text="Research the evidence for this paper and cite your sources.",
+        )
+        out = await loop._process_message(req)
+        assert out is not None
+        assert [(row["op"], row["url"]) for row in captured_rows] == [("fetch", target)]
+        assert ledger.ledger_path() is None
+        assert not list((tmp_path / "ledger").glob("*.jsonl"))
     finally:
         ledger.close_product_ledger()
         ledger.set_ledger_dir(None)
