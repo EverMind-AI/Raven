@@ -40,6 +40,7 @@ MoveReceipt = tuple[_ReceiptRows, _ReceiptRows]
 _MAX_SLUG_CHARS = 32
 
 _WRITE_LOCK_TIMEOUT_S: ContextVar[float | None] = ContextVar("subagent_registry_write_lock_timeout_s", default=None)
+_SPAWN_OWNER: ContextVar[str | None] = ContextVar("subagent_registry_spawn_owner", default=None)
 
 
 class RegistryConflictError(RuntimeError):
@@ -64,6 +65,16 @@ def bounded_write_lock(timeout: float) -> Iterator[None]:
         _WRITE_LOCK_TIMEOUT_S.reset(token)
     if task is not None and task.cancelling() > cancelling:
         raise asyncio.CancelledError
+
+
+@asynccontextmanager
+async def hold_spawn_owner(owner: str) -> AsyncIterator[None]:
+    """Bind ``owner`` to registry writes made during one spawned turn."""
+    token = _SPAWN_OWNER.set(owner)
+    try:
+        yield
+    finally:
+        _SPAWN_OWNER.reset(token)
 
 
 def _slug(seed: str) -> str:
@@ -161,12 +172,16 @@ def _spawn_row_owned_by(current: dict[str, Any], owned: dict[str, Any]) -> bool:
 
     ``_bind`` replaces a running row with a status-less binding row and
     ``unbind`` clears its ``agentId``; either rewrite belongs to the turn that
-    wrote ``owned``. A pending row's only owned state is the row itself, so a
-    binding row another writer derived from it is not accepted.
+    wrote ``owned`` only when it carries the same spawn-owner token. A pending
+    row's only owned state is the row itself, so a binding row another writer
+    derived from it is not accepted.
     """
-    if current == owned:
+    if owned.get("status") in ("pending", "running") and current == owned:
         return True
     if owned.get("status") != "running":
+        return False
+    owner = owned.get("spawnOwner")
+    if not isinstance(owner, str) or not owner or current.get("spawnOwner") != owner:
         return False
     if "status" not in current and current.get("kind") in ("cli", "acp"):
         if "agentId" not in current:
@@ -184,6 +199,7 @@ def _spawn_row_owned_by(current: dict[str, Any], owned: dict[str, Any]) -> bool:
             "updatedAtMs",
             "runId",
             "nodeId",
+            "spawnOwner",
         }
         return set(current) <= allowed
     if current.get("status") == "running" and current.get("agentId") is None and owned.get("agentId") is not None:
@@ -528,7 +544,9 @@ class InstanceRegistry:
         :meth:`commit` rebuilds one: a left turn that resumed the session
         its handle is bound to owns that row, and the rebuild closes the
         ``running`` the manager put on it when the turn began -- or the
-        instance reads as interrupted after a reply that was announced.
+        instance reads as interrupted after a reply that was announced. A
+        pick-up's binding carries no spawn-turn owner token, so a running
+        spawn turn's cancellation cannot mistake it for its own rewrite.
         """
         key = (session_key, canonical_agent_name(agent), handle)
 
@@ -557,6 +575,7 @@ class InstanceRegistry:
         session_key, agent, handle = key
         now = int(time.time() * 1000)
         existing = records.get(key) or {}
+        owner = _SPAWN_OWNER.get()
         with self._overlay_lock:
             prior_row = (
                 self._unflushed_prior.get(key)
@@ -571,6 +590,7 @@ class InstanceRegistry:
             "agentId": agent_id,
             "createdAtMs": existing.get("createdAtMs", now),
             "updatedAtMs": now,
+            **({"spawnOwner": owner} if owner is not None else {}),
             **_dag_origin(existing),
         }
         try:
@@ -713,6 +733,7 @@ class InstanceRegistry:
             key = (session_key, agent, handle)
             now = int(time.time() * 1000)
             existing = records.get(key) or {}
+            owner = _SPAWN_OWNER.get() if status == "running" else None
             records[key] = {
                 # Carried forward, not hardcoded: a status write shares this key
                 # with the binding `commit` made, so stamping "cli" here would
@@ -725,6 +746,7 @@ class InstanceRegistry:
                 "agentId": agent_id or existing.get("agentId"),
                 "createdAtMs": existing.get("createdAtMs", now),
                 "updatedAtMs": now,
+                **({"spawnOwner": owner} if owner is not None else {}),
                 **_dag_origin(existing),
             }
             try:
@@ -1061,7 +1083,10 @@ class InstanceRegistry:
             rec = records.get(key)
             if rec is None or rec.get("agentId") is None:
                 return False
-            records[key] = {**copy.deepcopy(rec), "agentId": None, "updatedAtMs": int(time.time() * 1000)}
+            row = {**copy.deepcopy(rec), "agentId": None, "updatedAtMs": int(time.time() * 1000)}
+            if row.get("spawnOwner") != _SPAWN_OWNER.get():
+                row.pop("spawnOwner", None)
+            records[key] = row
             try:
                 self._commit()
             except OSError as e:  # noqa: BLE001 - persistence is best-effort
@@ -1274,4 +1299,5 @@ __all__ = [
     "get_registry",
     "default_registry_path",
     "hold_handle",
+    "hold_spawn_owner",
 ]

@@ -42,6 +42,7 @@ from raven.agent.subagent.instances import (
     bounded_write_lock,
     get_registry,
     hold_handle,
+    hold_spawn_owner,
     mint_handle,
 )
 from raven.agent.subagent.live_control import LiveDelegation, cancel_execution, controlling
@@ -307,8 +308,10 @@ async def _close_cancelled_spawn_status(
     One registry transaction performs the compare-and-swap; a newer row another
     writer left is kept, and a conflict is not retried. The write runs shielded
     and is retried after a cancellation or a lock timeout, so a second cancel or
-    a briefly held file lock cannot abandon the row mid-close. The caller holds
-    the handle lock across this call.
+    a briefly held file lock cannot abandon the row mid-close. A caller closing
+    a row its turn may still rewrite holds the handle lock across this call; the
+    pre-dispatch path passes its pending snapshot directly, with the CAS itself
+    guarding a row another turn has taken.
     """
     if not session_key or expected is None:
         return False
@@ -2169,6 +2172,7 @@ class SubagentManager:
         # the same question.
         spawn_pending_known = task_id in self._spawn_pending_rows
         spawn_pending = self._spawn_pending_rows.get(task_id)
+        owner_token = uuid.uuid4().hex
         cancelled = False
         skip_cancelled_row = False
         owned_entry: dict[str, Any] | None = None
@@ -2221,7 +2225,7 @@ class SubagentManager:
                 # spawn resuming a replayed handle (openai, or any builtin agent
                 # now that a graph can name one) did not, which is what made the
                 # loss reachable without any playbook involved.
-                async with hold_handle(session_key or "", agent, handle):
+                async with hold_handle(session_key or "", agent, handle), hold_spawn_owner(owner_token):
                     # ``running`` only now: until the lock is held the run is
                     # still the ``pending`` spawn() reported, and a status
                     # written earlier re-labelled an instance mid-answer with a
@@ -2263,7 +2267,11 @@ class SubagentManager:
                             if owned_after is not None:
                                 await _close_cancelled_spawn_row(session_key, agent, handle, owned_after)
                         raise
-                    owned_entry = after_receipt[0] if after_receipt else prior_entry
+                    owned_entry = after_receipt[0] if after_receipt else None
+                    if owned_entry is None and _owns_spawn_pending(
+                        prior_entry, spawn_pending, spawn_pending_known=spawn_pending_known
+                    ):
+                        owned_entry = prior_entry
                     self._emit_status(
                         origin, task_id, task_summary, "running", call_id=call_id, started_at=int(time.time() * 1000)
                     )
@@ -2790,16 +2798,23 @@ Result:
         """Report a run cancelled before it was dispatched: registry row, status event, announcement.
 
         Before dispatch there is no record to finish and no inner frame to
-        report, only the ``pending`` row and status ``spawn`` wrote; this is
-        what turns both into ``cancelled`` and tells the parent.
+        report. A spawn closes only the pending row it wrote, while that exact
+        row is still current; a row another turn has taken since is kept. A
+        direct call without a spawn snapshot keeps the historical pending check.
         """
-        self._spawn_pending_rows.pop(task_id, None)
-        await _write_spawn_status(
-            origin.get("session_key"),
-            origin.get("agent") or GENERIC_AGENT,
-            origin.get("handle") or task_id,
-            "cancelled",
-        )
+        session_key = origin.get("session_key")
+        agent = origin.get("agent") or GENERIC_AGENT
+        handle = origin.get("handle") or task_id
+        spawn_pending_known = task_id in self._spawn_pending_rows
+        spawn_pending = self._spawn_pending_rows.pop(task_id, None)
+        if session_key:
+            if spawn_pending_known:
+                if spawn_pending is not None:
+                    await _close_cancelled_spawn_status(session_key, agent, handle, expected=spawn_pending)
+            else:
+                pending_entry, _interrupted = await _read_spawn_entry_settled(session_key, agent, handle)
+                if pending_entry is not None and pending_entry.get("status") == "pending":
+                    await _close_cancelled_spawn_status(session_key, agent, handle, expected=pending_entry)
         self._emit_status(origin, task_id, task_summary, "cancelled", ended_at=int(time.time() * 1000))
         await self._announce_cancelled(task_id, task_summary, task, origin, reason, dispatch_link=dispatch_link)
 
