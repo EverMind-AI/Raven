@@ -1359,6 +1359,7 @@ async def test_reconnect_after_transport_error_returns_none_when_no_reconnect_is
 async def test_reconnect_after_transport_error_returns_none_when_reconnect_task_raises():
     first = _Session(CLOSED)
     async with _up([first, _Session(_ok())]) as (reg, mgr, spawned):
+
         async def failing_reconnect(*args, **kwargs):
             raise RuntimeError("reconnect task exploded")
 
