@@ -15,6 +15,7 @@ import * as turn from '../../features/composer/turn'
 import { readMessage } from '../../lib/attachments'
 
 import type { QueuedMessage } from '../../features/composer/types'
+import type { SessRow } from '../../features/rail/types'
 import type { Sources } from '../sources'
 
 type Runtime = typeof import('./runtime')
@@ -23,14 +24,15 @@ interface Row { id: string; title?: string }
 
 async function harness({
   reject = null as { code?: number; message?: string } | null, draft = false, current = 's1',
-  create = false, failSends = 0,
+  create = false, failSends = 0, deferSubscribe = false, failCreate = false,
 } = {}) {
   const log: unknown[][] = []
   const notes: Array<Record<string, unknown> | undefined> = []
   const queue: QueuedMessage[] = []
   const asked: Array<[string, unknown]> = []
   const delivered: string[] = []
-  const rows: Row[] = [{ id: 's1' }]
+  const rows: Row[] = draft ? [] : [{ id: 's1' }]
+  rows.push({ id: 's2', title: 'Second' })
   document.body.innerHTML = '<h1 id="title"></h1><div id="stage"></div><div id="flash"></div>'
   await loadPart(async () => {
     await import('./runtime'); await import('./stages')
@@ -38,7 +40,7 @@ async function harness({
   }, {
     fakes: {
       'src/state/page': { show: () => {} },
-      'src/state/ws': { setOpen: () => {}, reset: () => {} },
+      'src/state/ws': { setOpen: () => {}, reset: () => {}, view: () => null },
       'src/state/session/conversation': {
         ask: (text: string) => log.push(['ask', text]),
         unask: (id: number) => log.push(['unask', id]),
@@ -70,6 +72,8 @@ async function harness({
         queueRestore: (next: QueuedMessage[]) => { queue.length = 0; queue.push(...next) },
         queueShift: () => queue.shift(),
         queueSnapshot: () => [...queue],
+        liveAnchor: () => 0,
+        setLiveAnchor: () => {},
         turn,
         claimDraft: () => {},
       },
@@ -81,9 +85,10 @@ async function harness({
           key === 'gui.tasks.board.answer_head' ? `On "${String(vars?.title)}":` : key,
       },
       'src/lib/dom': { $: looseQuery() },
-      'src/lib/session': { current: () => current, setCurrent: () => {} },
+      'src/lib/session': { current: () => current, setCurrent: (id: string) => { current = id } },
       'src/features/rail/title': { plainTitle: (s: unknown) => String(s) },
-      'src/state/toast': { show: () => {} },
+      'src/state/toast': { show: (msg: string, action: unknown) => log.push(['toast', msg, action]) },
+      'src/lib/clipboard': { copy: (text: string) => log.push(['copy', text]) },
       'src/state/ctxWindow': { set: () => {} },
       'src/lib/notifications': { show: () => {} },
       'src/state/banner': { draw: () => {} },
@@ -111,8 +116,16 @@ async function harness({
   const registry = await import('./registry')
   const pipeline = await import('./pipeline')
   let turnSends = 0
+  let releaseSubscription: () => void = () => { throw new Error('no subscription pending') }
   await fakeGateway((method: string, params: unknown) => {
     asked.push([method, params])
+    if (method === 'session.resume') return Promise.resolve({ info: { running: true } })
+    if (method === 'turn.subscribe') {
+      const id = (params as { session_key: string }).session_key
+      const result = { subscription_id: 'sub:' + id, running: id === 's2' }
+      if (deferSubscribe && id === 's1') return new Promise(resolve => { releaseSubscription = () => resolve(result) })
+      return Promise.resolve(result)
+    }
     if (method === 'turn.send') {
       turnSends += 1
       const refusal = reject || (turnSends <= failSends ? { code: -32602, message: 'unknown field: busy' } : null)
@@ -123,6 +136,7 @@ async function harness({
        becoming a conversation and there is no session key yet. A case that
        needs the promotion to finish asks for `create`. */
     if (method === 'session.create') {
+      if (failCreate) return Promise.reject(new Error('create refused'))
       return create ? { session_id: 's1', info: { cwd: '/w' } } : new Promise<Record<string, unknown>>(() => {})
     }
     return Promise.resolve({})
@@ -135,6 +149,9 @@ async function harness({
   return {
     runtime,
     registry,
+    click: (id: string) => { current = id; return registry.switchTo({ id, title: id } as SessRow) },
+    current: () => current,
+    releaseSubscription: () => releaseSubscription(),
     log,
     notes,
     queue,
@@ -148,6 +165,71 @@ async function harness({
 }
 
 afterEach(() => { turn._resetForTests() })
+
+describe('a send overtaken by a session switch', () => {
+  it('releases a failed background draft and offers its unsent text for copying', async () => {
+    const h = await harness({ draft: true, failCreate: true })
+    const host = document.createElement('div')
+    host.dataset.tsl = '1'
+    document.getElementById('stage')!.appendChild(host)
+    h.runtime.send('first')
+    h.runtime.send('next')
+    await h.click('s2')
+    await h.tick()
+    expect(h.registry.holdsHost(host)).toBe(false)
+    expect(h.sends()).toEqual([])
+    expect(h.notes).toEqual([])
+    expect(turn.phase()).toBe('streaming')
+    const action = h.did('toast')[0]?.[2] as { fn: () => void }
+    action.fn()
+    expect(h.did('copy')).toEqual([['copy', 'first\n\nnext']])
+  })
+
+  it('keeps a refused inject queued on the session it came from', async () => {
+    const h = await harness({ failSends: 1 })
+    turn.dispatch({ type: 'stream', cancellable: true })
+    h.runtime.send('for the first session')
+    await h.click('s2')
+    expect(h.queue).toEqual([])
+    expect(h.did('noteRow')).toEqual([])
+    h.runtime.finishTurn({})
+    expect(h.sends()).toHaveLength(1)
+    await h.click('s1')
+    expect(h.queue).toEqual([{ text: 'for the first session' }])
+    h.runtime.finishTurn({})
+    expect(h.sends()[1]).toEqual({ session_key: 's1', content: 'for the first session' })
+  })
+
+  it('reports a late send error and offers retry only on the original session', async () => {
+    const h = await harness({ failSends: 1 })
+    h.runtime.send('please retry')
+    await h.click('s2')
+    expect(turn.phase()).toBe('streaming')
+    expect(h.notes).toEqual([])
+    await h.click('s1')
+    expect(turn.phase()).toBe('idle')
+    expect(h.notes).toHaveLength(1)
+    const retry = h.notes[0]?.retry as () => void
+    retry()
+    expect(h.sends()[1]).toEqual({ session_key: 's1', content: 'please retry' })
+  })
+
+  it.each(['create', 'subscribe'])('keeps the first message on its draft across a switch during %s', async (stage) => {
+    const h = await harness({ draft: true, create: true, deferSubscribe: true })
+    h.runtime.send('new conversation')
+    if (stage === 'subscribe') await h.tick()
+    await h.click('s2')
+    await h.tick()
+    expect(h.did('noteRow')).toEqual([])
+    h.releaseSubscription()
+    await h.tick()
+    expect(h.current()).toBe('s2')
+    expect(h.registry.viewRuntime().key).toBe('s2')
+    expect(h.sends()).toEqual([{ session_key: 's1', content: 'new conversation' }])
+    expect(h.registry.get('s2')?.naming).toBeNull()
+    expect(h.registry.get('s1')?.naming?.fallback).toBe('new conversation')
+  })
+})
 
 describe('the files a message hands to the turn', () => {
   /* The note is the record of what was handed over, and the turn receives its

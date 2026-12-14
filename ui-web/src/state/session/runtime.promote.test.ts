@@ -319,6 +319,17 @@ describe('getting a conversation to work in', () => {
     expect(h.rows.map((r) => r.id)).toEqual(['made-2', 'made-1'])
   })
 
+  it('does not join the previous draft when two creations overlap', async () => {
+    const h = await harness(true)
+    const first = h.openConversation('first')
+    h.enterDraft()
+    const second = h.openConversation('second')
+    expect(await Promise.all([first, second])).toEqual(['made-1', 'made-2'])
+    expect(h.pointer()).toBe('made-2')
+    expect(h.log).not.toContain('pointer:made-1')
+    expect(h.log).not.toContain('claimDraft:made-1')
+  })
+
   it('holds a settled send behind a promotion the roster started', async () => {
     /* `promote` moves the pointer and lowers `draft` BEFORE awaiting the staged
        model, tier and permission writes and the subscription. A send landing in
@@ -507,21 +518,23 @@ describe('the model chip across a promotion', () => {
     expect(await chip()).toEqual({ status: 'ready', current: 'default-m', blocked: false })
   })
 
-  it.each([true, false])('hands nothing to the conversation when the reader left during its creation (selection-only: %s)', async (selectionOnly) => {
+  it.each([true, false])('keeps the new draft and its selection when an earlier create lands (selection-only: %s)', async (selectionOnly) => {
     const h = await harness(true, { realModel: true, selectionOnly })
     await settle()
     /* The reader opens a new draft while `session.create` is answering; that
        draft's own read answers too, so the page holds a ready selection that
        belongs to the NEW draft, not to the conversation being made. */
-    h.onCreate(() => { h.enterDraft() })
-    await h.openConversation()
+    h.onCreate(() => { h.options.answer = 'second-draft'; h.enterDraft() })
+    expect(await h.openConversation()).toBe('made-1')
     await settle()
     expect((await chip()).status).toBe('ready')
 
     h.options.holdOptions = true
     h.rereadChips()
     await settle()
-    expect(h.pointer()).toBe('made-1')
-    expect(await chip()).toMatchObject({ status: 'loading', blocked: true })
+    expect(h.pointer()).toBeNull()
+    expect(h.isDraft()).toBe(true)
+    expect(await chip()).toEqual({ status: 'ready', current: 'second-draft', blocked: false })
+    expect(h.options.asked).not.toContainEqual(expect.objectContaining({ session_id: 'made-1' }))
   })
 })

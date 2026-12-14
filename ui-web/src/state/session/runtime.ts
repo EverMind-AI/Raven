@@ -30,6 +30,7 @@ import { down as scrollTranscriptDown } from '../../features/transcript/tail'
 import { wsSetRoot as wsSetRootImpl } from '../../features/workspace/source'
 import { currentTurn as wsCurrentTurn } from '../../features/workspace/store'
 import { t } from '../../i18n/t'
+import { copy } from '../../lib/clipboard'
 import { $ } from '../../lib/dom'
 import { formatDuration as dur } from '../../lib/duration'
 import { isImportedKey } from '../../lib/imported'
@@ -48,7 +49,7 @@ import { ask, noteRow, noteSay, pitch, splitAtts } from './conversation'
 import { applyUsage } from './ctxReport'
 import { generation } from './generation'
 import { beginNaming, namingDeclined } from './naming'
-import { get, isActiveRuntime, isDraft as registryIsDraft, mint, subscribe, viewRuntime } from './registry'
+import { discardLane, get, isActiveRuntime, isDraft as registryIsDraft, mint, subscribe, viewRuntime } from './registry'
 import { rows as sessionRows, sess } from './rows'
 
 import type { TurnEvent, TurnSnapshot } from '../../features/composer/turn'
@@ -77,6 +78,10 @@ export class SessionRuntime {
   key: string | null
 
   subscriptionId: string | null = null
+  subscribing: Promise<boolean | null> | null = null
+  promoting: Promise<string> | null = null
+  historyGap: 'ended' | 'overflow' | null = null
+  showSendError: (() => void) | null = null
 
   /* Only read while this runtime is off screen; the visible one's phase is the
      composer island's, which is what `goState` and the stop button read. */
@@ -160,6 +165,7 @@ export class SessionRuntime {
   staged: Staging = { model: null, tier: null, perm: null, effort: null }
 
   wsRoot: string | null = null
+  knowledgeBases: string[] = []
 
   /* The transcript lane's DOM host, held while this conversation is off screen
      with a turn still running: the streamed tokens live in the lane's store and
@@ -341,7 +347,7 @@ export function lendBeforeSend(hook: BeforeSend | null): void {
    next gap, so the reader can correct it while it works instead of waiting for
    the answer to a question they have already changed their mind about.
 
-   Nothing here touches the runtime. The turn under way is still the turn, its
+   The turn under way is still the turn, its
    clock and its retry text are still its own, and no bubble is drawn from this
    side -- `message.injected` draws it, in every window at once, which is the
    only way the sender and a second tab can agree on where it sits.
@@ -351,13 +357,18 @@ export function lendBeforeSend(hook: BeforeSend | null): void {
    the busy check and the call (-32003), and a socket that dropped all look the
    same to the reader, and the message is still in front of them either way. */
 export function sendMidTurn(text: string): void {
-  const current = sessionCurrent()
+  const rt = viewRuntime()
+  const current = rt.key
   /* No conversation, no turn to merge into: the caller's guard reads the
      registry, this one reads the key actually being sent, and a send with none
      is refused by the gateway rather than queued. */
   if (!current) { queuePush(text); return }
   gateway().call('turn.send', { session_key: current, content: text, busy: 'inject', ...mediaOf(text) })
     .catch((e: unknown) => {
+      if (!isActiveRuntime(rt)) {
+        rt.queue.push({ text })
+        return
+      }
       queuePush(text)
       const err = e as { message?: string }
       const dropped = err.message === 'not connected'
@@ -369,8 +380,7 @@ export function sendMidTurn(text: string): void {
          refusal: the queue is all that is left of the message, so let the engine
          pick it up once the server has unwound the turn that ended -- the same
          delay a cancelled turn's drain uses. */
-      const was = sessionCurrent()
-      setTimeout(() => { if (sessionCurrent() === was) drain() }, 400)
+      setTimeout(() => { if (isActiveRuntime(rt)) drain() }, 400)
     })
 }
 
@@ -405,7 +415,7 @@ function route({ text, moveOn }: QueuedMessage): void {
      queue then delivers anyway. It waits in the queue, as it always has; so
      does a message about a Task Group (BeforeSend, above). */
   if (turn.busy()) {
-    if (moveOn || registryIsDraft() || promoting) queuePush(text, moveOn)
+    if (moveOn || registryIsDraft() || viewRuntime().promoting) queuePush(text, moveOn)
     else sendMidTurn(text)
     return
   }
@@ -421,10 +431,25 @@ function route({ text, moveOn }: QueuedMessage): void {
   drawMeter(); goState(); sessionDraw()
   const failed = (e: unknown) => {
     const err = e as { message?: string }
+    const showError = () => noteRow(t('gui.err.send'),
+      err.message === 'not connected' ? t('gui.err.disconnected') : (err.message || String(e)),
+      { retry: () => { if (isActiveRuntime(rt)) resend(text, moveOn) } })
+    rt.dispatch({ type: 'idle' })
+    if (!isActiveRuntime(rt)) {
+      if (!rt.key) {
+        /* A failed create has no row to reopen for retry. */
+        discardLane(rt)
+        const unsent = [text, ...rt.queue.map(item => item.text)].join('\n\n')
+        toast(t('gui.err.send'), { label: t('gui.answer.copy'), fn: () => copy(unsent, t('gui.answer.copied')) })
+        return
+      }
+      rt.showSendError = showError
+      const row = sess(rt.key)
+      if (row) { row.status = 'err'; sessionDraw() }
+      return
+    }
     transcript.killStatus()
-    turn.dispatch({ type: 'idle' })
-    noteRow(t('gui.err.send'), err.message === 'not connected' ? t('gui.err.disconnected') : (err.message || String(e)),
-      { retry: () => resend(text, moveOn) })
+    showError()
     goState(); drawMeter()
   }
   if (!registryIsDraft()) {
@@ -434,14 +459,10 @@ function route({ text, moveOn }: QueuedMessage): void {
   // The draft becomes a real session here, on its first message.
   ;(async () => {
     const id = await openConversation(rowPreview(text))
-    beginNaming(text)
+    beginNaming(text, id)
     const ran = runsOn(id)
-    /* `sessionCurrent()` rather than `id`, which is what this has always sent:
-       the two differ only when the reader opened another conversation inside
-       the promotion above, and making them agree is a fix about where a raced
-       first message lands, not about this one. Left alone deliberately. */
     const sent = await gateway().call('turn.send', {
-      session_key: sessionCurrent() as string, content: text, ...mediaOf(text), ...(moveOn ? { move_on: moveOn } : {}),
+      session_key: id as string, content: text, ...mediaOf(text), ...(moveOn ? { move_on: moveOn } : {}),
     })
     if (ran && sent.accepted !== false) rememberUsed(ran)
     if (hasNamingFlag(sent) && sent.naming === false) namingDeclined(id as string)
@@ -463,17 +484,17 @@ function route({ text, moveOn }: QueuedMessage): void {
  * on this function rather than on its caller so that the wait cannot be
  * bypassed by a second way in -- the caller is one line either way. */
 export function sendOnSession(text: string, failed: (e: unknown) => void, moveOn?: string): void {
-  if (promoting) {
-    openConversation().then(() => dispatchSend(text, failed, moveOn), failed)
+  const rt = viewRuntime()
+  if (rt.promoting) {
+    rt.promoting.then(id => dispatchSend(id, text, failed, moveOn), failed)
     return
   }
-  dispatchSend(text, failed, moveOn)
+  dispatchSend(rt.key as string, text, failed, moveOn)
 }
 
-export function dispatchSend(text: string, failed: (e: unknown) => void, moveOn?: string): void {
-  const current = sessionCurrent()
+function dispatchSend(current: string, text: string, failed: (e: unknown) => void, moveOn?: string): void {
   touchSession(current, text)
-  beginNaming(text)
+  beginNaming(text, current)
   const ran = runsOn(current)
   /* `=== false`, not falsy: a server too old to carry the field says nothing
      at all, and reading that as "declined" would tear down a placeholder
@@ -481,11 +502,11 @@ export function dispatchSend(text: string, failed: (e: unknown) => void, moveOn?
      rpc/capabilities.ts's question; what the verdict means stays here. */
   gateway()
     .call('turn.send', {
-      session_key: current as string, content: text, ...mediaOf(text), ...(moveOn ? { move_on: moveOn } : {}),
+      session_key: current, content: text, ...mediaOf(text), ...(moveOn ? { move_on: moveOn } : {}),
     })
     .then((r) => {
       if (ran && r.accepted !== false) rememberUsed(ran)
-      if (hasNamingFlag(r) && r.naming === false) namingDeclined(current as string)
+      if (hasNamingFlag(r) && r.naming === false) namingDeclined(current)
     })
     .catch(failed)
 }
@@ -512,6 +533,7 @@ function reconcileChip(sessionId: string, gen: number): void {
    on the model that turn started with and records nothing (`sendMidTurn`). */
 function runsOn(sessionId: string | null | undefined): Recent | null {
   if (sessionId && refusedModel.delete(sessionId)) return null
+  if (sessionId !== sessionCurrent()) return null
   return chipModel()
 }
 
@@ -620,36 +642,24 @@ export function drain(): void {
  * "give me a conversation" is what both callers actually want, and a seam that
  * has to be asked separately whether it applies is one a caller can get wrong.
  */
-let promoting: Promise<string | null> | null = null
-
 export async function openConversation(
   preview?: string,
   atPointer?: (id: string) => void,
 ): Promise<string | null> {
-  /* One promotion, however many callers ask inside it, and it is asked about
-     FIRST -- before the flag. `promote` lowers the draft partway through, while
-     the staged writes and the subscription are still running, so a caller
-     arriving in that window reads the page as already settled. Checking the
-     flag first answered it "there is one, carry on" and sent it straight past
-     the setup that had not finished: the send then started the first turn under
-     settings the reader chose and did not get.
-
-     Shared rather than refused, because both callers want the same answer and
-     both are owed it -- ahead of the flag, a second press of the new-task
-     screen's button also stops minting a SECOND conversation for one visit.
-     The joiner's hook runs on the way out instead of from inside, which is the
-     same guarantee later: what it is for is a pointer that has already moved. */
-  if (promoting) {
-    const joined = await promoting
-    if (atPointer) atPointer(joined as string)
+  const rt = viewRuntime()
+  /* A roster action and a first send can share this draft's creation, even
+     after it gets a key. A second draft has its own settings and promise. */
+  if (rt.promoting) {
+    const joined = await rt.promoting
+    if (atPointer) atPointer(joined)
     return joined
   }
-  if (!registryIsDraft()) return sessionCurrent()
-  promoting = promote(preview, atPointer)
+  if (!registryIsDraft()) return rt.key
+  rt.promoting = promote(preview, atPointer)
   try {
-    return await promoting
+    return await rt.promoting
   } finally {
-    promoting = null
+    rt.promoting = null
   }
 }
 
@@ -678,30 +688,19 @@ export async function promote(preview?: string, atPointer?: (id: string) => void
     when: t('gui.sess.just_now'), at: Math.floor(Date.now() / 1000), run: null, live: true, persisted: false,
     workdir: workdir || null,
   }
-  sessionRows().unshift(s); sessionSet(s.id)
-  clearStagedWorkdir()
-  /* Not cleared: the pick belongs to the conversation that was just minted,
-     and the panel goes on showing what it is pointed at. What is dropped is
-     the staging, which `mentions.adopt` below re-states against the session. */
-  adoptBases(bases)
-  /* The draft IS the conversation now: everything it was holding -- the staged
-     model, tier and permission mode, the lane it drew into -- belongs to the
-     session that was just minted. */
+  sessionRows().unshift(s)
   mint(draftRt, s.id)
-  adoptSelection(s.id, gen)
-  /* The pointer has moved, and a caller with something to file under the new
-     conversation files it HERE rather than after the round trips below: the
-     send records the turn's owner at exactly this point, and a reader switching
-     conversations inside the staged-settings calls would otherwise leave the
-     in-flight turn parked under the wrong one. */
+  if (isActiveRuntime(draftRt)) {
+    sessionSet(s.id)
+    clearStagedWorkdir()
+    adoptBases(bases)
+    adoptSelection(s.id, gen)
+  }
   if (atPointer) atPointer(s.id)
-  // The composer was owned by 'new' until this point; keep later keystrokes
-  // filed under the session that just came into being.
-  /* One announcement, two owners: the composer's draft text and the desk's
-     palette are both filed under the draft and have to follow it to the
-     session (see features/desk/store.ts's claimDraft). */
-  claimComposerDraft(sessionCurrent())
-  claimDeskDraft(sessionCurrent())
+  if (isActiveRuntime(draftRt)) {
+    claimComposerDraft(s.id)
+    claimDeskDraft(s.id)
+  }
   await applyStagedModel(draftRt, s.id, gen)
   await applyStagedTier(draftRt, s.id, gen)
   await applyStagedEffort(draftRt, s.id, gen)
@@ -718,7 +717,7 @@ export const isDraft = (): boolean => registryIsDraft()
 
 export function setWsRoot(rt: SessionRuntime, root: unknown): void {
   rt.wsRoot = (root as string) || null
-  wsSetRootImpl(root)
+  if (isActiveRuntime(rt)) wsSetRootImpl(root)
 }
 
 /* Apply a staged draft pick to the session the first message just minted.
@@ -957,8 +956,7 @@ export function installSlashActions(): void {
   })
 }
 
-/* Test seam only: the promotion in flight is the module's, and a case that left
-   one pending would hand it to the next. */
 export function _resetForTests(): void {
-  promoting = null
+  beforeSend = null
+  refusedModel.clear()
 }

@@ -122,7 +122,9 @@ async function harness({ rows = [] as Row[] } = {}) {
   const transport = await fakeGateway((method: string, params: Record<string, string> = {}) => {
     log.push(['rpc', method])
     if (method === 'turn.subscribe') return Promise.resolve({ subscription_id: `sub:${params.session_key}` })
-    if (method === 'session.resume') return Promise.resolve({ session_id: params.session_id, messages: [], info: {} })
+    if (method === 'session.resume') return Promise.resolve({
+      session_id: params.session_id, messages: [], info: { cwd: '/' + params.session_id },
+    })
     return Promise.resolve({})
   })
   const { setSources } = await import('../sources')
@@ -157,6 +159,24 @@ async function harness({ rows = [] as Row[] } = {}) {
 }
 
 describe('two conversations streaming at once', () => {
+  it('restores the working directory and knowledge bases before replaying a running session', async () => {
+    const h = await harness({ rows: [{ id: 'a' }, { id: 'b' }] })
+    const mentions = await import('../mentions')
+    const { absPath } = await import('../../features/workspace/root')
+    await h.open('a')
+    mentions.adopt(['first'])
+    h.frame('a', { type: 'message.start', payload: { turn_id: 't1' } })
+    await h.open('b')
+    mentions.adopt(['second'])
+    h.frame('b', { type: 'message.start', payload: { turn_id: 't2' } })
+    await h.open('a')
+    expect(absPath('file')).toBe('/a/file')
+    expect(mentions.staged()).toEqual(['first'])
+    await h.open('b')
+    expect(absPath('file')).toBe('/b/file')
+    expect(mentions.staged()).toEqual(['second'])
+  })
+
   it('keeps each one\'s tokens to itself', async () => {
     const h = await harness({ rows: [{ id: 'a' }, { id: 'b' }] })
     await h.open('a')
