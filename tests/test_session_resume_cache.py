@@ -302,6 +302,21 @@ def test_non_dict_metadata_exact_fallback_reads_as_empty(tmp_path):
         assert [m["content"] for m in tail.messages] == ["m1", "m2"]
 
 
+def test_non_dict_metadata_scans_as_empty_for_listing_and_patches(tmp_path):
+    m = SessionManager(tmp_path)
+    p = m.session_path("tui:bad")
+    _write(p, 2, key="tui:bad")
+    with open(p, "a", encoding="utf-8") as f:
+        f.write(json.dumps({"_type": "metadata", "key": "tui:bad", "metadata": "bad"}) + "\n")
+
+    entries = m.list_sessions(channel="tui")
+    assert [entry["key"] for entry in entries] == ["tui:bad"]
+    assert entries[0]["metadata"] == {}
+    assert m.find_most_recent_chat_id("tui") == "bad"
+    assert m.append_metadata_patch("tui:bad", {"title": "Patched"}) is True
+    assert m.peek_metadata("tui:bad") == {"title": "Patched"}
+
+
 def test_peek_tail_cached_hit_returns_empty_for_non_positive_limit(tmp_path):
     m = SessionManager(tmp_path)
     p = m.session_path("tui:a")

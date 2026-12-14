@@ -1748,7 +1748,7 @@ class SessionManager:
             with path.open("rb") as f:
                 for data in transcript_records(path, f):
                     if isinstance(data, dict) and data.get("_type") == "metadata":
-                        meta = data
+                        meta = data if isinstance(data.get("metadata"), dict) else {**data, "metadata": {}}
                         continue
                     if isinstance(data, dict) and data.get("_type"):
                         # A record kind rather than a message: turn_meta, and
