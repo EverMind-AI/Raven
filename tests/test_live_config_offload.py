@@ -447,6 +447,33 @@ async def test_snapshot_changes_applied_on_event_loop_thread(tmp_path: Path, mon
     assert any(fc["path"] == "created.txt" and fc["op"] == "add" and fc["add"] == 2 for fc in run.files)
 
 
+async def test_turn_entry_and_assembly_read_live_config_off_loop(config, monkeypatch) -> None:
+    """A full turn refreshes once at entry and pins that snapshot through assembly."""
+    from raven.spine.message import ChatType, Source
+    from raven.spine.turn import Origin, TurnRequest
+
+    config.write_bytes(b'{"tools":{"disabledTools":["grep"]}}')
+    provider = _Provider(LLMResponse(content="done", finish_reason="stop"))
+    host = _host(config.parent, provider)
+
+    async def _emit(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    request = TurnRequest(
+        origin=Origin.USER,
+        source=Source(channel="tui", chat_id="chat1", sender_id="user", chat_type=ChatType.DM),
+        text="hi",
+    )
+
+    async def run():
+        return await host.run_turn(request, _emit, lambda: [], stream=False)
+
+    await _during_read(config, monkeypatch, "_read_uncached", run, check_on_loop=lambda: True)
+    assert provider.calls, "the turn never reached the model"
+    offered = {entry["function"]["name"] for entry in provider.calls[0]["tools"]}
+    assert "grep" not in offered
+
+
 async def test_live_config_concurrent_readers_are_serialized(config: Path) -> None:
     """Concurrent sync and worker-thread readers on the same LiveConfig never tear or race."""
     payload_a = b'{"tools":{"disabledTools":["read_file"]},"playbooks":{"disabled":["alpha"]}}'

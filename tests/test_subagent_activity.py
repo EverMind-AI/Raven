@@ -321,7 +321,8 @@ def test_a_snapshot_records_a_creation_a_rewrite_and_a_removal(tmp_path) -> None
     (tmp_path / "gone.md").unlink()
 
     with activity.collecting() as run:
-        activity.record_snapshot_changes(before, snapshot.take(tmp_path), tmp_path)
+        changes = activity.compute_snapshot_changes(before, snapshot.take(tmp_path), tmp_path)
+        activity.apply_snapshot_changes(changes)
 
     assert run.files == [
         {"path": "made.md", "op": "add", "add": 2, "del": 0, "size": 4},
@@ -342,7 +343,10 @@ def test_a_path_the_call_already_accounted_for_is_not_recorded_twice(tmp_path) -
     (tmp_path / "made.md").write_text("a\n")
 
     with activity.collecting() as run:
-        activity.record_snapshot_changes(before, snapshot.take(tmp_path), tmp_path, already=[str(tmp_path / "gone.md")])
+        changes = activity.compute_snapshot_changes(
+            before, snapshot.take(tmp_path), tmp_path, already=[str(tmp_path / "gone.md")]
+        )
+        activity.apply_snapshot_changes(changes)
 
     assert [entry["path"] for entry in run.files] == ["made.md"]
 
@@ -351,8 +355,9 @@ def test_a_snapshot_that_never_happened_records_nothing(tmp_path) -> None:
     from raven.agent.tools import snapshot
 
     with activity.collecting() as run:
-        activity.record_snapshot_changes(None, snapshot.take(tmp_path), tmp_path)
-        activity.record_snapshot_changes(snapshot.take(tmp_path), None, tmp_path)
+        for before, after in ((None, snapshot.take(tmp_path)), (snapshot.take(tmp_path), None)):
+            changes = activity.compute_snapshot_changes(before, after, tmp_path)
+            activity.apply_snapshot_changes(changes)
 
     assert run.files == []
 
@@ -368,7 +373,8 @@ def test_a_snapshot_can_be_recorded_into_a_run_it_is_not_running_inside(tmp_path
     theirs = activity.RunActivity()
 
     with activity.collecting() as current:
-        activity.record_snapshot_changes(before, snapshot.take(tmp_path), tmp_path, run=theirs)
+        changes = activity.compute_snapshot_changes(before, snapshot.take(tmp_path), tmp_path)
+        activity.apply_snapshot_changes(changes, run=theirs)
 
     assert current.files == []
     assert [entry["path"] for entry in theirs.files] == ["made.md"]

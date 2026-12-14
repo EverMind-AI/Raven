@@ -4245,6 +4245,29 @@ async def test_the_answer_asked_for_after_a_blank_reply_reaches_a_watching_calle
     assert streamed.endswith(out) and streamed.count(out) == 1, seen
 
 
+async def test_a_dispatched_mcp_grant_is_used_and_absent_falls_back_to_mcps(tmp_path, monkeypatch) -> None:
+    from raven.agent.subagent.backends.raven_loop import RavenLoopBackend
+    from raven.agent.subagent.mcp_grant import McpGrant, WithheldServer
+
+    provided = McpGrant(withheld=(WithheldServer("provided", "oauth_interaction"),))
+    resolved = McpGrant(withheld=(WithheldServer("resolved", "oauth_interaction"),))
+    backend = RavenLoopBackend(provider=_ScriptedProvider(["ok", "ok"]), model="stub", agent_home=tmp_path)
+    calls: list[list[str] | None] = []
+
+    def resolve(mcps=None):
+        calls.append(mcps)
+        return resolved
+
+    monkeypatch.setattr(backend, "resolve_mcp_grant", resolve)
+    out = await backend.run("one", task_id="g1", workspace=tmp_path, executor=None, mcps=["a"], mcp_grant=provided)
+    assert provided.note_text() in out
+    assert resolved.note_text() not in out
+    assert calls == []
+    out = await backend.run("two", task_id="g2", workspace=tmp_path, executor=None, mcps=["a"])
+    assert resolved.note_text() in out
+    assert calls == [["a"]]
+
+
 async def test_the_answer_asked_for_streams_before_the_grant_note(tmp_path, monkeypatch) -> None:
     """What streams ends with the reply the record stores, and the record's
     reply is the answer followed by the note about the servers withheld: a

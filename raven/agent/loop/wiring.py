@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import nullcontext
 from typing import TYPE_CHECKING
 
 from raven.a2a_client.tool import A2aTool
@@ -1358,7 +1359,9 @@ class WiringMixin:
             agents = [a.name for a in metas]
             if not agents:
                 return HarnessResolution()
-            tool_catalog = self.tools.get_definitions()
+            refresh = getattr(self.tools, "refresh_live_config", None)
+            with await refresh() if callable(refresh) else nullcontext():
+                tool_catalog = self.tools.get_definitions()
             query = getattr(req, "text", "") or ""
             if mode == "persona":
                 profiles = {meta.name: persona_roster_profile(meta) for meta in metas}

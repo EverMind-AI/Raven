@@ -224,9 +224,18 @@ class CancelDagTool(_ControlTool):
             return f"Error: DAG cancellation is disabled by the {other} tool policy."
         gate = current_gate()
         params = {"run_id": run_id}
-        if gate is not None and user_tier(other, params, gate.permissions().tools) is not None:
-            with deadline_stopped():
-                return await gate.enforce(other, params)
+        refresh_config = getattr(tools, "refresh_live_config", None)
+        if not callable(refresh_config):
+            refresh_config = None
+        if gate is not None:
+            if refresh_config is not None:
+                with await refresh_config():
+                    tier = user_tier(other, params, gate.permissions().tools)
+            else:
+                tier = user_tier(other, params, gate.permissions().tools)
+            if tier is not None:
+                with deadline_stopped():
+                    return await gate.enforce(other, params, refresh_config=refresh_config)
         return None
 
     async def _stop_dag(self, run_id: str) -> str | ToolResult:

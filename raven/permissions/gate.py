@@ -252,7 +252,7 @@ class PermissionGate:
         params: dict[str, Any],
         tool: Tool | None = None,
         *,
-        refresh_config: Callable[[], Awaitable[AbstractContextManager[None]]] | None = None,
+        refresh_config: Callable[..., Awaitable[AbstractContextManager[None]]] | None = None,
     ) -> ToolResult | None:
         """None waves the call through; a ``ToolResult`` replaces it.
 
@@ -367,7 +367,7 @@ class PermissionGate:
                     report(outcome.approval_id, outcome.pattern.strip(), added)
             covered = False
             if on_disk:
-                with await refresh_config() if refresh_config is not None else nullcontext():
+                with await refresh_config(force=True) if refresh_config is not None else nullcontext():
                     covered = user_tier(tool_name, params, self._config_source().tools) is Tier.ALLOW
             if outcome.choice is ApprovalChoice.ALLOW_SESSION or (
                 outcome.choice is ApprovalChoice.ALLOW_ALWAYS and not covered

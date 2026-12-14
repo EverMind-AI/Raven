@@ -7,6 +7,7 @@ Module-level names live in ``_shared``; method groups live in mixins
 from __future__ import annotations
 
 import sys
+from contextlib import ExitStack, nullcontext
 
 from raven.agent import knowledge_scope
 from raven.agent.harness import bind_harness, default_harness_modules
@@ -410,7 +411,11 @@ class AgentLoop(TurnPathMixin, WiringMixin, McpGlueMixin, OrganGlueMixin):
         # instead of becoming a notice.
         self.tools.set_hard_withheld_source(self._hard_withheld_names)
 
-        async def _refresh_live_config():
+        async def _refresh_live_config(*, force: bool = False):
+            if not force:
+                current = self._live_config.path()
+                if self._live_config.pinned_snapshot(current) is not None:
+                    return nullcontext()
             while True:
                 path, snapshot = await self._live_config.refresh_async()
                 if path == self._live_config.path():
@@ -1288,7 +1293,10 @@ class AgentLoop(TurnPathMixin, WiringMixin, McpGlueMixin, OrganGlueMixin):
             # ever stores a binding under -- the session's switch lives on the
             # bare session key. Strip the lane back to its session, as the
             # direct-chat record path does (see raven.spine.turn.session_of).
-            binding = self._with_live_window(self.binding_for_session(session_of(session_key)))
+            refresh = getattr(self.tools, "refresh_live_config", None)
+            binding_scope = await refresh() if callable(refresh) else nullcontext()
+            with binding_scope:
+                binding = self._with_live_window(self.binding_for_session(session_of(session_key)))
             resolution = await self._resolve_playbook_turn(req, session_key, binding)
             delegate_table = resolution.table
             if resolution.active:
@@ -1354,31 +1362,40 @@ class AgentLoop(TurnPathMixin, WiringMixin, McpGlueMixin, OrganGlueMixin):
                 charter, persona_table = persona
                 if delegate_table is None:
                     delegate_table = persona_table
-            with (
-                use_binding(binding),
-                # Beside the binding and for the same reason: the settings a
-                # turn reads more than once answer the same way all the way
-                # through it.
-                self._turn_scope(),
-                self.tools.session_scope_for(session_key),
-                # Above `turn_scope`, which is the whole of why it is here and
-                # not in the turn body. That freeze decides which tools this
-                # turn's schema may carry, and it reads the withheld set --
-                # which asks this binding whether the conversation named a
-                # base. Bound after the freeze, the search tool was withheld at
-                # the moment that mattered and frozen out of every turn: the
-                # feature could not work at all, however well the rest of it
-                # was wired.
-                knowledge_scope.bind(knowledge_scope.read(self.sessions, session_key), session_key),
-                self.tools.turn_scope(),
-                delegate_scope(delegate_table),
-                charter_scope(charter),
-                capture_scope(capture),
-                # The participant seats in the hook chain ask this turn's modules,
-                # so a replaced Action or Planning decides what a plugin's
-                # judgement does -- bound per turn like the model.
-                bind_harness(self.harness),
-            ):
+            turn_scopes = ExitStack()
+            try:
+                refresh = getattr(self.tools, "refresh_live_config", None)
+                scope = await refresh() if callable(refresh) else nullcontext()
+                with scope:
+                    turn_scopes.enter_context(use_binding(binding))
+                    # Beside the binding and for the same reason: the settings a
+                    # turn reads more than once answer the same way all the way
+                    # through it.
+                    turn_scopes.enter_context(self._turn_scope())
+                    turn_scopes.enter_context(self.tools.session_scope_for(session_key))
+                    # Above `turn_scope`, which is the whole of why it is here and
+                    # not in the turn body. That freeze decides which tools this
+                    # turn's schema may carry, and it reads the withheld set --
+                    # which asks this binding whether the conversation named a
+                    # base. Bound after the freeze, the search tool was withheld at
+                    # the moment that mattered and frozen out of every turn: the
+                    # feature could not work at all, however well the rest of it
+                    # was wired.
+                    turn_scopes.enter_context(
+                        knowledge_scope.bind(knowledge_scope.read(self.sessions, session_key), session_key)
+                    )
+                    turn_scopes.enter_context(self.tools.turn_scope())
+                    turn_scopes.enter_context(delegate_scope(delegate_table))
+                    turn_scopes.enter_context(charter_scope(charter))
+                    turn_scopes.enter_context(capture_scope(capture))
+                    # The participant seats in the hook chain ask this turn's modules,
+                    # so a replaced Action or Planning decides what a plugin's
+                    # judgement does -- bound per turn like the model.
+                    turn_scopes.enter_context(bind_harness(self.harness))
+            except BaseException:
+                turn_scopes.__exit__(*sys.exc_info())
+                raise
+            with turn_scopes:
                 outcome = await self._run_turn(
                     req,
                     emit,

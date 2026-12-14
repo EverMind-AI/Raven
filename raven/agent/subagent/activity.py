@@ -639,44 +639,6 @@ def apply_snapshot_changes(
         record_file_change(target, rel_path, op, add, delete, size)
 
 
-def record_snapshot_changes(
-    before: workdir_snapshot.Snapshot | None,
-    after: workdir_snapshot.Snapshot | None,
-    workspace: Path | str | None,
-    *,
-    already: Collection[str] = (),
-    run: "RunActivity | None" = None,
-    seen_created: set[str] | None = None,
-) -> None:
-    """Record what a command left behind, from two listings of its directory.
-
-    Recorded here rather than in ``snapshot`` so that module stays a reading of
-    the filesystem with no opinion about the record it feeds.
-
-    A created file is an ``add`` and counts its lines; a file that merely changed
-    is a ``write`` with no counts, because the listing never held its old
-    content and inventing a count would be worse than showing none. ``already``
-    are the absolute paths this same call accounted for from a tool result or a
-    diff block -- the listing sees those too, and recording one again would
-    count a single deletion twice.
-
-    ``seen_created``, when a lane keeps one across its calls, are the paths its
-    earlier listings already reported created. Two calls in flight at once are
-    two windows over the same tree, and a file written inside both reads as
-    created in both -- recorded twice, its lines are counted twice. A removal
-    takes the path back out, so a file created again after being removed counts
-    again.
-    """
-    changes = compute_snapshot_changes(
-        before,
-        after,
-        workspace,
-        already=already,
-        seen_created=seen_created or (),
-    )
-    apply_snapshot_changes(changes, run=run, seen_created=seen_created)
-
-
 def _line_count(path: str, size: int) -> int:
     """Lines in a file the listing found, or 0 when it is too large or not text."""
     if size > SNAPSHOT_TEXT_MAX_BYTES:
@@ -1039,6 +1001,5 @@ __all__ = [
     "note_usage",
     "persisted_output",
     "record_file_change",
-    "record_snapshot_changes",
     "workspace_relative",
 ]

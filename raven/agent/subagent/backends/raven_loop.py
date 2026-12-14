@@ -324,11 +324,13 @@ class RavenLoopBackend:
         effective = self.mcp_allow if mcps is None else mcps
         return resolve_grant(effective, self.mcp_source, raven_loop_target())
 
-    async def _refresh_live_config(self, live_config: LiveConfig) -> AbstractContextManager[None]:
+    async def _refresh_live_config(
+        self, live_config: LiveConfig, *, force: bool = False
+    ) -> AbstractContextManager[None]:
         """Reuse a source pin for the active path, or refresh it locally off-loop."""
         refresh_source = getattr(self.mcp_source, "refresh_live_config", None)
         if callable(refresh_source):
-            scope = await refresh_source()
+            scope = await refresh_source(force=force)
             if not isinstance(scope, nullcontext):
                 with scope:
                     path = live_config.path()
@@ -475,8 +477,8 @@ class RavenLoopBackend:
 
         live_config = LiveConfig()
 
-        async def refresh_config():
-            return await self._refresh_live_config(live_config)
+        async def refresh_config(*, force: bool = False):
+            return await self._refresh_live_config(live_config, force=force)
 
         def _subagent_permissions():
             # The parent turn's mode, not a pin: the user authorized the spawn,

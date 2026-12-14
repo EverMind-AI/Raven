@@ -537,7 +537,7 @@ class ToolRegistry:
         self._withheld_reason = source
 
     def set_live_config_refresher(
-        self, refresher: Callable[[], Awaitable[contextlib.AbstractContextManager[None]]] | None
+        self, refresher: Callable[..., Awaitable[contextlib.AbstractContextManager[None]]] | None
     ) -> None:
         """Install an async refresher that reads live config off the event loop.
 
@@ -547,11 +547,11 @@ class ToolRegistry:
         """
         self._live_config_refresher = refresher
 
-    async def refresh_live_config(self) -> contextlib.AbstractContextManager[None]:
+    async def refresh_live_config(self, *, force: bool = False) -> contextlib.AbstractContextManager[None]:
         """Refresh the backing live config off-loop and return its pin scope."""
         if self._live_config_refresher is None:
             return contextlib.nullcontext()
-        return await self._live_config_refresher()
+        return await self._live_config_refresher(force=force)
 
     def _verifier_refusals(self, name: str, params: dict[str, Any]) -> list[str]:
         """Why the Action role refuses this call, or an empty list.

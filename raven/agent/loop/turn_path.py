@@ -2323,7 +2323,11 @@ class TurnPathMixin:
                 # building, and a snapshot of it would go quietly stale.
                 auto.set_snapshot(messages)
 
-            capability = await self.harness.capability.select(CapabilityRequest(messages=messages, iteration=iteration))
+            refresh = getattr(self.tools, "refresh_live_config", None)
+            with await refresh() if callable(refresh) else contextlib.nullcontext():
+                capability = await self.harness.capability.select(
+                    CapabilityRequest(messages=messages, iteration=iteration)
+                )
             tool_defs = capability.tools
             iter_msg_base = len(messages)
 
@@ -2840,10 +2844,16 @@ class TurnPathMixin:
                     # Skip the message tool: turn.py emits its tool.complete; a
                     # second emit here would double it.
                     emit_tool_event = on_tool_event is not None and tool_call.name != "message"
+                    call_args = tool_call.arguments if isinstance(tool_call.arguments, dict) else {}
+                    producing_tool = self.tools.get(tool_call.name)
+                    owner_of = getattr(producing_tool, "metadata_owner", None)
+                    with await self.tools.refresh_live_config():
+                        is_blocking = (
+                            self.tools.is_blocking(tool_call.name, tool_call.arguments) if emit_tool_event else False
+                        )
+                        produced = owner_of(call_args) if owner_of is not None else None
                     if emit_tool_event:
                         _tool = self.tools.get(tool_call.name)
-                        with await self.tools.refresh_live_config():
-                            is_blocking = self.tools.is_blocking(tool_call.name, tool_call.arguments)
                         await on_tool_event(
                             "start",
                             {
@@ -2866,14 +2876,6 @@ class TurnPathMixin:
                     if tracker is not None:
                         await tracker.record_tool_call(tool_call.name, tool_call.id)
                     preempted = ""
-                    call_args = tool_call.arguments if isinstance(tool_call.arguments, dict) else {}
-                    producing_tool = self.tools.get(tool_call.name)
-                    owner_of = getattr(producing_tool, "metadata_owner", None)
-                    if owner_of is not None:
-                        with await self.tools.refresh_live_config():
-                            produced = owner_of(call_args)
-                    else:
-                        produced = None
                     produced_name = produced.name if produced is not None else tool_call.name
                     if produced_name == "ask_user":
                         from raven.agent.subagent import watch_work as _ww
@@ -2918,9 +2920,10 @@ class TurnPathMixin:
                         )
                         try:
                             async with tool_timeout or contextlib.nullcontext():
-                                result = await self.tools.execute(
-                                    tool_call.name, tool_call.arguments, run_meta=tool_call.run_meta
-                                )
+                                with await self.tools.refresh_live_config():
+                                    result = await self.tools.execute(
+                                        tool_call.name, tool_call.arguments, run_meta=tool_call.run_meta
+                                    )
                         except TimeoutError:
                             if tool_timeout is None or not tool_timeout.expired():
                                 raise
@@ -2959,44 +2962,39 @@ class TurnPathMixin:
                             watch_note = ""
                         # A call that bound a Worker Table (load_playbook) moved the
                         # dispatch enums under an identity assembled before it.
-                        if (table := current_delegate()) and table is not table_before:
+                        with await self.tools.refresh_live_config():
+                            if (table := current_delegate()) and table is not table_before:
+                                from raven.context_engine.segments import render
+
+                                dispatch_tools = render.live_dispatch_tools(self.tools.get_definitions)
+                                watch_note += render.worker_table_note(dispatch_tools)
                             from raven.context_engine.segments import render
 
-                            with await self.tools.refresh_live_config():
-                                dispatch_tools = render.live_dispatch_tools(self.tools.get_definitions)
-                            watch_note += render.worker_table_note(dispatch_tools)
-                        from raven.context_engine.segments import render
-
-                        # Read off the tool the call reached, as take_metadata is: through
-                        # tool_call, the only route to a run_subagent_dag the fold hides,
-                        # a dispatch's receipt comes back under tool_call's name.
-                        called = self.tools.get(tool_call.name)
-                        if called is not None:
-                            with await self.tools.refresh_live_config():
-                                reached = called.metadata_owner(tool_call.arguments or {})
-                        else:
-                            reached = None
-                        if reached is not None and reached.name in render.DISPATCH_TOOLS:
-                            channel = (session_key or "").partition(":")[0]
-                            watch_note += render.reply_rules_note(
-                                board_shown=render.board_on_page(self._task_board_config.enabled, channel, surface)
-                            )
-                        if work_note_due and reached is not None:
-                            forward_to = getattr(called, "forwarded_params", None)
-                            reached_args = forward_to(call_args) if forward_to is not None else call_args
-                            # Classified first: the dispatch paths are read off the whole tool
-                            # list, too much to rebuild for a call that does no work. The first
-                            # work call settles it: the paths do not change within the run, so
-                            # a call that earned no note is followed by none that would.
-                            if render.is_work_call(reached.name, reached_args):
-                                work_note_due = False
-                                with await self.tools.refresh_live_config():
-                                    dispatch_tools = render.live_dispatch_tools(self.tools.get_definitions)
-                                watch_note += render.work_tool_note(
-                                    reached.name,
-                                    reached_args,
-                                    dispatch_tools,
+                            # Read off the tool the call reached, as take_metadata is: through
+                            # tool_call, the only route to a run_subagent_dag the fold hides,
+                            # a dispatch's receipt comes back under tool_call's name.
+                            called = self.tools.get(tool_call.name)
+                            reached = called.metadata_owner(tool_call.arguments or {}) if called is not None else None
+                            if reached is not None and reached.name in render.DISPATCH_TOOLS:
+                                channel = (session_key or "").partition(":")[0]
+                                watch_note += render.reply_rules_note(
+                                    board_shown=render.board_on_page(self._task_board_config.enabled, channel, surface)
                                 )
+                            if work_note_due and reached is not None:
+                                forward_to = getattr(called, "forwarded_params", None)
+                                reached_args = forward_to(call_args) if forward_to is not None else call_args
+                                # Classified first: the dispatch paths are read off the whole tool
+                                # list, too much to rebuild for a call that does no work. The first
+                                # work call settles it: the paths do not change within the run, so
+                                # a call that earned no note is followed by none that would.
+                                if render.is_work_call(reached.name, reached_args):
+                                    work_note_due = False
+                                    dispatch_tools = render.live_dispatch_tools(self.tools.get_definitions)
+                                    watch_note += render.work_tool_note(
+                                        reached.name,
+                                        reached_args,
+                                        dispatch_tools,
+                                    )
                     # The registry already unwrapped any ToolResult: `result` is
                     # the model-facing text, with the optional display string
                     # riding along on it (ToolOutput). The model always gets the
@@ -3027,6 +3025,14 @@ class TurnPathMixin:
                     )
                     with await self.tools.refresh_live_config():
                         tool_metadata = self.tools.take_metadata(tool_call.name, tool_call.arguments)
+                        # The result belongs to the tool that produced it: through
+                        # tool_call the model names a target, and the window reads
+                        # this name to tell a skill's bytes from the talk that read
+                        # them.
+                        arguments = tool_call.arguments if isinstance(tool_call.arguments, dict) else {}
+                        producing = self.tools.get(tool_call.name)
+                        owner = producing.metadata_owner(arguments) if producing is not None else None
+                    result_name = owner.name if owner is not None else tool_call.name
                     if produced_name == "ask_user" and tool_metadata:
                         tool_metadata = {**tool_metadata, "ask_user_preview": preview}
                     if agent_output:
@@ -3073,18 +3079,6 @@ class TurnPathMixin:
                                 "file_written": tool_written,
                             },
                         )
-                    # The result belongs to the tool that produced it: through
-                    # tool_call the model names a target, and the window reads
-                    # this name to tell a skill's bytes from the talk that read
-                    # them.
-                    arguments = tool_call.arguments if isinstance(tool_call.arguments, dict) else {}
-                    producing = self.tools.get(tool_call.name)
-                    if producing is not None:
-                        with await self.tools.refresh_live_config():
-                            owner = producing.metadata_owner(arguments)
-                    else:
-                        owner = None
-                    result_name = owner.name if owner is not None else tool_call.name
                     result_blocks = _scrubbed_blocks(
                         tool_call.arguments, getattr(result, "blocks", None), agent_output=agent_output
                     )

@@ -4,6 +4,8 @@ injection, vision routing.
 
 from __future__ import annotations
 
+from contextlib import nullcontext
+
 from raven.agent.loop._shared import (
     _STORE_DRAIN_BUDGET_S,
     Any,
@@ -290,26 +292,28 @@ class OrganGlueMixin:
         # after copying the history would hand the engine a new log id over the
         # old messages, and binding the registry earlier would leave it naming
         # the log the turn no longer reads.
-        session_messages = self._context_messages_for_session(session)
-        revision = session.revision if isinstance(session, Session) else None
-        log_id = revision.log_id if revision is not None else None
-        self._bind_session_log(session_key, log_id, session_messages, revision)
-        assembled = await self.harness.memory.assemble(
-            session_key,
-            session_messages,
-            self._make_token_budget(selected_skills),
-            turn=TurnContext(
-                current_message=current_message,
-                media=media,
-                can_see_images=self._supports_vision(model),
-                describe_tool=self._describe_tool_name(),
-                channel=channel,
-                chat_id=chat_id,
-                surface=surface,
-                selected_skills=selected_skills,
-                session_revision=revision,
-            ),
-        )
+        refresh = getattr(self.tools, "refresh_live_config", None)
+        with await refresh() if callable(refresh) else nullcontext():
+            session_messages = self._context_messages_for_session(session)
+            revision = session.revision if isinstance(session, Session) else None
+            log_id = revision.log_id if revision is not None else None
+            self._bind_session_log(session_key, log_id, session_messages, revision)
+            assembled = await self.harness.memory.assemble(
+                session_key,
+                session_messages,
+                self._make_token_budget(selected_skills),
+                turn=TurnContext(
+                    current_message=current_message,
+                    media=media,
+                    can_see_images=self._supports_vision(model),
+                    describe_tool=self._describe_tool_name(),
+                    channel=channel,
+                    chat_id=chat_id,
+                    surface=surface,
+                    selected_skills=selected_skills,
+                    session_revision=revision,
+                ),
+            )
         messages = assembled.messages
         if assembled.metadata.get(HISTORY_COMPACTED_META) and (
             not messages
