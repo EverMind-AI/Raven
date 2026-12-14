@@ -1558,6 +1558,57 @@ def test_ellipsis_truncated_trailing_slash_does_not_match_sibling_prefix():
 
 
 @pytest.mark.parametrize(
+    ("surfaced", "prefix"),
+    [
+        ("https://example.org/search?q=sparse%20attention", "https://example.org/search?q=sparse"),
+        ("https://example.org/guide#section-overview", "https://example.org/guide#section-"),
+        ("https://example.org/guide#section-2-overview", "https://example.org/guide#section-2"),
+    ],
+)
+@pytest.mark.parametrize("op", ["search", "fetch"])
+@pytest.mark.parametrize("ellipsis", ["...", "\u2026"])
+def test_ellipsis_query_and_fragment_truncation_keep_the_unique_prefix(op, ellipsis, surfaced, prefix):
+    """A slash boundary is a path rule: query and fragment truncations stay prefixes."""
+    rows = (
+        [{"op": "fetch", "url": surfaced, "chars": 900, "ok": True}]
+        if op == "fetch"
+        else [{"op": "search", "query": "sparse attention", "urls": [surfaced]}]
+    )
+    trail = build_trail(rows, f"See {prefix}{ellipsis} for details.")
+
+    assert trail.cited_never_surfaced == []
+    assert trail.cited_not_opened == ([] if op == "fetch" else [prefix])
+
+
+@pytest.mark.parametrize(
+    ("urls", "prefix"),
+    [
+        (
+            [
+                "https://example.org/search?q=sparse%20attention",
+                "https://example.org/search?q=sparse%20attention%20survey",
+            ],
+            "https://example.org/search?q=sparse",
+        ),
+        (
+            [
+                "https://example.org/guide#section-1-overview",
+                "https://example.org/guide#section-1-summary",
+            ],
+            "https://example.org/guide#section-1",
+        ),
+    ],
+)
+def test_ellipsis_query_and_fragment_truncation_fallback_keeps_the_prefix(urls, prefix):
+    """The never-surfaced fallback applies the same query/fragment prefix rule."""
+    rows = [{"op": "search", "query": "sparse attention", "urls": urls}]
+    trail = build_trail(rows, f"See {prefix}... for details.")
+
+    assert trail.cited_never_surfaced == []
+    assert trail.cited_not_opened == [prefix]
+
+
+@pytest.mark.parametrize(
     "citation",
     [
         "https://example.org/...",

@@ -396,11 +396,12 @@ def _match_form(url: str, known: set[str], *, require_slash_boundary: bool = Fal
       in the short segments.
 
     ``require_slash_boundary`` is set for an ellipsis-truncated citation. When the
+    truncation lies in the path (the normalised form has no ``?`` or ``#``) and the
     cleaned citation ends on a whole segment word or a trailing ``/``, the unique
     prefix must continue at a segment boundary (``n/``), so ``/research...`` cannot
     match ``/researching/42``. When it stops in the middle of a segment after a
-    slug separator (``-`` or ``_``), as in ``.../2026-industry-...``, the cited
-    string itself is the unique prefix.
+    slug separator (``-`` or ``_``), as in ``.../2026-industry-...``, or inside a
+    query/fragment, the cited string itself is the unique prefix.
     """
     u = url
     while True:
@@ -419,7 +420,7 @@ def _match_form(url: str, known: set[str], *, require_slash_boundary: bool = Fal
     # prefix is not a path prefix ("/a" would absolve itself against "/about").
     if len(path) >= 8:
         prefix = n
-        if require_slash_boundary and not clipped.endswith(("-", "_")):
+        if require_slash_boundary and "?" not in n and "#" not in n and not clipped.endswith(("-", "_")):
             prefix = f"{n}/"
         prefixed = [k for k in known if k.startswith(prefix) and k != n and not _arxiv_revision_of(n, k)]
         if len(prefixed) == 1:
@@ -998,7 +999,7 @@ def build_trail(
             and (nu := _norm(u))
             and "/" in nu
             and len(nu.split("/", 1)[1]) >= 4
-            and (prefix := nu if u.endswith(("-", "_")) else f"{nu}/")
+            and (prefix := nu if "?" in nu or "#" in nu or u.endswith(("-", "_")) else f"{nu}/")
             and any(k.startswith(prefix) and not _arxiv_revision_of(nu, k) for k in known_for_ellipsis)
         )
     ]
