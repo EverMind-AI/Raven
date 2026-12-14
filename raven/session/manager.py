@@ -6,7 +6,6 @@ import inspect
 import io
 import json
 import os
-import re
 import threading
 import uuid
 import weakref
@@ -951,7 +950,7 @@ def _read_last_metadata(path: Path) -> tuple[dict[str, Any], str, tuple[int, ...
                 pos -= read_len
                 f.seek(pos)
                 buf = f.read(read_len) + carry
-                lines = _NEWLINE.split(buf)  # universal newlines, as the full reader
+                lines = buf.split(b"\n")  # binary lines, as transcript_records
                 if pos > 0:
                     carry = lines[0]
                     lines = lines[1:]
@@ -973,9 +972,6 @@ def _read_last_metadata(path: Path) -> tuple[dict[str, Any], str, tuple[int, ...
             return {}, "", stamp
     except OSError:
         return None
-
-
-_NEWLINE = re.compile(rb"\r\n|\r|\n")
 
 
 def _decode_line(line: bytes, first: bool) -> str:
@@ -1047,9 +1043,10 @@ def read_session_tail(path: Path, limit: int) -> TailView | None:
         return None
     stamp = _stat_stamp(st)
     # One sequential read. The retained rows are parsed from the end; prefix
-    # lines are parsed only to count them. Splitting on a raw newline byte never
-    # cuts a multi-byte UTF-8 character; a CRLF leaves a carriage return that strip() drops.
-    lines = _NEWLINE.split(data)
+    # lines are parsed only to count them. Binary lines are split on LF, as
+    # transcript_records reads the full file; splitting on that byte never cuts
+    # a multi-byte UTF-8 character, and a CRLF leaves a carriage return strip() drops.
+    lines = data.split(b"\n")
     rows: list[dict[str, Any]] = []
     records: list[list[dict]] = []  # turn_meta records, newest first
     metadata: dict[str, Any] | None = None
