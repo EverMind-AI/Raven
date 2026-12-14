@@ -520,6 +520,20 @@ def test_mid_word_ticks_in_two_column_row_with_surplus_keep_their_cells():
     assert "<code>b | c</code>" not in page
 
 
+@pytest.mark.parametrize(
+    ("cell", "expected"),
+    [
+        ("see`a|b`here", ("see`a|b`here", "x")),
+        ("see`a | b`", ("see`a | b`", "x")),
+        ("`a | b`here", ("`a | b`here", "x")),
+    ],
+)
+def test_word_adjacent_code_span_with_pipe_keeps_next_cell(cell, expected):
+    source = f"| A | B |\n| --- | --- |\n| {cell} | x |"
+    (table,) = parse_blocks(source)
+    assert table.rows[1] == expected
+
+
 @pytest.mark.parametrize("lead", ["1.2 results for each query", "1.2\u78c5\u91cd"])
 def test_standalone_decimal_quantity_stays_prose(lead):
     block = Block("paragraph", f"**{lead}**")
@@ -640,6 +654,10 @@ def test_length_bound_leaves_out_limits_on_one_part(task, bound):
     [
         ("Write 200-300 words on the conclusion. Keep the report at most 500 words.", (None, 500)),
         ("Draft 200-300 words on the introduction. Keep the report at most 500 words.", (None, 500)),
+        ("Write 200-300 words on the report's conclusion.", None),
+        ("Write 200-300 words on its conclusion.", None),
+        ("Include at most 100 words on costs.", None),
+        ("Write 200-300 words on the 3 sections of the manual.", (200, 300)),
         ("Write 200-300 words on sections 3 and 4 of the manual.", (200, 300)),
         ("Write 200-300 words on section 2 of the manual. Keep the report at most 500 words.", (200, 300)),
     ],

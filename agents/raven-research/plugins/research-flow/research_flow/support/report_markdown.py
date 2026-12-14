@@ -193,19 +193,6 @@ def _quote(lines: list[str], at: int, out: list[Block], depth: int) -> int:
     return at
 
 
-def _unclosed_tick_width(text: str) -> int | None:
-    """Width of the first unclosed backtick run in ``text``, or None when all runs balance."""
-    runs = [len(run.group()) for run in _TICK_RUN_RE.finditer(text)]
-    index = 0
-    while index < len(runs):
-        width = runs[index]
-        try:
-            index = runs.index(width, index + 1) + 1
-        except ValueError:
-            return width
-    return None
-
-
 def _opens_a_word(text: str, run: re.Match[str]) -> bool:
     """Whether the backtick run sits at a word start (start of cell or after space, none after it)."""
     start, end = run.span()
@@ -252,8 +239,14 @@ def _spans_stand_apart(cell: str) -> bool:
             index += 1
             continue
         close_start, close_end = runs[match].span()
-        if "|" in cell[end:close_start] and (
-            (start and _in_word(cell[start - 1])) or (close_end < len(cell) and _in_word(cell[close_end]))
+        inner = cell[end:close_start]
+        if (
+            "|" in inner
+            and start
+            and _in_word(cell[start - 1])
+            and close_end < len(cell)
+            and _in_word(cell[close_end])
+            and (" |" in inner or "| " in inner)
         ):
             return False
         index = match + 1

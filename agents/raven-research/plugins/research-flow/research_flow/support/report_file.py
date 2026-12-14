@@ -283,16 +283,29 @@ _PART_BEFORE_RE = re.compile(
     r"(?:\s*\b(?:about|around|roughly|approximately|between)\b)?\s*\Z",
     re.I,
 )
+_PART_DET = r"(?:the|a|an|each|every|its|their|this|that|your|our|my)"
+_PART_MOD = r"(?:(?!\d+\b)[\w-]+(?:['\u2019]s)?[ \t]+)?"
 _PART_AFTER_RE = re.compile(
     r"[ \t]*(?:"
-    r"(?:(?:for|per|of)[ \t]+)?(?:(?:the|a|an|each|every)[ \t]+(?:[\w-]+[ \t]+)?)?"
+    r"(?:(?:for|per|of)[ \t]+)?(?:"
+    + _PART_DET
+    + r"[ \t]+"
+    + _PART_MOD
+    + r")?"
     + _PART
-    + r"|on[ \t]+(?:(?:the|a|an|each|every)[ \t]+(?:[\w-]+[ \t]+)?)?"
+    + r"|on[ \t]+(?:"
+    + _PART_DET
+    + r"[ \t]+"
+    + _PART_MOD
+    + r")?"
     + _PART
     + r"(?![ \t]+"
     + _PART_NUMBER
     + r")"
-    + r"|in[ \t]+(?:(?:the|a|an|each|every)[ \t]+(?:[\w-]+[ \t]+)?"
+    + r"|in[ \t]+(?:"
+    + _PART_DET
+    + r"[ \t]+"
+    + _PART_MOD
     + _PART
     + r"|(?:intro(?:duction)?|conclusion|appendix)\b|"
     + _NUMBERED_PART
@@ -300,9 +313,10 @@ _PART_AFTER_RE = re.compile(
     r")",
     re.I,
 )
-# After a verb that hands out words, "to" or "on" names where they go ("Devote 200 words to the
-# conclusion"), so a part named there owns the number.
-_PART_TARGET_RE = re.compile(r"[ \t]*(?:to|on)[ \t]+(?:(?:the|a|an|each|every)[ \t]+(?:[\w-]+[ \t]+)?)?" + _PART, re.I)
+# After a verb that hands out words, "to"/"on"/"for"/"about" names what receives them
+# ("Devote 200 words to the conclusion", "Include at most 100 words on costs"), so the
+# number is local rather than a whole-report limit.
+_TOPIC_TARGET_RE = re.compile(r"[ \t]+(?:to|on|for|about)\b", re.I)
 # "Cover costs in 100 words" may size one topic or the whole report ("Cover the tradeoffs in
 # 800-1000 words"): such a number counts only when the task states no other length.
 _TOPIC_BEFORE_RE = re.compile(
@@ -330,7 +344,7 @@ def _clause_before(hit: re.Match[str]) -> str:
 def _is_local_scope(hit: re.Match[str]) -> bool:
     if _PART_AFTER_RE.match(hit.string, hit.end()):
         return True
-    if _is_topic_scope(hit) and _PART_TARGET_RE.match(hit.string, hit.end()):
+    if _is_topic_scope(hit) and _TOPIC_TARGET_RE.match(hit.string, hit.end()):
         return True
     return _PART_BEFORE_RE.search(_clause_before(hit)) is not None
 
