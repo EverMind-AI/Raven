@@ -4644,7 +4644,7 @@ class TurnPathMixin:
             try:
                 live["filed_ids"].update(self._save_turn(session, list(messages_now[:upto]), skip, final=False))
                 live["persisted"] = upto
-                self.sessions.save(session)
+                self.sessions.save(session, in_progress=True)
             except SessionWriterConflictError:
                 # Another process took the transcript. Retrying every step
                 # would file a turn nobody can read; the turn stops here with
