@@ -8056,7 +8056,43 @@ async def test_a_timed_out_turn_that_would_not_stop_drops_its_session_binding(tm
     assert await registry.lookup("web:s1", "stub", "h1", kind="acp") is None
 
 
-# ---- what a tool call actually leaves in the transcript ---------------------
+async def test_a_failing_unbind_does_not_replace_the_turn_timeout(tmp_path: Path, monkeypatch) -> None:
+    from raven.acp_client import client as client_mod
+    from raven.acp_client.protocol import AcpTimeoutError
+
+    cfg = stub_config("stub", mode="cancel_deaf")
+    registry = InstanceRegistry(path=tmp_path / "inst.json")
+    await registry.commit("web:s1", "stub", "h1", "stub-session-1", kind="acp")
+    backend = AcpAgentBackend(
+        name="stub",
+        command=cfg.command,
+        env=dict(cfg.env),
+        timeout=1,
+        snapshot=_snapshot("stub", cfg, can_resume=True, can_load=True),
+        registry=registry,
+    )
+
+    async def fail_unbind(*_args, **_kwargs):
+        raise OSError("registry is read-only")
+
+    monkeypatch.setattr(registry, "unbind", fail_unbind)
+
+    monkeyed = client_mod._CANCEL_SETTLE_S
+    client_mod._CANCEL_SETTLE_S = 0.2
+    try:
+        with pytest.raises(AcpTimeoutError):
+            await backend.run(
+                "hi",
+                task_id="t1",
+                workspace=tmp_path,
+                executor=None,
+                session_key="web:s1",
+                instance="h1",
+            )
+    finally:
+        client_mod._CANCEL_SETTLE_S = monkeyed
+
+    assert await registry.lookup("web:s1", "stub", "h1", kind="acp") == "stub-session-1"
 #
 # Every frame quoted below was captured from a live adapter, because the shapes
 # the collector was written against turned out to be the ones no adapter sends:

@@ -448,7 +448,11 @@ def _indexable(request_id: Any) -> bool:
 
 
 class AcpClient:
-    """A live JSON-RPC connection to one ACP agent process."""
+    """A live JSON-RPC connection to one ACP agent process.
+
+    A caller must serialize concurrent ``session/prompt`` requests on the same
+    session: prompt cancellation state is kept per session id, not per request.
+    """
 
     def __init__(
         self,
@@ -503,10 +507,6 @@ class AcpClient:
         # Launch counts as activity: a fresh connection has said nothing yet
         # and must not read as stale before its first frame.
         self._last_frame_at = time.monotonic()
-        self._session_last_activity: dict[str, float] = {}
-        self._session_activity_wake: dict[str, asyncio.Future[None]] = {}
-        self._session_open_tools: dict[str, set[str]] = {}
-        self._session_answering: dict[str, int] = {}
         self._unsettled_cancels: set[str] = set()
         self._stderr: deque[str] = deque(maxlen=_STDERR_LINES)
         self._closed = False
@@ -708,6 +708,9 @@ class AcpClient:
         A close that is cancelled part-way leaves its launch record on disk, which
         is harmless: the group it names was killed first, and the first sweep after
         this host exits drops the file.
+
+        If ending the endpoint fails, cleanup still runs and the error is re-raised
+        afterwards so callers such as ``close_idle`` see the failure.
         """
         if self._closed:
             return
@@ -715,6 +718,7 @@ class AcpClient:
         self._closed = True
         if hasattr(self._endpoint, "grace"):
             self._endpoint.grace = self._granted_grace()
+        end_error: Exception | None = None
         try:
             await self._endpoint.end()
         except asyncio.CancelledError:
@@ -724,6 +728,7 @@ class AcpClient:
             raise
         except Exception as exc:
             # Teardown failing must not skip the cleanup below: pending waiters still fail.
+            end_error = exc
             logger.warning("acp agent {!r}: ending the connection failed: {}", self.name, exc)
         pending_tasks = self._stop_tasks()
         # Awaited, not just cancelled: an un-awaited cancelled task logs a
@@ -744,6 +749,8 @@ class AcpClient:
                     _TEARDOWN_REAP_S,
                 )
         self._let_go()
+        if end_error is not None:
+            raise end_error
 
     def abort(self) -> None:
         """End the agent's process tree now, without this connection's loop.
@@ -894,8 +901,6 @@ class AcpClient:
         params: dict[str, Any] | None = None,
         *,
         timeout: float | None = None,
-        idle_timeout: float | None = None,
-        tool_timeout: float | None = None,
         cancel_session: str | None = None,
         sent: Callable[[int], None] | None = None,
         answered: Callable[[], None] | None = None,
@@ -914,8 +919,7 @@ class AcpClient:
         the connection is gone.
 
         ``timeout`` bounds the whole request, including writing the frame to the
-        pipe; ``None`` waits without a deadline unless a prompt opts into an
-        activity lease via ``idle_timeout`` or ``tool_timeout``.
+        pipe; ``None`` waits without a deadline.
 
         ``cancel_session`` names the session to stop if *this* request is
         cancelled. Without it a cancelled prompt is only abandoned locally and
@@ -947,44 +951,30 @@ class AcpClient:
         session_id = (params or {}).get("sessionId") if isinstance(params, dict) else None
         self._request_sessions[request_id] = session_id
         self._request_methods[request_id] = method
-        lease_session = (
-            session_id
-            if method == "session/prompt"
-            and isinstance(session_id, str)
-            and (idle_timeout is not None or tool_timeout is not None)
-            else None
-        )
         started_at = time.monotonic()
-        if lease_session is not None:
-            self._session_last_activity[lease_session] = started_at
         if answered is not None:
             self._request_answered[request_id] = answered
         try:
             if sent is not None:
                 sent(request_id)
-            send_budget = self._send_budget(timeout, idle_timeout, tool_timeout)
             frame = protocol.request(request_id, method, params)
-            if send_budget is None:
+            if timeout is None:
                 await self._send(frame)
             else:
                 try:
-                    await asyncio.wait_for(self._send(frame), timeout=send_budget)
+                    await asyncio.wait_for(self._send(frame), timeout=float(timeout))
                 except asyncio.TimeoutError:
-                    await self.close()
+                    try:
+                        await self.close()
+                    except Exception as exc:  # noqa: BLE001 - the timeout is what this call raises
+                        logger.warning(
+                            "acp agent {!r}: closing after a timed out write failed: {}", self.name, exc
+                        )
                     raise AcpTimeoutError(
-                        f"acp agent {self.name!r}: {method} timed out after {send_budget:g}s while writing request",
+                        f"acp agent {self.name!r}: {method} timed out after {timeout:g}s while writing request",
                         method=method,
                     ) from None
-            if lease_session is not None:
-                result = await self._await_prompt(
-                    future,
-                    lease_session,
-                    timeout,
-                    started_at=started_at,
-                    idle_timeout=idle_timeout,
-                    tool_timeout=tool_timeout,
-                )
-            elif timeout is None:
+            if timeout is None:
                 result = await asyncio.shield(future)
             else:
                 remaining = max(0.0, (started_at + float(timeout)) - time.monotonic())
@@ -1011,10 +1001,6 @@ class AcpClient:
             self._request_sessions.pop(request_id, None)
             self._request_methods.pop(request_id, None)
             self._request_answered.pop(request_id, None)
-            if lease_session is not None:
-                self._session_last_activity.pop(lease_session, None)
-                self._session_open_tools.pop(lease_session, None)
-                self._session_answering.pop(lease_session, None)
 
     @property
     def endpoint(self) -> Endpoint:
@@ -1037,8 +1023,6 @@ class AcpClient:
         method: str,
         session: str | None = None,
         timeout: float | None = None,
-        idle_timeout: float | None = None,
-        tool_timeout: float | None = None,
         cancel_session: str | None = None,
     ) -> Any:
         """The answer to a request another process of this Raven sent on this connection: awaited, never sent.
@@ -1050,35 +1034,13 @@ class AcpClient:
         if not self.alive:
             if self._closed:
                 raise AcpConnectionError(f"acp agent {self.name!r}: connection is not open")
-            if method == "session/prompt" and isinstance(session, str):
-                # Lost before the waiter existed: whether the turn settled is unknown.
-                self._unsettled_cancels.add(session)
             await self._settle_exit()
             raise self._ended_error()
         future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
         self._pending[request_id] = future
         self._request_sessions[request_id] = session
         self._request_methods[request_id] = method
-        lease_session = (
-            session
-            if method == "session/prompt"
-            and isinstance(session, str)
-            and (idle_timeout is not None or tool_timeout is not None)
-            else None
-        )
-        started_at = time.monotonic()
-        if lease_session is not None:
-            self._session_last_activity[lease_session] = started_at
         try:
-            if lease_session is not None:
-                return await self._await_prompt(
-                    future,
-                    lease_session,
-                    timeout,
-                    started_at=started_at,
-                    idle_timeout=idle_timeout,
-                    tool_timeout=tool_timeout,
-                )
             if timeout is None:
                 return await asyncio.shield(future)
             return await asyncio.wait_for(asyncio.shield(future), timeout=timeout)
@@ -1098,10 +1060,6 @@ class AcpClient:
             self._pending.pop(request_id, None)
             self._request_sessions.pop(request_id, None)
             self._request_methods.pop(request_id, None)
-            if lease_session is not None:
-                self._session_last_activity.pop(lease_session, None)
-                self._session_open_tools.pop(lease_session, None)
-                self._session_answering.pop(lease_session, None)
 
     @property
     def prompting(self) -> bool:
@@ -1245,7 +1203,10 @@ class AcpClient:
             session_id = (params or {}).get("sessionId")
             if method == "session/cancel" and isinstance(session_id, str):
                 self._unsettled_cancels.add(session_id)
-            await self.close()
+            try:
+                await self.close()
+            except Exception as exc:  # noqa: BLE001 - the timeout is what this call raises
+                logger.warning("acp agent {!r}: closing after a timed out write failed: {}", self.name, exc)
             raise AcpTimeoutError(
                 f"acp agent {self.name!r}: {method} timed out after {timeout}s while writing notification",
                 method=method,
@@ -1295,8 +1256,6 @@ class AcpClient:
                     continue
                 self._last_frame_at = time.monotonic()
                 session_of_frame = self._frame_session(frame)
-                if session_of_frame is not None:
-                    self._note_session_frame(session_of_frame, frame)
                 # Before dispatch, so a notification the router has no sink for
                 # is recorded rather than dropped with only a debug line.
                 if self._journal is not None:
@@ -1455,105 +1414,6 @@ class AcpClient:
         if self._answering.get(request_id) is task:
             del self._answering[request_id]
 
-    def _note_session_activity(self, session_id: str) -> None:
-        if session_id not in self._session_last_activity:
-            return
-        self._session_last_activity[session_id] = time.monotonic()
-        wake = self._session_activity_wake.get(session_id)
-        if wake is not None and not wake.done():
-            wake.set_result(None)
-
-    def _note_session_frame(self, session_id: str, frame: dict[str, Any]) -> None:
-        if session_id not in self._session_last_activity:
-            return
-        self._note_session_activity(session_id)
-        if frame.get("method") != "session/update":
-            return
-        params = frame.get("params")
-        update = params.get("update") if isinstance(params, dict) else None
-        if not isinstance(update, dict):
-            return
-        kind = update.get("sessionUpdate")
-        if kind not in ("tool_call", "tool_call_update"):
-            return
-        call_id = str(update.get("toolCallId") or "")
-        if not call_id:
-            return
-        open_tools = self._session_open_tools.setdefault(session_id, set())
-        status = update.get("status")
-        if status in ("completed", "failed"):
-            open_tools.discard(call_id)
-        else:
-            open_tools.add(call_id)
-
-    @staticmethod
-    def _send_budget(timeout: float | None, idle_timeout: float | None, tool_timeout: float | None) -> float | None:
-        budgets = [float(b) for b in (timeout, idle_timeout) if b is not None]
-        if not budgets and tool_timeout is not None:
-            budgets.append(float(tool_timeout))
-        return min(budgets) if budgets else None
-
-    async def _await_prompt(
-        self,
-        future: asyncio.Future[Any],
-        session_id: str,
-        timeout: float | None,
-        *,
-        started_at: float | None = None,
-        idle_timeout: float | None = None,
-        tool_timeout: float | None = None,
-    ) -> Any:
-        started_at = time.monotonic() if started_at is None else started_at
-        hard_ceiling = None if timeout is None else float(timeout)
-        hard_deadline = None if hard_ceiling is None else started_at + hard_ceiling
-        idle_budget = None if idle_timeout is None else float(idle_timeout)
-        tool_budget = idle_budget if tool_timeout is None else float(tool_timeout)
-        if hard_ceiling is not None:
-            if idle_budget is not None:
-                idle_budget = min(hard_ceiling, idle_budget)
-            if tool_budget is not None:
-                tool_budget = min(hard_ceiling, tool_budget)
-        while True:
-            now = time.monotonic()
-            remaining_hard = None if hard_deadline is None else hard_deadline - now
-            if remaining_hard is not None and remaining_hard <= 0:
-                raise AcpTimeoutError(
-                    f"acp agent {self.name!r}: session/prompt timed out after {hard_ceiling:g}s "
-                    f"(hard ceiling; elapsed {now - started_at:.3f}s)",
-                    method="session/prompt",
-                )
-            if self._session_answering.get(session_id, 0) > 0:
-                self._session_last_activity[session_id] = now
-                probe = 0.25 if idle_budget is None else max(0.01, min(idle_budget, 0.25))
-                step = probe if remaining_hard is None else min(remaining_hard, probe)
-            else:
-                has_open_tools = bool(self._session_open_tools.get(session_id))
-                active_budget = tool_budget if has_open_tools else idle_budget
-                if active_budget is None:
-                    step = remaining_hard
-                else:
-                    last_active = self._session_last_activity.get(session_id, started_at)
-                    remaining_idle = (last_active + active_budget) - now
-                    if remaining_idle <= 0:
-                        reason = "tool grace" if has_open_tools else "idle lease"
-                        raise AcpTimeoutError(
-                            f"acp agent {self.name!r}: session/prompt timed out after {active_budget:g}s "
-                            f"({reason}; elapsed {now - started_at:.3f}s)",
-                            method="session/prompt",
-                        )
-                    step = remaining_idle if remaining_hard is None else min(remaining_hard, remaining_idle)
-            # A terminal tool update can shorten the lease while a long tool
-            # wait is pending; wake it rather than waiting out the old budget.
-            wake: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-            self._session_activity_wake[session_id] = wake
-            try:
-                done, _ = await asyncio.wait({future, wake}, timeout=step, return_when=asyncio.FIRST_COMPLETED)
-            finally:
-                self._session_activity_wake.pop(session_id, None)
-                wake.cancel()
-            if future in done:
-                return future.result()
-
     async def _answer_request(self, request_id: Any, method: str, params: dict[str, Any]) -> None:
         """Answer an agent-initiated request, always with something.
 
@@ -1562,41 +1422,28 @@ class AcpClient:
         """
         session_id = params.get("sessionId")
         asked_by = session_id if isinstance(session_id, str) else None
-        answering = asked_by is not None and asked_by in self._session_last_activity
-        if asked_by is not None and answering:
-            self._session_answering[asked_by] = self._session_answering.get(asked_by, 0) + 1
-            self._note_session_activity(asked_by)
+        if self._on_request is None:
+            self._note_refusal(method, asked_by)
+            await self._send_quietly(
+                protocol.error_response(request_id, protocol.METHOD_NOT_FOUND, method), session=asked_by
+            )
+            return
         try:
-            if self._on_request is None:
-                self._note_refusal(method, asked_by)
-                await self._send_quietly(
-                    protocol.error_response(request_id, protocol.METHOD_NOT_FOUND, method), session=asked_by
-                )
-                return
-            try:
-                result = await self._on_request(method, params)
-            except Exception as exc:  # noqa: BLE001 - the agent gets an error, raven keeps the connection
-                logger.opt(exception=True).warning("acp agent {!r}: handler for {} failed: {}", self.name, method, exc)
-                self._note_refusal(method, asked_by)
-                await self._send_quietly(
-                    protocol.error_response(request_id, protocol.METHOD_NOT_FOUND, str(exc)), session=asked_by
-                )
-                return
-            if result is UNHANDLED:
-                self._note_refusal(method, asked_by)
-                await self._send_quietly(
-                    protocol.error_response(request_id, protocol.METHOD_NOT_FOUND, method), session=asked_by
-                )
-                return
-            await self._send_quietly(protocol.result_response(request_id, result), session=asked_by)
-        finally:
-            if asked_by is not None and answering:
-                self._note_session_activity(asked_by)
-                remaining = self._session_answering.get(asked_by, 1) - 1
-                if remaining <= 0:
-                    self._session_answering.pop(asked_by, None)
-                else:
-                    self._session_answering[asked_by] = remaining
+            result = await self._on_request(method, params)
+        except Exception as exc:  # noqa: BLE001 - the agent gets an error, raven keeps the connection
+            logger.opt(exception=True).warning("acp agent {!r}: handler for {} failed: {}", self.name, method, exc)
+            self._note_refusal(method, asked_by)
+            await self._send_quietly(
+                protocol.error_response(request_id, protocol.METHOD_NOT_FOUND, str(exc)), session=asked_by
+            )
+            return
+        if result is UNHANDLED:
+            self._note_refusal(method, asked_by)
+            await self._send_quietly(
+                protocol.error_response(request_id, protocol.METHOD_NOT_FOUND, method), session=asked_by
+            )
+            return
+        await self._send_quietly(protocol.result_response(request_id, result), session=asked_by)
 
     def _note_refusal(self, method: str, session_id: str | None = None) -> None:
         """Record one refusal. Deduped in the log only, never in the record."""

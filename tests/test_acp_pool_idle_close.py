@@ -442,6 +442,24 @@ async def test_an_idle_close_failure_does_not_leave_other_detached_clients_runni
     assert second.closed and not pool._connections
 
 
+async def test_an_idle_close_reports_an_endpoint_teardown_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    from raven.acp_client.client import AcpClient
+    from tests.test_acp_client_resume import _Pipe
+
+    pipe = _Pipe()
+    client = AcpClient.over(pipe, name="agent")
+    client._last_frame_at -= 120
+    pool = _pool_holding(agent=_held(client, _LOADS))
+
+    async def broken_end() -> None:
+        raise OSError("teardown failed")
+
+    monkeypatch.setattr(pipe, "end", broken_end)
+    with pytest.raises(OSError, match="teardown failed"):
+        await pool.close_idle(60)
+    assert client.closed
+
+
 async def test_an_agent_becoming_busy_during_the_resident_probe_is_kept(monkeypatch: pytest.MonkeyPatch) -> None:
     client = _Client(idle=120)
     pool = _pool_holding(agent=_held(client, _RESIDENT))

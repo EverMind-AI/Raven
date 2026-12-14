@@ -3184,7 +3184,16 @@ class AcpAgentBackend:
             self._forget_session_and_spend(client, session_id)
         elif unsettled:
             # A timed-out turn that outlived the cancel budget can still be running.
-            await self._registry.unbind(skey, self.name, handle)
+            try:
+                await self._registry.unbind(skey, self.name, handle)
+            except Exception:  # noqa: BLE001 - the prompt's own error is the one to raise
+                logger.warning(
+                    "acp agent {!r}: unbinding failed session {!r} for {} failed",
+                    self.name,
+                    skey,
+                    handle,
+                    exc_info=True,
+                )
             self._forget_session_and_spend(client, session_id)
 
     async def _close_stopped_session(

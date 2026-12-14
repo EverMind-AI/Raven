@@ -476,13 +476,14 @@ async def test_a_connection_closed_while_this_computer_is_leaving_keeps_the_reco
         remote.staying()
 
 
-async def test_a_connection_lost_before_the_prompt_waiter_exists_keeps_the_record(_pool, monkeypatch):
+async def test_a_connection_dead_before_the_prompt_waiter_reports_the_attached_exit_code(_pool, monkeypatch):
     link = _Link(rc=137)
     await link.pipe.end()
     monkeypatch.setattr(client_mod.AcpClient, "alive", property(lambda self: False))
 
-    with pytest.raises(remote_resume.UnreachableError, match="failed before its prompt settled"):
-        await asyncio.wait_for(remote_resume.pick_up(_run(), _backend(), pool=link), timeout=5)
+    picked = await asyncio.wait_for(remote_resume.pick_up(_run(), _backend(), pool=link), timeout=5)
+
+    assert picked.status == "error" and "exit 137" in picked.reply
 
 
 async def test_a_failing_teardown_never_replaces_the_unreachable_outcome_of_an_unpooled_pickup(_pool, monkeypatch):
@@ -513,7 +514,8 @@ async def test_close_still_fails_pending_waiters_when_the_endpoint_cannot_be_end
     monkeypatch.setattr(pipe, "end", broken_end)
     waiting = asyncio.ensure_future(client.await_response(3, method="session/prompt", session="sess-1"))
     await asyncio.sleep(0.05)
-    await client.close()
+    with pytest.raises(OSError, match="teardown failed"):
+        await client.close()
 
     with pytest.raises(client_mod.AcpConnectionError):
         await asyncio.wait_for(waiting, timeout=1)
