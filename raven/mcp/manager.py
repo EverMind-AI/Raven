@@ -594,7 +594,7 @@ class MCPConnectionManager:
                     name,
                     reason[:_ERROR_MAX],
                 )
-                previous_tools = {old: self._registry.get(old) for old in self._registry.names_from(name)}
+                previous_tools = {old: self._registry.registered(old) for old in self._registry.names_from(name)}
                 begun = await self._begin_connect_locked(name, conn.config, recovery_epoch=recovery_epoch)
                 if begun is None:
                     return None
@@ -1275,7 +1275,7 @@ class MCPConnectionManager:
             # them first so every final name is checked against every live tool.
             old_tools = dict(previous_tools) if previous_tools is not None else {}
             for old in self._registry.names_from(name):
-                old_tools.setdefault(old, self._registry.get(old))
+                old_tools.setdefault(old, self._registry.registered(old))
                 self._registry.unregister(old)
             for staged_name in result.names:
                 if staged_name not in staged:
@@ -1297,7 +1297,7 @@ class MCPConnectionManager:
                     expected=(conn, conn.recovery_epoch, conn.fingerprint),
                 )
                 for tool_name in self._registry.names_from(name):
-                    wrapper = self._registry.get(tool_name)
+                    wrapper = self._registry.registered(tool_name)
                     if isinstance(wrapper, MCPToolWrapper):
                         wrapper.bind_recovery(reconnect, self.session_dead)
             # No local copy of ``registered``: the blacklist may have just

@@ -152,6 +152,26 @@ async def test_same_turn_midcall_reconnect_keeps_wrapper_dispatchable_under_turn
         assert [session.calls for session in spawned] == [1, 1]
 
 
+async def test_auto_reconnect_ignores_same_name_session_overlay_wrapper():
+    async with _up([_Session(CLOSED), _Session(_ok())]) as (reg, mgr, spawned):
+        host = reg.get("mcp_srv_t")
+        initial_bound = host._reconnect
+        overlay_session = _Session(_ok())
+        overlay = MCPToolWrapper(overlay_session, "srv", _tool_def())
+        with reg.session_scope({"mcp_srv_t": overlay}):
+            failed = await host.execute()
+            assert "not replayed" in failed.model_text
+            assert await host.execute() == "fresh"
+            assert reg.get("mcp_srv_t") is overlay
+        assert reg.get("mcp_srv_t") is host
+        assert host._session is spawned[1]
+        assert host._reconnect is not None and host._reconnect is not initial_bound
+        assert overlay._session is overlay_session
+        assert overlay._reconnect is None
+        assert [session.calls for session in spawned] == [1, 1]
+        assert len(spawned) == 2
+
+
 async def test_concurrent_calls_on_dead_session_share_one_reconnect():
     async with _up([_Session(CLOSED), _Session(_ok())], annotations=ToolAnnotations(read_only_hint=True)) as (
         reg,
