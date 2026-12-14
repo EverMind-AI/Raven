@@ -291,12 +291,14 @@ def _topic_passages(lows: list[str]) -> list[bool]:
             for i in range(start, end):
                 in_paragraph[i] = topic
             start = end + 1
-    in_section = []
-    section_topic = False
-    for low in lows:
-        if _HEADING_RE.match(low):
-            section_topic = bool(_REVIEW_TOPIC_RE.search(low))
-        in_section.append(section_topic)
+    in_section = [False] * len(lows)
+    start = 0
+    for end in range(len(lows) + 1):
+        if end == len(lows) or _HEADING_RE.match(lows[end]):
+            topic = any(_REVIEW_TOPIC_RE.search(lows[i]) for i in range(start, end))
+            for i in range(start, end):
+                in_section[i] = topic
+            start = end
     return [paragraph or section for paragraph, section in zip(in_paragraph, in_section)]
 
 

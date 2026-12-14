@@ -226,6 +226,12 @@ def test_a_topic_paragraph_keeps_its_subject_vocabulary():
     assert review_talk_lines(report, task) == []
 
 
+def test_a_topic_section_keeps_a_later_paragraph_clean():
+    task = "How reliable is peer review?"
+    report = "Peer review varies by field.\n\nReviewers disagree in 30% of cases."
+    assert review_talk_lines(report, task) == []
+
+
 def test_a_topic_heading_keeps_its_section_out_of_the_bounce():
     task = "How reliable is peer review?"
     assert review_talk_lines("## Peer review\n\nReviewers disagree in 30% of cases.", task) == []
