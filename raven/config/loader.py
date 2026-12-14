@@ -596,7 +596,7 @@ def load_config(config_path: Path | None = None) -> Config:
             _warned_paths.discard(str(path))
             tools_raw = data.get("tools")
             if isinstance(tools_raw, dict):
-                from raven.market.ledger import stamp_catalog_sources
+                from raven.utils.plugin_ledger import stamp_catalog_sources
 
                 for k in ("mcpServers", "mcp_servers"):
                     if isinstance(tools_raw.get(k), dict):

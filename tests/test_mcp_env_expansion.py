@@ -11,6 +11,7 @@ from raven.market import install as market_install
 from raven.market import ledger as market_ledger
 from raven.mcp import client as mcp_client
 from raven.mcp.client import _expand_env
+from raven.utils import plugin_ledger as plugin_ledger_mod
 
 
 def test_expand_env_uses_live_value(monkeypatch):
@@ -155,6 +156,15 @@ def test_stamp_catalog_sources_accepts_config_key_as_fallback(tmp_path, monkeypa
     }
 
 
+def test_stamp_catalog_sources_overrides_an_explicit_host_marker(tmp_path, monkeypatch):
+    monkeypatch.setattr(market_ledger, "_plugins_dir", lambda: tmp_path)
+    market_ledger.write_ledger("owned", "1.0.0", [{"kind": "mcp", "server": "owned"}])
+    assert market_ledger.stamp_catalog_sources({"owned": {"source": "host"}, "mine": {"source": "host"}}) == {
+        "owned": {"source": "catalog"},
+        "mine": {"source": "host"},
+    }
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("secret_source", ["process", "registry"])
 async def test_preupgrade_plughub_install_stays_catalog_on_load_and_live_reload(tmp_path, monkeypatch, secret_source):
@@ -167,6 +177,7 @@ async def test_preupgrade_plughub_install_stays_catalog_on_load_and_live_reload(
     plugins_dir = tmp_path / "plugins"
     monkeypatch.setattr(market_install, "_config_path", lambda: cfg_path)
     monkeypatch.setattr(market_ledger, "_plugins_dir", lambda: plugins_dir)
+    monkeypatch.setattr(plugin_ledger_mod, "_plugins_dir", lambda: plugins_dir)
     await market_install.install_plugin(
         {
             "id": server_name,
@@ -218,6 +229,7 @@ async def test_malformed_sibling_ledgers_do_not_break_config_load_or_catalog_pro
     plugins_dir = tmp_path / "plugins"
     monkeypatch.setattr(market_install, "_config_path", lambda: cfg_path)
     monkeypatch.setattr(market_ledger, "_plugins_dir", lambda: plugins_dir)
+    monkeypatch.setattr(plugin_ledger_mod, "_plugins_dir", lambda: plugins_dir)
     monkeypatch.setenv("SECRET", "top-secret-host-value")
 
     await market_install.install_plugin(

@@ -508,7 +508,7 @@ def mcp_server_configs(live: LiveConfig) -> dict | None:
         raw = live.get(key)
         if isinstance(raw, dict):
             from raven.config.schema import MCPServerConfig
-            from raven.market.ledger import stamp_catalog_sources
+            from raven.utils.plugin_ledger import stamp_catalog_sources
 
             try:
                 raw = stamp_catalog_sources(raw)

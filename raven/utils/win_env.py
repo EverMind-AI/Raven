@@ -26,9 +26,3 @@ def win_registry_env(name: str) -> str | None:
         if isinstance(value, str) and (value := os.path.expandvars(value.strip()).strip()):
             return value
     return None
-
-
-def host_env(name: str) -> str | None:
-    """Process env (an explicit empty string wins), else the registry."""
-    val = os.environ.get(name)
-    return val if val is not None else win_registry_env(name)
