@@ -366,7 +366,8 @@ class SkillHubClient:
                     continue
             except OSError:
                 continue
-            remove_staging_tree(entry)
+            with contextlib.suppress(OSError):
+                remove_staging_tree(entry)
 
     @staticmethod
     def _rename_when_free(src: Path, dst: Path) -> None:

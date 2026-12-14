@@ -79,7 +79,10 @@ def remove_staging_tree(root: Path) -> None:
     registry. If removing the empty directory fails after the marker was
     unlinked, the marker is restored.
     """
-    if root.is_symlink() or not root.is_dir():
+    try:
+        if root.is_symlink() or not root.is_dir():
+            return
+    except OSError:
         return
     marker = root / STAGING_MARKER
     try:
@@ -89,7 +92,11 @@ def remove_staging_tree(root: Path) -> None:
     for child in children:
         if child == marker:
             continue
-        if child.is_symlink() or not child.is_dir():
+        try:
+            child_is_dir = not child.is_symlink() and child.is_dir()
+        except OSError:
+            continue
+        if not child_is_dir:
             with contextlib.suppress(OSError):
                 child.unlink()
         else:

@@ -13,7 +13,7 @@ import httpx
 import pytest
 
 from raven.skill_hub.client import SkillHubClient, SkillHubError, resolve_hub_endpoint
-from raven.skill_hub.staging import STAGING_MARKER, remove_staging_tree
+from raven.skill_hub.staging import STAGING_MARKER, is_hub_staging_path, remove_staging_tree
 
 
 def _zip(files: dict[str, str]) -> bytes:
@@ -689,6 +689,70 @@ def test_remove_staging_tree_restores_marker_when_rmdir_fails(tmp_path: Path, mo
     assert (staging / STAGING_MARKER).is_file()
 
 
+def test_remove_staging_tree_keeps_marker_when_root_probe_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    staging = tmp_path / ".staging-locked"
+    staging.mkdir()
+    (staging / STAGING_MARKER).write_text("skillhub-staging\n")
+    real_is_dir = Path.is_dir
+
+    def _probe_denied(self: Path, *args, **kwargs) -> bool:
+        if self == staging:
+            raise PermissionError(13, "probe denied")
+        return real_is_dir(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "is_dir", _probe_denied)
+
+    remove_staging_tree(staging)
+
+    assert (staging / STAGING_MARKER).is_file()
+
+
+def test_remove_staging_tree_keeps_marker_when_child_probe_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    staging = tmp_path / ".staging-locked"
+    locked = staging / "bundle"
+    locked.mkdir(parents=True)
+    (staging / STAGING_MARKER).write_text("skillhub-staging\n")
+    real_is_dir = Path.is_dir
+
+    def _probe_denied(self: Path, *args, **kwargs) -> bool:
+        if self == locked:
+            raise PermissionError(13, "probe denied")
+        return real_is_dir(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "is_dir", _probe_denied)
+
+    remove_staging_tree(staging)
+
+    assert (staging / STAGING_MARKER).is_file()
+    assert real_is_dir(locked)
+
+
+def test_sweep_keeps_staging_tree_when_removal_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import time
+
+    from raven.skill_hub import client as client_mod
+
+    stale = tmp_path / ".staging-dead"
+    stale.mkdir()
+    (stale / STAGING_MARKER).write_text("skillhub-staging\n")
+    old = time.time() - client_mod._STAGING_STALE_AFTER_S - 60
+    os.utime(stale, (old, old))
+
+    def _removal_raises(root: Path) -> None:
+        raise PermissionError(13, "cleanup denied")
+
+    monkeypatch.setattr(client_mod, "remove_staging_tree", _removal_raises)
+    client = SkillHubClient("https://hub.example", cache_dir=tmp_path)
+
+    client._sweep_stale_staging()
+
+    assert (stale / STAGING_MARKER).is_file()
+
+
 @pytest.mark.skipif(os.name != "posix", reason="symlink creation needs privileges on Windows")
 def test_remove_staging_tree_skips_symlink(tmp_path: Path) -> None:
     target = tmp_path / ".staging-target"
@@ -885,6 +949,7 @@ def test_sweep_skips_staging_tree_when_marker_probe_fails(tmp_path: Path, monkey
     client._sweep_stale_staging()
 
     assert (notes / "SKILL.md").read_text() == "user skill\n"
+    assert is_hub_staging_path(notes, tmp_path)
 
 
 def test_user_staging_named_bundle_under_hub_stays_visible(tmp_path: Path) -> None:
@@ -1020,11 +1085,14 @@ def test_extract_cleanup_error_does_not_replace_the_install_error(
 
 
 def test_surface_published_skill_md_ignores_locked_temp_unlink(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    dest = tmp_path / "foo@v1"
+    from raven.memory_engine.skill_local.registry import SkillRegistry
+
+    cache_dir = tmp_path / "skills" / "hub"
+    dest = cache_dir / "foo@v1"
     bundle = _zip({"SKILL.md": "body\n"})
     real_replace = Path.replace
     real_unlink = Path.unlink
-    unlink_attempted = {"n": 0}
+    unlink_attempts: list[Path] = []
 
     def _replace_fails(self: Path, target: Path) -> Path:
         if self.name.startswith(".skill-md-"):
@@ -1033,20 +1101,29 @@ def test_surface_published_skill_md_ignores_locked_temp_unlink(tmp_path: Path, m
 
     def _unlink_locked(self: Path, missing_ok: bool = False) -> None:
         if self.name.startswith(".skill-md-"):
-            unlink_attempted["n"] += 1
+            unlink_attempts.append(self)
             raise PermissionError(13, "locked temp file")
         return real_unlink(self, missing_ok=missing_ok)
 
     monkeypatch.setattr(Path, "replace", _replace_fails)
     monkeypatch.setattr(Path, "unlink", _unlink_locked)
-    client = SkillHubClient("https://hub.example", cache_dir=tmp_path)
+    client = SkillHubClient("https://hub.example", cache_dir=cache_dir)
 
     client._extract_into_cache(bundle, dest)
 
-    assert unlink_attempted["n"] == 1
+    assert len(unlink_attempts) == 2
+    temp = unlink_attempts[0]
+    assert unlink_attempts[1] == temp
+    staging = temp.parent
+    assert staging.parent == cache_dir
+    assert staging.name.startswith(".staging-")
+    assert (staging / STAGING_MARKER).is_file()
+    assert temp.is_file()
     assert (dest / "SKILL.md").read_text() == "body\n"
     assert (dest / ".complete").is_file()
-    assert not list(tmp_path.glob(".skill-md-*"))
+    assert not list(cache_dir.glob(".skill-md-*"))
+    registry = SkillRegistry(tmp_path)
+    assert registry.resolve_source_for_path(staging / "SKILL.md") is None
 
 
 def test_extract_preserves_published_skill_md_mode(tmp_path: Path) -> None:
