@@ -437,6 +437,9 @@ def test_every_wrapper_forwards_the_question_of_what_a_rung_sends() -> None:
     an unchanged request exactly where the collapse was measured. Pinned the way
     ``wire_model_id`` and ``supports_assistant_prefill`` are pinned: by naming
     the wrappers, so a new one cannot inherit the default silently.
+    ``reasoning_destination`` is pinned beside it: inheriting the base self
+    answer would name the wrapper instead of the adapter whose wire replays the
+    reasoning.
     """
     from raven.providers.base import LLMProvider
     from raven.providers.endpoint_rotor import EndpointRotorProvider
@@ -448,6 +451,10 @@ def test_every_wrapper_forwards_the_question_of_what_a_rung_sends() -> None:
         assert "reasoning_wire_keys" in wrapper.__dict__, (
             f"{wrapper.__name__} would answer LLMProvider's label-only default, "
             "which says two collapsed rungs are two different requests"
+        )
+        assert "reasoning_destination" in wrapper.__dict__, (
+            f"{wrapper.__name__} would inherit LLMProvider's self answer, "
+            "which names the wrapper instead of the adapter whose reasoning is replayed"
         )
 
     inner = AnthropicMessagesProvider(api_key="k", default_model="claude-opus-5")

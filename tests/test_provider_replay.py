@@ -8,10 +8,12 @@ from types import SimpleNamespace
 from raven.contracts.llm_provider import LLMProvider as ProviderContract
 from raven.providers.replay import (
     BLOCKS,
+    NO_REASONING,
     TEXT,
     ReplayDestination,
     carrier_for,
     destination_for,
+    is_responses_destination,
     responses_destination_identity,
 )
 
@@ -103,3 +105,12 @@ def test_carrier_for_returns_none_only_when_the_destination_is_unknown() -> None
     assert carrier_for(None, None) is None
     assert carrier_for(None, "anthropic/claude-sonnet-4-5") == BLOCKS
     assert carrier_for(None, "gpt-4o") == TEXT
+
+
+def test_a_codex_named_provider_without_the_flag_is_not_a_responses_destination() -> None:
+    for provider in (
+        SimpleNamespace(provider_name="openai_codex"),
+        SimpleNamespace(provider_name="openai_codex", api_protocol="responses"),
+    ):
+        assert not is_responses_destination(provider)
+        assert destination_for(provider, "gpt-5") == ReplayDestination(NO_REASONING)

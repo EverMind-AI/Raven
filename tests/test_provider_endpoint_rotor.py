@@ -206,6 +206,16 @@ async def test_reasoning_destination_follows_a_failover_endpoint(clock):
     assert rotor.reasoning_destination("m") is e1
 
 
+async def test_reasoning_destination_tracks_a_successful_stream_before_the_next_cursor(clock):
+    e0 = _StubInner("e0", stream_script=[[ChatDelta(content="hi")]])
+    e1 = _StubInner("e1")
+    rotor = _make_rotor([e0, e1], strategy="round_robin")
+
+    assert [delta.content async for delta in rotor.chat_stream(messages=[])] == ["hi"]
+    assert rotor.active_endpoint_label == "e1"
+    assert rotor.reasoning_destination("m") is e0
+
+
 async def test_reasoning_destination_tracks_the_endpoint_that_served_the_stream(clock):
     e0 = _StubInner("e0", stream_script=[[RuntimeError("503 service unavailable")]])
     e1 = _StubInner("e1", stream_script=[[ChatDelta(content="hi")]])

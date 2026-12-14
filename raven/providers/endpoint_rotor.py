@@ -371,9 +371,9 @@ class EndpointRotorProvider(LLMProvider):
         A measurement runs in the task whose call it reports: after a response,
         the endpoint that actually answered -- not the round-robin cursor
         already advanced for the next request -- decided which reasoning items
-        the request carried. Before any call in this task, or when read from
-        another task, it names the endpoint the next request would start on
-        without advancing the rotation.
+        the request carried. Before any call in this task, or when read from a
+        new context or a task created independently of this one, it names the
+        endpoint the next request would start on without advancing the rotation.
         """
         served = self._served_index.get()
         if served is not None:

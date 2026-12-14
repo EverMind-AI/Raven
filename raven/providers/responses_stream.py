@@ -8,6 +8,7 @@ assembly lives here rather than in either transport: one copy for ``chat`` and
 from __future__ import annotations
 
 import json
+from collections import deque
 from typing import Any
 
 import json_repair
@@ -58,7 +59,7 @@ class _ResponsesStreamState:
         # backend back the object it minted, encrypted content included.
         self.reasoning_items: list[dict[str, Any]] = []
         self._reasoning_output_slots: dict[Any, int] = {}
-        self._pending_unkeyed_reasoning: int | None = None
+        self._pending_unkeyed_reasoning: deque[int] = deque()
         self.tool_calls: list[ToolCallRequest] = []
         self._tool_call_buffers: dict[str, dict[str, Any]] = {}
         # What a stream that closes without a terminal event keeps: nothing here
@@ -217,14 +218,13 @@ class _ResponsesStreamState:
         if index is None and output_index is not None:
             index = self._reasoning_output_slots.get(output_index)
         if index is None:
-            if done and self._pending_unkeyed_reasoning is not None:
-                index = self._pending_unkeyed_reasoning
-                self._pending_unkeyed_reasoning = None
+            if done and self._pending_unkeyed_reasoning:
+                index = self._pending_unkeyed_reasoning.popleft()
             else:
                 index = len(self.reasoning_items)
                 self.reasoning_items.append(item)
                 if not done and not item_id and output_index is None:
-                    self._pending_unkeyed_reasoning = index
+                    self._pending_unkeyed_reasoning.append(index)
                 if output_index is not None:
                     self._reasoning_output_slots[output_index] = index
                 return

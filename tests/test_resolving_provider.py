@@ -124,6 +124,22 @@ async def test_chat_with_retry_delegates_to_the_models_vendor():
     assert calls == ["anthropic/claude-opus-4-5"]
 
 
+def test_reasoning_destination_forwards_to_the_vendor_adapter():
+    p = ResolvingProvider(_config())
+    picked = p._pick("anthropic/claude-opus-4-5")
+    destination = object()
+    seen: list[str | None] = []
+
+    def ask(model: str | None = None):
+        seen.append(model)
+        return destination
+
+    picked.reasoning_destination = ask
+
+    assert p.reasoning_destination("anthropic/claude-opus-4-5") is destination
+    assert seen == ["anthropic/claude-opus-4-5"]
+
+
 def test_make_resolving_provider_returns_one():
     assert isinstance(make_resolving_provider(_config()), ResolvingProvider)
 

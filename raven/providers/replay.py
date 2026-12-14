@@ -87,10 +87,9 @@ def is_responses_destination(provider: Any) -> bool:
     """
     if getattr(provider, "replays_responses_reasoning", None) is not None:
         return bool(provider.replays_responses_reasoning)
-    return (
-        getattr(provider, "api_protocol", None) == "responses"
-        or normalize_provider_name(getattr(provider, "provider_name", None)) == "openai_codex"
-    )
+    if normalize_provider_name(getattr(provider, "provider_name", None)) == "openai_codex":
+        return False
+    return getattr(provider, "api_protocol", None) == "responses"
 
 
 def _replays_no_reasoning(provider: Any) -> bool:
@@ -98,9 +97,13 @@ def _replays_no_reasoning(provider: Any) -> bool:
 
     A Responses-wire adapter opts out with ``replays_responses_reasoning``
     false: it keeps no reasoning items and the wire carries no
-    ``reasoning_content`` field, so neither shape is replayed or charged.
+    ``reasoning_content`` field, so neither shape is replayed or charged. A
+    Codex-named adapter without the explicit flag is one of those too.
     """
-    return getattr(provider, "replays_responses_reasoning", None) is False
+    flag = getattr(provider, "replays_responses_reasoning", None)
+    if flag is not None:
+        return flag is False
+    return normalize_provider_name(getattr(provider, "provider_name", None)) == "openai_codex"
 
 
 def responses_destination_identity(provider: Any, model: str | None = None) -> str:
