@@ -277,9 +277,7 @@ _REVIEW_ACTIONS_RE = re.compile(
     r"critici[sz]ed|complain(?:ed)|ask(?:ed|s)?|request(?:ed|s)?|suggest(?:ed|s)?|"
     r"demand(?:ed|s)?|pushed back|took issue)\b"
 )
-_REVIEW_OWNER_RE = re.compile(
-    r"\bthe review(?:er)?'s\s+(?:(?:first|main|only)\s+)?(?:objection|critique|criticism)\b"
-)
+_REVIEW_OWNER_RE = re.compile(r"\bthe review(?:er)?'s\s+(?:(?:first|main|only)\s+)?(?:objection|critique|criticism)\b")
 _REVIEW_TALK_MAX_LINES = 8
 _ADDRESS_RE = re.compile(r"(?:https?://|www\.)\S+")
 _REVIEW_TALK_PROMPT = (

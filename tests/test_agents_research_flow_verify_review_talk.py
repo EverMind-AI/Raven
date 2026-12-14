@@ -255,10 +255,7 @@ def test_a_topic_heading_keeps_its_section_out_of_the_bounce():
 def test_generic_headings_do_not_end_a_review_topic_task():
     task = "How reliable is peer review?"
     report = (
-        "## Introduction\n\n"
-        "Peer review is a gatekeeping process.\n\n"
-        "## Evidence\n\n"
-        "Reviewers disagree in 30% of cases."
+        "## Introduction\n\nPeer review is a gatekeeping process.\n\n## Evidence\n\nReviewers disagree in 30% of cases."
     )
     assert review_talk_lines(report, task) == []
 
