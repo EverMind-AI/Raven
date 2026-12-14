@@ -147,6 +147,7 @@ class InstanceRegistry:
     def __init__(self, path: Path | None = None) -> None:
         self._path = path or default_registry_path()
         self._state_lock = threading.Lock()
+        self._overlay_lock = threading.Lock()
         self._write_context = threading.local()
         self._records: dict[_Key, dict[str, Any]] | None = None
         self._stamp: tuple[int, int] | None = None
@@ -273,12 +274,23 @@ class InstanceRegistry:
             return None
         return (st.st_mtime_ns, st.st_size)
 
-    def _read_disk_records(self) -> tuple[tuple[int, int] | None, dict[_Key, dict[str, Any]]]:
+    def _read_disk_records(self) -> tuple[tuple[int, int] | None, dict[_Key, dict[str, Any]], bool]:
         stamp = self._file_stamp()
         try:
-            raw = json.loads(self._path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            raw = {}
+            text = self._path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            raw, read_ok = {}, True
+        except OSError:
+            raw, read_ok = {}, False
+        else:
+            try:
+                raw = json.loads(text)
+            except json.JSONDecodeError:
+                raw, read_ok = {}, False
+            else:
+                read_ok = isinstance(raw, dict)
+                if not read_ok:
+                    raw = {}
         records: dict[_Key, dict[str, Any]] = {}
         for rec in (raw.get("instances") if isinstance(raw, dict) else None) or []:
             if not isinstance(rec, dict):
@@ -296,7 +308,30 @@ class InstanceRegistry:
             if held is not None and (held.get("updatedAtMs") or 0) > (rec.get("updatedAtMs") or 0):
                 continue
             records[key] = rec  # type: ignore[index]
-        return stamp, records
+        return stamp, records, read_ok
+
+    def _apply_unflushed_overlay(
+        self,
+        records: dict[_Key, dict[str, Any]],
+        *,
+        read_ok: bool,
+        evict: bool,
+    ) -> None:
+        """Overlay failed-flush mappings unless a successful read shows the prior row changed.
+
+        A disk row that differs from the overlay's prior row owns the mapping; a
+        read failure cannot prove a change, so it keeps every overlay live. Only
+        a caller holding the state lock passes ``evict=True``.
+        """
+        with self._overlay_lock:
+            for key, row in list(self._unflushed.items()):
+                disk = records.get(key)
+                if read_ok and disk != self._unflushed_prior.get(key):
+                    if evict:
+                        del self._unflushed[key]
+                        self._unflushed_prior.pop(key, None)
+                    continue
+                records[key] = dict(row)
 
     def _load(self, *, reread: bool = False) -> dict[_Key, dict[str, Any]]:
         """Records as they are on disk, re-read whenever the file has moved on.
@@ -319,23 +354,14 @@ class InstanceRegistry:
         snapshot another process already replaced. A non-strict binding whose
         flush failed stays live through the ``_unflushed`` overlay below: while
         one is pending, ordinary reads skip the stamp shortcut so a row another
-        process changed meanwhile can take precedence over the overlay.
+        process changed or deleted meanwhile can take precedence over the overlay.
         """
         if not reread:
             stamp = self._file_stamp()
             if self._records is not None and stamp == self._stamp and not self._unflushed:
                 return self._records
-        stamp, records = self._read_disk_records()
-        for key, row in list(self._unflushed.items()):
-            disk = records.get(key)
-            if disk is not None and disk != self._unflushed_prior.get(key):
-                # Another process changed this row after our flush failed: the
-                # disk row owns the mapping, including at an equal timestamp or
-                # a colliding file stamp.
-                del self._unflushed[key]
-                self._unflushed_prior.pop(key, None)
-                continue
-            records[key] = dict(row)
+        stamp, records, read_ok = self._read_disk_records()
+        self._apply_unflushed_overlay(records, read_ok=read_ok, evict=True)
         self._records = records
         # Stamped from the stat taken BEFORE the read: a writer that lands
         # between the two is then seen as a change on the next call rather than
@@ -364,18 +390,20 @@ class InstanceRegistry:
             raise
         # Our own write is not a reason to re-read on the next call.
         self._stamp = self._file_stamp()
-        self._unflushed.clear()
-        self._unflushed_prior.clear()
+        with self._overlay_lock:
+            self._unflushed.clear()
+            self._unflushed_prior.clear()
         self._publish_snapshot(self._stamp, self._records)
 
     def _drop_unencodable_unflushed(self) -> None:
         """Drop only the failed-flush mappings the file cannot encode."""
-        for key, row in list(self._unflushed.items()):
-            try:
-                json.dumps(row, ensure_ascii=False).encode("utf-8")
-            except (TypeError, ValueError):
-                del self._unflushed[key]
-                self._unflushed_prior.pop(key, None)
+        with self._overlay_lock:
+            for key, row in list(self._unflushed.items()):
+                try:
+                    json.dumps(row, ensure_ascii=False).encode("utf-8")
+                except (TypeError, ValueError):
+                    del self._unflushed[key]
+                    self._unflushed_prior.pop(key, None)
 
     async def lookup(self, session_key: str, agent: str, handle: str, *, kind: str = "cli") -> str | None:
         """The transport session id bound to this handle, or ``None``.
@@ -467,8 +495,9 @@ class InstanceRegistry:
             self._commit()
         except OSError as e:  # noqa: BLE001 - persistence is best-effort
             if strict:
-                self._unflushed.pop(key, None)
-                self._unflushed_prior.pop(key, None)
+                with self._overlay_lock:
+                    self._unflushed.pop(key, None)
+                    self._unflushed_prior.pop(key, None)
                 self._invalidate_cache()
                 logger.warning("subagent instance registry write failed (mapping dropped): {}", e)
                 raise
@@ -476,14 +505,16 @@ class InstanceRegistry:
                 "subagent instance registry write failed (mapping live in-process, will not survive restart): {}",
                 e,
             )
-            self._unflushed[key] = dict(records[key])
-            self._unflushed_prior[key] = prior_row
+            with self._overlay_lock:
+                self._unflushed[key] = dict(records[key])
+                self._unflushed_prior[key] = prior_row
             # Readers share the in-process mapping through the snapshot too, so a
             # failed flush does not hide it from `list_instances` until the retry.
             self._publish_snapshot(self._stamp, records)
         except (TypeError, ValueError):
-            self._unflushed.pop(key, None)
-            self._unflushed_prior.pop(key, None)
+            with self._overlay_lock:
+                self._unflushed.pop(key, None)
+                self._unflushed_prior.pop(key, None)
             raise
 
     def spawn_entry(self, session_key: str, agent: str, handle: str) -> dict[str, Any] | None:
@@ -998,7 +1029,7 @@ class InstanceRegistry:
         """Most-recently-used first, optionally scoped to one session."""
         stamp = self._file_stamp()
         snapshot = self._snapshot
-        if snapshot is not None and snapshot[0] == stamp:
+        if snapshot is not None and snapshot[0] == stamp and not self._unflushed:
             records = [dict(rec) for rec in snapshot[1]]
         elif self._state_lock.acquire(blocking=False):
             try:
@@ -1009,7 +1040,8 @@ class InstanceRegistry:
             # A writer is inside _flush(). Read the last atomic file from disk
             # without blocking on _state_lock so sync callers and the gateway
             # event loop stay responsive while disk I/O is stalled.
-            _disk_stamp, disk_records = self._read_disk_records()
+            _disk_stamp, disk_records, read_ok = self._read_disk_records()
+            self._apply_unflushed_overlay(disk_records, read_ok=read_ok, evict=False)
             records = [dict(rec) for rec in disk_records.values()]
         if session_key is not None:
             records = [r for r in records if r.get("sessionKey") == session_key]
