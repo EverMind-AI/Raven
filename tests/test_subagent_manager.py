@@ -7657,9 +7657,7 @@ async def test_a_second_delegated_inline_loop_is_not_taken_as_the_answer(tmp_pat
             body = "<think>\n" + loop
             for i in range(0, len(body), 200):
                 yield ChatDelta(content=body[i : i + 200])
-            yield ChatDelta(
-                content=None, finish_reason="length", usage={"prompt_tokens": 9, "completion_tokens": 9}
-            )
+            yield ChatDelta(content=None, finish_reason="length", usage={"prompt_tokens": 9, "completion_tokens": 9})
 
     async def _watch(_text: str) -> None:
         return None
