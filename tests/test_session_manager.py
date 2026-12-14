@@ -27,6 +27,7 @@ from raven.session.manager import (
     repair_dangling_tool_calls,
 )
 from raven.session.title import TITLE_STORAGE_MAX
+from raven.session.transcript import transcript_records
 
 _ROOT = hasattr(os, "geteuid") and os.geteuid() == 0
 """Root writes through a read-only mode bit, so the permission tests are not its."""
@@ -1605,6 +1606,25 @@ def test_complete_record_with_invalid_utf8_is_refused(tmp_path: Path):
     with pytest.raises(UnicodeDecodeError):
         manager.save(session)
     assert path.read_bytes() == corrupt
+
+
+@pytest.mark.parametrize(
+    "follower",
+    [b'{"_type": "turn_meta"}', b'{"_type": "repairing"}', b'{"_type": "repair"'],
+)
+def test_only_the_repair_marker_excuses_an_undecodable_line(tmp_path: Path, follower: bytes):
+    key = "tui:tagged_follower"
+    manager = SessionManager(tmp_path)
+    session = manager.get_or_create(key)
+    session.add_message("user", "full")
+    manager.save(session)
+    path = manager.session_path(key)
+    torn = b'{"role": "assistant", "content": "price \xe2\x82"}\n'
+    path.write_bytes(path.read_bytes() + torn + follower + b"\n")
+
+    with path.open("rb") as lines, pytest.raises(UnicodeDecodeError):
+        list(transcript_records(path, lines))
+    assert read_session_file(path, key) is None
 
 
 def test_save_keeps_a_valid_unterminated_last_line(tmp_path: Path):

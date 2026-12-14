@@ -73,9 +73,11 @@ def _parse_file(path: Path) -> tuple[Entry, ...]:
     rows: list[Entry] = []
     index = 0
     try:
-        # The shared reader drops only an unterminated crash tail, so a
-        # transcript a resume can open stays searchable too; a terminated
-        # undecodable line still fails the file, as it does for the listing.
+        # The shared reader drops an unterminated crash tail, so a transcript a
+        # resume can open stays searchable. A terminated undecodable line is
+        # skipped only when the next non-empty line starts with
+        # {"_type": "repair"}; otherwise it still fails the file, as it does
+        # for the listing.
         with path.open("rb") as fh:
             for row in transcript_records(path, fh):
                 if not isinstance(row, dict) or row.get("_type"):

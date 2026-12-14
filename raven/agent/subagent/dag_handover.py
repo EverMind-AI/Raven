@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from html import escape as escape_xml
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -29,6 +29,16 @@ class HandoverTurn:
     process or a remote host emitted. Such a row is carried as data, not as the
     person's words.
     """
+    tool_call_texts: tuple[str, ...] = field(default=(), compare=False)
+    """Text written on this turn's closing tool-call rows.
+
+    A closing answer written on a tool-call row is not the reply, so such a turn
+    reads as ``_NO_ANSWER``. Narration said before a later tool call looks the
+    same, so this text proves the attempt finished only when it is the archived
+    output of that attempt and no later answer row follows it.
+    """
+    assistant_texts: tuple[str, ...] = field(default=(), compare=False)
+    """Every assistant text row of this turn in order, for archive cross-checks."""
 
 
 @dataclass(frozen=True)
@@ -54,6 +64,12 @@ _HANDOVER_OPEN = re.compile(r"(?i)<handover\b[^>]*>")
 _HANDOVER_CLOSE = "</handover>"
 _NO_ANSWER = "(no answer)"
 _OMITTED_ANSWER = "[answer omitted]"
+_RAVEN_NOTICE_MARKER = "\n\n[raven] "
+_TRUNCATION_NOTICE = re.compile(
+    r"\[raven\] Output truncated: this reply is the first (?P<kept>\d+) of (?P<total>\d+) "
+    r"characters \((?P<reason>[A-Za-z_][A-Za-z0-9_]*)=(?P<limit>\d+)\)\. "
+    r"The complete output is in this call's record, as out\.md\."
+)
 
 # Raven's own words in a rendered handover, never carried content: a placeholder
 # for an answer that is missing or dropped by the budget. They stay unfenced --
@@ -152,22 +168,55 @@ def turns_from_rows(rows: Sequence[Mapping[str, Any]], *, agent: str) -> tuple[H
     user: str | None = None
     steered = False
     answer: str | None = None
+    tool_texts: list[str] = []
+    assistant_texts: list[str] = []
     for row in rows:
         if "_type" in row:
             continue
         role = row.get("role")
         if role == "user":
             if user is not None:
-                turns.append(HandoverTurn(agent, user, answer if answer is not None else _NO_ANSWER, steered=steered))
+                turns.append(
+                    HandoverTurn(
+                        agent,
+                        user,
+                        answer if answer is not None else _NO_ANSWER,
+                        steered=steered,
+                        tool_call_texts=tuple(tool_texts),
+                        assistant_texts=tuple(assistant_texts),
+                    )
+                )
             user = _text_content(row.get("content")) or ""
             steered = bool(row.get("steer"))
             answer = None
-        elif role == "assistant" and user is not None and not row.get("tool_calls"):
+            tool_texts = []
+            assistant_texts = []
+        elif role == "assistant" and user is not None and row.get("tool_calls"):
+            text = _text_content(row.get("content"))
+            if text:
+                tool_texts.append(text)
+                assistant_texts.append(text)
+        elif role == "assistant" and user is not None:
             content = _text_content(row.get("content"))
+            # Trailing thoughts get a row of their own with no text; it is not the reply.
+            if not content and row.get("reasoning_content"):
+                continue
             if content is not None and not content.startswith("[failed]"):
                 answer = content
+                tool_texts = []
+                if content:
+                    assistant_texts.append(content)
     if user is not None:
-        turns.append(HandoverTurn(agent, user, answer if answer is not None else _NO_ANSWER, steered=steered))
+        turns.append(
+            HandoverTurn(
+                agent,
+                user,
+                answer if answer is not None else _NO_ANSWER,
+                steered=steered,
+                tool_call_texts=tuple(tool_texts),
+                assistant_texts=tuple(assistant_texts),
+            )
+        )
     return tuple(turns)
 
 
@@ -225,7 +274,7 @@ def _instance_log_available(session_dir: Path, *, agent: str, handle: str) -> bo
             header = next(records)
             if not isinstance(header, dict) or header.get("_type") != "metadata":
                 return False
-            return all(isinstance(row, dict) and row.get("role") for row in records)
+            return all(isinstance(row, dict) and not row.get("_type") and row.get("role") for row in records)
     except (OSError, UnicodeError, ValueError, StopIteration):
         return False
 
@@ -257,22 +306,166 @@ def _attempts_on(prompts: Sequence[str], agents: Sequence[str], agent: str) -> t
     )
 
 
-def _covers_archived_attempts(turns: Sequence[HandoverTurn], prompts: Sequence[str]) -> bool:
-    """Whether the log proves it holds every archived attempt, the latest one last."""
+def _archived_attempt_turns(turns: Sequence[HandoverTurn], prompts: Sequence[str]) -> tuple[int, ...] | None:
+    """The log turn of each archived attempt, or ``None`` unless all are there, the latest one last."""
     if not prompts:
-        return False
+        return None
     cursor = 0
-    latest_index = -1
+    indices: list[int] = []
     for prompt in prompts:
         found = next((index for index in range(cursor, len(turns)) if turns[index].user == prompt), None)
         if found is None:
-            return False
-        latest_index = found
+            return None
+        indices.append(found)
         cursor = found + 1
     latest_prompt = prompts[-1]
-    # The log carries no attempt identity, so a unique latest prompt on the final
-    # user row is the only proof that this attempt's turn was appended.
-    return latest_index == len(turns) - 1 and sum(turn.user == latest_prompt for turn in turns) == 1
+    # The log carries no attempt identity, so a unique latest prompt followed
+    # only by steers of that same attempt is the only proof that this attempt's
+    # turn was appended.
+    if (
+        not all(turn.steered for turn in turns[indices[-1] + 1 :])
+        or sum(turn.user == latest_prompt for turn in turns) != 1
+    ):
+        return None
+    return tuple(indices)
+
+
+def _split_trailing_raven_notices(text: str) -> tuple[str, tuple[str, ...]]:
+    """Separate raven's trailing notices from the answer they were appended to."""
+    notices: list[str] = []
+    while True:
+        index = text.rfind(_RAVEN_NOTICE_MARKER)
+        if index < 0:
+            break
+        notices.append(text[index + 2 :])
+        text = text[:index]
+    notices.reverse()
+    return text, tuple(notices)
+
+
+def _canonical_truncation_notice(kept: int, total: int, limit: int, reason: str) -> str:
+    return (
+        f"\n\n[raven] Output truncated: this reply is the first {kept} of {total} characters "
+        f"({reason}={limit}). The complete output is in this call's record, as out.md."
+    )
+
+
+def _truncated_prefix_matches(body: str, notices: Sequence[str], archived: str) -> bool:
+    """Whether a capped reply is the exact canonical prefix of the archived whole."""
+    matches = [
+        (index, match)
+        for index, notice in enumerate(notices)
+        if (match := _TRUNCATION_NOTICE.fullmatch(notice.strip())) is not None
+    ]
+    if len(matches) != 1:
+        return False
+    index, truncated = matches[0]
+    kept = int(truncated["kept"])
+    total = int(truncated["total"])
+    limit = int(truncated["limit"])
+    reason = truncated["reason"]
+    if not 0 < kept < total or len(body) != kept:
+        return False
+    if total != len(archived) or archived[:kept] != body:
+        return False
+    canonical = _canonical_truncation_notice(kept, total, limit, reason)
+    if notices[index].strip() != canonical[2:]:
+        return False
+    reserved = "".join("\n\n" + notice for notice in notices[index + 1 :])
+    expected_kept = limit - len(reserved) - len(_canonical_truncation_notice(limit, total, limit, reason))
+    return kept == expected_kept and total + len(reserved) > limit
+
+
+def _turn_contains_answer(turn: HandoverTurn, archived_body: str, notices: Sequence[str]) -> bool:
+    target = archived_body.strip()
+    if not target:
+        return False
+    suppressed = {notice.strip() for notice in notices}
+    texts = [text for text in turn.assistant_texts if text.strip() and text.strip() not in suppressed]
+    if not texts:
+        return False
+    stripped = [text.strip() for text in texts]
+    return target in stripped or target == "".join(stripped) or target == "".join(texts).strip()
+
+
+def _answer_matches_archive(logged: str, archived: str, *, ending: HandoverTurn | None = None) -> bool:
+    """Whether a logged answer is the archived output, as capped or annotated by raven."""
+    if logged.strip() == archived.strip():
+        return True
+    logged_body, logged_notices = _split_trailing_raven_notices(logged)
+    archived_body, archived_notices = _split_trailing_raven_notices(archived)
+    if logged_body.strip() == archived_body.strip():
+        return True
+    if (
+        logged_notices
+        and not logged_body.strip()
+        and archived_body.strip()
+        and logged_notices == archived_notices
+        and ending is not None
+        and _turn_contains_answer(ending, archived_body, logged_notices)
+    ):
+        return True
+    return _truncated_prefix_matches(logged_body, logged_notices, archived_body)
+
+
+async def _archived_answer_overrides(
+    store: DagRunStore,
+    node_id: str,
+    turns: Sequence[HandoverTurn],
+    indices: Sequence[int],
+    *,
+    agents: Sequence[str],
+    source_agent: str,
+) -> dict[int, str] | None:
+    """Check archived answers against the log, returning tool-call answers to restore.
+
+    Returns ``None`` when the log has no answer for an attempt whose archive
+    holds one. A write that stopped between two records leaves every line well
+    formed, so only the archive can show that the turn is incomplete.
+    """
+    wanted = canonical_agent_name(source_agent)
+    attempts = [number for number, agent in enumerate(agents, start=1) if canonical_agent_name(agent) == wanted]
+    # The span runs to the next attempt's prompt so a steer inside this attempt
+    # is visible. Only the attempt's own ending counts: the last of those steers,
+    # or the dispatched prompt when none follows it.
+    ends = (*indices[1:], len(turns))
+    overrides: dict[int, str] = {}
+    for attempt, index, end in zip(attempts, indices, ends, strict=True):
+        ending_index = _attempt_ending_index(turns, index, end)
+        ending = turns[ending_index]
+        try:
+            archived = await store.read_text(store.attempt_output_path(node_id, attempt))
+        except (FileNotFoundError, KeyError):
+            continue
+        expected = archived.strip()
+        if not expected:
+            continue
+        if ending.assistant != _NO_ANSWER and _answer_matches_archive(ending.assistant, archived, ending=ending):
+            continue
+        # The archived output is the attempt's last message, so only the closing
+        # tool-call row on that same ending, carrying exactly that text, proves
+        # the attempt finished.
+        if ending.tool_call_texts and ending.tool_call_texts[-1].strip() == expected:
+            overrides[ending_index] = archived
+            continue
+        return None
+    return overrides
+
+
+def _attempt_ending_index(turns: Sequence[HandoverTurn], index: int, end: int) -> int:
+    """Index of the turn that can hold this attempt's own closing evidence.
+
+    Steers belong to the attempt, and the closing answer sits on the last of
+    them. Narration flushed onto the dispatched prompt before that steer is
+    not the ending. A later user row that is not a steer is another
+    conversation on the same instance, and its reply is not this attempt's.
+    """
+    ending = index
+    for position in range(index + 1, end):
+        if not turns[position].steered:
+            break
+        ending = position
+    return ending
 
 
 async def load_handover_turns(
@@ -294,12 +487,22 @@ async def load_handover_turns(
         if turns:
             prompts = await _archived_attempt_prompts(store, node_id, attempts=len(attempt_agents))
             own = _attempts_on(prompts, attempt_agents, source_agent) if prompts is not None else ()
-            if own and _covers_archived_attempts(turns, own):
-                return LoadedHandover(turns)
+            indices = _archived_attempt_turns(turns, own)
+            if indices is not None:
+                overrides = await _archived_answer_overrides(
+                    store, node_id, turns, indices, agents=attempt_agents, source_agent=source_agent
+                )
+                if overrides is not None:
+                    if overrides:
+                        turns = tuple(
+                            replace(turn, assistant=overrides[index]) if index in overrides else turn
+                            for index, turn in enumerate(turns)
+                        )
+                    return LoadedHandover(turns)
     return LoadedHandover(
         await read_node_turns(store, node_id, attempt_agents=attempt_agents),
         (
-            "Source instance history unavailable; handover contains only this node's archived attempts and is incomplete.",
+            "Source instance history distrusted; handover contains only this node's archived attempts and is incomplete.",
         ),
     )
 
