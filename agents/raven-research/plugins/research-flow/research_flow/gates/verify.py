@@ -251,15 +251,16 @@ _REVIEW_TASK_RE = re.compile(r"\b(?:(?:peer|code)[ -]review(?:s|ers?|ing|ed)?|re
 # The subject's review vocabulary and a leak about this answer use the same words.
 # In a passage about peer or code review, a review word is subject talk unless the
 # line points at this answer: a numbered reviewer ("Reviewer 2"), a possessive
-# objection ("the reviewer's objection"), an "our/this" answer reference, or an
-# action on one of the answer's own artifacts ("the method", "the claim"). Generic
-# nouns ("conclusions", "submissions") and a third-party owner ("of the study")
-# stay subject talk.
+# objection ("the reviewer's objection"), or an action on the answer's own
+# artifacts or an "our/this" reference ("the reviewer rejected the latency
+# claim", "the reviewer questioned our conclusions"). Generic nouns ("conclusions",
+# "submissions") and a third-party owner ("of the study") stay subject talk.
 _REVIEW_ID_RE = re.compile(r"\b[Rr]eviewers?\s+(?:#\s*)?(?:\d+|[A-Z][A-Za-z.'-]*)\b")
 _THIS_ANSWER_RE = re.compile(
     r"\b(?:our|this)\s+(?:answer|report|draft|revision|response|write-?up|analysis|"
     r"summary|method(?:ology)?|approach|experiment|baseline|estimate|claim|table|"
-    r"wording|citation)\b"
+    r"wording|citation|results?|conclusions?|findings?|statements?|sections?|"
+    r"paragraphs?|sentences?|lines?|figures?|numbers?)\b"
 )
 _ANSWER_OBJECT_RE = re.compile(
     r"\b(?:claims?|methods?|methodology|explanations?|experiments?|baselines?|"
@@ -294,14 +295,16 @@ _REVIEW_TALK_PROMPT = (
 def _points_at_this_review(low: str, line: str) -> bool:
     """True when a review word in a topic passage names this answer's own review.
 
-    A numbered or named reviewer, a possessive objection, an ``our``/``this``
-    answer reference, or an action on one of the answer's own artifacts is a
-    cue; a generic subject noun or a third-party owner is not.
+    A numbered or named reviewer or a possessive objection is a cue by itself.
+    An action is a cue when its object is one of the answer's own artifacts or
+    an ``our``/``this`` reference, and no third-party source owns it.
     """
-    if _REVIEW_ID_RE.search(line) or _REVIEW_OWNER_RE.search(low) or _THIS_ANSWER_RE.search(low):
+    if _REVIEW_ID_RE.search(line) or _REVIEW_OWNER_RE.search(low):
         return True
     return bool(
-        _REVIEW_ACTIONS_RE.search(low) and _ANSWER_OBJECT_RE.search(low) and not _SUBJECT_SOURCE_RE.search(low)
+        _REVIEW_ACTIONS_RE.search(low)
+        and (_ANSWER_OBJECT_RE.search(low) or _THIS_ANSWER_RE.search(low))
+        and not _SUBJECT_SOURCE_RE.search(low)
     )
 
 

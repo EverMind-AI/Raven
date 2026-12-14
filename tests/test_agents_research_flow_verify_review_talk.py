@@ -286,6 +286,12 @@ def test_a_neutral_possessive_in_a_topic_passage_is_not_a_leak():
     assert review_talk_lines(report, task) == []
 
 
+def test_an_answer_reference_alone_does_not_make_subject_talk_a_leak():
+    task = "How reliable is peer review?"
+    report = "This report shows that peer reviewers disagree in 30% of cases."
+    assert review_talk_lines(report, task) == []
+
+
 def test_a_topic_phrase_does_not_excuse_a_leak_on_the_same_line():
     task = "How reliable is peer review?"
     leak = "Peer review is flawed; the reviewer rejected the latency claim."
