@@ -1513,10 +1513,30 @@ def first_version(url: str) -> str | None:
     return f"20{m.group(1)}-{m.group(2)}" if m else None
 
 
-#: How many leading lines a Jina response without the reader's ``Markdown Content:``
-#: marker may relabel. That shape is an error page or another envelope; its header
-#: sits in the first few lines, while a body quoting the label sits below them.
-_PAGE_TIME_FALLBACK_LINES = 20
+#: A Jina response without the reader's ``Markdown Content:`` marker is an error page
+#: or another envelope. Its header is the leading block of known fields, or an explicit
+#: YAML head; a body line below that block is left alone, because a short response's
+#: own ``Published Time:`` line is not a header.
+_JINA_HEADER_FIELD_RE = re.compile(r"^(?:Title|URL Source|Published Time|Description|Keywords|Author):", re.I)
+
+
+def _jina_header_body(text: str) -> tuple[str, str]:
+    """Split a marker-less Jina response into its header block and the rest."""
+    lines = text.splitlines(keepends=True)
+    if lines and lines[0].strip() == "---":
+        for index in range(1, len(lines)):
+            if lines[index].strip() in ("---", "..."):
+                end = index + 1
+                return "".join(lines[:end]), "".join(lines[end:])
+        return "", text
+    end = 0
+    for index, line in enumerate(lines):
+        if not line.strip():
+            continue
+        if not _JINA_HEADER_FIELD_RE.match(line):
+            break
+        end = index + 1
+    return "".join(lines[:end]), "".join(lines[end:])
 
 
 def _dated(url: str, text: str, *, jina: bool) -> tuple[str, dict[str, str]]:
@@ -1524,9 +1544,7 @@ def _dated(url: str, text: str, *, jina: bool) -> tuple[str, dict[str, str]]:
     if jina:
         header, separator, body = text.partition("\nMarkdown Content:")
         if not separator:
-            lines = text.splitlines(keepends=True)
-            header = "".join(lines[:_PAGE_TIME_FALLBACK_LINES])
-            body = "".join(lines[_PAGE_TIME_FALLBACK_LINES:])
+            header, body = _jina_header_body(text)
         text = _PAGE_TIME_RE.sub(lambda m: _PAGE_TIME_LABEL + m.group(1), header) + separator + body
     month = first_version(url)
     return text, ({"first_version": month} if month else {})

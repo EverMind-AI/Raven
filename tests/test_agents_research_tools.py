@@ -1622,6 +1622,32 @@ async def test_a_jina_response_without_the_reader_marker_still_labels_its_header
     assert "Published Time: 12 February 2026" in answer["text"], "the body's own label is left alone"
 
 
+class _ReaderBodyWithoutHeaderTransport(httpx.AsyncBaseTransport):
+    """A short response with no reader header; its own label is body text."""
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            text="An article about dates.\n\nPublished Time: 12 February 2026\n\nMore article text.",
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_marker_less_jina_body_keeps_its_own_label(monkeypatch):
+    """The fallback reads only a recognized header block, not the first 20 lines."""
+
+    def _no_resolver(*args, **kwargs):
+        raise socket.gaierror(socket.EAI_AGAIN, "Temporary failure in name resolution")
+
+    monkeypatch.setattr(socket, "getaddrinfo", _no_resolver)
+    _patch_client(monkeypatch, _ReaderBodyWithoutHeaderTransport())
+    set_current_session("t")
+
+    answer = json.loads(await WebFetchTool().execute(url="https://example.com/article"))
+
+    assert answer["text"] == "An article about dates.\n\nPublished Time: 12 February 2026\n\nMore article text."
+
+
 @pytest.mark.asyncio
 async def test_a_non_jina_fetch_keeps_the_pages_publication_label(monkeypatch):
     def send(request):
