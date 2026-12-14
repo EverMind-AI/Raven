@@ -382,6 +382,15 @@ def test_the_plugin_degrades_a_keyless_reader_exactly_as_the_kernel_does(monkeyp
         assert WebFetchTool.effective_provider(vendor, "k") == KernelFetchTool.effective_provider(vendor, "k")
 
 
+def test_the_plugin_waits_the_kernels_sofya_fetch_timeout():
+    """The Sofya fetch timeout is one vendor fact carried in both tools; the
+    research copy is pinned to the kernel's so a change to one cannot leave the
+    other on the old value."""
+    from raven.agent.tools.web import SOFYA_FETCH_TIMEOUT_S as KERNEL_SOFYA_FETCH_TIMEOUT_S
+
+    assert web_mod._SOFYA_FETCH_TIMEOUT_S == KERNEL_SOFYA_FETCH_TIMEOUT_S
+
+
 def test_the_proxy_reaches_both_tools(tmp_path):
     slice_ = {"enabled": True, "search": {"apiKey": "k"}, "proxy": "http://127.0.0.1:7890", **_NO_LLM_GATES}
     ctx = _ctx(tmp_path, slice_)
@@ -1172,7 +1181,8 @@ async def test_sofya_reads_a_page_with_a_bearer_key(monkeypatch):
     assert sent.headers["Authorization"] == "Bearer sofya_live_test"
     # Sofya gives a URL up to 50 seconds before it answers with a per-URL
     # timeout row; a client that gives up sooner cancels a read about to arrive.
-    assert sent.extensions["timeout"]["read"] == web_mod._SOFYA_FETCH_TIMEOUT_S > 50
+    assert sent.extensions["timeout"]["read"] == web_mod._SOFYA_FETCH_TIMEOUT_S
+    assert web_mod._SOFYA_FETCH_TIMEOUT_S > 50
 
 
 @pytest.mark.asyncio
@@ -1193,6 +1203,75 @@ async def test_a_sofya_page_that_could_not_be_read_is_an_error(monkeypatch):
     )
 
     assert "Sofya: The site did not answer in time" in answer["error"] and "text" not in answer
+
+
+class _TimeoutTransport(httpx.AsyncBaseTransport):
+    """Every request times out, counting the attempts the client made."""
+
+    def __init__(self) -> None:
+        self.attempts = 0
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        self.attempts += 1
+        raise httpx.ReadTimeout("timed out", request=request)
+
+
+class _RefusedTransport(httpx.AsyncBaseTransport):
+    """Every connection is refused, counting the attempts the client made."""
+
+    def __init__(self) -> None:
+        self.attempts = 0
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        self.attempts += 1
+        raise httpx.ConnectError("refused", request=request)
+
+
+@pytest.mark.asyncio
+async def test_a_sofya_fetch_timeout_is_not_retried(monkeypatch):
+    """Sofya's reader already spent its 50-second window before the 60-second
+    client timeout fires, so a retry would pay that whole wait again; the retry
+    ladder would make one read cost three of them."""
+    transport = _TimeoutTransport()
+    _patch_client(monkeypatch, transport)
+    set_current_session("t")
+
+    answer = json.loads(
+        await WebFetchTool(api_key="sofya_live_test", provider="sofya").execute(url="https://example.com/a")
+    )
+
+    assert answer["error"] == "ReadTimeout"
+    assert transport.attempts == 1
+
+
+@pytest.mark.asyncio
+async def test_a_sofya_fetch_connect_error_is_still_retried(monkeypatch):
+    """Only the long timeout leaves the retry ladder: a refused connection costs
+    no wait and stays retryable."""
+    transport = _RefusedTransport()
+    _patch_client(monkeypatch, transport)
+    set_current_session("t")
+
+    answer = json.loads(
+        await WebFetchTool(api_key="sofya_live_test", provider="sofya").execute(url="https://example.com/a")
+    )
+
+    assert answer["error"] == "ConnectError"
+    assert transport.attempts == 3
+
+
+@pytest.mark.asyncio
+async def test_a_search_timeout_stays_in_the_retry_ladder(monkeypatch):
+    """The opt-out is the Sofya fetch's alone: every other call keeps retrying a
+    timeout on the shared transport ladder."""
+    transport = _TimeoutTransport()
+    _patch_client(monkeypatch, transport)
+    set_current_session("t")
+
+    rendered = await WebSearchTool(api_key="k", provider="serper").execute(query="q", count=1)
+
+    assert rendered.startswith("Error:")
+    assert transport.attempts == 3
 
 
 @pytest.mark.asyncio

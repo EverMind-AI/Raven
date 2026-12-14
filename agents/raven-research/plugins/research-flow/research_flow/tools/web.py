@@ -499,6 +499,7 @@ async def _send_with_retry(
     op: str,
     key: str,
     budget: "_RetryBudget | None" = None,
+    retry_timeouts: bool = True,
 ) -> httpx.Response:
     """Send, retrying only what never produced a response or asked us to wait.
 
@@ -512,6 +513,10 @@ async def _send_with_retry(
     failure and the more dangerous one: the tool-surface gate fires on the fetch
     failure rate, so a repair that quietly retries an outage away would return that
     rate to normal and blind the gate to the outage it was built to catch.
+
+    A caller whose single attempt already waits past the vendor's own window
+    passes ``retry_timeouts=False``: one timeout has spent that whole window in
+    one request, and the retry ladder would pay for it three times.
     """
     for attempt, backoff in enumerate((*_RETRY_BACKOFF_S, None)):
         status: int | None = None
@@ -526,6 +531,10 @@ async def _send_with_retry(
             status = e.response.status_code
             retry_after = e.response.headers.get("Retry-After")
             last: Exception = e
+        except httpx.TimeoutException as e:
+            if not retry_timeouts:
+                raise
+            last = e
         except _RETRY_ON_TRANSPORT as e:
             last = e
         if backoff is None or (budget is not None and not budget.take()):
@@ -2333,7 +2342,7 @@ class WebFetchTool(Tool):
                 async with httpx.AsyncClient(timeout=_SOFYA_FETCH_TIMEOUT_S, proxy=self.proxy) as client:
                     return await client.post("https://sofya.co/v1/fetch", json={"urls": [url]}, headers=headers)
 
-            r = await _send_with_retry(_send_sofya, op="fetch_retry", key=url, budget=budget)
+            r = await _send_with_retry(_send_sofya, op="fetch_retry", key=url, budget=budget, retry_timeouts=False)
             data = r.json()
             results = data.get("results") if isinstance(data, dict) else None
             hit = results[0] if isinstance(results, list) and results and isinstance(results[0], dict) else None
