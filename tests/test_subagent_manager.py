@@ -8027,6 +8027,106 @@ async def test_a_spawn_cancelled_during_its_pending_read_closes_only_an_existing
         assert row is None
 
 
+async def test_a_spawn_cancelled_during_its_pending_read_keeps_a_non_pending_row(tmp_path, monkeypatch):
+    """A resumed instance can already have a ``completed`` row. Cancelling at the
+    spawn_entry read must leave that row alone rather than label it cancelled."""
+    import threading
+
+    from raven.agent.subagent import instances as instances_mod
+    from raven.agent.subagent.instances import InstanceRegistry
+    from raven.config.agent_names import GENERIC_AGENT
+
+    registry = InstanceRegistry(tmp_path / "registry.json")
+    monkeypatch.setattr(manager_mod, "get_registry", lambda: registry)
+    monkeypatch.setattr(instances_mod, "_registry", registry)
+    mgr = _stub_mgr(monkeypatch)
+    backend = _CountingBackend()
+    monkeypatch.setattr(mgr, "_resolve_backend", lambda agent: backend)
+    monkeypatch.setattr(mgr, "session_dir_for", lambda key: tmp_path / "sess")
+    await registry.upsert_spawn("s1", GENERIC_AGENT, "h1", "completed", agent_id="sid-1")
+    before = registry.spawn_entry("s1", GENERIC_AGENT, "h1")
+
+    entered, release = threading.Event(), threading.Event()
+    real_spawn_entry = registry.spawn_entry
+
+    def held_spawn_entry(*args, **kwargs):
+        entered.set()
+        assert release.wait(5.0)
+        return real_spawn_entry(*args, **kwargs)
+
+    monkeypatch.setattr(registry, "spawn_entry", held_spawn_entry)
+    origin = {
+        "session_key": "s1",
+        "agent": GENERIC_AGENT,
+        "handle": "h1",
+        "instance": "h1",
+        "channel": "tui",
+        "chat_id": "c",
+    }
+    task = asyncio.create_task(
+        SubagentManager._run_subagent_inner(mgr, "t1", "do it", "do", origin, None, mgr.provider, mgr.model)
+    )
+    assert await asyncio.to_thread(entered.wait, 5.0)
+    task.cancel()
+    await asyncio.sleep(0.05)
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 10)
+
+    assert backend.runs == 0
+    assert real_spawn_entry("s1", GENERIC_AGENT, "h1") == before
+
+
+async def test_a_spawn_cancelled_during_a_failed_pending_read_keeps_the_row(tmp_path, monkeypatch):
+    """A read that raises while cancellation is handled gives no row snapshot,
+    so the cancellation must not overwrite the row on disk."""
+    import threading
+
+    from raven.agent.subagent import instances as instances_mod
+    from raven.agent.subagent.instances import InstanceRegistry
+    from raven.config.agent_names import GENERIC_AGENT
+
+    registry = InstanceRegistry(tmp_path / "registry.json")
+    monkeypatch.setattr(manager_mod, "get_registry", lambda: registry)
+    monkeypatch.setattr(instances_mod, "_registry", registry)
+    mgr = _stub_mgr(monkeypatch)
+    backend = _CountingBackend()
+    monkeypatch.setattr(mgr, "_resolve_backend", lambda agent: backend)
+    monkeypatch.setattr(mgr, "session_dir_for", lambda key: tmp_path / "sess")
+    await registry.upsert_spawn("s1", GENERIC_AGENT, "h1", "pending")
+    before = registry.spawn_entry("s1", GENERIC_AGENT, "h1")
+
+    entered, release = threading.Event(), threading.Event()
+    real_spawn_entry = registry.spawn_entry
+
+    def failing_spawn_entry(*args, **kwargs):
+        entered.set()
+        assert release.wait(5.0)
+        raise OSError("registry read failed")
+
+    monkeypatch.setattr(registry, "spawn_entry", failing_spawn_entry)
+    origin = {
+        "session_key": "s1",
+        "agent": GENERIC_AGENT,
+        "handle": "h1",
+        "instance": "h1",
+        "channel": "tui",
+        "chat_id": "c",
+    }
+    task = asyncio.create_task(
+        SubagentManager._run_subagent_inner(mgr, "t1", "do it", "do", origin, None, mgr.provider, mgr.model)
+    )
+    assert await asyncio.to_thread(entered.wait, 5.0)
+    task.cancel()
+    await asyncio.sleep(0.05)
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 10)
+
+    assert backend.runs == 0
+    assert real_spawn_entry("s1", GENERIC_AGENT, "h1") == before
+
+
 async def test_a_spawn_cancelled_after_a_conflicting_row_change_keeps_the_other_writers_row(tmp_path, monkeypatch):
     import threading
 

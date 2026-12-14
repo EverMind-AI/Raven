@@ -2098,13 +2098,16 @@ class SubagentManager:
                                     continue
                                 except Exception:  # noqa: BLE001 - cancellation wins
                                     break
-                            no_row = (
-                                read.done()
-                                and not read.cancelled()
-                                and read.exception() is None
-                                and read.result() is None
-                            )
-                            if no_row:
+                            entry: dict[str, Any] | None = None
+                            if read.done() and not read.cancelled():
+                                try:
+                                    entry = read.result()
+                                except Exception:  # noqa: BLE001 - cancellation wins
+                                    entry = None
+                            # Only a pending row this spawn owns may close as
+                            # cancelled; a resumed or rewritten row, a missing
+                            # one, or an unreadable one is left as it is.
+                            if entry is None or entry.get("status") != "pending":
                                 skip_cancelled_row = True
                             raise
                     else:
