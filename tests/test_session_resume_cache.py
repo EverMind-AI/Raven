@@ -246,6 +246,45 @@ def test_running_session_is_pinned_in_memory_and_unpins_when_done(tmp_path):
     assert "tui:r0" not in m._cache
 
 
+def test_non_dict_metadata_reads_as_empty_in_peek_and_tail(tmp_path):
+    m = SessionManager(tmp_path)
+    for key, bad in (("tui:peek_str", "bad"), ("tui:peek_int", 7)):
+        p = m.session_path(key)
+        _write(p, 3, key=key)
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"_type": "metadata", "key": key, "metadata": bad}) + "\n")
+        assert m.peek_metadata(key) == {}
+        assert m.peek_metadata(key) == {}
+        tail = read_session_tail(p, 2)
+        assert tail is not None and tail.metadata == {}
+        assert len(tail.messages) == 2 and tail.total == 3
+
+    for key, bad in (("tui:cached_str", "bad"), ("tui:cached_int", 7)):
+        p = m.session_path(key)
+        _write(p, 3, key=key)
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"_type": "metadata", "key": key, "metadata": bad}) + "\n")
+        tail = m.peek_tail(key, 2)
+        assert tail is not None and tail.metadata == {}
+        assert key in m._tails
+        assert m.peek_metadata(key) == {}
+
+
+def test_peek_tail_cached_hit_returns_empty_for_non_positive_limit(tmp_path):
+    m = SessionManager(tmp_path)
+    p = m.session_path("tui:a")
+    _write(p, 5)
+    m.configure_resume_cache(5, 3)
+    assert m.peek_tail("tui:a", 3).messages[-1]["content"].startswith("m4")
+    assert "tui:a" in m._tails
+    for limit in (0, -1):
+        cached = m.peek_tail("tui:a", limit)
+        assert cached is not None
+        assert cached.messages == []
+        assert cached.total == 5 and cached.oldest == 5 and cached.oldest_index == 5
+        assert cached.metadata["title"] == "T"
+
+
 def test_warm_up_keys_by_the_stored_session_key(tmp_path):
     m = SessionManager(tmp_path, project_slug="-project")
     p = m.session_path("tui:a")

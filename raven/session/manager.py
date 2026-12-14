@@ -988,7 +988,8 @@ def _read_last_metadata(path: Path) -> tuple[dict[str, Any], str, tuple[int, ...
                     except json.JSONDecodeError:
                         continue
                     if isinstance(row, dict) and row.get("_type") == "metadata":
-                        return row.get("metadata") or {}, str(row.get("key") or ""), stamp
+                        meta = row.get("metadata")
+                        return meta if isinstance(meta, dict) else {}, str(row.get("key") or ""), stamp
             return {}, "", stamp
     except (OSError, UnicodeDecodeError):
         return None
@@ -1125,7 +1126,8 @@ def read_session_tail(path: Path, limit: int) -> TailView | None:
             records.append(row.get("patches") or [])
         elif kind == "metadata":
             if metadata is None:
-                metadata = row.get("metadata") or {}
+                meta = row.get("metadata")
+                metadata = meta if isinstance(meta, dict) else {}
                 stored_key = str(row.get("key") or "")
         elif len(rows) < limit:
             rows.append(row)
@@ -1355,6 +1357,8 @@ class SessionManager:
                 hit = None
         if hit is not None:
             view = hit[1]
+            if limit <= 0:
+                return TailView([], view.metadata, view.total, stamp, view.key, oldest=view.total)
             if len(view.messages) <= limit:
                 return view
             sliced = view.messages[-limit:]
