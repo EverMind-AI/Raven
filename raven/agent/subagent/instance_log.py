@@ -136,7 +136,8 @@ def _append(path: Path, records: list[dict[str, Any]], *, header: dict[str, Any]
             # a complete record that only lost its newline, or a whitespace-only
             # tail, does not, because the handover gate treats the marker as damage.
             prefix = _trailing_repair(path) if has_content else ""
-            with path.open("a", encoding="utf-8") as handle:
+            # Write LF on every platform; the tail repair also accepts CRLF from earlier writers.
+            with path.open("a", encoding="utf-8", newline="\n") as handle:
                 if prefix:
                     handle.write(prefix)
                 if not has_content:
@@ -172,7 +173,7 @@ def _read_tail(fh, size: int) -> tuple[bytes | None, bytes, bool, bool]:
     """``(previous, last, ends_with_newline, previous_is_first)``.
 
     ``previous`` is ``None`` when ``last`` is the first line. Neither line
-    includes its terminating newline.
+    includes its terminating newline; a ``\\r`` before it stays on the line.
     """
     offsets = _newline_offsets(fh, size, 3)
     ends = bool(offsets) and offsets[-1] == size - 1
@@ -216,9 +217,11 @@ def _trailing_repair(path: Path) -> str:
     unparseable line is rewritten to the whole marker in place, so that
     line's next non-empty record is the marker too. A partial marker after
     a parseable line is not completed in place; a whole marker follows it
-    on the next line. When the tail cannot be read, a newline and repair
-    marker are written so strict readers can still skip an unobserved torn
-    line. ``""`` when the file already ends on a closed record.
+    on the next line. CRLF line endings are matched like LF, including a
+    partial marker cut between ``\\r`` and ``\\n``. When the tail cannot be
+    read, a newline and repair marker are written so strict readers can still
+    skip an unobserved torn line. ``""`` when the file already ends on a
+    closed record.
     """
     try:
         with path.open("rb") as fh:
@@ -231,7 +234,8 @@ def _trailing_repair(path: Path) -> str:
     marker = _REPAIR_RECORD.decode("ascii")
     if not last.strip():
         return "" if ends else "\n"
-    if last == _REPAIR_RECORD:
+    line = last[:-1] if last.endswith(b"\r") else last
+    if line == _REPAIR_RECORD:
         return "" if ends else "\n"
     # A partial marker sits on its own line only after the torn record. Completing
     # it in place keeps that torn line's next non-empty record the marker. A torn
@@ -239,19 +243,28 @@ def _trailing_repair(path: Path) -> str:
     # below: its previous line still parses.
     if (
         previous is not None
-        and 0 < len(last) < len(_REPAIR_RECORD)
-        and _REPAIR_RECORD.startswith(last)
+        and 0 < len(line) < len(_REPAIR_RECORD)
+        and _REPAIR_RECORD.startswith(line)
         and not _record_parses(previous, first=previous_first)
     ):
+        suffix = _REPAIR_RECORD[len(line) :].decode("ascii") + "\n"
         if not ends:
-            return _REPAIR_RECORD[len(last) :].decode("ascii") + "\n"
+            if len(line) == len(last):
+                return suffix
+            try:
+                with path.open("r+b") as fh:
+                    fh.truncate(size - 1)
+            except OSError:
+                return marker + "\n"
+            return suffix
         try:
             with path.open("r+b") as fh:
-                fh.truncate(size - 1 - len(last))
+                line_ending = 2 if last.endswith(b"\r") else 1
+                fh.truncate(size - line_ending - len(line))
         except OSError:
             return marker + "\n"
         return marker + "\n"
-    if _record_parses(last, first=previous is None):
+    if _record_parses(line, first=previous is None):
         return "" if ends else "\n"
     if ends:
         return marker + "\n"
