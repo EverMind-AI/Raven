@@ -373,11 +373,13 @@ async def test_a_failed_commit_keeps_its_overlay_when_the_registry_is_not_utf8(
     [
         b"{ not json",
         b'{"version": 1, "instances": [\xff]}',
+        b'{"version": 1, "instances": {}}',
+        b'{"version": 1, "instances": "not a list"}',
+        b'{"version": 1, "instances": 7}',
+        b"[]",
     ],
 )
-async def test_a_write_after_an_unreadable_registry_does_not_replace_it(
-    tmp_path: Path, corrupt: bytes
-) -> None:
+async def test_a_write_after_an_unreadable_registry_does_not_replace_it(tmp_path: Path, corrupt: bytes) -> None:
     path = tmp_path / "reg.json"
     registry = InstanceRegistry(path)
     _write(path, [_row("s1", "h1"), _row("s2", "h2")])
@@ -522,16 +524,31 @@ def test_read_records_waits_for_the_state_lock(tmp_path: Path, monkeypatch: pyte
 
 def test_read_records_returns_detached_copies(tmp_path: Path) -> None:
     path = tmp_path / "reg.json"
-    _write(path, [{**_row("s1", "h1"), "agent": "agent", "agentId": "aid-1"}])
+    _write(
+        path,
+        [
+            {
+                **_row("s1", "h1"),
+                "agent": "agent",
+                "agentId": "aid-1",
+                "selectedRoutes": ["a"],
+                "attemptAgents": ["alpha"],
+            }
+        ],
+    )
     registry = InstanceRegistry(path)
     key = ("s1", "agent", "h1")
 
     records = registry.read_records()
     records[key]["agentId"] = "mutated"
+    records[key]["selectedRoutes"].append("mutated")
+    records[key]["attemptAgents"].append("mutated")
     records[("s1", "agent", "other")] = {"handle": "other"}
 
     fresh = registry.read_records()
     assert fresh[key]["agentId"] == "aid-1"
+    assert fresh[key]["selectedRoutes"] == ["a"]
+    assert fresh[key]["attemptAgents"] == ["alpha"]
     assert ("s1", "agent", "other") not in fresh
 
 

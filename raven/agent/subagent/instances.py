@@ -290,9 +290,9 @@ class InstanceRegistry:
             except json.JSONDecodeError:
                 raw, read_ok = {}, False
             else:
-                read_ok = isinstance(raw, dict)
-                if not read_ok:
-                    raw = {}
+                entries = raw.get("instances", []) if isinstance(raw, dict) else None
+                read_ok = isinstance(entries, list)
+                raw = {"instances": entries if read_ok else []}
         records: dict[_Key, dict[str, Any]] = {}
         for rec in (raw.get("instances") if isinstance(raw, dict) else None) or []:
             if not isinstance(rec, dict):
@@ -546,9 +546,9 @@ class InstanceRegistry:
         return None
 
     def read_records(self) -> dict[_Key, dict[str, Any]]:
-        """A locked copy of the live records, including failed-flush mappings."""
+        """A locked deep copy of the live records, including failed-flush mappings."""
         with self._state_lock:
-            return {key: dict(row) for key, row in self._load().items()}
+            return {key: copy.deepcopy(row) for key, row in self._load().items()}
 
     async def restore_spawn_entry(
         self,
