@@ -3,6 +3,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from raven.session.manager import SessionManager, read_session_tail
 
 
@@ -738,3 +740,119 @@ def test_warm_skips_the_subagent_channel_by_its_stored_key(tmp_path):
     assert m.warm_recent_tails() == 1
     assert "tui:host" in m._tails
     assert "sub:child" not in m._tails
+
+
+def test_peek_metadata_skips_a_repaired_torn_line(tmp_path):
+    from raven.session.manager import read_session_file
+
+    m = SessionManager(tmp_path)
+    p = m.session_path("tui:repaired")
+    _write(p, 3, key="tui:repaired")
+    with p.open("ab") as f:
+        f.write(b'{"role": "user", "content": "\xff"}\n')
+        f.write(b"\n")
+        f.write(b'{"_type": "repair"}\n')
+    full = read_session_file(p, "tui:repaired")
+    assert full is not None and full.metadata["title"] == "T"
+    meta = m.peek_metadata("tui:repaired")
+    assert meta is not None and meta["title"] == "T"
+
+
+def test_peek_metadata_does_not_excuse_two_torn_lines_with_one_marker(tmp_path):
+    from raven.session.manager import read_session_file
+
+    m = SessionManager(tmp_path)
+    p = m.session_path("tui:repaired_two")
+    _write(p, 3, key="tui:repaired_two")
+    with p.open("ab") as f:
+        f.write(b'{"role": "user", "content": "\xff"}\n')
+        f.write(b'{"role": "user", "content": "\xff"}\n')
+        f.write(b'{"_type": "repair"}\n')
+    assert read_session_file(p, "tui:repaired_two") is None
+    assert m.peek_metadata("tui:repaired_two") is None
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "metadata_bad_timestamp_newest",
+        "metadata_bad_timestamp_prefix",
+        "metadata_nonstring_timestamp_tail",
+        "turn_meta_bad_patches_tail",
+        "turn_meta_list_patches_tail",
+        "turn_meta_bad_patches_prefix",
+        "assistant_non_iterable_tool_calls_tail",
+    ],
+)
+def test_tail_matches_full_read_on_malformed_records(tmp_path, case):
+    from raven.session.manager import read_session_file
+
+    key = f"tui:{case}"
+    meta = {
+        "_type": "metadata",
+        "key": key,
+        "created_at": "2026-01-01T00:00:00",
+        "updated_at": "2026-01-01T00:00:00",
+        "metadata": {"channel": "tui", "chat_id": case, "title": "T"},
+        "last_consolidated": 0,
+    }
+    rows = [
+        json.dumps({"role": "user" if i % 2 == 0 else "assistant", "content": f"m{i}", "context_used": 10 + i})
+        for i in range(6)
+    ]
+    meta_line = json.dumps(meta)
+    if case == "metadata_bad_timestamp_newest":
+        lines = rows + [json.dumps({**meta, "created_at": "not a date"})]
+    elif case == "metadata_bad_timestamp_prefix":
+        lines = [json.dumps({**meta, "created_at": "not a date"}), rows[0], meta_line] + rows[1:]
+    elif case == "metadata_nonstring_timestamp_tail":
+        lines = rows + [json.dumps({**meta, "created_at": 7})]
+    elif case == "turn_meta_bad_patches_tail":
+        lines = rows + [meta_line, json.dumps({"_type": "turn_meta", "patches": 5})]
+    elif case == "turn_meta_list_patches_tail":
+        lines = rows + [meta_line, json.dumps({"_type": "turn_meta", "patches": ["not-a-dict"]})]
+    elif case == "turn_meta_bad_patches_prefix":
+        lines = rows[:4] + [json.dumps({"_type": "turn_meta", "patches": {"a": 1}}), meta_line] + rows[4:]
+    else:
+        bad_call = json.dumps({"role": "assistant", "content": "call", "tool_calls": 5, "context_used": 99})
+        lines = rows + [meta_line, bad_call]
+    p = tmp_path / f"{case}.jsonl"
+    p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    assert read_session_file(p, key) is None
+    assert read_session_tail(p, 2) is None
+
+
+def test_tail_skips_tagged_records_in_tail_and_prefix(tmp_path):
+    from raven.session.manager import read_session_file
+
+    key = "tui:tagged"
+    meta = {
+        "_type": "metadata",
+        "key": key,
+        "created_at": "2026-01-01T00:00:00",
+        "updated_at": "2026-01-01T00:00:00",
+        "metadata": {"channel": "tui", "chat_id": "tagged", "title": "T"},
+        "last_consolidated": 0,
+    }
+    rows = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"m{i}"} for i in range(6)]
+    lines = [
+        json.dumps(rows[0]),
+        json.dumps({"_type": "other", "role": "user", "content": "tagged"}),
+        json.dumps(rows[1]),
+        json.dumps(rows[2]),
+        json.dumps(rows[3]),
+        json.dumps(rows[4]),
+        json.dumps({"_type": "repair"}),
+        json.dumps(rows[5]),
+        json.dumps(meta),
+    ]
+    p = tmp_path / "tagged.jsonl"
+    p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    full = read_session_file(p, key)
+    assert full is not None
+    assert [m["content"] for m in full.messages] == [f"m{i}" for i in range(6)]
+    tail = read_session_tail(p, 3)
+    assert tail is not None
+    assert tail.total == len(full.messages) == 6
+    assert tail.oldest_index == 3
+    assert tail.messages == full.messages[3:]

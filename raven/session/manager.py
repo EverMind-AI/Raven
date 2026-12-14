@@ -938,8 +938,10 @@ def _read_last_metadata(path: Path) -> tuple[dict[str, Any], str, tuple[int, ...
     """Read only the newest metadata record from ``path`` by scanning backwards from EOF.
 
     A terminated line whose bytes are not UTF-8 fails the read, as it does for
-    the full reader; an unterminated crash tail is dropped instead. Records are
-    recognised from the parsed dict, so an escaped ``_type`` key counts too.
+    the full reader, unless the next non-empty line is the repair marker record,
+    which excuses the torn line the same way :func:`transcript_records` does; an
+    unterminated crash tail is dropped instead. Records are recognised from the
+    parsed dict, so an escaped ``_type`` key counts too.
 
     Only lines from EOF through the newest metadata record are visited: damage
     earlier in the file (a terminated undecodable line or a non-object JSON
@@ -958,6 +960,7 @@ def _read_last_metadata(path: Path) -> tuple[dict[str, Any], str, tuple[int, ...
             pos = size
             carry = b""
             carry_terminated = False
+            next_nonempty_is_repair = False
             while pos > 0:
                 read_len = min(chunk_size, pos)
                 pos -= read_len
@@ -976,21 +979,34 @@ def _read_last_metadata(path: Path) -> tuple[dict[str, Any], str, tuple[int, ...
                 last_index = len(lines) - 1
                 for line_no in range(last_index, -1, -1):
                     terminated = line_no < last_index or tail_terminated
+                    raw_line = lines[line_no]
+                    nonempty = bool(raw_line.strip())
                     try:
-                        text = _decode_line(lines[line_no], pos == 0 and line_no == 0)
+                        text = _decode_line(raw_line, pos == 0 and line_no == 0)
                     except UnicodeDecodeError:
                         if terminated:
-                            raise
+                            if not next_nonempty_is_repair:
+                                raise
+                            next_nonempty_is_repair = False
+                            continue
+                        if nonempty:
+                            next_nonempty_is_repair = False
                         continue
                     if not text:
+                        if nonempty:
+                            next_nonempty_is_repair = False
                         continue
                     try:
                         row = json.loads(text)
                     except json.JSONDecodeError:
+                        if nonempty:
+                            next_nonempty_is_repair = False
                         continue
                     if isinstance(row, dict) and row.get("_type") == "metadata":
                         meta = row.get("metadata")
                         return meta if isinstance(meta, dict) else {}, str(row.get("key") or ""), stamp
+                    if nonempty:
+                        next_nonempty_is_repair = isinstance(row, dict) and row.get("_type") == "repair"
             return {}, "", stamp
     except (OSError, UnicodeDecodeError):
         return None
@@ -1005,13 +1021,36 @@ def _decode_line(line: bytes, first: bool) -> str:
     return line.decode("utf-8-sig" if first else "utf-8").strip()
 
 
+def _metadata_timestamp_valid(record: dict[str, Any]) -> bool:
+    """Whether a metadata record's ``created_at`` parses as the full reader requires."""
+    created = record.get("created_at")
+    if not created:
+        return True
+    if not isinstance(created, str):
+        return False
+    try:
+        datetime.fromisoformat(created)
+    except ValueError:
+        return False
+    return True
+
+
+def _turn_meta_patches_valid(record: dict[str, Any]) -> bool:
+    """Whether a ``turn_meta`` record's patches can be extended and applied as dicts."""
+    patches = record.get("patches")
+    if not patches:
+        return True
+    return isinstance(patches, list) and all(isinstance(patch, dict) for patch in patches)
+
+
 def _count_prefix_messages(lines: list[bytes]) -> tuple[int, bool]:
     """Count message rows before the tail by the full reader's rules, as ``(count, needs_exact_scan)``.
 
     Every non-empty line is decoded and parsed, so the count matches
     :func:`read_session_file` row for row. ``needs_exact_scan`` is set where the
     full reader would not simply count the line: undecodable bytes, a non-object
-    record, or a ``tool_calls`` row (a dangling call gets a synthetic result row).
+    record, malformed metadata or turn_meta fields, or a ``tool_calls`` row (a
+    dangling call gets a synthetic result row).
     """
     count = 0
     for index, raw_line in enumerate(lines):
@@ -1027,6 +1066,15 @@ def _count_prefix_messages(lines: list[bytes]) -> tuple[int, bool]:
             continue
         if not isinstance(row, dict) or "tool_calls" in row:
             return count, True
+        kind = row.get("_type")
+        if kind == "metadata":
+            if not _metadata_timestamp_valid(row):
+                return count, True
+            continue
+        if kind == "turn_meta":
+            if not _turn_meta_patches_valid(row):
+                return count, True
+            continue
         if "_type" in row:
             continue
         count += 1
@@ -1086,9 +1134,10 @@ def read_session_tail(path: Path, limit: int) -> TailView | None:
     ``limit`` rows and the newest metadata record are found; the prefix is then
     decoded and parsed line by line to count its message rows exactly. When a
     line needs the full reader's repair rules (a tool-call row, undecodable
-    bytes, or a non-object record), the exact tail is produced from the bytes
-    already read instead of reading the file a second time, so ``total`` and
-    ``oldest_index`` always match :func:`read_session_file`.
+    bytes, a non-object record, or malformed metadata or turn_meta fields), or
+    applying the tail's patches or repair raises, the exact tail is produced
+    from the bytes already read instead of reading the file a second time, so
+    ``total`` and ``oldest_index`` always match :func:`read_session_file`.
     """
     try:
         with open(path, "rb") as f:
@@ -1124,8 +1173,12 @@ def read_session_tail(path: Path, limit: int) -> TailView | None:
             return _fallback_tail(data, path, lines, metadata, stored_key, limit, stamp)
         kind = row.get("_type")
         if kind == "turn_meta":
+            if not _turn_meta_patches_valid(row):
+                return _fallback_tail(data, path, lines, metadata, stored_key, limit, stamp)
             records.append(row.get("patches") or [])
         elif kind == "metadata":
+            if not _metadata_timestamp_valid(row):
+                return _fallback_tail(data, path, lines, metadata, stored_key, limit, stamp)
             if metadata is None:
                 meta = row.get("metadata")
                 metadata = meta if isinstance(meta, dict) else {}
@@ -1136,18 +1189,21 @@ def read_session_tail(path: Path, limit: int) -> TailView | None:
             rows.append(row)
             tail_start_idx = idx
     rows.reverse()
-    # Oldest record first, as the full reader applies them: a later patch to a row wins.
-    patches = [patch for record in reversed(records) for patch in record]
-    if patches:
-        positions = {str(r.get("_row_id")): i for i, r in enumerate(rows) if r.get("_row_id")}
-        for patch in patches:
-            i = positions.get(str(patch.get("row_id")))
-            keys = patch.get("keys")
-            if i is not None and isinstance(keys, dict):
-                rows[i].update({k: v for k, v in keys.items() if k in _TURN_META_KEYS})
-    for row in rows:
-        row.pop("_row_id", None)
-    repaired_tail = repair_dangling_tool_calls(rows, mark_synthetic=True)
+    try:
+        # Oldest record first, as the full reader applies them: a later patch to a row wins.
+        patches = [patch for record in reversed(records) for patch in record]
+        if patches:
+            positions = {str(r.get("_row_id")): i for i, r in enumerate(rows) if r.get("_row_id")}
+            for patch in patches:
+                i = positions.get(str(patch.get("row_id")))
+                keys = patch.get("keys")
+                if i is not None and isinstance(keys, dict):
+                    rows[i].update({k: v for k, v in keys.items() if k in _TURN_META_KEYS})
+        for row in rows:
+            row.pop("_row_id", None)
+        repaired_tail = repair_dangling_tool_calls(rows, mark_synthetic=True)
+    except Exception:  # noqa: BLE001 - fallback matches read_session_file
+        return _fallback_tail(data, path, lines, metadata, stored_key, limit, stamp)
     if len(repaired_tail) != len(rows):
         # A dangling call inside the tail needs the full reader's repair rules.
         return _fallback_tail(data, path, lines, metadata, stored_key, limit, stamp)
