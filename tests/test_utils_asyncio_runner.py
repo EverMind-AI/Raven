@@ -662,3 +662,78 @@ def test_sweep_timeout_teardown_filter_chains_prior_exception_handler() -> None:
     assert default_called == []
     assert len(prior_seen) == 1
     assert prior_seen[0]["message"] == "Exception in callback late_teardown_cb()"
+
+
+def test_a_handler_installed_during_the_run_is_chained_by_the_sweep() -> None:
+    """A coroutine that installs its own handler keeps it through teardown.
+
+    install_crash_handlers() replaces the handler set at run() entry, so _sweep
+    must read the handler current at timeout time and chain that one.
+    """
+    import functools
+    import sys
+
+    from loguru import logger
+
+    from raven.acp import server
+    from raven.utils import asyncio_runner
+
+    records: list[str] = []
+    sink_id = logger.add(lambda m: records.append(m.record["message"]), level="ERROR")
+    original_hook = sys.excepthook
+    captured_loop: asyncio.AbstractEventLoop | None = None
+    captured_late: object = None
+
+    async def main() -> str:
+        nonlocal captured_loop, captured_late
+        loop = asyncio.get_running_loop()
+        captured_loop = loop
+        server.install_crash_handlers()
+        captured_late = loop.get_exception_handler()
+
+        async def deaf() -> None:
+            while True:
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    continue
+
+        loop.create_task(deaf())
+        await asyncio.sleep(0)
+        return "done"
+
+    try:
+        assert asyncio_runner.run(main(), sweep_timeout=0.05) == "done"
+        assert captured_loop is not None
+        loop = captured_loop
+        handler = loop.get_exception_handler()
+        assert isinstance(handler, functools.partial)
+        assert handler.func is asyncio_runner._drop_destroyed_pending
+        assert handler.keywords["previous"] is captured_late
+        handler(loop, {"message": "Task was destroyed but it is pending!"})
+        handler(loop, {"message": "late handler error", "exception": RuntimeError("boom")})
+        assert not any("Task was destroyed" in line for line in records)
+        assert any("late handler error" in line for line in records)
+    finally:
+        sys.excepthook = original_hook
+        logger.remove(sink_id)
+
+
+def test_a_non_callable_previous_handler_falls_back_to_the_default() -> None:
+    from raven.utils import asyncio_runner
+
+    class _FakeLoop:
+        def __init__(self) -> None:
+            self.reported: list[dict[str, object]] = []
+
+        def default_exception_handler(self, context: dict[str, object]) -> None:
+            self.reported.append(context)
+
+    loop = _FakeLoop()
+    context = {"message": "Exception in callback worker_cb()", "exception": RuntimeError("real")}
+    asyncio_runner._runtime_exception_handler(loop, context, previous=object())
+    asyncio_runner._drop_destroyed_pending(loop, context, previous=object())
+    asyncio_runner._drop_destroyed_pending(
+        loop, {"message": "Task was destroyed but it is pending!"}, previous=object()
+    )
+    assert loop.reported == [context, context]

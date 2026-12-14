@@ -98,7 +98,7 @@ def _runtime_exception_handler(
     if is_benign_proactor_reset(context):
         logger.debug("asyncio: ignoring benign Proactor connection reset: {}", context.get("message", ""))
         return
-    if previous is not None:
+    if callable(previous):
         previous(loop, context)
         return
     loop.default_exception_handler(context)
@@ -199,7 +199,7 @@ def _drop_destroyed_pending(
     if is_benign_proactor_reset(context):
         logger.debug("asyncio: ignoring benign Proactor connection reset: {}", context.get("message", ""))
         return
-    if previous is not None:
+    if callable(previous):
         previous(loop, context)
         return
     loop.default_exception_handler(context)
