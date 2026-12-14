@@ -205,7 +205,8 @@ def _closes_a_word(text: str, run: re.Match[str]) -> bool:
     return start > 0 and not text[start - 1].isspace() and (end == len(text) or text[end].isspace())
 
 
-def _unclosed_tick_width_for_cell(text: str) -> int | None:
+def _unclosed_tick_for_cell(text: str) -> tuple[int, bool, bool] | None:
+    """The width of a tick run opening ``text``, whether it sits beside a word, and whether it closes one."""
     runs = list(_TICK_RUN_RE.finditer(text))
     index = 0
     while index < len(runs):
@@ -217,7 +218,10 @@ def _unclosed_tick_width_for_cell(text: str) -> int | None:
             continue
         match = next((j for j in range(index + 1, len(runs)) if len(runs[j].group()) == width), None)
         if match is None:
-            return None if _closes_a_word(text, runs[index]) else width
+            closes = _closes_a_word(text, runs[index])
+            if closes and not text[runs[index].end() :].strip():
+                return None
+            return width, start > 0 and _in_word(text[start - 1]), closes
         index = match + 1
     return None
 
@@ -280,40 +284,51 @@ def _cells(line: str, width: int = 0) -> tuple[str, ...]:
         # Each cell's parts again, unmerged where the merge may be two stray ticks.
         unpaired: list[str] = []
         while index < len(parts):
-            open_width = _unclosed_tick_width_for_cell(parts[index])
-            if open_width is None:
+            opening = _unclosed_tick_for_cell(parts[index])
+            if opening is None:
                 cells.append(parts[index])
                 unpaired.append(parts[index])
                 index += 1
                 continue
+            open_width: int | None
+            open_width, open_word, ambiguous = opening
             merged = index
+            closed_at_word = False
             for end in range(index + 1, len(parts)):
                 runs = [run for run in _TICK_RUN_RE.finditer(parts[end]) if len(run.group()) == open_width]
                 if not runs:
                     continue
-                # A run set off from the word before it opens that cell's own code, closing nothing.
+                closes_at_word = runs[0].end() < len(parts[end]) and _in_word(parts[end][runs[0].end()])
+                # A run set off from the word before it opens that cell's own code, closing nothing;
+                # a word-adjacent span still closes at a run that ends a word.
+                if _opens_a_word(parts[end], runs[0]) and not (open_word and closes_at_word):
+                    break
                 # An even count is balanced on its own, unless the first run ends a word or the
                 # second starts one: the first then closes the open span.
-                if _opens_a_word(parts[end], runs[0]) or (
+                if (
                     len(runs) % 2 == 0
                     and not _closes_a_word(parts[end], runs[0])
                     and not _opens_a_word(parts[end], runs[1])
                 ):
                     break
                 merged = end
-                open_width = _unclosed_tick_width_for_cell("|".join(parts[index : end + 1]))
-                if open_width is None:
+                closed_at_word = closes_at_word
+                following = _unclosed_tick_for_cell("|".join(parts[index : end + 1]))
+                if following is None:
+                    open_width = None
                     break
+                open_width, open_word, ambiguous = following
             cell = "|".join(parts[index : merged + 1])
+            apart = open_width is None and _spans_stand_apart(cell)
             # A tick that opens and closes inside adjacent words pairs across the pipe without
             # opening a code span; keeping the parts apart stops it from swallowing a cell.
-            if open_width is None and not _spans_stand_apart(cell):
+            if open_width is None and (not apart or (ambiguous and not closed_at_word)):
                 cells.append(parts[index])
                 unpaired.append(parts[index])
                 index += 1
                 continue
             cells.append(cell)
-            if open_width is None and _spans_stand_apart(cell):
+            if apart:
                 unpaired.append(cell)
             else:
                 unpaired.extend(parts[index : merged + 1])

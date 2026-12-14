@@ -555,6 +555,33 @@ def test_word_adjacent_code_span_with_spaces_around_pipe_keeps_next_cell(cell, e
     assert table.rows[1] == expected
 
 
+@pytest.mark.parametrize(
+    ("cell", "expected"),
+    [
+        ("see` a | b `here", ("see` a | b `here", "x")),
+        ("see` a |b`here", ("see` a |b`here", "x")),
+        ("see` a| b `here", ("see` a| b `here", "x")),
+    ],
+)
+def test_padded_word_adjacent_code_span_with_space_inside_ticks_keeps_next_cell(cell, expected):
+    source = f"| A | B |\n| --- | --- |\n| {cell} | x |"
+    (table,) = parse_blocks(source)
+    assert table.rows[1] == expected
+
+
+@pytest.mark.parametrize(
+    ("cell", "expected"),
+    [
+        ("see`a | b `here", ("see`a | b `here", "x")),
+        ("see`a | b`here", ("see`a | b`here", "x")),
+    ],
+)
+def test_unpadded_word_adjacent_code_span_with_space_inside_ticks_keeps_next_cell(cell, expected):
+    source = f"| A | B |\n| --- | --- |\n| {cell} | x |"
+    (table,) = parse_blocks(source)
+    assert table.rows[1] == expected
+
+
 @pytest.mark.parametrize("lead", ["1.2 results for each query", "1.2\u78c5\u91cd"])
 def test_standalone_decimal_quantity_stays_prose(lead):
     block = Block("paragraph", f"**{lead}**")
@@ -787,6 +814,58 @@ def test_handout_verb_report_target_keeps_whole_report_bound(task, bound):
     ],
 )
 def test_report_part_possessive_or_compound_is_not_whole_report_bound(task):
+    assert length_bound(task) is None
+
+
+@pytest.mark.parametrize(
+    "task",
+    [
+        "Write 200-300 words on the report's methodology.",
+        "Write 200-300 words about the report's conclusion.",
+        "Draft 200-300 words on the report summary.",
+        "Produce 200-300 words about the report's findings.",
+        "Compose 200-300 words on the report conclusions.",
+    ],
+)
+def test_write_or_draft_report_part_target_is_not_whole_report_bound(task):
+    assert length_bound(task) is None
+
+
+@pytest.mark.parametrize(
+    ("task", "bound"),
+    [
+        ("Write 200-300 words on the report.", (200, 300)),
+        ("Draft 800-1000 words about the report.", (800, 1000)),
+        ("Produce 800-1000 words for the whole report.", (800, 1000)),
+        ("Compose 800-1000 words for the document.", (800, 1000)),
+    ],
+)
+def test_write_or_draft_whole_report_target_keeps_whole_report_bound(task, bound):
+    assert length_bound(task) == bound
+
+
+@pytest.mark.parametrize(
+    ("task", "bound"),
+    [
+        ("Spend 800-1000 words on the report describing the findings.", (800, 1000)),
+        ("Spend 800-1000 words on the 2024 report.", (800, 1000)),
+        ("Spend 800-1000 words on the 50-page report.", (800, 1000)),
+    ],
+)
+def test_report_target_keeps_continuation_and_number_modifier(task, bound):
+    assert length_bound(task) == bound
+
+
+@pytest.mark.parametrize(
+    "task",
+    [
+        "Spend at most 200 words on the whole of the report's methodology.",
+        "Spend at most 200 words on the report 's methodology.",
+        "Include 200-300 words about the report\u2019s conclusion.",
+        "Spend 200-300 words for the total of the report's findings.",
+    ],
+)
+def test_report_possessive_bypass_is_not_whole_report_bound(task):
     assert length_bound(task) is None
 
 

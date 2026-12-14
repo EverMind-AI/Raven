@@ -339,24 +339,49 @@ _TOPIC_BEFORE_RE = re.compile(
 _REPORT_SCOPE_RE = re.compile(r"\b(?:report|body|whole|total|overall|document|article|paper)\b", re.I)
 # A report target ends the target noun phrase: "the report's methodology" or "the report
 # summary" names a part or topic, not the whole report.
-_REPORT_MOD = (
-    r"(?!(?:\d+|of|the|a|an|and|or|but|for|on|in|to|with|from|by|at|as|that|which|"
-    r"is|are|was|were|be|been|has|have|had|will|would|should|must|can|could|may|might)\b)"
-    r"[\w-]+(?:['\u2019]s)?[ \t]+"
+_REPORT_NOUN = r"(?:report|body|document|article|paper|whole|total|overall)"
+_REPORT_STOP = (
+    r"(?:of|the|a|an|and|or|but|for|on|in|to|with|from|by|at|as|that|which|"
+    r"is|are|was|were|be|been|has|have|had|will|would|should|must|can|could|may|might)"
 )
-_REPORT_TARGET_RE = re.compile(
-    r"[ \t]+(?:"
-    + _PART_DET
-    + r"[ \t]+)?(?:"
-    + _REPORT_MOD
-    + r"){0,3}(?:report|body|document|article|paper|whole|total|overall)\b"
-    r"(?!['\u2019]s\b)"
-    r"(?![ \t]+(?!(?:in|on|at|for|to|with|from|by|of|and|or|but|so|as|that|which|who|"
-    r"is|are|was|were|be|been|has|have|had|will|would|should|must|needs?|can|could|"
-    r"may|might|itself|only|also|too|again|not|about|into|than|while|when|where|if|"
-    r"because|per|including|covering|excluding|using|based|written)\b)[a-z])",
+_REPORT_MOD = r"(?!" + _REPORT_STOP + r"\b)[\w-]+(?:['\u2019]s)?[ \t]+"
+_REPORT_START_RE = re.compile(
+    r"[ \t]+(?:" + _PART_DET + r"[ \t]+)?(?:" + _REPORT_MOD + r"){0,3}" + _REPORT_NOUN + r"\b",
     re.I,
 )
+_REPORT_POSSESSIVE_RE = re.compile(r"[ \t]*['\u2019]s\b", re.I)
+_REPORT_OF_RE = re.compile(r"[ \t]+of\b", re.I)
+_REPORT_WORD_RE = re.compile(r"[ \t]+([a-z][\w-]*)", re.I)
+_REPORT_CONTINUE_RE = re.compile(
+    r"(?:in|on|at|for|to|with|from|by|of|and|or|but|so|as|that|which|who|"
+    r"is|are|was|were|be|been|has|have|had|will|would|should|must|needs?|can|could|"
+    r"may|might|itself|only|also|too|again|not|about|into|than|while|when|where|if|"
+    r"because|per|including|covering|excluding|using|based|written|[a-z]+(?:ing|ed))\b",
+    re.I,
+)
+_TARGET_PREFIX_RE = re.compile(r"[ \t]+(?:on|about|for|to|of|in|within)\b", re.I)
+
+
+def _report_target_end(text: str, at: int) -> int | None:
+    """Where a whole-report target at ``text[at]`` ends, or None when it names a part or topic."""
+    end: int | None = None
+    pos = at
+    while True:
+        hit = _REPORT_START_RE.match(text, pos)
+        if hit is None:
+            break
+        candidate = hit.end()
+        if _REPORT_POSSESSIVE_RE.match(text, candidate):
+            return None
+        word = _REPORT_WORD_RE.match(text, candidate)
+        if word is not None and _REPORT_CONTINUE_RE.match(word.group(1)) is None:
+            return None
+        end = candidate
+        of = _REPORT_OF_RE.match(text, candidate)
+        if of is None:
+            break
+        pos = of.end()
+    return end
 
 
 def _is_search_window(hit: re.Match[str]) -> bool:
@@ -376,11 +401,15 @@ def _clause_before(hit: re.Match[str]) -> str:
 def _is_local_scope(hit: re.Match[str]) -> bool:
     if _PART_AFTER_RE.match(hit.string, hit.end()):
         return True
+    prefix = _TARGET_PREFIX_RE.match(hit.string, hit.end())
+    if prefix is not None and _REPORT_START_RE.match(hit.string, prefix.end()) is not None:
+        if _report_target_end(hit.string, prefix.end()) is None:
+            return True
     topic_hit = _TOPIC_BEFORE_RE.search(_clause_before(hit))
     if topic_hit is not None:
         target_re = _HANDOUT_TARGET_RE if topic_hit.group("handout") else _TOPIC_TARGET_RE
         target = target_re.match(hit.string, hit.end())
-        if target is not None and not _REPORT_TARGET_RE.match(hit.string, target.end()):
+        if target is not None and _report_target_end(hit.string, target.end()) is None:
             return True
     return _PART_BEFORE_RE.search(_clause_before(hit)) is not None
 
