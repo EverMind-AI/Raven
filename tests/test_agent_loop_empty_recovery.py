@@ -1916,6 +1916,38 @@ async def test_an_unstreamed_resend_that_writes_its_call_as_text_shows_its_words
     assert final == "the answer"
 
 
+@pytest.mark.asyncio
+async def test_a_looping_inline_thought_does_not_recover_its_text_tool_call(workspace, monkeypatch):
+    """A looping inline thought that holds a valid text-form tool block is dropped as thought;
+    the text tool-call reader does not turn the dropped thought into a call."""
+    block = (
+        "<use_mcp_tool>\n<server_name>s</server_name>\n<tool_name>web_search</tool_name>\n"
+        '<arguments>\n{"query": "q"}\n</arguments>\n</use_mcp_tool>'
+    )
+    loop = "".join(f'Need maybe mention "section {i}" from shattered.io. Good.\n' for i in range(1600))
+    body = "<think>\n" + block + "\n" + loop
+    looping = _Stream(
+        [*(_chunk(body[i : i + 200]) for i in range(0, len(body), 200)), _chunk(finish_reason="length")],
+        received_finish_reason="length",
+    )
+    calls = _served(monkeypatch, [looping, _finished_stream("the answer")])
+    _recorded_sleeps(monkeypatch)
+    agent = _litellm_agent(workspace)
+    search = _Search()
+    agent.tools.register(search)
+    sink = _Sink()
+
+    final, _used, _messages, outcome = await agent._run_agent_loop(_seed(), on_token_delta=sink.delta)
+
+    assert final == "the answer" and outcome.status == "completed"
+    assert search.queries == [], "the dropped thought's block was run as a call"
+    assert len(calls) == 2
+    placeholder, note = calls[1]["messages"][-2:]
+    assert (placeholder["role"], placeholder["content"]) == ("assistant", "(empty)")
+    assert (note["role"], note["content"]) == ("user", LOOP_REDIRECT_NOTE)
+    assert "shattered.io" not in str(calls[1]["messages"]), "the looping thought was carried into the re-ask"
+
+
 class _ReplacesHeld(_HoldsDrafts):
     """Ends the turn on a reply of its own in place of the one the model wrote."""
 

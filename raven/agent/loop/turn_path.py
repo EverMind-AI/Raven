@@ -2522,7 +2522,7 @@ class TurnPathMixin:
                 # Read inside the bind: the count belongs to it and ends with it.
                 recorded_at_seam = usage_record.recorded_inbound()
             shown = response.content
-            if (recovered := recover_text_tool_calls(response, call_tools)) is not None:
+            if not looped(response) and (recovered := recover_text_tool_calls(response, call_tools)) is not None:
                 logger.warning(
                     "text-tool-calls: read {} <use_mcp_tool> block(s) in the reply as calls to {}",
                     len(recovered.tool_calls),

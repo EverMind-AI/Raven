@@ -7675,6 +7675,56 @@ async def test_a_second_delegated_inline_loop_is_not_taken_as_the_answer(tmp_pat
 
 
 @pytest.mark.asyncio
+async def test_a_looped_delegated_inline_thought_does_not_recover_its_text_tool_call(tmp_path) -> None:
+    """A looping inline thought that holds a valid text-form tool block is still dropped as
+    blank: the looped reply does not run the block as a call."""
+    from raven.agent.subagent.backends.raven_loop import RavenLoopBackend
+    from raven.providers.base import ChatDelta, LLMProvider
+
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    (workspace / "notes.txt").write_text("the second table", encoding="utf-8")
+    loop = "".join(f'Need maybe mention "section {i}" from shattered.io. Good.\n' for i in range(400))
+    body = "<think>\n" + _TEXT_CALL + "\n" + loop
+
+    class _LoopsWithCall(LLMProvider):
+        def __init__(self) -> None:
+            super().__init__(api_key="test")
+            self.seen: list[list[dict]] = []
+            self.wrap_ups: list[list[dict]] = []
+
+        def get_default_model(self) -> str:
+            return "stub"
+
+        async def chat(self, messages, tools=None, model=None, **_):  # noqa: ANN001, ANN003
+            self.wrap_ups.append([dict(m) for m in messages])
+            return LLMResponse(content="the answer", finish_reason="stop")
+
+        async def chat_stream(self, messages, tools=None, model=None, **_):  # noqa: ANN001, ANN003
+            self.seen.append([dict(m) for m in messages])
+            if len(self.seen) > 2:
+                yield ChatDelta(content="unexpected")
+                yield ChatDelta(content=None, finish_reason="stop")
+                return
+            for i in range(0, len(body), 200):
+                yield ChatDelta(content=body[i : i + 200])
+            yield ChatDelta(content=None, finish_reason="length", usage={"prompt_tokens": 9, "completion_tokens": 9})
+
+    async def _watch(_text: str) -> None:
+        return None
+
+    provider = _LoopsWithCall()
+    backend = RavenLoopBackend(provider=provider, model="stub", agent_home=tmp_path / "home")
+    result = await backend.run("read the notes", task_id="t1", workspace=workspace, executor=None, on_delta=_watch)
+
+    assert len(provider.seen) == 2
+    assert len(provider.wrap_ups) == 1
+    assert provider.wrap_ups[0][-1]["content"].startswith("Your reply was empty.")
+    assert result == "the answer"
+    assert "use_mcp_tool" not in result, "the looping thought's tool block was run"
+
+
+@pytest.mark.asyncio
 async def test_a_delegated_run_whose_thought_loops_is_asked_the_step_again_without_it(tmp_path, monkeypatch) -> None:
     """The stream stops a thought that repeats itself in a delegated run too. The run drops it and
     asks the step again with a note, as a host turn does, instead of reading the stop as an empty

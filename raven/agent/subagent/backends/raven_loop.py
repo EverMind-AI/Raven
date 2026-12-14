@@ -841,7 +841,7 @@ class RavenLoopBackend:
                 messages.append({"role": "user", "content": LOOP_REDIRECT_NOTE})
                 iteration -= 1
                 continue
-            if (recovered := recover_text_tool_calls(response, tool_definitions)) is not None:
+            if not looped and (recovered := recover_text_tool_calls(response, tool_definitions)) is not None:
                 logger.warning(
                     "Subagent [{}] read {} <use_mcp_tool> block(s) in the reply as calls",
                     task_id,
