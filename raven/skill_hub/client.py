@@ -18,9 +18,13 @@ Design split (see docs/skill-hub-integration-design.md):
 
 from __future__ import annotations
 
+import contextlib
 import io
 import logging
 import os
+import stat
+import tempfile
+import time
 import uuid
 import zipfile
 from pathlib import Path
@@ -29,9 +33,23 @@ from urllib.parse import quote, quote_plus, urlencode
 
 import httpx
 
+from raven.skill_hub.staging import (
+    is_owned_staging_tree,
+    remove_staging_tree,
+    staged_directory,
+)
+from raven.utils.paths import safe_path_segment
+
 logger = logging.getLogger(__name__)
 
 _DEFAULT_TIMEOUT_S = 2.0
+_CACHE_COMPLETE_MARKER = ".complete"
+_CACHE_COMPLETE_CONTENT = "complete\n"
+_STAGING_STALE_AFTER_S = 24 * 60 * 60
+# A Windows sharing violation (an indexer still has a file open) clears if the
+# rename is retried. Two waits, then a last attempt. Other errors are not retried.
+_PUBLISH_RENAME_ATTEMPTS = 3
+_PUBLISH_RENAME_BACKOFF_S = 0.02
 
 
 def resolve_hub_endpoint(configured: str | None) -> str | None:
@@ -289,11 +307,13 @@ class SkillHubClient:
         """
         meta = prefetched_meta if prefetched_meta is not None else await self.get(skill_id)
         slug = meta.get("slug") or meta.get("skill_id") or skill_id
-        slug = str(slug).replace("/", "_")
-        version = str(meta.get("version") or "v0")
+        slug = safe_path_segment(str(slug))
+        version = safe_path_segment(str(meta.get("version") or "v0"))
         dest = self._cache_dir / f"{slug}@{version}"
-        if not dest.exists():
-            self._safe_extract(await self.download(skill_id), dest)
+        self._require_cache_dest(dest)
+        self._sweep_stale_staging()
+        if not self._is_usable_cache_dir(dest):
+            self._extract_into_cache(await self.download(skill_id), dest)
         root = self._bundle_root(dest)
         scripts = root / "scripts"
         return {
@@ -303,6 +323,150 @@ class SkillHubClient:
             "scripts_dir": str(scripts) if scripts.is_dir() else None,
             "skill_md": meta.get("skill_md", ""),
         }
+
+    @staticmethod
+    def _is_usable_cache_dir(dest: Path) -> bool:
+        """Whether an already-published directory can serve an install.
+
+        Only the ``complete`` stamp counts. A pre-marker directory, or one
+        stamped by a release that accepted a readable ``SKILL.md`` as proof,
+        may have crashed after writing that file (often the archive's first
+        entry) and before the scripts and assets, so it is a one-time miss:
+        the caller downloads the bundle again and replaces it.
+        """
+        try:
+            return (dest / _CACHE_COMPLETE_MARKER).read_text(encoding="utf-8") == _CACHE_COMPLETE_CONTENT
+        except (OSError, UnicodeDecodeError):
+            return False
+
+    def _sweep_stale_staging(self) -> None:
+        """Remove staging trees a crashed install left behind.
+
+        Only a tree carrying the client's marker is owned by the client, so a
+        user's own ``.staging-*`` directory is kept whatever it holds. A
+        marked tree is removed even when it has no ``bundle`` child, covering
+        a crash before extraction and leftovers after the bundle was renamed
+        out. The registry already ignores marked staging trees, so an
+        abandoned tree only occupies disk. Only trees older than
+        ``_STAGING_STALE_AFTER_S`` are removed, which keeps a tree another
+        process is still extracting. A locked tree is left for a later pass
+        with its marker intact, and an unconfirmed marker probe never
+        deletes the tree.
+        """
+        try:
+            entries = list(self._cache_dir.iterdir())
+        except OSError:
+            return
+        cutoff = time.time() - _STAGING_STALE_AFTER_S
+        for entry in entries:
+            if not is_owned_staging_tree(entry, self._cache_dir):
+                continue
+            try:
+                if entry.is_symlink() or not entry.is_dir() or entry.stat().st_mtime >= cutoff:
+                    continue
+            except OSError:
+                continue
+            with contextlib.suppress(OSError):
+                remove_staging_tree(entry)
+
+    @staticmethod
+    def _rename_when_free(src: Path, dst: Path) -> None:
+        """Rename a directory, waiting out a Windows sharing violation.
+
+        ``Path.rename`` raises ``PermissionError`` while any file under the
+        directory is open. Retrying at once does not give an indexer time to
+        drop that handle. Any other ``OSError`` (the destination already
+        exists) is left to the caller.
+        """
+        delay = _PUBLISH_RENAME_BACKOFF_S
+        for attempt in range(_PUBLISH_RENAME_ATTEMPTS):
+            try:
+                src.rename(dst)
+                return
+            except PermissionError:
+                if attempt + 1 == _PUBLISH_RENAME_ATTEMPTS:
+                    raise
+                time.sleep(delay)
+                delay *= 2
+
+    def _surface_published_skill_md(self, dest: Path, *, temp_dir: Path | None = None) -> None:
+        """Rewrite the published SKILL.md so a SKILL.md-only watcher sees it.
+
+        The file is written under ``.staging-*`` and the directory is then
+        renamed into place. On Windows that rename reports the directory, not
+        ``SKILL.md``, and the registry ignores the staging path, so ``hub``
+        is never invalidated. Replacing the file with the same bytes emits a
+        ``SKILL.md`` event at the published path. A sharing violation must
+        not fail an install that has already published the bundle.
+        """
+        skill_md = self._bundle_root(dest) / "SKILL.md"
+        try:
+            mode = stat.S_IMODE(skill_md.stat().st_mode)
+            data = skill_md.read_bytes()
+        except OSError:
+            return
+        refreshed: Path | None = None
+        try:
+            fd, name = tempfile.mkstemp(prefix=".skill-md-", dir=temp_dir or self._cache_dir)
+            refreshed = Path(name)
+            os.close(fd)
+            refreshed.write_bytes(data)
+            with contextlib.suppress(OSError):
+                os.chmod(refreshed, mode)
+            refreshed.replace(skill_md)
+        except OSError:
+            if refreshed is not None:
+                with contextlib.suppress(OSError):
+                    refreshed.unlink(missing_ok=True)
+
+    def _require_cache_dest(self, dest: Path) -> None:
+        """Refuse a destination that resolves outside the Hub cache.
+
+        ``dest`` is built from hub-supplied ``slug`` and ``version``, and a
+        replacement moves whatever is already there aside and deletes it with
+        the staging tree. Containment is checked on the resolved path so a
+        symlink planted inside the cache cannot redirect that deletion.
+        """
+        try:
+            resolved = dest.resolve(strict=False)
+            cache = self._cache_dir.resolve(strict=False)
+        except (OSError, RuntimeError) as exc:
+            raise SkillHubError(f"unsafe skill cache path: {dest!r}") from exc
+        if not resolved.is_relative_to(cache):
+            raise SkillHubError(f"unsafe skill cache path: {dest!r}")
+
+    def _extract_into_cache(self, zip_bytes: bytes, dest: Path) -> None:
+        """Extract aside and rename into place, so a failed extraction never
+        reaches ``dest``. The staging tree is marked complete before the
+        rename. A ``dest`` that another install completed is kept; anything
+        else in the way is moved aside and replaced."""
+        self._require_cache_dest(dest)
+        self._cache_dir.mkdir(parents=True, exist_ok=True)
+        with staged_directory(self._cache_dir) as tmp:
+            staging = tmp / "bundle"
+            self._safe_extract(zip_bytes, staging)
+            (staging / _CACHE_COMPLETE_MARKER).write_text(_CACHE_COMPLETE_CONTENT, encoding="utf-8")
+            # ``rmdir`` only removes an empty directory, so it cannot delete a
+            # bundle that a concurrent install has just published.
+            with contextlib.suppress(OSError):
+                dest.rmdir()
+            try:
+                self._rename_when_free(staging, dest)
+            except OSError:
+                # A concurrent install got there first, or an incomplete
+                # directory is in the way.
+                if self._is_usable_cache_dir(dest):
+                    return
+                stale = tmp / "stale"
+                with contextlib.suppress(OSError):
+                    self._rename_when_free(dest, stale)
+                try:
+                    self._rename_when_free(staging, dest)
+                except OSError:
+                    if not self._is_usable_cache_dir(dest):
+                        raise
+                    return
+            self._surface_published_skill_md(dest, temp_dir=tmp)
 
     @staticmethod
     def _bundle_root(dest: Path) -> Path:

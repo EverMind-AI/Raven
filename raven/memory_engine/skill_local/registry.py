@@ -38,6 +38,7 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 
 from raven.memory_engine.skill_local.types import SkillMeta
+from raven.skill_hub.staging import is_hub_staging_path
 from raven.utils.skill_meta import (
     nested_metadata as _parse_nested_metadata,
 )
@@ -52,6 +53,17 @@ from raven.utils.text import parse_frontmatter
 # library lives under the memory_engine package alongside the skill code
 # itself.
 _DEFAULT_BUILTIN_SKILLS_DIR = Path(__file__).parent.parent / "skills"
+
+
+def _in_hub_staging(path: Path, hub_cache: Path) -> bool:
+    """Whether ``path`` is inside a ``SkillHubClient`` staging scratch tree.
+
+    The client writes its marker at the staging root before extracting; that
+    marker is the ownership evidence, so a marked tree is hidden even before
+    its ``bundle`` exists while a user's ``.staging-*`` directory stays
+    visible. Published names carry ``@`` and are never staging trees.
+    """
+    return is_hub_staging_path(path, hub_cache)
 
 
 def build_skill_meta(
@@ -211,7 +223,8 @@ class SkillRegistry:
             corresponding layer-label default
 
         Returns ``None`` when the path lives outside every known layer
-        root, or directly at a layer root (the iterator skips those).
+        root, directly at a layer root, or inside a Hub staging directory
+        (the iterator skips those).
 
         Both ``path`` and the layer roots are passed through
         ``Path.resolve(strict=False)`` before comparison. This matters
@@ -241,8 +254,8 @@ class SkillRegistry:
             except ValueError:
                 continue
             parts = rel.parts
-            if not parts:
-                return None  # SKILL.md directly at root — iterator skips it
+            if not parts or _in_hub_staging(resolved_path.parent, self.workspace_skills / "hub"):
+                return None  # the iterator skips these
             return default if len(parts) == 1 else parts[0]
         return None
 
@@ -316,6 +329,7 @@ class SkillRegistry:
                 root,
                 default_source=layer_label,
                 max_depth=self._scan_max_depth,
+                hub_cache=self.workspace_skills / "hub",
             ):
                 if wanted_dirty is not None and source not in wanted_dirty:
                     continue
@@ -453,6 +467,7 @@ class SkillRegistry:
         root: Path,
         default_source: str = "workspace",
         max_depth: int = 5,
+        hub_cache: Path | None = None,
     ):
         """Yield ``(skill_dir, source)`` pairs by recursive ``SKILL.md`` glob.
 
@@ -478,6 +493,8 @@ class SkillRegistry:
             if len(parts) == 0:
                 continue
             if len(parts) > max_depth:
+                continue
+            if hub_cache is not None and _in_hub_staging(skill_md.parent, hub_cache):
                 continue
             parent = skill_md.parent
             is_sub = False
