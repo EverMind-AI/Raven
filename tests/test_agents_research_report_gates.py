@@ -926,3 +926,95 @@ def test_highlight_decimal_ending_in_three_digits_matches_before_space_number():
     report = _Report(parse_blocks("The ratio was 1.234 500 samples in 2024 500 runs."))
     assert report.holds("The ratio was", "1.234")
     assert report.holds("The ratio was", "2024")
+
+
+@pytest.mark.parametrize(
+    "task",
+    [
+        "Write 800-1000 words on the overall market.",
+        "Write 800-1000 words on the total cost of ownership.",
+        "Write 800-1000 words on the body language of CEOs.",
+        "Spend 800-1000 words on the overall market.",
+        "Spend 800-1000 words on the body language of CEOs.",
+    ],
+)
+def test_general_report_topics_keep_whole_report_bound(task):
+    assert length_bound(task) == (800, 1000)
+
+
+@pytest.mark.parametrize(
+    ("task", "bound"),
+    [
+        ("Write 200-300 words on the whole of the market.", (200, 300)),
+        ("Write 200-300 words on the whole of the report summary.", None),
+        ("Write 800-1000 words on the whole of the report.", (800, 1000)),
+    ],
+)
+def test_whole_of_phrase_requires_a_report_target(task, bound):
+    assert length_bound(task) == bound
+
+
+@pytest.mark.parametrize(
+    ("task", "bound"),
+    [
+        ("Write 800-1000 words on the competitive landscape.", (800, 1000)),
+        ("Spend 800-1000 words on the competitive landscape.", (800, 1000)),
+        ("Include 800-1000 words on the competitive landscape.", (800, 1000)),
+        ("Cover 800-1000 words on the competitive landscape.", (800, 1000)),
+        ("Write 800-1000 words for a general audience.", (800, 1000)),
+        ("Spend 800-1000 words for a general audience.", (800, 1000)),
+        ("Include 800-1000 words for a general audience.", (800, 1000)),
+        ("Cover 800-1000 words for a general audience.", (800, 1000)),
+        ("Spend 800-1000 words on the market.", (800, 1000)),
+        ("Include at most 100 words on costs.", None),
+        ("Include at most 100 words about costs.", None),
+        ("Include at most 100 words for costs.", None),
+    ],
+)
+def test_topic_targets_follow_report_scope_across_verbs(task, bound):
+    assert length_bound(task) == bound
+
+
+@pytest.mark.parametrize(
+    "task",
+    [
+        "Spend at most 200 words on the report opening section.",
+        "Write at most 300 words on the report detailed findings.",
+        "Draft 200-300 words on the report concluding section.",
+    ],
+)
+def test_report_compound_part_after_ing_or_ed_word_is_local(task):
+    assert length_bound(task) is None
+
+
+def test_report_participial_continuation_still_keeps_whole_report_bound():
+    task = "Spend 800-1000 words on the report reporting the findings."
+    assert length_bound(task) == (800, 1000)
+
+
+@pytest.mark.parametrize(
+    ("cell", "expected"),
+    [
+        ("see` a | b `", ("see` a | b `", "x")),
+        ("see` a | b ` plus", ("see` a | b ` plus", "x")),
+        ("see` a | b `, note", ("see` a | b `, note", "x")),
+    ],
+)
+def test_padded_word_adjacent_code_span_ending_before_space_keeps_next_cell(cell, expected):
+    source = f"| A | B |\n| --- | --- |\n| {cell} | x |"
+    (table,) = parse_blocks(source)
+    assert table.rows[1] == expected
+
+
+@pytest.mark.parametrize("name", ["1.1 key findings", "1.1 market overview", "1.1 executive summary"])
+def test_bold_numbered_lowercase_subheading_allows_common_phrases(name):
+    assert _subheaded(Block("paragraph", f"**{name}**\nDetails.")) == [
+        Block("heading", name, level=3),
+        Block("paragraph", "Details."),
+    ]
+
+
+@pytest.mark.parametrize("lead", ["**1.5 \u79d2** was measured.", "**1.5 \u4e07\u5143** was measured."])
+def test_bold_cjk_unit_after_space_stays_in_paragraph(lead):
+    block = Block("paragraph", lead)
+    assert _subheaded(block) == [block]

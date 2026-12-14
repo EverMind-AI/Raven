@@ -294,11 +294,13 @@ def _cells(line: str, width: int = 0) -> tuple[str, ...]:
             open_width, open_word, ambiguous = opening
             merged = index
             closed_at_word = False
+            padded_close = False
             for end in range(index + 1, len(parts)):
                 runs = [run for run in _TICK_RUN_RE.finditer(parts[end]) if len(run.group()) == open_width]
                 if not runs:
                     continue
                 closes_at_word = runs[0].end() < len(parts[end]) and _in_word(parts[end][runs[0].end()])
+                close_padded = runs[0].start() == 0 or parts[end][runs[0].start() - 1].isspace()
                 # A run set off from the word before it opens that cell's own code, closing nothing;
                 # a word-adjacent span still closes at a run that ends a word.
                 if _opens_a_word(parts[end], runs[0]) and not (open_word and closes_at_word):
@@ -313,6 +315,7 @@ def _cells(line: str, width: int = 0) -> tuple[str, ...]:
                     break
                 merged = end
                 closed_at_word = closes_at_word
+                padded_close = close_padded
                 following = _unclosed_tick_for_cell("|".join(parts[index : end + 1]))
                 if following is None:
                     open_width = None
@@ -322,7 +325,7 @@ def _cells(line: str, width: int = 0) -> tuple[str, ...]:
             apart = open_width is None and _spans_stand_apart(cell)
             # A tick that opens and closes inside adjacent words pairs across the pipe without
             # opening a code span; keeping the parts apart stops it from swallowing a cell.
-            if open_width is None and (not apart or (ambiguous and not closed_at_word)):
+            if open_width is None and (not apart or (ambiguous and not closed_at_word and not padded_close)):
                 cells.append(parts[index])
                 unpaired.append(parts[index])
                 index += 1

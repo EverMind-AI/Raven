@@ -318,15 +318,17 @@ _PART_AFTER_RE = re.compile(
     r")",
     re.I,
 )
-# After a verb that hands out words, "to <part>" or "on/about/for <topic>" names what receives them
-# ("Devote 200 words to the conclusion", "Include at most 100 words about costs"), so the
-# number is local rather than a whole-report limit.
-_TOPIC_TARGET_RE = re.compile(
-    r"[ \t]+(?:on\b|to[ \t]+(?:" + _PART_DET + r"[ \t]+" + _PART_MOD + r")?" + _PART + r")",
+# After a verb that hands out words, "to <part>" names a local target, while a preposition
+# ("on/about/for") is local only when it names a report part or a bare topic without a
+# determiner ("Include at most 100 words about costs"); "Spend 800-1000 words for a general
+# audience" sizes the report, not a part.
+_PART_TO_TARGET_RE = re.compile(
+    r"[ \t]+to[ \t]+(?:" + _PART_DET + r"[ \t]+" + _PART_MOD + r")?" + _PART,
     re.I,
 )
-_HANDOUT_TARGET_RE = re.compile(
-    r"[ \t]+(?:on\b|about\b|for\b|to[ \t]+(?:" + _PART_DET + r"[ \t]+" + _PART_MOD + r")?" + _PART + r")",
+_TOPIC_PREP_RE = re.compile(r"[ \t]+(?:on|about|for)\b", re.I)
+_TOPIC_LOCAL_RE = re.compile(
+    r"[ \t]+(?!(?:" + _PART_DET + r"|these|those|some|any|no|all|both|one|such)\b|[0-9])[A-Za-z]",
     re.I,
 )
 # "Cover costs in 100 words" may size one topic or the whole report ("Cover the tradeoffs in
@@ -339,14 +341,23 @@ _TOPIC_BEFORE_RE = re.compile(
 _REPORT_SCOPE_RE = re.compile(r"\b(?:report|body|whole|total|overall|document|article|paper)\b", re.I)
 # A report target ends the target noun phrase: "the report's methodology" or "the report
 # summary" names a part or topic, not the whole report.
-_REPORT_NOUN = r"(?:report|body|document|article|paper|whole|total|overall)"
+_REPORT_NOUN = r"report|body|document|article|paper"
+_REPORT_QUALIFIER = r"whole|total|overall"
 _REPORT_STOP = (
     r"(?:of|the|a|an|and|or|but|for|on|in|to|with|from|by|at|as|that|which|"
     r"is|are|was|were|be|been|has|have|had|will|would|should|must|can|could|may|might)"
 )
 _REPORT_MOD = r"(?!" + _REPORT_STOP + r"\b)[\w-]+(?:['\u2019]s)?[ \t]+"
 _REPORT_START_RE = re.compile(
-    r"[ \t]+(?:" + _PART_DET + r"[ \t]+)?(?:" + _REPORT_MOD + r"){0,3}" + _REPORT_NOUN + r"\b",
+    r"[ \t]+(?:"
+    + _PART_DET
+    + r"[ \t]+)?(?:"
+    + _REPORT_MOD
+    + r"){0,3}(?:(?P<report_noun>"
+    + _REPORT_NOUN
+    + r")\b|(?P<qualifier>"
+    + _REPORT_QUALIFIER
+    + r")\b(?=[ \t]+of\b))",
     re.I,
 )
 _REPORT_POSSESSIVE_RE = re.compile(r"[ \t]*['\u2019]s\b", re.I)
@@ -356,32 +367,44 @@ _REPORT_CONTINUE_RE = re.compile(
     r"(?:in|on|at|for|to|with|from|by|of|and|or|but|so|as|that|which|who|"
     r"is|are|was|were|be|been|has|have|had|will|would|should|must|needs?|can|could|"
     r"may|might|itself|only|also|too|again|not|about|into|than|while|when|where|if|"
-    r"because|per|including|covering|excluding|using|based|written|[a-z]+(?:ing|ed))\b",
+    r"because|per|describing|covering|including|excluding|using|based|written|reporting|"
+    r"detailing|outlining|summarizing|summarising|discussing|examining|analyzing|analysing|"
+    r"explaining|comparing|presenting|showing|stating|reviewing|assessing|evaluating|"
+    r"documenting|containing|mentioning|noting|addressing|considering|proposing|recommending|"
+    r"prepared|produced|published|submitted|compiled|drafted|authored|issued|released|"
+    r"titled|entitled|focused|centred|centered|described|mentioned|discussed|examined|"
+    r"analyzed|analysed|explained|compared|presented|shown|stated|reviewed|assessed|"
+    r"evaluated|documented|contained)\b",
     re.I,
 )
 _TARGET_PREFIX_RE = re.compile(r"[ \t]+(?:on|about|for|to|of|in|within)\b", re.I)
+_REPORT_NONE = "none"
+_REPORT_PARTIAL = "partial"
+_REPORT_WHOLE = "whole"
 
 
-def _report_target_end(text: str, at: int) -> int | None:
-    """Where a whole-report target at ``text[at]`` ends, or None when it names a part or topic."""
-    end: int | None = None
+def _report_target_status(text: str, at: int) -> str:
+    """Whether text at ``at`` names the whole report, a part of it, or no report."""
     pos = at
+    last_kind: str | None = None
     while True:
         hit = _REPORT_START_RE.match(text, pos)
         if hit is None:
-            break
+            return _REPORT_WHOLE if last_kind == "core" else _REPORT_NONE
+        kind = "qualifier" if hit.group("qualifier") is not None else "core"
         candidate = hit.end()
         if _REPORT_POSSESSIVE_RE.match(text, candidate):
-            return None
+            return _REPORT_PARTIAL
         word = _REPORT_WORD_RE.match(text, candidate)
         if word is not None and _REPORT_CONTINUE_RE.match(word.group(1)) is None:
-            return None
-        end = candidate
+            if (hit.group("report_noun") or "").lower() == "report":
+                return _REPORT_PARTIAL
+            return _REPORT_NONE
         of = _REPORT_OF_RE.match(text, candidate)
         if of is None:
-            break
+            return _REPORT_WHOLE
+        last_kind = kind
         pos = of.end()
-    return end
 
 
 def _is_search_window(hit: re.Match[str]) -> bool:
@@ -402,15 +425,18 @@ def _is_local_scope(hit: re.Match[str]) -> bool:
     if _PART_AFTER_RE.match(hit.string, hit.end()):
         return True
     prefix = _TARGET_PREFIX_RE.match(hit.string, hit.end())
-    if prefix is not None and _REPORT_START_RE.match(hit.string, prefix.end()) is not None:
-        if _report_target_end(hit.string, prefix.end()) is None:
+    if prefix is not None and _report_target_status(hit.string, prefix.end()) == _REPORT_PARTIAL:
+        return True
+    if _TOPIC_BEFORE_RE.search(_clause_before(hit)) is not None:
+        if _PART_TO_TARGET_RE.match(hit.string, hit.end()) is not None:
             return True
-    topic_hit = _TOPIC_BEFORE_RE.search(_clause_before(hit))
-    if topic_hit is not None:
-        target_re = _HANDOUT_TARGET_RE if topic_hit.group("handout") else _TOPIC_TARGET_RE
-        target = target_re.match(hit.string, hit.end())
-        if target is not None and _report_target_end(hit.string, target.end()) is None:
-            return True
+        target = _TOPIC_PREP_RE.match(hit.string, hit.end())
+        if target is not None:
+            status = _report_target_status(hit.string, target.end())
+            if status == _REPORT_PARTIAL:
+                return True
+            if status == _REPORT_NONE and _TOPIC_LOCAL_RE.match(hit.string, target.end()) is not None:
+                return True
     return _PART_BEFORE_RE.search(_clause_before(hit)) is not None
 
 

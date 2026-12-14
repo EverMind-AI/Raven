@@ -146,10 +146,11 @@ _DECIMAL_UNIT_RE = re.compile(
 _UNIT_QUALIFIERS = frozenset("across at during from in of on over per rms to under was".split())
 # "A" is also the article ("2.1 A to Z guide"), so fewer words may carry it on.
 _AMPERE_QUALIFIERS = frozenset("at over rms under".split())
-# A figure written against a CJK unit with no space, whatever follows the unit (a particle, a
-# currency). A name that opens with a unit character stays prose, the safer of the two readings.
+# A figure written against a CJK unit with an optional space, whatever follows the unit (a
+# particle, a currency). A name that opens with a unit character stays prose, the safer of
+# the two readings.
 _DECIMAL_CJK_UNIT_RE = re.compile(
-    r"[0-9]{1,2}\.[0-9]{1,2}(?:\u500d"
+    r"[0-9]{1,2}\.[0-9]{1,2}[ \t]*(?:\u500d"
     r"|(?:\u5206\u949f|\u5c0f\u65f6|\u6beb\u79d2|\u5343\u7c73|\u516c\u91cc|\u5398\u7c73"
     r"|\u6beb\u7c73|\u5343\u514b|\u516c\u65a4"
     r"|[\u79d2\u7c73\u4e07\u4ebf\u514b\u5347\u5143\u4eba\u6b21\u4e2a\u5e74\u6708\u65e5\u5929\u5468\u5ea6\u5428\u74e6\u4f0f\u65a4\u4ea9\u78c5"
@@ -1223,7 +1224,8 @@ def _subheaded(block: Block) -> list[Block]:
     if hit.group("expanded") is not None:
         words = name.split()
         if len(words) >= 2 and words[1].isascii():
-            if words[1] not in _SUBHEAD_WORDS or (
+            heading_word = any(word.lower() in _SUBHEAD_WORDS for word in words[1:])
+            if not heading_word or (
                 len(words) >= 3
                 and words[2]
                 in _UNIT_QUALIFIERS
