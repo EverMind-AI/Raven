@@ -812,6 +812,8 @@ class RavenLoopBackend:
                 response = recovered
             cut_at_ceiling = response.truncated
             if response.has_tool_calls:
+                # A tool round ends the step and the redirect it spent.
+                redirects = 0
                 tool_call_dicts = [openai_tool_call(tc) for tc in response.tool_calls]
                 messages.append(
                     build_assistant_message(
