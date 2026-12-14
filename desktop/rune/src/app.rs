@@ -6,11 +6,11 @@ use rune::{TextEdit, Tx};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::protocol::{
-    Approval, CronJob, DagRunRow, DagRunSnapshot, Decision, ExtAgentRow, FsEntry, ImportScan,
-    ImportStatus, KnowledgeBase, KnowledgeDocument, KnowledgeHit, KnowledgeStatus, MemoryItem,
-    MemoryStats, ModelOptions, SearchHit, Session, SettingsUsage, SkillInfo, StoredMessage,
-    SubagentCall, SubagentContext, TaskBoards, TrajectoryDetail, TrajectoryEntry, TrajectoryState,
-    TurnEvent,
+    Approval, ChannelRow, CronJob, DagRunRow, DagRunSnapshot, Decision, ExtAgentRow, FsEntry,
+    ImportScan, ImportStatus, KnowledgeBase, KnowledgeDocument, KnowledgeHit, KnowledgeStatus,
+    MemoryItem, MemoryStats, ModelOptions, SearchHit, Session, SettingsUsage, SkillInfo,
+    StoredMessage, SubagentCall, SubagentContext, TaskBoards, TrajectoryDetail, TrajectoryEntry,
+    TrajectoryState, TurnEvent,
 };
 
 pub enum Action {
@@ -111,6 +111,15 @@ pub enum Action {
         tier: String,
     },
     StopImport,
+    LoadChannels,
+    ToggleChannel {
+        name: String,
+        enabled: bool,
+    },
+    SaveChannel {
+        name: String,
+        fields: Vec<(String, String)>,
+    },
     LoadModels,
     ChooseModel {
         model: String,
@@ -232,6 +241,12 @@ pub enum Update {
     ImportStopped {
         stopped: bool,
     },
+    Channels {
+        rows: Vec<ChannelRow>,
+        gateway_running: bool,
+    },
+    ChannelStatus(String),
+    ChannelSaved(String),
     Models(ModelOptions),
     ModelChosen {
         model: String,
@@ -260,8 +275,18 @@ pub enum SettingsTab {
     Archive,
     Model,
     Providers,
+    Connections,
     ImportExport,
     About,
+}
+
+pub struct ChannelEdit {
+    pub key: String,
+    pub label: String,
+    pub required: bool,
+    pub secret: bool,
+    pub stored: bool,
+    pub value: TextEdit,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -342,6 +367,12 @@ pub struct State {
     pub import_notice: Option<String>,
     pub import_busy: bool,
     pub import_stopping: bool,
+    pub channels: Option<Vec<ChannelRow>>,
+    pub channels_gateway: bool,
+    pub channels_busy: bool,
+    pub channels_status: Option<String>,
+    pub channel_form: Option<(String, Vec<ChannelEdit>)>,
+    pub channel_scratch: TextEdit,
     pub version: Option<(String, String, String)>,
     pub version_busy: bool,
     pub skills_open: bool,
@@ -468,6 +499,12 @@ impl Default for State {
             import_notice: None,
             import_busy: false,
             import_stopping: false,
+            channels: None,
+            channels_gateway: false,
+            channels_busy: false,
+            channels_status: None,
+            channel_form: None,
+            channel_scratch: TextEdit::new(""),
             version: None,
             version_busy: false,
             skills_open: false,
@@ -847,6 +884,108 @@ impl State {
 
     pub fn cancel_delete_archive(&mut self) {
         self.archive_confirm = None;
+    }
+
+    pub fn show_connections(&mut self) {
+        self.settings_tab = SettingsTab::Connections;
+        if self.channels.is_none() && !self.channels_busy {
+            self.refresh_channels();
+        }
+    }
+
+    pub fn refresh_channels(&mut self) {
+        if self.channels_busy {
+            return;
+        }
+        self.channels_busy = self.dispatch(Action::LoadChannels);
+    }
+
+    fn channel_row(&self, name: &str) -> Option<&ChannelRow> {
+        self.channels
+            .as_ref()?
+            .iter()
+            .find(|entry| entry.name == name)
+    }
+
+    pub fn toggle_channel(&mut self, name: &str) {
+        if self.channels_busy {
+            return;
+        }
+        let Some(row) = self.channel_row(name) else {
+            return;
+        };
+        if !row.enabled && !row.missing.is_empty() {
+            self.open_channel_form(name);
+            self.channels_status = Some("Fill the required fields, then connect.".into());
+            return;
+        }
+        let enabled = !row.enabled;
+        self.channels_status = Some(if enabled {
+            "Connecting channel...".into()
+        } else {
+            "Disconnecting channel...".into()
+        });
+        self.channels_busy = self.dispatch(Action::ToggleChannel {
+            name: name.to_owned(),
+            enabled,
+        });
+    }
+
+    pub fn open_channel_form(&mut self, name: &str) {
+        let Some(row) = self.channel_row(name) else {
+            return;
+        };
+        let edits = row
+            .fields
+            .iter()
+            .map(|field| ChannelEdit {
+                key: field.key.clone(),
+                label: field.label.clone(),
+                required: field.required,
+                secret: field.secret,
+                stored: field.set,
+                value: TextEdit::new(""),
+            })
+            .collect();
+        self.channel_form = Some((row.name.clone(), edits));
+        self.channels_status = None;
+    }
+
+    pub fn close_channel_form(&mut self) {
+        self.channel_form = None;
+    }
+
+    pub fn channel_field(&mut self, key: &str) -> &mut TextEdit {
+        if let Some((_, edits)) = self.channel_form.as_mut()
+            && let Some(edit) = edits.iter_mut().find(|edit| edit.key == key)
+        {
+            return &mut edit.value;
+        }
+        &mut self.channel_scratch
+    }
+
+    pub fn save_channel(&mut self) {
+        if self.channels_busy {
+            return;
+        }
+        let Some((name, edits)) = &self.channel_form else {
+            return;
+        };
+        if edits
+            .iter()
+            .any(|edit| edit.required && !edit.stored && edit.value.text.trim().is_empty())
+        {
+            self.channels_status = Some("Fill every required field.".into());
+            return;
+        }
+        let fields = edits
+            .iter()
+            .filter(|edit| !edit.value.text.trim().is_empty())
+            .map(|edit| (edit.key.clone(), edit.value.text.trim().to_owned()))
+            .collect();
+        let name = name.clone();
+        self.channels_status = Some("Saving channel...".into());
+        self.channels_busy = self.dispatch(Action::SaveChannel { name, fields });
     }
 
     pub fn show_import_export(&mut self) {
@@ -1487,6 +1626,7 @@ impl State {
                 self.export_busy = false;
                 self.import_busy = false;
                 self.import_stopping = false;
+                self.channels_busy = false;
                 self.version_busy = false;
                 self.skills_busy = false;
                 self.workspace_busy = false;
@@ -1628,6 +1768,31 @@ impl State {
                     format!("Import did not start: {detail}")
                 });
                 self.import_busy = false;
+            }
+            Update::Channels {
+                rows,
+                gateway_running,
+            } => {
+                self.channels = Some(rows);
+                self.channels_gateway = gateway_running;
+                self.channels_busy = false;
+                let form_exists = self.channel_form.as_ref().is_some_and(|(name, _)| {
+                    self.channels
+                        .as_ref()
+                        .is_some_and(|rows| rows.iter().any(|row| &row.name == name))
+                });
+                if !form_exists {
+                    self.channel_form = None;
+                }
+            }
+            Update::ChannelStatus(message) => {
+                self.channels_status = Some(message);
+                self.channels_busy = false;
+            }
+            Update::ChannelSaved(message) => {
+                self.channel_form = None;
+                self.channels_status = Some(message);
+                self.channels_busy = false;
             }
             Update::ImportStopped { stopped } => {
                 self.import_notice = Some(if stopped {
