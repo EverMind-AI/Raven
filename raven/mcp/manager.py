@@ -894,16 +894,20 @@ class MCPConnectionManager:
         an awaiter that can stop it: one whose sync was cancelled (``asyncio.wait``
         does not cancel what it waits on), and one deliberately detached at the
         browser-authorization step -- right while the process lives, a leak once
-        it is stopping.
+        it is stopping. Automatic reconnect tasks in ``_reconnects`` are reaped
+        here too: their callers await them through ``asyncio.shield``, so a
+        cancelled waiter leaves the reconnect running.
 
         Both levels, because neither set covers the other. ``_attempt_tasks``
         holds only what ``apply_config`` started: ``connect()`` -- the explicit
         retry behind ``plug.auth`` and the installs -- awaits ``_run_connect``
         inline, so there is no attempt task to hold and its shielded handshake is
         the only handle anyone has on it. Going the other way, cancelling an
-        attempt does reach the handshake inside it (``_handshake_watchdog`` takes
-        its shielded task down when its own caller is cancelled), so for an
-        ``apply_config`` attempt the second pass finds nothing.
+        attempt does reach the handshake inside it: ``_run_connect`` closes its
+        owned stack on the way out, and the stack's ``signal_close()`` cancels
+        the owner task while the handshake is unfinished (``_handshake_watchdog``
+        only awaits the ``ready`` future), so for an ``apply_config`` attempt the
+        second pass finds nothing.
 
         Re-read rather than snapshotted, because a connect can be started while
         this is awaiting the last batch -- a reload or an install landing on a
