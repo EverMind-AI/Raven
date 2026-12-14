@@ -181,6 +181,12 @@ class LazyProvider(LLMProvider):
         """
         return model if self._provider is None else self._provider.wire_model_id(model)
 
+    def reasoning_destination(self, model: str | None = None) -> "LLMProvider | None":
+        """Forwarded once built, like ``wire_model_id``: the inner wire decides replay."""
+        if self._provider is None:
+            return None
+        return self._provider.reasoning_destination(model)
+
     def wire_route(self, model: str) -> "tuple[str, Any | None] | None":
         """See ``LLMProvider.wire_route``.
 

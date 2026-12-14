@@ -36,6 +36,7 @@ from raven.providers.first_byte import (
     httpx_timeout,
     stream_first_byte_budget,
 )
+from raven.providers.replay import responses_reasoning_items
 from raven.providers.responses_stream import _ResponsesStreamState
 from raven.providers.tool_calls import convert_context_for_model
 from raven.providers.usage import responses_usage
@@ -62,6 +63,9 @@ def _convert_tool_choice(
 
 class OpenAICodexProvider(LLMProvider):
     """Use Codex OAuth to call the Responses API."""
+
+    api_protocol = "responses"
+    default_api_base = DEFAULT_CODEX_URL
 
     def __init__(self, default_model: str):
         super().__init__(api_key=None, api_base=None)
@@ -253,9 +257,10 @@ def _convert_messages(
 
     A stored assistant row's ``thinking_blocks`` may hold Responses reasoning
     items. Only the ones this destination minted go back -- a vendor's encrypted
-    content is not another vendor's to verify -- so the row records its origin
-    under ``_raven_provider`` and the mark is stripped before sending. An
-    Anthropic thought block is not a Responses item and never rides this list.
+    content is not another endpoint's to verify -- so the row records its
+    destination identity under ``_raven_provider`` and the mark is stripped
+    before sending. An Anthropic thought block is not a Responses item and
+    never rides this list.
     """
     system_prompt = ""
     input_items: list[dict[str, Any]] = []
@@ -274,14 +279,7 @@ def _convert_messages(
             continue
 
         if role == "assistant":
-            for block in msg.get("thinking_blocks") or []:
-                if (
-                    isinstance(block, dict)
-                    and block.get("type") == "reasoning"
-                    and reasoning_provider is not None
-                    and block.get("_raven_provider") == reasoning_provider
-                ):
-                    input_items.append({key: value for key, value in block.items() if key != "_raven_provider"})
+            input_items.extend(responses_reasoning_items(msg, reasoning_provider))
             # Handle text first.
             if isinstance(content, str) and content:
                 input_items.append(

@@ -596,6 +596,53 @@ def test_the_provider_resolves_the_carrier_the_way_the_request_does() -> None:
     assert parts[REASONING] == estimate_prompt_tokens([{"role": "assistant", "thinking_blocks": [signed]}])
 
 
+def test_a_responses_destination_measures_the_complete_reasoning_items_it_replays() -> None:
+    """A Responses destination sends its tagged reasoning items, encrypted
+    content included; the Reasoning row charges exactly what the body carries."""
+    from raven.providers.openai_responses_provider import OpenAIResponsesProvider
+    from raven.providers.replay import responses_destination_identity
+
+    model = "deepseek/deepseek-flash"
+    provider = OpenAIResponsesProvider(
+        api_key="k",
+        api_base="https://api.deepseek.com",
+        default_model=model,
+        provider_name="deepseek",
+    )
+    encrypted = "e" * 4000
+    item = {
+        "type": "reasoning",
+        "id": "rs_1",
+        "status": "completed",
+        "content": [{"type": "reasoning_text", "text": REASONING_TEXT}],
+        "summary": [],
+        "encrypted_content": encrypted,
+    }
+    row = {
+        "role": "assistant",
+        "content": "ok",
+        "reasoning_content": "short text",
+        "thinking_blocks": [{**item, "_raven_provider": responses_destination_identity(provider, model)}],
+    }
+    messages = [{"role": "user", "content": "continue"}, row, {"role": "user", "content": "thanks"}]
+
+    _, body, _ = provider._build_request(
+        messages=messages,
+        tools=None,
+        stored_model=model,
+        max_tokens=None,
+        temperature=0.7,
+        reasoning_effort=None,
+        tool_choice=None,
+    )
+    serialized = [entry for entry in body["input"] if entry.get("type") == "reasoning"]
+    assert serialized == [item]
+    assert serialized[0]["encrypted_content"] == encrypted
+    parts = measure_parts(messages, provider=provider, model=model)
+    assert parts[REASONING] == estimate_prompt_tokens([{"role": "assistant", "thinking_blocks": serialized}])
+    assert parts[REASONING] > estimate_prompt_tokens([{"role": "assistant", "reasoning_content": "short text"}])
+
+
 @pytest.mark.parametrize("blank", ["", "   ", None], ids=["empty", "whitespace", "absent"])
 def test_a_blank_reasoning_counts_nothing(blank) -> None:
     """A model with nothing to think about gets no reasoning row: a charged

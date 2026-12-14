@@ -104,6 +104,10 @@ class PerModelProvider(LLMProvider):
         one whose wire decides the id -- the same routing that ``chat`` uses."""
         return self._pick(model).wire_model_id(model)
 
+    def reasoning_destination(self, model: str | None = None) -> "LLMProvider | None":
+        """Asked of whichever endpoint would serve this model, like ``wire_model_id``."""
+        return self._pick(model).reasoning_destination(model)
+
     def wire_route(self, model: str) -> "tuple[str, Any | None] | None":
         """See ``LLMProvider.wire_route``: the picked endpoint is the one that knows.
 

@@ -399,6 +399,16 @@ class LLMProvider(ABC):
         """
         return model
 
+    def reasoning_destination(self, model: str | None = None) -> "LLMProvider | None":
+        """The concrete adapter whose wire carries this request's reasoning.
+
+        Wrappers answer the adapter they would send through, so a measurement
+        of the replay projection asks the same wire the sender used. ``None``
+        when that adapter is not known yet, such as a lazy wrapper before its
+        first build.
+        """
+        return self
+
     def wire_route(self, model: str) -> tuple[str, Any | None] | None:
         """The id and the gateway this provider's request goes out under.
 

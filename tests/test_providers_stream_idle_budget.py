@@ -44,18 +44,28 @@ class _Client:
         return _StreamContext()
 
 
+class _State:
+    """Stand-in for the Responses stream state ``chat`` reads the reply from."""
+
+    def result(self):
+        return "ok", [], "stop"
+
+    def reasoning_result(self):
+        return "", []
+
+
 @pytest.mark.asyncio
 async def test_the_responses_sse_watchdog_runs_on_the_stream_idle_budget(monkeypatch):
     from raven.providers import openai_responses_provider as mod
 
     seen: list[float] = []
 
-    async def fake_consume(response, timeout, **kwargs):
+    async def fake_consume_state(response, timeout, **kwargs):
         seen.append(timeout)
-        return "ok", [], "stop"
+        return _State()
 
     monkeypatch.setattr(mod.httpx, "AsyncClient", _Client)
-    monkeypatch.setattr(mod, "_consume_sse", fake_consume)
+    monkeypatch.setattr(mod, "_consume_sse_state", fake_consume_state)
     provider = mod.OpenAIResponsesProvider(api_key="k", default_model="gpt-5")
     provider.generation = GenerationSettings(timeout=600, stream_idle_timeout=7)
 
@@ -94,9 +104,9 @@ async def test_a_generation_from_before_the_field_falls_back_to_the_call_budget(
 
     seen: list[float] = []
 
-    async def fake_consume(response, timeout, **kwargs):
+    async def fake_consume_state(response, timeout, **kwargs):
         seen.append(timeout)
-        return "ok", [], "stop"
+        return _State()
 
     class _OldSettings:
         timeout = 42
@@ -105,7 +115,7 @@ async def test_a_generation_from_before_the_field_falls_back_to_the_call_budget(
         reasoning_effort = None
 
     monkeypatch.setattr(mod.httpx, "AsyncClient", _Client)
-    monkeypatch.setattr(mod, "_consume_sse", fake_consume)
+    monkeypatch.setattr(mod, "_consume_sse_state", fake_consume_state)
     provider = mod.OpenAIResponsesProvider(api_key="k", default_model="gpt-5")
     provider.generation = _OldSettings()
 

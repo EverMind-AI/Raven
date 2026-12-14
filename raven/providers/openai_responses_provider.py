@@ -30,6 +30,7 @@ from raven.providers.openai_codex_provider import (
     _convert_tools,
     _iter_sse,
 )
+from raven.providers.replay import responses_destination_identity, tag_responses_reasoning
 from raven.providers.responses_stream import _ResponsesStreamState
 from raven.providers.usage import responses_usage
 
@@ -58,6 +59,7 @@ class OpenAIResponsesProvider(LLMProvider):
     """Call an OpenAI-compatible Responses endpoint and consume its SSE body."""
 
     api_protocol = "responses"
+    default_api_base = _DEFAULT_BASE
 
     def __init__(
         self,
@@ -126,7 +128,7 @@ class OpenAIResponsesProvider(LLMProvider):
         instructions, input_items = _convert_messages(
             messages,
             openai_item_ids=openai_item_ids,
-            reasoning_provider=self._provider_name,
+            reasoning_provider=responses_destination_identity(self, stored_model),
         )
         body: dict[str, Any] = {
             "model": wire_model,
@@ -272,7 +274,7 @@ class OpenAIResponsesProvider(LLMProvider):
                 finish_reason=finish_reason,
                 usage=responses_usage(raw_usage),
                 reasoning_content=reasoning or None,
-                thinking_blocks=_marked(items, self._provider_name) or None,
+                thinking_blocks=_marked(items, self, stored_model) or None,
             )
         except Exception as exc:
             classification, message = self._failure(exc, relaxed=relaxed)
@@ -380,7 +382,7 @@ class OpenAIResponsesProvider(LLMProvider):
                 # the text. A streamed thought is already in the accumulator and
                 # must not be counted twice.
                 reasoning_content=None if reasoning_emitted else (reasoning_text or None),
-                thinking_blocks=_marked(reasoning_items, self._provider_name) or None,
+                thinking_blocks=_marked(reasoning_items, self, stored_model) or None,
                 tool_call_delta=_tool_call_fragments(tool_calls) if tool_calls else None,
                 usage=responses_usage(raw_usage) or None,
                 finish_reason=finish_reason,
@@ -395,14 +397,15 @@ class OpenAIResponsesProvider(LLMProvider):
             )
 
 
-def _marked(items: list[dict[str, Any]], provider: str) -> list[dict[str, Any]]:
-    """Tag reasoning items with the destination that minted them.
+def _marked(items: list[dict[str, Any]], provider: Any, model: str) -> list[dict[str, Any]]:
+    """Tag reasoning items with the destination identity that minted them.
 
-    The encrypted content is that vendor's to verify, not another Responses
-    backend's, so the stored row records where it came from. The tag is stripped
-    when the item is sent (``_convert_messages`` keeps only a matching origin).
+    The encrypted content is that vendor's and endpoint's to verify, not another
+    Responses backend's, so the stored row records the route identity it came
+    from. The tag is stripped when the item is sent (``_convert_messages``
+    keeps only a matching destination).
     """
-    return [{**item, "_raven_provider": provider} for item in items if isinstance(item, dict)]
+    return tag_responses_reasoning(items, responses_destination_identity(provider, model))
 
 
 def _tool_call_fragments(tool_calls: list[ToolCallRequest]) -> dict[str, Any]:

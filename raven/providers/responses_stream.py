@@ -48,13 +48,17 @@ class _ResponsesStreamState:
         self.content = ""
         self.refusal = ""
         # DeepSeek and other raw-reasoning routes stream ``reasoning_text``;
-        # OpenAI streams a summary instead. Raw wins when both somehow arrive.
+        # OpenAI streams a summary instead. Raw wins whichever arrives first,
+        # so a summary is held until the stream proves no raw thought follows.
         self.reasoning_text = ""
         self.reasoning_summary = ""
         self._raw_reasoning = False
+        self._summary_emitted = False
         # The complete items, not only their text: a replayed request hands the
         # backend back the object it minted, encrypted content included.
         self.reasoning_items: list[dict[str, Any]] = []
+        self._reasoning_output_slots: dict[Any, int] = {}
+        self._pending_unkeyed_reasoning: int | None = None
         self.tool_calls: list[ToolCallRequest] = []
         self._tool_call_buffers: dict[str, dict[str, Any]] = {}
         # What a stream that closes without a terminal event keeps: nothing here
@@ -78,7 +82,7 @@ class _ResponsesStreamState:
                         "arguments": item.get("arguments") or "",
                     }
             elif item.get("type") == "reasoning":
-                self._remember_reasoning(item)
+                self._remember_reasoning(item, event.get("output_index"), done=False)
         elif event_type == "response.output_text.delta":
             delta = event.get("delta") or ""
             self.content += delta
@@ -86,14 +90,15 @@ class _ResponsesStreamState:
         elif event_type == "response.reasoning_text.delta":
             delta = event.get("delta") or ""
             self.reasoning_text += delta
-            self._raw_reasoning = True
+            if delta:
+                self._raw_reasoning = True
             return None, None, delta or None
         elif event_type == "response.reasoning_summary_text.delta":
             delta = event.get("delta") or ""
             self.reasoning_summary += delta
-            # A route that streams its raw thought already shows it; the summary
-            # is the same thought in another shape, not a second one.
-            return None, None, None if self._raw_reasoning else (delta or None)
+            # Held until the stream closes: a raw thought may still follow, and
+            # the two shapes are never concatenated.
+            return None, None, None
         elif event_type == "response.refusal.delta":
             delta = event.get("delta") or ""
             self.refusal += delta
@@ -112,7 +117,7 @@ class _ResponsesStreamState:
         elif event_type == "response.output_item.done":
             item = event.get("item") or {}
             if item.get("type") == "reasoning":
-                self._remember_reasoning(item)
+                self._remember_reasoning(item, event.get("output_index"), done=True)
             elif item.get("type") == "function_call":
                 call_id = item.get("call_id")
                 if call_id:
@@ -142,10 +147,12 @@ class _ResponsesStreamState:
         elif event_type in {"response.completed", "response.done"}:
             status = (event.get("response") or {}).get("status")
             self.finish_reason = _map_finish_reason(status)
+            return None, None, self._take_summary_reasoning()
         elif event_type == "response.incomplete":
             details = (event.get("response") or {}).get("incomplete_details")
             reason = details.get("reason") if isinstance(details, dict) else None
             self.finish_reason = _INCOMPLETE_REASONS.get(reason, "unknown")
+            return None, None, self._take_summary_reasoning()
         elif event_type in {"error", "response.failed"}:
             # The code is the retry signal: classify_error buckets by message
             # substring, and "server_is_overloaded" is what turns a dead-end
@@ -176,30 +183,50 @@ class _ResponsesStreamState:
 
         A delta is the thought as it arrived; an item's own text is the fallback
         for a route that only sends the finished object. Raw reasoning wins over
-        a summary when a route streams both, and they are never concatenated:
-        they are two shapes of the same thought.
+        a summary whichever order they arrive in, and they are never
+        concatenated: the summary is held until the stream closes without raw
+        reasoning and discarded when raw reasoning appears.
         """
         text = self.reasoning_text or self.reasoning_summary
         if not text:
             text = _item_reasoning_text(self.reasoning_items)
         return text, self.reasoning_items
 
-    def _remember_reasoning(self, item: dict[str, Any]) -> None:
+    def _take_summary_reasoning(self) -> str | None:
+        """The summary held for a route that sent no raw reasoning, once."""
+        if self._raw_reasoning or self._summary_emitted or not self.reasoning_summary:
+            return None
+        self._summary_emitted = True
+        return self.reasoning_summary
+
+    def _remember_reasoning(
+        self, item: dict[str, Any], output_index: Any = None, *, done: bool = False
+    ) -> None:
         """Keep one reasoning item, the finished form replacing the opening one."""
         item_id = item.get("id")
+        index: int | None = None
         if item_id:
-            for index, existing in enumerate(self.reasoning_items):
+            for existing_index, existing in enumerate(self.reasoning_items):
                 if existing.get("id") == item_id:
-                    self.reasoning_items[index] = item
-                    return
-            self.reasoning_items.append(item)
-            return
-        # A route that mints no id sends the opening and finished forms without
-        # a key to match them by; the finished one is the later of the two.
-        if self.reasoning_items and self.reasoning_items[-1].get("type") == "reasoning":
-            self.reasoning_items[-1] = item
-        else:
-            self.reasoning_items.append(item)
+                    index = existing_index
+                    break
+        if index is None and output_index is not None:
+            index = self._reasoning_output_slots.get(output_index)
+        if index is None:
+            if done and self._pending_unkeyed_reasoning is not None:
+                index = self._pending_unkeyed_reasoning
+                self._pending_unkeyed_reasoning = None
+            else:
+                index = len(self.reasoning_items)
+                self.reasoning_items.append(item)
+                if not done and not item_id and output_index is None:
+                    self._pending_unkeyed_reasoning = index
+                if output_index is not None:
+                    self._reasoning_output_slots[output_index] = index
+                return
+        self.reasoning_items[index] = item
+        if output_index is not None:
+            self._reasoning_output_slots[output_index] = index
 
 
 def _item_reasoning_text(items: list[dict[str, Any]]) -> str:

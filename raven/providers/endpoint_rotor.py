@@ -356,6 +356,11 @@ class EndpointRotorProvider(LLMProvider):
         endpoint under one rotor shares it."""
         return self._inners[0].wire_model_id(model)
 
+    def reasoning_destination(self, model: str | None = None) -> "LLMProvider | None":
+        """The endpoint the next request starts on, read without advancing the rotation."""
+        start = self._state.index if self.strategy == "round_robin" else 0
+        return self._inners[self._order_from(start)[0]].reasoning_destination(model)
+
     def wire_route(self, model: str) -> "tuple[str, Any | None] | None":
         """The route every endpoint agrees on, or ``None`` when they differ.
 
