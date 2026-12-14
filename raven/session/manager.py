@@ -814,7 +814,8 @@ def _read_session_stream(path: Path, stream: Any, key: str) -> Session:
 
         # Metadata records are appended per save; last one wins.
         if data.get("_type") == "metadata":
-            metadata = data.get("metadata", {})
+            meta = data.get("metadata")
+            metadata = meta if isinstance(meta, dict) else {}
             created_at = datetime.fromisoformat(data["created_at"]) if data.get("created_at") else None
             updated_at = data.get("updated_at")
             last_consolidated = data.get("last_consolidated", 0)
@@ -1364,7 +1365,7 @@ class SessionManager:
             sliced = view.messages[-limit:]
             return TailView(sliced, view.metadata, view.total, stamp, view.key, oldest=max(0, view.total - len(sliced)))
         view = read_session_tail(path, limit)
-        if view is not None:
+        if view is not None and limit > 0:
             self._keep_tail(key, limit, view, epoch)
         return view
 

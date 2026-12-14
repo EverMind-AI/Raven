@@ -270,6 +270,38 @@ def test_non_dict_metadata_reads_as_empty_in_peek_and_tail(tmp_path):
         assert m.peek_metadata(key) == {}
 
 
+def test_non_dict_metadata_exact_fallback_reads_as_empty(tmp_path):
+    for name, bad in (("str", "bad"), ("int", 7)):
+        p = tmp_path / f"{name}.jsonl"
+        meta = {
+            "_type": "metadata",
+            "key": f"tui:{name}",
+            "created_at": "2026-01-01T00:00:00",
+            "updated_at": "2026-01-01T00:00:00",
+            "metadata": bad,
+            "last_consolidated": 0,
+        }
+        lines = [
+            json.dumps(meta),
+            json.dumps({"role": "user", "content": "m0"}),
+            json.dumps(
+                {
+                    "role": "assistant",
+                    "content": "call",
+                    "tool_calls": [{"id": "tc1", "type": "function", "function": {"name": "ls", "arguments": "{}"}}],
+                }
+            ),
+            json.dumps({"role": "tool", "tool_call_id": "tc1", "name": "ls", "content": "ok"}),
+            json.dumps({"role": "user", "content": "m1"}),
+            json.dumps({"role": "assistant", "content": "m2"}),
+        ]
+        p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        tail = read_session_tail(p, 2)
+        assert tail is not None and tail.metadata == {}
+        assert tail.total == 5 and tail.oldest == 3
+        assert [m["content"] for m in tail.messages] == ["m1", "m2"]
+
+
 def test_peek_tail_cached_hit_returns_empty_for_non_positive_limit(tmp_path):
     m = SessionManager(tmp_path)
     p = m.session_path("tui:a")
@@ -283,6 +315,25 @@ def test_peek_tail_cached_hit_returns_empty_for_non_positive_limit(tmp_path):
         assert cached.messages == []
         assert cached.total == 5 and cached.oldest == 5 and cached.oldest_index == 5
         assert cached.metadata["title"] == "T"
+
+
+def test_peek_tail_cold_non_positive_limit_skips_warm_cache(tmp_path):
+    m = SessionManager(tmp_path)
+    _write(m.session_path("tui:a"), 5)
+    _write(m.session_path("tui:b"), 4, key="tui:b")
+    m.configure_resume_cache(1, 3)
+    first = m.peek_tail("tui:a", 3)
+    assert first is not None and first.total == 5
+    assert list(m._tails) == ["tui:a"]
+    for limit in (0, -1):
+        view = m.peek_tail("tui:b", limit)
+        assert view is not None and view.messages == []
+        assert view.total == 4 and view.oldest == 4 and view.oldest_index == 4
+        assert view.metadata["title"] == "T"
+        assert list(m._tails) == ["tui:a"]
+    positive = m.peek_tail("tui:b", 2)
+    assert positive is not None and positive.total == 4 and len(positive.messages) == 2
+    assert "tui:b" in m._tails
 
 
 def test_warm_up_keys_by_the_stored_session_key(tmp_path):
