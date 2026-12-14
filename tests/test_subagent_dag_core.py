@@ -1142,9 +1142,10 @@ async def _replannable_tool(
 
     async def _b_completed() -> dict:
         while True:
-            read = await read_run_reconciled(tool, run_id, None, live_runs=_live_runs)
-            if any(entry["node"] == "b" and entry["status"] == "completed" for entry in read["files"]):
-                return read
+            if "b" not in tool._run_contexts[run_id].state.active_attempts:
+                read = await read_run_reconciled(tool, run_id, None, live_runs=_live_runs)
+                if any(entry["node"] == "b" and entry["status"] == "completed" for entry in read["files"]):
+                    return read
             await asyncio.sleep(0.01)
 
     live = await asyncio.wait_for(_b_completed(), timeout=10)

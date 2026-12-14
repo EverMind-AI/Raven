@@ -477,6 +477,44 @@ class InstanceRegistry:
 
         await self._run_write(_apply)
 
+    async def cancel_spawn_entry(
+        self,
+        session_key: str,
+        agent: str,
+        handle: str,
+        *,
+        expected: dict[str, Any],
+    ) -> None:
+        """Close a pending or running spawn entry as cancelled while it is still ``expected``.
+
+        The live-status check and the write are one registry transaction: another
+        writer that changed the row after the caller read it owns the row, so a
+        mismatch raises ``RegistryConflictError`` and the newer row is kept.
+        """
+        agent = canonical_agent_name(agent)
+        key = (session_key, agent, handle)
+
+        def _apply() -> None:
+            records = self._load()
+            current = records.get(key)
+            if current is None or current != expected or current.get("status") not in ("pending", "running"):
+                raise RegistryConflictError("registry spawn entry changed during cancellation")
+            now = int(time.time() * 1000)
+            records[key] = {
+                "kind": current.get("kind") or "cli",
+                "sessionKey": session_key,
+                "agent": agent,
+                "handle": handle,
+                "status": "cancelled",
+                "agentId": current.get("agentId"),
+                "createdAtMs": current.get("createdAtMs", now),
+                "updatedAtMs": now,
+                **_dag_origin(current),
+            }
+            self._commit()
+
+        await self._run_write(_apply)
+
     async def upsert_spawn(
         self,
         session_key: str,

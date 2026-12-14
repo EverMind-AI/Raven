@@ -265,6 +265,38 @@ async def _settle_cancelled_spawn_status(
     return "failed"
 
 
+async def _close_cancelled_spawn_status(
+    session_key: str | None,
+    agent: str,
+    handle: str,
+    expected: dict[str, Any] | None,
+) -> bool:
+    """Write ``cancelled`` only while the spawn row is still ``expected``.
+
+    One registry transaction performs the compare-and-swap; a newer row another
+    writer left is kept, and a conflict is not retried. The caller holds the
+    handle lock across this call.
+    """
+    if not session_key or expected is None:
+        return False
+    try:
+        with bounded_write_lock(_REGISTRY_WRITE_TIMEOUT_S):
+            await asyncio.wait_for(
+                get_registry().cancel_spawn_entry(session_key, agent, handle, expected=expected),
+                timeout=_REGISTRY_WRITE_TIMEOUT_S,
+            )
+        return True
+    except RegistryConflictError:
+        return False
+    except Exception:  # noqa: BLE001 - a status row must never fail a spawn
+        logger.opt(exception=True).warning(
+            "Subagent instance registry write failed for {}/{!r} (status=cancelled)",
+            agent,
+            handle,
+        )
+        return False
+
+
 def _mark_outcome(outcome: str) -> None:
     """Record how this run ended on its ``subagent.run`` span.
 
@@ -2036,6 +2068,7 @@ class SubagentManager:
         # the same question.
         cancelled = False
         skip_cancelled_row = False
+        owned_entry: dict[str, Any] | None = None
         left = False
         # Whether the outcome reached the conversation: only an announce the
         # draining scheduler refused says no -- of a reply, or of a failure
@@ -2107,8 +2140,9 @@ class SubagentManager:
                             # Only a pending row this spawn owns may close as
                             # cancelled; a resumed or rewritten row, a missing
                             # one, or an unreadable one is left as it is.
-                            if entry is None or entry.get("status") != "pending":
-                                skip_cancelled_row = True
+                            skip_cancelled_row = True
+                            if entry is not None and entry.get("status") == "pending":
+                                await _close_cancelled_spawn_status(session_key, agent, handle, entry)
                             raise
                     else:
                         prior_entry = None
@@ -2126,8 +2160,13 @@ class SubagentManager:
                         # A pending row this spawn wrote must close as cancelled;
                         # restoring it would leave it reading as interrupted.
                         prior_pending = prior_entry is not None and prior_entry.get("status") == "pending"
-                        skip_cancelled_row = settled == "conflict" or (settled == "restored" and not prior_pending)
+                        skip_cancelled_row = True
+                        if settled == "restored" and prior_pending:
+                            await _close_cancelled_spawn_status(session_key, agent, handle, prior_entry)
+                        elif settled == "failed" and prior_pending:
+                            await _close_cancelled_spawn_status(session_key, agent, handle, after_entry)
                         raise
+                    owned_entry = after_receipt[0] if after_receipt else prior_entry
                     self._emit_status(
                         origin, task_id, task_summary, "running", call_id=call_id, started_at=int(time.time() * 1000)
                     )
@@ -2152,38 +2191,44 @@ class SubagentManager:
                             call_id=call_id,
                         )
 
-                    with (
-                        activity.watching_instance(did, (session_key or "", agent or "", handle)),
-                        controlling(did, control, interval=self.long_run_notice_seconds, announce=notify_long_run),
-                    ):
-                        final_result = await backend.run(
-                            task,
-                            task_id=task_id,
-                            workspace=effective_workspace,
-                            executor=executor,
-                            session_key=session_key,
-                            instance=origin.get("instance"),
-                            provider=provider,
-                            model=model,
-                            mode=self.resolve_mode(session_key, agent, origin.get("instance")),
-                            **optional_keyword(
-                                backend,
-                                "session_model",
-                                self.session_model_for(session_key, agent, origin.get("instance")),
-                            ),
-                            **optional_keyword(
-                                backend,
-                                "session_effort",
-                                self.session_effort_for(session_key, agent, origin.get("instance")),
-                            ),
-                            **optional_keyword(backend, "authored_task", origin.get("authored_task")),
-                            **({"mcp_grant": mcp_grant} if mcp_grant is not None else {}),
-                            # The reply is announced here, below: a backend that
-                            # ran it on a machine leaves the run's record until
-                            # then, rather than removing it as it returns.
-                            **optional_keyword(backend, "reported_by_caller", True),
-                            **state_kwargs,
-                        )
+                    try:
+                        with (
+                            activity.watching_instance(did, (session_key or "", agent or "", handle)),
+                            controlling(did, control, interval=self.long_run_notice_seconds, announce=notify_long_run),
+                        ):
+                            final_result = await backend.run(
+                                task,
+                                task_id=task_id,
+                                workspace=effective_workspace,
+                                executor=executor,
+                                session_key=session_key,
+                                instance=origin.get("instance"),
+                                provider=provider,
+                                model=model,
+                                mode=self.resolve_mode(session_key, agent, origin.get("instance")),
+                                **optional_keyword(
+                                    backend,
+                                    "session_model",
+                                    self.session_model_for(session_key, agent, origin.get("instance")),
+                                ),
+                                **optional_keyword(
+                                    backend,
+                                    "session_effort",
+                                    self.session_effort_for(session_key, agent, origin.get("instance")),
+                                ),
+                                **optional_keyword(backend, "authored_task", origin.get("authored_task")),
+                                **({"mcp_grant": mcp_grant} if mcp_grant is not None else {}),
+                                # The reply is announced here, below: a backend that
+                                # ran it on a machine leaves the run's record until
+                                # then, rather than removing it as it returns.
+                                **optional_keyword(backend, "reported_by_caller", True),
+                                **state_kwargs,
+                            )
+                    except asyncio.CancelledError:
+                        if not remote_runs.was_left(task_id):
+                            skip_cancelled_row = True
+                            await _close_cancelled_spawn_status(session_key, agent, handle, owned_entry)
+                        raise
                 if (failure := llm_error_reply(final_result)) is not None:
                     # A child engine ends its turn normally on a failed model
                     # call and hands the error text back as its reply. Written
@@ -2226,8 +2271,9 @@ class SubagentManager:
                         "Subagent [{}] stays running on its machine; picked up when this computer starts again", task_id
                     )
                     raise
-                if not skip_cancelled_row:
-                    await _write_spawn_status(session_key, agent, handle, "cancelled")
+                if not skip_cancelled_row and session_key and owned_entry is not None:
+                    async with hold_handle(session_key, agent, handle):
+                        await _close_cancelled_spawn_status(session_key, agent, handle, owned_entry)
                 self._emit_status(
                     origin, task_id, task_summary, "cancelled", call_id=call_id, ended_at=int(time.time() * 1000)
                 )

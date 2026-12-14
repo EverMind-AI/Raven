@@ -11,6 +11,7 @@ import asyncio
 import json
 import threading
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -696,6 +697,58 @@ class TestMovingADagNodeRowToAnotherAgent:
         (moved,) = InstanceRegistry(path).list_instances("s1")
         assert (moved["agent"], moved["runId"], moved["nodeId"]) == ("beta", "r1", "fix")
         assert moved["attemptAgents"] == ["beta"]
+
+
+class TestRestoreDetectsAChangedRow:
+    @pytest.mark.asyncio
+    async def test_restore_spawn_entry_raises_conflict_and_keeps_a_newer_row(self, tmp_path: Path) -> None:
+        path = tmp_path / "reg.json"
+        registry = InstanceRegistry(path)
+        await registry.upsert_spawn("s1", "agent", "h1", "pending")
+        prior = registry.spawn_entry("s1", "agent", "h1")
+        assert prior is not None
+        receipt: list[dict[str, Any]] = []
+        await registry.upsert_spawn("s1", "agent", "h1", "running", receipt=receipt)
+        after = receipt[0]
+
+        other = InstanceRegistry(path)
+        await other.upsert_spawn("s1", "agent", "h1", "completed")
+        newer = other.spawn_entry("s1", "agent", "h1")
+        assert newer is not None and newer["status"] == "completed"
+
+        with pytest.raises(instances_mod.RegistryConflictError):
+            await registry.restore_spawn_entry("s1", "agent", "h1", prior, after=after)
+
+        assert InstanceRegistry(path).spawn_entry("s1", "agent", "h1") == newer
+
+    @pytest.mark.asyncio
+    async def test_restore_dag_node_move_raises_conflict_and_keeps_a_newer_row(self, tmp_path: Path) -> None:
+        path = tmp_path / "reg.json"
+        registry = InstanceRegistry(path)
+        await registry.upsert_dag_node("s1", "r1", "fix", "alpha", "exception")
+        receipt: list[instances_mod.MoveReceipt] = []
+        await registry.move_dag_node(
+            "s1",
+            run_id="r1",
+            node_id="fix",
+            old_agent="alpha",
+            new_agent="beta",
+            status="running",
+            instance=None,
+            instance_auto=False,
+            attempt_agents=["alpha", "beta"],
+            receipt=receipt,
+        )
+
+        other = InstanceRegistry(path)
+        await other.upsert_dag_node("s1", "r1", "fix", "beta", "completed")
+        newer = [row for row in other.list_instances("s1") if row.get("kind") == "dag-node"]
+        assert len(newer) == 1 and newer[0]["status"] == "completed"
+
+        with pytest.raises(instances_mod.RegistryConflictError):
+            await registry.restore_dag_node_move(receipt[0])
+
+        assert [row for row in InstanceRegistry(path).list_instances("s1") if row.get("kind") == "dag-node"] == newer
 
 
 class TestAttemptHistoryOnAStatusWrite:
