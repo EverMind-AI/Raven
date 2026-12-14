@@ -23,8 +23,9 @@ its own reasoning items, those tagged with the destination identity that minted
 them (provider name, normalized API base, gateway and wire model), and ignores
 the text beside them; the measurement charges the complete item fields that are
 serialized. The Codex adapter speaks the same Responses wire but deliberately
-neither stores nor replays reasoning items, so it is not a Responses replay
-destination here. Every other destination sends the text and drops the blocks.
+stores and replays no reasoning at all, so it projects to the no-reasoning
+carrier rather than the text one. Every other destination sends the text and
+drops the blocks.
 """
 
 from __future__ import annotations
@@ -38,6 +39,7 @@ from raven.providers.registry import find_by_model, normalize_provider_name
 TEXT = "reasoning_content"
 BLOCKS = "thinking_blocks"
 RESPONSES = "responses_reasoning_items"
+NO_REASONING = "none"
 
 #: The reasoning a row may carry, under either wire spelling.
 REASONING_KEYS = (TEXT, BLOCKS)
@@ -79,9 +81,9 @@ def is_responses_destination(provider: Any) -> bool:
     """Whether ``provider`` replays the Responses reasoning items it mints.
 
     ``OpenAICodexProvider`` also sends the Responses wire, but it deliberately
-    neither stores nor replays reasoning items, so it opts out and is not a
-    replay destination: classifying it as one would make window measurement
-    project items the Codex request never sends.
+    neither stores nor replays reasoning, so it opts out and projects to the
+    no-reasoning carrier: classifying it as a Responses or text destination
+    would charge a thought the Codex request never sends.
     """
     if getattr(provider, "replays_responses_reasoning", None) is not None:
         return bool(provider.replays_responses_reasoning)
@@ -89,6 +91,16 @@ def is_responses_destination(provider: Any) -> bool:
         getattr(provider, "api_protocol", None) == "responses"
         or normalize_provider_name(getattr(provider, "provider_name", None)) == "openai_codex"
     )
+
+
+def _replays_no_reasoning(provider: Any) -> bool:
+    """Whether ``provider`` sends no reasoning in later requests.
+
+    A Responses-wire adapter opts out with ``replays_responses_reasoning``
+    false: it keeps no reasoning items and the wire carries no
+    ``reasoning_content`` field, so neither shape is replayed or charged.
+    """
+    return getattr(provider, "replays_responses_reasoning", None) is False
 
 
 def responses_destination_identity(provider: Any, model: str | None = None) -> str:
@@ -148,7 +160,8 @@ def destination_for(provider: Any, model: str | None) -> ReplayDestination | Non
     its model string does not (a gateway prefix), and that is the spelling the
     sender itself resolves, so it is asked before the family is decided. A
     Responses destination is identified by ``is_responses_destination`` and
-    projects through the destination identity that minted its items.
+    projects through the destination identity that minted its items; an
+    adapter that replays no reasoning sends neither shape.
     """
     if provider is None and not model:
         return None
@@ -158,6 +171,8 @@ def destination_for(provider: Any, model: str | None) -> ReplayDestination | Non
     if not model:
         return None
     adapter = _replay_adapter(provider, model)
+    if adapter is not None and _replays_no_reasoning(adapter):
+        return ReplayDestination(NO_REASONING)
     if adapter is not None and is_responses_destination(adapter):
         return ReplayDestination(RESPONSES, responses_destination_identity(adapter, model))
     resolved = None
@@ -233,8 +248,11 @@ def replayed_reasoning(message: dict[str, Any], carrier: str | None, *, origin: 
     but never called -- and follows the row's own shape: the replayable blocks
     when it carries a block list, else the text. A Responses carrier replays
     only the items tagged for ``origin`` and keeps their complete fields. A
-    blank thought is no thought and contributes nothing under either carrier.
+    destination that replays no reasoning sends nothing under either spelling.
+    A blank thought is no thought and contributes nothing under either carrier.
     """
+    if carrier == NO_REASONING:
+        return {}
     if carrier == RESPONSES:
         replay = responses_reasoning_items(message, origin)
         return {BLOCKS: replay} if replay else {}

@@ -325,7 +325,7 @@ class OpenAIResponsesProvider(LLMProvider):
         relaxed = False
         emitted = False
         reasoning_emitted = False
-        state: _ResponsesStreamState | None = None
+        state = _ResponsesStreamState(raw_usage)
         try:
             async with (
                 call_timeout(gen.timeout),
@@ -352,7 +352,6 @@ class OpenAIResponsesProvider(LLMProvider):
                         # stream that stopped mid-answer, the first byte for one
                         # that never started.
                         idle_timeout = getattr(gen, "stream_idle_timeout", None) or gen.timeout
-                        state = _ResponsesStreamState(raw_usage)
                         async for event in _iter_sse(response, idle_timeout, stream_first_byte_budget(gen)):
                             text_delta, refusal_delta, reasoning_delta = state.feed(event)
                             if text_delta:
@@ -367,11 +366,8 @@ class OpenAIResponsesProvider(LLMProvider):
                                 reasoning_emitted = True
                                 yield ChatDelta(content=None, reasoning_content=reasoning_delta)
                         break
-            if state is not None:
-                content, tool_calls, finish_reason = state.result()
-                reasoning_text, reasoning_items = state.reasoning_result()
-            else:
-                content, tool_calls, finish_reason, reasoning_text, reasoning_items = "", [], "unknown", "", []
+            content, tool_calls, finish_reason = state.result()
+            reasoning_text, reasoning_items = state.reasoning_result()
             # A body that named its words only on a terminal event still answers
             # once: nothing has been shown yet, so it rides the terminal delta.
             if content and not emitted:

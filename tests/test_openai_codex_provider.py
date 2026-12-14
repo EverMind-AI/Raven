@@ -1022,7 +1022,7 @@ def test_convert_messages_leaves_anthropic_thinking_blocks_out():
 def test_codex_is_not_a_responses_replay_destination():
     from raven.agent.window.parts import REASONING, measure_parts
     from raven.providers.replay import (
-        TEXT,
+        NO_REASONING,
         destination_for,
         is_responses_destination,
         responses_destination_identity,
@@ -1034,9 +1034,24 @@ def test_codex_is_not_a_responses_replay_destination():
 
     assert provider.api_protocol == "responses"
     assert not is_responses_destination(provider)
-    assert destination is not None and destination.carrier == TEXT
+    assert destination is not None and destination.carrier == NO_REASONING
     item = {**_reasoning_item(), "_raven_provider": responses_destination_identity(provider, model)}
     messages = [{"role": "assistant", "content": "42", "thinking_blocks": [item]}]
+    assert measure_parts(messages, provider=provider, model=model)[REASONING] == 0
+
+
+def test_codex_measure_parts_does_not_charge_reasoning_content():
+    from raven.agent.window.parts import REASONING, measure_parts
+    from raven.providers.replay import NO_REASONING, carrier_for
+
+    provider = OpenAICodexProvider(default_model="openai-codex/gpt-5")
+    model = provider.get_default_model()
+    messages = [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "42", "reasoning_content": "a private thought Codex never resends"},
+    ]
+
+    assert carrier_for(provider, model) == NO_REASONING
     assert measure_parts(messages, provider=provider, model=model)[REASONING] == 0
 
 

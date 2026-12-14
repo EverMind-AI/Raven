@@ -567,3 +567,74 @@ async def test_chat_returns_the_reasoning_text_and_the_items(monkeypatch):
     assert response.reasoning_content == "Thinking"
     origin = responses_destination_identity(provider, "deepseek/deepseek-flash")
     assert response.thinking_blocks == [{**item, "_raven_provider": origin}]
+
+
+@pytest.mark.asyncio
+async def test_unkeyed_reasoning_item_opening_pairs_with_its_finished_form(monkeypatch):
+    first = {
+        "type": "reasoning",
+        "status": "completed",
+        "content": [{"type": "reasoning_text", "text": "one"}],
+        "summary": [],
+        "encrypted_content": "enc-1",
+    }
+    opened = {**first, "status": "in_progress", "content": []}
+    events = [
+        {"type": "response.output_item.added", "item": opened},
+        {"type": "response.output_item.done", "item": first},
+        {"type": "response.completed", "response": {"status": "completed"}},
+    ]
+    monkeypatch.setattr(mod.httpx, "AsyncClient", _client_for(events))
+    provider = mod.OpenAIResponsesProvider(
+        api_key="k", default_model="deepseek/deepseek-flash", provider_name="deepseek"
+    )
+
+    response = await provider.chat(messages=[{"role": "user", "content": "hi"}])
+
+    origin = responses_destination_identity(provider, "deepseek/deepseek-flash")
+    assert response.thinking_blocks == [{**first, "_raven_provider": origin}]
+    assert response.reasoning_content == "one"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("item", "expected"),
+    [
+        (
+            {
+                "type": "reasoning",
+                "id": "rs_raw",
+                "status": "completed",
+                "content": [{"type": "reasoning_text", "text": "raw"}],
+                "summary": [{"type": "summary_text", "text": "summary"}],
+                "encrypted_content": "enc-raw",
+            },
+            "raw",
+        ),
+        (
+            {
+                "type": "reasoning",
+                "id": "rs_summary",
+                "status": "completed",
+                "content": [],
+                "summary": [{"type": "summary_text", "text": "summary"}],
+                "encrypted_content": "enc-summary",
+            },
+            "summary",
+        ),
+    ],
+    ids=["raw-item", "summary-item"],
+)
+async def test_finished_reasoning_items_supply_text_when_no_deltas_arrive(monkeypatch, item, expected):
+    events = [
+        {"type": "response.output_item.done", "item": item},
+        {"type": "response.completed", "response": {"status": "completed"}},
+    ]
+    monkeypatch.setattr(mod.httpx, "AsyncClient", _client_for(events))
+    provider = mod.OpenAIResponsesProvider(
+        api_key="k", default_model="deepseek/deepseek-flash", provider_name="deepseek"
+    )
+
+    response = await provider.chat(messages=[{"role": "user", "content": "hi"}])
+
+    assert response.reasoning_content == expected

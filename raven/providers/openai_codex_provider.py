@@ -65,7 +65,7 @@ class OpenAICodexProvider(LLMProvider):
     """Use Codex OAuth to call the Responses API.
 
     It shares the Responses stream state but, unlike ``OpenAIResponsesProvider``,
-    neither stores nor replays reasoning items.
+    neither stores nor replays reasoning.
     """
 
     api_protocol = "responses"

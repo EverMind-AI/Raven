@@ -643,6 +643,72 @@ def test_a_responses_destination_measures_the_complete_reasoning_items_it_replay
     assert parts[REASONING] > estimate_prompt_tokens([{"role": "assistant", "reasoning_content": "short text"}])
 
 
+@pytest.mark.asyncio
+async def test_a_rotated_responses_destination_measures_the_endpoint_that_served(monkeypatch) -> None:
+    from raven.providers.base import LLMResponse
+    from raven.providers.endpoint_rotor import EndpointRotorProvider
+    from raven.providers.endpoints import ResolvedEndpoint
+    from raven.providers.openai_responses_provider import OpenAIResponsesProvider
+    from raven.providers.replay import responses_destination_identity
+
+    model = "deepseek/deepseek-flash"
+    endpoints = [
+        ResolvedEndpoint(label="one", api_key="k1", api_base="https://one.example/v1", extra_headers=None),
+        ResolvedEndpoint(label="two", api_key="k2", api_base="https://two.example/v1", extra_headers=None),
+    ]
+    inners = [
+        OpenAIResponsesProvider(
+            api_key="k1",
+            api_base="https://one.example/v1",
+            default_model=model,
+            provider_name="deepseek",
+        ),
+        OpenAIResponsesProvider(
+            api_key="k2",
+            api_base="https://two.example/v1",
+            default_model=model,
+            provider_name="deepseek",
+        ),
+    ]
+
+    async def fake_chat(*args, **kwargs):
+        return LLMResponse(content="ok", finish_reason="stop", usage={"prompt_tokens": 1})
+
+    for inner in inners:
+        monkeypatch.setattr(inner, "chat", fake_chat)
+
+    rotor = EndpointRotorProvider(
+        endpoints=endpoints,
+        make_inner=lambda endpoint: inners[0] if endpoint.label == "one" else inners[1],
+        default_model=model,
+        strategy="round_robin",
+    )
+    item = {
+        "type": "reasoning",
+        "id": "rs_1",
+        "status": "completed",
+        "content": [{"type": "reasoning_text", "text": REASONING_TEXT}],
+        "summary": [],
+        "encrypted_content": "enc-1",
+    }
+    messages = [
+        {"role": "user", "content": "continue"},
+        {
+            "role": "assistant",
+            "content": "ok",
+            "thinking_blocks": [{**item, "_raven_provider": responses_destination_identity(inners[0], model)}],
+        },
+        {"role": "user", "content": "thanks"},
+    ]
+    expected = estimate_prompt_tokens([{"role": "assistant", "thinking_blocks": [item]}])
+
+    await rotor.chat_with_retry(messages=[], model=model)
+    assert measure_parts(messages, provider=rotor, model=model)[REASONING] == expected
+
+    await rotor.chat_with_retry(messages=[], model=model)
+    assert measure_parts(messages, provider=rotor, model=model)[REASONING] == 0
+
+
 @pytest.mark.parametrize("blank", ["", "   ", None], ids=["empty", "whitespace", "absent"])
 def test_a_blank_reasoning_counts_nothing(blank) -> None:
     """A model with nothing to think about gets no reasoning row: a charged

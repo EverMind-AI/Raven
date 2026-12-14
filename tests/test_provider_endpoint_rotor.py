@@ -178,6 +178,43 @@ async def test_active_endpoint_label_skips_a_cooling_endpoint(clock):
     assert rotor.active_endpoint_label == "e0"
 
 
+async def test_reasoning_destination_names_the_endpoint_that_served_each_request(clock):
+    e0 = _StubInner("e0")
+    e1 = _StubInner("e1")
+    rotor = _make_rotor([e0, e1], strategy="round_robin")
+
+    assert rotor.reasoning_destination("m") is e0
+
+    assert (await rotor.chat(messages=[], model="m")).content == "ok:e0"
+    assert rotor.reasoning_destination("m") is e0
+
+    assert (await rotor.chat_with_retry(messages=[], model="m")).content == "ok:e1"
+    assert rotor.reasoning_destination("m") is e1
+
+
+async def test_reasoning_destination_follows_a_failover_endpoint(clock):
+    e0 = _StubInner(
+        "e0",
+        chat_script=[
+            LLMResponse(content="e0 unavailable", finish_reason="error", error_classification=_FALLBACK_FATAL)
+        ],
+    )
+    e1 = _StubInner("e1")
+    rotor = _make_rotor([e0, e1], strategy="sticky")
+
+    assert (await rotor.chat_with_retry(messages=[], model="m")).content == "ok:e1"
+    assert rotor.reasoning_destination("m") is e1
+
+
+async def test_reasoning_destination_tracks_the_endpoint_that_served_the_stream(clock):
+    e0 = _StubInner("e0", stream_script=[[RuntimeError("503 service unavailable")]])
+    e1 = _StubInner("e1", stream_script=[[ChatDelta(content="hi")]])
+    rotor = _make_rotor([e0, e1], strategy="round_robin")
+
+    assert [delta.content async for delta in rotor.chat_stream(messages=[])] == ["hi"]
+    assert rotor.reasoning_destination("m") is e1
+
+
 async def test_endpoint_agnostic_error_returns_immediately_without_rotating(clock):
     e0 = _StubInner(
         "e0",
