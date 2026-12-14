@@ -75,9 +75,10 @@ def reasoning_carrier(model: str, resolved_model: str | None = None) -> str:
 
 def is_responses_destination(provider: Any) -> bool:
     """Whether ``provider`` sends the OpenAI Responses wire."""
-    return getattr(provider, "api_protocol", None) == "responses" or normalize_provider_name(
-        getattr(provider, "provider_name", None)
-    ) == "openai_codex"
+    return (
+        getattr(provider, "api_protocol", None) == "responses"
+        or normalize_provider_name(getattr(provider, "provider_name", None)) == "openai_codex"
+    )
 
 
 def responses_destination_identity(provider: Any, model: str | None = None) -> str:
@@ -211,15 +212,11 @@ def responses_reasoning_items(message: dict[str, Any], origin: str | None) -> li
     return [
         {key: value for key, value in block.items() if key != _REPLAY_TAG}
         for block in blocks
-        if isinstance(block, dict)
-        and block.get("type") == "reasoning"
-        and block.get(_REPLAY_TAG) == origin
+        if isinstance(block, dict) and block.get("type") == "reasoning" and block.get(_REPLAY_TAG) == origin
     ]
 
 
-def replayed_reasoning(
-    message: dict[str, Any], carrier: str | None, *, origin: str | None = None
-) -> dict[str, Any]:
+def replayed_reasoning(message: dict[str, Any], carrier: str | None, *, origin: str | None = None) -> dict[str, Any]:
     """The reasoning ``message`` sends under ``carrier``, ready to send or measure.
 
     ``carrier`` None measures an unsent prompt -- a test, or a prompt assembled

@@ -199,9 +199,7 @@ class _ResponsesStreamState:
         self._summary_emitted = True
         return self.reasoning_summary
 
-    def _remember_reasoning(
-        self, item: dict[str, Any], output_index: Any = None, *, done: bool = False
-    ) -> None:
+    def _remember_reasoning(self, item: dict[str, Any], output_index: Any = None, *, done: bool = False) -> None:
         """Keep one reasoning item, the finished form replacing the opening one."""
         item_id = item.get("id")
         index: int | None = None
