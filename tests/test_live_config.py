@@ -167,3 +167,46 @@ async def test_torn_refresh_cannot_discard_valid_update(
 
     assert reader.raw() == {"value": "updated"}
     assert reader.readable()
+
+
+async def test_pinned_snapshot_does_not_leak_to_detached_tasks(tmp_path: Path) -> None:
+    path = tmp_path / "config.json"
+    path.write_bytes(b'{"value": "old"}')
+    reader = LiveConfig(path)
+    pinned_path, snapshot = await reader.refresh_async()
+    path.write_bytes(b'{"value": "new"}')
+
+    with reader.use_snapshot(pinned_path, snapshot):
+        assert reader.get("value") == "old"
+
+        async def detached() -> tuple[object, object]:
+            return reader.pinned_snapshot(pinned_path), reader.get("value")
+
+        seen_snapshot, seen_value = await asyncio.create_task(detached())
+        assert seen_snapshot is None
+        assert seen_value == "new"
+        assert reader.get("value") == "old"
+
+    assert reader.get("value") == "new"
+
+
+async def test_keep_updates_the_outer_pin_until_its_scope_exits(tmp_path: Path) -> None:
+    path = tmp_path / "config.json"
+    path.write_bytes(b'{"value": "old"}')
+    reader = LiveConfig(path)
+    pinned_path, old_snapshot = await reader.refresh_async()
+    path.write_bytes(b'{"value": "new"}')
+    _, new_snapshot = await reader.refresh_async()
+
+    with reader.use_snapshot(pinned_path, old_snapshot):
+        assert reader.get("value") == "old"
+        with reader.use_snapshot(pinned_path, new_snapshot, keep=True):
+            assert reader.get("value") == "new"
+        assert reader.pinned_snapshot(pinned_path) == new_snapshot
+        assert reader.get("value") == "new"
+
+    assert reader.pinned_snapshot(pinned_path) is None
+    with reader.use_snapshot(pinned_path, old_snapshot, keep=True):
+        assert reader.get("value") == "old"
+    assert reader.pinned_snapshot(pinned_path) is None
+    assert reader.get("value") == "new"

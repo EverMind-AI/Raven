@@ -220,22 +220,30 @@ class CancelDagTool(_ControlTool):
         other = "cancel_dag" if self.name == "cancel_subagent" else "cancel_subagent"
         tools = getattr(self._loop, "tools", None)
         offers = getattr(tools, "offers_by_name", None)
-        if offers is not None and tools.get(other) is not None and not offers(other):
-            return f"Error: DAG cancellation is disabled by the {other} tool policy."
         gate = current_gate()
         params = {"run_id": run_id}
         refresh_config = getattr(tools, "refresh_live_config", None)
         if not callable(refresh_config):
             refresh_config = None
-        if gate is not None:
-            if refresh_config is not None:
-                with await refresh_config():
-                    tier = user_tier(other, params, gate.permissions().tools)
-            else:
-                tier = user_tier(other, params, gate.permissions().tools)
-            if tier is not None:
-                with deadline_stopped():
-                    return await gate.enforce(other, params, refresh_config=refresh_config)
+
+        def disabled() -> bool:
+            return offers is not None and tools.get(other) is not None and not offers(other)
+
+        def tier_for() -> Any:
+            return None if gate is None else user_tier(other, params, gate.permissions().tools)
+
+        if refresh_config is not None:
+            with await refresh_config():
+                if disabled():
+                    return f"Error: DAG cancellation is disabled by the {other} tool policy."
+                tier = tier_for()
+        else:
+            if disabled():
+                return f"Error: DAG cancellation is disabled by the {other} tool policy."
+            tier = tier_for()
+        if gate is not None and tier is not None:
+            with deadline_stopped():
+                return await gate.enforce(other, params, refresh_config=refresh_config)
         return None
 
     async def _stop_dag(self, run_id: str) -> str | ToolResult:

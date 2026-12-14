@@ -448,7 +448,7 @@ async def test_snapshot_changes_applied_on_event_loop_thread(tmp_path: Path, mon
 
 
 async def test_turn_entry_and_assembly_read_live_config_off_loop(config, monkeypatch) -> None:
-    """A full turn refreshes once at entry and pins that snapshot through assembly."""
+    """A full turn reads live config off-loop and its entry pin covers the run."""
     from raven.spine.message import ChatType, Source
     from raven.spine.turn import Origin, TurnRequest
 
@@ -472,6 +472,97 @@ async def test_turn_entry_and_assembly_read_live_config_off_loop(config, monkeyp
     assert provider.calls, "the turn never reached the model"
     offered = {entry["function"]["name"] for entry in provider.calls[0]["tools"]}
     assert "grep" not in offered
+
+
+async def test_subagent_refresh_reuses_outer_pin_and_force_updates_it(config: Path) -> None:
+    import contextlib
+
+    class _NullSource:
+        def __init__(self) -> None:
+            self.forces: list[bool] = []
+
+        async def refresh_live_config(self, *, force: bool = False):
+            self.forces.append(force)
+            return contextlib.nullcontext()
+
+    config.write_bytes(b'{"value": "old"}')
+    reader = live.LiveConfig(config)
+    path, old_snapshot = await reader.refresh_async()
+    config.write_bytes(b'{"value": "new"}')
+    backend = RavenLoopBackend(provider=_Provider(), model="stub", agent_home=config.parent)
+    source = _NullSource()
+    backend.set_mcp_source(source)
+
+    with reader.use_snapshot(path, old_snapshot):
+        reused = await backend._refresh_live_config(reader)
+        assert isinstance(reused, contextlib.nullcontext)
+        assert source.forces == []
+        forced = await backend._refresh_live_config(reader, force=True)
+        with forced:
+            assert reader.get("value") == "new"
+        assert source.forces == [True]
+        assert reader.get("value") == "new"
+
+    assert reader.pinned_snapshot(path) is None
+    fresh = await backend._refresh_live_config(reader)
+    assert not isinstance(fresh, contextlib.nullcontext)
+    with fresh:
+        assert reader.get("value") == "new"
+    assert source.forces == [True, False]
+
+
+async def test_allow_always_force_refresh_keeps_rule_for_the_rest_of_the_pin(config, monkeypatch) -> None:
+    from raven.contracts.permissions import ApprovalChoice, ApprovalOutcome
+    from raven.permissions import gate as gate_module
+    from raven.permissions.turn import start_permission_turn
+
+    config.write_bytes(b'{"permissions":{"mode":"ask"}}')
+    host = _host(config.parent, _Provider())
+    gate = host.tools._permission_gate
+    assert gate is not None
+    calls: list[dict[str, Any]] = []
+
+    class _Responder:
+        async def await_approval(self, **kwargs: Any) -> ApprovalOutcome:
+            calls.append(kwargs)
+            return ApprovalOutcome(ApprovalChoice.ALLOW_ALWAYS, pattern="git push *")
+
+    def write_allow(pattern: str) -> bool:
+        config.write_bytes(json.dumps({"permissions": {"tools": {"exec": {pattern: "allow"}}}}).encode("utf-8"))
+        return True
+
+    monkeypatch.setattr(gate_module, "allow_exec_pattern", write_allow)
+    start_permission_turn(_Responder(), conversation_id="conv-pr1602-force", turn_id="turn-1")
+    params = {"command": "git push origin HEAD"}
+    with await host.tools.refresh_live_config():
+        assert await gate.enforce("exec", params, refresh_config=host.tools.refresh_live_config) is None
+        assert len(calls) == 1
+        assert await gate.enforce("exec", params, refresh_config=host.tools.refresh_live_config) is None
+        assert len(calls) == 1
+
+
+async def test_subagent_tool_body_reads_live_config_off_loop(config, monkeypatch) -> None:
+    skill = config.parent / "skills" / "test-alpha" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nname: test-alpha\ndescription: Test blocklist\n---\nBody.\n", encoding="utf-8")
+    config.write_bytes(b'{"skillForge":{"blocklist":["test-alpha"]}}')
+    provider = _Provider(
+        LLMResponse(
+            content="",
+            tool_calls=[ToolCallRequest(id="rs1", name="read_skill", arguments={"skill_id": "local/test-alpha"})],
+        ),
+        LLMResponse(content="done", finish_reason="stop"),
+    )
+    backend = RavenLoopBackend(
+        provider=provider, model="stub", agent_home=config.parent, tools_allow={"read_skill"}
+    )
+
+    async def run() -> str:
+        return await backend.run("read skill", task_id="tool-body", workspace=config.parent, executor=None)
+
+    assert await _during_read(config, monkeypatch, "_read_uncached", run, check_on_loop=lambda: True) == "done"
+    tool_reply = next(message for message in provider.calls[1]["messages"] if message["role"] == "tool")
+    assert "blocklist" in tool_reply["content"]
 
 
 async def test_live_config_concurrent_readers_are_serialized(config: Path) -> None:

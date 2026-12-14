@@ -2963,13 +2963,11 @@ class TurnPathMixin:
                         # A call that bound a Worker Table (load_playbook) moved the
                         # dispatch enums under an identity assembled before it.
                         with await self.tools.refresh_live_config():
-                            if (table := current_delegate()) and table is not table_before:
-                                from raven.context_engine.segments import render
-
-                                dispatch_tools = render.live_dispatch_tools(self.tools.get_definitions)
-                                watch_note += render.worker_table_note(dispatch_tools)
                             from raven.context_engine.segments import render
 
+                            if (table := current_delegate()) and table is not table_before:
+                                dispatch_tools = render.live_dispatch_tools(self.tools.get_definitions)
+                                watch_note += render.worker_table_note(dispatch_tools)
                             # Read off the tool the call reached, as take_metadata is: through
                             # tool_call, the only route to a run_subagent_dag the fold hides,
                             # a dispatch's receipt comes back under tool_call's name.

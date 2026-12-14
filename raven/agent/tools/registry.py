@@ -414,7 +414,7 @@ class ToolRegistry:
         # ``execute`` consults it for dispatch, so the three cannot disagree);
         # the session array adds a further wait, joining only at a refresh.
         self._withheld: Callable[[], frozenset[str]] | None = None
-        self._live_config_refresher: Callable[[], Awaitable[contextlib.AbstractContextManager[None]]] | None = None
+        self._live_config_refresher: Callable[..., Awaitable[contextlib.AbstractContextManager[None]]] | None = None
         self._schema_hidden: set[str] = set()
         # A name the constructor's own list takes off for the life of the
         # process (an eval harness's strict subset). It never enters a session

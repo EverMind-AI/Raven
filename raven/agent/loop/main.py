@@ -419,7 +419,7 @@ class AgentLoop(TurnPathMixin, WiringMixin, McpGlueMixin, OrganGlueMixin):
             while True:
                 path, snapshot = await self._live_config.refresh_async()
                 if path == self._live_config.path():
-                    return self._live_config.use_snapshot(path, snapshot)
+                    return self._live_config.use_snapshot(path, snapshot, keep=force)
 
         self.tools.set_live_config_refresher(_refresh_live_config)
 
@@ -1366,32 +1366,32 @@ class AgentLoop(TurnPathMixin, WiringMixin, McpGlueMixin, OrganGlueMixin):
             try:
                 refresh = getattr(self.tools, "refresh_live_config", None)
                 scope = await refresh() if callable(refresh) else nullcontext()
-                with scope:
-                    turn_scopes.enter_context(use_binding(binding))
-                    # Beside the binding and for the same reason: the settings a
-                    # turn reads more than once answer the same way all the way
-                    # through it.
-                    turn_scopes.enter_context(self._turn_scope())
-                    turn_scopes.enter_context(self.tools.session_scope_for(session_key))
-                    # Above `turn_scope`, which is the whole of why it is here and
-                    # not in the turn body. That freeze decides which tools this
-                    # turn's schema may carry, and it reads the withheld set --
-                    # which asks this binding whether the conversation named a
-                    # base. Bound after the freeze, the search tool was withheld at
-                    # the moment that mattered and frozen out of every turn: the
-                    # feature could not work at all, however well the rest of it
-                    # was wired.
-                    turn_scopes.enter_context(
-                        knowledge_scope.bind(knowledge_scope.read(self.sessions, session_key), session_key)
-                    )
-                    turn_scopes.enter_context(self.tools.turn_scope())
-                    turn_scopes.enter_context(delegate_scope(delegate_table))
-                    turn_scopes.enter_context(charter_scope(charter))
-                    turn_scopes.enter_context(capture_scope(capture))
-                    # The participant seats in the hook chain ask this turn's modules,
-                    # so a replaced Action or Planning decides what a plugin's
-                    # judgement does -- bound per turn like the model.
-                    turn_scopes.enter_context(bind_harness(self.harness))
+                turn_scopes.enter_context(scope)
+                turn_scopes.enter_context(use_binding(binding))
+                # Beside the binding and for the same reason: the settings a
+                # turn reads more than once answer the same way all the way
+                # through it.
+                turn_scopes.enter_context(self._turn_scope())
+                turn_scopes.enter_context(self.tools.session_scope_for(session_key))
+                # Above `turn_scope`, which is the whole of why it is here and
+                # not in the turn body. That freeze decides which tools this
+                # turn's schema may carry, and it reads the withheld set --
+                # which asks this binding whether the conversation named a
+                # base. Bound after the freeze, the search tool was withheld at
+                # the moment that mattered and frozen out of every turn: the
+                # feature could not work at all, however well the rest of it
+                # was wired.
+                turn_scopes.enter_context(
+                    knowledge_scope.bind(knowledge_scope.read(self.sessions, session_key), session_key)
+                )
+                turn_scopes.enter_context(self.tools.turn_scope())
+                turn_scopes.enter_context(delegate_scope(delegate_table))
+                turn_scopes.enter_context(charter_scope(charter))
+                turn_scopes.enter_context(capture_scope(capture))
+                # The participant seats in the hook chain ask this turn's modules,
+                # so a replaced Action or Planning decides what a plugin's
+                # judgement does -- bound per turn like the model.
+                turn_scopes.enter_context(bind_harness(self.harness))
             except BaseException:
                 turn_scopes.__exit__(*sys.exc_info())
                 raise

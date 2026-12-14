@@ -83,8 +83,18 @@ _HELD: ContextVar[dict[str, Any] | None] = ContextVar("raven_live_held", default
 #: Pinned snapshots keyed by resolved config path for the current async task,
 #: so synchronous readers across ``LiveConfig`` instances (e.g. ``self._live_config``
 #: and ``default_live()``) reuse the off-loop read instead of hitting disk on the loop.
+#: The owning task travels beside each snapshot: ``asyncio.create_task`` copies
+#: the context, and a detached task must not inherit a pin its parent owns.
 _Snapshot = tuple[dict[str, Any], bool]
-_PINNED_BY_PATH: ContextVar[dict[Path, _Snapshot] | None] = ContextVar("raven_live_pinned_by_path", default=None)
+_Pin = tuple[_Snapshot, asyncio.Task[Any] | None]
+_PINNED_BY_PATH: ContextVar[dict[Path, _Pin] | None] = ContextVar("raven_live_pinned_by_path", default=None)
+
+
+def _pin_owner() -> asyncio.Task[Any] | None:
+    try:
+        return asyncio.current_task()
+    except RuntimeError:
+        return None
 
 
 @dataclass
@@ -167,9 +177,15 @@ class LiveConfig:
 
     @staticmethod
     def pinned_snapshot(path: Path) -> _Snapshot | None:
-        """Return the task's pin for a normalized config path without reading disk."""
+        """Return this task's pin for a normalized config path without reading disk."""
         pinned = _PINNED_BY_PATH.get()
-        return pinned.get(path) if pinned is not None else None
+        entry = pinned.get(path) if pinned is not None else None
+        if entry is None:
+            return None
+        snapshot, owner = entry
+        if owner is not _pin_owner():
+            return None
+        return snapshot
 
     def _current_snapshot(self, path: Path) -> _Snapshot:
         return self.pinned_snapshot(path) or self._read_uncached(path)
@@ -234,15 +250,24 @@ class LiveConfig:
             return state.snapshot
 
     @contextmanager
-    def use_snapshot(self, path: Path, snapshot: _Snapshot) -> Iterator[None]:
-        """Serve the same snapshot to all readers of ``path`` without re-reading disk."""
+    def use_snapshot(self, path: Path, snapshot: _Snapshot, *, keep: bool = False) -> Iterator[None]:
+        """Serve the same snapshot to all readers of ``path`` without re-reading disk.
+
+        ``keep`` leaves the update in place on exit when this task already owns
+        a pin for ``path``, so a forced refresh changes the surrounding scope's
+        snapshot rather than falling back to it at the end of the block.
+        """
+        owner = _pin_owner()
         existing = _PINNED_BY_PATH.get()
-        updated = {**(existing or {}), path: snapshot}
+        previous = existing.get(path) if existing is not None else None
+        updated = {**(existing or {}), path: (snapshot, owner)}
         token = _PINNED_BY_PATH.set(updated)
+        keep_update = keep and previous is not None and previous[1] is owner
         try:
             yield
         finally:
-            _PINNED_BY_PATH.reset(token)
+            if not keep_update:
+                _PINNED_BY_PATH.reset(token)
 
     def readable(self) -> bool:
         """Whether :meth:`raw` is an answer: the file parsed as an object, or there is none.

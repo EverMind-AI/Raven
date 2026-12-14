@@ -327,21 +327,26 @@ class RavenLoopBackend:
     async def _refresh_live_config(
         self, live_config: LiveConfig, *, force: bool = False
     ) -> AbstractContextManager[None]:
-        """Reuse a source pin for the active path, or refresh it locally off-loop."""
+        """Reuse an active pin for the path, or refresh it locally off-loop."""
+        if not force and live_config.pinned_snapshot(live_config.path()) is not None:
+            return nullcontext()
         refresh_source = getattr(self.mcp_source, "refresh_live_config", None)
         if callable(refresh_source):
             scope = await refresh_source(force=force)
-            if not isinstance(scope, nullcontext):
+            if isinstance(scope, nullcontext):
+                if not force and live_config.pinned_snapshot(live_config.path()) is not None:
+                    return nullcontext()
+            else:
                 with scope:
                     path = live_config.path()
                     snapshot = live_config.pinned_snapshot(path)
                     if snapshot is not None:
-                        return live_config.use_snapshot(path, snapshot)
+                        return live_config.use_snapshot(path, snapshot, keep=force)
 
         while True:
             path, snapshot = await live_config.refresh_async()
             if path == live_config.path():
-                return live_config.use_snapshot(path, snapshot)
+                return live_config.use_snapshot(path, snapshot, keep=force)
 
     async def run(
         self,
@@ -886,7 +891,10 @@ class RavenLoopBackend:
                         else None
                     )
                     before_files = await asyncio.to_thread(take_snapshot, exec_root) if exec_root is not None else None
-                    result = await tools.execute(tool_call.name, tool_call.arguments, run_meta=tool_call.run_meta)
+                    with await tools.refresh_live_config():
+                        result = await tools.execute(
+                            tool_call.name, tool_call.arguments, run_meta=tool_call.run_meta
+                        )
                     # What this call already accounted for by name, so the listing
                     # below does not report the same change a second time.
                     accounted: list[str] = []
