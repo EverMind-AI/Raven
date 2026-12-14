@@ -967,9 +967,7 @@ class AcpClient:
                     try:
                         await self.close()
                     except Exception as exc:  # noqa: BLE001 - the timeout is what this call raises
-                        logger.warning(
-                            "acp agent {!r}: closing after a timed out write failed: {}", self.name, exc
-                        )
+                        logger.warning("acp agent {!r}: closing after a timed out write failed: {}", self.name, exc)
                     raise AcpTimeoutError(
                         f"acp agent {self.name!r}: {method} timed out after {timeout:g}s while writing request",
                         method=method,

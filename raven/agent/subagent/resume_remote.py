@@ -65,10 +65,11 @@ async def resume_remote_runs(manager: Any) -> int:
     """Every run left on a machine, picked up and reported; how many were concluded here.
 
     A run's record goes only once its outcome has reached its conversation:
-    a machine that cannot be asked, a timeout whose cancel did not settle,
-    a stop of this computer under the pick-up, a conclusion that fails here or an announce the scheduler
-    refuses all leave the record, its claim released, for the next start to
-    try again.
+    a machine that cannot be asked, a prompt whose settlement is unknown (a
+    timeout whose cancel did not settle or a connection that failed while the
+    prompt was awaited), a stop of this computer under the pick-up, a
+    conclusion that fails here or an announce the scheduler refuses all leave
+    the record, its claim released, for the next start to try again.
     """
     concluded = 0
     for run in remote_runs.pending():

@@ -208,9 +208,12 @@ class FrameJournal:
 
         Called from the connection's read loop and from whichever task is
         sending, so it is synchronous and short: one ``json.dumps`` and one
-        buffered write. Flushes are batched by byte and time thresholds, and
-        forced on ``err`` frames, ``CALL``/terminal frames, truncation, offset
-        reads, explicit ``flush()``, and ``close()``.
+        buffered write. Inbound lines are batched until the byte threshold, an
+        elapsed-interval check on a later write, or a flush point; outbound and
+        ``err`` frames, ``CALL``/terminal frames, truncation, offset reads,
+        explicit ``flush()``, and ``close()`` flush immediately. A quiet
+        connection's last inbound lines stay buffered until the next write, an
+        offset read, or ``close()``.
         """
         if self._closed or self._full:
             return
@@ -271,7 +274,7 @@ class FrameJournal:
         frame = record.get("frame")
         flush_now = (
             record.get("_type") == CALL
-            or record.get("dir") == "err"
+            or record.get("dir") in ("out", "err")
             or (isinstance(frame, dict) and ("error" in frame or ("result" in frame and "id" in frame)))
         )
         self._append(line, size, flush_now=flush_now)

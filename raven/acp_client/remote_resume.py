@@ -41,9 +41,11 @@ async def pick_up(run: RemoteRun, backend: AcpAgentBackend, *, pool: Any = None)
     """The reply the turn in ``run`` owes, read off the machine; or why there is none.
 
     Raises :class:`UnreachableError` when the machine cannot be asked at all,
-    this computer stops under the pick-up, or a timed-out cancel does not
-    settle, so the caller keeps the record for a later start; every other
-    outcome is a :class:`PickedUp`, and the record is the caller's to remove.
+    this computer stops under the pick-up, or the prompt is not known to have
+    settled -- a timed-out cancel that did not settle, or a connection that
+    failed while the prompt was awaited -- so the caller keeps the record for a
+    later start; every other outcome is a :class:`PickedUp`, and the record is
+    the caller's to remove.
     """
     link = pool if pool is not None else remote_path.nodes()
     if link is None:

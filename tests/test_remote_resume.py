@@ -229,10 +229,22 @@ async def test_eof_during_pickup_preserves_the_unknown_prompt_despite_an_attache
 async def test_pickup_timeout_cancels_the_turn_and_evicts_an_unsettled_connection(
     _pool, monkeypatch, cancel_result, pooled
 ):
+    from raven.acp_client import remote
+
     monkeypatch.setattr(client_mod, "_CANCEL_SETTLE_S", 0.05)
+    backend = _backend()
     live = None
     if not pooled:
-        live, _ = await _pool.adopt(name="stub@box", endpoint=_Pipe(), initialize={}, launch="k", config="c", next_id=1)
+        live, _ = await _pool.adopt(
+            name="stub@box",
+            endpoint=_Pipe(),
+            initialize={},
+            launch="k",
+            config="c",
+            next_id=1,
+            cwd=remote.root_of(backend.remote_cwd),
+            machine="box",
+        )
     link = _Link()
     write = link.pipe.write
 
@@ -246,7 +258,6 @@ async def test_pickup_timeout_cancels_the_turn_and_evicts_an_unsettled_connectio
             await link.pipe.end()
 
     monkeypatch.setattr(link.pipe, "write", cancel)
-    backend = _backend()
     backend.timeout = 0.05
     if cancel_result == "settled":
         picked = await asyncio.wait_for(remote_resume.pick_up(_run(), backend, pool=link), timeout=1)
@@ -487,20 +498,33 @@ async def test_a_connection_dead_before_the_prompt_waiter_reports_the_attached_e
 
 
 async def test_a_failing_teardown_never_replaces_the_unreachable_outcome_of_an_unpooled_pickup(_pool, monkeypatch):
-    await _pool.adopt(name="stub@box", endpoint=_Pipe(), initialize={}, launch="k", config="c", next_id=1)
+    from raven.acp_client import remote
+
+    backend = _backend()
+    live, _ = await _pool.adopt(
+        name="stub@box",
+        endpoint=_Pipe(),
+        initialize={},
+        launch="k",
+        config="c",
+        next_id=1,
+        cwd=remote.root_of(backend.remote_cwd),
+        machine="box",
+    )
     link = _Link()
 
     async def broken_end() -> None:
         raise OSError("teardown failed")
 
     monkeypatch.setattr(link.pipe, "end", broken_end)
-    backend = _backend()
     backend.timeout = 0.05
     monkeypatch.setattr(client_mod, "_CANCEL_SETTLE_S", 0.05)
     monkeypatch.setattr(link.pipe, "write", lambda data: asyncio.Event().wait())
 
     with pytest.raises(remote_resume.UnreachableError, match="cancel did not settle"):
         await asyncio.wait_for(remote_resume.pick_up(_run(), backend, pool=link), timeout=2)
+    assert _pool.connections(backend.name) == [live]
+    assert live.alive
 
 
 async def test_close_still_fails_pending_waiters_when_the_endpoint_cannot_be_ended(_pool, monkeypatch):

@@ -307,3 +307,16 @@ def test_buffered_lines_reach_disk_on_flush_error_frames_and_offset(tmp_path: Pa
     journal.note("in", frame={"id": 3, "error": {"code": -1, "message": "x"}})
     assert len(_records(journal.path)) == 4
     journal.close()
+
+
+def test_outbound_frames_flush_while_inbound_non_terminal_frames_stay_buffered(tmp_path: Path) -> None:
+    journal = FrameJournal(tmp_path / "c.jsonl")
+    journal.note(
+        "out",
+        frame={"jsonrpc": "2.0", "id": 1, "method": "session/prompt", "params": {"sessionId": "s1"}},
+    )
+    assert len(_records(journal.path)) == 1
+    journal.note("in", frame={"method": "session/update", "params": {"sessionId": "s1"}}, session="s1")
+    assert len(_records(journal.path)) == 1
+    journal.close()
+    assert len(_records(journal.path)) == 2

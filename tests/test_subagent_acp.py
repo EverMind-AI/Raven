@@ -8093,6 +8093,8 @@ async def test_a_failing_unbind_does_not_replace_the_turn_timeout(tmp_path: Path
         client_mod._CANCEL_SETTLE_S = monkeyed
 
     assert await registry.lookup("web:s1", "stub", "h1", kind="acp") == "stub-session-1"
+
+
 #
 # Every frame quoted below was captured from a live adapter, because the shapes
 # the collector was written against turned out to be the ones no adapter sends:
