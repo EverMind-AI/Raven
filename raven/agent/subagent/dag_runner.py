@@ -88,6 +88,7 @@ from raven.observability import semconv
 from raven.providers.base import bound_llm_detail
 from raven.security.trust import wrap_untrusted
 from raven.tracing import trace
+from raven.utils.portable_lock import LockTimeoutError
 
 # In-context cap for terminal outputs returned to the main agent; the on-disk
 # .out.md always holds the full text.
@@ -363,7 +364,9 @@ async def _write_node_statuses(session_key: str | None, run_id: str, rows: list[
     Each row holds ``node_id``, ``agent``, ``status`` plus the optional ``reason``,
     ``selected_routes``, ``route_evidence`` and ``assignment``. A batch the
     registry refuses is retried row by row, so one row it cannot take does not
-    drop every node's reconciliation.
+    drop every node's reconciliation. A batch whose lock wait times out is not
+    retried by row: the lock is already unavailable, and a fresh timeout per row
+    would make teardown cost scale with node count.
     """
     if not session_key or not rows:
         return
@@ -383,6 +386,13 @@ async def _write_node_statuses(session_key: str | None, run_id: str, rows: list[
     try:
         with bounded_write_lock(_REGISTRY_WRITE_TIMEOUT_S):
             await asyncio.wait_for(get_registry().upsert_dag_nodes(updates), timeout=_REGISTRY_WRITE_TIMEOUT_S)
+        return
+    except (TimeoutError, LockTimeoutError):
+        logger.opt(exception=True).warning(
+            "DAG registry batch write timed out for run {} ({} nodes); not retrying row by row",
+            run_id,
+            len(rows),
+        )
         return
     except Exception:  # noqa: BLE001 - a status row must never fail or hang a run
         # One batch is all-or-nothing: a row the batch could not take would

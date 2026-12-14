@@ -759,3 +759,64 @@ def test_a_shared_registry_survives_a_second_event_loop(tmp_path: Path) -> None:
 
     rows = {row["handle"] for row in InstanceRegistry(path).list_instances("s1")}
     assert rows == {"a-one", "b-one", "a-two", "b-two"}
+
+
+def test_a_shared_registry_serializes_contention_from_other_event_loops(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A registry lock held by one loop's read must serialize contenders from other
+    loops instead of binding an asyncio lock to one of them."""
+    path = tmp_path / "reg.json"
+    _write(path, [{**_row("s1", "h"), "agentId": "aid-1"}])
+    registry = InstanceRegistry(path)
+    entered = threading.Event()
+    release = threading.Event()
+    real_load = registry._load
+    first_load = True
+
+    def blocked_load():
+        nonlocal first_load
+        if first_load:
+            first_load = False
+            entered.set()
+            assert release.wait(5.0)
+        return real_load()
+
+    monkeypatch.setattr(registry, "_load", blocked_load)
+    results: list[str | None] = []
+    errors: list[Exception] = []
+    started = [threading.Event(), threading.Event()]
+
+    def run_lookup(timeout: float, mark: threading.Event | None = None) -> None:
+        async def main() -> str | None:
+            lookup = asyncio.create_task(registry.lookup("s1", "Raven-Research", "h"))
+            if mark is not None:
+                await asyncio.sleep(0)
+                mark.set()
+            return await asyncio.wait_for(lookup, timeout=timeout)
+
+        try:
+            results.append(asyncio.run(main()))
+        except Exception as exc:  # noqa: BLE001 - recorded for the assertion
+            errors.append(exc)
+
+    holder = threading.Thread(target=run_lookup, args=(5.0,))
+    holder.start()
+    contenders: list[threading.Thread] = []
+    try:
+        assert entered.wait(2.0)
+        contenders = [threading.Thread(target=run_lookup, args=(3.0, started[i])) for i in range(len(started))]
+        for thread in contenders:
+            thread.start()
+        for mark in started:
+            assert mark.wait(2.0)
+    finally:
+        release.set()
+        holder.join(5.0)
+        for thread in contenders:
+            thread.join(5.0)
+
+    assert not holder.is_alive()
+    assert all(not thread.is_alive() for thread in contenders)
+    assert errors == []
+    assert results == ["aid-1"] * 3

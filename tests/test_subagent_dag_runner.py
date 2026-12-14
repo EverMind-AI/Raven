@@ -18400,6 +18400,75 @@ async def test_finalize_batch_of_30_nodes_flushes_once_within_timeout(
     assert _persisted(reg_path, store.run_id) == {f"n{i}": "completed" for i in range(30)}
 
 
+@pytest.mark.parametrize("error_kind", ["timeout", "lock_timeout"])
+async def test_node_status_batch_lock_timeout_does_not_retry_rows_individually(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error_kind: str
+) -> None:
+    from raven.agent.subagent.dag_runner import _write_node_statuses
+
+    reg_path = tmp_path / "subagent_instances.json"
+    reg = instances_mod.InstanceRegistry(path=reg_path)
+    monkeypatch.setattr(instances_mod, "_registry", reg)
+    batch_calls = 0
+    row_calls = 0
+
+    async def timeout_batch(_updates: list[dict[str, Any]]) -> None:
+        nonlocal batch_calls
+        batch_calls += 1
+        if error_kind == "timeout":
+            raise TimeoutError("registry state lock timed out")
+        raise instances_mod.LockTimeoutError("registry write expired before commit")
+
+    async def record_row_write(*_args: Any, **_kwargs: Any) -> None:
+        nonlocal row_calls
+        row_calls += 1
+
+    monkeypatch.setattr(reg, "upsert_dag_nodes", timeout_batch)
+    monkeypatch.setattr(reg, "upsert_dag_node", record_row_write)
+    rows = [dict(node_id=f"n{i}", agent="alpha", status="completed") for i in range(5)]
+    warnings, stop = _capture_runner_warnings()
+    try:
+        await _write_node_statuses("web:sess1", "run-timeout", rows)
+    finally:
+        stop()
+
+    assert batch_calls == 1
+    assert row_calls == 0, "a batch-wide lock timeout must not retry every row under a fresh timeout"
+    assert len(warnings) == 1
+    assert "timed out" in warnings[0]
+    assert "retrying one by one" not in warnings[0]
+
+
+async def test_node_status_batch_row_rejection_still_retries_rows_individually(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from raven.agent.subagent.dag_runner import _write_node_statuses
+
+    reg_path = tmp_path / "subagent_instances.json"
+    reg = instances_mod.InstanceRegistry(path=reg_path)
+    monkeypatch.setattr(instances_mod, "_registry", reg)
+    real_batch = reg.upsert_dag_nodes
+    batch_sizes: list[int] = []
+
+    async def reject_batch(updates: list[dict[str, Any]]) -> None:
+        batch_sizes.append(len(updates))
+        if len(updates) > 1:
+            raise TypeError("unexpected keyword argument")
+        await real_batch(updates)
+
+    monkeypatch.setattr(reg, "upsert_dag_nodes", reject_batch)
+    rows = [dict(node_id=f"n{i}", agent="alpha", status="completed") for i in range(3)]
+    warnings, stop = _capture_runner_warnings()
+    try:
+        await _write_node_statuses("web:sess1", "run-rejected", rows)
+    finally:
+        stop()
+
+    assert batch_sizes == [3, 1, 1, 1]
+    assert any("retrying one by one" in warning for warning in warnings)
+    assert _persisted(reg_path, "run-rejected") == {f"n{i}": "completed" for i in range(3)}
+
+
 async def test_upsert_dag_nodes_rolls_back_cache_when_flush_raises(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
