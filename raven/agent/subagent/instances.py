@@ -157,7 +157,13 @@ class InstanceRegistry:
         self._base_read_failed = False
 
     def _publish_snapshot_locked(self, stamp: tuple[int, int] | None, records: dict[_Key, dict[str, Any]]) -> None:
-        self._snapshot = (stamp, tuple(copy.deepcopy(rec) for rec in records.values()))
+        """Cache the committed rows for lock-free reads.
+
+        Rows are replaced wholesale rather than mutated in place, so the snapshot
+        holds the row objects themselves; ``list_instances`` deep-copies every row
+        it returns.
+        """
+        self._snapshot = (stamp, tuple(records.values()))
 
     def _invalidate_cache(self) -> None:
         """Drop the disk-backed cache, keeping failed-flush mappings live for the next flush."""
@@ -542,7 +548,7 @@ class InstanceRegistry:
         agent = canonical_agent_name(agent)
         for row in self.list_instances(session_key):
             if row.get("agent") == agent and row.get("handle") == handle:
-                return copy.deepcopy(row)
+                return row
         return None
 
     def read_records(self) -> dict[_Key, dict[str, Any]]:
@@ -1058,10 +1064,16 @@ class InstanceRegistry:
             if snapshot is not None and (snapshot[0] != stamp or self._unflushed):
                 snapshot = None
         if snapshot is not None:
-            records = [copy.deepcopy(rec) for rec in snapshot[1]]
+            records = [
+                copy.deepcopy(rec) for rec in snapshot[1] if session_key is None or rec.get("sessionKey") == session_key
+            ]
         elif self._state_lock.acquire(blocking=False):
             try:
-                records = [copy.deepcopy(rec) for rec in self._load().values()]
+                records = [
+                    copy.deepcopy(rec)
+                    for rec in self._load().values()
+                    if session_key is None or rec.get("sessionKey") == session_key
+                ]
             finally:
                 self._state_lock.release()
         else:
@@ -1070,9 +1082,11 @@ class InstanceRegistry:
             # event loop stay responsive while disk I/O is stalled.
             _disk_stamp, disk_records, read_ok = self._read_disk_records()
             self._apply_unflushed_overlay(disk_records, read_ok=read_ok, evict=False)
-            records = [copy.deepcopy(rec) for rec in disk_records.values()]
-        if session_key is not None:
-            records = [r for r in records if r.get("sessionKey") == session_key]
+            records = [
+                copy.deepcopy(rec)
+                for rec in disk_records.values()
+                if session_key is None or rec.get("sessionKey") == session_key
+            ]
         return sorted(records, key=lambda r: r.get("updatedAtMs") or 0, reverse=True)
 
 
@@ -1096,9 +1110,8 @@ def reconcile_instance_rows(
     find later. The two indexes arrive as callables so this module stays free of
     the manager and the DAG tool -- neither of which the registry knows about.
 
-    Never mutates a row: the registry hands out its cached records, and a
-    rewrite in place would be read back on the next call as if it had come from
-    disk.
+    Never mutates a row: the registry hands out detached copies, so a rewrite in
+    place would only change the caller's copy and never reach a later read.
     """
     live_by_session: dict[str, set[tuple[str, str]]] = {}
     runs: set[str] | None = None
