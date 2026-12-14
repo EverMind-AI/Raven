@@ -405,13 +405,18 @@ def test_published_staging_named_bundles_under_hub_stay_visible(tmp_path: Path) 
         skill_md = hub / name / "SKILL.md"
         skill_md.parent.mkdir(parents=True)
         skill_md.write_text(f"---\nname: {name}\ndescription: x\n---\nbody\n")
+    nested_bundle_skill = hub / ".staging-bar@v1" / "bundle" / "SKILL.md"
+    nested_bundle_skill.parent.mkdir(parents=True)
+    nested_bundle_skill.write_text("---\nname: staging-bar-bundle\ndescription: x\n---\nbody\n")
     registry = SkillRegistry(tmp_path)
 
     ids = [skill.id for skill in registry.list_all() if skill.source == "hub"]
     assert "hub/.staging-notes" in ids
     assert "hub/.staging-foo@v1" in ids
+    assert "hub/bundle" in ids
     assert registry.resolve_source_for_path(hub / ".staging-notes" / "SKILL.md") == "hub"
     assert registry.resolve_source_for_path(hub / ".staging-foo@v1" / "SKILL.md") == "hub"
+    assert registry.resolve_source_for_path(nested_bundle_skill) == "hub"
 
 
 @pytest.mark.asyncio
@@ -562,5 +567,38 @@ def test_surface_published_skill_md_ignores_locked_temp_unlink(tmp_path: Path, m
     client._extract_into_cache(bundle, dest)
 
     assert unlink_attempted["n"] == 1
+    assert (dest / "SKILL.md").read_text() == "body\n"
+    assert (dest / ".complete").is_file()
+    assert not list(tmp_path.glob(".skill-md-*"))
+
+
+def test_extract_preserves_published_skill_md_mode(tmp_path: Path) -> None:
+    import stat
+
+    dest = tmp_path / "foo@v1"
+    bundle = _zip({"SKILL.md": "body\n"})
+    client = SkillHubClient("https://hub.example", cache_dir=tmp_path)
+
+    client._extract_into_cache(bundle, dest)
+
+    expected_mode = stat.S_IMODE((dest / ".complete").stat().st_mode)
+    actual_mode = stat.S_IMODE((dest / "SKILL.md").stat().st_mode)
+    assert actual_mode == expected_mode
+
+
+def test_surface_published_skill_md_ignores_mkstemp_oserror(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import raven.skill_hub.client as client_mod
+
+    dest = tmp_path / "foo@v1"
+    bundle = _zip({"SKILL.md": "body\n"})
+
+    def _mkstemp_fails(*args, **kwargs):
+        raise PermissionError(13, "mkstemp denied")
+
+    monkeypatch.setattr(client_mod.tempfile, "mkstemp", _mkstemp_fails)
+    client = SkillHubClient("https://hub.example", cache_dir=tmp_path)
+
+    client._extract_into_cache(bundle, dest)
+
     assert (dest / "SKILL.md").read_text() == "body\n"
     assert (dest / ".complete").is_file()

@@ -22,6 +22,7 @@ import contextlib
 import io
 import logging
 import os
+import stat
 import tempfile
 import time
 import uuid
@@ -359,7 +360,7 @@ class SkillHubClient:
                 time.sleep(delay)
                 delay *= 2
 
-    def _surface_published_skill_md(self, dest: Path) -> None:
+    def _surface_published_skill_md(self, dest: Path, *, temp_dir: Path | None = None) -> None:
         """Rewrite the published SKILL.md so a SKILL.md-only watcher sees it.
 
         The file is written under ``.staging-*`` and the directory is then
@@ -371,18 +372,23 @@ class SkillHubClient:
         """
         skill_md = self._bundle_root(dest) / "SKILL.md"
         try:
+            mode = stat.S_IMODE(skill_md.stat().st_mode)
             data = skill_md.read_bytes()
         except OSError:
             return
-        fd, name = tempfile.mkstemp(prefix=".skill-md-", dir=self._cache_dir)
-        os.close(fd)
-        refreshed = Path(name)
+        refreshed: Path | None = None
         try:
+            fd, name = tempfile.mkstemp(prefix=".skill-md-", dir=temp_dir or self._cache_dir)
+            refreshed = Path(name)
+            os.close(fd)
             refreshed.write_bytes(data)
+            with contextlib.suppress(OSError):
+                os.chmod(refreshed, mode)
             refreshed.replace(skill_md)
         except OSError:
-            with contextlib.suppress(OSError):
-                refreshed.unlink(missing_ok=True)
+            if refreshed is not None:
+                with contextlib.suppress(OSError):
+                    refreshed.unlink(missing_ok=True)
 
     def _extract_into_cache(self, zip_bytes: bytes, dest: Path) -> None:
         """Extract aside and rename into place, so a failed extraction never
@@ -417,7 +423,7 @@ class SkillHubClient:
                     if not self._is_usable_cache_dir(dest):
                         raise
                     return
-            self._surface_published_skill_md(dest)
+            self._surface_published_skill_md(dest, temp_dir=Path(tmp))
 
     @staticmethod
     def _bundle_root(dest: Path) -> Path:
