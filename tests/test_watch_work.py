@@ -348,6 +348,30 @@ async def test_a_judgement_that_raises_leaves_the_turn_unjudged_not_failed():
     assert state.verdict is not None and not state.verdict.watched
 
 
+@pytest.mark.asyncio
+async def test_a_judgement_that_loops_is_read_as_no_verdict():
+    """A stream stopped on a repeating thought leaves its inline leftovers in
+    content; parseable JSON there is the dropped thought, not the verdict."""
+    from types import SimpleNamespace
+
+    from raven.providers.reasoning_loop import REASONING_LOOP
+
+    loop, state = _loop()
+
+    async def looped(messages, tools, model, **kwargs):
+        loop._llm_calls += 1
+        return SimpleNamespace(
+            content='{"watched": true, "paths": ["/tmp/arena"]}',
+            finish_reason=REASONING_LOOP,
+        )
+
+    loop._llm_call_stream = looped
+    out = await loop._note_watch_work(state, "read_file", {"path": "/tmp/arena/x"}, "r", "run /tmp/arena")
+
+    assert out == ""
+    assert state.verdict is not None and not state.verdict.watched
+
+
 def test_a_reinjected_turn_reads_as_no_request():
     """A sub-agent's result relay and a sentinel notice are the runtime speaking,
     not the owner: the judgement has nothing to read, so nothing is paid."""
