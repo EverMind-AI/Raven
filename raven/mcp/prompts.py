@@ -46,7 +46,7 @@ class _PromptTool(Tool):
     def __init__(self, manager: "MCPConnectionManager") -> None:
         self._manager = manager
 
-    def _session_or_refusal(self, server: Any) -> tuple[Any, str | None]:
+    async def _session_or_refusal(self, server: Any) -> tuple[Any, str | None]:
         """The named server's session, or the sentence to return instead.
 
         The execution-time half of the capability gate: registration established
@@ -62,7 +62,7 @@ class _PromptTool(Tool):
                 f"Error: MCP server '{server}' does not serve prompts right now. "
                 f"Serving prompts: {', '.join(offering) or '(none)'}."
             )
-        session = self._manager.session_of(server)
+        session = await self._manager.session_for_call(server)
         if session is None:
             return None, f"Error: MCP server '{server}' is not connected right now."
         return session, None
@@ -108,7 +108,7 @@ class ListMcpPromptsTool(_PromptTool):
         rows: list[dict[str, Any]] = []
         errors: list[str] = []
         for target in targets:
-            session, refusal = self._session_or_refusal(target)
+            session, refusal = await self._session_or_refusal(target)
             if refusal is not None:
                 errors.append(refusal)
                 continue
@@ -116,6 +116,7 @@ class ListMcpPromptsTool(_PromptTool):
                 prompts = await _with_timeout(walk_prompts(session))
             except Exception as exc:  # noqa: BLE001 -- one bad server must not hide the others
                 logger.warning("MCP prompts: list on '{}' failed: {}", target, exc)
+                await self._manager.note_transport_error(target, session, exc)
                 errors.append(f"Error: listing prompts on '{target}' failed: {type(exc).__name__}.")
                 continue
             for prompt in prompts:
@@ -180,7 +181,7 @@ class GetMcpPromptTool(_PromptTool):
         }
 
     async def execute(self, server: str, name: str, arguments: dict[str, Any] | None = None, **_: Any) -> str:
-        session, refusal = self._session_or_refusal(server)
+        session, refusal = await self._session_or_refusal(server)
         if refusal is not None:
             return refusal
         if not isinstance(name, str) or not name:
@@ -204,6 +205,7 @@ class GetMcpPromptTool(_PromptTool):
             result = await _with_timeout(session.get_prompt(name, arguments=cast or None))
         except Exception as exc:  # noqa: BLE001 -- a server-side refusal is an answer, not a crash
             logger.warning("MCP prompts: get '{}' on '{}' failed: {}", name, server, exc)
+            await self._manager.note_transport_error(server, session, exc)
             return f"Error: fetching prompt '{name}' from '{server}' failed: {type(exc).__name__}: {exc}"
         return _render_prompt(name, result)
 

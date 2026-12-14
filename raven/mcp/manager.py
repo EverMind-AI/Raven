@@ -52,7 +52,14 @@ from typing import Any, Callable
 from loguru import logger
 
 from raven.agent.tools.registry import ToolRegistry, admit_tool
-from raven.mcp.client import Connected, MCPToolWrapper, _session_transport_dead, connect_mcp_server, resolve_transport
+from raven.mcp.client import (
+    Connected,
+    MCPToolWrapper,
+    _session_transport_dead,
+    connect_mcp_server,
+    is_transport_closed,
+    resolve_transport,
+)
 from raven.mcp.naming import tool_name as _resolve_name
 from raven.mcp.oauth import OAUTH_FLOW_TIMEOUT
 from raven.mcp.report import ApplyReport
@@ -357,9 +364,9 @@ class MCPConnectionManager:
     def session_of(self, server: str) -> Any:
         """The live session for one server, or None when it has none right now.
 
-        The seam a caller uses when it holds a server *name* and nothing else --
-        the resource and prompt meta-tools, which take ``server`` as an argument
-        and so have no tool wrapper to borrow a session from.
+        The plain snapshot a caller uses when it holds a server *name* and nothing
+        else. The resource and prompt meta-tools call :meth:`session_for_call`
+        instead so a dead local stdio transport is respawned before their request.
 
         Safe without a generation of its own, because of where the session is
         written rather than what is checked here: only a committing attempt
@@ -377,6 +384,46 @@ class MCPConnectionManager:
         if conn is None or conn.state != "connected":
             return None
         return conn.session
+
+    async def session_for_call(self, server: str) -> Any:
+        """A session for one meta-tool call, respawning a dead local stdio transport.
+
+        Resource and prompt tools address a server by name and have no wrapper to
+        borrow ``MCPToolWrapper``'s pre-call check from. A locally spawned stdio
+        session whose dispatcher already saw EOF is respawned once here before the
+        call; other transports return their session untouched.
+        """
+        conn = self._conns.get(server)
+        if conn is None or conn.state != "connected":
+            return None
+        session = conn.session
+        if not conn.local_stdio or not _session_transport_dead(session):
+            return session
+        logger.warning("MCP server '{}': transport already closed before call, reconnecting once", server)
+        return await self.reconnect_after_transport_error(
+            server,
+            session,
+            "transport already closed",
+            expected=(conn, conn.recovery_epoch, conn.fingerprint),
+        )
+
+    async def note_transport_error(self, server: str, session: Any, error: BaseException) -> None:
+        """Reconnect after a meta-tool request hit a closed local stdio transport.
+
+        The interrupted request is not replayed; the fresh session serves later calls.
+        """
+        if not is_transport_closed(error, session):
+            return
+        conn = self._conns.get(server)
+        if conn is None or conn.state != "connected" or conn.session is not session or not conn.local_stdio:
+            return
+        logger.warning("MCP server '{}': transport closed, reconnecting once", server)
+        await self.reconnect_after_transport_error(
+            server,
+            session,
+            f"{type(error).__name__}: {error}",
+            expected=(conn, conn.recovery_epoch, conn.fingerprint),
+        )
 
     def servers_offering(self, primitive: str) -> list[str]:
         """Connected servers whose handshake declared ``primitive``, sorted.
@@ -547,11 +594,12 @@ class MCPConnectionManager:
                     name,
                     reason[:_ERROR_MAX],
                 )
+                previous_tools = {old: self._registry.get(old) for old in self._registry.names_from(name)}
                 begun = await self._begin_connect_locked(name, conn.config, recovery_epoch=recovery_epoch)
                 if begun is None:
                     return None
                 conn, epoch = begun
-                task = asyncio.create_task(self._reconnect(conn, epoch, conn.executor_provider))
+                task = asyncio.create_task(self._reconnect(conn, epoch, conn.executor_provider, previous_tools))
                 self._reconnects[name] = task
 
                 def _cleanup_reconnect(done_task: asyncio.Task) -> None:
@@ -586,9 +634,10 @@ class MCPConnectionManager:
         conn: MCPConnection,
         epoch: object,
         executor_provider: Any,
+        previous_tools: dict[str, Any] | None = None,
     ) -> Any:
         try:
-            await self._run_connect(conn, epoch, executor_provider, local_stdio_only=True)
+            await self._run_connect(conn, epoch, executor_provider, local_stdio_only=True, reuse_tools=previous_tools)
         except Exception as e:  # noqa: BLE001
             logger.warning("MCP server '{}': reconnect failed: {}", conn.name, e)
             async with self._lock:
@@ -1095,6 +1144,7 @@ class MCPConnectionManager:
         *,
         interactive: bool = False,
         local_stdio_only: bool = False,
+        reuse_tools: dict[str, Any] | None = None,
     ) -> dict:
         """The unlocked half of a connect attempt: handshake, then commit.
 
@@ -1131,7 +1181,16 @@ class MCPConnectionManager:
                     return self._snapshot(conn)
                 stack = self._connect_with_owned_stack(name, cfg, executor, http_auth)
             result = await self._handshake_watchdog(name, stack.ready)
-            return await self._commit_connect(conn, epoch, stack, result, local_stdio, executor_provider)
+            return await self._commit_connect(
+                conn,
+                epoch,
+                stack,
+                result,
+                local_stdio,
+                executor_provider,
+                auto_reconnect=local_stdio_only,
+                previous_tools=reuse_tools,
+            )
         except SandboxInitError as e:
             try:
                 await self._close_stack(stack)
@@ -1182,6 +1241,9 @@ class MCPConnectionManager:
         result: Connected,
         local_stdio: bool,
         executor_provider: Any,
+        *,
+        auto_reconnect: bool = False,
+        previous_tools: dict[str, Any] | None = None,
     ) -> dict:
         name = conn.name
         async with self._lock:
@@ -1211,7 +1273,9 @@ class MCPConnectionManager:
             claimed: set[str] = set()
             # This server's previous tools are replaced by the batch: withdraw
             # them first so every final name is checked against every live tool.
+            old_tools = dict(previous_tools) if previous_tools is not None else {}
             for old in self._registry.names_from(name):
+                old_tools.setdefault(old, self._registry.get(old))
                 self._registry.unregister(old)
             for staged_name in result.names:
                 if staged_name not in staged:
@@ -1221,6 +1285,10 @@ class MCPConnectionManager:
                     # Taken by this batch or by a live tool: re-resolve.
                     tool._name = self._free_name(name, origin.tool, claimed)
                     origin = tool.ref
+                if auto_reconnect and isinstance(tool, MCPToolWrapper) and tool.name not in claimed:
+                    previous = old_tools.pop(tool.name, None)
+                    if isinstance(previous, MCPToolWrapper) and previous.adopt_session_from(tool):
+                        tool, origin = previous, previous.ref
                 claimed.add(tool.name)
                 self._registry.register(tool, origin=origin)
             if local_stdio:

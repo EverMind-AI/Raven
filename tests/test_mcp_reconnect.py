@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import sys
 import textwrap
@@ -12,13 +13,16 @@ from unittest.mock import patch
 
 import anyio
 import pytest
+from mcp import types
 from mcp.shared.exceptions import MCPError
 from mcp.types import CONNECTION_CLOSED, INVALID_PARAMS, CallToolResult, TextContent, ToolAnnotations
 
 from raven.agent.tools.registry import ToolRegistry
 from raven.config.schema import MCPServerConfig
-from raven.mcp.client import MCPToolWrapper, is_transport_closed
+from raven.mcp.client import MCPToolWrapper, _session_transport_dead, is_transport_closed
 from raven.mcp.manager import MCPConnectionManager
+from raven.mcp.prompts import ListMcpPromptsTool
+from raven.mcp.resources import ListMcpResourcesTool
 
 CLOSED = MCPError(CONNECTION_CLOSED, "Connection closed")
 
@@ -46,7 +50,7 @@ def _tool_def(annotations=None):
     )
 
 
-def _stub_connect(sessions: list, annotations=None):
+def _stub_connect(sessions: list, annotations=None, capabilities=None):
     """connect_mcp_server stand-in handing out ``sessions`` in order."""
     spawned: list = []
 
@@ -57,17 +61,17 @@ def _stub_connect(sessions: list, annotations=None):
         spawned.append(session)
         wrapper = MCPToolWrapper(session, name, _tool_def(annotations), taken=registry)
         registry.register(wrapper, origin=wrapper.ref)
-        capabilities = SimpleNamespace(tools=object(), resources=None, prompts=None)
-        return Connected(names=[wrapper.name], session=session, capabilities=capabilities)
+        caps = capabilities or SimpleNamespace(tools=object(), resources=None, prompts=None)
+        return Connected(names=[wrapper.name], session=session, capabilities=caps)
 
     return fake, spawned
 
 
 @asynccontextmanager
-async def _up(sessions, *, annotations=None, config=None, executor_provider=None):
+async def _up(sessions, *, annotations=None, config=None, executor_provider=None, capabilities=None):
     reg = ToolRegistry()
     mgr = MCPConnectionManager(reg)
-    fake, spawned = _stub_connect(sessions, annotations)
+    fake, spawned = _stub_connect(sessions, annotations, capabilities)
     cfg = config or MCPServerConfig(command="x")
     with patch("raven.mcp.manager.connect_mcp_server", new=fake):
         try:
@@ -95,6 +99,23 @@ def test_is_transport_closed(exc, expected):
     assert is_transport_closed(exc) is expected
 
 
+async def test_sdk_dispatcher_close_contract_matches_transport_closed_detection():
+    from mcp import ClientSession
+    from mcp.shared.jsonrpc_dispatcher import JSONRPCDispatcher
+
+    dispatcher = JSONRPCDispatcher(object(), object())
+    session = ClientSession(dispatcher=dispatcher)
+    assert dispatcher._closed is False
+    assert _session_transport_dead(session) is False
+    dispatcher._closed = True
+    assert _session_transport_dead(session) is True
+    with pytest.raises(MCPError) as caught:
+        await dispatcher.send_raw_request("tools/list", None)
+    assert caught.value.error.code == CONNECTION_CLOSED
+    assert caught.value.error.message == "Connection closed"
+    assert is_transport_closed(caught.value, session) is True
+
+
 @pytest.mark.parametrize("annotations", [ToolAnnotations(read_only_hint=True), ToolAnnotations(idempotent_hint=True)])
 async def test_midflight_disconnect_reconnects_but_never_replays_even_with_hints(annotations):
     async with _up([_Session(CLOSED), _Session(_ok())], annotations=annotations) as (reg, mgr, spawned):
@@ -104,6 +125,31 @@ async def test_midflight_disconnect_reconnects_but_never_replays_even_with_hints
         assert spawned[0].calls == 1 and spawned[1].calls == 0  # hints never trigger replay
         assert mgr.status()[0]["state"] == "connected"
         assert await reg.get("mcp_srv_t").execute() == "fresh"
+
+
+async def test_same_turn_precall_reconnect_keeps_wrapper_dispatchable_under_turn_scope():
+    dead = _Session(CLOSED)
+    dead._dispatcher = SimpleNamespace(_closed=True)
+    async with _up([dead, _Session(_ok())]) as (reg, mgr, spawned):
+        wrapper = reg.get("mcp_srv_t")
+        with reg.turn_scope():
+            assert await reg.execute("mcp_srv_t", {}) == "fresh"
+            assert await reg.execute("mcp_srv_t", {}) == "fresh"
+        assert reg.get("mcp_srv_t") is wrapper
+        assert len(spawned) == 2
+        assert [session.calls for session in spawned] == [0, 2]
+
+
+async def test_same_turn_midcall_reconnect_keeps_wrapper_dispatchable_under_turn_scope():
+    async with _up([_Session(CLOSED), _Session(_ok())]) as (reg, mgr, spawned):
+        wrapper = reg.get("mcp_srv_t")
+        with reg.turn_scope():
+            failed = await reg.execute("mcp_srv_t", {})
+            assert "not replayed" in str(failed)
+            assert await reg.execute("mcp_srv_t", {}) == "fresh"
+        assert reg.get("mcp_srv_t") is wrapper
+        assert len(spawned) == 2
+        assert [session.calls for session in spawned] == [1, 1]
 
 
 async def test_concurrent_calls_on_dead_session_share_one_reconnect():
@@ -948,6 +994,68 @@ async def test_wrapper_without_reconnect_keeps_old_behaviour():
     assert not out.ok and "failed" in out.model_text
 
 
+class _MetaSession:
+    """Minimal resources/prompts session with optional EOF or failing calls."""
+
+    def __init__(self, *, dead=False, fail=None, resources=(), prompts=()) -> None:
+        if dead:
+            self._dispatcher = SimpleNamespace(_closed=True)
+        self._fail = fail
+        self._resources = list(resources)
+        self._prompts = list(prompts)
+        self.calls: list[str] = []
+
+    async def list_resources(self, params=None):
+        self.calls.append("list_resources")
+        if self._fail is not None:
+            raise self._fail
+        return types.ListResourcesResult(resources=self._resources)
+
+    async def list_prompts(self, params=None):
+        self.calls.append("list_prompts")
+        if self._fail is not None:
+            raise self._fail
+        return types.ListPromptsResult(prompts=self._prompts)
+
+
+async def test_resource_meta_tool_reconnects_dead_local_stdio_session():
+    dead = _MetaSession(dead=True)
+    fresh = _MetaSession(resources=[types.Resource(uri="file:///x", name="x", mime_type="text/plain")])
+    caps = SimpleNamespace(tools=object(), resources=object(), prompts=None)
+    async with _up([dead, fresh], capabilities=caps) as (reg, mgr, spawned):
+        rows = json.loads(await ListMcpResourcesTool(mgr).execute(server="srv"))
+        assert rows[0]["server"] == "srv" and rows[0]["uri"] == "file:///x"
+        assert dead.calls == [] and fresh.calls == ["list_resources"]
+        assert len(spawned) == 2
+        assert mgr.status()[0]["state"] == "connected"
+
+
+async def test_resource_meta_tool_midcall_error_reconnects_without_replay():
+    first = _MetaSession(fail=CLOSED)
+    fresh = _MetaSession(resources=[types.Resource(uri="file:///x", name="x", mime_type="text/plain")])
+    caps = SimpleNamespace(tools=object(), resources=object(), prompts=None)
+    async with _up([first, fresh], capabilities=caps) as (reg, mgr, spawned):
+        out = await ListMcpResourcesTool(mgr).execute(server="srv")
+        assert "failed" in out
+        assert first.calls == ["list_resources"] and fresh.calls == []
+        assert len(spawned) == 2
+        rows = json.loads(await ListMcpResourcesTool(mgr).execute(server="srv"))
+        assert rows[0]["uri"] == "file:///x"
+        assert fresh.calls == ["list_resources"]
+
+
+async def test_prompt_meta_tool_reconnects_dead_local_stdio_session():
+    dead = _MetaSession(dead=True)
+    fresh = _MetaSession(prompts=[types.Prompt(name="p")])
+    caps = SimpleNamespace(tools=object(), resources=None, prompts=object())
+    async with _up([dead, fresh], capabilities=caps) as (reg, mgr, spawned):
+        rows = json.loads(await ListMcpPromptsTool(mgr).execute(server="srv"))
+        assert rows[0]["server"] == "srv" and rows[0]["name"] == "p"
+        assert dead.calls == [] and fresh.calls == ["list_prompts"]
+        assert len(spawned) == 2
+        assert mgr.status()[0]["state"] == "connected"
+
+
 _SERVER = textwrap.dedent(
     """
     import os
@@ -963,12 +1071,15 @@ _SERVER = textwrap.dedent(
 )
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="real stdio child kill checked on Windows")
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
 async def test_real_stdio_child_killed_is_respawned(tmp_path):
-    import _winapi
-
-    from raven.mcp.client import _session_transport_dead
-
     script = tmp_path / "srv.py"
     script.write_text(_SERVER)
     reg = ToolRegistry()
@@ -986,12 +1097,21 @@ async def test_real_stdio_child_killed_is_respawned(tmp_path):
         second = int(await wrapper.execute())
         assert second != first
         assert mgr.status()[0]["state"] == "connected"
-        handle = _winapi.OpenProcess(0x00100000, False, second)
-        try:
-            assert _winapi.WaitForSingleObject(handle, 0) == _winapi.WAIT_TIMEOUT
+        if sys.platform == "win32":
+            import _winapi
+
+            handle = _winapi.OpenProcess(0x00100000, False, second)
+            try:
+                assert _winapi.WaitForSingleObject(handle, 0) == _winapi.WAIT_TIMEOUT
+                await mgr.aclose()
+                assert _winapi.WaitForSingleObject(handle, 0) == _winapi.WAIT_OBJECT_0
+            finally:
+                _winapi.CloseHandle(handle)
+        else:
+            assert _pid_alive(second)
             await mgr.aclose()
-            assert _winapi.WaitForSingleObject(handle, 0) == _winapi.WAIT_OBJECT_0
-        finally:
-            _winapi.CloseHandle(handle)
+            with anyio.fail_after(5):
+                while _pid_alive(second):
+                    await asyncio.sleep(0.01)
     finally:
         await mgr.aclose()

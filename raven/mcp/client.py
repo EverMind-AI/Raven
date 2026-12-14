@@ -100,6 +100,28 @@ class MCPToolWrapper(Tool):
         self._reconnect = reconnect
         self._on_dead = on_dead
 
+    def adopt_session_from(self, replacement: "MCPToolWrapper") -> bool:
+        """Keep this wrapper's identity while taking *replacement*'s session.
+
+        Automatic reconnect returns fresh wrappers. A turn's frozen tool table
+        holds the original wrapper instance, so swapping in a new instance under
+        the same name would drop the tool from the rest of that turn. Reuse the
+        old instance when the model-facing definition is unchanged; a changed
+        definition stays a new wrapper so the turn freeze still defers it.
+        """
+        if not (
+            self._name == replacement._name
+            and self._server_name == replacement._server_name
+            and self._original_name == replacement._original_name
+            and self._description == replacement._description
+            and self._parameters == replacement._parameters
+        ):
+            return False
+        self._session = replacement._session
+        self._tool_timeout = replacement._tool_timeout
+        self._executor = replacement._executor
+        return True
+
     @property
     def name(self) -> str:
         return self._name

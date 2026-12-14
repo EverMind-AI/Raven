@@ -470,12 +470,13 @@ async def test_a_cancelled_connect_leaves_the_record_retryable():
     assert reg.has("mcp_srv_a")
 
 
-async def test_a_cancelled_connect_takes_back_what_it_registered():
-    """The handshake can win the race and register before the cancel lands.
+async def test_a_cancelled_connect_never_publishes_its_registrations():
+    """Staged wrappers stay off the live registry until the epoch-checked commit.
 
-    Those names belong to a session inside the stack being closed, so leaving
-    them registered hands the agent a tool it cannot call and that no disconnect
-    can reach (the connection never recorded owning them).
+    A handshake that registered into the live registry before a cancel landed
+    left tools pointing at a session inside the closed stack. Registration now
+    happens in the attempt's staging area, so cancelling the attempt before
+    commit leaves nothing for the agent to call.
     """
     import asyncio as _asyncio
 
