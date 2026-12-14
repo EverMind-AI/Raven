@@ -368,12 +368,7 @@ class InstanceRegistry:
         """
         if not reread:
             stamp = self._file_stamp()
-            if (
-                self._records is not None
-                and self._stamp is not None
-                and stamp == self._stamp
-                and not self._unflushed
-            ):
+            if self._records is not None and self._stamp is not None and stamp == self._stamp and not self._unflushed:
                 return self._records
         stamp, records, read_ok = self._read_disk_records()
         with self._overlay_lock:
