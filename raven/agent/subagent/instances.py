@@ -135,10 +135,23 @@ def _carried_outcome(
     """
     fields = {
         "reason": reason if reason is not None else held.get("reason"),
-        "selectedRoutes": list(selected_routes) if selected_routes is not None else held.get("selectedRoutes"),
+        "selectedRoutes": (
+            list(selected_routes) if selected_routes is not None else copy.deepcopy(held.get("selectedRoutes"))
+        ),
         "routeEvidence": route_evidence if route_evidence is not None else held.get("routeEvidence"),
     }
     return {key: value for key, value in fields.items() if value is not None}
+
+
+def _spawn_row_closable(row: dict[str, Any]) -> bool:
+    """Whether a spawn row is still open enough for a cancellation to close it.
+
+    ``_bind`` rebuilds a row as a binding alone (no ``status``) during its turn,
+    so a status-less cli/acp binding row stays closable and keeps its binding.
+    """
+    if row.get("status") in ("pending", "running"):
+        return True
+    return "status" not in row and row.get("kind") in ("cli", "acp")
 
 
 class InstanceRegistry:
@@ -581,7 +594,7 @@ class InstanceRegistry:
             if prior is None:
                 records.pop(key, None)
             else:
-                records[key] = dict(prior)
+                records[key] = copy.deepcopy(prior)
             self._commit()
 
         await self._run_write(_apply)
@@ -596,9 +609,11 @@ class InstanceRegistry:
     ) -> None:
         """Close a pending or running spawn entry as cancelled while it is still ``expected``.
 
-        The live-status check and the write are one registry transaction: another
-        writer that changed the row after the caller read it owns the row, so a
-        mismatch raises ``RegistryConflictError`` and the newer row is kept.
+        A status-less binding row rebuilt by ``_bind`` during the turn counts as
+        closable too; the cancelled row keeps its ``agentId`` and ``kind``. The
+        status check and the write are one registry transaction: another writer
+        that changed the row after the caller read it owns the row, so a mismatch
+        raises ``RegistryConflictError`` and the newer row is kept.
         """
         agent = canonical_agent_name(agent)
         key = (session_key, agent, handle)
@@ -606,7 +621,7 @@ class InstanceRegistry:
         def _apply() -> None:
             records = self._load(reread=True)
             current = records.get(key)
-            if current is None or current != expected or current.get("status") not in ("pending", "running"):
+            if current is None or current != expected or not _spawn_row_closable(current):
                 raise RegistryConflictError("registry spawn entry changed during cancellation")
             now = int(time.time() * 1000)
             records[key] = {
@@ -898,7 +913,7 @@ class InstanceRegistry:
                 if row is None:
                     records.pop(key, None)
                 else:
-                    records[key] = row
+                    records[key] = copy.deepcopy(row)
             self._commit()
 
         await self._run_write(_restore)
@@ -929,7 +944,7 @@ class InstanceRegistry:
             held = records.get((session_key, agent, new_handle))
             if held is None or int(held.get("updatedAtMs") or 0) < int(source.get("updatedAtMs") or 0):
                 records[(session_key, agent, new_handle)] = {
-                    **source,
+                    **copy.deepcopy(source),
                     "handle": new_handle,
                     "runId": new_run_id,
                     "updatedAtMs": int(time.time() * 1000),
@@ -971,7 +986,7 @@ class InstanceRegistry:
                 # `kind` is carried, never stamped: this may run before the
                 # backend has committed its binding, and typing the row here
                 # would make `lookup` refuse the acp id that arrives later.
-                **existing,
+                **copy.deepcopy(existing),
                 "kind": existing.get("kind") or "cli",
                 "sessionKey": session_key,
                 "agent": agent,
@@ -1006,7 +1021,7 @@ class InstanceRegistry:
             rec = records.get(key)
             if rec is None or rec.get("agentId") is None:
                 return False
-            records[key] = {**rec, "agentId": None, "updatedAtMs": int(time.time() * 1000)}
+            records[key] = {**copy.deepcopy(rec), "agentId": None, "updatedAtMs": int(time.time() * 1000)}
             try:
                 self._commit()
             except OSError as e:  # noqa: BLE001 - persistence is best-effort

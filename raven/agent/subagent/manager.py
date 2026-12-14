@@ -354,6 +354,22 @@ async def _close_cancelled_spawn_status(
     return False
 
 
+async def _close_cancelled_spawn_row(session_key: str | None, agent: str, handle: str) -> bool:
+    """Close the spawn's current row as cancelled after refreshing it under the handle lock.
+
+    A turn's backend may rewrite its own row while it runs (``commit`` builds a
+    binding-only row and ``unbind`` clears ``agentId``), so the pre-backend
+    snapshot is stale by the time cancellation settles. Re-reading here keeps the
+    compare-and-swap protecting against writers that land after this read.
+    """
+    if not session_key:
+        return False
+    entry, _interrupted = await _read_spawn_entry_settled(session_key, agent, handle)
+    if entry is None:
+        return False
+    return await _close_cancelled_spawn_status(session_key, agent, handle, entry)
+
+
 def _mark_outcome(outcome: str) -> None:
     """Record how this run ended on its ``subagent.run`` span.
 
@@ -2125,7 +2141,11 @@ class SubagentManager:
         # the same question.
         cancelled = False
         skip_cancelled_row = False
-        owned_entry: dict[str, Any] | None = None
+        completed_receipt: list[dict[str, Any]] = []
+        completed_emitted = False
+        completed_recorded = False
+        completion_announce_started = False
+        final_result = ""
         left = False
         left_on_machine = False
         # Whether the outcome reached the conversation: only an announce the
@@ -2183,7 +2203,7 @@ class SubagentManager:
                             # one, or an unreadable one is left as it is.
                             skip_cancelled_row = True
                             if prior_entry is not None and prior_entry.get("status") == "pending":
-                                await _close_cancelled_spawn_status(session_key, agent, handle, prior_entry)
+                                await _close_cancelled_spawn_row(session_key, agent, handle)
                             raise interrupted
                     else:
                         prior_entry = None
@@ -2202,12 +2222,9 @@ class SubagentManager:
                         # restoring it would leave it reading as interrupted.
                         prior_pending = prior_entry is not None and prior_entry.get("status") == "pending"
                         skip_cancelled_row = True
-                        if settled == "restored" and prior_pending:
-                            await _close_cancelled_spawn_status(session_key, agent, handle, prior_entry)
-                        elif settled == "failed" and prior_pending:
-                            await _close_cancelled_spawn_status(session_key, agent, handle, after_entry)
+                        if prior_pending and settled in ("restored", "failed"):
+                            await _close_cancelled_spawn_row(session_key, agent, handle)
                         raise
-                    owned_entry = after_receipt[0] if after_receipt else prior_entry
                     self._emit_status(
                         origin, task_id, task_summary, "running", call_id=call_id, started_at=int(time.time() * 1000)
                     )
@@ -2269,7 +2286,7 @@ class SubagentManager:
                         left_on_machine = remote_runs.was_left(task_id)
                         if not left_on_machine:
                             skip_cancelled_row = True
-                            await _close_cancelled_spawn_status(session_key, agent, handle, owned_entry)
+                            await _close_cancelled_spawn_row(session_key, agent, handle)
                         raise
                 if (failure := llm_error_reply(final_result)) is not None:
                     # A child engine ends its turn normally on a failed model
@@ -2277,12 +2294,15 @@ class SubagentManager:
                     # as the answer it would read completed, wear a green dot
                     # and be summarised for the parent as the work.
                     raise SubagentNoAnswerError(failure)
-                await _write_spawn_status(session_key, agent, handle, "completed")
+                await _write_spawn_status(session_key, agent, handle, "completed", receipt=completed_receipt)
                 self._emit_status(
                     origin, task_id, task_summary, "completed", call_id=call_id, ended_at=int(time.time() * 1000)
                 )
+                completed_emitted = True
                 _mark_outcome("completed")
                 record.finish(status="completed", output=final_result, activity=did, ending=classify_ending(None, did))
+                completed_recorded = True
+                completion_announce_started = True
                 taken = await self._announce_result(
                     task_id,
                     task_summary,
@@ -2313,15 +2333,40 @@ class SubagentManager:
                         "Subagent [{}] stays running on its machine; picked up when this computer starts again", task_id
                     )
                     raise
+                if completed_receipt:
+                    if not completed_emitted:
+                        self._emit_status(
+                            origin,
+                            task_id,
+                            task_summary,
+                            "completed",
+                            call_id=call_id,
+                            ended_at=int(time.time() * 1000),
+                        )
+                    if not completed_recorded:
+                        _mark_outcome("completed")
+                        record.finish(
+                            status="completed", output=final_result, activity=did, ending=classify_ending(None, did)
+                        )
+                    if not completion_announce_started:
+                        completion_announce_started = True
+                        taken = await self._announce_result(
+                            task_id,
+                            task_summary,
+                            task,
+                            final_result,
+                            origin,
+                            "ok",
+                            record_path=str(record.file("out.md")),
+                            dispatch_link=link,
+                            **({"reported_early": True} if did.reported_early else {}),
+                        )
+                        announced = taken is not False
+                    cancelled = False
+                    raise
                 if not skip_cancelled_row and session_key:
                     async with hold_handle(session_key, agent, handle):
-                        expected_entry = owned_entry
-                        if expected_entry is None:
-                            entry, _interrupted = await _read_spawn_entry_settled(session_key, agent, handle)
-                            if entry is not None and entry.get("status") == "pending":
-                                expected_entry = entry
-                        if expected_entry is not None:
-                            await _close_cancelled_spawn_status(session_key, agent, handle, expected_entry)
+                        await _close_cancelled_spawn_row(session_key, agent, handle)
                 self._emit_status(
                     origin, task_id, task_summary, "cancelled", call_id=call_id, ended_at=int(time.time() * 1000)
                 )

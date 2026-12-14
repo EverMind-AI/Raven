@@ -590,7 +590,7 @@ def test_list_instances_and_spawn_entry_return_detached_copies(tmp_path: Path) -
     assert fresh_entry["attemptAgents"] == ["alpha"]
 
 
-def test_list_instances_cache_branch_returns_detached_copies(tmp_path: Path) -> None:
+def test_list_instances_state_lock_branch_returns_detached_copies(tmp_path: Path) -> None:
     path = tmp_path / "reg.json"
     _write(
         path,
@@ -1620,3 +1620,101 @@ def test_a_shared_registry_serializes_contention_from_other_event_loops(
     assert all(not thread.is_alive() for thread in contenders)
     assert errors == []
     assert results == ["aid-1"] * 3
+
+
+@pytest.mark.asyncio
+async def test_cancel_spawn_entry_closes_a_statusless_binding_row(tmp_path: Path) -> None:
+    registry = InstanceRegistry(tmp_path / "reg.json")
+    await registry.upsert_spawn("s1", "agent", "h1", "running")
+    await registry.commit("s1", "agent", "h1", "sid-1", kind="acp")
+    expected = registry.spawn_entry("s1", "agent", "h1")
+    assert expected is not None and "status" not in expected
+
+    await registry.cancel_spawn_entry("s1", "agent", "h1", expected=expected)
+
+    row = InstanceRegistry(tmp_path / "reg.json").spawn_entry("s1", "agent", "h1")
+    assert row is not None
+    assert (row["status"], row["kind"], row["agentId"]) == ("cancelled", "acp", "sid-1")
+
+
+@pytest.mark.asyncio
+async def test_cancel_spawn_entry_keeps_a_completed_row_even_when_expected_matches(tmp_path: Path) -> None:
+    registry = InstanceRegistry(tmp_path / "reg.json")
+    await registry.upsert_spawn("s1", "agent", "h1", "completed")
+    expected = registry.spawn_entry("s1", "agent", "h1")
+    assert expected is not None
+
+    with pytest.raises(instances_mod.RegistryConflictError):
+        await registry.cancel_spawn_entry("s1", "agent", "h1", expected=expected)
+
+    assert registry.spawn_entry("s1", "agent", "h1") == expected
+
+
+@pytest.mark.asyncio
+async def test_restore_spawn_entry_detaches_prior_nested_fields(tmp_path: Path) -> None:
+    path = tmp_path / "reg.json"
+    _write(
+        path,
+        [
+            {
+                **_row("s1", "h1"),
+                "agent": "agent",
+                "status": "pending",
+                "agentId": "aid-1",
+                "selectedRoutes": ["a"],
+                "attemptAgents": ["alpha"],
+            }
+        ],
+    )
+    registry = InstanceRegistry(path)
+    prior = registry.spawn_entry("s1", "agent", "h1")
+    assert prior is not None
+    receipt: list[dict[str, Any]] = []
+    await registry.upsert_spawn("s1", "agent", "h1", "running", receipt=receipt)
+
+    await registry.restore_spawn_entry("s1", "agent", "h1", prior, after=receipt[0])
+    prior["selectedRoutes"].append("mutated")
+    prior["attemptAgents"].append("mutated")
+
+    fresh = registry.spawn_entry("s1", "agent", "h1")
+    assert fresh is not None
+    assert fresh["selectedRoutes"] == ["a"]
+    assert fresh["attemptAgents"] == ["alpha"]
+
+
+@pytest.mark.asyncio
+async def test_restore_dag_node_move_detaches_receipt_nested_fields(tmp_path: Path) -> None:
+    registry = InstanceRegistry(tmp_path / "reg.json")
+    await registry.upsert_dag_node(
+        "s1",
+        "r1",
+        "fix",
+        "alpha",
+        "exception",
+        reason="why",
+        selected_routes=["a"],
+        route_evidence="ev",
+        attempt_agents=["alpha"],
+    )
+    receipt: list[instances_mod.MoveReceipt] = []
+    await registry.move_dag_node(
+        "s1",
+        run_id="r1",
+        node_id="fix",
+        old_agent="alpha",
+        new_agent="beta",
+        status="running",
+        instance=None,
+        instance_auto=False,
+        attempt_agents=["alpha", "beta"],
+        receipt=receipt,
+    )
+
+    await registry.restore_dag_node_move(receipt[0])
+    before, _after = receipt[0]
+    alpha_key = next(key for key, row in before.items() if row is not None and row.get("agent") == "alpha")
+    before[alpha_key]["selectedRoutes"].append("mutated")
+    before[alpha_key]["attemptAgents"].append("mutated")
+
+    (row,) = [r for r in registry.list_instances("s1") if r.get("kind") == "dag-node"]
+    assert (row["agent"], row["selectedRoutes"], row["attemptAgents"]) == ("alpha", ["a"], ["alpha"])
