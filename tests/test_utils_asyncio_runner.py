@@ -683,9 +683,7 @@ def test_a_handler_installed_during_the_run_is_chained_by_the_sweep() -> None:
     original_hook = sys.excepthook
     loop = asyncio.new_event_loop()
     try:
-        loop.set_exception_handler(
-            functools.partial(asyncio_runner._runtime_exception_handler, previous=None)
-        )
+        loop.set_exception_handler(functools.partial(asyncio_runner._runtime_exception_handler, previous=None))
 
         async def main() -> None:
             server.install_crash_handlers()
