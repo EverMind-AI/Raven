@@ -13,7 +13,7 @@ use crate::protocol::{
     ModelDisconnect, ModelOptions, ModelSaveKey, Push, Sent, Session, SessionDelete, SessionExport,
     SessionList, SessionOpen, SessionSearch, SessionTitle, SettingsUsage, SkillList,
     SubagentContext, SubagentList, Subscription, SystemVersion, TaskBoards, TrajectoryDetail,
-    TrajectoryList, TrajectoryState,
+    TrajectoryExportJob, TrajectoryExportStatus, TrajectoryList, TrajectoryState, TrajectoryTurns,
 };
 
 #[derive(Debug)]
@@ -535,6 +535,59 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     path: reply.path,
                     reason,
                 });
+            }
+            Action::ExportTrajectory => {
+                let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {
+                    return Ok(());
+                };
+                let turns: TrajectoryTurns = self
+                    .rpc
+                    .call("trajectory.turns", json!({"session_key": session.clone()}))
+                    .await?;
+                let trace_ids: Vec<String> = turns
+                    .turns
+                    .into_iter()
+                    .filter(|turn| !turn.in_progress)
+                    .map(|turn| turn.trace_id)
+                    .collect();
+                if trace_ids.is_empty() {
+                    (self.notify)(Update::TrajectoryExportStarted {
+                        job_id: None,
+                        notice: "No completed turns to export yet.".into(),
+                    });
+                    return Ok(());
+                }
+                let count = trace_ids.len();
+                let file_name = format!("{}.zip", session.replace(':', "_"));
+                let job: TrajectoryExportJob = self
+                    .rpc
+                    .call(
+                        "trajectory.export",
+                        json!({
+                            "session_key": session,
+                            "trace_ids": trace_ids,
+                            "file_name": file_name,
+                        }),
+                    )
+                    .await?;
+                (self.notify)(Update::TrajectoryExportStarted {
+                    job_id: Some(job.job_id),
+                    notice: format!("Export started for {count} turns."),
+                });
+            }
+            Action::CheckTrajectoryExport { job_id } => {
+                let status: TrajectoryExportStatus = self
+                    .rpc
+                    .call("trajectory.export_status", json!({"job_id": job_id}))
+                    .await?;
+                (self.notify)(Update::TrajectoryExportStatus(Box::new(status)));
+            }
+            Action::CancelTrajectoryExport { job_id } => {
+                let _: Value = self
+                    .rpc
+                    .call("trajectory.export_cancel", json!({"job_id": job_id}))
+                    .await?;
+                (self.notify)(Update::TrajectoryExportNotice("Export cancelled.".into()));
             }
             Action::LoadChannels => self.load_channels().await?,
             Action::ToggleChannel { name, enabled } => {
