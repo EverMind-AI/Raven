@@ -154,6 +154,7 @@ class InstanceRegistry:
         self._snapshot: tuple[tuple[int, int] | None, tuple[dict[str, Any], ...]] | None = None
         self._unflushed: dict[_Key, dict[str, Any]] = {}
         self._unflushed_prior: dict[_Key, dict[str, Any] | None] = {}
+        self._base_read_failed = False
 
     def _publish_snapshot_locked(self, stamp: tuple[int, int] | None, records: dict[_Key, dict[str, Any]]) -> None:
         self._snapshot = (stamp, tuple(dict(rec) for rec in records.values()))
@@ -374,6 +375,7 @@ class InstanceRegistry:
         with self._overlay_lock:
             self._apply_unflushed_overlay_locked(records, read_ok=read_ok, evict=True)
             self._records = records
+            self._base_read_failed = not read_ok
             if read_ok:
                 # Stamped from the stat taken BEFORE the read: a writer that lands
                 # between the two is then seen as a change on the next call rather than
@@ -395,6 +397,8 @@ class InstanceRegistry:
 
     def _flush(self) -> None:
         assert self._records is not None  # noqa: S101
+        if self._base_read_failed:
+            raise OSError("subagent instance registry could not be read; refusing to replace it")
         data = {"version": 1, "instances": list(self._records.values())}
         try:
             atomic_replace(self._path, json.dumps(data, indent=2, ensure_ascii=False))
@@ -527,9 +531,6 @@ class InstanceRegistry:
             with self._overlay_lock:
                 self._unflushed[key] = dict(records[key])
                 self._unflushed_prior[key] = prior_row
-                # Readers share the in-process mapping through the snapshot too, so a
-                # failed flush does not hide it from `list_instances` until the retry.
-                self._publish_snapshot_locked(self._stamp, records)
         except (TypeError, ValueError):
             with self._overlay_lock:
                 self._unflushed.pop(key, None)

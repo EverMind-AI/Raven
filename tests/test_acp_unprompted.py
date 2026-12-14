@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from pathlib import Path
 
 from raven.acp_client.unprompted import UnpromptedRecorder
@@ -158,11 +159,14 @@ async def test_a_session_no_instance_claims_is_not_written_and_not_announced(tmp
 
 
 async def test_an_unprompted_turn_locates_through_the_registrys_locked_reader(tmp_path):
-    """Placement reads the registry through its public locked reader; the private
-    load runs without the registry lock and must not be reached from the loop."""
+    """Placement reads the registry through its public locked reader, off the
+    event-loop thread; the private load must not be reached from the loop."""
+    loop_thread = threading.current_thread()
+    seen_threads: list[threading.Thread] = []
 
     class _LockedRegistry:
         def read_records(self):
+            seen_threads.append(threading.current_thread())
             return {("tui:sess-1", "Oncall", "h-1"): {"agentId": "acp:abc"}}
 
         async def upsert_spawn(self, session_key, agent, handle, status):
@@ -175,6 +179,7 @@ async def test_an_unprompted_turn_locates_through_the_registrys_locked_reader(tm
 
     assert [ev["type"] for _, ev in emitted] == ["message.start", "token.delta", "message.complete"]
     assert any(r.get("content") == "placed" for r in _log_rows(tmp_path))
+    assert seen_threads and all(thread is not loop_thread for thread in seen_threads)
 
 
 async def test_silence_ends_a_turn_that_reports_no_usage(tmp_path, monkeypatch):

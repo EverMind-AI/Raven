@@ -37,6 +37,27 @@ def _row(session: str, handle: str) -> dict[str, object]:
     }
 
 
+class _ObservedLock:
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+        self.entered = 0
+        self.entered_event = threading.Event()
+
+    def __enter__(self) -> Any:
+        self.entered += 1
+        self.entered_event.set()
+        return self._inner.__enter__()
+
+    def __exit__(self, *exc: object) -> Any:
+        return self._inner.__exit__(*exc)
+
+    def acquire(self, *args: Any, **kwargs: Any) -> bool:
+        return self._inner.acquire(*args, **kwargs)
+
+    def release(self) -> None:
+        self._inner.release()
+
+
 class TestAWriteFromAnotherProcessIsPickedUp:
     def test_a_record_added_after_the_first_read_is_listed(self, tmp_path: Path) -> None:
         path = tmp_path / "reg.json"
@@ -347,6 +368,41 @@ async def test_a_failed_commit_keeps_its_overlay_when_the_registry_is_not_utf8(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "corrupt",
+    [
+        b"{ not json",
+        b'{"version": 1, "instances": [\xff]}',
+    ],
+)
+async def test_a_write_after_an_unreadable_registry_does_not_replace_it(
+    tmp_path: Path, corrupt: bytes
+) -> None:
+    path = tmp_path / "reg.json"
+    registry = InstanceRegistry(path)
+    _write(path, [_row("s1", "h1"), _row("s2", "h2")])
+    path.write_bytes(corrupt)
+
+    await registry.upsert_spawn("s1", "agent", "h3", "idle")
+    assert path.read_bytes() == corrupt
+
+    update = dict(
+        session_key="s1",
+        run_id="r1",
+        node_id="n1",
+        agent="agent",
+        status="running",
+    )
+    assert await registry.upsert_dag_nodes([update]) is False
+    assert path.read_bytes() == corrupt
+
+    _write(path, [_row("s1", "h1"), _row("s2", "h2")])
+    await registry.upsert_spawn("s1", "agent", "h3", "idle")
+    rows = InstanceRegistry(path).list_instances()
+    assert {row["handle"] for row in rows} == {"h1", "h2", "h3"}
+
+
+@pytest.mark.asyncio
 async def test_a_failed_read_is_not_cached_for_the_next_read(tmp_path: Path) -> None:
     path = tmp_path / "reg.json"
     row = {
@@ -359,17 +415,17 @@ async def test_a_failed_read_is_not_cached_for_the_next_read(tmp_path: Path) -> 
         "updatedAtMs": 1,
     }
     valid = json.dumps({"version": 1, "instances": [row]}, indent=2, ensure_ascii=False)
-    path.write_text(valid, encoding="utf-8")
+    path.write_bytes(valid.encode("utf-8"))
     before = path.stat()
     broken = "{" + " " * (len(valid) - 1)
-    path.write_text(broken, encoding="utf-8")
+    path.write_bytes(broken.encode("utf-8"))
     os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
     assert path.stat().st_size == before.st_size
     registry = InstanceRegistry(path)
 
     assert await registry.lookup("s1", "agent", "h1") is None
 
-    path.write_text(valid, encoding="utf-8")
+    path.write_bytes(valid.encode("utf-8"))
     os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
     assert path.stat().st_size == before.st_size
     assert await registry.lookup("s1", "agent", "h1") == "aid-1"
@@ -400,32 +456,134 @@ async def test_list_instances_fallback_applies_the_overlay_while_the_state_lock_
     assert [(row["handle"], row["agentId"]) for row in rows] == [("h1", "aid-old")]
 
 
-def test_list_instances_waits_for_the_overlay_lock_before_using_the_snapshot(tmp_path: Path) -> None:
+def test_list_instances_waits_for_the_overlay_lock_before_using_the_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     path = tmp_path / "reg.json"
     _write(path, [_row("s1", "h1")])
     reg = InstanceRegistry(path)
     assert [row["handle"] for row in reg.list_instances("s1")] == ["h1"]
 
-    started = threading.Event()
-    done = threading.Event()
+    real_lock = reg._overlay_lock
+    observed = _ObservedLock(real_lock)
+    monkeypatch.setattr(reg, "_overlay_lock", observed)
     rows: list[dict[str, Any]] = []
+    errors: list[Exception] = []
 
     def read() -> None:
-        started.set()
-        rows.extend(reg.list_instances("s1"))
-        done.set()
+        try:
+            rows.extend(reg.list_instances("s1"))
+        except Exception as exc:  # noqa: BLE001 - recorded for the assertion below
+            errors.append(exc)
 
-    reg._overlay_lock.acquire()
+    real_lock.acquire()
     reader = threading.Thread(target=read)
-    reader.start()
     try:
-        assert started.wait(2.0)
-        assert not done.wait(0.2), "the snapshot was read without the overlay lock"
+        reader.start()
+        assert observed.entered_event.wait(2.0), "the snapshot was read without the overlay lock"
+        assert reader.is_alive()
     finally:
-        reg._overlay_lock.release()
-    reader.join(2.0)
+        real_lock.release()
+        reader.join(2.0)
     assert not reader.is_alive()
+    assert errors == []
     assert [row["handle"] for row in rows] == ["h1"]
+
+
+def test_read_records_waits_for_the_state_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "reg.json"
+    _write(path, [{**_row("s1", "h1"), "agent": "agent", "agentId": "aid-1"}])
+    registry = InstanceRegistry(path)
+    real_lock = registry._state_lock
+    observed = _ObservedLock(real_lock)
+    monkeypatch.setattr(registry, "_state_lock", observed)
+    rows: list[dict[tuple[str, str, str], dict[str, Any]]] = []
+    errors: list[Exception] = []
+
+    def read() -> None:
+        try:
+            rows.append(registry.read_records())
+        except Exception as exc:  # noqa: BLE001 - recorded for the assertion below
+            errors.append(exc)
+
+    real_lock.acquire()
+    reader = threading.Thread(target=read)
+    try:
+        reader.start()
+        assert observed.entered_event.wait(2.0), "read_records did not take the state lock"
+        assert reader.is_alive()
+    finally:
+        real_lock.release()
+        reader.join(2.0)
+    assert not reader.is_alive()
+    assert errors == []
+    assert [row["handle"] for row in rows[0].values()] == ["h1"]
+
+
+def test_read_records_returns_detached_copies(tmp_path: Path) -> None:
+    path = tmp_path / "reg.json"
+    _write(path, [{**_row("s1", "h1"), "agent": "agent", "agentId": "aid-1"}])
+    registry = InstanceRegistry(path)
+    key = ("s1", "agent", "h1")
+
+    records = registry.read_records()
+    records[key]["agentId"] = "mutated"
+    records[("s1", "agent", "other")] = {"handle": "other"}
+
+    fresh = registry.read_records()
+    assert fresh[key]["agentId"] == "aid-1"
+    assert ("s1", "agent", "other") not in fresh
+
+
+def test_bind_reads_and_stores_the_overlay_under_the_overlay_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry = InstanceRegistry(tmp_path / "reg.json")
+    overlay = _ObservedLock(registry._overlay_lock)
+    monkeypatch.setattr(registry, "_overlay_lock", overlay)
+    key = ("s1", "agent", "h1")
+    records = {
+        key: {
+            "kind": "cli",
+            "sessionKey": "s1",
+            "agent": "agent",
+            "handle": "h1",
+            "agentId": "aid-old",
+            "createdAtMs": 1,
+            "updatedAtMs": 1,
+        }
+    }
+    seen: list[int] = []
+
+    def fail_commit() -> None:
+        seen.append(overlay.entered)
+        raise OSError("disk failure")
+
+    monkeypatch.setattr(registry, "_commit", fail_commit)
+    registry._bind(records, key, "aid-new", "cli")
+
+    assert seen == [1]
+    assert overlay.entered == 2
+    assert registry._unflushed[key]["agentId"] == "aid-new"
+    assert registry._unflushed_prior[key]["agentId"] == "aid-old"
+
+
+def test_invalidate_cache_clears_the_snapshot_under_the_overlay_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry = InstanceRegistry(tmp_path / "reg.json")
+    overlay = _ObservedLock(registry._overlay_lock)
+    monkeypatch.setattr(registry, "_overlay_lock", overlay)
+    registry._records = {("s1", "agent", "h1"): {"handle": "h1"}}
+    registry._stamp = (1, 1)
+    registry._snapshot = ((1, 1), ({"handle": "h1"},))
+
+    registry._invalidate_cache()
+
+    assert overlay.entered == 1
+    assert registry._records is None
+    assert registry._stamp is None
+    assert registry._snapshot is None
 
 
 @pytest.mark.asyncio
