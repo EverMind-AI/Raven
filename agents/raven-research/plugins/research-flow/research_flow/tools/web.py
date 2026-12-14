@@ -445,6 +445,9 @@ def _error_shaping(exc: Exception) -> dict:
 _MAX_SEARCH_DEPTH = 50
 _RETRY_BACKOFF_S = (1.0, 4.0)
 _RETRY_BUDGET_PER_TURN = 30
+# Sofya gives a URL up to 50 seconds before it answers with a per-URL timeout
+# row, so the client waits longer than that to receive the row, not cancel it.
+_SOFYA_FETCH_TIMEOUT_S = 60.0
 
 
 class _RetryBudget:
@@ -2327,7 +2330,7 @@ class WebFetchTool(Tool):
             headers = {**json_headers, "Authorization": f"Bearer {self.api_key}"}
 
             async def _send_sofya() -> httpx.Response:
-                async with httpx.AsyncClient(timeout=30.0, proxy=self.proxy) as client:
+                async with httpx.AsyncClient(timeout=_SOFYA_FETCH_TIMEOUT_S, proxy=self.proxy) as client:
                     return await client.post("https://sofya.co/v1/fetch", json={"urls": [url]}, headers=headers)
 
             r = await _send_with_retry(_send_sofya, op="fetch_retry", key=url, budget=budget)

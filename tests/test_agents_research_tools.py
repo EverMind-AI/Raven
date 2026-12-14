@@ -1170,6 +1170,9 @@ async def test_sofya_reads_a_page_with_a_bearer_key(monkeypatch):
     assert (sent.method, str(sent.url)) == ("POST", "https://sofya.co/v1/fetch")
     assert json.loads(sent.content) == {"urls": ["https://example.com/a"]}
     assert sent.headers["Authorization"] == "Bearer sofya_live_test"
+    # Sofya gives a URL up to 50 seconds before it answers with a per-URL
+    # timeout row; a client that gives up sooner cancels a read about to arrive.
+    assert sent.extensions["timeout"]["read"] == web_mod._SOFYA_FETCH_TIMEOUT_S > 50
 
 
 @pytest.mark.asyncio

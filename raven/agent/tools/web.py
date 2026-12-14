@@ -76,6 +76,9 @@ DEFAULT_FETCH_PROVIDER = "jina"
 DEEPSEEK_SEARCH_QUERY_MAX_CHARS = 128
 DIRECT_FETCH_MAX_BYTES = 2 * 1024 * 1024
 DIRECT_FETCH_TIMEOUT_S = 10.0
+# Sofya gives a URL up to 50 seconds before it answers with a per-URL timeout
+# row, so the client waits longer than that to receive the row, not cancel it.
+SOFYA_FETCH_TIMEOUT_S = 60.0
 
 SEARCH_PROVIDERS: dict[str, SearchProviderSpec] = {
     "serper": SearchProviderSpec("serper", "Serper", WEB_VENDOR_ENV_VARS["serper"], "https://serper.dev"),
@@ -1479,7 +1482,7 @@ class WebFetchTool(Tool):
             return text, r.status_code, {"title": str(data["title"])} if data.get("title") else {}
 
         if vendor == "sofya":
-            async with httpx.AsyncClient(timeout=30.0, proxy=self.proxy) as client:
+            async with httpx.AsyncClient(timeout=SOFYA_FETCH_TIMEOUT_S, proxy=self.proxy) as client:
                 r = await client.post(
                     "https://sofya.co/v1/fetch",
                     json={"urls": [url]},

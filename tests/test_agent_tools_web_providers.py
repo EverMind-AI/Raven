@@ -54,8 +54,10 @@ class _Recorder:
         self.status = status
         self.text = text
         self.calls: list[tuple[str, str, dict[str, Any]]] = []
+        self.built: list[dict[str, Any]] = []
 
     def __call__(self, *args: Any, **kwargs: Any) -> "_Recorder":
+        self.built.append(kwargs)
         return self
 
     async def __aenter__(self) -> "_Recorder":
@@ -1111,6 +1113,21 @@ async def test_a_reader_answering_without_a_page_is_an_error_envelope(
     envelope = json.loads(raw)
     assert "text" not in envelope
     assert "blocked" in envelope["error"]
+
+
+async def test_the_sofya_reader_waits_longer_than_the_vendors_own_window(
+    monkeypatch: pytest.MonkeyPatch, _open_gate: None
+) -> None:
+    """Sofya gives a URL up to 50 seconds before it answers with a per-URL
+    timeout row. A client that gives up sooner cancels a read that was about to
+    arrive, so the reader's timeout has to clear that window."""
+    payload = {"results": [{"url": "https://a.example", "content": "PAGE", "success": True}]}
+    with _patched(monkeypatch, payload) as client:
+        raw = await WebFetchTool(api_key="sofya_live_test", provider="sofya").execute("https://a.example")
+
+    assert json.loads(raw)["text"] == "PAGE"
+    assert [built["timeout"] for built in client.built] == [web_mod.SOFYA_FETCH_TIMEOUT_S]
+    assert web_mod.SOFYA_FETCH_TIMEOUT_S > 50
 
 
 @pytest.mark.parametrize(
