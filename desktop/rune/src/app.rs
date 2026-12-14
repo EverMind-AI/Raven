@@ -10,7 +10,7 @@ use crate::protocol::{
     ImportScan, ImportStatus, KnowledgeBase, KnowledgeDocument, KnowledgeHit, KnowledgeStatus,
     MemoryItem, MemoryStats, ModelOptions, SearchHit, Session, SettingsUsage, SkillInfo,
     StoredMessage, SubagentCall, SubagentContext, TaskBoards, TrajectoryDetail, TrajectoryEntry,
-    TrajectoryState, TurnEvent,
+    TrajectoryExportStatus, TrajectoryState, TurnEvent,
 };
 
 pub enum Action {
@@ -105,6 +105,13 @@ pub enum Action {
         revision: u64,
     },
     ExportSession,
+    ExportTrajectory,
+    CheckTrajectoryExport {
+        job_id: String,
+    },
+    CancelTrajectoryExport {
+        job_id: String,
+    },
     LoadImport,
     RunImport {
         platforms: Vec<String>,
@@ -233,6 +240,12 @@ pub enum Update {
         scan: ImportScan,
         status: ImportStatus,
     },
+    TrajectoryExportStarted {
+        job_id: Option<String>,
+        notice: String,
+    },
+    TrajectoryExportStatus(Box<TrajectoryExportStatus>),
+    TrajectoryExportNotice(String),
     ImportRun {
         started: bool,
         total: u64,
@@ -360,6 +373,10 @@ pub struct State {
     pub export_path: Option<String>,
     pub export_reason: Option<String>,
     pub export_busy: bool,
+    pub trajectory_export_job: Option<String>,
+    pub trajectory_export_status: Option<TrajectoryExportStatus>,
+    pub trajectory_export_notice: Option<String>,
+    pub trajectory_export_busy: bool,
     pub import_scan: Option<ImportScan>,
     pub import_status: Option<ImportStatus>,
     pub import_selected: Vec<String>,
@@ -492,6 +509,10 @@ impl Default for State {
             export_path: None,
             export_reason: None,
             export_busy: false,
+            trajectory_export_job: None,
+            trajectory_export_status: None,
+            trajectory_export_notice: None,
+            trajectory_export_busy: false,
             import_scan: None,
             import_status: None,
             import_selected: Vec::new(),
@@ -884,6 +905,35 @@ impl State {
 
     pub fn cancel_delete_archive(&mut self) {
         self.archive_confirm = None;
+    }
+
+    pub fn export_trajectory(&mut self) {
+        if self.trajectory_export_busy || self.selected.is_none() {
+            return;
+        }
+        self.trajectory_export_notice = Some("Collecting turns...".into());
+        self.trajectory_export_busy = self.dispatch(Action::ExportTrajectory);
+    }
+
+    pub fn check_trajectory_export(&mut self) {
+        let Some(job_id) = self.trajectory_export_job.clone() else {
+            return;
+        };
+        if self.trajectory_export_busy {
+            return;
+        }
+        self.trajectory_export_busy = self.dispatch(Action::CheckTrajectoryExport { job_id });
+    }
+
+    pub fn cancel_trajectory_export(&mut self) {
+        let Some(job_id) = self.trajectory_export_job.clone() else {
+            return;
+        };
+        if self.trajectory_export_busy {
+            return;
+        }
+        self.trajectory_export_notice = Some("Cancelling export...".into());
+        self.trajectory_export_busy = self.dispatch(Action::CancelTrajectoryExport { job_id });
     }
 
     pub fn show_connections(&mut self) {
@@ -1624,6 +1674,7 @@ impl State {
                 self.cron_busy = false;
                 self.archive_busy = false;
                 self.export_busy = false;
+                self.trajectory_export_busy = false;
                 self.import_busy = false;
                 self.import_stopping = false;
                 self.channels_busy = false;
@@ -1738,6 +1789,48 @@ impl State {
                 self.export_path = path;
                 self.export_reason = reason;
                 self.export_busy = false;
+            }
+            Update::TrajectoryExportStarted { job_id, notice } => {
+                if let Some(id) = job_id {
+                    self.trajectory_export_job = Some(id);
+                    self.trajectory_export_status = None;
+                }
+                self.trajectory_export_notice = Some(notice);
+                self.trajectory_export_busy = false;
+            }
+            Update::TrajectoryExportStatus(status) => {
+                let notice = match status.state.as_str() {
+                    "running" => format!(
+                        "Export running: {}",
+                        if status.phase == "writing" {
+                            "writing the package"
+                        } else {
+                            "collecting spans"
+                        }
+                    ),
+                    "done" => match status.size_bytes {
+                        Some(size) => {
+                            format!("Export ready: {} ({size} bytes).", status.file_name)
+                        }
+                        None => format!("Export ready: {}.", status.file_name),
+                    },
+                    "failed" => format!(
+                        "Export failed: {}",
+                        status
+                            .error
+                            .clone()
+                            .unwrap_or_else(|| "unknown error".into())
+                    ),
+                    "cancelled" => "Export cancelled.".into(),
+                    other => format!("Export state: {other}"),
+                };
+                self.trajectory_export_status = Some(*status);
+                self.trajectory_export_notice = Some(notice);
+                self.trajectory_export_busy = false;
+            }
+            Update::TrajectoryExportNotice(message) => {
+                self.trajectory_export_notice = Some(message);
+                self.trajectory_export_busy = false;
             }
             Update::Import { scan, status } => {
                 if self.import_selected.is_empty() {
@@ -1945,6 +2038,10 @@ impl State {
                 let previous = self.selected.as_ref().map(|entry| &entry.id);
                 let changed = previous != Some(&session.id);
                 if changed {
+                    self.trajectory_export_job = None;
+                    self.trajectory_export_status = None;
+                    self.trajectory_export_notice = None;
+                    self.trajectory_export_busy = false;
                     let draft = self
                         .drafts
                         .remove(&session.id)
