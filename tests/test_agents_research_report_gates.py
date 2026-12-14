@@ -657,6 +657,8 @@ def test_length_bound_leaves_out_limits_on_one_part(task, bound):
         ("Write 200-300 words on the report's conclusion.", None),
         ("Write 200-300 words on its conclusion.", None),
         ("Include at most 100 words on costs.", None),
+        ("Cover the tradeoffs in 800-1000 words for a general audience.", (800, 1000)),
+        ("Cover the topic in 800-1000 words about the outlook.", (800, 1000)),
         ("Write 200-300 words on the 3 sections of the manual.", (200, 300)),
         ("Write 200-300 words on sections 3 and 4 of the manual.", (200, 300)),
         ("Write 200-300 words on section 2 of the manual. Keep the report at most 500 words.", (200, 300)),

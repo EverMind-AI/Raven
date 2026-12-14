@@ -313,10 +313,13 @@ _PART_AFTER_RE = re.compile(
     r")",
     re.I,
 )
-# After a verb that hands out words, "to"/"on"/"for"/"about" names what receives them
+# After a verb that hands out words, "to <part>" or "on <topic>" names what receives them
 # ("Devote 200 words to the conclusion", "Include at most 100 words on costs"), so the
 # number is local rather than a whole-report limit.
-_TOPIC_TARGET_RE = re.compile(r"[ \t]+(?:to|on|for|about)\b", re.I)
+_TOPIC_TARGET_RE = re.compile(
+    r"[ \t]+(?:on\b|to[ \t]+(?:" + _PART_DET + r"[ \t]+" + _PART_MOD + r")?" + _PART + r")",
+    re.I,
+)
 # "Cover costs in 100 words" may size one topic or the whole report ("Cover the tradeoffs in
 # 800-1000 words"): such a number counts only when the task states no other length.
 _TOPIC_BEFORE_RE = re.compile(
