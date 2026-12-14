@@ -546,6 +546,12 @@ jobs:
       - name: Test the trajectory projection and index on Windows
         run: uv run --frozen --python 3.13 --no-sync pytest tests/test_trajectory_entries.py tests/test_trajectory_index.py -q -n 0 --tb=short
 
+      # NTFS folds `report.html` and `Report.html` onto one directory entry, so
+      # the report page's case-twin tests run their folded branch only here;
+      # the Ubuntu shards can stand in for it only with a hard link.
+      - name: Test the report page's case-folded branch on Windows
+        run: uv run --frozen --python 3.13 --no-sync pytest tests/test_agents_research_report_page.py -q -n 0 --tb=short
+
   core-wheel:
     name: kernel wheel smoke
     runs-on: ubuntu-latest
