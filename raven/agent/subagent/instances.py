@@ -155,14 +155,15 @@ class InstanceRegistry:
         self._unflushed: dict[_Key, dict[str, Any]] = {}
         self._unflushed_prior: dict[_Key, dict[str, Any] | None] = {}
 
-    def _publish_snapshot(self, stamp: tuple[int, int] | None, records: dict[_Key, dict[str, Any]]) -> None:
+    def _publish_snapshot_locked(self, stamp: tuple[int, int] | None, records: dict[_Key, dict[str, Any]]) -> None:
         self._snapshot = (stamp, tuple(dict(rec) for rec in records.values()))
 
     def _invalidate_cache(self) -> None:
         """Drop the disk-backed cache, keeping failed-flush mappings live for the next flush."""
         self._records = None
         self._stamp = None
-        self._snapshot = None
+        with self._overlay_lock:
+            self._snapshot = None
 
     async def _run_write(self, fn: Callable[[], Any]) -> Any:
         """Run one registry write, settling a commit before the caller leaves.
@@ -280,7 +281,7 @@ class InstanceRegistry:
             text = self._path.read_text(encoding="utf-8")
         except FileNotFoundError:
             raw, read_ok = {}, True
-        except OSError:
+        except (OSError, UnicodeDecodeError):
             raw, read_ok = {}, False
         else:
             try:
@@ -324,14 +325,23 @@ class InstanceRegistry:
         a caller holding the state lock passes ``evict=True``.
         """
         with self._overlay_lock:
-            for key, row in list(self._unflushed.items()):
-                disk = records.get(key)
-                if read_ok and disk != self._unflushed_prior.get(key):
-                    if evict:
-                        del self._unflushed[key]
-                        self._unflushed_prior.pop(key, None)
-                    continue
-                records[key] = dict(row)
+            self._apply_unflushed_overlay_locked(records, read_ok=read_ok, evict=evict)
+
+    def _apply_unflushed_overlay_locked(
+        self,
+        records: dict[_Key, dict[str, Any]],
+        *,
+        read_ok: bool,
+        evict: bool,
+    ) -> None:
+        for key, row in list(self._unflushed.items()):
+            disk = records.get(key)
+            if read_ok and disk != self._unflushed_prior.get(key):
+                if evict:
+                    del self._unflushed[key]
+                    self._unflushed_prior.pop(key, None)
+                continue
+            records[key] = dict(row)
 
     def _load(self, *, reread: bool = False) -> dict[_Key, dict[str, Any]]:
         """Records as they are on disk, re-read whenever the file has moved on.
@@ -358,16 +368,28 @@ class InstanceRegistry:
         """
         if not reread:
             stamp = self._file_stamp()
-            if self._records is not None and stamp == self._stamp and not self._unflushed:
+            if (
+                self._records is not None
+                and self._stamp is not None
+                and stamp == self._stamp
+                and not self._unflushed
+            ):
                 return self._records
         stamp, records, read_ok = self._read_disk_records()
-        self._apply_unflushed_overlay(records, read_ok=read_ok, evict=True)
-        self._records = records
-        # Stamped from the stat taken BEFORE the read: a writer that lands
-        # between the two is then seen as a change on the next call rather than
-        # being stamped as already-loaded and skipped forever.
-        self._stamp = stamp
-        self._publish_snapshot(stamp, records)
+        with self._overlay_lock:
+            self._apply_unflushed_overlay_locked(records, read_ok=read_ok, evict=True)
+            self._records = records
+            if read_ok:
+                # Stamped from the stat taken BEFORE the read: a writer that lands
+                # between the two is then seen as a change on the next call rather than
+                # being stamped as already-loaded and skipped forever.
+                self._stamp = stamp
+                self._publish_snapshot_locked(stamp, records)
+            else:
+                # A failed read is not a snapshot of the file: leave the cache
+                # unstamped so the next read tries the file again.
+                self._stamp = None
+                self._snapshot = None
         return records
 
     def _commit(self) -> None:
@@ -389,11 +411,12 @@ class InstanceRegistry:
             self._invalidate_cache()
             raise
         # Our own write is not a reason to re-read on the next call.
-        self._stamp = self._file_stamp()
+        stamp = self._file_stamp()
         with self._overlay_lock:
+            self._stamp = stamp
             self._unflushed.clear()
             self._unflushed_prior.clear()
-        self._publish_snapshot(self._stamp, self._records)
+            self._publish_snapshot_locked(stamp, self._records)
 
     def _drop_unencodable_unflushed(self) -> None:
         """Drop only the failed-flush mappings the file cannot encode."""
@@ -476,11 +499,12 @@ class InstanceRegistry:
         session_key, agent, handle = key
         now = int(time.time() * 1000)
         existing = records.get(key) or {}
-        prior_row = (
-            self._unflushed_prior.get(key)
-            if key in self._unflushed
-            else (dict(records[key]) if key in records else None)
-        )
+        with self._overlay_lock:
+            prior_row = (
+                self._unflushed_prior.get(key)
+                if key in self._unflushed
+                else (dict(records[key]) if key in records else None)
+            )
         records[key] = {
             "kind": kind,
             "sessionKey": session_key,
@@ -508,9 +532,9 @@ class InstanceRegistry:
             with self._overlay_lock:
                 self._unflushed[key] = dict(records[key])
                 self._unflushed_prior[key] = prior_row
-            # Readers share the in-process mapping through the snapshot too, so a
-            # failed flush does not hide it from `list_instances` until the retry.
-            self._publish_snapshot(self._stamp, records)
+                # Readers share the in-process mapping through the snapshot too, so a
+                # failed flush does not hide it from `list_instances` until the retry.
+                self._publish_snapshot_locked(self._stamp, records)
         except (TypeError, ValueError):
             with self._overlay_lock:
                 self._unflushed.pop(key, None)
@@ -524,6 +548,11 @@ class InstanceRegistry:
             if row.get("agent") == agent and row.get("handle") == handle:
                 return dict(row)
         return None
+
+    def read_records(self) -> dict[_Key, dict[str, Any]]:
+        """A locked copy of the live records, including failed-flush mappings."""
+        with self._state_lock:
+            return {key: dict(row) for key, row in self._load().items()}
 
     async def restore_spawn_entry(
         self,
@@ -1028,8 +1057,11 @@ class InstanceRegistry:
     def list_instances(self, session_key: str | None = None) -> list[dict[str, Any]]:
         """Most-recently-used first, optionally scoped to one session."""
         stamp = self._file_stamp()
-        snapshot = self._snapshot
-        if snapshot is not None and snapshot[0] == stamp and not self._unflushed:
+        with self._overlay_lock:
+            snapshot = self._snapshot
+            if snapshot is not None and (snapshot[0] != stamp or self._unflushed):
+                snapshot = None
+        if snapshot is not None:
             records = [dict(rec) for rec in snapshot[1]]
         elif self._state_lock.acquire(blocking=False):
             try:

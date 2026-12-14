@@ -22,7 +22,7 @@ class _Registry:
         self._rows = {(session_key, agent, handle): {"agentId": agent_id}}
         self.marks: list[tuple[str, str, str]] = []
 
-    def _load(self):
+    def read_records(self):
         return self._rows
 
     async def upsert_spawn(self, session_key, agent, handle, status):
@@ -155,6 +155,26 @@ async def test_a_session_no_instance_claims_is_not_written_and_not_announced(tmp
 
     assert emitted == []
     assert _log_rows(tmp_path) == []
+
+
+async def test_an_unprompted_turn_locates_through_the_registrys_locked_reader(tmp_path):
+    """Placement reads the registry through its public locked reader; the private
+    load runs without the registry lock and must not be reached from the loop."""
+
+    class _LockedRegistry:
+        def read_records(self):
+            return {("tui:sess-1", "Oncall", "h-1"): {"agentId": "acp:abc"}}
+
+        async def upsert_spawn(self, session_key, agent, handle, status):
+            return None
+
+    rec, emitted = _recorder(tmp_path, _LockedRegistry())
+
+    await rec(*_frame("agent_message_chunk", "placed"))
+    await rec(*_frame("usage_update"))
+
+    assert [ev["type"] for _, ev in emitted] == ["message.start", "token.delta", "message.complete"]
+    assert any(r.get("content") == "placed" for r in _log_rows(tmp_path))
 
 
 async def test_silence_ends_a_turn_that_reports_no_usage(tmp_path, monkeypatch):

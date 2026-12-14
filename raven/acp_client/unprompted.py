@@ -382,7 +382,7 @@ class UnpromptedRecorder:
         thing to keep in step with an unbind.
         """
         try:
-            records = self._registry._load()  # noqa: SLF001 - no public reverse lookup exists
+            records = await asyncio.to_thread(self._registry.read_records)
         except Exception as exc:  # noqa: BLE001 - a registry read must not kill the connection
             logger.warning("acp agent {!r}: could not place unprompted turn: {}", self._agent, exc)
             return None

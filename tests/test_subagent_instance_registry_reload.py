@@ -323,6 +323,59 @@ async def test_a_failed_commit_keeps_its_overlay_when_the_registry_is_unreadable
 
 
 @pytest.mark.asyncio
+async def test_a_failed_commit_keeps_its_overlay_when_the_registry_is_not_utf8(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A decode failure is a failed read too: it neither raises nor drops the overlay."""
+    path = tmp_path / "reg.json"
+    reg = InstanceRegistry(path)
+    await reg.commit("s1", "agent", "h1", "aid-new")
+    key = ("s1", "agent", "h1")
+    real_flush = reg._flush
+
+    def fail() -> None:
+        raise OSError("disk failure")
+
+    monkeypatch.setattr(reg, "_flush", fail)
+    await reg.commit("s1", "agent", "h1", "aid-old")
+
+    path.write_bytes(b'{"version": 1, "instances": [\xff]}')
+    assert await reg.lookup("s1", "agent", "h1") == "aid-old"
+    assert [(row["handle"], row["agentId"]) for row in reg.list_instances("s1")] == [("h1", "aid-old")]
+    assert key in reg._unflushed
+    assert key in reg._unflushed_prior
+
+
+@pytest.mark.asyncio
+async def test_a_failed_read_is_not_cached_for_the_next_read(tmp_path: Path) -> None:
+    path = tmp_path / "reg.json"
+    row = {
+        "kind": "cli",
+        "sessionKey": "s1",
+        "agent": "agent",
+        "handle": "h1",
+        "agentId": "aid-1",
+        "createdAtMs": 1,
+        "updatedAtMs": 1,
+    }
+    valid = json.dumps({"version": 1, "instances": [row]}, indent=2, ensure_ascii=False)
+    path.write_text(valid, encoding="utf-8")
+    before = path.stat()
+    broken = "{" + " " * (len(valid) - 1)
+    path.write_text(broken, encoding="utf-8")
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert path.stat().st_size == before.st_size
+    registry = InstanceRegistry(path)
+
+    assert await registry.lookup("s1", "agent", "h1") is None
+
+    path.write_text(valid, encoding="utf-8")
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert path.stat().st_size == before.st_size
+    assert await registry.lookup("s1", "agent", "h1") == "aid-1"
+
+
+@pytest.mark.asyncio
 async def test_list_instances_fallback_applies_the_overlay_while_the_state_lock_is_held(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -345,6 +398,34 @@ async def test_list_instances_fallback_applies_the_overlay_while_the_state_lock_
     finally:
         reg._state_lock.release()
     assert [(row["handle"], row["agentId"]) for row in rows] == [("h1", "aid-old")]
+
+
+def test_list_instances_waits_for_the_overlay_lock_before_using_the_snapshot(tmp_path: Path) -> None:
+    path = tmp_path / "reg.json"
+    _write(path, [_row("s1", "h1")])
+    reg = InstanceRegistry(path)
+    assert [row["handle"] for row in reg.list_instances("s1")] == ["h1"]
+
+    started = threading.Event()
+    done = threading.Event()
+    rows: list[dict[str, Any]] = []
+
+    def read() -> None:
+        started.set()
+        rows.extend(reg.list_instances("s1"))
+        done.set()
+
+    reg._overlay_lock.acquire()
+    reader = threading.Thread(target=read)
+    reader.start()
+    try:
+        assert started.wait(2.0)
+        assert not done.wait(0.2), "the snapshot was read without the overlay lock"
+    finally:
+        reg._overlay_lock.release()
+    reader.join(2.0)
+    assert not reader.is_alive()
+    assert [row["handle"] for row in rows] == ["h1"]
 
 
 @pytest.mark.asyncio
