@@ -135,7 +135,10 @@ async def test_the_turns_own_twin_is_known_by_file_identity(tmp_path):
     report.write_text(_REPORT, encoding="utf-8")
     drafted = tmp_path / "draft.html"
     drafted.write_text("<p>the turn's own draft</p>", encoding="utf-8")
-    os.link(drafted, tmp_path / "Report.html")
+    try:
+        os.link(drafted, tmp_path / "Report.html")
+    except OSError as exc:
+        pytest.skip(f"hard links are unavailable on this filesystem: {exc}")
     writer = ReportPage(_cfg().report_page)
     with workdir.bind(tmp_path):
         path, record = await writer.write(_REPORT, beside=str(report), own=[str(drafted)], day="2026-11-19")
