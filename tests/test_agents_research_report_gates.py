@@ -765,10 +765,29 @@ def test_handout_verb_about_for_and_scale_sharing(task, bound):
         ("Spend 800-1000 words on the report.", (800, 1000)),
         ("Include 800-1000 words for the document.", (800, 1000)),
         ("Spend at most 500 words on the body.", (None, 500)),
+        ("Spend 800-1000 words for the entire research report.", (800, 1000)),
+        ("Spend 800-1000 words for a complete report.", (800, 1000)),
+        ("Spend 800-1000 words for the whole of the report.", (800, 1000)),
+        ("Spend 800-1000 words on the report in English.", (800, 1000)),
+        ("Include 800-1000 words for the report body.", (800, 1000)),
     ],
 )
 def test_handout_verb_report_target_keeps_whole_report_bound(task, bound):
     assert length_bound(task) == bound
+
+
+@pytest.mark.parametrize(
+    "task",
+    [
+        "Spend at most 200 words on the report's methodology.",
+        "Include 200-300 words about the report's conclusion.",
+        "Cover 200-300 words on the report's findings.",
+        "Spend 200-300 words on the report conclusions.",
+        "Include at most 200 words about the report summary.",
+    ],
+)
+def test_report_part_possessive_or_compound_is_not_whole_report_bound(task):
+    assert length_bound(task) is None
 
 
 @pytest.mark.parametrize(

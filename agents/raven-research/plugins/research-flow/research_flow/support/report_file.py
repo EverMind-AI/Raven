@@ -337,11 +337,24 @@ _TOPIC_BEFORE_RE = re.compile(
     re.I,
 )
 _REPORT_SCOPE_RE = re.compile(r"\b(?:report|body|whole|total|overall|document|article|paper)\b", re.I)
+# A report target ends the target noun phrase: "the report's methodology" or "the report
+# summary" names a part or topic, not the whole report.
+_REPORT_MOD = (
+    r"(?!(?:\d+|of|the|a|an|and|or|but|for|on|in|to|with|from|by|at|as|that|which|"
+    r"is|are|was|were|be|been|has|have|had|will|would|should|must|can|could|may|might)\b)"
+    r"[\w-]+(?:['\u2019]s)?[ \t]+"
+)
 _REPORT_TARGET_RE = re.compile(
     r"[ \t]+(?:"
     + _PART_DET
-    + r"[ \t]+)?(?:(?:final|whole|entire|full|total|overall)[ \t]+)?"
-    r"(?:report|body|document|article|paper|whole|total|overall)\b",
+    + r"[ \t]+)?(?:"
+    + _REPORT_MOD
+    + r"){0,3}(?:report|body|document|article|paper|whole|total|overall)\b"
+    r"(?!['\u2019]s\b)"
+    r"(?![ \t]+(?!(?:in|on|at|for|to|with|from|by|of|and|or|but|so|as|that|which|who|"
+    r"is|are|was|were|be|been|has|have|had|will|would|should|must|needs?|can|could|"
+    r"may|might|itself|only|also|too|again|not|about|into|than|while|when|where|if|"
+    r"because|per|including|covering|excluding|using|based|written)\b)[a-z])",
     re.I,
 )
 
