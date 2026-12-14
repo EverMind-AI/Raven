@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from raven.a2a_client.tool import A2aTool
 from raven.acp_client.asker import held_question
