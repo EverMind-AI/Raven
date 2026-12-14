@@ -474,6 +474,35 @@ async def test_turn_entry_and_assembly_read_live_config_off_loop(config, monkeyp
     assert "grep" not in offered
 
 
+async def test_turn_entry_snapshot_covers_binding_and_playbook_resolution(config, monkeypatch) -> None:
+    from raven.playbook.agent_generator import HarnessResolution
+    from raven.spine.message import ChatType, Source
+    from raven.spine.turn import Origin, TurnRequest
+
+    config.write_bytes(b"{}")
+    provider = _Provider(LLMResponse(content="done", finish_reason="stop"))
+    host = _host(config.parent, provider)
+
+    async def rewrite_during_resolution(req, session_key, binding):
+        config.write_bytes(b'{"tools":{"disabledTools":["grep"]}}')
+        return HarnessResolution()
+
+    monkeypatch.setattr(host, "_resolve_playbook_turn", rewrite_during_resolution)
+
+    async def _emit(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    request = TurnRequest(
+        origin=Origin.USER,
+        source=Source(channel="tui", chat_id="chat1", sender_id="user", chat_type=ChatType.DM),
+        text="hi",
+    )
+    await host.run_turn(request, _emit, lambda: [], stream=False)
+    assert provider.calls, "the turn never reached the model"
+    offered = {entry["function"]["name"] for entry in provider.calls[0]["tools"]}
+    assert "grep" in offered
+
+
 async def test_subagent_refresh_reuses_outer_pin_and_force_updates_it(config: Path) -> None:
     import contextlib
 
@@ -537,6 +566,7 @@ async def test_allow_always_force_refresh_keeps_rule_for_the_rest_of_the_pin(con
     with await host.tools.refresh_live_config():
         assert await gate.enforce("exec", params, refresh_config=host.tools.refresh_live_config) is None
         assert len(calls) == 1
+        assert host._live_config.get("permissions.tools.exec") == {"git push *": "allow"}
         assert await gate.enforce("exec", params, refresh_config=host.tools.refresh_live_config) is None
         assert len(calls) == 1
 
@@ -553,9 +583,7 @@ async def test_subagent_tool_body_reads_live_config_off_loop(config, monkeypatch
         ),
         LLMResponse(content="done", finish_reason="stop"),
     )
-    backend = RavenLoopBackend(
-        provider=provider, model="stub", agent_home=config.parent, tools_allow={"read_skill"}
-    )
+    backend = RavenLoopBackend(provider=provider, model="stub", agent_home=config.parent, tools_allow={"read_skill"})
 
     async def run() -> str:
         return await backend.run("read skill", task_id="tool-body", workspace=config.parent, executor=None)

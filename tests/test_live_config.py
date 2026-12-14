@@ -176,18 +176,41 @@ async def test_pinned_snapshot_does_not_leak_to_detached_tasks(tmp_path: Path) -
     pinned_path, snapshot = await reader.refresh_async()
     path.write_bytes(b'{"value": "new"}')
 
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def detached() -> tuple[object, object]:
+        started.set()
+        await release.wait()
+        return reader.pinned_snapshot(pinned_path), reader.get("value")
+
     with reader.use_snapshot(pinned_path, snapshot):
         assert reader.get("value") == "old"
+        task = asyncio.create_task(detached())
+        await started.wait()
 
-        async def detached() -> tuple[object, object]:
-            return reader.pinned_snapshot(pinned_path), reader.get("value")
-
-        seen_snapshot, seen_value = await asyncio.create_task(detached())
-        assert seen_snapshot is None
-        assert seen_value == "new"
-        assert reader.get("value") == "old"
-
+    release.set()
+    seen_snapshot, seen_value = await task
+    assert seen_snapshot is None
+    assert seen_value == "new"
     assert reader.get("value") == "new"
+
+
+async def test_gather_children_share_active_pin_until_scope_exits(tmp_path: Path) -> None:
+    path = tmp_path / "config.json"
+    path.write_bytes(b'{"value": "old"}')
+    reader = LiveConfig(path)
+    pinned_path, snapshot = await reader.refresh_async()
+    path.write_bytes(b'{"value": "new"}')
+
+    async def read() -> tuple[object, object]:
+        return reader.pinned_snapshot(pinned_path), reader.get("value")
+
+    with reader.use_snapshot(pinned_path, snapshot):
+        children = await asyncio.gather(read(), read())
+        assert children == [(snapshot, "old"), (snapshot, "old")]
+
+    assert await asyncio.gather(read(), read()) == [(None, "new"), (None, "new")]
 
 
 async def test_keep_updates_the_outer_pin_until_its_scope_exits(tmp_path: Path) -> None:

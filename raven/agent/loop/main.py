@@ -1293,84 +1293,81 @@ class AgentLoop(TurnPathMixin, WiringMixin, McpGlueMixin, OrganGlueMixin):
             # ever stores a binding under -- the session's switch lives on the
             # bare session key. Strip the lane back to its session, as the
             # direct-chat record path does (see raven.spine.turn.session_of).
-            refresh = getattr(self.tools, "refresh_live_config", None)
-            binding_scope = await refresh() if callable(refresh) else nullcontext()
-            with binding_scope:
-                binding = self._with_live_window(self.binding_for_session(session_of(session_key)))
-            resolution = await self._resolve_playbook_turn(req, session_key, binding)
-            delegate_table = resolution.table
-            if resolution.active:
-                from raven.playbook.run_record import PlaybookRunCapture
-
-                capture = PlaybookRunCapture(
-                    query=getattr(req, "text", "") or "",
-                    disposition=resolution.disposition,
-                    selected_playbook=resolution.selected_playbook,
-                    artifact_name=resolution.artifact_name,
-                    capture_workflow=resolution.capture_workflow,
-                )
-                capture.on_finished = lambda run_id: self._capture_run_finished(resolution, capture, binding, run_id)
-            from raven.playbook.run_record import capture_scope
-
-            # The charter a dispatch staged for this session, taken for this turn
-            # only. Both scopes below are None on an ordinary turn, which is the
-            # path every reader answers to as "no playbook".
-            charter = self._take_session_charter(session_key)
-            # A turn that asked to design a Persona never writes the library,
-            # whether or not the design came back. It used to be told not to,
-            # in a prompt, and only when generation had succeeded -- so a
-            # generation the validator threw away left an ordinary turn holding
-            # every tool, and a reader whose own words said "create and save it"
-            # got exactly that: a playbook written by `create_playbook`, a name
-            # collision, and a question about overwriting something they had
-            # never asked to save. The narrowing is the tool table now, not the
-            # wording: what this turn may reach is what it may do.
-            asked_persona = getattr(req, "playbook_mode", None) == "persona"
-            if asked_persona:
-                from raven.agent.subagent.charter import Charter
-
-                charter = Charter(
-                    prompt=(
-                        "The platform could not design a Persona for this request. Say so plainly, in one or "
-                        "two sentences, and say what you would need to try again. Create nothing and save "
-                        "nothing: the reader asked to design a Persona, not to have a playbook written for "
-                        "them."
-                    ),
-                    tools=MAKER_TOOLS,
-                )
-            if resolution.disposition == "artifact" and resolution.artifact_name:
-                from raven.agent.subagent.charter import Charter
-
-                artifact_status = (
-                    f"has generated the Persona Harness {resolution.artifact_name!r} and is holding it as a "
-                    "draft the reader can save or let go"
-                    if not resolution.persisted
-                    else f"has generated and saved the reusable Persona Harness {resolution.artifact_name!r}"
-                )
-                charter = Charter(
-                    prompt=(
-                        f"The platform {artifact_status}. Reply concisely with what the generated Harness is "
-                        "for and who it can hand work to. Do not claim it has been saved."
-                    ),
-                    tools=MAKER_TOOLS if asked_persona else None,
-                )
-                self.adopt_session_persona(session_key, resolution)
-                # The workers go with the coordinator, to the turns that will
-                # dispatch them. This turn was just told not to.
-                delegate_table = None
-            elif charter is None and (persona := self.session_persona(session_key)) is not None:
-                charter, persona_table = persona
-                if delegate_table is None:
-                    delegate_table = persona_table
-            turn_scopes = ExitStack()
-            try:
+            with ExitStack() as turn_scopes:
                 refresh = getattr(self.tools, "refresh_live_config", None)
                 scope = await refresh() if callable(refresh) else nullcontext()
                 turn_scopes.enter_context(scope)
+                binding = self._with_live_window(self.binding_for_session(session_of(session_key)))
+                resolution = await self._resolve_playbook_turn(req, session_key, binding)
+                delegate_table = resolution.table
+                if resolution.active:
+                    from raven.playbook.run_record import PlaybookRunCapture
+
+                    capture = PlaybookRunCapture(
+                        query=getattr(req, "text", "") or "",
+                        disposition=resolution.disposition,
+                        selected_playbook=resolution.selected_playbook,
+                        artifact_name=resolution.artifact_name,
+                        capture_workflow=resolution.capture_workflow,
+                    )
+                    capture.on_finished = lambda run_id: self._capture_run_finished(
+                        resolution, capture, binding, run_id
+                    )
+                from raven.playbook.run_record import capture_scope
+
+                # The charter a dispatch staged for this session, taken for this turn
+                # only. Both scopes below are None on an ordinary turn, which is the
+                # path every reader answers to as "no playbook".
+                charter = self._take_session_charter(session_key)
+                # A turn that asked to design a Persona never writes the library,
+                # whether or not the design came back. It used to be told not to,
+                # in a prompt, and only when generation had succeeded -- so a
+                # generation the validator threw away left an ordinary turn holding
+                # every tool, and a reader whose own words said "create and save it"
+                # got exactly that: a playbook written by `create_playbook`, a name
+                # collision, and a question about overwriting something they had
+                # never asked to save. The narrowing is the tool table now, not the
+                # wording: what this turn may reach is what it may do.
+                asked_persona = getattr(req, "playbook_mode", None) == "persona"
+                if asked_persona:
+                    from raven.agent.subagent.charter import Charter
+
+                    charter = Charter(
+                        prompt=(
+                            "The platform could not design a Persona for this request. Say so plainly, in one or "
+                            "two sentences, and say what you would need to try again. Create nothing and save "
+                            "nothing: the reader asked to design a Persona, not to have a playbook written for "
+                            "them."
+                        ),
+                        tools=MAKER_TOOLS,
+                    )
+                if resolution.disposition == "artifact" and resolution.artifact_name:
+                    from raven.agent.subagent.charter import Charter
+
+                    artifact_status = (
+                        f"has generated the Persona Harness {resolution.artifact_name!r} and is holding it as a "
+                        "draft the reader can save or let go"
+                        if not resolution.persisted
+                        else f"has generated and saved the reusable Persona Harness {resolution.artifact_name!r}"
+                    )
+                    charter = Charter(
+                        prompt=(
+                            f"The platform {artifact_status}. Reply concisely with what the generated Harness is "
+                            "for and who it can hand work to. Do not claim it has been saved."
+                        ),
+                        tools=MAKER_TOOLS if asked_persona else None,
+                    )
+                    self.adopt_session_persona(session_key, resolution)
+                    # The workers go with the coordinator, to the turns that will
+                    # dispatch them. This turn was just told not to.
+                    delegate_table = None
+                elif charter is None and (persona := self.session_persona(session_key)) is not None:
+                    charter, persona_table = persona
+                    if delegate_table is None:
+                        delegate_table = persona_table
                 turn_scopes.enter_context(use_binding(binding))
-                # Beside the binding and for the same reason: the settings a
-                # turn reads more than once answer the same way all the way
-                # through it.
+                # The settings this turn reads more than once answer the same way
+                # all the way through it.
                 turn_scopes.enter_context(self._turn_scope())
                 turn_scopes.enter_context(self.tools.session_scope_for(session_key))
                 # Above `turn_scope`, which is the whole of why it is here and
@@ -1392,10 +1389,6 @@ class AgentLoop(TurnPathMixin, WiringMixin, McpGlueMixin, OrganGlueMixin):
                 # so a replaced Action or Planning decides what a plugin's
                 # judgement does -- bound per turn like the model.
                 turn_scopes.enter_context(bind_harness(self.harness))
-            except BaseException:
-                turn_scopes.__exit__(*sys.exc_info())
-                raise
-            with turn_scopes:
                 outcome = await self._run_turn(
                     req,
                     emit,

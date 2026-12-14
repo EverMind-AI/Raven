@@ -892,9 +892,7 @@ class RavenLoopBackend:
                     )
                     before_files = await asyncio.to_thread(take_snapshot, exec_root) if exec_root is not None else None
                     with await tools.refresh_live_config():
-                        result = await tools.execute(
-                            tool_call.name, tool_call.arguments, run_meta=tool_call.run_meta
-                        )
+                        result = await tools.execute(tool_call.name, tool_call.arguments, run_meta=tool_call.run_meta)
                     # What this call already accounted for by name, so the listing
                     # below does not report the same change a second time.
                     accounted: list[str] = []

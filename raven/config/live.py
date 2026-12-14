@@ -80,13 +80,22 @@ __all__ = [
 #: A ContextVar for the reason the model binding is one: work detached during a
 #: turn copies the context, so a sub-agent keeps the values its turn started on.
 _HELD: ContextVar[dict[str, Any] | None] = ContextVar("raven_live_held", default=None)
-#: Pinned snapshots keyed by resolved config path for the current async task,
-#: so synchronous readers across ``LiveConfig`` instances (e.g. ``self._live_config``
-#: and ``default_live()``) reuse the off-loop read instead of hitting disk on the loop.
-#: The owning task travels beside each snapshot: ``asyncio.create_task`` copies
-#: the context, and a detached task must not inherit a pin its parent owns.
+#: Pinned snapshots keyed by resolved config path, so synchronous readers across
+#: ``LiveConfig`` instances (e.g. ``self._live_config`` and ``default_live()``) reuse
+#: the off-loop read instead of hitting disk on the loop. The scope travels beside
+#: each snapshot: copied contexts (such as ``asyncio.gather`` child tasks) share it
+#: while active, and it is deactivated when its ``use_snapshot`` exits so a detached
+#: task cannot keep a stale pin.
 _Snapshot = tuple[dict[str, Any], bool]
-_Pin = tuple[_Snapshot, asyncio.Task[Any] | None]
+
+
+@dataclass
+class _PinScope:
+    owner: asyncio.Task[Any] | None
+    active: bool = True
+
+
+_Pin = tuple[_Snapshot, _PinScope]
 _PINNED_BY_PATH: ContextVar[dict[Path, _Pin] | None] = ContextVar("raven_live_pinned_by_path", default=None)
 
 
@@ -177,13 +186,13 @@ class LiveConfig:
 
     @staticmethod
     def pinned_snapshot(path: Path) -> _Snapshot | None:
-        """Return this task's pin for a normalized config path without reading disk."""
+        """Return the active pin for a normalized config path without reading disk."""
         pinned = _PINNED_BY_PATH.get()
         entry = pinned.get(path) if pinned is not None else None
         if entry is None:
             return None
-        snapshot, owner = entry
-        if owner is not _pin_owner():
+        snapshot, scope = entry
+        if not scope.active:
             return None
         return snapshot
 
@@ -253,20 +262,24 @@ class LiveConfig:
     def use_snapshot(self, path: Path, snapshot: _Snapshot, *, keep: bool = False) -> Iterator[None]:
         """Serve the same snapshot to all readers of ``path`` without re-reading disk.
 
+        Child tasks that inherit the copied context share the pin while this scope
+        is active; exiting deactivates it so a detached task cannot keep using it.
         ``keep`` leaves the update in place on exit when this task already owns
-        a pin for ``path``, so a forced refresh changes the surrounding scope's
-        snapshot rather than falling back to it at the end of the block.
+        an active pin for ``path``, so a forced refresh changes the surrounding
+        scope's snapshot rather than falling back to it at the end of the block.
         """
         owner = _pin_owner()
         existing = _PINNED_BY_PATH.get()
         previous = existing.get(path) if existing is not None else None
-        updated = {**(existing or {}), path: (snapshot, owner)}
+        keep_update = keep and previous is not None and previous[1].active and previous[1].owner is owner
+        scope = previous[1] if keep_update else _PinScope(owner)
+        updated = {**(existing or {}), path: (snapshot, scope)}
         token = _PINNED_BY_PATH.set(updated)
-        keep_update = keep and previous is not None and previous[1] is owner
         try:
             yield
         finally:
             if not keep_update:
+                scope.active = False
                 _PINNED_BY_PATH.reset(token)
 
     def readable(self) -> bool:
