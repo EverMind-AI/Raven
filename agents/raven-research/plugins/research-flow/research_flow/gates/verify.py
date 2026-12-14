@@ -238,15 +238,37 @@ _EVIDENCE_ROUND_PROMPT = (
 # and on the report the write step asked for: that one follows a draft set aside, and
 # shipped "the first draft had these errors" on 2 of 51 reports. With no review yet,
 # only the draft phrases are read there - "the previous version" names a product's
-# last release as often. A line that is itself about peer or code review uses the
-# markers as the subject's words, not as talk about this one, and a web address is
-# no sentence at all, so neither trips the check.
+# last release as often. On a task about peer or code review the review words are the
+# subject's vocabulary, so a line inside a passage about that subject is exempt; a line
+# that also points at this answer's review is not, and a web address is no sentence at
+# all, so neither trips the check.
 _DRAFT_TALK_EN = tuple(
     re.compile(rf"\b{marker}\b")
-    for marker in ("earlier draft", "previous draft", "original draft", "first draft", "draft above")
+    for marker in ("earlier drafts?", "previous drafts?", "original drafts?", "first drafts?", "draft above")
 )
 _REVIEW_TALK_EN = (re.compile(r"\breviewers?\b"), re.compile(r"\bthe reviews?\b"))
 _REVIEW_TOPIC_RE = re.compile(r"\b(?:peer|code)[ -]review(?:s|ers?|ing|ed)?\b")
+# The subject's review vocabulary and a leak about this answer use the same words. In a
+# passage about peer or code review, only an objection to a claim, figure or wording of
+# this answer marks the line as a leak: "reviewers rejected 30% of submissions" stays
+# subject talk, while "the reviewer rejected the latency claim" does not.
+_DRAFT_REFERENCE_RE = re.compile(
+    r"\b(?:claim|claims|figure|figures|number|numbers|result|results|conclusion|conclusions|"
+    r"statement|statements|sentence|sentences|line|lines|paragraph|paragraphs|section|sections|"
+    r"draft|drafts|answer|report|version|estimate|estimates|table|tables|finding|findings|"
+    r"wording|summary|citation|citations)\b"
+)
+_REVIEW_ACTIONS_RE = re.compile(
+    r"\breview(?:er)?s?'?s?\s+(?:(?:first|main|only)\s+)?"
+    r"(?:object(?:ed|ion|ions)|reject(?:ed|ion|ions)|flag(?:ged)|question(?:ed)|"
+    r"critici[sz]ed|complain(?:ed)|ask(?:ed|s)?|request(?:ed|s)?|suggest(?:ed|s)?|"
+    r"demand(?:ed|s)?|pushed back|took issue)\b"
+)
+_REVIEW_OWNER_RE = re.compile(
+    r"\bthe review(?:er)?'s\s+(?:(?:first|main|only)\s+)?"
+    r"(?:objection|feedback|critique|comment|request|concern)\b"
+)
+_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s")
 _REVIEW_TALK_MAX_LINES = 8
 _ADDRESS_RE = re.compile(r"(?:https?://|www\.)\S+")
 _REVIEW_TALK_PROMPT = (
@@ -259,23 +281,49 @@ _REVIEW_TALK_PROMPT = (
 )
 
 
+def _topic_passages(lows: list[str]) -> list[bool]:
+    """Whether each line sits in a paragraph or section about peer or code review."""
+    in_paragraph = [False] * len(lows)
+    start = 0
+    for end in range(len(lows) + 1):
+        if end == len(lows) or not lows[end].strip():
+            topic = any(_REVIEW_TOPIC_RE.search(lows[i]) for i in range(start, end))
+            for i in range(start, end):
+                in_paragraph[i] = topic
+            start = end + 1
+    in_section = []
+    section_topic = False
+    for low in lows:
+        if _HEADING_RE.match(low):
+            section_topic = bool(_REVIEW_TOPIC_RE.search(low))
+        in_section.append(section_topic)
+    return [paragraph or section for paragraph, section in zip(in_paragraph, in_section)]
+
+
+def _points_at_this_review(low: str) -> bool:
+    """True when a review word in a topic passage names this answer's own review."""
+    return bool(
+        _REVIEW_OWNER_RE.search(low)
+        or (_REVIEW_ACTIONS_RE.search(low) and _DRAFT_REFERENCE_RE.search(low))
+    )
+
+
 def review_talk_lines(text: str, task: str = "", *, drafts_only: bool = False) -> list[str]:
     """The lines of an answer that speak about the review, or only an earlier draft, rather than to the reader."""
     asked = task.lower()
     topic_task = not drafts_only and bool(_REVIEW_TOPIC_RE.search(asked))
-    english = _DRAFT_TALK_EN
-    if not drafts_only:
-        english += _REVIEW_TALK_EN
-    patterns = [pattern for pattern in english if not pattern.search(asked)]
+    draft_patterns = [pattern for pattern in _DRAFT_TALK_EN if not pattern.search(asked)]
+    review_patterns = () if drafts_only else _REVIEW_TALK_EN
     pool = zh_lexicon.DRAFT_TALK_MARKERS if drafts_only else zh_lexicon.REVIEW_TALK_MARKERS
     markers = [marker for marker in pool if marker not in asked]
+    lines = text.splitlines()
+    lows = [_ADDRESS_RE.sub(" ", line.lower()) for line in lines]
+    topic_passage = _topic_passages(lows) if topic_task else [False] * len(lines)
     hits = []
-    for line in text.splitlines():
-        low = _ADDRESS_RE.sub(" ", line.lower())
-        line_patterns = patterns
-        if topic_task and _REVIEW_TOPIC_RE.search(low):
-            # The line is about the task's subject, not about this answer's review.
-            line_patterns = [pattern for pattern in patterns if pattern not in _REVIEW_TALK_EN]
+    for index, line in enumerate(lines):
+        low = lows[index]
+        exempt = topic_passage[index] and not _points_at_this_review(low)
+        line_patterns = draft_patterns if exempt else list(draft_patterns) + list(review_patterns)
         if any(pattern.search(low) for pattern in line_patterns) or any(marker in low for marker in markers):
             hits.append(line.strip()[:240])
     return hits[:_REVIEW_TALK_MAX_LINES]

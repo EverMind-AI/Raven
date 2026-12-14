@@ -214,6 +214,47 @@ def test_a_review_topic_line_with_the_ed_form_keeps_its_vocabulary():
     assert review_talk_lines("In peer-reviewed venues, reviewers rarely agree.", "How reliable is peer review?") == []
 
 
+def test_a_task_that_uses_the_reviewer_word_still_catches_a_leak():
+    task = "How reliable is peer review? Who is a good reviewer?"
+    leak = "The reviewer objected to the latency claim."
+    assert review_talk_lines(leak, task) == [leak]
+
+
+def test_a_topic_paragraph_keeps_its_subject_vocabulary():
+    task = "How reliable is peer review?"
+    report = "Peer review varies by field.\nReviewers disagree in 30% of cases."
+    assert review_talk_lines(report, task) == []
+
+
+def test_a_topic_heading_keeps_its_section_out_of_the_bounce():
+    task = "How reliable is peer review?"
+    assert review_talk_lines("## Peer review\n\nReviewers disagree in 30% of cases.", task) == []
+
+
+def test_a_topic_phrase_does_not_excuse_a_leak_on_the_same_line():
+    task = "How reliable is peer review?"
+    leak = "Peer review is flawed; the reviewer rejected the latency claim."
+    assert review_talk_lines(leak, task) == [leak]
+
+
+def test_a_topic_passage_keeps_generic_rejection_vocabulary_clean():
+    task = "How reliable is peer review?"
+    report = "Peer review screens submissions.\nReviewers rejected 30% of submissions."
+    assert review_talk_lines(report, task) == []
+
+
+def test_a_reviewers_objection_in_a_topic_passage_is_a_leak():
+    task = "How reliable is peer review?"
+    leak = "The reviewer's first objection does not hold."
+    assert review_talk_lines(f"Peer review varies.\n{leak}", task) == [leak]
+
+
+@pytest.mark.parametrize("phrase", ["earlier drafts", "previous drafts", "original drafts", "first drafts"])
+def test_plural_draft_phrases_are_still_draft_talk(phrase):
+    line = f"The {phrase} had these errors."
+    assert review_talk_lines(line) == [line]
+
+
 def test_a_clean_answer_has_no_lines_and_the_ask_is_a_harness_ask():
     assert review_talk_lines("> Revenue grew 40%.\n\n## Sources\n\n1. https://example.com") == []
     assert harness_ask_kind(REVIEW_TALK_PREFIX + " anything") == "review_talk"
