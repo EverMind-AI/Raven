@@ -72,8 +72,6 @@ def stamp_catalog_sources(servers: dict, root: Path | None = None) -> dict:
     """Copy of raw ``mcpServers`` with ``source="catalog"`` recovered from the ledgers."""
     owned = set()
     for catalog_id, led in read_ledgers(root).items():
-        if not isinstance(led, dict):
-            continue
         pieces = led.get("pieces")
         if not isinstance(pieces, list):
             if pieces is not None:
@@ -94,10 +92,7 @@ def stamp_catalog_sources(servers: dict, root: Path | None = None) -> dict:
                         if server_name:
                             owned.add(server_name)
                         break
-    return {
-        n: {**c, "source": "catalog"} if n in owned and isinstance(c, dict) else c
-        for n, c in servers.items()
-    }
+    return {n: {**c, "source": "catalog"} if n in owned and isinstance(c, dict) else c for n, c in servers.items()}
 
 
 __all__ = [

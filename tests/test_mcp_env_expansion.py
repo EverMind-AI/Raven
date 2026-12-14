@@ -1,5 +1,6 @@
 import contextlib
 import json
+import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -12,6 +13,7 @@ from raven.market import ledger as market_ledger
 from raven.mcp import client as mcp_client
 from raven.mcp.client import _expand_env
 from raven.utils import plugin_ledger as plugin_ledger_mod
+from raven.utils.win_env import win_registry_env
 
 
 def test_expand_env_uses_live_value(monkeypatch):
@@ -137,6 +139,57 @@ def test_expand_env_falls_back_to_windows_registry(monkeypatch):
     assert _expand_env({"U": "${FIRECRAWL_API_URL}"}) == {"U": "http://localhost:3002"}
 
 
+def _install_fake_winreg(monkeypatch, stores):
+    hkey_user = object()
+    hkey_machine = object()
+    by_hive = {hkey_user: stores.get("user"), hkey_machine: stores.get("machine")}
+
+    def open_key(hive, sub):
+        value = by_hive.get(hive)
+        if isinstance(value, OSError):
+            raise value
+        if value is None:
+            raise OSError("missing")
+        return contextlib.nullcontext(value)
+
+    def query_value_ex(key, name):
+        return key, 1
+
+    monkeypatch.setitem(
+        sys.modules,
+        "winreg",
+        SimpleNamespace(
+            HKEY_CURRENT_USER=hkey_user,
+            HKEY_LOCAL_MACHINE=hkey_machine,
+            OpenKey=open_key,
+            QueryValueEx=query_value_ex,
+        ),
+    )
+
+
+def test_win_registry_env_skips_off_windows_and_under_pytest(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert win_registry_env("ANY_VAR") is None
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv("PYTEST_CURRENT_TEST", "test")
+    assert win_registry_env("ANY_VAR") is None
+
+
+def test_win_registry_env_falls_back_to_machine_and_expands(monkeypatch):
+    _install_fake_winreg(monkeypatch, {"user": OSError("denied"), "machine": "  $WINENV_ROOT/bin  "})
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setenv("WINENV_ROOT", "/opt/tools")
+    assert win_registry_env("TOOL") == "/opt/tools/bin"
+
+
+def test_win_registry_env_returns_none_when_every_hive_is_unset_or_blank(monkeypatch):
+    _install_fake_winreg(monkeypatch, {"user": "   "})
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    assert win_registry_env("TOOL") is None
+
+
 def test_stamp_catalog_sources_accepts_config_key_as_fallback(tmp_path, monkeypatch):
     monkeypatch.setattr(market_ledger, "_plugins_dir", lambda: tmp_path)
     market_ledger.write_ledger(
@@ -163,6 +216,22 @@ def test_stamp_catalog_sources_overrides_an_explicit_host_marker(tmp_path, monke
         "owned": {"source": "catalog"},
         "mine": {"source": "host"},
     }
+
+
+def test_ledger_path_refuses_a_symlink_escaping_the_ledger_directory(tmp_path, monkeypatch):
+    root = tmp_path / "plugins"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    target = outside / "escape.json"
+    target.write_text("{}", encoding="utf-8")
+    try:
+        (root / "escape.json").symlink_to(target)
+    except OSError:
+        pytest.skip("symlinks unavailable on this platform")
+    monkeypatch.setattr(plugin_ledger_mod, "_plugins_dir", lambda: root)
+    with pytest.raises(plugin_ledger_mod.LedgerIdError, match="escapes"):
+        plugin_ledger_mod.ledger_path("escape")
 
 
 @pytest.mark.asyncio
