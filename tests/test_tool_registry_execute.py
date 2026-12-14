@@ -628,6 +628,71 @@ class TestWhetherOneCallWentWrong:
         assert call_failed("wrote 12 lines") is False
 
 
+class _AuthoritativeErrorText(Tool):
+    ok_authoritative = True
+
+    @property
+    def name(self) -> str:
+        return "authoritative"
+
+    @property
+    def description(self) -> str:
+        return "answers with an error-looking success"
+
+    @property
+    def parameters(self) -> dict:
+        return {"type": "object", "properties": {}, "required": []}
+
+    async def execute(self, **kwargs) -> str:
+        return "Error: not a failure"
+
+
+class _ToolOutputErrorText(Tool):
+    @property
+    def name(self) -> str:
+        return "tool-output-error"
+
+    @property
+    def description(self) -> str:
+        return "returns a ToolOutput whose text starts with Error"
+
+    @property
+    def parameters(self) -> dict:
+        return {"type": "object", "properties": {}, "required": []}
+
+    async def execute(self, **kwargs) -> ToolOutput:
+        return ToolOutput("Error: not authoritative", ok=True)
+
+
+@pytest.mark.asyncio
+async def test_only_authoritative_results_keep_an_error_prefixed_success():
+    authoritative = await _registry(_AuthoritativeErrorText()).execute("authoritative", {})
+
+    assert authoritative == "Error: not a failure"
+    assert authoritative.ok is True  # type: ignore[attr-defined]
+    assert "try a different approach" not in authoritative
+
+    plain = await _registry(_ToolOutputErrorText()).execute("tool-output-error", {})
+
+    assert plain.startswith("Error: not authoritative")
+    assert plain.ok is False  # type: ignore[attr-defined]
+    assert "try a different approach" in plain
+
+
+@pytest.mark.asyncio
+async def test_tool_call_forwards_the_targets_ok_authority():
+    from raven.agent.tools.tool_search import ToolCallTool, ToolSearchController
+
+    reg = _registry(_AuthoritativeErrorText())
+    reg.register(ToolCallTool(ToolSearchController(reg, always_visible=set())))
+
+    result = await reg.execute("tool_call", {"name": "authoritative", "arguments": {}})
+
+    assert result == "Error: not a failure"
+    assert result.ok is True  # type: ignore[attr-defined]
+    assert "try a different approach" not in result
+
+
 class _Asks(Tool):
     """A nested schema shaped like ask_user's, so an error can sit inside an item."""
 

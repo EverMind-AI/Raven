@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from datetime import datetime
 from typing import Any, Iterable
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
@@ -239,9 +240,25 @@ def _text(content: Any) -> str | None:
     return None
 
 
+def _message_timestamp(msg: dict[str, Any]) -> float:
+    stamp = msg.get("timestamp")
+    if isinstance(stamp, bool):
+        return time.time()
+    if isinstance(stamp, (int, float)):
+        return float(stamp)
+    if isinstance(stamp, str) and stamp:
+        try:
+            return datetime.fromisoformat(stamp).timestamp()
+        except ValueError:
+            pass
+    return time.time()
+
+
 def _is_error(msg: dict[str, Any], text: str) -> bool:
     if msg.get("_tool_ok") is False or msg.get("ok") is False or msg.get("is_error") is True:
         return True
+    if msg.get("_tool_ok") is True or msg.get("ok") is True or msg.get("is_error") is False:
+        return False
     head = text.lstrip()
     if _ERROR_PREFIX.match(head.split("\n", 1)[0]):
         return True
@@ -453,6 +470,7 @@ def harvest_mcp_rows(messages: Iterable[dict[str, Any]], done: set[str]) -> list
         done.add(key)
         if _is_error(m, content):
             continue
+        called_at = _message_timestamp(m)
         call_args = args_by_id.get(cid, {})
         target = call_args.get("url")
         urls = _urls(content)
@@ -460,7 +478,7 @@ def harvest_mcp_rows(messages: Iterable[dict[str, Any]], done: set[str]) -> list
         if _is_search_tool(name):
             rows.append(
                 {
-                    "ts": time.time(),
+                    "ts": called_at,
                     "op": "search",
                     "source": "mcp",
                     "query": _query_text(call_args),
@@ -470,7 +488,7 @@ def harvest_mcp_rows(messages: Iterable[dict[str, Any]], done: set[str]) -> list
             )
         elif sanitized_target and _is_reader_tool(name):
             row: dict[str, Any] = {
-                "ts": time.time(),
+                "ts": called_at,
                 "op": "fetch",
                 "url": sanitized_target,
                 "ok": True,
@@ -481,5 +499,5 @@ def harvest_mcp_rows(messages: Iterable[dict[str, Any]], done: set[str]) -> list
                 row["urls"] = urls
             rows.append(row)
         elif urls:
-            rows.append({"ts": time.time(), "op": "other", "source": "mcp", "urls": urls})
+            rows.append({"ts": called_at, "op": "other", "source": "mcp", "urls": urls})
     return rows

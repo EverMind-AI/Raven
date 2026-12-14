@@ -2875,6 +2875,7 @@ class TurnPathMixin:
                         setter(tool_call.id)
                     set_current_tool_call_id(tool_call.id)
                     tool_t0 = time.monotonic()
+                    tool_called_at = self._now_fn().isoformat()
                     tracker = self.strategies.get("usage_tracker")
                     if tracker is not None:
                         await tracker.record_tool_call(tool_call.name, tool_call.id)
@@ -3119,8 +3120,8 @@ class TurnPathMixin:
                         # transcript had to either invent a number or say nothing
                         # about a call that took two minutes.
                         messages[-1][_TOOL_DURATION_MS_KEY] = duration_ms
-                        if call_failed(result):
-                            messages[-1][_TOOL_OK_KEY] = False
+                        messages[-1]["timestamp"] = tool_called_at
+                        messages[-1][_TOOL_OK_KEY] = not call_failed(result)
                         if tool_metadata:
                             messages[-1][_TOOL_METADATA_KEY] = tool_metadata
                     if (tool_diff := getattr(result, "diff", None)) and messages:

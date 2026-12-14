@@ -1736,11 +1736,14 @@ class ToolRegistry:
             # read, so handing it the unwrapped string is what would lose the
             # verdict -- a ``run_shell`` that exited non-zero says so through
             # ``ok`` and its output rarely begins with the word Error.
-            ok_authoritative = bool(getattr(spec or tool, "ok_authoritative", False))
+            owner_fn = getattr(tool, "metadata_owner", None)
+            owner = owner_fn(params) if owner_fn is not None else tool
+            owner_spec = self._specs.get(owner.name) if self._tools.get(owner.name) is owner else None
+            ok_authoritative = bool(getattr(owner_spec or owner, "ok_authoritative", False))
             if (ok_authoritative and ok) or not call_failed(result):
                 _record_call(name, params)
 
-            if model_text.startswith("Error") and not (ok and (ok_authoritative or isinstance(result, ToolOutput))):
+            if model_text.startswith("Error") and not (ok and ok_authoritative):
                 # ``Error:`` describes presentation, not retry semantics.
                 # Policy-aware tools return explicit control metadata so the
                 # registry does not accidentally turn a security decision into
