@@ -527,6 +527,38 @@ async def test_a_failing_teardown_never_replaces_the_unreachable_outcome_of_an_u
     assert live.alive
 
 
+async def test_a_failing_teardown_keeps_a_successful_pick_up_outcome(_pool, monkeypatch):
+    from raven.acp_client import remote
+
+    backend = _backend()
+    live, _ = await _pool.adopt(
+        name="stub@box",
+        endpoint=_Pipe(),
+        initialize={},
+        launch="k",
+        config="c",
+        next_id=1,
+        cwd=remote.root_of(backend.remote_cwd),
+        machine="box",
+    )
+    link = _Link()
+
+    async def broken_end() -> None:
+        link.pipe.returncode = 0
+        raise OSError("teardown failed")
+
+    monkeypatch.setattr(link.pipe, "end", broken_end)
+    picking = asyncio.ensure_future(remote_resume.pick_up(_run(), backend, pool=link))
+    await asyncio.sleep(0.05)
+    link.pipe.says(_chunk("pong"))
+    link.pipe.says({"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "end_turn"}})
+
+    picked = await asyncio.wait_for(picking, timeout=5)
+    assert picked.status == "ok" and picked.reply.startswith("pong")
+    assert _pool.connections(backend.name) == [live]
+    assert live.alive
+
+
 async def test_close_still_fails_pending_waiters_when_the_endpoint_cannot_be_ended(_pool, monkeypatch):
     pipe = _Pipe()
     connection, _ = await _pool.adopt(name="stub@box", endpoint=pipe, initialize={}, launch="k", config="c", next_id=1)

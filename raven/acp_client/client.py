@@ -1042,11 +1042,9 @@ class AcpClient:
             if timeout is None:
                 return await asyncio.shield(future)
             return await asyncio.wait_for(asyncio.shield(future), timeout=timeout)
-        except (asyncio.TimeoutError, AcpTimeoutError) as exc:
+        except asyncio.TimeoutError:
             if cancel_session is not None:
                 await self._cancel_turn(cancel_session, future)
-            if isinstance(exc, AcpTimeoutError):
-                raise
             raise AcpTimeoutError(
                 f"acp agent {self.name!r}: {method} timed out after {timeout}s", method=method
             ) from None

@@ -1490,7 +1490,9 @@ class AcpConnectionPool:
         judged again under its agent's lock, the one ``acquire`` holds while it
         hands a connection out, so a connection being reused is never closed
         underneath its caller. Only the running loop's connections are
-        considered: another loop's are that loop's to close.
+        considered: another loop's are that loop's to close. Every selected
+        connection is closed even when one close fails; the first failure is
+        raised afterwards.
         """
         budget = self._idle_budget() if budget is None else budget
         if budget is None:
@@ -1523,10 +1525,6 @@ class AcpConnectionPool:
                         if current is None or current.get(slot) is not connection:
                             # Another thread dropped the name or replaced the
                             # slot while the resident-work answer was awaited.
-                            continue
-                        if connection.alive and (
-                            getattr(connection.client, "busy", True) or connection.holds_a_session()
-                        ):
                             continue
                         current.pop(slot, None)
                     self._prune_retired_slot(connection)
