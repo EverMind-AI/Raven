@@ -249,16 +249,19 @@ _DRAFT_TALK_EN = tuple(
 _REVIEW_TALK_EN = (re.compile(r"\breviewers?\b"), re.compile(r"\bthe reviews?\b"))
 _REVIEW_TASK_RE = re.compile(r"\b(?:(?:peer|code)[ -]review(?:s|ers?|ing|ed)?|reviewers?)\b")
 # The subject's review vocabulary and a leak about this answer use the same words.
-# In a passage about peer or code review, a review word is subject talk unless the
-# line points at this answer: a numbered or named reviewer ("Reviewer 2",
-# "Reviewer Smith"), a possessive objection or comment ("the reviewer's
-# objection", "the reviewer's comment"), or an action on the answer's own
-# artifacts or an "our/this" reference ("the reviewer rejected the latency
-# claim", "the reviewer questioned our conclusions"). Generic nouns ("conclusions",
-# "submissions") and a third-party owner ("of the study") stay subject talk unless
-# the line has an "our/this" reference ("the reviewer rejected our claim about the
-# study").
-_REVIEW_ID_RE = re.compile(r"\b(?:[Rr]eviewers?\s+(?:#\s*)?\d+|[Rr]eviewer\s+(?:#\s*)?[A-Z][A-Za-z.'-]*)\b")
+# On a task about peer or code review, a review word is subject talk unless the
+# line points at this answer: a numbered reviewer or a possessive objection or
+# comment ("Reviewer 2", "the reviewer's objection", "the reviewer's comment"),
+# a named reviewer outside a heading ("Reviewer Smith rejected the claim"), or
+# an action on the answer's own artifacts or an "our/this" reference
+# ("the reviewer rejected the latency claim", "the reviewer questioned our
+# conclusions"). A title-case subject heading ("Reviewer Feedback") stays subject
+# talk. Generic nouns ("conclusions", "submissions") and a third-party owner
+# ("of the study") stay subject talk unless the line has an "our/this" reference
+# ("the reviewer rejected our claim about the study").
+_NUMBERED_REVIEWER_RE = re.compile(r"\b[Rr]eviewers?\s+(?:#\s*)?\d+\b")
+_NAMED_REVIEWER_RE = re.compile(r"\b[Rr]eviewer\s+(?:#\s*)?[A-Z][A-Za-z.'-]*\b")
+_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s")
 _THIS_ANSWER_RE = re.compile(
     r"\b(?:our|this)\s+(?:answer|report|draft|revision|response|write-?up|analysis|"
     r"summary|method(?:ology)?|approach|experiment|baseline|estimate|claim|table|"
@@ -277,12 +280,15 @@ _REVIEW_ACTIONS_RE = re.compile(
     r"\breview(?:er)?s?'?s?\s+(?:(?:first|main|only)\s+)?"
     r"(?:(?:#\s*)?\d+\s+|[a-z][a-z.'-]*\s+)?"
     r"(?:object(?:ed|ion|ions)|reject(?:ed|ion|ions)|flag(?:ged)|question(?:ed)|"
-    r"critici[sz]ed|complain(?:ed)|ask(?:ed|s)?|request(?:ed|s)?|suggest(?:ed|s)?|"
-    r"demand(?:ed|s)?|pushed back|took issue)\b"
+    r"critici[sz]ed|complain(?:ed)|comment(?:ed|s)?|ask(?:ed|s)?|request(?:ed|s)?|"
+    r"suggest(?:ed|s)?|demand(?:ed|s)?|rais(?:ed|es?)|point(?:ed|s)? out|"
+    r"not(?:ed|es?)|mention(?:ed|s)?|observ(?:ed|es?)|stat(?:ed|es?)|"
+    r"argu(?:ed|es?)|cit(?:ed|es)|(?:said|says)|(?:wrote|writes)|"
+    r"pushed back|took issue)\b"
 )
 _REVIEW_OWNER_RE = re.compile(
-    r"\bthe review(?:er)?'s\s+(?:(?:first|main|only)\s+)?"
-    r"(?:objection|critique|criticism|comment|request|concern)\b"
+    r"\bthe review(?:er)?s?(?:'s|s')\s+(?:(?:first|main|only)\s+)?"
+    r"(?:objections?|critiques?|criticisms?|comments?|requests?|concerns?)\b"
 )
 _REVIEW_TALK_MAX_LINES = 8
 _ADDRESS_RE = re.compile(r"(?:https?://|www\.)\S+")
@@ -297,14 +303,18 @@ _REVIEW_TALK_PROMPT = (
 
 
 def _points_at_this_review(low: str, line: str) -> bool:
-    """True when a review word in a topic passage names this answer's own review.
+    """True when a review word on a review-topic task names this answer's own review.
 
-    A numbered or named reviewer or a possessive objection or comment is a cue
-    by itself. An action is a cue when its object is one of the answer's own
-    artifacts or an ``our``/``this`` reference; a third-party source clears the
-    bare object but not an ``our``/``this`` reference.
+    A numbered reviewer, a named reviewer outside a heading, or a possessive
+    objection or comment is a cue by itself, so a title-case subject heading
+    ("Reviewer Feedback") stays subject talk. An action is a cue when its object
+    is one of the answer's own artifacts or an ``our``/``this`` reference; a
+    third-party source clears the bare object but not an ``our``/``this``
+    reference.
     """
-    if _REVIEW_ID_RE.search(line) or _REVIEW_OWNER_RE.search(low):
+    if _REVIEW_OWNER_RE.search(low) or _NUMBERED_REVIEWER_RE.search(line):
+        return True
+    if _NAMED_REVIEWER_RE.search(line) and not _HEADING_RE.match(line):
         return True
     if not _REVIEW_ACTIONS_RE.search(low):
         return False
@@ -324,11 +334,10 @@ def review_talk_lines(text: str, task: str = "", *, drafts_only: bool = False) -
     lines = text.splitlines()
     lows = [_ADDRESS_RE.sub(" ", line.lower()) for line in lines]
     cleaned = [_ADDRESS_RE.sub(" ", line) for line in lines]
-    topic_passage = [True] * len(lines) if topic_task else [False] * len(lines)
     hits = []
     for index, line in enumerate(lines):
         low = lows[index]
-        exempt = topic_passage[index] and not _points_at_this_review(low, cleaned[index])
+        exempt = topic_task and not _points_at_this_review(low, cleaned[index])
         line_patterns = draft_patterns if exempt else list(draft_patterns) + list(review_patterns)
         if any(pattern.search(low) for pattern in line_patterns) or any(marker in low for marker in markers):
             hits.append(line.strip()[:240])

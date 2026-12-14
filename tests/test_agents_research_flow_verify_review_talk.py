@@ -221,38 +221,38 @@ def test_a_task_that_uses_the_reviewer_word_still_catches_a_leak():
 
 
 @pytest.mark.parametrize("reviewer", ["Reviewer 2", "Reviewer Smith"])
-def test_a_numbered_or_named_reviewer_is_a_leak_in_a_topic_passage(reviewer):
+def test_a_numbered_or_named_reviewer_is_a_leak_on_a_review_topic_task(reviewer):
     task = "How reliable is peer review?"
     leak = f"{reviewer} objected to the claim."
     report = f"Peer review varies by field.\n{leak}"
     assert review_talk_lines(report, task) == [leak]
 
 
-def test_a_request_about_the_method_is_a_leak_in_a_topic_passage():
+def test_a_request_about_the_method_is_a_leak_on_a_review_topic_task():
     task = "How reliable is peer review?"
     leak = "The reviewer asked for a clearer explanation of the method."
     report = f"Peer review varies by field.\n{leak}"
     assert review_talk_lines(report, task) == [leak]
 
 
-def test_a_topic_paragraph_keeps_its_subject_vocabulary():
+def test_a_review_topic_task_keeps_its_subject_vocabulary():
     task = "How reliable is peer review?"
     report = "Peer review varies by field.\nReviewers disagree in 30% of cases."
     assert review_talk_lines(report, task) == []
 
 
-def test_a_topic_section_keeps_a_later_paragraph_clean():
+def test_a_review_topic_task_keeps_a_later_paragraph_clean():
     task = "How reliable is peer review?"
     report = "Peer review varies by field.\n\nReviewers disagree in 30% of cases."
     assert review_talk_lines(report, task) == []
 
 
-def test_a_topic_heading_keeps_its_section_out_of_the_bounce():
+def test_a_review_topic_task_keeps_a_subject_heading_out_of_the_bounce():
     task = "How reliable is peer review?"
     assert review_talk_lines("## Peer review\n\nReviewers disagree in 30% of cases.", task) == []
 
 
-def test_generic_headings_do_not_end_a_review_topic_task():
+def test_generic_headings_keep_a_review_topic_task_clean():
     task = "How reliable is peer review?"
     report = (
         "## Introduction\n\nPeer review is a gatekeeping process.\n\n## Evidence\n\nReviewers disagree in 30% of cases."
@@ -260,24 +260,24 @@ def test_generic_headings_do_not_end_a_review_topic_task():
     assert review_talk_lines(report, task) == []
 
 
-def test_a_nested_heading_does_not_end_a_review_topic_task():
+def test_a_nested_heading_keeps_a_review_topic_task_clean():
     task = "How reliable is peer review?"
     report = "## Peer review\n\n### Reliability\n\nReviewers disagree in 30% of cases."
     assert review_talk_lines(report, task) == []
 
 
-def test_a_reviewer_task_without_the_peer_review_phrase_is_still_topic():
+def test_a_reviewer_task_without_the_peer_review_phrase_is_still_a_review_topic_task():
     task = "Who is a good reviewer?"
     assert review_talk_lines("Reviewers disagree in 30% of cases.", task) == []
 
 
-def test_a_topic_passage_keeps_a_third_party_conclusion_clean():
+def test_a_review_topic_task_keeps_a_third_party_conclusion_clean():
     task = "How reliable is peer review?"
     report = "Peer review varies by field.\nReviewers questioned the conclusions of the study."
     assert review_talk_lines(report, task) == []
 
 
-def test_a_neutral_possessive_in_a_topic_passage_is_not_a_leak():
+def test_a_neutral_possessive_on_a_review_topic_task_is_not_a_leak():
     task = "How reliable is peer review?"
     report = "Peer review varies by field.\nThe reviewer's feedback was positive."
     assert review_talk_lines(report, task) == []
@@ -289,19 +289,19 @@ def test_an_answer_reference_alone_does_not_make_subject_talk_a_leak():
     assert review_talk_lines(report, task) == []
 
 
-def test_a_topic_phrase_does_not_excuse_a_leak_on_the_same_line():
+def test_a_review_topic_task_does_not_excuse_a_leak_on_the_same_line():
     task = "How reliable is peer review?"
     leak = "Peer review is flawed; the reviewer rejected the latency claim."
     assert review_talk_lines(leak, task) == [leak]
 
 
-def test_a_topic_passage_keeps_generic_rejection_vocabulary_clean():
+def test_a_review_topic_task_keeps_generic_rejection_vocabulary_clean():
     task = "How reliable is peer review?"
     report = "Peer review screens submissions.\nReviewers rejected 30% of submissions."
     assert review_talk_lines(report, task) == []
 
 
-def test_a_reviewers_objection_in_a_topic_passage_is_a_leak():
+def test_a_reviewers_objection_on_a_review_topic_task_is_a_leak():
     task = "How reliable is peer review?"
     leak = "The reviewer's first objection does not hold."
     assert review_talk_lines(f"Peer review varies.\n{leak}", task) == [leak]
@@ -326,6 +326,32 @@ def test_a_review_topic_task_catches_answer_artifact_and_comment_leaks(leak):
 def test_a_title_case_subject_heading_is_not_a_named_reviewer():
     task = "How reliable is peer review?"
     assert review_talk_lines("## Reviewers Disagree in 30% of Cases", task) == []
+
+
+@pytest.mark.parametrize("heading", ["## Reviewer Feedback", "## Reviewer Comments"])
+def test_a_singular_title_case_subject_heading_is_not_a_named_reviewer(heading):
+    task = "How reliable is peer review?"
+    assert review_talk_lines(heading, task) == []
+
+
+@pytest.mark.parametrize(
+    "leak",
+    [
+        "The reviewer's comments were addressed.",
+        "The reviewers' comments were addressed.",
+        "The reviewer raised concerns about our claim.",
+    ],
+)
+def test_a_review_topic_task_catches_plural_owner_and_common_action_leaks(leak):
+    task = "How reliable is peer review?"
+    report = f"Peer review varies by field.\n{leak}"
+    assert review_talk_lines(report, task) == [leak]
+
+
+def test_a_review_topic_task_keeps_a_common_verb_with_a_subject_owner_clean():
+    task = "How reliable is peer review?"
+    report = "Peer review varies by field.\nReviewers raised concerns about the study."
+    assert review_talk_lines(report, task) == []
 
 
 @pytest.mark.parametrize("phrase", ["earlier drafts", "previous drafts", "original drafts", "first drafts"])
