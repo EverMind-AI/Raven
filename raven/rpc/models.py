@@ -299,9 +299,10 @@ class InstanceRow(_Strict):
 
     ``resumable`` is added on the wire: the registry does not store it, because
     whether a row can be talked to depends on the agent's configured backend
-    rather than on anything in the record. The internal ``spawnOwner`` token is
-    stripped before publication, so a spawn turn's ownership marker stays on the
-    registry side.
+    rather than on anything in the record. ``title`` / ``runTitle`` and
+    ``turnStartedAtMs`` are also computed on the wire rather than stored in the
+    registry. The internal ``spawnOwner`` token is stripped before publication,
+    so a spawn turn's ownership marker stays on the registry side.
 
     The camelCase is carried by aliases rather than by the attribute names, so
     the wire keeps the registry's spelling while the Python side stays like
