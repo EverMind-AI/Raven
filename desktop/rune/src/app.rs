@@ -9,7 +9,7 @@ use crate::protocol::{
     Approval, CronJob, DagRunRow, DagRunSnapshot, Decision, ExtAgentRow, FsEntry, KnowledgeBase,
     KnowledgeDocument, KnowledgeHit, KnowledgeStatus, MemoryItem, MemoryStats, ModelOptions,
     SearchHit, Session, SettingsUsage, SkillInfo, StoredMessage, SubagentCall, SubagentContext,
-    TaskBoards, TurnEvent,
+    TaskBoards, TrajectoryDetail, TrajectoryEntry, TrajectoryState, TurnEvent,
 };
 
 pub enum Action {
@@ -98,6 +98,11 @@ pub enum Action {
         id: String,
     },
     LoadExtAgents,
+    LoadTrajectory,
+    LoadTrajectoryDetail {
+        entry_id: String,
+        revision: u64,
+    },
     LoadModels,
     ChooseModel {
         model: String,
@@ -196,6 +201,13 @@ pub enum Update {
     SubagentContext(Box<SubagentContext>),
     SubagentStatus(String),
     ExtAgents(Vec<ExtAgentRow>),
+    TrajectoryState(TrajectoryState),
+    TrajectoryEntries {
+        entries: Vec<TrajectoryEntry>,
+        phase: String,
+    },
+    TrajectoryDetail(Box<TrajectoryDetail>),
+    TrajectoryStatus(String),
     Models(ModelOptions),
     ModelChosen {
         model: String,
@@ -347,6 +359,16 @@ pub struct State {
     pub extagents_open: bool,
     pub extagents_rows: Option<Vec<ExtAgentRow>>,
     pub extagents_busy: bool,
+    pub trajectory_open: bool,
+    pub trajectory_session: Option<String>,
+    pub trajectory_state: Option<TrajectoryState>,
+    pub trajectory_entries: Option<Vec<TrajectoryEntry>>,
+    pub trajectory_phase: String,
+    pub trajectory_busy: bool,
+    pub trajectory_selected: Option<String>,
+    pub trajectory_detail: Option<TrajectoryDetail>,
+    pub trajectory_detail_busy: bool,
+    pub trajectory_status: Option<String>,
     pub models: Option<ModelOptions>,
     pub model_busy: bool,
     pub provider: Option<String>,
@@ -453,6 +475,16 @@ impl Default for State {
             extagents_open: false,
             extagents_rows: None,
             extagents_busy: false,
+            trajectory_open: false,
+            trajectory_session: None,
+            trajectory_state: None,
+            trajectory_entries: None,
+            trajectory_phase: String::new(),
+            trajectory_busy: false,
+            trajectory_selected: None,
+            trajectory_detail: None,
+            trajectory_detail_busy: false,
+            trajectory_status: None,
             models: None,
             model_busy: false,
             provider: None,
@@ -615,6 +647,7 @@ impl State {
         self.knowledge_open = false;
         self.subagents_open = false;
         self.extagents_open = false;
+        self.trajectory_open = false;
         self.model_busy = true;
         self.general_busy = true;
         if !self.dispatch(Action::LoadGeneral) {
@@ -795,6 +828,7 @@ impl State {
         self.knowledge_open = false;
         self.subagents_open = false;
         self.extagents_open = false;
+        self.trajectory_open = false;
         if self.skills.is_none() && !self.skills_busy {
             self.load_skills();
         }
@@ -837,6 +871,7 @@ impl State {
         self.knowledge_open = false;
         self.subagents_open = false;
         self.extagents_open = false;
+        self.trajectory_open = false;
         if self.workspace_entries.is_none() && !self.workspace_busy {
             self.load_workspace(String::new());
         }
@@ -886,6 +921,7 @@ impl State {
         self.knowledge_open = false;
         self.subagents_open = false;
         self.extagents_open = false;
+        self.trajectory_open = false;
         if self.boards.is_none() && !self.boards_busy {
             self.load_boards();
         }
@@ -937,6 +973,7 @@ impl State {
         self.knowledge_open = false;
         self.subagents_open = false;
         self.extagents_open = false;
+        self.trajectory_open = false;
         if self.selected.is_none() {
             self.dag_runs = Some(Vec::new());
             self.dag_status = Some("Open a session to see its DAG runs.".into());
@@ -992,6 +1029,7 @@ impl State {
         self.knowledge_open = false;
         self.subagents_open = false;
         self.extagents_open = false;
+        self.trajectory_open = false;
         if self.memory_stats.is_none() {
             self.dispatch(Action::LoadMemoryStats);
         }
@@ -1044,6 +1082,7 @@ impl State {
         self.memory_open = false;
         self.subagents_open = false;
         self.extagents_open = false;
+        self.trajectory_open = false;
         if self.knowledge_bases.is_none() && !self.knowledge_busy {
             self.knowledge_busy = self.dispatch(Action::LoadKnowledge);
         }
@@ -1091,6 +1130,7 @@ impl State {
         self.memory_open = false;
         self.knowledge_open = false;
         self.extagents_open = false;
+        self.trajectory_open = false;
         if self.selected.is_none() {
             self.subagent_calls = Some(Vec::new());
             self.subagent_status = Some("Open a session to see its subagent calls.".into());
@@ -1137,6 +1177,7 @@ impl State {
         self.memory_open = false;
         self.knowledge_open = false;
         self.subagents_open = false;
+        self.trajectory_open = false;
         if self.extagents_rows.is_none() && !self.extagents_busy {
             self.extagents_busy = self.dispatch(Action::LoadExtAgents);
         }
@@ -1152,6 +1193,69 @@ impl State {
             return;
         }
         self.extagents_busy = self.dispatch(Action::LoadExtAgents);
+    }
+
+    pub fn open_trajectory(&mut self) {
+        self.trajectory_open = true;
+        self.settings_open = false;
+        self.skills_open = false;
+        self.workspace_open = false;
+        self.tasks_open = false;
+        self.dag_open = false;
+        self.memory_open = false;
+        self.knowledge_open = false;
+        self.subagents_open = false;
+        self.extagents_open = false;
+        if self.selected.is_none() {
+            self.trajectory_session = None;
+            self.trajectory_state = None;
+            self.trajectory_entries = None;
+            self.trajectory_detail = None;
+            self.trajectory_selected = None;
+            self.trajectory_status = Some("Open a session to see its trajectory.".into());
+            return;
+        }
+        let current = self
+            .selected
+            .as_ref()
+            .map(|session| session.id.clone())
+            .unwrap_or_default();
+        if self.trajectory_session.as_deref() != Some(current.as_str()) {
+            self.trajectory_session = Some(current);
+            self.trajectory_state = None;
+            self.trajectory_entries = None;
+            self.trajectory_detail = None;
+            self.trajectory_selected = None;
+            self.trajectory_status = None;
+        }
+        if self.trajectory_entries.is_none() && !self.trajectory_busy {
+            self.trajectory_busy = self.dispatch(Action::LoadTrajectory);
+        }
+    }
+
+    pub fn close_trajectory(&mut self) {
+        self.trajectory_open = false;
+        self.trajectory_busy = false;
+        self.trajectory_detail_busy = false;
+    }
+
+    pub fn refresh_trajectory(&mut self) {
+        if self.trajectory_busy {
+            return;
+        }
+        self.trajectory_busy = self.dispatch(Action::LoadTrajectory);
+    }
+
+    pub fn select_trajectory(&mut self, entry_id: &str, revision: u64) {
+        self.trajectory_selected = Some(entry_id.to_owned());
+        self.trajectory_detail = None;
+        self.trajectory_detail_busy = true;
+        if !self.dispatch(Action::LoadTrajectoryDetail {
+            entry_id: entry_id.to_owned(),
+            revision,
+        }) {
+            self.trajectory_detail_busy = false;
+        }
     }
 
     pub fn use_dark(&mut self) {
@@ -1284,6 +1388,8 @@ impl State {
                 self.subagent_busy = false;
                 self.subagent_context_busy = false;
                 self.extagents_busy = false;
+                self.trajectory_busy = false;
+                self.trajectory_detail_busy = false;
                 self.error = Some(message);
             }
             Update::Sessions(sessions) => {
@@ -1478,6 +1584,23 @@ impl State {
             Update::ExtAgents(rows) => {
                 self.extagents_rows = Some(rows);
                 self.extagents_busy = false;
+            }
+            Update::TrajectoryState(state) => {
+                self.trajectory_state = Some(state);
+            }
+            Update::TrajectoryEntries { entries, phase } => {
+                self.trajectory_entries = Some(entries);
+                self.trajectory_phase = phase;
+                self.trajectory_busy = false;
+            }
+            Update::TrajectoryDetail(detail) => {
+                self.trajectory_detail = Some(*detail);
+                self.trajectory_detail_busy = false;
+                self.trajectory_busy = false;
+            }
+            Update::TrajectoryStatus(message) => {
+                self.trajectory_status = Some(message);
+                self.trajectory_busy = false;
             }
             Update::Models(options) => {
                 self.models = Some(options);

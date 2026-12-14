@@ -11,7 +11,8 @@ use crate::protocol::{
     KnowledgeDocuments, KnowledgeSearch, KnowledgeStatus, MemoryList, MemoryStats, ModelCheckKey,
     ModelDisconnect, ModelOptions, ModelSaveKey, Push, Sent, Session, SessionDelete, SessionList,
     SessionOpen, SessionSearch, SessionTitle, SettingsUsage, SkillList, SubagentContext,
-    SubagentList, Subscription, SystemVersion, TaskBoards,
+    SubagentList, Subscription, SystemVersion, TaskBoards, TrajectoryDetail, TrajectoryList,
+    TrajectoryState,
 };
 
 #[derive(Debug)]
@@ -647,6 +648,45 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     .call("subagents.list", json!({"probe": false}))
                     .await?;
                 (self.notify)(Update::ExtAgents(reply.rows));
+            }
+            Action::LoadTrajectory => {
+                let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {
+                    (self.notify)(Update::TrajectoryEntries {
+                        entries: Vec::new(),
+                        phase: "idle".into(),
+                    });
+                    return Ok(());
+                };
+                let state: TrajectoryState = self.rpc.call("trajectory.state", json!({})).await?;
+                (self.notify)(Update::TrajectoryState(state));
+                let list: TrajectoryList = self
+                    .rpc
+                    .call(
+                        "trajectory.list",
+                        json!({"session_key": session, "limit": 200}),
+                    )
+                    .await?;
+                (self.notify)(Update::TrajectoryEntries {
+                    entries: list.entries,
+                    phase: list.index_state.phase,
+                });
+            }
+            Action::LoadTrajectoryDetail { entry_id, revision } => {
+                let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {
+                    return Ok(());
+                };
+                let detail: TrajectoryDetail = self
+                    .rpc
+                    .call(
+                        "trajectory.detail",
+                        json!({
+                            "session_key": session,
+                            "entry_id": entry_id,
+                            "entry_revision": revision,
+                        }),
+                    )
+                    .await?;
+                (self.notify)(Update::TrajectoryDetail(Box::new(detail)));
             }
             Action::LoadModels => self.load_models().await?,
             Action::ChooseModel { model, provider } => {
