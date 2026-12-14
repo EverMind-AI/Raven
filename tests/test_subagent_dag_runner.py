@@ -12906,6 +12906,7 @@ async def _run_reassigned_node(
     session_key: str | None = None,
     publisher: Any = None,
     beta: _FakeExec | None = None,
+    state: ReassignmentState | None = None,
 ) -> tuple[DagRunResult, _FakeExec, _FakeExec, ReassignmentState]:
     """One node that falls short on alpha, moves to beta, and then passes.
 
@@ -12913,7 +12914,6 @@ async def _run_reassigned_node(
     through the dispatch-language line, which is empty in an English run.
     """
     from raven.agent.subagent.dag_adjudication import REASSIGN, AdjudicationDesk
-    from raven.agent.subagent.dag_runner import ReassignmentState
     from raven.agent.subagent.dag_verdict import Verdict
 
     alpha = _FakeExec(reply="partial answer")
@@ -12922,7 +12922,7 @@ async def _run_reassigned_node(
     spec = parse_dag_spec({"task_summary": "one node", "nodes": [node]})
     spec_node = spec.nodes[0]
     desk = AdjudicationDesk()
-    state = ReassignmentState()
+    state = state if state is not None else ReassignmentState()
     target_instance = (instance or "fix-minted") if stateful else None
     verdicts = [Verdict(accomplished=False, what_is_missing="a parser"), Verdict(accomplished=True)]
 
@@ -13153,7 +13153,8 @@ async def test_cancel_reassignment_during_started_registry_commit(
     monkeypatch.setattr(reg, "move_dag_node", armed_move)
     monkeypatch.setattr(runner_mod, "_start_attempt_row", capture_start)
     beta = _FakeExec(reply="fixed answer")
-    run = asyncio.create_task(_run_reassigned_node(tmp_path, beta=beta, session_key="web:sess1"))
+    state = runner_mod.ReassignmentState()
+    run = asyncio.create_task(_run_reassigned_node(tmp_path, beta=beta, session_key="web:sess1", state=state))
     cancelled = False
     try:
         assert await asyncio.to_thread(entered.wait, 5.0)
@@ -13202,6 +13203,7 @@ async def test_cancel_reassignment_during_started_registry_commit(
         assert rows[0].get("attemptAgents") == ["alpha"]
     else:
         assert rows[0].get("attemptAgents") == before[0].get("attemptAgents")
+    assert "fix" not in state.active_attempts, "an attempt cancelled while starting must leave active_attempts"
 
 
 async def test_a_cancelled_reassigned_run_leaves_the_row_with_the_agent_that_last_ran(

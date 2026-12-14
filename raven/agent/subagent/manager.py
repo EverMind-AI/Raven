@@ -274,27 +274,53 @@ async def _close_cancelled_spawn_status(
     """Write ``cancelled`` only while the spawn row is still ``expected``.
 
     One registry transaction performs the compare-and-swap; a newer row another
-    writer left is kept, and a conflict is not retried. The caller holds the
-    handle lock across this call.
+    writer left is kept, and a conflict is not retried. The write runs shielded
+    and is retried after a cancellation, so a second cancel cannot abandon the
+    row mid-close. The caller holds the handle lock across this call.
     """
     if not session_key or expected is None:
         return False
-    try:
+    for attempt in range(4):
         with bounded_write_lock(_REGISTRY_WRITE_TIMEOUT_S):
-            await asyncio.wait_for(
-                get_registry().cancel_spawn_entry(session_key, agent, handle, expected=expected),
-                timeout=_REGISTRY_WRITE_TIMEOUT_S,
+            write = asyncio.ensure_future(
+                asyncio.wait_for(
+                    get_registry().cancel_spawn_entry(session_key, agent, handle, expected=expected),
+                    timeout=_REGISTRY_WRITE_TIMEOUT_S,
+                )
             )
-        return True
-    except RegistryConflictError:
-        return False
-    except Exception:  # noqa: BLE001 - a status row must never fail a spawn
-        logger.opt(exception=True).warning(
+        failure: BaseException | None = None
+        while not write.done():
+            try:
+                await asyncio.shield(write)
+            except asyncio.CancelledError:
+                continue
+            except Exception as exc:  # noqa: BLE001
+                failure = exc
+                break
+        if failure is None:
+            if write.cancelled():
+                failure = asyncio.CancelledError()
+            else:
+                failure = write.exception()
+        if failure is None:
+            return True
+        if isinstance(failure, RegistryConflictError):
+            return False
+        if isinstance(failure, asyncio.CancelledError) and attempt < 3:
+            sleeper = asyncio.ensure_future(asyncio.sleep(0.25 * (attempt + 1)))
+            while not sleeper.done():
+                try:
+                    await asyncio.shield(sleeper)
+                except asyncio.CancelledError:
+                    continue
+            continue
+        logger.opt(exception=failure).warning(
             "Subagent instance registry write failed for {}/{!r} (status=cancelled)",
             agent,
             handle,
         )
         return False
+    return False
 
 
 def _mark_outcome(outcome: str) -> None:
@@ -2070,6 +2096,7 @@ class SubagentManager:
         skip_cancelled_row = False
         owned_entry: dict[str, Any] | None = None
         left = False
+        left_on_machine = False
         # Whether the outcome reached the conversation: only an announce the
         # draining scheduler refused says no -- of a reply, or of a failure
         # -- and the run's record on its machine then stays for the next
@@ -2225,7 +2252,8 @@ class SubagentManager:
                                 **state_kwargs,
                             )
                     except asyncio.CancelledError:
-                        if not remote_runs.was_left(task_id):
+                        left_on_machine = remote_runs.was_left(task_id)
+                        if not left_on_machine:
                             skip_cancelled_row = True
                             await _close_cancelled_spawn_status(session_key, agent, handle, owned_entry)
                         raise
@@ -2256,7 +2284,7 @@ class SubagentManager:
             except asyncio.CancelledError as exc:
                 cancelled = True
                 reason = self._cancel_reasons.pop(task_id, UNEXPLAINED_CANCEL)
-                if remote_runs.was_left(task_id):
+                if left_on_machine or remote_runs.was_left(task_id):
                     # This process is stopping and the turn goes on under the
                     # machine's daemon: nothing is finished or announced here;
                     # the next process picks the run up and does both

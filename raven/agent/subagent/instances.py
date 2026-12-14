@@ -43,7 +43,7 @@ _WRITE_LOCK_TIMEOUT_S: ContextVar[float | None] = ContextVar("subagent_registry_
 
 
 class RegistryConflictError(RuntimeError):
-    """A row changed between the caller's snapshot and its rollback."""
+    """A row changed between the caller's snapshot and its conditional write or rollback."""
 
 
 @contextmanager
@@ -151,6 +151,7 @@ class InstanceRegistry:
         self._records: dict[_Key, dict[str, Any]] | None = None
         self._stamp: tuple[int, int] | None = None
         self._snapshot: tuple[tuple[int, int] | None, tuple[dict[str, Any], ...]] | None = None
+        self._unflushed: dict[_Key, dict[str, Any]] = {}
 
     def _publish_snapshot(self, stamp: tuple[int, int] | None, records: dict[_Key, dict[str, Any]]) -> None:
         self._snapshot = (stamp, tuple(dict(rec) for rec in records.values()))
@@ -159,6 +160,7 @@ class InstanceRegistry:
         self._records = None
         self._stamp = None
         self._snapshot = None
+        self._unflushed.clear()
 
     async def _run_write(self, fn: Callable[[], Any]) -> Any:
         """Run one registry write, settling a commit before the caller leaves.
@@ -295,7 +297,7 @@ class InstanceRegistry:
             records[key] = rec  # type: ignore[index]
         return stamp, records
 
-    def _load(self) -> dict[_Key, dict[str, Any]]:
+    def _load(self, *, reread: bool = False) -> dict[_Key, dict[str, Any]]:
         """Records as they are on disk, re-read whenever the file has moved on.
 
         This store is shared by processes, not owned by one: a sub-agent spawn
@@ -309,11 +311,21 @@ class InstanceRegistry:
         It also bounds the damage a concurrent writer can do: ``_flush`` writes
         the whole cached map back, so flushing from a stale cache would drop
         every record another process had added in the meantime.
+
+        A compare-and-swap passes ``reread=True`` while holding the exclusive
+        file lock: two same-length rows written within one coarse timestamp tick
+        share a stamp, so the cached copy would otherwise compare equal to a
+        snapshot another process already replaced. Ordinary writers keep the
+        stamp shortcut, preserving a non-strict binding that failed to flush as
+        a live in-process mapping for the next successful flush.
         """
-        stamp = self._file_stamp()
-        if self._records is not None and stamp == self._stamp:
-            return self._records
+        if not reread:
+            stamp = self._file_stamp()
+            if self._records is not None and stamp == self._stamp:
+                return self._records
         stamp, records = self._read_disk_records()
+        for key, row in self._unflushed.items():
+            records[key] = dict(row)
         self._records = records
         # Stamped from the stat taken BEFORE the read: a writer that lands
         # between the two is then seen as a change on the next call rather than
@@ -341,6 +353,7 @@ class InstanceRegistry:
             raise
         # Our own write is not a reason to re-read on the next call.
         self._stamp = self._file_stamp()
+        self._unflushed.clear()
         self._publish_snapshot(self._stamp, self._records)
 
     async def lookup(self, session_key: str, agent: str, handle: str, *, kind: str = "cli") -> str | None:
@@ -435,6 +448,7 @@ class InstanceRegistry:
                 "subagent instance registry write failed (mapping live in-process, will not survive restart): {}",
                 e,
             )
+            self._unflushed[key] = dict(records[key])
             # Readers share the in-process mapping through the snapshot too, so a
             # failed flush does not hide it from `list_instances` until the retry.
             self._publish_snapshot(self._stamp, records)
@@ -466,7 +480,7 @@ class InstanceRegistry:
         key = (session_key, canonical_agent_name(agent), handle)
 
         def _apply() -> None:
-            records = self._load()
+            records = self._load(reread=True)
             if records.get(key) != after:
                 raise RegistryConflictError("registry spawn entry changed during cancellation")
             if prior is None:
@@ -495,7 +509,7 @@ class InstanceRegistry:
         key = (session_key, agent, handle)
 
         def _apply() -> None:
-            records = self._load()
+            records = self._load(reread=True)
             current = records.get(key)
             if current is None or current != expected or current.get("status") not in ("pending", "running"):
                 raise RegistryConflictError("registry spawn entry changed during cancellation")
@@ -777,7 +791,7 @@ class InstanceRegistry:
         before, after = receipt
 
         def _restore() -> None:
-            records = self._load()
+            records = self._load(reread=True)
             if any(records.get(key) != row for key, row in after.items()):
                 raise RegistryConflictError("registry assignment changed during cancellation")
             for key, row in before.items():

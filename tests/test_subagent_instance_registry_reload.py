@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import threading
 from pathlib import Path
 from typing import Any
@@ -720,6 +721,51 @@ class TestRestoreDetectsAChangedRow:
             await registry.restore_spawn_entry("s1", "agent", "h1", prior, after=after)
 
         assert InstanceRegistry(path).spawn_entry("s1", "agent", "h1") == newer
+
+    @pytest.mark.asyncio
+    async def test_cancel_spawn_entry_raises_conflict_for_a_same_length_rewrite_at_the_same_stamp(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        path = tmp_path / "reg.json"
+        registry = InstanceRegistry(path)
+        await registry.upsert_spawn("s1", "agent", "h1", "pending")
+        expected = registry.spawn_entry("s1", "agent", "h1")
+        assert expected is not None and expected["status"] == "pending"
+        before = path.stat()
+
+        other = InstanceRegistry(path)
+        await other.upsert_spawn("s1", "agent", "h1", "running")
+        running = other.spawn_entry("s1", "agent", "h1")
+        assert running is not None and running["status"] == "running"
+        assert path.stat().st_size == before.st_size, "pending and running must have the same length"
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        assert registry._file_stamp() == registry._stamp, "the cached stamp cannot see the rewrite"
+
+        reads = 0
+        real_read = registry._read_disk_records
+
+        def counted_read():
+            nonlocal reads
+            reads += 1
+            return real_read()
+
+        flushes = 0
+        real_flush = registry._flush
+
+        def counted_flush() -> None:
+            nonlocal flushes
+            flushes += 1
+            real_flush()
+
+        monkeypatch.setattr(registry, "_read_disk_records", counted_read)
+        monkeypatch.setattr(registry, "_flush", counted_flush)
+
+        with pytest.raises(instances_mod.RegistryConflictError):
+            await registry.cancel_spawn_entry("s1", "agent", "h1", expected=expected)
+
+        assert reads == 1
+        assert flushes == 0
+        assert InstanceRegistry(path).spawn_entry("s1", "agent", "h1") == running
 
     @pytest.mark.asyncio
     async def test_restore_dag_node_move_raises_conflict_and_keeps_a_newer_row(self, tmp_path: Path) -> None:

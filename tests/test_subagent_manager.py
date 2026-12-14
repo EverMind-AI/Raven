@@ -8190,6 +8190,74 @@ async def test_a_spawn_cancelled_when_its_pending_row_changes_before_close_keeps
     assert real_spawn_entry("s1", GENERIC_AGENT, "h1") == newer
 
 
+async def test_a_spawn_cancelled_twice_while_closing_its_pending_row_still_closes_it(tmp_path, monkeypatch):
+    """A second cancellation while the conditional close is in flight must not
+    abandon that write and leave the pending row behind."""
+    import threading
+
+    from raven.agent.subagent import instances as instances_mod
+    from raven.agent.subagent.instances import InstanceRegistry
+    from raven.config.agent_names import GENERIC_AGENT
+
+    registry = InstanceRegistry(tmp_path / "registry.json")
+    monkeypatch.setattr(manager_mod, "get_registry", lambda: registry)
+    monkeypatch.setattr(instances_mod, "_registry", registry)
+    mgr = _stub_mgr(monkeypatch)
+    backend = _CountingBackend()
+    monkeypatch.setattr(mgr, "_resolve_backend", lambda agent: backend)
+    monkeypatch.setattr(mgr, "session_dir_for", lambda key: tmp_path / "sess")
+    await registry.upsert_spawn("s1", GENERIC_AGENT, "h1", "pending")
+
+    entered, release = threading.Event(), threading.Event()
+    real_spawn_entry = registry.spawn_entry
+
+    def held_spawn_entry(*args, **kwargs):
+        entered.set()
+        assert release.wait(5.0)
+        return real_spawn_entry(*args, **kwargs)
+
+    monkeypatch.setattr(registry, "spawn_entry", held_spawn_entry)
+    close_entered = asyncio.Event()
+    close_release = asyncio.Event()
+    closes = 0
+    real_cancel = registry.cancel_spawn_entry
+
+    async def held_cancel(*args, **kwargs):
+        nonlocal closes
+        closes += 1
+        close_entered.set()
+        await close_release.wait()
+        return await real_cancel(*args, **kwargs)
+
+    monkeypatch.setattr(registry, "cancel_spawn_entry", held_cancel)
+    origin = {
+        "session_key": "s1",
+        "agent": GENERIC_AGENT,
+        "handle": "h1",
+        "instance": "h1",
+        "channel": "tui",
+        "chat_id": "c",
+    }
+    task = asyncio.create_task(
+        SubagentManager._run_subagent_inner(mgr, "t1", "do it", "do", origin, None, mgr.provider, mgr.model)
+    )
+    assert await asyncio.to_thread(entered.wait, 5.0)
+    task.cancel()
+    await asyncio.sleep(0.05)
+    release.set()
+    await asyncio.wait_for(close_entered.wait(), 5.0)
+    task.cancel()
+    await asyncio.sleep(0.05)
+    close_release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 10)
+
+    assert backend.runs == 0
+    assert closes == 1
+    row = real_spawn_entry("s1", GENERIC_AGENT, "h1")
+    assert row is not None and row["status"] == "cancelled"
+
+
 async def test_a_spawn_cancelled_after_a_conflicting_row_change_keeps_the_other_writers_row(tmp_path, monkeypatch):
     import threading
 
@@ -8226,7 +8294,11 @@ async def test_a_spawn_cancelled_after_a_conflicting_row_change_keeps_the_other_
         armed = True
         await real_upsert(*a, **k)
 
+    restores = 0
+
     async def conflicting_restore(session_key, agent, handle, prior, *, after):
+        nonlocal restores
+        restores += 1
         await real_upsert(session_key, agent, handle, "completed")
         raise instances_mod.RegistryConflictError("another writer changed the row")
 
@@ -8251,6 +8323,7 @@ async def test_a_spawn_cancelled_after_a_conflicting_row_change_keeps_the_other_
         await asyncio.wait_for(task, 10)
 
     assert backend.runs == 0
+    assert restores == 1
     row = registry.spawn_entry("s1", GENERIC_AGENT, "h1")
     assert row is not None and row["status"] == "completed"
 
