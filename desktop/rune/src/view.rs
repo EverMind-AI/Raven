@@ -12,11 +12,11 @@ use crate::app::{
     Action, Connection, DeskChange, DeskPane, DeskPaneKind, Role, SettingsTab, State, Theme,
 };
 use crate::protocol::{
-    Approval, BrowserRef, BrowserTab, ChannelRow, ClarifyRequest, ConfirmRequest,
+    Approval, BrowserRef, BrowserTab, BugReportItem, ChannelRow, ClarifyRequest, ConfirmRequest,
     CredentialRequest, CronJob, DagRunRow, DagSnapshotNode, Decision, Deliverable, ExtAgentRow,
     KnowledgeBase, KnowledgeDocument, KnowledgeHit, MemoryItem, ProviderModels, SearchHit, Session,
     SkillInfo, SubagentCall, SubagentMessage, TaskBoardCard, TrajectoryBlockDescriptor,
-    TrajectoryEntry, UsageModel, UsageTotals,
+    TrajectoryEntry, TrajectoryTurn, UsageModel, UsageTotals,
 };
 
 const BASE: &str = "#1a1713";
@@ -944,6 +944,1100 @@ fn composer(state: &State) -> El {
     )
 }
 
+fn export_step_names(flow: &str) -> Vec<(&'static str, &'static str)> {
+    if flow == "report" {
+        vec![
+            ("turns", "Turns"),
+            ("problem", "Problem"),
+            ("decide", "Decide"),
+            ("upload", "Upload"),
+        ]
+    } else {
+        vec![("turns", "Turns"), ("export", "Export")]
+    }
+}
+
+fn export_step_strip(state: &State, steps: &[(&'static str, &'static str)]) -> El {
+    let current = steps
+        .iter()
+        .position(|(id, _)| *id == state.export_step)
+        .unwrap_or(0);
+    let mut strip = row().center_y().gap(8.0);
+    for (index, (_, title)) in steps.iter().enumerate() {
+        let active = index == current;
+        let done = index < current;
+        let (fill, ink) = if active {
+            (GOLD, BASE)
+        } else if done {
+            (GREEN, BASE)
+        } else {
+            (PANEL, MUTED)
+        };
+        let mark = if done {
+            "ok".to_owned()
+        } else {
+            (index + 1).to_string()
+        };
+        strip = strip.child(
+            row()
+                .center_y()
+                .gap(6.0)
+                .child(
+                    el().size(22.0, 22.0)
+                        .radius(11.0)
+                        .center()
+                        .fill(color(fill))
+                        .child(label(mark, 10.5, 650.0, ink)),
+                )
+                .child(label(
+                    *title,
+                    12.5,
+                    600.0,
+                    if active { TEXT } else { MUTED },
+                )),
+        );
+    }
+    strip
+}
+
+fn export_turn_row(state: &State, turn: &TrajectoryTurn) -> El {
+    let selected = state.export_selected.iter().any(|id| id == &turn.trace_id);
+    let trace = turn.trace_id.clone();
+    let mut line = row()
+        .w_full()
+        .center_y()
+        .gap(8.0)
+        .px(10.0)
+        .py(7.0)
+        .radius(7.0)
+        .fill(color(if selected { WASH } else { PANEL }))
+        .border_sides([1.0; 4], color(if selected { GOLD } else { RULE }))
+        .child(label(format!("Turn {}", turn.number), 12.5, 600.0, TEXT))
+        .child(label(turn.start.as_str(), 11.5, 450.0, MUTED))
+        .child(
+            col().grow(1.0).min_w(0.0).child(
+                label(
+                    turn.input_preview.as_str(),
+                    12.0,
+                    450.0,
+                    if selected { TEXT } else { MUTED },
+                )
+                .truncate(),
+            ),
+        );
+    if turn.in_progress {
+        line = line.child(label("in progress", 11.0, 500.0, GOLD));
+    }
+    if let Some(failure) = &turn.failure {
+        line = line.child(label(format!("failed: {failure}"), 11.0, 500.0, ERROR));
+    } else if let Some(stopped) = &turn.stopped_by {
+        line = line.child(label(stopped.as_str(), 11.0, 500.0, MUTED));
+    }
+    line = line.child(label(
+        if turn.in_progress {
+            "running"
+        } else if selected {
+            "Selected"
+        } else {
+            "Add"
+        },
+        11.5,
+        600.0,
+        if selected { GOLD } else { MUTED },
+    ));
+    if !turn.in_progress {
+        line = line
+            .key(format!("export-turn-{}", turn.trace_id))
+            .role("button")
+            .label(format!("Turn {}", turn.number))
+            .on_press(move |s: &mut State| s.export_toggle_turn(&trace));
+    }
+    line
+}
+
+fn export_turns_step(state: &State) -> El {
+    let mut body = col().w_full().gap(12.0).child(
+        row()
+            .w_full()
+            .center_y()
+            .gap(8.0)
+            .child(label("Flow", 12.5, 600.0, MUTED))
+            .child(button(
+                "export-flow-export",
+                "Export package",
+                state.export_flow == "export",
+                !state.export_busy,
+                |s: &mut State| s.set_export_flow("export"),
+            ))
+            .child(button(
+                "export-flow-report",
+                "Report a problem",
+                state.export_flow == "report",
+                !state.export_busy,
+                |s: &mut State| s.set_export_flow("report"),
+            )),
+    );
+    let Some(turns) = &state.export_turns else {
+        let mut empty = col().w_full().gap(8.0).child(label(
+            if state.export_busy {
+                "Loading turns..."
+            } else {
+                "The turns could not be listed."
+            },
+            13.0,
+            500.0,
+            MUTED,
+        ));
+        if !state.export_busy {
+            empty = empty.child(button(
+                "export-retry-turns",
+                "Retry",
+                false,
+                true,
+                State::export_refresh_turns,
+            ));
+        }
+        return body.child(empty);
+    };
+    if turns.is_empty() {
+        return body.child(label(
+            "This session has no turns to export yet.",
+            13.0,
+            500.0,
+            MUTED,
+        ));
+    }
+    let pickable: Vec<&TrajectoryTurn> = turns.iter().filter(|turn| !turn.in_progress).collect();
+    let all_selected = !pickable.is_empty()
+        && pickable
+            .iter()
+            .all(|turn| state.export_selected.iter().any(|id| id == &turn.trace_id));
+    body = body.child(
+        row()
+            .w_full()
+            .center_y()
+            .gap(8.0)
+            .child(button(
+                "export-select-all",
+                if all_selected {
+                    "Clear selection"
+                } else {
+                    "Select all"
+                },
+                false,
+                !state.export_busy,
+                State::export_toggle_all,
+            ))
+            .child(label(
+                format!("{} selected", state.export_selected.len()),
+                12.5,
+                600.0,
+                TEXT,
+            )),
+    );
+    let mut list = col().w_full().gap(4.0);
+    for turn in turns {
+        list = list.child(export_turn_row(state, turn));
+    }
+    body.child(list)
+}
+
+fn export_package_step(state: &State) -> El {
+    let mut body = col().w_full().gap(12.0).child(label(
+        "Export the selected turns as a trajectory package.",
+        13.0,
+        450.0,
+        MUTED,
+    ));
+    let mut name = text_input(
+        &state.export_file_name,
+        TextStyle::new(13.0, 450.0).lh(19.0),
+    )
+    .key("export-file-name")
+    .label("File name")
+    .w_full()
+    .h(34.0)
+    .px(9.0)
+    .color(color(TEXT))
+    .placeholder("package.tar.gz", color(MUTED))
+    .on_edit(|s: &mut State| &mut s.export_file_name)
+    .on_submit(|s: &mut State, _| s.export_start());
+    if state.export_busy {
+        name = name.disabled(true);
+    }
+    body = body.child(
+        col()
+            .w_full()
+            .gap(4.0)
+            .child(label("File name", 12.5, 600.0, TEXT))
+            .child(
+                col()
+                    .w_full()
+                    .radius(6.0)
+                    .fill(color(PANEL))
+                    .border_sides([1.0; 4], color(RULE))
+                    .child(name),
+            ),
+    );
+    if let Some(job_id) = &state.export_job {
+        let mut card = col()
+            .w_full()
+            .padding(12.0)
+            .gap(6.0)
+            .radius(8.0)
+            .fill(color(PANEL))
+            .border_sides([1.0; 4], color(RULE))
+            .child(label(format!("Job {job_id}"), 12.0, 500.0, MUTED));
+        if let Some(status) = &state.export_job_status {
+            card = card.child(
+                label(
+                    format!("{} | {} | {}", status.state, status.phase, status.file_name),
+                    12.5,
+                    600.0,
+                    TEXT,
+                )
+                .wrap_anywhere(),
+            );
+            if let Some(size) = status.size_bytes {
+                card = card.child(label(format!("{size} bytes"), 12.0, 450.0, MUTED));
+            }
+            if let Some(error) = &status.error {
+                card = card.child(label(error.as_str(), 12.0, 500.0, ERROR).wrap_anywhere());
+            }
+            if let Some(url) = &status.download_url {
+                card = card.child(
+                    text(url.as_str())
+                        .color(color(GOLD))
+                        .font(TextStyle::new(12.0, 450.0).mono().lh(18.0))
+                        .wrap_anywhere()
+                        .selectable(true),
+                );
+            }
+        }
+        body = body.child(card);
+        let active = state
+            .export_job_status
+            .as_ref()
+            .is_none_or(|status| !matches!(status.state.as_str(), "done" | "failed" | "cancelled"));
+        let mut actions = row().w_full().gap(8.0).child(button(
+            "export-check",
+            "Check status",
+            false,
+            !state.export_busy,
+            State::export_check,
+        ));
+        if active {
+            actions = actions.child(button(
+                "export-cancel",
+                "Cancel",
+                false,
+                !state.export_busy,
+                State::export_cancel,
+            ));
+        }
+        body = body.child(actions);
+    }
+    body
+}
+
+fn export_problem_step(state: &State) -> El {
+    let locked = state.export_busy;
+    let mut body = col().w_full().gap(10.0).child(label(
+        "Describe the problem. The selected turns are attached to the report.",
+        13.0,
+        450.0,
+        MUTED,
+    ));
+    let mut description = text_input(
+        &state.export_description,
+        TextStyle::new(13.0, 450.0).lh(19.0),
+    )
+    .key("export-description")
+    .label("Description")
+    .w_full()
+    .min_h(64.0)
+    .px(9.0)
+    .py(6.0)
+    .color(color(TEXT))
+    .placeholder("What went wrong?", color(MUTED))
+    .on_edit(|s: &mut State| &mut s.export_description);
+    if locked {
+        description = description.disabled(true);
+    }
+    body = body.child(
+        col()
+            .w_full()
+            .gap(4.0)
+            .child(label("Description", 12.5, 600.0, TEXT))
+            .child(
+                col()
+                    .w_full()
+                    .radius(6.0)
+                    .fill(color(PANEL))
+                    .border_sides([1.0; 4], color(RULE))
+                    .child(description),
+            ),
+    );
+    body = body.child(
+        row()
+            .w_full()
+            .center_y()
+            .gap(6.0)
+            .child(label("Severity", 12.5, 600.0, MUTED))
+            .child(button(
+                "export-sev-low",
+                "Low",
+                state.export_severity == "low",
+                !locked,
+                |s: &mut State| s.set_export_severity("low"),
+            ))
+            .child(button(
+                "export-sev-medium",
+                "Medium",
+                state.export_severity == "medium",
+                !locked,
+                |s: &mut State| s.set_export_severity("medium"),
+            ))
+            .child(button(
+                "export-sev-high",
+                "High",
+                state.export_severity == "high",
+                !locked,
+                |s: &mut State| s.set_export_severity("high"),
+            ))
+            .child(button(
+                "export-sev-critical",
+                "Critical",
+                state.export_severity == "critical",
+                !locked,
+                |s: &mut State| s.set_export_severity("critical"),
+            )),
+    );
+    let mut expected = text_input(&state.export_expected, TextStyle::new(13.0, 450.0).lh(19.0))
+        .key("export-expected")
+        .label("Expected")
+        .w_full()
+        .h(34.0)
+        .px(9.0)
+        .color(color(TEXT))
+        .placeholder("What did you expect?", color(MUTED))
+        .on_edit(|s: &mut State| &mut s.export_expected);
+    let mut actual = text_input(&state.export_actual, TextStyle::new(13.0, 450.0).lh(19.0))
+        .key("export-actual")
+        .label("Actual")
+        .w_full()
+        .h(34.0)
+        .px(9.0)
+        .color(color(TEXT))
+        .placeholder("What happened instead?", color(MUTED))
+        .on_edit(|s: &mut State| &mut s.export_actual);
+    let mut steps = text_input(&state.export_steps, TextStyle::new(13.0, 450.0).lh(19.0))
+        .key("export-steps")
+        .label("Steps")
+        .w_full()
+        .h(34.0)
+        .px(9.0)
+        .color(color(TEXT))
+        .placeholder("How can it be reproduced?", color(MUTED))
+        .on_edit(|s: &mut State| &mut s.export_steps);
+    let mut reporter = text_input(&state.export_reporter, TextStyle::new(13.0, 450.0).lh(19.0))
+        .key("export-reporter")
+        .label("Reporter")
+        .w_full()
+        .h(34.0)
+        .px(9.0)
+        .color(color(TEXT))
+        .placeholder("Who is reporting?", color(MUTED))
+        .on_edit(|s: &mut State| &mut s.export_reporter)
+        .on_submit(|s: &mut State, _| s.report_start());
+    if locked {
+        expected = expected.disabled(true);
+        actual = actual.disabled(true);
+        steps = steps.disabled(true);
+        reporter = reporter.disabled(true);
+    }
+    for (title, input) in [
+        ("Expected", expected),
+        ("Actual", actual),
+        ("Steps", steps),
+        ("Reporter", reporter),
+    ] {
+        body = body.child(
+            col()
+                .w_full()
+                .gap(4.0)
+                .child(label(title, 12.5, 600.0, TEXT))
+                .child(
+                    col()
+                        .w_full()
+                        .radius(6.0)
+                        .fill(color(PANEL))
+                        .border_sides([1.0; 4], color(RULE))
+                        .child(input),
+                ),
+        );
+    }
+    if !state.export_probe_done {
+        if state.export_busy {
+            body = body.child(label("Checking the report receiver...", 12.0, 500.0, MUTED));
+        }
+    } else if let Some(probe) = &state.export_probe {
+        if probe.reachable {
+            body = body.child(label(
+                format!("Report receiver: {}", probe.target),
+                12.0,
+                450.0,
+                MUTED,
+            ));
+        } else {
+            body = body.child(
+                col()
+                    .w_full()
+                    .padding(10.0)
+                    .gap(6.0)
+                    .radius(8.0)
+                    .fill(color(WASH))
+                    .border_sides([1.0; 4], color("#71542b"))
+                    .child(label(
+                        "The report receiver did not answer.",
+                        12.5,
+                        600.0,
+                        GOLD,
+                    ))
+                    .child(
+                        label(
+                            format!("{}: {}", probe.target, probe.reason),
+                            12.0,
+                            450.0,
+                            MUTED,
+                        )
+                        .wrap_anywhere(),
+                    )
+                    .child(button(
+                        "export-probe-recheck",
+                        "Check again",
+                        false,
+                        !state.export_busy,
+                        State::report_probe,
+                    )),
+            );
+        }
+    }
+    if let Some(report) = &state.export_report {
+        match report.phase.as_str() {
+            "collecting" => {
+                body = body.child(label(
+                    "Collecting and redacting the snapshot...",
+                    12.5,
+                    500.0,
+                    MUTED,
+                ));
+                body = body.child(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .child(button(
+                            "export-report-refresh",
+                            "Refresh status",
+                            false,
+                            !state.export_busy,
+                            State::report_refresh,
+                        ))
+                        .child(button(
+                            "export-report-cancel",
+                            "Cancel report",
+                            false,
+                            !state.export_busy,
+                            State::report_cancel,
+                        )),
+                );
+            }
+            "failed" => {
+                let message = report
+                    .error
+                    .as_ref()
+                    .map(|error| error.message.clone())
+                    .unwrap_or_else(|| "unknown error".into());
+                body = body.child(label(
+                    format!("Report failed: {message}"),
+                    12.5,
+                    500.0,
+                    ERROR,
+                ));
+            }
+            "cancelled" => {
+                body = body.child(label("The report was cancelled.", 12.5, 500.0, MUTED));
+            }
+            _ => {}
+        }
+    }
+    body
+}
+
+fn export_report_item_detail(state: &State, item: &BugReportItem) -> El {
+    let mut detail = col()
+        .w_full()
+        .gap(6.0)
+        .child(label(item.value.as_str(), 13.0, 600.0, TEXT).wrap_anywhere())
+        .child(
+            label(
+                format!(
+                    "{} | {} occurrences | {} linked",
+                    item.category,
+                    item.count,
+                    item.linked.len()
+                ),
+                11.5,
+                450.0,
+                MUTED,
+            )
+            .wrap_anywhere(),
+        );
+    if item.kind == "confirmed" {
+        detail = detail.child(
+            label(
+                "Already replaced by the redaction history. Acknowledge it to upload.",
+                12.0,
+                500.0,
+                MUTED,
+            )
+            .wrap_anywhere(),
+        );
+        let acknowledged = state.export_acknowledged.iter().any(|id| id == &item.id);
+        let id = item.id.clone();
+        detail = detail.child(button(
+            &format!("report-ack-{}", item.id),
+            if acknowledged {
+                "Acknowledged"
+            } else {
+                "Acknowledge"
+            },
+            acknowledged,
+            !state.export_busy,
+            move |s: &mut State| s.report_acknowledge(&id, !acknowledged),
+        ));
+    } else {
+        let choice = state
+            .export_choices
+            .get(&item.id)
+            .map(String::as_str)
+            .unwrap_or("kept");
+        let keep_id = item.id.clone();
+        let redact_id = item.id.clone();
+        detail = detail.child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .child(button(
+                    &format!("report-keep-{}", item.id),
+                    "Keep",
+                    choice == "kept",
+                    !state.export_busy,
+                    move |s: &mut State| s.report_set_choice(&keep_id, "kept"),
+                ))
+                .child(button(
+                    &format!("report-redact-{}", item.id),
+                    "Redact",
+                    choice == "redacted",
+                    !state.export_busy,
+                    move |s: &mut State| s.report_set_choice(&redact_id, "redacted"),
+                )),
+        );
+    }
+    if !item.masked_sample.is_empty() {
+        detail = detail.child(
+            label(
+                format!("Masked: {}", item.masked_sample),
+                11.5,
+                450.0,
+                MUTED,
+            )
+            .wrap_anywhere(),
+        );
+    }
+    if let Some(context) = state.export_contexts.get(&item.id) {
+        for group in &context.groups {
+            detail = detail.child(label(
+                format!("{} | {} occurrences", group.label, group.count),
+                11.5,
+                600.0,
+                MUTED,
+            ));
+            detail = detail.child(
+                text(group.text.as_str())
+                    .color(color(TEXT))
+                    .font(TextStyle::new(11.5, 450.0).mono().lh(17.0))
+                    .wrap_anywhere()
+                    .selectable(true),
+            );
+        }
+        if context.total_groups as usize > context.groups.len() {
+            detail = detail.child(label(
+                format!(
+                    "Showing {} of {} groups.",
+                    context.groups.len(),
+                    context.total_groups
+                ),
+                11.0,
+                450.0,
+                MUTED,
+            ));
+        }
+    } else {
+        detail = detail.child(label("Loading contexts...", 11.5, 450.0, MUTED));
+    }
+    detail
+}
+
+fn export_decide_step(state: &State) -> El {
+    let Some(report) = &state.export_report else {
+        return label("No report is being decided.", 13.0, 500.0, MUTED);
+    };
+    let items = report.items.as_deref().unwrap_or(&[]);
+    let mut body = col().w_full().gap(10.0);
+    if let Some(history) = &report.history {
+        let auto = history.auto_kept + history.auto_redacted;
+        if history.state == "on" && auto > 0 {
+            body = body.child(label(
+                format!(
+                    "Redaction history settled {auto} values automatically ({} kept, {} redacted).",
+                    history.auto_kept, history.auto_redacted
+                ),
+                12.0,
+                450.0,
+                MUTED,
+            ));
+        } else if history.state == "off" {
+            body = body.child(label("Redaction history is off.", 12.0, 450.0, MUTED));
+        }
+        if let Some(warning) = &history.warning {
+            body = body.child(label(warning.as_str(), 12.0, 500.0, ERROR).wrap_anywhere());
+        }
+    }
+    body = body.child(
+        row()
+            .w_full()
+            .gap(8.0)
+            .child(button(
+                "report-keep-all",
+                "Keep all",
+                false,
+                !state.export_busy,
+                |s: &mut State| s.report_choice_all("kept"),
+            ))
+            .child(button(
+                "report-redact-all",
+                "Redact all",
+                false,
+                !state.export_busy,
+                |s: &mut State| s.report_choice_all("redacted"),
+            )),
+    );
+    if items.is_empty() {
+        return body.child(label(
+            "Nothing needed a decision; refresh the status to continue.",
+            13.0,
+            500.0,
+            MUTED,
+        ));
+    }
+    let mut list = col()
+        .w(380.0)
+        .max_h(460.0)
+        .gap(4.0)
+        .scroll(ScrollSpec::default());
+    for item in items {
+        let selected = state.export_focus.as_deref() == Some(item.id.as_str());
+        let id = item.id.clone();
+        let choice = if item.kind == "confirmed" {
+            "confirmed".to_owned()
+        } else {
+            state
+                .export_choices
+                .get(&item.id)
+                .cloned()
+                .unwrap_or_else(|| "kept".into())
+        };
+        let line = row()
+            .w_full()
+            .center_y()
+            .gap(8.0)
+            .px(8.0)
+            .py(6.0)
+            .radius(6.0)
+            .fill(color(if selected { WASH } else { PANEL }))
+            .border_sides([1.0; 4], color(if selected { GOLD } else { RULE }))
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .child(label(item.value.as_str(), 12.0, 600.0, TEXT).truncate())
+                    .child(
+                        label(
+                            format!("{} | {} | {}", item.category, item.count, choice),
+                            11.0,
+                            450.0,
+                            MUTED,
+                        )
+                        .truncate(),
+                    ),
+            )
+            .key(format!("report-item-{}", item.id))
+            .role("button")
+            .label(item.value.clone())
+            .on_press(move |s: &mut State| s.report_focus(&id));
+        list = list.child(line);
+    }
+    let detail = if let Some(focus_id) = &state.export_focus
+        && let Some(item) = items.iter().find(|item| &item.id == focus_id)
+    {
+        export_report_item_detail(state, item)
+    } else {
+        col()
+            .w_full()
+            .child(label("Pick a value to review it.", 12.5, 500.0, MUTED))
+    };
+    body.child(
+        row()
+            .w_full()
+            .gap(12.0)
+            .child(list)
+            .child(col().grow(1.0).min_w(0.0).child(detail)),
+    )
+}
+
+fn export_upload_step(state: &State) -> El {
+    let Some(report) = &state.export_report else {
+        return label("No report is ready.", 13.0, 500.0, MUTED);
+    };
+    let phase = report.phase.as_str();
+    let mut body = col().w_full().gap(10.0);
+    if phase == "collecting" || phase == "deciding" {
+        body = body.child(label(
+            format!("Report phase: {phase}. Use Refresh status."),
+            13.0,
+            500.0,
+            MUTED,
+        ));
+    }
+    if phase == "finishing" || phase == "uploading" {
+        body = body.child(label(
+            if phase == "uploading" {
+                "Uploading the report..."
+            } else {
+                "Finishing the report..."
+            },
+            13.0,
+            500.0,
+            MUTED,
+        ));
+    }
+    if let Some(summary) = &report.summary {
+        let mut card = col()
+            .w_full()
+            .padding(12.0)
+            .gap(6.0)
+            .radius(8.0)
+            .fill(color(PANEL))
+            .border_sides([1.0; 4], color(RULE));
+        if let Some(id) = &report.bug_report_id {
+            card = card.child(label(format!("Report id: {id}"), 12.5, 600.0, TEXT));
+        }
+        if let Some(size) = summary.size_bytes {
+            card = card.child(label(format!("Size: {size} bytes"), 12.0, 450.0, MUTED));
+        }
+        card = card.child(label(
+            format!("Classification: {}", summary.classification),
+            12.0,
+            450.0,
+            MUTED,
+        ));
+        card = card.child(
+            label(
+                format!(
+                    "Auto replaced: {} | kept: {} | redacted: {} | acknowledged: {}",
+                    summary.auto_replaced, summary.kept, summary.redacted, summary.acknowledged
+                ),
+                12.0,
+                450.0,
+                MUTED,
+            )
+            .wrap_anywhere(),
+        );
+        if !summary.completeness.is_empty() {
+            card = card.child(label(
+                format!("Completeness: {}", summary.completeness),
+                12.0,
+                450.0,
+                MUTED,
+            ));
+        }
+        for warning in &summary.warnings {
+            card = card.child(label(warning.as_str(), 12.0, 500.0, GOLD).wrap_anywhere());
+        }
+        body = body.child(card);
+    }
+    if phase == "ready"
+        && report
+            .summary
+            .as_ref()
+            .is_some_and(|summary| summary.classification == "needs_review")
+    {
+        body = body.child(button(
+            "report-risk",
+            if state.export_risk {
+                "Review risk accepted"
+            } else {
+                "Accept review risk"
+            },
+            state.export_risk,
+            !state.export_busy,
+            State::report_toggle_risk,
+        ));
+    }
+    if phase == "uploaded"
+        && let Some(receipt) = &report.receipt
+    {
+        body = body.child(
+            label(
+                format!("Uploaded. Receipt: {}", receipt.receipt_id),
+                13.0,
+                600.0,
+                GREEN,
+            )
+            .wrap_anywhere(),
+        );
+        if receipt.duplicate {
+            body = body.child(label(
+                "This report was already uploaded; the gateway returned the existing receipt.",
+                12.0,
+                450.0,
+                MUTED,
+            ));
+        }
+    }
+    if let Some(error) = &report.error {
+        body = body.child(
+            label(
+                format!("Upload error: {}", error.message),
+                12.5,
+                500.0,
+                ERROR,
+            )
+            .wrap_anywhere(),
+        );
+    }
+    if let Some(dir) = &report.record_dir
+        && phase != "uploaded"
+    {
+        body =
+            body.child(label(format!("Kept locally at {dir}"), 12.0, 450.0, MUTED).wrap_anywhere());
+    }
+    let mut actions = row().w_full().gap(8.0).child(button(
+        "report-upload-check",
+        "Refresh status",
+        false,
+        !state.export_busy,
+        State::report_refresh,
+    ));
+    if matches!(phase, "ready" | "uploading" | "finishing") {
+        actions = actions.child(button(
+            "report-cancel-report",
+            "Cancel report",
+            false,
+            !state.export_busy,
+            State::report_cancel,
+        ));
+    }
+    body = body.child(actions);
+    body
+}
+
+fn export_page(state: &State) -> El {
+    let steps = export_step_names(&state.export_flow);
+    let mut panel = col()
+        .key("export-page")
+        .w_full()
+        .h_full()
+        .padding(28.0)
+        .gap(12.0)
+        .fill(color(BASE));
+    panel = panel.child(
+        row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .child(
+                row()
+                    .center_y()
+                    .gap(18.0)
+                    .child(label("Export", 24.0, 650.0, TEXT))
+                    .child(export_step_strip(state, &steps)),
+            )
+            .child(button(
+                "export-close",
+                "Close",
+                false,
+                true,
+                State::close_export,
+            )),
+    );
+    if let Some(error) = &state.error {
+        panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
+    }
+    let mut body = col()
+        .key("export-body")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(12.0)
+        .scroll(ScrollSpec::default());
+    body = match state.export_step.as_str() {
+        "export" => body.child(export_package_step(state)),
+        "problem" => body.child(export_problem_step(state)),
+        "decide" => body.child(export_decide_step(state)),
+        "upload" => body.child(export_upload_step(state)),
+        _ => body.child(export_turns_step(state)),
+    };
+    panel = panel.child(body);
+
+    let mut footer = row().w_full().center_y().gap(8.0);
+    if state.export_step == "export" || state.export_step == "problem" {
+        footer = footer.child(button(
+            "export-back",
+            "Back",
+            false,
+            !state.export_busy,
+            State::export_back,
+        ));
+    }
+    let note = state.export_status.clone().unwrap_or_default();
+    footer = footer.child(
+        col()
+            .grow(1.0)
+            .min_w(0.0)
+            .child(label(note, 12.5, 500.0, MUTED).truncate()),
+    );
+    let primary = match state.export_step.as_str() {
+        "turns" => button(
+            "export-next",
+            "Next",
+            true,
+            !state.export_busy && !state.export_selected.is_empty(),
+            State::export_next,
+        ),
+        "export" => {
+            let done = state
+                .export_job_status
+                .as_ref()
+                .is_some_and(|status| status.state == "done");
+            let active = state.export_job.is_some()
+                && state.export_job_status.as_ref().is_none_or(|status| {
+                    !matches!(status.state.as_str(), "done" | "failed" | "cancelled")
+                });
+            if done {
+                button(
+                    "export-finish-main",
+                    "Finish",
+                    true,
+                    true,
+                    State::close_export,
+                )
+            } else if active {
+                button(
+                    "export-check-main",
+                    "Check status",
+                    false,
+                    !state.export_busy,
+                    State::export_check,
+                )
+            } else {
+                button(
+                    "export-start-main",
+                    "Start export",
+                    true,
+                    !state.export_busy && !state.export_selected.is_empty(),
+                    State::export_start,
+                )
+            }
+        }
+        "problem" => {
+            if state
+                .export_report
+                .as_ref()
+                .is_some_and(|report| report.phase == "collecting")
+            {
+                button(
+                    "report-refresh-main",
+                    "Refresh status",
+                    false,
+                    !state.export_busy,
+                    State::report_refresh,
+                )
+            } else {
+                button(
+                    "report-start-main",
+                    "Start report",
+                    true,
+                    !state.export_busy
+                        && !state.export_description.text.trim().is_empty()
+                        && !state.export_selected.is_empty(),
+                    State::report_start,
+                )
+            }
+        }
+        "decide" => button(
+            "report-decide-main",
+            "Apply decisions",
+            true,
+            !state.export_busy && state.report_acknowledged_all(),
+            State::report_decide,
+        ),
+        _ => {
+            let report = state.export_report.as_ref();
+            let phase = report.map(|report| report.phase.as_str()).unwrap_or("");
+            let retryable = report
+                .and_then(|report| report.error.as_ref())
+                .is_some_and(|error| error.retryable);
+            let review = report
+                .and_then(|report| report.summary.as_ref())
+                .is_some_and(|summary| summary.classification == "needs_review");
+            match phase {
+                "uploaded" => button(
+                    "report-finish-main",
+                    "Finish",
+                    true,
+                    true,
+                    State::close_export,
+                ),
+                "upload_failed" if retryable => button(
+                    "report-retry-main",
+                    "Retry upload",
+                    true,
+                    !state.export_busy,
+                    State::report_retry,
+                ),
+                "ready" => button(
+                    "report-upload-main",
+                    "Upload",
+                    true,
+                    !state.export_busy && (!review || state.export_risk),
+                    State::report_upload,
+                ),
+                _ => button(
+                    "report-refresh-main",
+                    "Refresh status",
+                    false,
+                    !state.export_busy,
+                    State::report_refresh,
+                ),
+            }
+        }
+    };
+    panel.child(footer.child(primary))
+}
+
 fn onboard_step_mark(state: &State, index: u8) -> El {
     let (fill, ink, mark) = if state.onboard_step == index {
         (GOLD, BASE, (index + 1).to_string())
@@ -1673,6 +2767,9 @@ fn desk_panes(state: &State) -> El {
 
 pub fn build(state: &State, _: &mut Cx<State>) -> El {
     LIGHT.store(state.theme == Theme::Light, Ordering::Relaxed);
+    if state.export_open {
+        return export_page(state);
+    }
     if state.onboard_open {
         return onboard_page(state);
     }
@@ -1734,6 +2831,13 @@ pub fn build(state: &State, _: &mut Cx<State>) -> El {
         state.desk_open,
         true,
         State::toggle_desk,
+    ));
+    header_actions = header_actions.child(button(
+        "open-export",
+        "Export",
+        false,
+        state.selected.is_some(),
+        State::open_export,
     ));
     if state.connection == Connection::Offline {
         header_actions = header_actions.child(button("reconnect", "Reconnect", true, true, |s| {
@@ -3610,10 +4714,10 @@ fn import_export_page(state: &State) -> El {
             "session-export-run",
             "Export session",
             true,
-            state.selected.is_some() && !state.entries.is_empty() && !state.export_busy,
+            state.selected.is_some() && !state.entries.is_empty() && !state.export_session_busy,
             State::export_session,
         )));
-    if state.export_busy {
+    if state.export_session_busy {
         export = export.child(label("Exporting session...", 12.5, 500.0, MUTED));
     } else if let Some(path) = &state.export_path {
         export =

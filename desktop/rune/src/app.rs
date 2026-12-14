@@ -7,12 +7,14 @@ use serde_json::{Map, Value};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::protocol::{
-    Approval, BrowserConsoleLine, BrowserRef, BrowserState, BrowserTab, ChannelRow, ClarifyRequest,
-    ConfirmRequest, CredentialRequest, CronJob, DagRunRow, DagRunSnapshot, Decision, Deliverable,
-    ExtAgentRow, FsEntry, ImportScan, ImportStatus, KnowledgeBase, KnowledgeDocument, KnowledgeHit,
-    KnowledgeStatus, MemoryItem, MemoryStats, ModelOptions, SearchHit, Session, SettingsUsage,
-    SkillInfo, StoredMessage, SubagentCall, SubagentContext, TaskBoards, TrajectoryDetail,
-    TrajectoryEntry, TrajectoryExportStatus, TrajectoryState, TurnEvent,
+    Approval, BrowserConsoleLine, BrowserRef, BrowserState, BrowserTab, BugReportDecision,
+    BugReportItemResult, BugReportProbe, BugReportProblem, BugReportStatus, ChannelRow,
+    ClarifyRequest, ConfirmRequest, CredentialRequest, CronJob, DagRunRow, DagRunSnapshot,
+    Decision, Deliverable, ExtAgentRow, FsEntry, ImportScan, ImportStatus, KnowledgeBase,
+    KnowledgeDocument, KnowledgeHit, KnowledgeStatus, MemoryItem, MemoryStats, ModelOptions,
+    SearchHit, Session, SettingsUsage, SkillInfo, StoredMessage, SubagentCall, SubagentContext,
+    TaskBoards, TrajectoryDetail, TrajectoryEntry, TrajectoryExportStatus, TrajectoryState,
+    TrajectoryTurn, TurnEvent,
 };
 
 #[derive(Clone, Copy)]
@@ -48,6 +50,46 @@ pub struct DeskChange {
     pub added: u64,
     pub deleted: u64,
     pub diff: String,
+}
+
+fn export_default_name(title: &str) -> String {
+    let kept: String = title
+        .chars()
+        .filter(|ch| {
+            !ch.is_control() && !matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+        })
+        .collect();
+    let base: String = kept.trim().chars().take(60).collect();
+    let base = base.trim();
+    let base = if base.is_empty() {
+        "raven-export"
+    } else {
+        base
+    };
+    format!("{base}.tar.gz")
+}
+
+fn linked_group(items: &[crate::protocol::BugReportItem], start: &str) -> Vec<String> {
+    let mut seen = vec![start.to_owned()];
+    let mut queue = vec![start.to_owned()];
+    while let Some(id) = queue.pop() {
+        for item in items {
+            let next: Vec<String> = if item.id == id {
+                item.linked.clone()
+            } else if item.linked.iter().any(|link| link == &id) {
+                vec![item.id.clone()]
+            } else {
+                Vec::new()
+            };
+            for other in next {
+                if !seen.iter().any(|entry| entry == &other) {
+                    seen.push(other.clone());
+                    queue.push(other);
+                }
+            }
+        }
+    }
+    seen
 }
 
 fn config_str(config: &Map<String, Value>, path: &str) -> String {
@@ -195,6 +237,48 @@ pub enum Action {
     },
     LoadExtAgents,
     LoadTrajectory,
+    LoadExportTurns {
+        session_key: String,
+    },
+    StartExport {
+        session_key: String,
+        trace_ids: Vec<String>,
+        file_name: String,
+    },
+    CheckExportStatus {
+        job_id: String,
+    },
+    CancelExport {
+        job_id: String,
+    },
+    ProbeBugReport,
+    StartReport {
+        session_key: String,
+        trace_ids: Vec<String>,
+        problem: BugReportProblem,
+    },
+    RefreshReport {
+        report_id: String,
+    },
+    LoadReportItem {
+        report_id: String,
+        item_id: String,
+    },
+    DecideReport {
+        report_id: String,
+        decisions: Vec<BugReportDecision>,
+        acknowledged: Vec<String>,
+    },
+    UploadReport {
+        report_id: String,
+        risk_accepted: bool,
+    },
+    RetryUpload {
+        report_id: String,
+    },
+    CancelReport {
+        report_id: String,
+    },
     CheckSetup,
     LoadOnboardConfig,
     FinishOnboard,
@@ -392,6 +476,22 @@ pub enum Update {
         frame: Option<(u32, u32, Vec<u8>)>,
     },
     BrowserStatus(String),
+    ExportTurns(Vec<TrajectoryTurn>),
+    ExportJob {
+        job_id: String,
+    },
+    ExportJobStatus(Box<TrajectoryExportStatus>),
+    ExportNotice(String),
+    BugProbe(BugReportProbe),
+    ReportStarted {
+        report_id: String,
+    },
+    ReportStatus(Box<BugReportStatus>),
+    ReportItem {
+        item_id: String,
+        answer: BugReportItemResult,
+    },
+    ReportNotice(String),
     SetupStatus {
         provider_configured: bool,
     },
@@ -555,7 +655,7 @@ pub struct State {
     pub archive_status: Option<String>,
     pub export_path: Option<String>,
     pub export_reason: Option<String>,
-    pub export_busy: bool,
+    pub export_session_busy: bool,
     pub trajectory_export_job: Option<String>,
     pub trajectory_export_status: Option<TrajectoryExportStatus>,
     pub trajectory_export_notice: Option<String>,
@@ -643,6 +743,32 @@ pub struct State {
     pub onboard_config: Option<Map<String, Value>>,
     pub onboard_search_vendor: String,
     pub onboard_search_key: TextEdit,
+    pub export_open: bool,
+    pub export_flow: String,
+    pub export_step: String,
+    pub export_session: Option<String>,
+    pub export_turns: Option<Vec<TrajectoryTurn>>,
+    pub export_selected: Vec<String>,
+    pub export_file_name: TextEdit,
+    pub export_job: Option<String>,
+    pub export_job_status: Option<TrajectoryExportStatus>,
+    pub export_probe: Option<BugReportProbe>,
+    pub export_probe_done: bool,
+    pub export_description: TextEdit,
+    pub export_expected: TextEdit,
+    pub export_actual: TextEdit,
+    pub export_steps: TextEdit,
+    pub export_reporter: TextEdit,
+    pub export_severity: String,
+    pub export_report_id: Option<String>,
+    pub export_report: Option<BugReportStatus>,
+    pub export_choices: BTreeMap<String, String>,
+    pub export_acknowledged: Vec<String>,
+    pub export_focus: Option<String>,
+    pub export_contexts: BTreeMap<String, BugReportItemResult>,
+    pub export_risk: bool,
+    pub export_busy: bool,
+    pub export_status: Option<String>,
     pub desk_open: bool,
     pub desk_tab: String,
     pub desk_panes: Vec<DeskPane>,
@@ -726,7 +852,7 @@ impl Default for State {
             archive_status: None,
             export_path: None,
             export_reason: None,
-            export_busy: false,
+            export_session_busy: false,
             trajectory_export_job: None,
             trajectory_export_status: None,
             trajectory_export_notice: None,
@@ -814,6 +940,32 @@ impl Default for State {
             onboard_config: None,
             onboard_search_vendor: "serper".into(),
             onboard_search_key: TextEdit::new(""),
+            export_open: false,
+            export_flow: "export".into(),
+            export_step: "turns".into(),
+            export_session: None,
+            export_turns: None,
+            export_selected: Vec::new(),
+            export_file_name: TextEdit::new(""),
+            export_job: None,
+            export_job_status: None,
+            export_probe: None,
+            export_probe_done: false,
+            export_description: TextEdit::new(""),
+            export_expected: TextEdit::new(""),
+            export_actual: TextEdit::new(""),
+            export_steps: TextEdit::new(""),
+            export_reporter: TextEdit::new(""),
+            export_severity: "medium".into(),
+            export_report_id: None,
+            export_report: None,
+            export_choices: BTreeMap::new(),
+            export_acknowledged: Vec::new(),
+            export_focus: None,
+            export_contexts: BTreeMap::new(),
+            export_risk: false,
+            export_busy: false,
+            export_status: None,
             desk_open: false,
             desk_tab: "deliverables".into(),
             desk_panes: Vec::new(),
@@ -1385,12 +1537,12 @@ impl State {
     }
 
     pub fn export_session(&mut self) {
-        if self.export_busy || self.selected.is_none() {
+        if self.export_session_busy || self.selected.is_none() {
             return;
         }
         self.export_path = None;
         self.export_reason = None;
-        self.export_busy = self.dispatch(Action::ExportSession);
+        self.export_session_busy = self.dispatch(Action::ExportSession);
     }
 
     pub fn toggle_import_platform(&mut self, platform: &str) {
@@ -1920,6 +2072,410 @@ impl State {
             model: model.to_owned(),
             provider: provider.to_owned(),
         });
+    }
+
+    pub fn open_export(&mut self) {
+        let Some(session) = self.selected.as_ref() else {
+            return;
+        };
+        let session_id = session.id.clone();
+        let file_name = export_default_name(session.label());
+        self.export_open = true;
+        self.export_flow = "export".into();
+        self.export_step = "turns".into();
+        self.export_session = Some(session_id.clone());
+        self.export_turns = None;
+        self.export_selected.clear();
+        self.export_file_name = TextEdit::new(file_name);
+        self.export_job = None;
+        self.export_job_status = None;
+        self.export_probe = None;
+        self.export_probe_done = false;
+        self.export_description = TextEdit::new("");
+        self.export_expected = TextEdit::new("");
+        self.export_actual = TextEdit::new("");
+        self.export_steps = TextEdit::new("");
+        self.export_reporter = TextEdit::new("");
+        self.export_severity = "medium".into();
+        self.export_report_id = None;
+        self.export_report = None;
+        self.export_choices.clear();
+        self.export_acknowledged.clear();
+        self.export_focus = None;
+        self.export_contexts.clear();
+        self.export_risk = false;
+        self.export_status = None;
+        self.export_busy = self.dispatch(Action::LoadExportTurns {
+            session_key: session_id,
+        });
+    }
+
+    pub fn close_export(&mut self) {
+        if let Some(report) = &self.export_report {
+            let phase = report.phase.as_str();
+            if !matches!(phase, "uploaded" | "failed" | "cancelled")
+                && let Some(report_id) = self.export_report_id.clone()
+            {
+                let _ = self.dispatch(Action::CancelReport { report_id });
+            }
+        }
+        if let Some(job_id) = self.export_job.clone() {
+            let state = self
+                .export_job_status
+                .as_ref()
+                .map(|status| status.state.as_str());
+            if !matches!(state, Some("done") | Some("failed") | Some("cancelled")) {
+                let _ = self.dispatch(Action::CancelExport { job_id });
+            }
+        }
+        self.export_open = false;
+        self.export_busy = false;
+        self.export_status = None;
+    }
+
+    pub fn export_refresh_turns(&mut self) {
+        if self.export_busy {
+            return;
+        }
+        let Some(session_key) = self.export_session.clone() else {
+            return;
+        };
+        self.export_turns = None;
+        self.export_busy = self.dispatch(Action::LoadExportTurns { session_key });
+    }
+
+    pub fn set_export_flow(&mut self, flow: &str) {
+        if self.export_busy || self.export_flow == flow {
+            return;
+        }
+        self.export_flow = flow.to_owned();
+        self.export_status = None;
+        if flow == "report" && !self.export_probe_done {
+            self.export_busy = self.dispatch(Action::ProbeBugReport);
+        }
+    }
+
+    pub fn export_toggle_turn(&mut self, trace_id: &str) {
+        let pickable = self.export_turns.as_ref().is_some_and(|turns| {
+            turns
+                .iter()
+                .any(|turn| turn.trace_id == trace_id && !turn.in_progress)
+        });
+        if !pickable {
+            return;
+        }
+        if let Some(index) = self
+            .export_selected
+            .iter()
+            .position(|entry| entry == trace_id)
+        {
+            self.export_selected.remove(index);
+        } else {
+            self.export_selected.push(trace_id.to_owned());
+        }
+    }
+
+    pub fn export_toggle_all(&mut self) {
+        let pickable: Vec<String> = self
+            .export_turns
+            .as_ref()
+            .map(|turns| {
+                turns
+                    .iter()
+                    .filter(|turn| !turn.in_progress)
+                    .map(|turn| turn.trace_id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let all_selected = !pickable.is_empty()
+            && pickable
+                .iter()
+                .all(|id| self.export_selected.iter().any(|entry| entry == id));
+        if all_selected {
+            self.export_selected.clear();
+        } else {
+            self.export_selected = pickable;
+        }
+    }
+
+    pub fn set_export_severity(&mut self, severity: &str) {
+        self.export_severity = severity.to_owned();
+    }
+
+    pub fn export_next(&mut self) {
+        if self.export_step == "turns" && !self.export_selected.is_empty() {
+            if self.export_flow == "report" {
+                self.export_step = "problem".into();
+                if !self.export_probe_done && !self.export_busy {
+                    self.export_busy = self.dispatch(Action::ProbeBugReport);
+                }
+            } else {
+                self.export_step = "export".into();
+            }
+            self.export_status = None;
+        }
+    }
+
+    pub fn export_back(&mut self) {
+        if self.export_busy {
+            return;
+        }
+        if self.export_step == "problem" || self.export_step == "export" {
+            self.export_step = "turns".into();
+            self.export_status = None;
+        }
+    }
+
+    pub fn export_start(&mut self) {
+        if self.export_busy {
+            return;
+        }
+        let Some(session_key) = self.export_session.clone() else {
+            return;
+        };
+        if self.export_selected.is_empty() {
+            return;
+        }
+        let file_name = self.export_file_name.text.trim().to_owned();
+        if file_name.is_empty() {
+            self.export_status = Some("Enter a file name for the package.".into());
+            return;
+        }
+        self.export_job = None;
+        self.export_job_status = None;
+        self.export_status = Some("Starting export...".into());
+        self.export_busy = self.dispatch(Action::StartExport {
+            session_key,
+            trace_ids: self.export_selected.clone(),
+            file_name,
+        });
+    }
+
+    pub fn export_check(&mut self) {
+        if self.export_busy {
+            return;
+        }
+        let Some(job_id) = self.export_job.clone() else {
+            return;
+        };
+        self.export_status = Some("Checking export status...".into());
+        self.export_busy = self.dispatch(Action::CheckExportStatus { job_id });
+    }
+
+    pub fn export_cancel(&mut self) {
+        if self.export_busy {
+            return;
+        }
+        let Some(job_id) = self.export_job.clone() else {
+            return;
+        };
+        self.export_status = Some("Cancelling export...".into());
+        self.export_busy = self.dispatch(Action::CancelExport { job_id });
+    }
+
+    pub fn report_probe(&mut self) {
+        if self.export_busy {
+            return;
+        }
+        self.export_status = Some("Checking the report receiver...".into());
+        self.export_busy = self.dispatch(Action::ProbeBugReport);
+    }
+
+    pub fn report_start(&mut self) {
+        if self.export_busy {
+            return;
+        }
+        let Some(session_key) = self.export_session.clone() else {
+            return;
+        };
+        let description = self.export_description.text.trim().to_owned();
+        if description.is_empty() || self.export_selected.is_empty() {
+            return;
+        }
+        self.export_report = None;
+        self.export_choices.clear();
+        self.export_acknowledged.clear();
+        self.export_focus = None;
+        self.export_contexts.clear();
+        self.export_risk = false;
+        self.export_status = Some("Filing the report...".into());
+        self.export_busy = self.dispatch(Action::StartReport {
+            session_key,
+            trace_ids: self.export_selected.clone(),
+            problem: BugReportProblem {
+                description,
+                expected: self.export_expected.text.trim().to_owned(),
+                actual: self.export_actual.text.trim().to_owned(),
+                severity: self.export_severity.clone(),
+                steps: self.export_steps.text.trim().to_owned(),
+                reporter: self.export_reporter.text.trim().to_owned(),
+            },
+        });
+    }
+
+    pub fn report_refresh(&mut self) {
+        if self.export_busy {
+            return;
+        }
+        let Some(report_id) = self.export_report_id.clone() else {
+            return;
+        };
+        self.export_status = Some("Refreshing status...".into());
+        self.export_busy = self.dispatch(Action::RefreshReport { report_id });
+    }
+
+    pub fn report_focus(&mut self, item_id: &str) {
+        self.export_focus = Some(item_id.to_owned());
+        if self.export_contexts.contains_key(item_id) {
+            return;
+        }
+        if let Some(report_id) = self.export_report_id.clone() {
+            let _ = self.dispatch(Action::LoadReportItem {
+                report_id,
+                item_id: item_id.to_owned(),
+            });
+        }
+    }
+
+    pub fn report_set_choice(&mut self, item_id: &str, action: &str) {
+        let group = linked_group(
+            self.export_report
+                .as_ref()
+                .and_then(|report| report.items.as_deref())
+                .unwrap_or(&[]),
+            item_id,
+        );
+        for id in group {
+            self.export_choices.insert(id, action.to_owned());
+        }
+    }
+
+    pub fn report_choice_all(&mut self, action: &str) {
+        if let Some(items) = self
+            .export_report
+            .as_ref()
+            .and_then(|report| report.items.as_deref())
+        {
+            for item in items.iter().filter(|item| item.kind == "suspected") {
+                self.export_choices
+                    .insert(item.id.clone(), action.to_owned());
+            }
+        }
+    }
+
+    pub fn report_acknowledge(&mut self, item_id: &str, on: bool) {
+        if let Some(index) = self
+            .export_acknowledged
+            .iter()
+            .position(|entry| entry == item_id)
+        {
+            if !on {
+                self.export_acknowledged.remove(index);
+            }
+        } else if on {
+            self.export_acknowledged.push(item_id.to_owned());
+        }
+    }
+
+    pub fn report_acknowledged_all(&self) -> bool {
+        self.export_report
+            .as_ref()
+            .and_then(|report| report.items.as_deref())
+            .unwrap_or(&[])
+            .iter()
+            .filter(|item| item.kind == "confirmed")
+            .all(|item| {
+                self.export_acknowledged
+                    .iter()
+                    .any(|entry| entry == &item.id)
+            })
+    }
+
+    pub fn report_decide(&mut self) {
+        if self.export_busy || !self.report_acknowledged_all() {
+            return;
+        }
+        let Some(report_id) = self.export_report_id.clone() else {
+            return;
+        };
+        let items = self
+            .export_report
+            .as_ref()
+            .and_then(|report| report.items.as_deref())
+            .unwrap_or(&[]);
+        let decisions: Vec<BugReportDecision> = items
+            .iter()
+            .filter(|item| item.kind == "suspected")
+            .map(|item| BugReportDecision {
+                item_id: item.id.clone(),
+                action: self
+                    .export_choices
+                    .get(&item.id)
+                    .cloned()
+                    .unwrap_or_else(|| "kept".into()),
+            })
+            .collect();
+        self.export_status = Some("Applying decisions...".into());
+        self.export_busy = self.dispatch(Action::DecideReport {
+            report_id,
+            decisions,
+            acknowledged: self.export_acknowledged.clone(),
+        });
+    }
+
+    pub fn report_toggle_risk(&mut self) {
+        self.export_risk = !self.export_risk;
+    }
+
+    pub fn report_upload(&mut self) {
+        if self.export_busy {
+            return;
+        }
+        let Some(report_id) = self.export_report_id.clone() else {
+            return;
+        };
+        self.export_status = Some("Uploading the report...".into());
+        self.export_busy = self.dispatch(Action::UploadReport {
+            report_id,
+            risk_accepted: self.export_risk,
+        });
+    }
+
+    pub fn report_retry(&mut self) {
+        if self.export_busy {
+            return;
+        }
+        let Some(report_id) = self.export_report_id.clone() else {
+            return;
+        };
+        self.export_status = Some("Retrying upload...".into());
+        self.export_busy = self.dispatch(Action::RetryUpload { report_id });
+    }
+
+    pub fn report_cancel(&mut self) {
+        if self.export_busy {
+            return;
+        }
+        let Some(report_id) = self.export_report_id.clone() else {
+            return;
+        };
+        self.export_status = Some("Cancelling the report...".into());
+        self.export_busy = self.dispatch(Action::CancelReport { report_id });
+    }
+
+    pub fn report_new(&mut self) {
+        if self.export_busy {
+            return;
+        }
+        self.export_report = None;
+        self.export_report_id = None;
+        self.export_choices.clear();
+        self.export_acknowledged.clear();
+        self.export_focus = None;
+        self.export_contexts.clear();
+        self.export_risk = false;
+        self.export_status = None;
+        self.export_step = "problem".into();
     }
 
     pub fn check_setup(&mut self) {
@@ -2468,7 +3024,7 @@ impl State {
                 self.usage_busy = false;
                 self.cron_busy = false;
                 self.archive_busy = false;
-                self.export_busy = false;
+                self.export_session_busy = false;
                 self.trajectory_export_busy = false;
                 self.import_busy = false;
                 self.import_stopping = false;
@@ -2489,6 +3045,7 @@ impl State {
                 self.browser_busy = false;
                 self.desk_busy = false;
                 self.onboard_busy = false;
+                self.export_busy = false;
                 self.ask_busy = false;
                 self.error = Some(message);
             }
@@ -2587,7 +3144,7 @@ impl State {
             Update::ExportDone { path, reason } => {
                 self.export_path = path;
                 self.export_reason = reason;
-                self.export_busy = false;
+                self.export_session_busy = false;
             }
             Update::Browser {
                 state,
@@ -2625,6 +3182,73 @@ impl State {
             Update::BrowserStatus(message) => {
                 self.browser_status = Some(message);
                 self.browser_busy = false;
+            }
+            Update::ExportTurns(turns) => {
+                if self.export_turns.is_none() {
+                    self.export_selected = turns
+                        .iter()
+                        .filter(|turn| !turn.in_progress)
+                        .map(|turn| turn.trace_id.clone())
+                        .collect();
+                } else {
+                    self.export_selected.retain(|id| {
+                        turns
+                            .iter()
+                            .any(|turn| &turn.trace_id == id && !turn.in_progress)
+                    });
+                }
+                self.export_turns = Some(turns);
+                self.export_busy = false;
+            }
+            Update::ExportJob { job_id } => {
+                self.export_job = Some(job_id);
+                self.export_job_status = None;
+            }
+            Update::ExportJobStatus(status) => {
+                self.export_job_status = Some(*status);
+                self.export_busy = false;
+                self.export_status = None;
+            }
+            Update::ExportNotice(message) => {
+                self.export_status = Some(message);
+                self.export_busy = false;
+            }
+            Update::BugProbe(probe) => {
+                self.export_probe = Some(probe);
+                self.export_probe_done = true;
+                self.export_busy = false;
+                self.export_status = None;
+            }
+            Update::ReportStarted { report_id } => {
+                self.export_report_id = Some(report_id);
+            }
+            Update::ReportStatus(status) => {
+                let phase = status.phase.clone();
+                if let Some(items) = &status.items {
+                    for item in items.iter().filter(|item| item.kind == "suspected") {
+                        self.export_choices
+                            .entry(item.id.clone())
+                            .or_insert_with(|| "kept".into());
+                    }
+                }
+                self.export_step = match phase.as_str() {
+                    "deciding" => "decide".into(),
+                    "finishing" | "ready" | "uploading" | "uploaded" | "upload_failed" => {
+                        "upload".into()
+                    }
+                    "failed" | "cancelled" => "problem".into(),
+                    _ => self.export_step.clone(),
+                };
+                self.export_report = Some(*status);
+                self.export_busy = false;
+                self.export_status = None;
+            }
+            Update::ReportItem { item_id, answer } => {
+                self.export_contexts.insert(item_id, answer);
+            }
+            Update::ReportNotice(message) => {
+                self.export_status = Some(message);
+                self.export_busy = false;
             }
             Update::SetupStatus {
                 provider_configured,
@@ -3317,5 +3941,46 @@ mod onboard_state_tests {
             }],
         });
         assert!(state.onboard_model_done());
+    }
+}
+
+#[cfg(test)]
+mod export_state_tests {
+    use super::*;
+    use crate::protocol::BugReportItem;
+
+    #[test]
+    fn sanitizes_the_default_export_name() {
+        assert_eq!(
+            export_default_name("Audit / session: one?"),
+            "Audit  session one.tar.gz"
+        );
+        assert_eq!(export_default_name("   "), "raven-export.tar.gz");
+    }
+
+    #[test]
+    fn linked_items_lie_in_one_decision_group() {
+        let item = |id: &str, linked: Vec<&str>| BugReportItem {
+            id: id.into(),
+            kind: "suspected".into(),
+            category: String::new(),
+            value: String::new(),
+            masked_sample: String::new(),
+            count: 0,
+            sources: Vec::new(),
+            linked: linked.into_iter().map(str::to_owned).collect(),
+            hint: None,
+        };
+        let items = vec![
+            item("a", vec!["b"]),
+            item("b", vec![]),
+            item("c", vec!["a"]),
+            item("d", vec![]),
+        ];
+        let group = linked_group(&items, "a");
+        assert!(group.contains(&"a".to_string()));
+        assert!(group.contains(&"b".to_string()));
+        assert!(group.contains(&"c".to_string()));
+        assert!(!group.contains(&"d".to_string()));
     }
 }

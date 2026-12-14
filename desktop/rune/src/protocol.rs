@@ -1,6 +1,6 @@
 //! Wire types for the Raven Gateway methods used by this client.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 #[derive(Clone, Deserialize)]
@@ -559,6 +559,175 @@ pub struct TrajectoryTurn {
     pub number: u64,
     #[serde(default)]
     pub in_progress: bool,
+    #[serde(default)]
+    pub start: String,
+    #[serde(default)]
+    pub input_preview: String,
+    #[serde(default)]
+    pub stopped_by: Option<String>,
+    #[serde(default)]
+    pub failure: Option<String>,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct BugReportProbe {
+    #[serde(default)]
+    pub reachable: bool,
+    #[serde(default)]
+    pub target: String,
+    #[serde(default)]
+    pub reason: String,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct BugReportProblem {
+    pub description: String,
+    #[serde(default)]
+    pub expected: String,
+    #[serde(default)]
+    pub actual: String,
+    #[serde(default)]
+    pub severity: String,
+    #[serde(default)]
+    pub steps: String,
+    #[serde(default)]
+    pub reporter: String,
+}
+
+#[derive(Deserialize)]
+pub struct BugReportStart {
+    pub report_id: String,
+}
+
+#[derive(Clone, Default, Deserialize)]
+pub struct BugReportFailure {
+    #[serde(default)]
+    pub message: String,
+    #[serde(default)]
+    pub retryable: bool,
+    #[serde(default)]
+    pub status: Option<i64>,
+}
+
+#[derive(Clone, Default, Deserialize)]
+pub struct BugReportHistory {
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub auto_kept: u64,
+    #[serde(default)]
+    pub auto_redacted: u64,
+    #[serde(default)]
+    pub warning: Option<String>,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct BugReportSource {
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub count: u64,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct BugReportItem {
+    pub id: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub value: String,
+    #[serde(default)]
+    pub masked_sample: String,
+    #[serde(default)]
+    pub count: u64,
+    #[serde(default)]
+    pub sources: Vec<BugReportSource>,
+    #[serde(default)]
+    pub linked: Vec<String>,
+    #[serde(default)]
+    pub hint: Option<String>,
+}
+
+#[derive(Clone, Default, Deserialize)]
+pub struct BugReportSummary {
+    #[serde(default)]
+    pub classification: String,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    #[serde(default)]
+    pub size_bytes: Option<u64>,
+    #[serde(default)]
+    pub auto_replaced: u64,
+    #[serde(default)]
+    pub kept: u64,
+    #[serde(default)]
+    pub redacted: u64,
+    #[serde(default)]
+    pub acknowledged: u64,
+    #[serde(default)]
+    pub completeness: String,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct BugReportReceipt {
+    pub receipt_id: String,
+    #[serde(default)]
+    pub duplicate: bool,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct BugReportStatus {
+    pub report_id: String,
+    #[serde(default)]
+    pub bug_report_id: Option<String>,
+    #[serde(default)]
+    pub phase: String,
+    #[serde(default)]
+    pub error: Option<BugReportFailure>,
+    #[serde(default)]
+    pub history: Option<BugReportHistory>,
+    #[serde(default)]
+    pub items: Option<Vec<BugReportItem>>,
+    #[serde(default)]
+    pub summary: Option<BugReportSummary>,
+    #[serde(default)]
+    pub receipt: Option<BugReportReceipt>,
+    #[serde(default)]
+    pub record_dir: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+pub struct BugReportDecision {
+    pub item_id: String,
+    pub action: String,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct BugReportContextGroup {
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub spans: Vec<Vec<i64>>,
+    #[serde(default)]
+    pub count: u64,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct BugReportItemResult {
+    #[serde(default)]
+    pub groups: Vec<BugReportContextGroup>,
+    #[serde(default)]
+    pub total_groups: u64,
+}
+
+#[derive(Deserialize)]
+pub struct BugReportOk {
+    #[serde(default)]
+    pub ok: bool,
 }
 
 #[derive(Deserialize)]
@@ -1497,5 +1666,60 @@ mod onboard_tests {
         .expect("settings.set parses");
         assert!(set.applied);
         assert_eq!(set.warning.as_deref(), Some("Search waits for a reload."));
+    }
+}
+
+#[cfg(test)]
+mod export_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_bugreport_status_and_turns() {
+        let status: BugReportStatus = serde_json::from_value(json!({
+            "report_id": "report-1",
+            "phase": "deciding",
+            "history": {"state": "on", "auto_kept": 1, "auto_redacted": 2},
+            "items": [{
+                "id": "i1",
+                "kind": "suspected",
+                "category": "api_key",
+                "value": "sk-live-1234",
+                "masked_sample": "sk-l***34",
+                "count": 2,
+                "sources": [{"label": "turn 1", "count": 2}],
+                "linked": ["i2"]
+            }]
+        }))
+        .expect("bugreport status parses");
+        assert_eq!(status.phase, "deciding");
+        let items = status.items.expect("items");
+        assert_eq!(items[0].linked, ["i2"]);
+
+        let turn: TrajectoryTurn = serde_json::from_value(json!({
+            "trace_id": "trace-1",
+            "number": 3,
+            "start": "2026-12-14T06:00:00Z",
+            "input_preview": "Check the deploy",
+            "in_progress": false,
+            "stopped_by": "wall_clock"
+        }))
+        .expect("turn parses");
+        assert_eq!(turn.stopped_by.as_deref(), Some("wall_clock"));
+    }
+
+    #[test]
+    fn serializes_a_bug_report_problem() {
+        let problem = BugReportProblem {
+            description: "It stopped".into(),
+            expected: "A reply".into(),
+            actual: "An error".into(),
+            severity: "high".into(),
+            steps: "Run a turn".into(),
+            reporter: "tester".into(),
+        };
+        let value = serde_json::to_value(&problem).expect("problem serializes");
+        assert_eq!(value["description"], "It stopped");
+        assert_eq!(value["severity"], "high");
     }
 }
