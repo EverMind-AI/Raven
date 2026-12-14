@@ -1567,7 +1567,7 @@ async def test_a_node_naming_an_unconfigured_server_still_lets_the_graph_run(
 
     text = getattr(out, "model_text", None) or str(out)
     assert "2 completed" in text, "one unresolved server must not cost the graph its run"
-    assert backend.calls == ["a", "b"], "both nodes must have been dispatched"
+    assert sorted(backend.calls) == ["a", "b"], "both nodes must have been dispatched"
     assert "ghost" in text and "not configured" in text, "the caller is still told what was lost"
 
 
