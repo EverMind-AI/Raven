@@ -721,3 +721,75 @@ def test_balanced_code_span_in_short_table_row_is_preserved():
 )
 def test_code_span_merge_survives_the_stray_tick_fallback(row, cells):
     assert cells in render_page("| A | B | C |\n| --- | --- | --- |\n" + row)
+
+
+@pytest.mark.parametrize(
+    ("task", "bound"),
+    [
+        ("Include at most 100 words about costs.", None),
+        ("Include at most 100 words for costs.", None),
+        ("Cover the tradeoffs in 800-1000 words for a general audience.", (800, 1000)),
+        ("Write 5-7.5k words.", (5000, 7500)),
+    ],
+)
+def test_handout_verb_about_for_and_scale_sharing(task, bound):
+    assert length_bound(task) == bound
+
+
+@pytest.mark.parametrize(
+    ("task", "bound"),
+    [
+        (
+            "Write a report. The introduction will be 100-150 words. Keep the whole report at most 900 words.",
+            (None, 900),
+        ),
+        ("The introduction needs to be 100-150 words. Keep the report at most 900 words.", (None, 900)),
+        ("The introduction can be 100-150 words. Keep the report at most 900 words.", (None, 900)),
+        ("The introduction would be 100-150 words. Keep the report at most 900 words.", (None, 900)),
+        ("The conclusion of the report is 100-150 words. Keep the report at most 900 words.", (None, 900)),
+        ("Each of the sections should be 100-150 words. Keep the report at most 900 words.", (None, 900)),
+        ("Target 100-150 words for the summary. Keep the whole report 800-1000 words.", (800, 1000)),
+    ],
+)
+def test_part_modals_and_report_scoped_range_preference(task, bound):
+    assert length_bound(task) == bound
+
+
+@pytest.mark.parametrize(
+    ("task", "bound"),
+    [
+        (
+            "Find terms within approximately 1,000-1,200 words of the marker. Keep the report at most 500 words.",
+            (None, 500),
+        ),
+        (
+            "Find terms within an estimated 1,000-1,200 words of the marker. Keep the report at most 500 words.",
+            (None, 500),
+        ),
+        ("Stay within approximately 1,000-1,200 words.", (1000, 1200)),
+    ],
+)
+def test_within_search_window_anchored_by_clause(task, bound):
+    assert length_bound(task) == bound
+
+
+@pytest.mark.parametrize(
+    "lead",
+    [
+        "**1.5 \u03a9** was measured.",
+        "**1.5 ohm** was measured.",
+        "**1.5 \u00b5g** was measured.",
+        "**1.5 GW** was measured.",
+        "**1.5 Pa** was measured.",
+        "**1.5 RPM** was measured.",
+    ],
+)
+def test_uppercase_and_non_ascii_units_stay_paragraphs(lead):
+    html = render_page(f"# Title\n\n## Results\n\n{lead}\n")
+    assert "<h3>" not in html
+
+
+def test_highlight_decimal_ending_in_three_digits_matches_before_space_number():
+    report = _Report(parse_blocks("The ratio was 1.234 500 samples in 2024 500 runs."))
+    assert report.holds("The ratio was", "1.234")
+    assert report.holds("The ratio was", "2024")

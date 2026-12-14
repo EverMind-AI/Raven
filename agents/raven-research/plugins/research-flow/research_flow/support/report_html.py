@@ -137,8 +137,10 @@ _SUBHEAD_WORDS = frozenset(
 # form, or a qualifier, because "A" is also the English article and "V Series" is a name.
 _DECIMAL_UNIT_RE = re.compile(
     r"[0-9]{1,2}\.[0-9]{1,2}[ \t]+"
-    r"(?:[µμ][sm]|[MGT]?Hz|(?:[KMGT]i?)?B|M?W|L|°[CF]|[A-Za-z]+/[A-Za-z]+|[AV])"
-    r"(?=$|[ \t/·^²³])"
+    r"(?:[\u00b5\u03bc](?:[smgL]|mol)|[kMGT]?Hz|(?:[KMGT]i?)?B|[kMGT]?Wh?|[kMG]?Pa|[kM]?Ah|[kM]?[NJ]"
+    r"|[m\u00b5\u03bcnpkM]?[CFHT]|\u00b0[CF]|[kMGT]?[\u03a9\u2126]|Ohms?|Torr|PSI|RPM|L|K|S"
+    r"|[A-Za-z]+/[A-Za-z]+|[AV])"
+    r"(?=$|[ \t/\u00b7^\u00b2\u00b3])"
 )
 # The lowercase words that carry a unit on into a measurement ("1.5 V under load").
 _UNIT_QUALIFIERS = frozenset("across at during from in of on over per rms to under was".split())
@@ -1210,7 +1212,7 @@ def _subheaded(block: Block) -> list[Block]:
         return [block]
     lead = hit.group("name").strip()
     rest = hit.group("rest").strip()
-    # A decimal with a unit is a figure, whatever the case of the unit: "1.5 ms", "1.5 V".
+    # A decimal with a recognised unit is a figure, whatever the case of the unit: "1.5 ms", "1.5 V", "1.5 GW".
     if _is_figure(lead, not hit.group("rest").split("\n", 1)[0].strip() or bool(hit.group("colon"))):
         return [block]
     # A lowercase or adjacent CJK name is a heading only on its own line: before prose, with or

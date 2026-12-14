@@ -231,7 +231,7 @@ _CLAUSE_VERB_RE = re.compile(
     r"|write|summari[sz]e|keep|stay|deliver|produce|compose|draft|answer|respond|reply|limit|explain|describe)\b",
     re.I,
 )
-_WITHIN_BEFORE_RE = re.compile(r"\bwithin\s*\Z", re.I)
+_WITHIN_CLAUSE_RE = re.compile(r"\bwithin\b", re.I)
 _PROXIMITY_RE = re.compile(
     r"(?:,\s*|\s+)(?:"
     r"of\s+(?:(?:the|a|an|this|that|these|those|each|every|any|one|it|them)\b|['\"`]|(?-i:[A-Z]{2})[A-Z0-9_]*\b)"
@@ -276,10 +276,15 @@ _PART = r"(?:(?:sub)?sections?|paragraphs?|intro(?:duction)?|conclusion|appendix
 # A number tells one part from the rest, so it needs no determiner ("in section 2").
 _PART_NUMBER = r"(?:\d+(?:\.\d+)*|(?-i:[IVX]+)\b)"
 _NUMBERED_PART = r"(?:(?:sub)?sections?|paragraphs?)[ \t]+" + _PART_NUMBER
+_PART_MODAL = r"(?:should|must|will|would|can|could|may|might|needs?\s+to)\s+be"
 _PART_BEFORE_RE = re.compile(
-    r"(?:\b(?:sub)?(?:section|paragraph)\s+" + _PART_NUMBER + r"(?:\s+(?:should|must)\s+be\b|\s*[:\uff1a])"
-    r"|\b" + _PART + r"(?:\s+(?:(?:should|must)\s+be|of|to|at|under|within|is)\b|\s*[:\uff1a])+"
-    r"|\b(?:each|every|per)\s+" + _PART + r"[^,]*)"
+    r"(?:\b(?:sub)?(?:section|paragraph)\s+" + _PART_NUMBER + r"(?:\s+" + _PART_MODAL + r"\b|\s*[:\uff1a])"
+    r"|\b"
+    + _PART
+    + r"(?:\s+of\s+(?:the|this|your|our)\s+report\b)?(?:\s+(?:"
+    + _PART_MODAL
+    + r"|of|to|at|under|within|is)\b|\s*[:\uff1a])+"
+    r"|\b(?:each(?:\s+of(?:\s+the)?)?|every|per)\s+" + _PART + r"[^,]*)"
     r"(?:\s*\b(?:about|around|roughly|approximately|between)\b)?\s*\Z",
     re.I,
 )
@@ -313,27 +318,31 @@ _PART_AFTER_RE = re.compile(
     r")",
     re.I,
 )
-# After a verb that hands out words, "to <part>" or "on <topic>" names what receives them
-# ("Devote 200 words to the conclusion", "Include at most 100 words on costs"), so the
+# After a verb that hands out words, "to <part>" or "on/about/for <topic>" names what receives them
+# ("Devote 200 words to the conclusion", "Include at most 100 words about costs"), so the
 # number is local rather than a whole-report limit.
 _TOPIC_TARGET_RE = re.compile(
     r"[ \t]+(?:on\b|to[ \t]+(?:" + _PART_DET + r"[ \t]+" + _PART_MOD + r")?" + _PART + r")",
     re.I,
 )
+_HANDOUT_TARGET_RE = re.compile(
+    r"[ \t]+(?:on\b|about\b|for\b|to[ \t]+(?:" + _PART_DET + r"[ \t]+" + _PART_MOD + r")?" + _PART + r")",
+    re.I,
+)
 # "Cover costs in 100 words" may size one topic or the whole report ("Cover the tradeoffs in
 # 800-1000 words"): such a number counts only when the task states no other length.
 _TOPIC_BEFORE_RE = re.compile(
-    r"\b(?:include|cover|devote|dedicate|spend|allocate)\b[^,]*"
+    r"\b(?:(?P<handout>include|devote|dedicate|spend|allocate)|cover)\b[^,]*"
     r"(?:\s*\b(?:about|around|roughly|approximately|between)\b)?\s*\Z",
     re.I,
 )
+_REPORT_SCOPE_RE = re.compile(r"\b(?:report|body|whole|total|overall|document|article|paper)\b", re.I)
 
 
 def _is_search_window(hit: re.Match[str]) -> bool:
-    before = hit.string[: hit.start()]
-    if not _WITHIN_BEFORE_RE.search(before[-16:]):
+    clause = _clause_before(hit)
+    if not _WITHIN_CLAUSE_RE.search(clause):
         return False
-    clause = _CLAUSE_BREAK_RE.split(before)[-1]
     verbs = list(_CLAUSE_VERB_RE.finditer(clause))
     if verbs:
         return verbs[-1].group("search") is not None
@@ -347,8 +356,11 @@ def _clause_before(hit: re.Match[str]) -> str:
 def _is_local_scope(hit: re.Match[str]) -> bool:
     if _PART_AFTER_RE.match(hit.string, hit.end()):
         return True
-    if _is_topic_scope(hit) and _TOPIC_TARGET_RE.match(hit.string, hit.end()):
-        return True
+    topic_hit = _TOPIC_BEFORE_RE.search(_clause_before(hit))
+    if topic_hit is not None:
+        target_re = _HANDOUT_TARGET_RE if topic_hit.group("handout") else _TOPIC_TARGET_RE
+        if target_re.match(hit.string, hit.end()):
+            return True
     return _PART_BEFORE_RE.search(_clause_before(hit)) is not None
 
 
@@ -369,11 +381,19 @@ def _stated_bound(text: str, *, topics: bool) -> tuple[int | None, int | None] |
     def counts(hit: re.Match[str]) -> bool:
         return not _is_local_scope(hit) and (topics or not _is_topic_scope(hit))
 
+    def is_report_scoped(hit: re.Match[str]) -> bool:
+        return _REPORT_SCOPE_RE.search(_clause_before(hit)) is not None
+
+    ranges: list[tuple[re.Match[str], tuple[int, int]]] = []
     for hit in _RANGE_RE.finditer(text):
         if _is_search_window(hit) or not counts(hit):
             continue
         if bound := _range_bound(hit):
-            return bound
+            if is_report_scoped(hit):
+                return bound
+            ranges.append((hit, bound))
+    if ranges:
+        return ranges[0][1]
 
     def first(regex: re.Pattern[str]) -> int | None:
         return next((_amount(h.group(1), h.group(2)) for h in regex.finditer(text) if counts(h)), None)

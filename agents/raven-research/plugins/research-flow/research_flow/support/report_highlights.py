@@ -116,7 +116,7 @@ class _Report:
                 )
                 + (
                     r"(?!\d|[.,]\d"
-                    + (r"|" + _GROUP_SPACE + r"\d{3}(?!\d)" if re.search(r"(?<!\d)\d{1,3}$", raw.rstrip()) else "")
+                    + (r"|" + _GROUP_SPACE + r"\d{3}(?!\d)" if re.search(r"(?<![\d.,])\d{1,3}$", raw.rstrip()) else "")
                     + r")"
                     if text[-1:].isdigit()
                     else ""
