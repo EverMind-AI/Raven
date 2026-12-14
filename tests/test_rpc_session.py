@@ -252,10 +252,10 @@ async def test_session_resume_defaults_full_and_pages_on_opt_in(
     assert (plain["total_messages"], plain["oldest_index"], plain["has_more"]) == (10, 6, True)
 
 
-async def test_session_resume_warm_tail_avoids_full_transcript_parse(
+async def test_session_resume_warm_tail_avoids_read_session_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Opt-in tail resume reads session metadata without parsing the full transcript via peek()."""
+    """Opt-in tail resume answers from the warm cache without calling ``read_session_file``."""
     from raven.config.raven import RavenConfig
     from raven.session.manager import read_session_file
 
@@ -300,6 +300,130 @@ async def test_session_resume_warm_tail_avoids_full_transcript_parse(
     assert res["info"]["title"] == "Warm Title"
     assert res["info"]["knowledge_bases"] == ["kb-1"]
     assert res["info"]["reasoning_effort"] == "high"
+
+
+async def test_a_real_agent_loop_reads_only_metadata_before_the_warm_tail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A real loop's first open reads the model from metadata, not the transcript.
+
+    ``session.resume`` builds its info bundle before asking the tail cache, and
+    a real loop answers that bundle's model through ``binding_for_session`` ->
+    ``_restore_once``. That restore used to load the whole session through
+    ``peek``; this pins the metadata-only read and the warm tail hit behind it.
+    """
+    from raven.agent.loop import AgentLoop
+    from raven.agent.loop.bundles import ToolWiring
+    from raven.config.raven import RavenConfig
+    from raven.config.schema import Config
+    from raven.providers.base import LLMProvider, LLMResponse
+    from raven.providers.pool import ProviderPool
+
+    class _Stub(LLMProvider):
+        async def chat(self, *args, **kwargs):
+            return LLMResponse(content="ok", finish_reason="stop")
+
+        def get_default_model(self) -> str:
+            return "vendor-a/model"
+
+    cfg: Config = load_config()
+    cfg.agents.defaults.workspace = str(tmp_path)
+    cfg.agents.defaults.model = "claude-opus-4-5"
+    cfg.agents.defaults.provider = "auto"
+    cfg.providers.anthropic.api_key = "sk-ant"
+    monkeypatch.setattr(session_module, "load_config", lambda: cfg)
+    monkeypatch.setattr(session_module, "resolve_context_window", lambda model: 100_000)
+    rc = RavenConfig()
+    rc.sessions.warm_recent = 10
+    rc.sessions.resume_tail = 4
+    monkeypatch.setattr(session_module, "load_raven_config", lambda: rc)
+
+    key = "tui:20260610_143052_warmloop"
+    writer = SessionManager(tmp_path)
+    session = writer.get_or_create(key)
+    for i in range(12):
+        session.add_message("user", f"m{i}", context_used=500 + i)
+    session.metadata["model"] = "claude-sonnet-4-5"
+    session.metadata["provider"] = "anthropic"
+    writer.save(session)
+
+    warm = SessionManager(tmp_path)
+    warm.configure_resume_cache(10, 4)
+    assert warm.warm_recent_tails() == 1
+    warm._warmed = True  # the warm-up already ran; keep this first open deterministic
+    loop = AgentLoop(
+        provider=_Stub(api_key="test"),
+        workspace=tmp_path,
+        model="vendor-a/model",
+        session_manager=warm,
+        provider_pool=ProviderPool(cfg),
+        tools=ToolWiring(restrict_to_workspace=True),
+    )
+
+    import raven.session.manager as manager_module
+
+    full_reads: list[str] = []
+    real_read = manager_module.read_session_file
+
+    def _counting_read(path: Path, session_key: str):
+        full_reads.append(session_key)
+        return real_read(path, session_key)
+
+    tail_reads: list[str] = []
+    real_tail = manager_module.read_session_tail
+
+    def _counting_tail(path: Path, limit: int):
+        tail_reads.append(str(path))
+        return real_tail(path, limit)
+
+    monkeypatch.setattr(manager_module, "read_session_file", _counting_read)
+    monkeypatch.setattr(manager_module, "read_session_tail", _counting_tail)
+
+    result = await session_resume({"session_id": key, "limit": 4}, agent_loop_factory=lambda: loop)
+
+    assert result["session_id"] == key
+    assert [m["text"] for m in result["messages"]] == ["m8", "m9", "m10", "m11"]
+    assert (result["total_messages"], result["oldest_index"], result["has_more"]) == (12, 8, True)
+    assert result["info"]["model"] == "claude-sonnet-4-5"
+    assert full_reads == [], "a warm first open must not call read_session_file"
+    assert tail_reads == [], "the warm tail must be served from the cache"
+
+
+async def test_session_resume_keeps_the_background_warm_up_future(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A fire-and-forget warm-up keeps its future so a failure is observed, not lost."""
+    from raven.config.raven import RavenConfig
+    from raven.config.schema import Config
+    from raven.session.manager import TailView
+
+    cfg = Config()
+    cfg.agents.defaults.workspace = str(tmp_path)
+    cfg.agents.defaults.context_window_tokens = 100_000
+    monkeypatch.setattr(session_module, "load_config", lambda: cfg)
+    rows = [{"role": "user", "content": "m0", "context_used": 5}]
+
+    def _warm() -> int:
+        raise RuntimeError("warm failed")
+
+    mgr = SimpleNamespace(
+        is_running=None,
+        resume_tail=2,
+        _warmed=False,
+        configure_resume_cache=lambda *a: None,
+        warm_recent_tails=_warm,
+        peek_tail=lambda key, n: TailView(rows[-n:], {}, len(rows), (0, 0), oldest=len(rows) - n),
+    )
+    monkeypatch.setattr(session_module, "manager_for", lambda *a, **k: mgr)
+    monkeypatch.setattr(session_module, "load_raven_config", lambda: RavenConfig())
+
+    result = await session_resume({"session_id": "tui:warmfuture", "limit": 1})
+
+    assert result["session_id"] == "tui:warmfuture"
+    future = mgr._warm_future
+    assert future is not None
+    with pytest.raises(RuntimeError, match="warm failed"):
+        await future
 
 
 async def test_session_resume_paging_consistent_with_malformed_and_repaired_rows(

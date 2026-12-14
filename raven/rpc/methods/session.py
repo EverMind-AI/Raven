@@ -741,6 +741,15 @@ async def session_close(
     return {"ok": True}
 
 
+def _observe_warm_up(future: "asyncio.Future[Any]") -> None:
+    """Consume a fire-and-forget warm-up's outcome so a failure reaches the log."""
+    if future.cancelled():
+        return
+    error = future.exception()
+    if error is not None:
+        logger.warning("session.resume: warming recent tails failed: {}", error)
+
+
 async def session_resume(
     params: dict,
     *,
@@ -748,12 +757,20 @@ async def session_resume(
 ) -> dict:
     """``session.resume`` — load stored messages and return the resumed session key.
 
-    Uses manager.peek() (consults cache first, then disk, without caching unknown
-    keys). An unknown or absent session_id — or any load failure — falls back to
-    a fresh-minted key with empty messages.
+    Without ``limit`` or ``before`` it returns the whole stored history through
+    ``manager.peek`` (cache first, then disk). ``limit`` opts into the tail: the
+    last ``limit`` rows are read through ``manager.peek_tail`` and returned with
+    ``total_messages``, ``oldest_index`` and ``has_more``; a tail with no stored
+    window reading, or a turn in flight, takes one whole-history snapshot so
+    page, count and usage agree. ``before`` asks for the page ending just before
+    that row index, which is what "load earlier" sends next. An unknown or
+    absent session_id — or any load failure — falls back to a fresh-minted key
+    with empty messages.
 
-    Wire shape: raw session.messages so N stored → N wire (not get_history(),
-    which slices and drops leading non-user messages).
+    Wire shape: the stored message rows themselves (not get_history(), which
+    slices and drops leading non-user messages). The unpaged response is one
+    wire row per stored row; a paged one carries the requested slice plus the
+    paging fields.
 
     ``info.usage.context_used`` is filled in from the loaded transcript. The
     zero baseline is right for a brand-new session and wrong for a resumed one:
@@ -787,8 +804,10 @@ async def session_resume(
                 limit = None
             tail = mgr.resume_tail
             if not getattr(mgr, "_warmed", False):
-                mgr._warmed = True  # once per process, off the loop, never awaited
-                asyncio.get_running_loop().run_in_executor(None, mgr.warm_recent_tails)
+                mgr._warmed = True  # once per process, off the loop
+                future = asyncio.get_running_loop().run_in_executor(None, mgr.warm_recent_tails)
+                mgr._warm_future = future  # kept, and its outcome observed below
+                future.add_done_callback(_observe_warm_up)
             if isinstance(before, int) and before >= 0:
                 # "Load earlier": a page ending just before the oldest row the client holds.
                 raw = await asyncio.to_thread(mgr.peek, session_key)

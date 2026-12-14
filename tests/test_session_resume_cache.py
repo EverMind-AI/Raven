@@ -434,3 +434,94 @@ def test_peek_metadata_finds_type_key_past_byte_64(tmp_path):
     p.write_bytes(p.read_bytes() + line.encode() + b"\n")
     assert read_session_file(p, "tui:a").metadata["title"] == "LATE"
     assert m.peek_metadata("tui:a")["title"] == "LATE"
+
+
+def test_cold_tail_with_prefix_tool_calls_does_not_read_the_transcript_again(tmp_path, monkeypatch):
+    from raven.session.manager import read_session_file
+
+    p = tmp_path / "tool_prefix.jsonl"
+    meta = {
+        "_type": "metadata",
+        "key": "tui:tools",
+        "created_at": "2026-01-01T00:00:00",
+        "updated_at": "2026-01-01T00:00:00",
+        "metadata": {"channel": "tui", "chat_id": "tools", "title": "T"},
+        "last_consolidated": 0,
+    }
+    lines = [
+        json.dumps(meta),
+        json.dumps({"role": "user", "content": "m0"}),
+        json.dumps(
+            {
+                "role": "assistant",
+                "content": "call",
+                "tool_calls": [{"id": "tc1", "type": "function", "function": {"name": "ls", "arguments": "{}"}}],
+            }
+        ),
+        json.dumps({"role": "tool", "tool_call_id": "tc1", "name": "ls", "content": "ok"}),
+        json.dumps({"role": "user", "content": "m1"}),
+        json.dumps({"role": "assistant", "content": "m2"}),
+    ]
+    p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    full = read_session_file(p, "tui:tools").messages
+    import raven.session.manager as mgr_mod
+
+    def _boom(*_args, **_kwargs):
+        raise AssertionError("a cold tail must use the bytes it already read")
+
+    monkeypatch.setattr(mgr_mod, "read_session_file", _boom)
+    view = read_session_tail(p, 2)
+    assert view is not None
+    assert view.total == len(full)
+    assert view.oldest_index == len(full) - 2
+    assert view.messages == full[-2:]
+
+
+def test_warm_skips_a_transcript_that_disappears_before_its_stat(tmp_path, monkeypatch):
+    m = SessionManager(tmp_path)
+    _write(m.session_path("tui:a"), 4)
+    gone = m.session_path("tui:gone")
+    _write(gone, 4)
+    m.configure_resume_cache(5, 2)
+    real_stat = Path.stat
+
+    def stat(path_self, *args, **kwargs):
+        if path_self.name == "gone.jsonl":
+            raise FileNotFoundError(str(path_self))
+        return real_stat(path_self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", stat)
+    assert m.warm_recent_tails() == 1
+    assert "tui:a" in m._tails
+
+
+def test_warm_isolates_a_transcript_that_cannot_be_read(tmp_path, monkeypatch):
+    m = SessionManager(tmp_path)
+    _write(m.session_path("tui:a"), 4)
+    _write(m.session_path("tui:b"), 4)
+    import raven.session.manager as mgr_mod
+
+    real_tail = mgr_mod.read_session_tail
+
+    def tail(path, limit):
+        if path.name == "b.jsonl":
+            raise OSError("vanished")
+        return real_tail(path, limit)
+
+    monkeypatch.setattr(mgr_mod, "read_session_tail", tail)
+    m.configure_resume_cache(5, 2)
+    assert m.warm_recent_tails() == 1
+    assert "tui:a" in m._tails
+
+
+def test_warm_skips_the_subagent_channel_by_its_stored_key(tmp_path):
+    m = SessionManager(tmp_path, project_slug="-project")
+    for key, text in (("tui:host", "hello"), ("sub:child", "work")):
+        session = m.get_or_create(key)
+        session.add_message("user", text)
+        m.save(session)
+    m.configure_resume_cache(10, 2)
+    assert m.warm_recent_tails() == 1
+    assert "tui:host" in m._tails
+    assert "sub:child" not in m._tails

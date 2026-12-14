@@ -1069,12 +1069,38 @@ class WiringMixin:
             self._forget_transport_verdicts()
         return fresh
 
+    def _stored_session_metadata(self, session_key: str, purpose: str) -> dict:
+        """A session's stored metadata, read without parsing its transcript.
+
+        ``peek_metadata`` answers from the newest metadata record (a warm tail,
+        or a short backward scan); a manager built before it falls back to
+        ``peek``. Nothing here decides what a key means: the caller reads its
+        own slots, and an unreadable record answers empty.
+        """
+        sessions = getattr(self, "sessions", None)
+        if sessions is None:
+            return {}
+        try:
+            peek_metadata = getattr(sessions, "peek_metadata", None)
+            if callable(peek_metadata):
+                metadata = peek_metadata(session_key)
+            else:
+                record = sessions.peek(session_key)
+                metadata = getattr(record, "metadata", None)
+        except Exception as exc:
+            logger.debug("cannot read session {!r} to restore its {}: {}", session_key, purpose, exc)
+            return {}
+        return metadata if isinstance(metadata, dict) else {}
+
     def _restore_once(self, session_key: str) -> None:
         """Read this session's stored model, at most once per key per process.
 
         The negative answer is remembered too. Most sessions never switched, and
         without that this would re-read a record on every turn to learn the same
         nothing.
+
+        Metadata only: the first open of a session must not parse its transcript
+        before the tail cache is consulted.
         """
         if session_key in self._restore_attempted:
             return
@@ -1082,12 +1108,7 @@ class WiringMixin:
         sessions = getattr(self, "sessions", None)
         if sessions is None or self._provider_pool is None:
             return
-        try:
-            record = sessions.peek(session_key)
-        except Exception as exc:
-            logger.debug("cannot read session {!r} to restore its model: {}", session_key, exc)
-            return
-        metadata = getattr(record, "metadata", None) or {}
+        metadata = self._stored_session_metadata(session_key, "model")
         model = metadata.get("model")
         if model:
             self.restore_session_model(session_key, model, metadata.get("provider"))
@@ -1096,19 +1117,12 @@ class WiringMixin:
         """The permission mode this session chose in an earlier process, off its record.
 
         The gate's reader for ``permissions/session.py``: consulted once per
-        unknown conversation, the same record and the same tolerance for an
-        unreadable one as ``_restore_once`` applies to the model.
+        unknown conversation, the same record and the same metadata-only read
+        as ``_restore_once`` applies to the model.
         """
-        sessions = getattr(self, "sessions", None)
-        if sessions is None:
+        if getattr(self, "sessions", None) is None:
             return None
-        try:
-            record = sessions.peek(session_key)
-        except Exception as exc:
-            logger.debug("cannot read session {!r} to restore its permission mode: {}", session_key, exc)
-            return None
-        metadata = getattr(record, "metadata", None) or {}
-        mode = metadata.get("permissions_mode")
+        mode = self._stored_session_metadata(session_key, "permission mode").get("permissions_mode")
         return mode if isinstance(mode, str) and mode else None
 
     def session_model(self, session_key: str) -> str:
