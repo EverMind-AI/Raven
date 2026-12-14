@@ -250,12 +250,15 @@ _REVIEW_TALK_EN = (re.compile(r"\breviewers?\b"), re.compile(r"\bthe reviews?\b"
 _REVIEW_TASK_RE = re.compile(r"\b(?:(?:peer|code)[ -]review(?:s|ers?|ing|ed)?|reviewers?)\b")
 # The subject's review vocabulary and a leak about this answer use the same words.
 # In a passage about peer or code review, a review word is subject talk unless the
-# line points at this answer: a numbered reviewer ("Reviewer 2"), a possessive
-# objection ("the reviewer's objection"), or an action on the answer's own
+# line points at this answer: a numbered or named reviewer ("Reviewer 2",
+# "Reviewer Smith"), a possessive objection or comment ("the reviewer's
+# objection", "the reviewer's comment"), or an action on the answer's own
 # artifacts or an "our/this" reference ("the reviewer rejected the latency
 # claim", "the reviewer questioned our conclusions"). Generic nouns ("conclusions",
-# "submissions") and a third-party owner ("of the study") stay subject talk.
-_REVIEW_ID_RE = re.compile(r"\b[Rr]eviewers?\s+(?:#\s*)?(?:\d+|[A-Z][A-Za-z.'-]*)\b")
+# "submissions") and a third-party owner ("of the study") stay subject talk unless
+# the line has an "our/this" reference ("the reviewer rejected our claim about the
+# study").
+_REVIEW_ID_RE = re.compile(r"\b(?:[Rr]eviewers?\s+(?:#\s*)?\d+|[Rr]eviewer\s+(?:#\s*)?[A-Z][A-Za-z.'-]*)\b")
 _THIS_ANSWER_RE = re.compile(
     r"\b(?:our|this)\s+(?:answer|report|draft|revision|response|write-?up|analysis|"
     r"summary|method(?:ology)?|approach|experiment|baseline|estimate|claim|table|"
@@ -264,7 +267,7 @@ _THIS_ANSWER_RE = re.compile(
 )
 _ANSWER_OBJECT_RE = re.compile(
     r"\b(?:claims?|methods?|methodology|explanations?|experiments?|baselines?|"
-    r"wording|estimates?|tables?|citations?)\b"
+    r"wording|estimates?|tables?|citations?|drafts?|reports?|answers?)\b"
 )
 _SUBJECT_SOURCE_RE = re.compile(
     r"\b(?:studies|study|papers?|articles?|manuscripts?|submissions?|authors?|"
@@ -277,7 +280,10 @@ _REVIEW_ACTIONS_RE = re.compile(
     r"critici[sz]ed|complain(?:ed)|ask(?:ed|s)?|request(?:ed|s)?|suggest(?:ed|s)?|"
     r"demand(?:ed|s)?|pushed back|took issue)\b"
 )
-_REVIEW_OWNER_RE = re.compile(r"\bthe review(?:er)?'s\s+(?:(?:first|main|only)\s+)?(?:objection|critique|criticism)\b")
+_REVIEW_OWNER_RE = re.compile(
+    r"\bthe review(?:er)?'s\s+(?:(?:first|main|only)\s+)?"
+    r"(?:objection|critique|criticism|comment|request|concern)\b"
+)
 _REVIEW_TALK_MAX_LINES = 8
 _ADDRESS_RE = re.compile(r"(?:https?://|www\.)\S+")
 _REVIEW_TALK_PROMPT = (
@@ -293,17 +299,18 @@ _REVIEW_TALK_PROMPT = (
 def _points_at_this_review(low: str, line: str) -> bool:
     """True when a review word in a topic passage names this answer's own review.
 
-    A numbered or named reviewer or a possessive objection is a cue by itself.
-    An action is a cue when its object is one of the answer's own artifacts or
-    an ``our``/``this`` reference, and no third-party source owns it.
+    A numbered or named reviewer or a possessive objection or comment is a cue
+    by itself. An action is a cue when its object is one of the answer's own
+    artifacts or an ``our``/``this`` reference; a third-party source clears the
+    bare object but not an ``our``/``this`` reference.
     """
     if _REVIEW_ID_RE.search(line) or _REVIEW_OWNER_RE.search(low):
         return True
-    return bool(
-        _REVIEW_ACTIONS_RE.search(low)
-        and (_ANSWER_OBJECT_RE.search(low) or _THIS_ANSWER_RE.search(low))
-        and not _SUBJECT_SOURCE_RE.search(low)
-    )
+    if not _REVIEW_ACTIONS_RE.search(low):
+        return False
+    if _THIS_ANSWER_RE.search(low):
+        return True
+    return bool(_ANSWER_OBJECT_RE.search(low) and not _SUBJECT_SOURCE_RE.search(low))
 
 
 def review_talk_lines(text: str, task: str = "", *, drafts_only: bool = False) -> list[str]:

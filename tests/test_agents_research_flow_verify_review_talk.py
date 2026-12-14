@@ -307,6 +307,27 @@ def test_a_reviewers_objection_in_a_topic_passage_is_a_leak():
     assert review_talk_lines(f"Peer review varies.\n{leak}", task) == [leak]
 
 
+@pytest.mark.parametrize(
+    "leak",
+    [
+        "The reviewer rejected the draft.",
+        "The reviewer rejected the report.",
+        "The reviewer rejected the answer.",
+        "The reviewer rejected our claim about the study.",
+        "The reviewer's comment does not hold.",
+    ],
+)
+def test_a_review_topic_task_catches_answer_artifact_and_comment_leaks(leak):
+    task = "How reliable is peer review?"
+    report = f"Peer review varies by field.\n{leak}"
+    assert review_talk_lines(report, task) == [leak]
+
+
+def test_a_title_case_subject_heading_is_not_a_named_reviewer():
+    task = "How reliable is peer review?"
+    assert review_talk_lines("## Reviewers Disagree in 30% of Cases", task) == []
+
+
 @pytest.mark.parametrize("phrase", ["earlier drafts", "previous drafts", "original drafts", "first drafts"])
 def test_plural_draft_phrases_are_still_draft_talk(phrase):
     line = f"The {phrase} had these errors."
