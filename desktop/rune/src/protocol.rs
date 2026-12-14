@@ -319,6 +319,43 @@ pub struct SessionExport {
 }
 
 #[derive(Clone, Deserialize)]
+pub struct TrajectoryTurn {
+    pub trace_id: String,
+    #[serde(default)]
+    pub number: u64,
+    #[serde(default)]
+    pub in_progress: bool,
+}
+
+#[derive(Deserialize)]
+pub struct TrajectoryTurns {
+    #[serde(default)]
+    pub turns: Vec<TrajectoryTurn>,
+}
+
+#[derive(Deserialize)]
+pub struct TrajectoryExportJob {
+    pub job_id: String,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct TrajectoryExportStatus {
+    pub job_id: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub phase: String,
+    #[serde(default)]
+    pub file_name: String,
+    #[serde(default)]
+    pub download_url: Option<String>,
+    #[serde(default)]
+    pub size_bytes: Option<u64>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Deserialize)]
 pub struct TrajectoryEntry {
     pub entry_id: String,
     #[serde(default)]

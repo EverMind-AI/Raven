@@ -2250,6 +2250,91 @@ fn import_export_page(state: &State) -> El {
     }
     body = body.child(export);
 
+    body = body.child(label("Trajectory package", 15.0, 600.0, MUTED));
+    let job_exists = state.trajectory_export_job.is_some();
+    let package_running = state
+        .trajectory_export_status
+        .as_ref()
+        .is_some_and(|status| status.state == "running");
+    let mut package = col()
+        .w_full()
+        .padding(14.0)
+        .gap(8.0)
+        .radius(10.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .child(
+            label(
+                "Bundle every completed turn of the open session as a trajectory package.",
+                13.0,
+                500.0,
+                TEXT,
+            )
+            .wrap_anywhere(),
+        );
+    let mut package_actions = row().w_full().gap(8.0).child(button(
+        "trajectory-export-start",
+        "Export trajectory",
+        true,
+        state.selected.is_some() && !state.trajectory_export_busy,
+        State::export_trajectory,
+    ));
+    if job_exists {
+        package_actions = package_actions.child(button(
+            "trajectory-export-check",
+            "Check status",
+            false,
+            !state.trajectory_export_busy,
+            State::check_trajectory_export,
+        ));
+    }
+    if job_exists && package_running {
+        package_actions = package_actions.child(button(
+            "trajectory-export-cancel",
+            "Cancel",
+            false,
+            !state.trajectory_export_busy,
+            State::cancel_trajectory_export,
+        ));
+    }
+    package = package.child(package_actions);
+    if let Some(status) = &state.trajectory_export_status {
+        package = package.child(
+            label(
+                format!(
+                    "{} | {} | {} | {}",
+                    status.state,
+                    status.phase,
+                    status.file_name,
+                    status
+                        .size_bytes
+                        .map(file_size)
+                        .unwrap_or_else(|| "-".into())
+                ),
+                12.5,
+                500.0,
+                MUTED,
+            )
+            .wrap_anywhere(),
+        );
+        if let Some(url) = &status.download_url {
+            package = package.child(
+                text(url.as_str())
+                    .color(color(GOLD))
+                    .font(TextStyle::new(12.0, 450.0).mono().lh(18.0))
+                    .wrap_anywhere()
+                    .selectable(true),
+            );
+        }
+        if let Some(error) = &status.error {
+            package = package.child(label(error.as_str(), 12.0, 500.0, ERROR).wrap_anywhere());
+        }
+    }
+    if let Some(notice) = &state.trajectory_export_notice {
+        package = package.child(label(notice.as_str(), 12.5, 500.0, MUTED).wrap_anywhere());
+    }
+    body = body.child(package);
+
     body = body.child(label("Import", 15.0, 600.0, MUTED));
     let running = state
         .import_status
