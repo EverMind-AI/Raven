@@ -7,7 +7,7 @@ import json
 import os
 import sys
 import textwrap
-from contextlib import asynccontextmanager, suppress
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -17,12 +17,20 @@ from mcp import types
 from mcp.shared.exceptions import MCPError
 from mcp.types import CONNECTION_CLOSED, INVALID_PARAMS, CallToolResult, TextContent, ToolAnnotations
 
-from raven.agent.tools.registry import ToolRegistry
+from raven.agent.tools.registry import ToolAdmissionError, ToolRegistry
 from raven.config.schema import MCPServerConfig
-from raven.mcp.client import MCPToolWrapper, _session_transport_dead, is_transport_closed
-from raven.mcp.manager import MCPConnectionManager
+from raven.mcp.client import (
+    Connected,
+    MCPToolWrapper,
+    _session_transport_dead,
+    connect_mcp_server,
+    is_transport_closed,
+)
+from raven.mcp.manager import MCPConnection, MCPConnectionManager, _OwnedStack, _StagedTools
+from raven.mcp.naming import tool_name
 from raven.mcp.prompts import ListMcpPromptsTool
-from raven.mcp.resources import ListMcpResourcesTool
+from raven.mcp.resources import ListMcpResourcesTool, ListMcpResourceTemplatesTool
+from raven.sandbox import SandboxInitError
 
 CLOSED = MCPError(CONNECTION_CLOSED, "Connection closed")
 
@@ -44,9 +52,12 @@ class _Session:
         return self.outcome
 
 
-def _tool_def(annotations=None):
+def _tool_def(annotations=None, *, name="t", description="d"):
     return SimpleNamespace(
-        name="t", description="d", input_schema={"type": "object", "properties": {}}, annotations=annotations
+        name=name,
+        description=description,
+        input_schema={"type": "object", "properties": {}},
+        annotations=annotations,
     )
 
 
@@ -1017,11 +1028,12 @@ async def test_wrapper_without_reconnect_keeps_old_behaviour():
 class _MetaSession:
     """Minimal resources/prompts session with optional EOF or failing calls."""
 
-    def __init__(self, *, dead=False, fail=None, resources=(), prompts=()) -> None:
+    def __init__(self, *, dead=False, fail=None, resources=(), templates=(), prompts=()) -> None:
         if dead:
             self._dispatcher = SimpleNamespace(_closed=True)
         self._fail = fail
         self._resources = list(resources)
+        self._templates = list(templates)
         self._prompts = list(prompts)
         self.calls: list[str] = []
 
@@ -1030,6 +1042,12 @@ class _MetaSession:
         if self._fail is not None:
             raise self._fail
         return types.ListResourcesResult(resources=self._resources)
+
+    async def list_resource_templates(self, params=None):
+        self.calls.append("list_resource_templates")
+        if self._fail is not None:
+            raise self._fail
+        return types.ListResourceTemplatesResult(resource_templates=self._templates)
 
     async def list_prompts(self, params=None):
         self.calls.append("list_prompts")
@@ -1134,4 +1152,507 @@ async def test_real_stdio_child_killed_is_respawned(tmp_path):
                 while _pid_alive(second):
                     await asyncio.sleep(0.01)
     finally:
+        await mgr.aclose()
+
+
+class _CancelSession:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def call_tool(self, name, arguments):
+        self.calls += 1
+        raise asyncio.CancelledError
+
+
+async def test_definition_change_replaces_wrapper_and_turn_scope_defers_it():
+    sessions = [_Session(CLOSED), _Session(_ok())]
+    defs = [_tool_def(description="v1"), _tool_def(description="v2")]
+    spawned: list = []
+
+    async def fake(name, cfg, registry, stack, executor=None, http_auth=None):
+        idx = len(spawned)
+        session = sessions[idx]
+        spawned.append(session)
+        wrapper = MCPToolWrapper(session, name, defs[idx], taken=registry)
+        registry.register(wrapper, origin=wrapper.ref)
+        caps = SimpleNamespace(tools=object(), resources=None, prompts=None)
+        return Connected(names=[wrapper.name], session=session, capabilities=caps)
+
+    reg = ToolRegistry()
+    mgr = MCPConnectionManager(reg)
+    with patch("raven.mcp.manager.connect_mcp_server", new=fake):
+        try:
+            await mgr.apply_config({"srv": MCPServerConfig(command="x")})
+            original = reg.get("mcp_srv_t")
+            assert original is not None and original.description == "v1"
+            with reg.turn_scope():
+                failed = await reg.execute("mcp_srv_t", {})
+                assert "not replayed" in str(failed)
+                replacement = reg.get("mcp_srv_t")
+                assert replacement is not None and replacement is not original
+                assert replacement.description == "v2"
+                assert "not available" in await reg.execute("mcp_srv_t", {})
+            assert reg.get("mcp_srv_t") is replacement
+            assert replacement is not None
+            assert await replacement.execute() == "fresh"
+            assert len(spawned) == 2
+        finally:
+            await mgr.aclose()
+
+
+async def test_precall_reconnect_failure_returns_connection_lost_and_marks_error():
+    dead = _Session(CLOSED)
+    dead._dispatcher = SimpleNamespace(_closed=True)
+    fake, spawned = _stub_connect([dead])
+    attempts = 0
+
+    async def flaky(name, cfg, registry, stack, executor=None, http_auth=None):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return await fake(name, cfg, registry, stack, executor, http_auth)
+        raise SandboxInitError("reconnect refused")
+
+    reg = ToolRegistry()
+    mgr = MCPConnectionManager(reg)
+    with patch("raven.mcp.manager.connect_mcp_server", new=flaky):
+        try:
+            await mgr.apply_config({"srv": MCPServerConfig(command="x")})
+            out = await reg.get("mcp_srv_t").execute()
+            assert not out.ok
+            assert "connection lost" in out.model_text and "reconnect failed" in out.model_text
+            assert dead.calls == 0
+            assert len(spawned) == 1
+            assert mgr.status()[0]["state"] == "error"
+            await asyncio.sleep(0)
+            assert not mgr._reconnects
+        finally:
+            await mgr.aclose()
+
+
+async def test_sdk_cancelled_call_returns_cancelled_result():
+    session = _CancelSession()
+    out = await MCPToolWrapper(session, "s", _tool_def()).execute()
+    assert not out.ok
+    assert "cancelled" in out.model_text
+    assert session.calls == 1
+
+
+async def test_external_cancellation_propagates_from_tool_call():
+    entered = asyncio.Event()
+
+    class _HangSession:
+        async def call_tool(self, name, arguments):
+            entered.set()
+            await asyncio.Event().wait()
+
+    wrapper = MCPToolWrapper(_HangSession(), "s", _tool_def())
+    task = asyncio.create_task(wrapper.execute())
+    await asyncio.wait_for(entered.wait(), timeout=2)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+async def test_resource_template_meta_tool_midcall_error_reconnects_without_replay():
+    first = _MetaSession(fail=CLOSED)
+    tpl = types.ResourceTemplate(uri_template="file:///x/{id}", name="x")
+    fresh = _MetaSession(templates=[tpl])
+    caps = SimpleNamespace(tools=object(), resources=object(), prompts=None)
+    async with _up([first, fresh], capabilities=caps) as (_reg, mgr, spawned):
+        out = await ListMcpResourceTemplatesTool(mgr).execute(server="srv")
+        assert "failed" in out and "srv" in out
+        assert first.calls == ["list_resource_templates"] and fresh.calls == []
+        assert len(spawned) == 2
+        rows = json.loads(await ListMcpResourceTemplatesTool(mgr).execute(server="srv"))
+        assert rows[0]["uriTemplate"] == "file:///x/{id}"
+        assert fresh.calls == ["list_resource_templates"]
+
+
+async def test_owned_stack_aclose_timeout_cancels_wedged_owner():
+    release = asyncio.Event()
+
+    async def stubborn():
+        while not release.is_set():
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                pass
+
+    ready = asyncio.get_running_loop().create_future()
+    ready.set_result(None)
+    task = asyncio.create_task(stubborn())
+    stack = _OwnedStack(asyncio.Event(), task, ready)
+    try:
+        with patch("raven.mcp.manager._OWNER_TEARDOWN_TIMEOUT", 0.01):
+            await asyncio.wait_for(stack.aclose(), timeout=1)
+        assert not task.done()
+    finally:
+        release.set()
+        await asyncio.wait_for(task, timeout=1)
+
+
+async def test_staged_registry_disambiguates_colliding_tool_names():
+    @asynccontextmanager
+    async def fake_connection(cfg, transport_type, executor, http_auth=None):
+        handshake = SimpleNamespace(capabilities=SimpleNamespace(tools=object(), resources=None, prompts=None))
+        yield object(), handshake, [_tool_def(name="a.b"), _tool_def(name="a/b")]
+
+    staged = _StagedTools(ToolRegistry(), "srv")
+    async with AsyncExitStack() as stack:
+        with patch("raven.mcp.client._mcp_server_connection", new=fake_connection):
+            connected = await connect_mcp_server("srv", MCPServerConfig(command="x"), staged, stack)
+    assert len(connected.names) == 2
+    assert len(set(connected.names)) == 2
+    assert set(staged.tools) == set(connected.names)
+
+
+async def test_staged_registry_unregisters_earlier_tools_when_later_registration_fails():
+    @asynccontextmanager
+    async def fake_connection(cfg, transport_type, executor, http_auth=None):
+        handshake = SimpleNamespace(capabilities=SimpleNamespace(tools=object(), resources=None, prompts=None))
+        yield object(), handshake, [_tool_def(name="ok"), _tool_def(name="bad", description=123)]
+
+    staged = _StagedTools(ToolRegistry(), "srv")
+    async with AsyncExitStack() as stack:
+        with patch("raven.mcp.client._mcp_server_connection", new=fake_connection):
+            with pytest.raises(ToolAdmissionError):
+                await connect_mcp_server("srv", MCPServerConfig(command="x"), staged, stack)
+    assert staged.tools == {}
+
+
+async def test_session_for_call_returns_none_for_missing_or_detached_server():
+    async with _up([_Session(_ok())]) as (_reg, mgr, _spawned):
+        assert await mgr.session_for_call("missing") is None
+        await mgr.disconnect("srv")
+        assert await mgr.session_for_call("srv") is None
+
+
+async def test_note_transport_error_ignores_non_transport_errors_and_stale_sessions():
+    async with _up([_Session(_ok()), _Session(_ok())]) as (reg, mgr, spawned):
+        session = mgr.session_of("srv")
+        await mgr.note_transport_error("srv", session, ValueError("application error"))
+        await mgr.note_transport_error("srv", _Session(_ok()), CLOSED)
+        await mgr.note_transport_error("missing", None, CLOSED)
+        assert len(spawned) == 1
+        assert mgr.status()[0]["state"] == "connected"
+        await mgr.disconnect("srv")
+        await mgr.note_transport_error("srv", session, CLOSED)
+        assert len(spawned) == 1
+        assert not reg.names_from("srv")
+
+
+async def test_reconnect_after_transport_error_returns_none_when_no_reconnect_is_active():
+    first = _Session(CLOSED)
+    async with _up([first]) as (reg, mgr, spawned):
+        out = await reg.get("mcp_srv_t").execute()
+        assert not out.ok
+        assert mgr.status()[0]["state"] == "error"
+        conn = mgr._conns["srv"]
+        result = await mgr.reconnect_after_transport_error(
+            "srv", first, "already failed", expected=(conn, conn.recovery_epoch, conn.fingerprint)
+        )
+        assert result is None
+        assert len(spawned) == 1
+
+
+async def test_reconnect_after_transport_error_returns_none_when_reconnect_task_raises():
+    first = _Session(CLOSED)
+    async with _up([first, _Session(_ok())]) as (reg, mgr, spawned):
+        async def failing_reconnect(*args, **kwargs):
+            raise RuntimeError("reconnect task exploded")
+
+        mgr._reconnect = failing_reconnect
+        out = await reg.get("mcp_srv_t").execute()
+        assert not out.ok and "connection lost" in out.model_text
+        assert len(spawned) == 1
+        await asyncio.sleep(0)
+        assert not mgr._reconnects
+
+
+async def test_session_dead_ignores_missing_or_stale_session():
+    async with _up([_Session(_ok())]) as (reg, mgr, _spawned):
+        session = mgr.session_of("srv")
+        await mgr.session_dead("missing", session, "gone")
+        await mgr.session_dead("srv", object(), "gone")
+        assert mgr.status()[0]["state"] == "connected"
+        assert reg.names_from("srv") == ["mcp_srv_t"]
+        await mgr.disconnect("srv")
+        await mgr.session_dead("srv", session, "gone")
+        assert mgr.status()[0]["state"] == "disconnected"
+
+
+async def test_apply_config_removal_waits_for_pending_reconnect():
+    reg = ToolRegistry()
+    mgr = MCPConnectionManager(reg)
+    entered = asyncio.Event()
+    cancelled = asyncio.Event()
+    release = asyncio.Event()
+    starts = 0
+    first, second = _Session(CLOSED), _Session(CLOSED)
+    fake, spawned = _stub_connect([first, second])
+
+    async def executor_provider():
+        nonlocal starts
+        starts += 1
+        if starts == 2:
+            entered.set()
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+        return None
+
+    with patch("raven.mcp.manager.connect_mcp_server", new=fake):
+        try:
+            await mgr.connect("srv", MCPServerConfig(command="x"), executor_provider=executor_provider)
+            call = asyncio.create_task(reg.get("mcp_srv_t").execute())
+            await asyncio.wait_for(entered.wait(), timeout=2)
+            report = await mgr.apply_config({})
+            result = await asyncio.wait_for(call, timeout=2)
+            assert report.reloaded == 1
+            assert not result.ok
+            assert cancelled.is_set()
+            assert mgr.status() == []
+            assert not reg.names_from("srv")
+            assert spawned == [first]
+            await asyncio.sleep(0)
+            assert not mgr._reconnects
+        finally:
+            release.set()
+            await mgr.aclose()
+
+
+async def test_connect_waits_for_existing_reconnect_task():
+    reg = ToolRegistry()
+    mgr = MCPConnectionManager(reg)
+    fake, spawned = _stub_connect([_Session(_ok()), _Session(_ok())])
+    with patch("raven.mcp.manager.connect_mcp_server", new=fake):
+        lingering = None
+        try:
+            await mgr.connect("srv", MCPServerConfig(command="x"))
+            lingering = asyncio.create_task(asyncio.Event().wait())
+            mgr._reconnects["srv"] = lingering
+            snap = await mgr.connect("srv", MCPServerConfig(command="y"))
+            assert snap["state"] == "connected"
+            assert len(spawned) == 2
+        finally:
+            if lingering is not None:
+                lingering.cancel()
+                with suppress(asyncio.CancelledError):
+                    await lingering
+            mgr._reconnects.pop("srv", None)
+            await mgr.aclose()
+
+
+async def test_run_connect_discards_transient_record_when_closing_before_handshake():
+    mgr = MCPConnectionManager(ToolRegistry())
+    cfg = MCPServerConfig(command="x")
+    async with mgr._lock:
+        begun = await mgr._begin_connect_locked("srv", cfg)
+    assert begun is not None
+    conn, epoch = begun
+    mgr._closing = True
+    try:
+        snap = await mgr._run_connect(conn, epoch, None)
+        assert "srv" not in mgr._conns
+        assert snap["name"] == "srv"
+        assert snap["state"] == "connecting"
+    finally:
+        await mgr.aclose()
+
+
+async def test_connect_discards_record_when_closing_during_executor_provider():
+    mgr = MCPConnectionManager(ToolRegistry())
+
+    async def provider():
+        mgr._closing = True
+        return None
+
+    try:
+        snap = await mgr.connect("srv", MCPServerConfig(command="x"), executor_provider=provider)
+        assert snap["name"] == "srv"
+        assert snap["state"] == "connecting"
+        assert "srv" not in mgr._conns
+        assert mgr.status() == []
+    finally:
+        await mgr.aclose()
+
+
+async def test_auto_reconnect_rejects_non_local_stdio_executor():
+    reg = ToolRegistry()
+    mgr = MCPConnectionManager(reg)
+    dead = _Session(CLOSED)
+    dead._dispatcher = SimpleNamespace(_closed=True)
+    calls = 0
+
+    async def provider():
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            return SimpleNamespace(is_sandboxed=True, supports_process_spawning=False)
+        return None
+
+    fake, spawned = _stub_connect([dead])
+    with patch("raven.mcp.manager.connect_mcp_server", new=fake):
+        try:
+            await mgr.connect("srv", MCPServerConfig(command="x"), executor_provider=provider)
+            out = await reg.get("mcp_srv_t").execute()
+            assert not out.ok
+            assert "connection lost" in out.model_text
+            assert len(spawned) == 1
+            assert mgr.status()[0]["state"] == "error"
+        finally:
+            await mgr.aclose()
+
+
+async def test_connect_aborts_when_superseded_while_resolving_auth():
+    reg = ToolRegistry()
+    mgr = MCPConnectionManager(reg)
+
+    async def supersede(conn, *, interactive=False):
+        conn.epoch = object()
+        return None
+
+    mgr._auth_for = supersede
+    try:
+        snap = await mgr.connect("srv", MCPServerConfig(command="x"))
+        assert snap["name"] == "srv"
+        assert snap["state"] == "connecting"
+        assert not reg.names_from("srv")
+        assert "srv" in mgr._conns
+    finally:
+        await mgr.aclose()
+
+
+async def test_auto_reconnect_aborts_if_server_disabled_during_attempt():
+    reg = ToolRegistry()
+    mgr = MCPConnectionManager(reg)
+    dead = _Session(CLOSED)
+    dead._dispatcher = SimpleNamespace(_closed=True)
+    calls = 0
+
+    async def provider():
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            mgr._conns["srv"].set_config(MCPServerConfig(command="x", enabled=False))
+        return None
+
+    fake, spawned = _stub_connect([dead])
+    with patch("raven.mcp.manager.connect_mcp_server", new=fake):
+        try:
+            await mgr.connect("srv", MCPServerConfig(command="x"), executor_provider=provider)
+            out = await reg.get("mcp_srv_t").execute()
+            assert not out.ok
+            assert "connection lost" in out.model_text
+            assert len(spawned) == 1
+        finally:
+            await mgr.aclose()
+
+
+async def test_commit_keeps_connection_when_post_connect_raises():
+    reg = ToolRegistry()
+
+    def fail_post_connect():
+        raise RuntimeError("post_connect failed")
+
+    mgr = MCPConnectionManager(reg, post_connect=fail_post_connect)
+    fake, _ = _stub_connect([_Session(_ok())])
+    with patch("raven.mcp.manager.connect_mcp_server", new=fake):
+        try:
+            with pytest.raises(RuntimeError, match="post_connect failed"):
+                await mgr.connect("srv", MCPServerConfig(command="x"))
+            assert mgr.status()[0]["state"] == "connected"
+            assert reg.names_from("srv") == ["mcp_srv_t"]
+        finally:
+            await mgr.aclose()
+
+
+async def test_commit_withdraws_stale_server_tools_and_skips_unstaged_names():
+    reg = ToolRegistry()
+    mgr = MCPConnectionManager(reg)
+    old = MCPToolWrapper(_Session(_ok()), "srv", _tool_def(name="old"))
+    reg.register(old, origin=old.ref)
+    cfg = MCPServerConfig(command="x")
+    conn = MCPConnection(name="srv", config=cfg)
+    epoch = object()
+    conn.epoch = epoch
+    conn.recovery_epoch = epoch
+    conn.state = "connecting"
+    mgr._conns["srv"] = conn
+    staged = _StagedTools(reg, "srv")
+    new = MCPToolWrapper(_Session(_ok()), "srv", _tool_def(name="new"), taken=staged)
+    staged.register(new, origin=new.ref)
+    ready = asyncio.get_running_loop().create_future()
+    result = Connected(
+        names=[new.name, "mcp_srv_phantom"],
+        session=new._session,
+        capabilities=SimpleNamespace(tools=object(), resources=None, prompts=None),
+    )
+    ready.set_result(result)
+    task = asyncio.create_task(asyncio.sleep(0))
+    await task
+    stack = _OwnedStack(asyncio.Event(), task, ready, staged)
+    try:
+        snap = await mgr._commit_connect(conn, epoch, stack, result, False, None)
+        assert snap["state"] == "connected"
+        assert reg.get(old.name) is None
+        assert reg.names_from("srv") == [new.name]
+        assert reg.get("mcp_srv_phantom") is None
+    finally:
+        await mgr.aclose()
+
+
+def test_free_name_skips_disambiguated_name_already_claimed():
+    mgr = MCPConnectionManager(ToolRegistry())
+    suffixed = tool_name("srv", "t", taken={"mcp_srv_t"})
+    free = mgr._free_name("srv", "t", {"mcp_srv_t", suffixed})
+    assert free == f"{suffixed}_2"
+
+
+async def test_disconnect_unknown_server_is_noop():
+    mgr = MCPConnectionManager(ToolRegistry())
+    try:
+        await mgr.disconnect("missing")
+        assert mgr.status() == []
+    finally:
+        await mgr.aclose()
+
+
+async def test_close_stack_logs_teardown_failure():
+    from loguru import logger
+
+    class _BadStack:
+        async def aclose(self):
+            raise RuntimeError("teardown failed")
+
+    logs: list[str] = []
+    sink = logger.add(lambda m: logs.append(str(m)), level="WARNING")
+    try:
+        await MCPConnectionManager._close_stack(_BadStack())
+    finally:
+        logger.remove(sink)
+    assert any("teardown failed" in line for line in logs)
+
+
+async def test_connect_after_closing_returns_disconnected_snapshot():
+    mgr = MCPConnectionManager(ToolRegistry())
+    await mgr._lock.acquire()
+    task = asyncio.create_task(mgr.connect("srv", MCPServerConfig(command="x")))
+    try:
+        await asyncio.sleep(0)
+        mgr._closing = True
+        mgr._lock.release()
+        snap = await asyncio.wait_for(task, timeout=2)
+        assert snap == {"name": "srv", "state": "disconnected"}
+        assert mgr.status() == []
+    finally:
+        if mgr._lock.locked():
+            mgr._lock.release()
+        if not task.done():
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
         await mgr.aclose()

@@ -148,19 +148,6 @@ class _StagedTools:
     def unregister(self, name: str) -> None:
         self.tools.pop(name, None)
 
-    def names_from(self, server: str) -> list[str]:
-        return [n for n, (_, o) in self.tools.items() if o is not None and o.server == server]
-
-    def get(self, name: str) -> Any:
-        entry = self.tools.get(name)
-        return entry[0] if entry else None
-
-    def has(self, name: str) -> bool:
-        return name in self.tools
-
-    def names(self) -> list[str]:
-        return list(self.tools)
-
 
 class _OwnedStack:
     """AsyncExitStack entered and closed on one dedicated owner task.
@@ -799,10 +786,7 @@ class MCPConnectionManager:
                             retired.add(reconnect)
                 if self._closing:  # shutdown began during a teardown await above
                     break
-                begun = await self._begin_connect_locked(name, cfg)
-                if begun is None:
-                    break
-                pending.append(begun)
+                pending.append(await self._begin_connect_locked(name, cfg))
 
         # Every pending server gets its attempt before anything is re-raised.
         # _begin_connect_locked already marked them all `connecting`, and the
