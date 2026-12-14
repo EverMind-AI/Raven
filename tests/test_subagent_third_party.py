@@ -835,6 +835,31 @@ async def test_a_text_transport_failure_still_says_what_went_wrong(tmp_path: Pat
         await be.run("x", task_id="t7", workspace=tmp_path, executor=None)
 
 
+@pytest.mark.parametrize("separator", ["\u2028", "\u2029", "\x85"], ids=["u2028", "u2029", "u0085"])
+def test_cli_transcripts_keep_a_unicode_line_separator_inside_a_reply(separator: str) -> None:
+    from raven.agent.subagent.backends.cli_agent import _human_failure
+    from raven.agent.subagent.backends.transcript import (
+        parse_claude_stream_json,
+        parse_codex_jsonl,
+        parse_opencode_json,
+    )
+
+    said = f"first{separator}second"
+
+    def line(event: dict) -> str:
+        return json.dumps(event, ensure_ascii=False) + "\n"
+
+    claude = line({"type": "result", "session_id": "s", "is_error": True, "result": said})
+    assert parse_claude_stream_json(claude) == ("s", said, True)
+    codex = line({"type": "thread.started", "thread_id": "s"}) + line(
+        {"type": "item.completed", "item": {"type": "agent_message", "text": said}}
+    )
+    assert parse_codex_jsonl(codex) == ("s", said)
+    opencode = line({"type": "text", "sessionID": "s", "part": {"messageID": "m", "text": said}})
+    assert parse_opencode_json(opencode) == ("s", said)
+    assert _human_failure(claude, "") == "first second"
+
+
 def test_human_failure_falls_back_to_stderr_then_stdout_then_nothing() -> None:
     from raven.agent.subagent.backends.cli_agent import _human_failure
 
