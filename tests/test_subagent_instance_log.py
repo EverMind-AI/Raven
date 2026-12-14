@@ -211,6 +211,8 @@ def test_a_turn_is_appended_to_an_empty_transcript(tmp_path: Path) -> None:
 
 
 def test_a_failed_tail_probe_does_not_drop_the_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from raven.session.manager import SessionManager, read_session_file
+
     _tear_last_record(tmp_path)
     path = transcript_path(tmp_path, "coder", "h1")
     real_open = Path.open
@@ -225,9 +227,14 @@ def test_a_failed_tail_probe_does_not_drop_the_turn(tmp_path: Path, monkeypatch:
         append_turn(tmp_path, agent="coder", handle="h1", session_key="s", prompt="two")
 
     assert [row["content"] for row in message_rows(tmp_path, "coder", "h1")] == ["café", "two"]
-    # The probe failed, so the tear was not observed. A marker would disqualify
-    # an intact log for the rest of the instance.
-    assert b'"_type": "repair"' not in path.read_bytes()
+    # When the tail cannot be inspected, write a repair marker so strict
+    # session readers can still skip an unobserved torn UTF-8 line.
+    assert b'"_type": "repair"' in path.read_bytes()
+    session = read_session_file(path, "s")
+    assert session is not None
+    assert [row.get("content") for row in session.messages] == ["café", "two"]
+    _, count, _, _, _ = SessionManager._scan_file(path)
+    assert count == 2
 
 
 def test_a_header_torn_inside_a_character_has_no_title(tmp_path: Path) -> None:

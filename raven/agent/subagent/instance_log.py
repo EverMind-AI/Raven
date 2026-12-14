@@ -215,8 +215,9 @@ def _trailing_repair(path: Path) -> str:
     followed by one marker. A partial marker after a parseable line, or
     one that is already newline-terminated, is not completed in place; a
     whole marker follows it on the next line. When the tail cannot be
-    read, the newline is still written, without a marker for a tear that
-    was not seen. ``""`` when the file already ends on a closed record.
+    read, a newline and repair marker are written so strict readers can
+    still skip an unobserved torn line. ``""`` when the file already ends
+    on a closed record.
     """
     try:
         with path.open("rb") as fh:
@@ -225,7 +226,7 @@ def _trailing_repair(path: Path) -> str:
                 return ""
             previous, last, ends, previous_first = _read_tail(fh, size)
     except OSError:
-        return "\n"
+        return "\n" + _REPAIR_RECORD.decode("ascii") + "\n"
     if not last.strip():
         return "" if ends else "\n"
     if last == _REPAIR_RECORD:
@@ -375,8 +376,9 @@ def message_rows(session_dir: Path, agent: str, handle: str) -> list[dict[str, A
     conversation on record has to ask that question, and asking it here is what
     keeps one answer to it.
 
-    The header is the one tagged record in the file; everything else is a
-    message, which is what makes this the same grammar as a session log. A line
+    Tagged records (the header and any repair marker) are skipped; everything
+    else is a message, which is what makes this the same grammar as a session
+    log. A line
     that will not parse is skipped rather than fatal, for the reason
     ``_map_to_wire`` skips a malformed stored message: one bad line must not
     empty a conversation.

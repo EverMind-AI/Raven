@@ -1236,6 +1236,45 @@ async def test_narration_that_mentions_the_archived_output_does_not_prove_the_at
     assert [turn.assistant for turn in loaded.turns] == ["final answer"]
 
 
+async def test_an_earlier_matching_tool_call_row_does_not_prove_the_attempt_finished(tmp_path: Path):
+    """Only the closing tool-call row on the ending proves completion, not an earlier one."""
+    loaded = await _steered_log_case(
+        tmp_path,
+        [
+            '{"role": "assistant", "content": "final answer", "tool_calls": [{"id": "1"}]}',
+            '{"role": "assistant", "content": "still working", "tool_calls": [{"id": "2"}]}',
+        ],
+        archived="final answer",
+    )
+
+    assert len(loaded.notices) == 1
+    assert [turn.assistant for turn in loaded.turns] == ["final answer"]
+
+
+async def test_a_steer_on_the_latest_attempt_keeps_the_log_instead_of_falling_back(tmp_path: Path):
+    store = await _two_attempt_store(tmp_path, first_archive="first answer")
+    append_turn(
+        tmp_path, agent="alpha", handle="shared", session_key="session", prompt="original", answer="first answer"
+    )
+    append_turn(tmp_path, agent="alpha", handle="shared", session_key="session", prompt="Now: fix one")
+    with transcript_path(tmp_path, "alpha", "shared").open("a", encoding="utf-8") as fh:
+        fh.write('{"role": "user", "content": "steer latest", "steer": true}\n')
+        fh.write('{"role": "assistant", "content": "second archive"}\n')
+
+    loaded = await load_handover_turns(
+        store,
+        "node",
+        session_dir=tmp_path,
+        source_agent="alpha",
+        source_instance="shared",
+        attempt_agents=("alpha", "alpha"),
+    )
+
+    assert loaded.notices == ()
+    assert [turn.user for turn in loaded.turns] == ["original", "Now: fix one", "steer latest"]
+    assert loaded.turns[-1].assistant == "second archive"
+
+
 async def test_a_steered_attempt_finished_on_a_tool_call_row_does_not_trigger_the_archive_fallback(tmp_path: Path):
     store = _local_store(tmp_path)
     await store.write_text(store.prompt_path("node"), "original")

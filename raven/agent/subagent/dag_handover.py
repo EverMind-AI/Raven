@@ -308,9 +308,13 @@ def _archived_attempt_turns(turns: Sequence[HandoverTurn], prompts: Sequence[str
         indices.append(found)
         cursor = found + 1
     latest_prompt = prompts[-1]
-    # The log carries no attempt identity, so a unique latest prompt on the final
-    # user row is the only proof that this attempt's turn was appended.
-    if indices[-1] != len(turns) - 1 or sum(turn.user == latest_prompt for turn in turns) != 1:
+    # The log carries no attempt identity, so a unique latest prompt followed
+    # only by steers of that same attempt is the only proof that this attempt's
+    # turn was appended.
+    if (
+        not all(turn.steered for turn in turns[indices[-1] + 1 :])
+        or sum(turn.user == latest_prompt for turn in turns) != 1
+    ):
         return None
     return tuple(indices)
 
@@ -393,9 +397,10 @@ async def _archived_answer_overrides(
             continue
         if ending.assistant != _NO_ANSWER and _answer_matches_archive(ending.assistant, archived):
             continue
-        # The archived output is the attempt's last message, so a tool-call row
-        # on that same ending, carrying exactly that text, is the attempt's own.
-        if any(text.strip() == expected for text in ending.tool_call_texts):
+        # The archived output is the attempt's last message, so only the closing
+        # tool-call row on that same ending, carrying exactly that text, proves
+        # the attempt finished.
+        if ending.tool_call_texts and ending.tool_call_texts[-1].strip() == expected:
             if ending.assistant == _NO_ANSWER:
                 overrides[ending_index] = archived
             continue
