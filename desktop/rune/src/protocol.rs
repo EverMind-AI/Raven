@@ -185,6 +185,62 @@ pub struct ToolUsage {
     pub counts: Vec<ToolCount>,
 }
 
+#[derive(Clone, Deserialize)]
+pub struct Deliverable {
+    pub path: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub media_type: String,
+    #[serde(default)]
+    pub download_path: String,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub missing: bool,
+}
+
+#[derive(Deserialize)]
+pub struct DeliverablesList {
+    #[serde(default)]
+    pub files: Vec<Deliverable>,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct FileChange {
+    pub path: String,
+    #[serde(default)]
+    pub after: String,
+    #[serde(default)]
+    pub before: Option<String>,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct FileRemoval {
+    pub path: String,
+    #[serde(default)]
+    pub before: Option<String>,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct FileWritten {
+    pub path: String,
+    #[serde(default)]
+    pub created: bool,
+    #[serde(default)]
+    pub added: Option<u64>,
+    #[serde(default)]
+    pub removed: Option<u64>,
+    #[serde(default)]
+    pub diff: Option<String>,
+}
+
 #[derive(Clone, Default, Deserialize)]
 pub struct BrowserState {
     #[serde(default)]
@@ -1164,7 +1220,17 @@ pub enum TurnEvent {
     #[serde(rename = "tool.start")]
     Tool { tool_call_id: String, name: String },
     #[serde(rename = "tool.complete")]
-    ToolDone { tool_call_id: String },
+    ToolDone {
+        tool_call_id: String,
+        #[serde(default)]
+        diff: Option<String>,
+        #[serde(default)]
+        file_change: Option<FileChange>,
+        #[serde(default)]
+        file_removed: Option<Vec<FileRemoval>>,
+        #[serde(default)]
+        file_written: Option<Vec<FileWritten>>,
+    },
     #[serde(rename = "message.complete")]
     Complete {
         turn_id: String,
@@ -1323,5 +1389,77 @@ mod browser_tests {
         .expect("read reply parses");
         assert_eq!(read.refs.expect("refs")[0].reference, "r1");
         assert_eq!(read.console.expect("console")[0].kind, "log");
+    }
+}
+
+#[cfg(test)]
+mod desk_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_tool_complete_file_changes() {
+        let event: TurnEvent = serde_json::from_value(json!({
+            "type": "tool.complete",
+            "payload": {
+                "tool_call_id": "call-1",
+                "result_preview": "wrote notes.md",
+                "truncated": false,
+                "ok": true,
+                "diff": "--- a/notes.md\n+++ b/notes.md\n",
+                "file_change": {
+                    "path": "/tmp/notes.md",
+                    "before": "old\n",
+                    "after": "new\n"
+                },
+                "file_written": [{
+                    "path": "/tmp/report.txt",
+                    "created": true,
+                    "size": 12,
+                    "lines": 2,
+                    "added": 2,
+                    "removed": 0,
+                    "diff": "@@ -0,0 +1,2 @@\n+one\n+two\n"
+                }]
+            }
+        }))
+        .expect("tool.complete parses");
+        match event {
+            TurnEvent::ToolDone {
+                file_change,
+                file_written,
+                diff,
+                ..
+            } => {
+                let change = file_change.expect("file change");
+                assert_eq!(change.path, "/tmp/notes.md");
+                assert_eq!(change.before.as_deref(), Some("old\n"));
+                assert_eq!(diff.as_deref(), Some("--- a/notes.md\n+++ b/notes.md\n"));
+                let written = file_written.expect("file written");
+                assert!(written[0].created);
+                assert_eq!(written[0].added, Some(2));
+            }
+            _ => panic!("expected a tool completion"),
+        }
+    }
+
+    #[test]
+    fn parses_a_deliverables_list() {
+        let reply: DeliverablesList = serde_json::from_value(json!({
+            "files": [{
+                "path": "/tmp/notes.md",
+                "name": "notes.md",
+                "title": "Desk notes",
+                "description": "",
+                "size": 42,
+                "media_type": "text/markdown",
+                "download_path": "/files/notes.md",
+                "created_at": "2026-12-14T06:00:00Z",
+                "missing": false
+            }]
+        }))
+        .expect("deliverables parse");
+        assert_eq!(reply.files[0].title.as_deref(), Some("Desk notes"));
+        assert!(!reply.files[0].missing);
     }
 }
