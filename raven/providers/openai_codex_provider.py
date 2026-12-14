@@ -62,9 +62,14 @@ def _convert_tool_choice(
 
 
 class OpenAICodexProvider(LLMProvider):
-    """Use Codex OAuth to call the Responses API."""
+    """Use Codex OAuth to call the Responses API.
+
+    It shares the Responses stream state but, unlike ``OpenAIResponsesProvider``,
+    neither stores nor replays reasoning items.
+    """
 
     api_protocol = "responses"
+    replays_responses_reasoning = False
     default_api_base = DEFAULT_CODEX_URL
 
     def __init__(self, default_model: str):

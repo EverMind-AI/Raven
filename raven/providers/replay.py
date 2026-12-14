@@ -22,7 +22,9 @@ has no place in an assistant turn it accepts. A Responses destination replays
 its own reasoning items, those tagged with the destination identity that minted
 them (provider name, normalized API base, gateway and wire model), and ignores
 the text beside them; the measurement charges the complete item fields that are
-serialized. Every other destination sends the text and drops the blocks.
+serialized. The Codex adapter speaks the same Responses wire but deliberately
+neither stores nor replays reasoning items, so it is not a Responses replay
+destination here. Every other destination sends the text and drops the blocks.
 """
 
 from __future__ import annotations
@@ -74,7 +76,15 @@ def reasoning_carrier(model: str, resolved_model: str | None = None) -> str:
 
 
 def is_responses_destination(provider: Any) -> bool:
-    """Whether ``provider`` sends the OpenAI Responses wire."""
+    """Whether ``provider`` replays the Responses reasoning items it mints.
+
+    ``OpenAICodexProvider`` also sends the Responses wire, but it deliberately
+    neither stores nor replays reasoning items, so it opts out and is not a
+    replay destination: classifying it as one would make window measurement
+    project items the Codex request never sends.
+    """
+    if getattr(provider, "replays_responses_reasoning", None) is not None:
+        return bool(provider.replays_responses_reasoning)
     return (
         getattr(provider, "api_protocol", None) == "responses"
         or normalize_provider_name(getattr(provider, "provider_name", None)) == "openai_codex"
@@ -137,8 +147,8 @@ def destination_for(provider: Any, model: str | None) -> ReplayDestination | Non
     but never sent follows the row's own shape. The provider may name a wire id
     its model string does not (a gateway prefix), and that is the spelling the
     sender itself resolves, so it is asked before the family is decided. A
-    Responses destination is identified by the provider's wire and projects
-    through the destination identity that minted its items.
+    Responses destination is identified by ``is_responses_destination`` and
+    projects through the destination identity that minted its items.
     """
     if provider is None and not model:
         return None

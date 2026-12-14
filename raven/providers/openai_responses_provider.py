@@ -59,6 +59,7 @@ class OpenAIResponsesProvider(LLMProvider):
     """Call an OpenAI-compatible Responses endpoint and consume its SSE body."""
 
     api_protocol = "responses"
+    replays_responses_reasoning = True
     default_api_base = _DEFAULT_BASE
 
     def __init__(

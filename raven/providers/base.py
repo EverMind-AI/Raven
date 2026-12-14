@@ -988,6 +988,10 @@ class LLMProvider(_LLMProviderPaper):
 
         return last_response  # type: ignore[return-value]  # loop always returns on the last attempt
 
+    def reasoning_destination(self, model: str | None = None) -> "LLMProvider | None":
+        """The concrete adapter whose wire carries this request's reasoning."""
+        return self
+
     def request_generation(
         self,
         *,

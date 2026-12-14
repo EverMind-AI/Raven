@@ -1019,6 +1019,27 @@ def test_convert_messages_leaves_anthropic_thinking_blocks_out():
     assert [item.get("type") for item in items] == [None, "message"]
 
 
+def test_codex_is_not_a_responses_replay_destination():
+    from raven.agent.window.parts import REASONING, measure_parts
+    from raven.providers.replay import (
+        TEXT,
+        destination_for,
+        is_responses_destination,
+        responses_destination_identity,
+    )
+
+    provider = OpenAICodexProvider(default_model="openai-codex/gpt-5")
+    model = provider.get_default_model()
+    destination = destination_for(provider, model)
+
+    assert provider.api_protocol == "responses"
+    assert not is_responses_destination(provider)
+    assert destination is not None and destination.carrier == TEXT
+    item = {**_reasoning_item(), "_raven_provider": responses_destination_identity(provider, model)}
+    messages = [{"role": "assistant", "content": "42", "thinking_blocks": [item]}]
+    assert measure_parts(messages, provider=provider, model=model)[REASONING] == 0
+
+
 @pytest.fixture
 def impostor(tmp_path, monkeypatch):
     """An HTTPS endpoint whose certificate no trust store vouches for.

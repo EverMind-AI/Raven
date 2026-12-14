@@ -181,13 +181,17 @@ class _ResponsesStreamState:
     def reasoning_result(self) -> tuple[str, list[dict[str, Any]]]:
         """The thought the request carried, as text and as the items to replay.
 
-        A delta is the thought as it arrived; an item's own text is the fallback
-        for a route that only sends the finished object. Raw reasoning wins over
-        a summary whichever order they arrive in, and they are never
-        concatenated: the summary is held until the stream closes without raw
-        reasoning and discarded when raw reasoning appears.
+        A delta is the thought as it arrived; raw text in a finished item is the
+        fallback for a route that only sends the object, ahead of any summary.
+        Raw reasoning wins over a summary whichever order they arrive in, and
+        they are never concatenated: the summary is held until the stream closes
+        without raw reasoning and discarded when raw reasoning appears.
         """
-        text = self.reasoning_text or self.reasoning_summary
+        text = self.reasoning_text
+        if not text:
+            text = "".join(block for item in self.reasoning_items for block in _raw_reasoning_blocks(item))
+        if not text:
+            text = self.reasoning_summary
         if not text:
             text = _item_reasoning_text(self.reasoning_items)
         return text, self.reasoning_items
@@ -201,6 +205,8 @@ class _ResponsesStreamState:
 
     def _remember_reasoning(self, item: dict[str, Any], output_index: Any = None, *, done: bool = False) -> None:
         """Keep one reasoning item, the finished form replacing the opening one."""
+        if _raw_reasoning_blocks(item):
+            self._raw_reasoning = True
         item_id = item.get("id")
         index: int | None = None
         if item_id:
@@ -227,15 +233,20 @@ class _ResponsesStreamState:
             self._reasoning_output_slots[output_index] = index
 
 
+def _raw_reasoning_blocks(item: dict[str, Any]) -> list[str]:
+    """The non-empty raw ``reasoning_text`` blocks inside one reasoning item."""
+    return [
+        block["text"]
+        for block in item.get("content") or []
+        if isinstance(block, dict) and block.get("type") == "reasoning_text" and block.get("text")
+    ]
+
+
 def _item_reasoning_text(items: list[dict[str, Any]]) -> str:
     """The text inside the finished reasoning items, for a route that sent no deltas."""
     parts: list[str] = []
     for item in items:
-        written = [
-            block["text"]
-            for block in item.get("content") or []
-            if isinstance(block, dict) and block.get("type") == "reasoning_text" and block.get("text")
-        ]
+        written = _raw_reasoning_blocks(item)
         if not written:
             written = [
                 block["text"]

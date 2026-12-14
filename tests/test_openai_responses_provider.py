@@ -390,6 +390,36 @@ async def test_reasoning_raw_before_summary_is_never_concatenated(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_reasoning_summary_before_raw_item_is_never_concatenated(monkeypatch):
+    item = {
+        "type": "reasoning",
+        "id": "rs_1",
+        "status": "completed",
+        "content": [{"type": "reasoning_text", "text": "raw"}],
+        "summary": [],
+        "encrypted_content": "enc-1",
+    }
+    events = [
+        {"type": "response.reasoning_summary_text.delta", "delta": "summ"},
+        {"type": "response.output_item.done", "output_index": 0, "item": item},
+        {"type": "response.completed", "response": {"status": "completed"}},
+    ]
+    monkeypatch.setattr(mod.httpx, "AsyncClient", _client_for(events))
+    provider = mod.OpenAIResponsesProvider(
+        api_key="k", default_model="deepseek/deepseek-flash", provider_name="deepseek"
+    )
+
+    response = await provider.chat(messages=[{"role": "user", "content": "hi"}])
+    deltas = [d async for d in provider.chat_stream(messages=[{"role": "user", "content": "hi"}])]
+
+    assert response.reasoning_content == "raw"
+    assert [d.reasoning_content for d in deltas if d.reasoning_content] == ["raw"]
+    origin = responses_destination_identity(provider, "deepseek/deepseek-flash")
+    assert response.thinking_blocks == [{**item, "_raven_provider": origin}]
+    assert deltas[-1].thinking_blocks == [{**item, "_raven_provider": origin}]
+
+
+@pytest.mark.asyncio
 async def test_reasoning_items_without_ids_are_all_kept(monkeypatch):
     first = {
         "type": "reasoning",
