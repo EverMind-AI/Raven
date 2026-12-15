@@ -295,7 +295,7 @@ def _sanitize_query_param(value: str) -> tuple[str, bool] | None:
             return None
         if sanitized == decoded:
             return value, False
-        return quote(sanitized, safe=""), True
+        return quote(sanitized, safe="", errors="replace"), True
     if decoded.startswith("//"):
         sanitized = _sanitize_url(f"https:{decoded}")
         if not sanitized:
@@ -303,7 +303,7 @@ def _sanitize_query_param(value: str) -> tuple[str, bool] | None:
         sanitized = sanitized.removeprefix("https:")
         if sanitized == decoded:
             return value, False
-        return quote(sanitized, safe=""), True
+        return quote(sanitized, safe="", errors="replace"), True
     if "://" in decoded:
         return None
     authority = decoded.split("/", 1)[0]
@@ -315,10 +315,10 @@ def _sanitize_query_param(value: str) -> tuple[str, bool] | None:
 def _redact_component(part: str) -> str:
     """Redact a query or fragment component, keeping its raw spelling when clean."""
     decoded = unquote(part)
-    redacted = redact(decoded)
+    redacted = redact(_BEARER_VALUE_RE.sub(f"Bearer {REPLACEMENT}", decoded))
     if redacted == decoded:
         return part
-    return quote(redacted, safe="/:@!$'()*+,;-._~[]")
+    return quote(redacted, safe="/:@!$'()*+,;-._~[]", errors="replace")
 
 
 def _sanitize_query_string(query: str) -> str:
@@ -332,6 +332,8 @@ def _sanitize_query_string(query: str) -> str:
         if _is_sensitive_param(raw_key, raw_value if sep else ""):
             continue
         if not sep:
+            if _is_sensitive_param(part, ""):
+                continue
             kept.append(_redact_component(part))
             continue
         sanitized = _sanitize_query_param(raw_value)
@@ -351,48 +353,38 @@ def _sanitize_query_string(query: str) -> str:
 def _sanitize_fragment(fragment: str) -> str:
     if not fragment:
         return ""
-    if _BEARER_VALUE_RE.search(unquote(fragment)):
-        return ""
-    kept: list[str] = []
-    for part in fragment.split("&"):
-        if not part:
-            continue
-        raw_key, sep, raw_value = part.partition("=")
-        if _is_sensitive_param(raw_key, raw_value if sep else ""):
-            return ""
-        if not sep:
-            kept.append(_redact_component(part))
-            continue
-        sanitized = _sanitize_query_param(raw_value)
-        if sanitized is None:
-            return ""
-        new_key = _redact_component(raw_key)
-        new_value, changed = sanitized
-        if changed:
-            kept.append(f"{new_key}={new_value}")
-        elif new_key != raw_key:
-            kept.append(f"{new_key}={raw_value}")
-        else:
-            kept.append(part)
-    return "&".join(kept)
+    route, mark, query = fragment.partition("?")
+    if mark and "=" not in route:
+        cleaned_route = _redact_component(route)
+        cleaned_query = _sanitize_query_string(query)
+        return f"{cleaned_route}?{cleaned_query}" if cleaned_query else cleaned_route
+    return _sanitize_query_string(fragment)
 
 
 def _redact_path(path: str) -> str:
     """Redact URL path secrets without re-encoding a path that carries none."""
+    redacted = redact(path)
+    if redacted != path:
+        decoded = unquote(redacted)
+        redacted_decoded = redact(decoded)
+        if redacted_decoded != decoded:
+            return quote(redacted_decoded, safe="/:@!$'()*+,;-._~[]", errors="replace")
+        return redacted
     decoded = unquote(path)
-    redacted = redact(decoded)
-    if redacted == decoded:
+    redacted_decoded = redact(decoded)
+    if redacted_decoded == decoded:
         return path
-    return quote(redacted, safe="/:@!$'()*+,;-._~[]")
+    return quote(redacted_decoded, safe="/:@!$'()*+,;-._~[]", errors="replace")
 
 
 def _sanitize_url(raw: str) -> str:
+    raw = raw.encode("utf-8", "replace").decode("utf-8")
     while raw.endswith("]") and raw.count("]") > raw.count("["):
         raw = raw[:-1]
     try:
         parts = urlsplit(raw)
         port = parts.port
-    except ValueError:
+    except (ValueError, UnicodeError):
         return ""
     if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
         return ""
@@ -407,6 +399,7 @@ def _sanitize_url(raw: str) -> str:
 
 
 def _sanitize_query(text: str) -> str:
+    text = text.encode("utf-8", "replace").decode("utf-8")
     cleaned = _URL_RE.sub(lambda m: _sanitize_url(m.group(0).rstrip(_TRAIL)), text)
     cleaned = _BEARER_VALUE_RE.sub(f"Bearer {REPLACEMENT}", cleaned)
     return redact(cleaned)
