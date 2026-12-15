@@ -985,7 +985,11 @@ fn composer(state: &State) -> El {
     if state.connection == Connection::Online {
         editor = editor
             .on_edit(|s: &mut State| &mut s.composer)
-            .on_submit(|s: &mut State, _| s.send());
+            .on_input_change(|s: &mut State, _| s.composer_changed())
+            .on_submit(|s: &mut State, _| s.send())
+            .on_input_key(
+                |s: &mut State, event: &rune::KeyEvent, _tx: &mut rune::Tx| s.composer_key(event),
+            );
     } else {
         editor = editor.disabled(true);
     }

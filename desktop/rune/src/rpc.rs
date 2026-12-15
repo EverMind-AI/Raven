@@ -11,10 +11,10 @@ use crate::protocol::{
     BugReportStatus, Cancelled, ChannelsConfigure, ChannelsStatus, ConfigGet, ConfigSet,
     CronDeleted, CronEnabled, CronList, CronRun, DagGet, DagRunList, DeliverablesList,
     ExtAgentRows, FsList, FsRead, FsUpload, ImportRun, ImportScan, ImportStatus, ImportStop,
-    KnowledgeBases, KnowledgeDocuments, KnowledgeSearch, KnowledgeStatus, MemoryList, MemoryStats,
-    ModelCheckKey, ModelDisconnect, ModelOptions, ModelSaveKey, Push, Sent, Session,
-    SessionCleared, SessionCompressed, SessionDelete, SessionExport, SessionList, SessionOpen,
-    SessionSearch, SessionTitle, SettingsSet, SettingsUsage, SetupStatus, SkillList,
+    InputHistoryList, KnowledgeBases, KnowledgeDocuments, KnowledgeSearch, KnowledgeStatus,
+    MemoryList, MemoryStats, ModelCheckKey, ModelDisconnect, ModelOptions, ModelSaveKey, Push,
+    Sent, Session, SessionCleared, SessionCompressed, SessionDelete, SessionExport, SessionList,
+    SessionOpen, SessionSearch, SessionTitle, SettingsSet, SettingsUsage, SetupStatus, SkillList,
     SubagentContext, SubagentList, Subscription, SystemVersion, TaskBoards, TrajectoryDetail,
     TrajectoryExportJob, TrajectoryExportStatus, TrajectoryList, TrajectoryState, TrajectoryTurns,
 };
@@ -1618,6 +1618,30 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             }
             Action::AttachmentRejected { name, message } => {
                 (self.notify)(Update::AttachmentFailed { name, message });
+            }
+            Action::LoadHistory => {
+                match self
+                    .rpc
+                    .call::<InputHistoryList>("input.history.list", json!({"limit": 1000}))
+                    .await
+                {
+                    Ok(reply) => (self.notify)(Update::History(reply.entries)),
+                    Err(Failure::Rejected { .. }) => {
+                        (self.notify)(Update::History(Vec::new()));
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            Action::AppendHistory { text } => {
+                match self
+                    .rpc
+                    .call::<Value>("input.history.append", json!({"text": text}))
+                    .await
+                {
+                    Ok(_) => {}
+                    Err(Failure::Rejected { .. }) => {}
+                    Err(error) => return Err(error),
+                }
             }
             _ => (self.notify)(Update::Failed(
                 "The action belongs to a different session.".into(),

@@ -127,6 +127,12 @@ pub struct ModelOptions {
 }
 
 #[derive(Deserialize)]
+pub struct InputHistoryList {
+    #[serde(default)]
+    pub entries: Vec<String>,
+}
+
+#[derive(Deserialize)]
 pub struct FsUpload {
     pub path: String,
     #[serde(default)]
