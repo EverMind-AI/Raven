@@ -10,6 +10,7 @@ use rune_kit::{Kit, Markdown};
 
 use crate::app::{
     Action, Connection, DeskChange, DeskPane, DeskPaneKind, Role, SettingsTab, State, Theme,
+    split_attachments,
 };
 use crate::protocol::{
     Approval, BrowserRef, BrowserTab, BugReportItem, ChannelRow, ClarifyRequest, ConfirmRequest,
@@ -477,11 +478,7 @@ fn message(state: &State, position: usize) -> El {
                             .radius(11.0)
                             .fill(color(PANEL))
                             .border_sides([1.0; 4], color(RULE))
-                            .child(
-                                label(&entry.text, 14.0, 450.0, TEXT)
-                                    .wrap_anywhere()
-                                    .selectable(true),
-                            ),
+                            .child(user_content(&entry.text)),
                     )
             } else {
                 let mut kit = Kit::neutral(!light_mode());
@@ -830,6 +827,45 @@ fn credential_card(state: &State, request: &CredentialRequest) -> El {
     card
 }
 
+fn user_content(value: &str) -> El {
+    let (body, attachments) = split_attachments(value);
+    let mut content = col().w_full().gap(6.0);
+    if !body.trim().is_empty() {
+        content = content.child(
+            label(body.trim(), 14.0, 450.0, TEXT)
+                .wrap_anywhere()
+                .selectable(true),
+        );
+    }
+    for path in attachments {
+        let name = path
+            .rsplit(|ch| ch == '/' || ch == '\\')
+            .next()
+            .filter(|name| !name.is_empty())
+            .unwrap_or(&path)
+            .to_owned();
+        content = content.child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(6.0)
+                .px(8.0)
+                .py(4.0)
+                .radius(6.0)
+                .fill(color(WASH))
+                .border_sides([1.0; 4], color(RULE))
+                .child(label(name, 12.0, 600.0, TEXT).shrink().truncate())
+                .child(
+                    label(path.as_str(), 10.5, 450.0, MUTED)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate(),
+                ),
+        );
+    }
+    content
+}
+
 fn composer_slash_rows(text: &str) -> Vec<(&'static str, &'static str)> {
     let trimmed = text.trim_start();
     if !trimmed.starts_with('/')
@@ -963,6 +999,10 @@ fn composer(state: &State) -> El {
         "Turn in progress".into()
     } else if state.sending {
         "Sending message".into()
+    } else if state.attachments.len() == 1 {
+        "1 attachment staged".into()
+    } else if state.attachments.len() > 1 {
+        format!("{} attachments staged", state.attachments.len())
     } else {
         "Return to send".into()
     };
@@ -1010,6 +1050,107 @@ fn composer(state: &State) -> El {
         }
         panel = panel.child(list);
     }
+    if state.attach_open {
+        let mut path_input = text_input(&state.attach_input, TextStyle::new(13.0, 450.0).lh(19.0))
+            .key("attach-path")
+            .label("Attachment path")
+            .w_full()
+            .h(34.0)
+            .px(9.0)
+            .color(color(TEXT))
+            .placeholder("File path on the gateway host", color(MUTED))
+            .on_edit(|s: &mut State| &mut s.attach_input)
+            .on_submit(|s: &mut State, _| s.add_attachment());
+        if state.connection != Connection::Online {
+            path_input = path_input.disabled(true);
+        }
+        panel = panel.child(
+            col()
+                .w_full()
+                .gap(4.0)
+                .child(label("Attach a file", 12.0, 600.0, MUTED))
+                .child(
+                    col()
+                        .w_full()
+                        .radius(6.0)
+                        .fill(color(BASE))
+                        .border_sides([1.0; 4], color(RULE))
+                        .child(path_input),
+                )
+                .child(
+                    label(
+                        "Enter an absolute path or one relative to the workspace. The file must exist on the gateway host.",
+                        11.0,
+                        450.0,
+                        MUTED,
+                    )
+                    .wrap_anywhere(),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .justify_end()
+                        .gap(6.0)
+                        .child(button(
+                            "attach-cancel",
+                            "Cancel",
+                            false,
+                            true,
+                            State::cancel_attach,
+                        ))
+                        .child(button(
+                            "attach-add",
+                            "Add",
+                            true,
+                            true,
+                            State::add_attachment,
+                        )),
+                ),
+        );
+    }
+    if let Some(status) = &state.attach_status {
+        panel = panel.child(label(status.as_str(), 12.0, 500.0, ERROR).wrap_anywhere());
+    }
+    if !state.attachments.is_empty() {
+        let mut tray = col()
+            .w_full()
+            .gap(3.0)
+            .max_h(110.0)
+            .scroll(ScrollSpec::default());
+        for (index, attachment) in state.attachments.iter().enumerate() {
+            let remove_index = index;
+            tray = tray.child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .gap(6.0)
+                    .px(6.0)
+                    .py(3.0)
+                    .radius(5.0)
+                    .fill(color(BASE))
+                    .border_sides([1.0; 4], color(RULE))
+                    .child(
+                        label(attachment.name.as_str(), 12.0, 600.0, TEXT)
+                            .shrink()
+                            .truncate(),
+                    )
+                    .child(
+                        label(attachment.path.as_str(), 10.5, 450.0, MUTED)
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .truncate(),
+                    )
+                    .child(button(
+                        &format!("attach-remove-{index}"),
+                        "Remove",
+                        false,
+                        true,
+                        move |s: &mut State| s.remove_attachment(remove_index),
+                    )),
+            );
+        }
+        panel = panel.child(tray);
+    }
     panel = panel
         .child(
             col()
@@ -1026,7 +1167,21 @@ fn composer(state: &State) -> El {
                 .justify_between()
                 .px(3.0)
                 .gap(10.0)
-                .child(label(note, 12.0, 500.0, MUTED).shrink().truncate())
+                .child(
+                    row()
+                        .center_y()
+                        .gap(8.0)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .child(button(
+                            "attach-toggle",
+                            "Attach",
+                            false,
+                            true,
+                            State::toggle_attach,
+                        ))
+                        .child(label(note, 12.0, 500.0, MUTED).shrink().truncate()),
+                )
                 .child(primary),
         );
     footer.child(panel)
