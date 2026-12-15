@@ -360,6 +360,14 @@ pub enum Action {
     Send {
         session: String,
         text: String,
+        inject: bool,
+    },
+    SlashClear {
+        session: String,
+    },
+    SlashCompress {
+        session: String,
+        focus: Option<String>,
     },
     Stop {
         session: String,
@@ -541,7 +549,22 @@ pub enum Update {
     Sent {
         text: String,
         turn: String,
+        injected: bool,
     },
+    Cleared {
+        session: String,
+    },
+    Compressed {
+        session: String,
+        removed: u64,
+        before_tokens: u64,
+        after_tokens: u64,
+        noop: bool,
+        headline: String,
+        note: Option<String>,
+    },
+    Transcript(Vec<StoredMessage>),
+    ComposerStatus(String),
     Event(TurnEvent),
     Approval(Approval),
     ApprovalClosed(String),
@@ -612,6 +635,9 @@ pub struct State {
     pub live: Option<usize>,
     pub revision: u64,
     pub composer: TextEdit,
+    pub composer_status: Option<String>,
+    pub composer_confirm_clear: bool,
+    pub slash_busy: bool,
     pub approvals: BTreeMap<String, Approval>,
     pub answering: Option<String>,
     pub clarify: Option<ClarifyRequest>,
@@ -809,6 +835,9 @@ impl Default for State {
             live: None,
             revision: 0,
             composer: TextEdit::new(""),
+            composer_status: None,
+            composer_confirm_clear: false,
+            slash_busy: false,
             approvals: BTreeMap::new(),
             answering: None,
             clarify: None,
@@ -1010,6 +1039,15 @@ impl State {
         self.can_switch()
             && self.selected.is_some()
             && !self.running
+            && !self.sending
+            && !self.composer.text.trim().is_empty()
+    }
+
+    pub fn can_inject(&self) -> bool {
+        self.can_switch()
+            && self.selected.is_some()
+            && self.running
+            && !self.sending
             && !self.composer.text.trim().is_empty()
     }
 
@@ -1034,14 +1072,90 @@ impl State {
     }
 
     pub fn send(&mut self) {
-        if self.can_send()
-            && let Some(session) = &self.selected
-        {
+        let text = self.composer.text.trim().to_owned();
+        if text.is_empty() || self.sending || !self.can_switch() || self.selected.is_none() {
+            return;
+        }
+        if text.starts_with('/') {
+            self.run_slash(&text);
+            return;
+        }
+        let Some(session) = self.selected.as_ref().map(|entry| entry.id.clone()) else {
+            return;
+        };
+        self.composer_status = None;
+        if self.running {
             self.sending = self.dispatch(Action::Send {
-                session: session.id.clone(),
-                text: self.composer.text.trim().to_owned(),
+                session,
+                text,
+                inject: true,
+            });
+        } else if self.can_send() {
+            self.sending = self.dispatch(Action::Send {
+                session,
+                text,
+                inject: false,
             });
         }
+    }
+
+    pub fn run_slash(&mut self, command: &str) {
+        let trimmed = command.trim();
+        let (name, rest) = match trimmed.split_once(char::is_whitespace) {
+            Some((name, rest)) => (name, rest.trim()),
+            None => (trimmed, ""),
+        };
+        match name {
+            "/clear" => {
+                if self.running {
+                    self.composer_status = Some("Stop the running turn before clearing.".into());
+                    return;
+                }
+                self.composer_confirm_clear = true;
+                self.composer_status =
+                    Some("Clear this conversation? Messages are wiped; the session stays.".into());
+            }
+            "/compress" => {
+                let Some(session) = self.selected.as_ref().map(|entry| entry.id.clone()) else {
+                    return;
+                };
+                if self.slash_busy {
+                    return;
+                }
+                self.composer = TextEdit::new("");
+                self.composer_status = Some("Compressing the conversation...".into());
+                self.slash_busy = self.dispatch(Action::SlashCompress {
+                    session,
+                    focus: if rest.is_empty() {
+                        None
+                    } else {
+                        Some(rest.to_owned())
+                    },
+                });
+            }
+            _ => {
+                self.composer_status =
+                    Some(format!("Unknown command {name}. Try /compress or /clear."));
+            }
+        }
+    }
+
+    pub fn confirm_clear(&mut self) {
+        let Some(session) = self.selected.as_ref().map(|entry| entry.id.clone()) else {
+            return;
+        };
+        if self.slash_busy {
+            return;
+        }
+        self.composer_confirm_clear = false;
+        self.composer = TextEdit::new("");
+        self.composer_status = Some("Clearing the conversation...".into());
+        self.slash_busy = self.dispatch(Action::SlashClear { session });
+    }
+
+    pub fn cancel_clear(&mut self) {
+        self.composer_confirm_clear = false;
+        self.composer_status = None;
     }
 
     pub fn stop(&mut self) {
@@ -3046,6 +3160,7 @@ impl State {
                 self.desk_busy = false;
                 self.onboard_busy = false;
                 self.export_busy = false;
+                self.slash_busy = false;
                 self.ask_busy = false;
                 self.error = Some(message);
             }
@@ -3560,6 +3675,9 @@ impl State {
                     self.desk_deliverables = None;
                     self.desk_busy = false;
                     self.desk_status = None;
+                    self.composer_status = None;
+                    self.composer_confirm_clear = false;
+                    self.slash_busy = false;
                     self.clarify = None;
                     self.clarify_answer = TextEdit::new("");
                     self.clarify_selected.clear();
@@ -3604,13 +3722,88 @@ impl State {
                     tx.focus("composer", false);
                 }
             }
-            Update::Sent { text, turn } => {
+            Update::Sent {
+                text,
+                turn,
+                injected,
+            } => {
                 if self.composer.text.trim() == text {
                     self.composer = TextEdit::new("");
                 }
                 self.sending = false;
-                self.begin_turn(turn);
+                if !injected {
+                    self.begin_turn(turn);
+                }
                 tx.scroll_to_bottom_instant("conversation");
+            }
+            Update::Cleared { session } => {
+                if self
+                    .selected
+                    .as_ref()
+                    .is_some_and(|entry| entry.id == session)
+                {
+                    self.entries.clear();
+                    self.approvals.clear();
+                    self.live = None;
+                    self.revision += 1;
+                    self.composer_status = Some("Conversation cleared.".into());
+                }
+                self.slash_busy = false;
+            }
+            Update::Compressed {
+                session,
+                removed,
+                before_tokens,
+                after_tokens,
+                noop,
+                headline,
+                note,
+            } => {
+                if self
+                    .selected
+                    .as_ref()
+                    .is_some_and(|entry| entry.id == session)
+                {
+                    let message = if noop || removed == 0 {
+                        note.filter(|note| !note.is_empty())
+                            .or_else(|| (!headline.is_empty()).then_some(headline))
+                            .unwrap_or_else(|| "Nothing to compact.".into())
+                    } else {
+                        let mut message = format!(
+                            "Compressed {removed} messages: {before_tokens} -> {after_tokens} tokens."
+                        );
+                        if !headline.is_empty() {
+                            message.push(' ');
+                            message.push_str(&headline);
+                        }
+                        message
+                    };
+                    self.composer_status = Some(message);
+                }
+                self.slash_busy = false;
+            }
+            Update::Transcript(messages) => {
+                self.entries.clear();
+                self.approvals.clear();
+                self.live = None;
+                self.revision += 1;
+                for message in messages {
+                    let role = match message.role.as_str() {
+                        "user" => Role::User,
+                        "assistant" => Role::Raven,
+                        _ => continue,
+                    };
+                    if let Some(body) = message.text
+                        && !body.trim().is_empty()
+                    {
+                        self.add(role, body);
+                    }
+                }
+                tx.scroll_to_bottom_instant("conversation");
+            }
+            Update::ComposerStatus(message) => {
+                self.composer_status = Some(message);
+                self.slash_busy = false;
             }
             Update::Event(event) => self.event(event),
             Update::Approval(approval) => {
@@ -3748,6 +3941,18 @@ impl State {
                             .collect();
                     }
                     self.update_session_row();
+                    let already_shown = self
+                        .entries
+                        .last()
+                        .is_some_and(|entry| entry.role == Role::User && entry.text == content);
+                    if !already_shown {
+                        self.add(Role::User, content);
+                    }
+                }
+            }
+            TurnEvent::Injected { content, .. } => {
+                if !content.is_empty() {
+                    self.live = None;
                     self.add(Role::User, content);
                 }
             }
