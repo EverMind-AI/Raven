@@ -105,7 +105,7 @@ function Pane({ pane, onGrab, refPane }: PaneProps): JSX.Element {
           className="pane-fullscreen"
           onClick={() => desk.toggleSolo(pane.id)}
           aria-label={t(full ? 'gui.ws.restore_panel' : 'gui.ws.expand_panel')}
-          title={t(full ? 'gui.ws.restore_panel' : 'gui.ws.expand_panel')}
+          data-tip={t(full ? 'gui.ws.restore_panel' : 'gui.ws.expand_panel')}
         >
           <FullscreenIcon active={full} />
         </button>

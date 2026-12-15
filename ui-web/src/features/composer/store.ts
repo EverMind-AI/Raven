@@ -418,8 +418,7 @@ export function dockLift(): void {
      lifts nothing. Measured as it is below, its zero box would read as a dock
      the height of the whole column, and the transcript would fade out under it. */
   if (!dock.getClientRects().length) {
-    publish(chat, '--lift', 0)
-    publish(chat, '--lift-rest', 0)
+    publishLift(chat, 0, 0)
     return
   }
   /* Measured against what the reader SEES, not the dock's box: the dock carries
@@ -454,8 +453,16 @@ export function dockLift(): void {
   const grown = ta ? Math.max(0, ta.getBoundingClientRect().height - fieldFloor(ta)) : 0
   /* Both published after every read: a write to .chat between two reads would
      lay the page out a second time. */
-  publish(chat, '--lift', Math.round(lift))
-  publish(chat, '--lift-rest', Math.round(lift - grown))
+  publishLift(chat, Math.round(lift), Math.round(lift - grown))
+}
+
+/* The same two numbers on the root: the toasts host stands at the body,
+   outside .chat, and could not inherit the column's own variables. */
+function publishLift(chat: HTMLElement, lift: number, rest: number): void {
+  publish(chat, '--lift', lift)
+  publish(chat, '--lift-rest', rest)
+  publish(document.documentElement, '--lift', lift)
+  publish(document.documentElement, '--lift-rest', rest)
 }
 
 /* ── the quick-jump pills ─────────────────────────────────────────────── */

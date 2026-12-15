@@ -22,6 +22,7 @@ import { createPortal } from 'react-dom'
 import { Icon } from '../../components/Icon'
 import { t } from '../../i18n/t'
 import { mdDocument } from '../../lib/prose'
+import { overlayRoom } from '../../state/room'
 
 import type { JSX, MouseEvent } from 'react'
 
@@ -50,6 +51,20 @@ export function MarkdownDocument({ text, menuSlot }: {
   const article = useRef<HTMLElement>(null)
   const compact = useRef<HTMLDetailsElement>(null)
   const [active, setActive] = useState('')
+
+  /* Near the bottom of the window the outline list opens upward instead of
+     downward; the list is measured against the room the page leaves. */
+  const flipPop = (details: HTMLDetailsElement): void => {
+    const pop = details.querySelector<HTMLElement>('.workspace-md-pop')
+    if (!pop) return
+    if (!details.open) { delete pop.dataset.flip; return }
+    const r = details.getBoundingClientRect()
+    const room = overlayRoom(r)
+    const height = pop.offsetHeight
+    const below = r.bottom + 6
+    const above = r.top - 6 - height
+    pop.dataset.flip = below + height > room.bottom && above >= room.top ? 'above' : ''
+  }
   const [wide, setWide] = useState(false)
   const [tight, setTight] = useState(false)
 
@@ -165,7 +180,7 @@ export function MarkdownDocument({ text, menuSlot }: {
       />
       {menuSlot && !wide && doc.headings.length > 0
         ? createPortal(
-          <details className="workspace-md-menu" ref={compact} data-tight={tight ? '1' : undefined}>
+          <details className="workspace-md-menu" ref={compact} data-tight={tight ? '1' : undefined} onToggle={(event) => flipPop(event.currentTarget)}>
             <summary>
               <Icon icon={LeftToRightListBulletIcon} size={15} />
               <span>{outline}</span>

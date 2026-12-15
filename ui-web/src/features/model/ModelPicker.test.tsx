@@ -666,7 +666,7 @@ describe('the tier row', () => {
     /* One explanation, behind the question mark, through the page's tooltip;
        the rungs and the row itself carry none. */
     expect(seg().map((b) => b.title)).toEqual(['', '', ''])
-    expect(document.querySelector('.mpick .model-tier')!.getAttribute('title')).toBeNull()
+    expect(document.querySelector('.mpick .model-tier')!.getAttribute('data-tip')).toBeNull()
     const help = document.querySelector('.mpick .model-tier-help')!
     expect(help.getAttribute('data-tip')).toBe('gui.tier.scope')
     /* A sentence, so the pill wraps it rather than running one line across the window. */
@@ -707,7 +707,7 @@ describe('the names', () => {
     openIt()
     const [named, bare] = rows('models')
     expect(named!.querySelector('.nm')!.textContent).toBe('Claude Opus 5')
-    expect(named!.getAttribute('title')).toBe('claude-opus-5')
+    expect(named!.getAttribute('data-tip')).toBe('claude-opus-5')
     expect(bare!.querySelector('.nm')!.textContent).toBe('claude-sonnet-5')
   })
 

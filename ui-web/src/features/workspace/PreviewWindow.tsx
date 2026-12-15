@@ -36,7 +36,7 @@ export function PreviewWindow({ path }: { path: string }): JSX.Element {
   return (
     <div className="workspace-preview">
       <header className="workspace-preview-head">
-        <span className="workspace-preview-name" title={file.path}>{name}</span>
+        <span className="workspace-preview-name" data-tip={file.path}>{name}</span>
         <span className="workspace-preview-kind">{t('gui.ws.file_kind', { k: file.kind })}</span>
         <span className="fsp" />
         <span className="workspace-md-slot" ref={setMenuSlot} />
@@ -54,7 +54,7 @@ export function PreviewWindow({ path }: { path: string }): JSX.Element {
           className="ghost-ic"
           href={fileURL(file.path)}
           download={name}
-          title={t('gui.arts.download')}
+          data-tip={t('gui.arts.download')}
           aria-label={t('gui.arts.download')}
         >
           <Icon icon={Download04Icon} size={15} />
@@ -62,7 +62,7 @@ export function PreviewWindow({ path }: { path: string }): JSX.Element {
         <button
           type="button"
           className="ghost-ic"
-          title={t('gui.close')}
+          data-tip={t('gui.close')}
           aria-label={t('gui.close')}
           onClick={() => window.close()}
         >

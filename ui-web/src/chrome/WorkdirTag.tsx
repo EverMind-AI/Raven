@@ -32,7 +32,7 @@ export function WorkdirTag(): JSX.Element {
       className={on && !p.set ? 'chrome-wd-tag chrome-wd-default' : 'chrome-wd-tag'}
       id="wdTag"
       hidden={!on}
-      title={on ? p.title : undefined}
+      data-tip={on ? p.title : undefined}
       aria-label={on ? `${t('gui.wd.title')}: ${p.label}` : undefined}
     >
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">

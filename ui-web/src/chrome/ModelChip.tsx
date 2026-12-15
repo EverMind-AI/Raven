@@ -77,7 +77,7 @@ export function ModelChip(): JSX.Element {
       ref={me}
       className="chip model"
       id="modelChip"
-      title={status === 'error' ? t('gui.model.retry_load') : current}
+      data-tip={status === 'error' ? t('gui.model.retry_load') : current}
       disabled={status === 'loading'}
       aria-busy={status === 'loading'}
       aria-haspopup="true"

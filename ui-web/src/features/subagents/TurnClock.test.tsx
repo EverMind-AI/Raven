@@ -73,7 +73,7 @@ describe('the turn clock on an instance pane', () => {
     vi.useFakeTimers()
     vi.setSystemTime(1_700_000_090_000)
     render(<TurnClock row={row({ turnStartedAtMs: 1_700_000_000_000 })} />)
-    expect(document.querySelector('.pane-turnms')?.getAttribute('title'))
+    expect(document.querySelector('.pane-turnms')?.getAttribute('data-tip'))
       .toBe('gui.ws.instance_turn_elapsed {"d":"1m 30s"}')
   })
 })

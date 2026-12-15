@@ -35,13 +35,13 @@ exports[`memory island > keeps its rendered shape 1`] = `
         div.two-pane-row
           button.two-pane-hit
             span.two-pane-txt
-              span.nm
+              span.nm[data-tip=shipped the island]
               span.ds
             span.two-pane-when
         div.two-pane-row
           button.two-pane-hit
             span.two-pane-txt
-              span.nm
+              span.nm[data-tip=fixed the flake]
               span.ds
             span.two-pane-when
       div.memnote
