@@ -402,11 +402,12 @@ class AgentHook(ABC):
 #: ``context_window_tokens`` on the iteration context, ``HookDecision.notes``
 #: chained by the composite, and the observers stamp moved to persist time,
 #: after the send fire; 4: ``after_send`` fires on a silent turn too;
-#: 5: the iteration context carries the configured minimum reply headroom). The
+#: 5: the iteration context carries the configured minimum reply headroom;
+#: 6: ``after_send`` carries the turn's live ``messages`` and ``turn_base``). The
 #: fingerprint test (tests/test_agent_hook_contract.py) pins the field and
 #: phase rosters to this number, so growth is a bump a reviewer -- and a
 #: product hook author -- sees, rather than a drift nobody counted.
-FACTORY_LOOP_SURFACE_VERSION = 5
+FACTORY_LOOP_SURFACE_VERSION = 6
 
 __tier__ = "factory_loop"
 __all__ = ["AgentHook", "AgentHookContext", "FACTORY_LOOP_SURFACE_VERSION", "HookDecision"]
