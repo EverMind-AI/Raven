@@ -520,7 +520,7 @@ class TestAsSubagentOption:
         return caught.value.exit_code
 
     @staticmethod
-    def _product(monkeypatch, tmp_path, *, enabled: bool = True):
+    def _product(monkeypatch, tmp_path, *, enabled: bool = True, **overrides):
         from raven.agent.subagent import vendored_agents as va
 
         root = tmp_path / "agents"
@@ -533,6 +533,7 @@ class TestAsSubagentOption:
             "enabled": enabled,
             "command": "{PYTHON} {SUBAGENT_DIR}/run.py --acp",
             "cwd": "{SUBAGENT_DIR}",
+            **overrides,
         }
         (folder / "subagent.json").write_text(json.dumps(manifest), encoding="utf-8")
         (folder / "config.json").write_text("{}", encoding="utf-8")
@@ -656,17 +657,21 @@ class TestAsSubagentOption:
         assert "RAVEN_SUBAGENT" not in os.environ
         assert "RAVEN_SUBAGENT_NAME" not in os.environ
 
-    def test_a_product_name_from_the_environment_hands_off_without_rewriting_the_role(self, monkeypatch, tmp_path):
-        folder = self._product(monkeypatch, tmp_path)
-        seen, Replaced = self._capture_exec(monkeypatch)
+    def test_a_product_name_from_the_environment_is_not_a_handoff(self, monkeypatch, tmp_path, capsys):
+        """The environment names a built-in role only. A product name there
+        reaches the role check and exits 2 even when that product is installed."""
+        self._product(monkeypatch, tmp_path)
         self._must_not_serve(monkeypatch)
+        monkeypatch.setattr(acp_commands.os, "chdir", lambda _path: pytest.fail("handed off from the environment"))
+        monkeypatch.setattr(acp_commands.os, "execvp", lambda *_args: pytest.fail("handed off from the environment"))
         monkeypatch.setenv("RAVEN_SUBAGENT", "1")
         monkeypatch.setenv("RAVEN_SUBAGENT_NAME", "raven-code")
 
-        with pytest.raises(Replaced):
+        with pytest.raises(typer.Exit) as caught:
             acp_commands.acp(SimpleNamespace(invoked_subcommand=None), config=None, verbose=False, as_subagent=None)
 
-        assert seen["argv"] == [sys.executable, str(folder / "run.py"), "--acp"]
+        assert caught.value.exit_code == 2
+        assert "only a built-in agent name is accepted" in capsys.readouterr().err
         assert os.environ["RAVEN_SUBAGENT"] == "1"
         assert os.environ["RAVEN_SUBAGENT_NAME"] == "raven-code"
 
@@ -733,6 +738,97 @@ class TestAsSubagentOption:
         assert caught.value.exit_code == 7
         assert calls["argv"] == [sys.executable, str(folder / "run.py"), "--acp"]
         assert calls["cwd"] == str(folder)
+
+    def test_a_product_with_an_invalid_command_exits_2(self, monkeypatch, tmp_path, capsys):
+        self._product(monkeypatch, tmp_path, command='{PYTHON} {SUBAGENT_DIR}/run.py "unterminated')
+        self._must_not_serve(monkeypatch)
+
+        with pytest.raises(typer.Exit) as caught:
+            acp_commands.acp(
+                SimpleNamespace(invoked_subcommand=None), config=None, verbose=False, as_subagent="Raven-Code"
+            )
+
+        assert caught.value.exit_code == 2
+        assert "invalid launch command" in capsys.readouterr().err
+
+    def test_a_product_whose_command_splits_empty_exits_2(self, monkeypatch, capsys):
+        from raven.agent.subagent.vendored_agents import ProductLaunch
+
+        self._must_not_serve(monkeypatch)
+        monkeypatch.setattr(
+            acp_commands,
+            "resolve_product_launch",
+            lambda _requested: (ProductLaunch("Raven-Code", "   ", None), ""),
+        )
+
+        with pytest.raises(typer.Exit) as caught:
+            acp_commands.acp(
+                SimpleNamespace(invoked_subcommand=None), config=None, verbose=False, as_subagent="Raven-Code"
+            )
+
+        assert caught.value.exit_code == 2
+        assert "empty launch command" in capsys.readouterr().err
+
+    def test_a_product_with_a_missing_cwd_exits_2(self, monkeypatch, tmp_path, capsys):
+        self._product(monkeypatch, tmp_path, cwd=str(tmp_path / "gone"))
+        self._must_not_serve(monkeypatch)
+
+        with pytest.raises(typer.Exit) as caught:
+            acp_commands.acp(
+                SimpleNamespace(invoked_subcommand=None), config=None, verbose=False, as_subagent="Raven-Code"
+            )
+
+        assert caught.value.exit_code == 2
+        assert "missing cwd" in capsys.readouterr().err
+
+    def test_windows_start_failure_exits_1(self, monkeypatch, tmp_path, capsys):
+        self._product(monkeypatch, tmp_path)
+        self._must_not_serve(monkeypatch)
+        monkeypatch.setattr(acp_commands.sys, "platform", "win32")
+
+        def _fail(*_args, **_kwargs):
+            raise OSError("missing interpreter")
+
+        monkeypatch.setattr(acp_commands.subprocess, "call", _fail)
+
+        with pytest.raises(typer.Exit) as caught:
+            acp_commands.acp(
+                SimpleNamespace(invoked_subcommand=None), config=None, verbose=False, as_subagent="Raven-Code"
+            )
+
+        assert caught.value.exit_code == 1
+        assert "could not start agent product" in capsys.readouterr().err
+
+    def test_posix_start_failure_exits_1(self, monkeypatch, tmp_path, capsys):
+        self._product(monkeypatch, tmp_path)
+        self._must_not_serve(monkeypatch)
+        monkeypatch.setattr(acp_commands.sys, "platform", "linux")
+        monkeypatch.setattr(acp_commands.os, "chdir", lambda _path: None)
+
+        def _fail(*_args):
+            raise OSError("missing interpreter")
+
+        monkeypatch.setattr(acp_commands.os, "execvp", _fail)
+
+        with pytest.raises(typer.Exit) as caught:
+            acp_commands.acp(
+                SimpleNamespace(invoked_subcommand=None), config=None, verbose=False, as_subagent="Raven-Code"
+            )
+
+        assert caught.value.exit_code == 1
+        assert "could not start agent product" in capsys.readouterr().err
+
+    def test_execvp_returning_is_an_assertion(self, monkeypatch, tmp_path):
+        self._product(monkeypatch, tmp_path)
+        self._must_not_serve(monkeypatch)
+        monkeypatch.setattr(acp_commands.sys, "platform", "linux")
+        monkeypatch.setattr(acp_commands.os, "chdir", lambda _path: None)
+        monkeypatch.setattr(acp_commands.os, "execvp", lambda *_args: None)
+
+        with pytest.raises(AssertionError, match="execvp does not return"):
+            acp_commands.acp(
+                SimpleNamespace(invoked_subcommand=None), config=None, verbose=False, as_subagent="Raven-Code"
+            )
 
 
 class TestFileLogLevel:

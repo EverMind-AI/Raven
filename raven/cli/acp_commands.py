@@ -93,11 +93,12 @@ Environment:
                        while RAVEN_SUBAGENT is on: the prompt says
                        "You are <name>" instead of "You are Raven", and
                        initialize answers agentInfo.title with it.
+                       Names a package seed (Raven-General) only; the
+                       variable never selects an agent product.
                        --as-subagent writes it, and the role with it.
-                       A package seed name (Raven-General) serves as
-                       that built-in identity; an agent product name
-                       under agents/ (Raven-Code) instead hands this
-                       process to that product's own launcher.
+                       The flag also accepts an agent product name
+                       under agents/ (Raven-Code), which instead hands
+                       this process to that product's own launcher.
 
 Design notes are in docs/specs, in the files named *-acp-*.
 """
@@ -144,17 +145,16 @@ def acp(
 
     ``--as-subagent`` is applied before the engine is built, because the role
     decides which tools get registered at all. An agent product name under
-    ``agents/`` instead hands this process to that product's own launcher, with
-    the environment untouched and ``--config`` refused: the product renders its
-    own config.
+    ``agents/`` on the flag instead hands this process to that product's own
+    launcher, with the environment untouched and ``--config`` refused: the
+    product renders its own config. An inherited ``RAVEN_SUBAGENT_NAME`` names
+    a built-in role only.
     """
     if ctx.invoked_subcommand is not None:
         return
-    requested = _subagent_request(as_subagent)
-    if requested is not None and requested.strip():
-        if not is_builtin_agent_name(canonical_agent_name(requested.strip())):
-            _serve_product(requested.strip(), config=config)
-            return
+    flag = as_subagent.strip() if as_subagent is not None else ""
+    if flag and not is_builtin_agent_name(canonical_agent_name(flag)):
+        _serve_product(flag, config=config)
     # Taken out of the environment before anything this agent starts -- an MCP
     # server, a shell command -- can inherit the host's LLM relay offer with it.
     relay_target()
@@ -229,9 +229,11 @@ def _take_subagent_name(flag: str | None) -> None:
     ``--as-subagent`` is still refused: the flag is the spawn command itself,
     and passing it with no name is a mistake.
 
-    Only a package seed name is accepted. A product under ``agents/`` carries its
-    identity in its own launcher, config and ``soul.md`` and is handed off by
-    :func:`_serve_product` before this runs.
+    Only a package seed name is accepted from either source. An agent product
+    name under ``agents/`` is accepted on the ``--as-subagent`` flag alone, and
+    :func:`_serve_product` hands it off before this runs; the same name in
+    ``RAVEN_SUBAGENT_NAME`` is still refused, because the environment names a
+    role only.
     Exit 2 for the same reason as a missing ``--config``: the spawn command is
     wrong, and the agent did not crash.
     """
@@ -253,10 +255,12 @@ def _take_subagent_name(flag: str | None) -> None:
 def _serve_product(requested: str, *, config: str | None = None) -> NoReturn:
     """Hand this process to an ``agents/`` product's own ACP launcher.
 
-    The product owns its config rendering, plugins, identity and modes, so this
-    process only selects its manifest and replaces itself with it. The
-    environment is left as inherited: selecting a product is not the
-    named-sub-agent role, and a caller that already set the role keeps it.
+    Selected from the ``--as-subagent`` flag alone -- the environment's
+    ``RAVEN_SUBAGENT_NAME`` names a built-in role. The product owns its config
+    rendering, plugins, identity and modes, so this process only selects its
+    manifest and replaces itself with it. The environment is left as inherited:
+    selecting a product is not the named-sub-agent role, and a caller that
+    already set the role keeps it.
     """
     launch, problem = resolve_product_launch(requested)
     if launch is None:

@@ -154,6 +154,22 @@ def test_resolve_product_launch_matches_manifest_folder_and_case(tree: Path) -> 
         assert variant == launch
 
 
+def test_resolve_product_launch_refuses_an_empty_name(tree: Path) -> None:
+    launch, problem = va.resolve_product_launch("  ", root=tree)
+
+    assert launch is None
+    assert problem == "the name is empty"
+
+
+def test_resolve_product_launch_refuses_an_empty_command(tree: Path) -> None:
+    _product(tree, "raven-probe", manifest={**_ACP_MANIFEST, "command": ""})
+
+    launch, problem = va.resolve_product_launch("Raven-Probe-Acp")
+
+    assert launch is None
+    assert "declares no launch command" in problem
+
+
 def test_resolve_product_launch_refuses_a_non_acp_product(tree: Path) -> None:
     _product(tree, "raven-probe")
 
