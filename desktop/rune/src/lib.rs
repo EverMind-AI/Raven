@@ -21,10 +21,23 @@ use rune::AppSpec;
 
 use crate::app::State;
 
+fn poll(state: &mut State, seconds: f64, tx: &mut rune::Tx) -> bool {
+    if state.poll_clock(seconds) {
+        tx.wake_after_key(
+            rune::WakeKey::new(1),
+            std::time::Duration::from_millis(1000),
+        );
+        true
+    } else {
+        false
+    }
+}
+
 fn app_spec(init: fn() -> State) -> AppSpec<State> {
     AppSpec {
         min_size: Some((700.0, 510.0)),
         scenes: &[("demo", State::demo)],
+        poll: Some(poll),
         ..AppSpec::new("Raven Rune", (1060.0, 730.0), init, view::build)
     }
 }
