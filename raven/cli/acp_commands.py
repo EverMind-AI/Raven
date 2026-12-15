@@ -23,6 +23,7 @@ from raven.cli._log_file import redirect_loguru_to_file
 from raven.config.agent_names import BUILTIN_AGENT_NAMES, canonical_agent_name, is_builtin_agent_name
 from raven.config.loader import set_config_path
 from raven.home import SUBAGENT_ENV_VAR, is_subagent_process
+from raven.providers.litellm_setup import warm_up_in_background
 from raven.providers.relay import target as relay_target
 from raven.utils import asyncio_runner as bounded_asyncio
 from raven.utils.heap import start_trimmer
@@ -255,6 +256,10 @@ async def _serve(*, verbose: bool = False) -> bool:
         "acp.log", file_level=_file_log_level(verbose), retention=3, terminal_level="WARNING"
     )
     install_crash_handlers()
+    # session/load and session/resume resolve a context window before they answer,
+    # and a client's resume timeout is shorter than a cold litellm import can be on
+    # a loaded machine; warm it during boot like the other serving commands.
+    warm_up_in_background()
     # A pooled host outlives every deck it renders, so it trims like the gateway.
     start_trimmer()
     with claim_stdin() as protocol_fd, claim_stdout() as out:
