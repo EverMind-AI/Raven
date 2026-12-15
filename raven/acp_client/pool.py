@@ -1490,7 +1490,10 @@ class AcpConnectionPool:
         judged again under its agent's lock, the one ``acquire`` holds while it
         hands a connection out, so a connection being reused is never closed
         underneath its caller. Only the running loop's connections are
-        considered: another loop's are that loop's to close.
+        considered: another loop's are that loop's to close. Every selected
+        connection is closed even when one close fails; afterwards the first
+        failure is raised, except that a non-``Exception`` ``BaseException``
+        takes priority over any ordinary exception.
         """
         budget = self._idle_budget() if budget is None else budget
         if budget is None:
@@ -1537,7 +1540,18 @@ class AcpConnectionPool:
         for name, connection in closing:
             if connection.alive:
                 logger.info("acp agent {!r}: idle for {:.0f}s, closing its process", name, budget)
-            await connection.client.close()
+        outcomes = await asyncio.gather(
+            *(connection.client.close() for _, connection in closing), return_exceptions=True
+        )
+        failure: BaseException | None = None
+        for (name, _), outcome in zip(closing, outcomes):
+            if not isinstance(outcome, BaseException):
+                continue
+            logger.warning("acp agent {!r}: an idle close did not finish: {!r}", name, outcome)
+            if failure is None or (isinstance(failure, Exception) and not isinstance(outcome, Exception)):
+                failure = outcome
+        if failure is not None:
+            raise failure
         return [name for name, _ in closing]
 
     def _watch_idle(self) -> None:

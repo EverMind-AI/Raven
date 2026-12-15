@@ -448,7 +448,11 @@ def _indexable(request_id: Any) -> bool:
 
 
 class AcpClient:
-    """A live JSON-RPC connection to one ACP agent process."""
+    """A live JSON-RPC connection to one ACP agent process.
+
+    A caller must serialize concurrent ``session/prompt`` requests on the same
+    session: prompt cancellation state is kept per session id, not per request.
+    """
 
     def __init__(
         self,
@@ -704,12 +708,17 @@ class AcpClient:
         A close that is cancelled part-way leaves its launch record on disk, which
         is harmless: the group it names was killed first, and the first sweep after
         this host exits drops the file.
+
+        If ending the endpoint fails, cleanup still runs and the error is re-raised
+        afterwards so callers such as ``close_idle`` see the failure.
         """
         if self._closed:
             return
+        self._mark_unsettled_prompts()
         self._closed = True
         if hasattr(self._endpoint, "grace"):
             self._endpoint.grace = self._granted_grace()
+        end_error: Exception | None = None
         try:
             await self._endpoint.end()
         except asyncio.CancelledError:
@@ -717,6 +726,10 @@ class AcpClient:
                 task.add_done_callback(_retrieved)
             self._let_go()
             raise
+        except Exception as exc:
+            # Teardown failing must not skip the cleanup below: pending waiters still fail.
+            end_error = exc
+            logger.warning("acp agent {!r}: ending the connection failed: {}", self.name, exc)
         pending_tasks = self._stop_tasks()
         # Awaited, not just cancelled: an un-awaited cancelled task logs a
         # "Task exception was never retrieved" warning on some paths, and the
@@ -736,6 +749,8 @@ class AcpClient:
                     _TEARDOWN_REAP_S,
                 )
         self._let_go()
+        if end_error is not None:
+            raise end_error
 
     def abort(self) -> None:
         """End the agent's process tree now, without this connection's loop.
@@ -759,6 +774,7 @@ class AcpClient:
         asking its node over the link, which belongs to a loop of its own.
         """
         endpoint = self._endpoint
+        self._mark_unsettled_prompts()
         self._closed = True
         try:
             end_now = getattr(endpoint, "end_now", None)
@@ -902,6 +918,9 @@ class AcpClient:
         :class:`AcpTimeoutError` on budget expiry, :class:`AcpConnectionError` if
         the connection is gone.
 
+        ``timeout`` bounds the whole request, including writing the frame to the
+        pipe; ``None`` waits without a deadline.
+
         ``cancel_session`` names the session to stop if *this* request is
         cancelled. Without it a cancelled prompt is only abandoned locally and
         the agent runs the turn to completion, answering an id nobody is
@@ -929,22 +948,43 @@ class AcpClient:
         request_id = self._next_id
         future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
         self._pending[request_id] = future
-        self._request_sessions[request_id] = (params or {}).get("sessionId") if isinstance(params, dict) else None
+        session_id = (params or {}).get("sessionId") if isinstance(params, dict) else None
+        self._request_sessions[request_id] = session_id
         self._request_methods[request_id] = method
+        started_at = time.monotonic()
         if answered is not None:
             self._request_answered[request_id] = answered
         try:
             if sent is not None:
                 sent(request_id)
-            await self._send(protocol.request(request_id, method, params))
+            frame = protocol.request(request_id, method, params)
+            if timeout is None:
+                await self._send(frame)
+            else:
+                try:
+                    await asyncio.wait_for(self._send(frame), timeout=float(timeout))
+                except asyncio.TimeoutError:
+                    try:
+                        await self.close()
+                    except Exception as exc:  # noqa: BLE001 - the timeout is what this call raises
+                        logger.warning("acp agent {!r}: closing after a timed out write failed: {}", self.name, exc)
+                    raise AcpTimeoutError(
+                        f"acp agent {self.name!r}: {method} timed out after {timeout:g}s while writing request",
+                        method=method,
+                    ) from None
             if timeout is None:
                 result = await asyncio.shield(future)
             else:
-                result = await asyncio.wait_for(asyncio.shield(future), timeout=timeout)
+                remaining = max(0.0, (started_at + float(timeout)) - time.monotonic())
+                result = await asyncio.wait_for(asyncio.shield(future), timeout=remaining)
             if method == "initialize":
                 self._heard_initialize(result)
             return result
-        except asyncio.TimeoutError:
+        except (asyncio.TimeoutError, AcpTimeoutError) as exc:
+            if cancel_session is not None:
+                await self._cancel_turn(cancel_session, future)
+            if isinstance(exc, AcpTimeoutError):
+                raise
             raise AcpTimeoutError(
                 f"acp agent {self.name!r}: {method} timed out after {timeout}s", method=method
             ) from None
@@ -953,6 +993,8 @@ class AcpClient:
                 await self._cancel_turn(cancel_session, future)
             raise
         finally:
+            if future.done() and not future.cancelled():
+                future.exception()
             self._pending.pop(request_id, None)
             self._request_sessions.pop(request_id, None)
             self._request_methods.pop(request_id, None)
@@ -973,7 +1015,13 @@ class AcpClient:
         self._next_id = max(self._next_id, int(next_id) - 1)
 
     async def await_response(
-        self, request_id: int, *, method: str, session: str | None = None, timeout: float | None = None
+        self,
+        request_id: int,
+        *,
+        method: str,
+        session: str | None = None,
+        timeout: float | None = None,
+        cancel_session: str | None = None,
     ) -> Any:
         """The answer to a request another process of this Raven sent on this connection: awaited, never sent.
 
@@ -995,10 +1043,18 @@ class AcpClient:
                 return await asyncio.shield(future)
             return await asyncio.wait_for(asyncio.shield(future), timeout=timeout)
         except asyncio.TimeoutError:
+            if cancel_session is not None:
+                await self._cancel_turn(cancel_session, future)
             raise AcpTimeoutError(
                 f"acp agent {self.name!r}: {method} timed out after {timeout}s", method=method
             ) from None
+        except asyncio.CancelledError:
+            if cancel_session is not None:
+                await self._cancel_turn(cancel_session, future)
+            raise
         finally:
+            if future.done() and not future.cancelled():
+                future.exception()
             self._pending.pop(request_id, None)
             self._request_sessions.pop(request_id, None)
             self._request_methods.pop(request_id, None)
@@ -1047,24 +1103,54 @@ class AcpClient:
             return False
         return True
 
+    def _mark_unsettled_prompts(self) -> None:
+        """Preserve every unanswered turn before shared-transport teardown."""
+        for request_id, future in self._pending.items():
+            if not future.done() and self._request_methods.get(request_id) == "session/prompt":
+                session = self._request_sessions.get(request_id)
+                if isinstance(session, str):
+                    self._unsettled_cancels.add(session)
+
     async def _cancel_turn(self, session_id: str, future: asyncio.Future) -> None:
         """Tell the agent to stop this turn, and give it a bounded chance to.
 
-        Killing the process is not available here the way it is for the cli
-        transport: one connection carries every session of this agent, so a kill
-        would abort unrelated in-flight work.
+        A missing prompt reply alone does not justify killing the process:
+        one connection carries every session of this agent. A bounded cancel
+        write that stalls is different: all sessions share the same framed
+        stream, whose partially written frame cannot safely be followed by
+        another session's write. ``notify`` closes that wedged connection,
+        fails every pending request, and marks every unanswered prompt
+        unsettled so its caller preserves recovery state.
+
+        Only a prompt result or the agent's protocol-level prompt error
+        confirms settlement; a future failed by transport teardown does not.
 
         Awaiting inside a cancel handler is sound because every canceller in
         this codebase cancels once and then gathers -- the same property
         ``CliAgentBackend._kill_process_group`` relies on to await the child.
         """
+        if self._closed:
+            self._unsettled_cancels.add(session_id)
+            return
         if getattr(self._endpoint, "stays", False):
             # This process is stopping and the agent stays with its machine's
             # daemon: the turn goes on there, and the next process picks it up.
             return
+        deadline = time.monotonic() + _CANCEL_SETTLE_S
         try:
-            await self.notify("session/cancel", {"sessionId": session_id})
-        except Exception:  # noqa: BLE001 - a connection already gone has nothing to settle
+            await self.notify("session/cancel", {"sessionId": session_id}, timeout=_CANCEL_SETTLE_S)
+        except AcpTimeoutError:
+            self._unsettled_cancels.add(session_id)
+            logger.warning(
+                "acp agent {!r}: writing session/cancel for session {!r} did not finish within {}s",
+                self.name,
+                session_id,
+                _CANCEL_SETTLE_S,
+            )
+            return
+        except Exception as exc:  # noqa: BLE001 - a failed write cannot confirm cancellation
+            self._unsettled_cancels.add(session_id)
+            logger.warning("acp agent {!r}: session/cancel for {!r} failed: {}", self.name, session_id, exc)
             return
         if is_draining():
             return
@@ -1081,12 +1167,19 @@ class AcpClient:
                 session_id,
             )
             return
-        done, _ = await asyncio.wait({future}, timeout=_CANCEL_SETTLE_S)
-        if done:
-            # Retrieve the exception so a connection that died inside the settle window does
-            # not log "Future exception was never retrieved" at GC time.
-            if not future.cancelled():
-                future.exception()
+        remaining = max(0.0, deadline - time.monotonic())
+        done, _ = await asyncio.wait({future}, timeout=remaining)
+        if done and not future.cancelled():
+            error = future.exception()
+            if error is None or isinstance(error, AcpRemoteError):
+                return
+            self._unsettled_cancels.add(session_id)
+            logger.warning(
+                "acp agent {!r}: session {!r} lost its connection before the cancel settled: {}",
+                self.name,
+                session_id,
+                error,
+            )
             return
         self._unsettled_cancels.add(session_id)
         logger.warning(
@@ -1096,8 +1189,26 @@ class AcpClient:
             _CANCEL_SETTLE_S,
         )
 
-    async def notify(self, method: str, params: dict[str, Any] | None = None) -> None:
-        await self._send(protocol.notification(method, params))
+    async def notify(self, method: str, params: dict[str, Any] | None = None, *, timeout: float | None = None) -> None:
+        """Send a notification, closing a transport whose bounded write stalls."""
+        frame = protocol.notification(method, params)
+        if timeout is None:
+            await self._send(frame)
+            return
+        try:
+            await asyncio.wait_for(self._send(frame), timeout=timeout)
+        except asyncio.TimeoutError:
+            session_id = (params or {}).get("sessionId")
+            if method == "session/cancel" and isinstance(session_id, str):
+                self._unsettled_cancels.add(session_id)
+            try:
+                await self.close()
+            except Exception as exc:  # noqa: BLE001 - the timeout is what this call raises
+                logger.warning("acp agent {!r}: closing after a timed out write failed: {}", self.name, exc)
+            raise AcpTimeoutError(
+                f"acp agent {self.name!r}: {method} timed out after {timeout}s while writing notification",
+                method=method,
+            ) from None
 
     async def _send(self, frame: dict[str, Any], *, session: str | None = None) -> None:
         """Write one frame, recording it first.
@@ -1142,11 +1253,19 @@ class AcpClient:
                     logger.debug("acp agent {!r}: ignoring unparseable stdout line ({})", self.name, exc)
                     continue
                 self._last_frame_at = time.monotonic()
+                session_of_frame = self._frame_session(frame)
                 # Before dispatch, so a notification the router has no sink for
                 # is recorded rather than dropped with only a debug line.
                 if self._journal is not None:
-                    self._journal.note("in", frame=frame, session=self._frame_session(frame))
-                await self._dispatch(frame)
+                    self._journal.note("in", frame=frame, session=session_of_frame)
+                try:
+                    await self._dispatch(frame)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - one bad frame must not end the read loop
+                    logger.opt(exception=True).warning(
+                        "acp agent {!r}: dropped frame that failed dispatch: {}", self.name, exc
+                    )
                 # Told after the frame is dealt with, so what an endpoint
                 # records as read is what was read: a channel to a machine
                 # keeps the count a later attach goes on from.
@@ -1377,6 +1496,7 @@ class AcpClient:
         future.set_result(frame.get("result"))
 
     def _fail_pending(self, exc: Exception) -> None:
+        self._mark_unsettled_prompts()
         for future in list(self._pending.values()):
             if not future.done():
                 future.set_exception(exc)

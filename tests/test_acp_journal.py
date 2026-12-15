@@ -10,6 +10,7 @@ that costs the record rather than the run.
 from __future__ import annotations
 
 import json
+import os
 import stat
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -21,6 +22,16 @@ from raven.acp_client.journal import CALL, FRAME, FrameJournal, enabled, open_jo
 
 def _records(path: Path) -> list[dict]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+class _BrokenFlush:
+    """A journal handle whose flush raises, to prove a failed flush costs the record and not the run."""
+
+    def flush(self) -> None:
+        raise OSError("disk full")
+
+    def close(self) -> None:
+        pass
 
 
 def test_each_frame_is_one_line_and_the_offset_slices_it(tmp_path: Path) -> None:
@@ -56,6 +67,7 @@ def test_a_frame_with_no_session_says_nothing_rather_than_null(tmp_path: Path) -
     assert "session" not in _records(journal.path)[0]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows file access is controlled by ACLs, not POSIX mode bits")
 def test_the_file_is_unreadable_to_anyone_else(tmp_path: Path) -> None:
     """It holds the whole prompt and every tool result, so the mode is set as the
     file is created rather than fixed up afterwards -- a world-readable window
@@ -262,6 +274,23 @@ def test_an_empty_identity_writes_no_bind_line(tmp_path: Path) -> None:
     assert not journal.path.exists()
 
 
+def test_bind_is_ignored_on_a_closed_or_full_journal(tmp_path: Path) -> None:
+    journal = FrameJournal(tmp_path / "d.jsonl")
+    journal.note("out", frame={"method": "initialize"})
+    journal.close()
+    settled = journal.path.read_bytes()
+    journal.bind({"session": "s1", "agent": "stub"})
+    assert journal.path.read_bytes() == settled
+
+    full = FrameJournal(tmp_path / "e.jsonl", max_bytes=200)
+    for i in range(50):
+        full.note("in", frame={"method": "session/update", "params": {"i": i, "pad": "x" * 40}})
+    records = len(_records(full.path))
+    full.bind({"session": "s1", "agent": "stub"})
+    assert len(_records(full.path)) == records
+    full.close()
+
+
 @pytest.mark.skipif(not hasattr(__import__("time"), "tzset"), reason="moving the process zone needs time.tzset")
 def test_a_frame_stamp_names_the_same_instant_in_any_zone_that_reads_it(tmp_path: Path) -> None:
     """A backfill can read a journal on another machine, or after the zone
@@ -292,3 +321,41 @@ def test_a_frame_stamp_names_the_same_instant_in_any_zone_that_reads_it(tmp_path
         time.tzset()
 
     assert read is not None and abs(read - written_at) < timedelta(minutes=1)
+
+
+def test_buffered_lines_reach_disk_on_flush_error_frames_and_offset(tmp_path: Path) -> None:
+    journal = FrameJournal(tmp_path / "b.jsonl")
+    journal.note("out", frame={"method": "initialize"})
+    journal.note("in", frame={"method": "session/update", "params": {}}, session="s1")
+    journal.flush()
+    assert len(_records(journal.path)) == 2
+    journal.note("in", frame={"method": "session/update", "params": {}}, session="s1")
+    assert journal.offset == journal.path.stat().st_size
+    journal.note("in", frame={"id": 3, "error": {"code": -1, "message": "x"}})
+    assert len(_records(journal.path)) == 4
+    journal.close()
+
+
+def test_outbound_frames_flush_while_inbound_non_terminal_frames_stay_buffered(tmp_path: Path) -> None:
+    journal = FrameJournal(tmp_path / "c.jsonl")
+    journal.note(
+        "out",
+        frame={"jsonrpc": "2.0", "id": 1, "method": "session/prompt", "params": {"sessionId": "s1"}},
+    )
+    assert len(_records(journal.path)) == 1
+    journal.note("in", frame={"method": "session/update", "params": {"sessionId": "s1"}}, session="s1")
+    assert len(_records(journal.path)) == 1
+    journal.close()
+    assert len(_records(journal.path)) == 2
+
+
+def test_a_failed_flush_closes_the_journal_without_raising(tmp_path: Path) -> None:
+    journal = FrameJournal(tmp_path / "f.jsonl")
+    journal.note("in", frame={"method": "session/update", "params": {}}, session="s1")
+    if journal._handle is not None:
+        journal._handle.close()
+    journal._handle = _BrokenFlush()
+    journal._buffered_bytes = 1
+    journal.flush()
+    assert journal._closed is True
+    journal.close()

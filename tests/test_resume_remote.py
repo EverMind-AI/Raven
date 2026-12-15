@@ -735,3 +735,24 @@ async def test_a_picked_up_run_s_announce_claims_no_dispatch_link(tmp_path, monk
     (report,) = submitted
     assert "pong" in report.text
     assert report.dispatch_link is None
+
+
+async def test_a_cancelled_pick_up_releases_its_claim(tmp_path, monkeypatch):
+    manager = _Manager(_backend(), tmp_path / "s1")
+    run = _run()
+    entered = asyncio.Event()
+
+    async def picked(got_run, backend, *, pool=None):
+        entered.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(remote_resume, "pick_up", picked)
+    task = asyncio.ensure_future(resume_remote.resume_remote_runs(manager))
+    await asyncio.wait_for(entered.wait(), timeout=5)
+    assert not remote_runs.claim(run.task), "the pick-up holds the claim while it runs"
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert manager.announced == []
+    assert remote_runs.claim(run.task), "a cancelled pick-up must release its claim"
+    remote_runs.release(run.task)

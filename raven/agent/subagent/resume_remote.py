@@ -65,10 +65,11 @@ async def resume_remote_runs(manager: Any) -> int:
     """Every run left on a machine, picked up and reported; how many were concluded here.
 
     A run's record goes only once its outcome has reached its conversation:
-    a machine that cannot be asked, a stop of this computer under the
-    pick-up, a conclusion that fails here or an announce the scheduler
-    refuses all leave the record, its claim released, for the next start to
-    try again.
+    a machine that cannot be asked, a prompt whose settlement is unknown (a
+    timeout whose cancel did not settle or a connection that failed while the
+    prompt was awaited), a stop of this computer under the pick-up, a
+    conclusion that fails here or an announce the scheduler refuses all leave
+    the record, its claim released, for the next start to try again.
     """
     concluded = 0
     for run in remote_runs.pending():
@@ -97,6 +98,9 @@ async def resume_remote_runs(manager: Any) -> int:
                 remote_runs.release(run.task)
                 logger.warning("the run of {!r} on machine {} waits for a later start: {}", run.agent, run.machine, exc)
                 continue
+            except asyncio.CancelledError:
+                remote_runs.release(run.task)
+                raise
             except Exception as exc:  # noqa: BLE001 - one run's failure is reported as its own, the next is tried
                 logger.opt(exception=True).warning(
                     "picking up the run of {!r} on machine {} failed", run.agent, run.machine
