@@ -1,0 +1,74 @@
+// @vitest-environment happy-dom
+import { afterEach, describe, expect, it } from 'vitest'
+
+import { OVERLAY_EDGE, overlayRoom } from './room'
+
+function box(el: HTMLElement, r: { top: number; left: number; width: number; height: number }): void {
+  const rect = { ...r, right: r.left + r.width, bottom: r.top + r.height, x: r.left, y: r.top, toJSON: () => ({}) }
+  el.getBoundingClientRect = () => rect as DOMRect
+  el.getClientRects = () => [rect as unknown as DOMRect] as unknown as DOMRectList
+}
+
+function viewport(width: number, height: number): void {
+  Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: width })
+  Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: height })
+}
+
+afterEach(() => {
+  document.body.innerHTML = ''
+})
+
+describe('the overlay room', () => {
+  it('is the window less the edge on every side', () => {
+    viewport(1000, 800)
+    expect(overlayRoom(null)).toEqual({
+      top: OVERLAY_EDGE, left: OVERLAY_EDGE, right: 1000 - OVERLAY_EDGE, bottom: 800 - OVERLAY_EDGE,
+    })
+  })
+
+  it('also keeps clear of the chat header and the docked bottom in the chat column', () => {
+    viewport(1000, 800)
+    document.body.innerHTML = '<div class="chat"><div class="top"></div></div>'
+    const chat = document.querySelector('.chat') as HTMLElement
+    const top = document.querySelector('.top') as HTMLElement
+    box(chat, { top: 0, left: 0, width: 1000, height: 800 })
+    box(top, { top: 0, left: 0, width: 1000, height: 52 })
+    chat.style.setProperty('--lift', '120px')
+    const anchor = document.createElement('button')
+    chat.appendChild(anchor)
+    box(anchor, { top: 400, left: 300, width: 60, height: 24 })
+    const room = overlayRoom(anchor)
+    expect(room.top).toBe(52 + OVERLAY_EDGE)
+    expect(room.bottom).toBe(800 - 120 - OVERLAY_EDGE)
+  })
+
+  it('does not treat a control standing in the bar as covered by it', () => {
+    viewport(1000, 800)
+    document.body.innerHTML = '<div class="chat"><div class="top"><button id="inTop"></button></div><div class="dock"><button id="inDock"></button></div></div>'
+    const chat = document.querySelector('.chat') as HTMLElement
+    const top = document.querySelector('.top') as HTMLElement
+    const dock = document.querySelector('.dock') as HTMLElement
+    box(chat, { top: 0, left: 0, width: 1000, height: 800 })
+    box(top, { top: 0, left: 0, width: 1000, height: 52 })
+    box(dock, { top: 650, left: 0, width: 1000, height: 150 })
+    chat.style.setProperty('--lift', '150px')
+    const inTop = document.getElementById('inTop') as HTMLElement
+    const inDock = document.getElementById('inDock') as HTMLElement
+    box(inTop, { top: 10, left: 10, width: 24, height: 24 })
+    box(inDock, { top: 700, left: 300, width: 24, height: 24 })
+    expect(overlayRoom(inTop).top).toBe(OVERLAY_EDGE)
+    expect(overlayRoom(inDock).bottom).toBe(800 - OVERLAY_EDGE)
+  })
+
+  it('keeps a rail control on the window bounds rather than the chat column', () => {
+    viewport(1000, 800)
+    document.body.innerHTML = '<div class="chat"><div class="top"></div></div><div class="rail"></div>'
+    const chat = document.querySelector('.chat') as HTMLElement
+    const top = document.querySelector('.top') as HTMLElement
+    box(chat, { top: 0, left: 264, width: 736, height: 800 })
+    box(top, { top: 0, left: 264, width: 736, height: 52 })
+    const rail = document.querySelector('.rail') as HTMLElement
+    box(rail, { top: 30, left: 10, width: 24, height: 24 })
+    expect(overlayRoom(rail).top).toBe(OVERLAY_EDGE)
+  })
+})

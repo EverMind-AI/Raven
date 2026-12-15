@@ -11,10 +11,11 @@ import {
   Home01Icon,
   Tick01Icon,
 } from '@hugeicons/core-free-icons'
-import { useEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
 
 import { Icon } from '../../components/Icon'
 import { t } from '../../i18n/t'
+import { overlayRoom } from '../../state/room'
 import { IconTile, Pill, Switch } from './Parts'
 import * as store from './store'
 
@@ -39,7 +40,7 @@ function FolderBrowser({ at, loading, err, asked }: {
         <button
           type="button"
           className="skillsTools-proj-navbtn"
-          title={t('gui.skillsTools.skills.dir_home')}
+          data-tip={t('gui.skillsTools.skills.dir_home')}
           aria-label={t('gui.skillsTools.skills.dir_home')}
           onClick={() => void store.browseProjectDir(at.home)}
         >
@@ -48,7 +49,7 @@ function FolderBrowser({ at, loading, err, asked }: {
         <button
           type="button"
           className="skillsTools-proj-navbtn"
-          title={t('gui.skillsTools.skills.dir_up')}
+          data-tip={t('gui.skillsTools.skills.dir_up')}
           aria-label={t('gui.skillsTools.skills.dir_up')}
           disabled={!at.parent}
           onClick={() => { if (at.parent) void store.browseProjectDir(at.parent) }}
@@ -59,7 +60,7 @@ function FolderBrowser({ at, loading, err, asked }: {
           <button
             type="button"
             className="skillsTools-proj-navbtn"
-            title={t('gui.skillsTools.skills.dir_drives')}
+            data-tip={t('gui.skillsTools.skills.dir_drives')}
             aria-label={t('gui.skillsTools.skills.dir_drives')}
             onClick={() => store.pickerDrives()}
           >
@@ -75,7 +76,7 @@ function FolderBrowser({ at, loading, err, asked }: {
           className="skillsTools-proj-binput mono"
           type="text"
           defaultValue={at.path}
-          title={at.path}
+          data-tip={at.path}
           aria-label={t('gui.skillsTools.skills.dir_typed')}
           placeholder={t('gui.skillsTools.skills.dir_typed')}
           spellCheck={false}
@@ -93,7 +94,7 @@ function FolderBrowser({ at, loading, err, asked }: {
               <button
                 type="button"
                 className={entry.ok ? 'skillsTools-proj-brow' : 'skillsTools-proj-brow skillsTools-proj-brow-off'}
-                title={entry.ok ? entry.path : t('gui.skillsTools.skills.dir_blocked')}
+                data-tip={entry.ok ? entry.path : t('gui.skillsTools.skills.dir_blocked')}
                 onClick={() => void store.browseProjectDir(entry.path)}
               >
                 <Icon icon={Folder01Icon} size={14} />
@@ -114,7 +115,7 @@ function FolderBrowser({ at, loading, err, asked }: {
           type="button"
           className="skillsTools-btn skillsTools-btn-primary"
           disabled={!at.ok || loading}
-          title={at.ok ? at.path : t('gui.skillsTools.skills.dir_blocked')}
+          data-tip={at.ok ? at.path : t('gui.skillsTools.skills.dir_blocked')}
           onClick={() => void store.useBrowsedProjectDir(field.current?.value)}
         >
           {t('gui.skillsTools.skills.dir_use')}
@@ -137,7 +138,7 @@ function DrivesList({ roots, err }: {
               <button
                 type="button"
                 className={root.ok ? 'skillsTools-proj-brow' : 'skillsTools-proj-brow skillsTools-proj-brow-off'}
-                title={root.ok ? root.path : t('gui.skillsTools.skills.dir_blocked')}
+                data-tip={root.ok ? root.path : t('gui.skillsTools.skills.dir_blocked')}
                 onClick={() => void store.browseProjectDir(root.path)}
               >
                 <Icon icon={HardDriveIcon} size={14} />
@@ -161,6 +162,34 @@ function PickerPopover({ currentDir }: { currentDir: string | null }): JSX.Eleme
   const s = store.get()
   const popRef = useRef<HTMLDivElement>(null)
 
+  /* Fixed and measured: the popover used to be absolute inside the page's
+     scroller, which clipped it at the page's edge and left it below the fold
+     on a short window. It hangs below its trigger when the room allows and
+     flips above otherwise, clamped inside the room. */
+  useLayoutEffect(() => {
+    const el = popRef.current
+    if (!el) return
+    const host = el.parentElement
+    const trigger = host?.querySelector<HTMLElement>(':scope > button') ?? host
+    if (!trigger) return
+    const r = trigger.getBoundingClientRect()
+    const room = overlayRoom(r)
+    const width = Math.min(320, Math.max(0, room.right - room.left))
+    el.style.width = `${width}px`
+    const height = el.offsetHeight
+    const below = r.bottom + 6
+    const above = r.top - 6 - height
+    const fitsBelow = below + height <= room.bottom
+    const top = fitsBelow ? below : above >= room.top ? above : Math.max(room.top, Math.min(below, room.bottom - height))
+    const left = Math.max(room.left, Math.min(r.right - width, Math.max(room.left, room.right - width)))
+    el.style.position = 'fixed'
+    el.style.transform = 'none'
+    el.style.top = `${top}px`
+    el.style.left = `${left}px`
+    el.style.right = 'auto'
+    el.style.bottom = 'auto'
+  }, [s.pickerOpen, s.pickerView, s.pickerListing])
+
   useEffect(() => {
     if (!s.pickerOpen) return
     const onPointer = (e: MouseEvent): void => {
@@ -176,11 +205,21 @@ function PickerPopover({ currentDir }: { currentDir: string | null }): JSX.Eleme
         store.closePicker()
       }
     }
+    const onScroll = (e: Event): void => {
+      const target = e.target as Node | null
+      if (target && popRef.current?.contains(target)) return
+      store.closePicker()
+    }
+    const onResize = (): void => store.closePicker()
     document.addEventListener('mousedown', onPointer)
     document.addEventListener('keydown', onKey, true)
+    document.addEventListener('scroll', onScroll, true)
+    window.addEventListener('resize', onResize)
     return () => {
       document.removeEventListener('mousedown', onPointer)
       document.removeEventListener('keydown', onKey, true)
+      document.removeEventListener('scroll', onScroll, true)
+      window.removeEventListener('resize', onResize)
     }
   }, [s.pickerOpen])
 
@@ -278,7 +317,7 @@ export function ProjectContextBar(): JSX.Element {
             <Pill tone="mono">.agents/skills</Pill>
             {isCurrent ? <Pill tone="teal">{t('gui.skillsTools.skills.project_current')}</Pill> : null}
           </div>
-          <div className="skillsTools-proj-path mono" title={dir}>{dir}</div>
+          <div className="skillsTools-proj-path mono" data-tip={dir}>{dir}</div>
         </div>
       </div>
 
@@ -345,7 +384,7 @@ export function ProjectEmptyCard(): JSX.Element {
               key={item.path}
               type="button"
               className="skillsTools-proj-chip"
-              title={item.path}
+              data-tip={item.path}
               onClick={() => void store.selectProjectDir(item.path)}
             >
               <Icon icon={Folder01Icon} size={13} />

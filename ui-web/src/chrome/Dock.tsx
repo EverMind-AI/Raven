@@ -87,7 +87,7 @@ function DockIn(): JSX.Element {
         id="composerGrip"
         role="separator"
         aria-orientation="horizontal"
-        title={lang.attr('gui.composer.resize')}
+        data-tip={lang.attr('gui.composer.resize')}
         aria-label={lang.attr('gui.composer.resize')}
       />
       <div className="queued" id="queued" />

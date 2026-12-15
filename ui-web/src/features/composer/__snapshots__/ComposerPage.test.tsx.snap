@@ -1,7 +1,7 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
 exports[`the attachment tray > keeps its rendered shape 1`] = `
-"div.att
+"div.att[data-tip=notes.txt · 300 B]
   span.cp-ik
     svg
       path

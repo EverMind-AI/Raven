@@ -278,7 +278,7 @@ export function Rail(): JSX.Element {
         id="railGrip"
         role="separator"
         aria-orientation="vertical"
-        title={lang.attr('gui.resize_rail')}
+        data-tip={lang.attr('gui.resize_rail')}
         aria-label={lang.attr('gui.resize_rail')}
       />
     </aside>

@@ -803,7 +803,7 @@ describe('connections island', () => {
     await act(async () => { openRow('Slack') })
     const body = main().querySelector('#connDlgBody')!
     expect(body.querySelector('.sufield label')!.textContent).toBe('Bot token')
-    expect(body.querySelector('.sufield label')!.getAttribute('title')).toBe('bot_token')
+    expect(body.querySelector('.sufield label')!.getAttribute('data-tip')).toBe('bot_token')
     expect(body.querySelector('.hint')).toBeNull()
   })
 
@@ -1047,7 +1047,7 @@ describe('connections island', () => {
     })
     const label = main().querySelector('#connDlgBody .suadv .sufield label')!
     expect(label.textContent).toBe('workspace')
-    expect(label.getAttribute('title')).toBe(prose)
+    expect(label.getAttribute('data-tip')).toBe(prose)
   })
 
   /* Backing out of a scan is the same errand as leaving the list: the entrance

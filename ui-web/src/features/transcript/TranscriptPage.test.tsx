@@ -1394,7 +1394,7 @@ describe('transcript island, history', () => {
     expect(notes[0]?.classList.contains('bad')).toBe(false)
     expect(notes[0]?.textContent).toContain('en:gui.notice.memory_flush')
     expect(notes[1]?.classList.contains('bad')).toBe(true)
-    expect((notes[1] as HTMLElement).title).toBe('send failed · socket closed')
+    expect((notes[1] as HTMLElement).dataset.tip).toBe('send failed · socket closed')
   })
 
   it('replays a turn that died on a model error as the red row the live page drew', () => {
@@ -1411,7 +1411,7 @@ describe('transcript island, history', () => {
     const notes = $$('.tnote')
     expect(notes).toHaveLength(1)
     expect(notes[0]?.classList.contains('bad')).toBe(true)
-    expect((notes[0] as HTMLElement).title).toBe(`${mount.failedTurnLabel()} · ${reason}`)
+    expect((notes[0] as HTMLElement).dataset.tip).toBe(`${mount.failedTurnLabel()} · ${reason}`)
     expect($$('.answer')).toHaveLength(0)
   })
 
@@ -1452,7 +1452,7 @@ describe('transcript island, history', () => {
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
     expect(toggle.textContent).toBe('en:gui.transcript.error_expand')
     expect(row.querySelector('.transcript-note-full')).toBeNull()
-    expect(row.title).toBe(`${mount.failedTurnLabel()} · ${reason}`)
+    expect(row.dataset.tip).toBe(`${mount.failedTurnLabel()} · ${reason}`)
 
     act(() => { toggle.click() })
     expect(toggle.getAttribute('aria-expanded')).toBe('true')
@@ -1464,7 +1464,7 @@ describe('transcript island, history', () => {
     expect(row.querySelector('.transcript-note-full')).toBeNull()
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
     expect(toggle.textContent).toBe('en:gui.transcript.error_expand')
-    expect(row.title).toBe(`${mount.failedTurnLabel()} · ${reason}`)
+    expect(row.dataset.tip).toBe(`${mount.failedTurnLabel()} · ${reason}`)
   })
 
   it('copies the whole account, not the line the row shows', () => {
@@ -5316,7 +5316,7 @@ describe('transcript island, delegated calls', () => {
     const door = card.querySelector('.dgr .v.gov') as HTMLElement
     expect(door).not.toBeNull()
     expect(door.getAttribute('role')).toBe('button')
-    expect(door.getAttribute('title')).toBe('en:gui.deleg.open_hint')
+    expect(door.getAttribute('data-tip')).toBe('en:gui.deleg.open_hint')
     act(() => { door.click() })
     expect(opened).toEqual(['r1'])
   })

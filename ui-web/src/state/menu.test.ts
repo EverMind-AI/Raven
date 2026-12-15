@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { mountPageRoot } from '../test/pageRoot'
-import { close, onPointerDown, show, showAnchored } from './menu'
+import { close, onPointerDown, onResize, onScroll, show, showAnchored } from './menu'
 
 /* The rows render from src/App.tsx into whichever host the menu was raised in,
    so the page's own root has to be standing for any of them to appear. It is
@@ -43,8 +43,8 @@ describe('the menu writer', () => {
     Object.defineProperty(window, 'innerHeight', { configurable: true, value: 150 })
     const calls: string[] = []
     show(190, 140, [{ label: 'Pick', fn: () => calls.push('pick') }])
-    expect(menu.style.left).toBe('112px')
-    expect(menu.style.top).toBe('82px')
+    expect(menu.style.left).toBe('104px')
+    expect(menu.style.top).toBe('74px')
     ;(menu.querySelector('button') as HTMLButtonElement).click()
     expect(calls).toEqual(['pick'])
     expect(menu.dataset.open).toBe('false')
@@ -71,8 +71,8 @@ describe('the menu writer', () => {
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 200 })
     Object.defineProperty(window, 'innerHeight', { configurable: true, value: 150 })
     show(190, 140, [{ label: 'Pick', fn: () => {} }])
-    expect(menu.style.left).toBe('112px')
-    expect(menu.style.top).toBe('87px')
+    expect(menu.style.left).toBe('104px')
+    expect(menu.style.top).toBe('79px')
   })
 
   it('aligns to the toolbar and opens above a trigger near the lower edge', () => {
@@ -87,8 +87,8 @@ describe('the menu writer', () => {
     Object.defineProperty(window, 'innerHeight', { configurable: true, value: 150 })
 
     showAnchored(trigger, [{ label: 'Action', fn: () => {} }], toolbar)
-    expect(menu.style.left).toBe('105px')
-    expect(menu.style.top).toBe('46px')
+    expect(menu.style.left).toBe('104px')
+    expect(menu.style.top).toBe('42px')
     expect(trigger.getAttribute('aria-expanded')).toBe('true')
     expect(document.activeElement).toBe(menu.firstElementChild)
     expect(menu.hasAttribute('inert')).toBe(false)
@@ -158,5 +158,41 @@ describe('the menu writer', () => {
   it('closes explicitly and tolerates a page without the menu host', () => {
     expect(() => close()).not.toThrow()
     expect(() => show(0, 0, [])).not.toThrow()
+  })
+
+  it('flips above its anchor when the room below is short, and shifts into the room', () => {
+    document.body.innerHTML = '<div id="menu"></div>'
+    const menu = document.getElementById('menu')!
+    Object.defineProperties(menu, { offsetWidth: { value: 80 }, offsetHeight: { value: 50 } })
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 200 })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 150 })
+    const anchor = new DOMRect(150, 90, 30, 20)
+    show(anchor.left, anchor.bottom + 8, [{ label: 'Pick', fn: () => {} }], anchor)
+    expect(menu.style.left).toBe('104px')
+    expect(menu.style.top).toBe('32px')
+  })
+
+  it('takes the menu down when the page scrolls, but not on a scroll inside it', () => {
+    document.body.innerHTML = '<div id="menu"></div>'
+    const menu = document.getElementById('menu')!
+    show(20, 30, [{ label: 'Pick', fn: () => {} }])
+    onScroll({ target: menu } as unknown as Event)
+    expect(menu.dataset.open).toBe('true')
+    onScroll({ target: document } as unknown as Event)
+    expect(menu.dataset.open).toBe('false')
+  })
+
+  it('places the menu again when the window resizes', () => {
+    document.body.innerHTML = '<div id="menu"></div>'
+    const menu = document.getElementById('menu')!
+    Object.defineProperties(menu, { offsetWidth: { value: 80 }, offsetHeight: { value: 50 } })
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 400 })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 300 })
+    const anchor = new DOMRect(100, 200, 30, 20)
+    show(anchor.left, anchor.bottom + 8, [{ label: 'Pick', fn: () => {} }], anchor)
+    expect(menu.style.top).toBe('228px')
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 240 })
+    onResize()
+    expect(menu.style.top).toBe('142px')
   })
 })

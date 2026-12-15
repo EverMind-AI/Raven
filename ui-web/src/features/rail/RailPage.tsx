@@ -132,7 +132,7 @@ function Row({ s, cur, busy }: { s: SessRow; cur: string | null; busy: boolean }
       role="button"
       tabIndex={0}
       aria-current={s.id === cur}
-      title={imported ? `${plainTitle(s.title)}\n${s.sourceName ?? ''}` : undefined}
+      data-tip={imported ? `${plainTitle(s.title)}\n${s.sourceName ?? ''}` : undefined}
       onClick={go}
       onDoubleClick={beginEdit}
       onKeyDown={event => {
@@ -208,7 +208,7 @@ function Row({ s, cur, busy }: { s: SessRow; cur: string | null; busy: boolean }
       {/* No clock on the row (the design has none); the tail is there only
           while a turn has something to say. */}
       {tail ? (
-        <span className="w" data-sig={tail} aria-label={label} title={label}>
+        <span className="w" data-sig={tail} aria-label={label} data-tip={label}>
           <i />
         </span>
       ) : null}
@@ -217,6 +217,7 @@ function Row({ s, cur, busy }: { s: SessRow; cur: string | null; busy: boolean }
           <button
             type="button"
             aria-label={t('gui.sess.more')}
+            data-tip={t('gui.sess.more')}
             aria-haspopup="menu"
             aria-expanded={false}
             onDoubleClick={e => e.stopPropagation()}

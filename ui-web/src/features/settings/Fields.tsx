@@ -244,7 +244,7 @@ export function KeyLink({ url }: { url?: string | null }): JSX.Element | null {
   if (!url) return null
   const label = t('gui.settings.get_key')
   return (
-    <a className="settings-iconbtn settings-lnkico" href={url} target="_blank" rel="noopener" title={label} aria-label={label}>
+    <a className="settings-iconbtn settings-lnkico" href={url} target="_blank" rel="noopener" data-tip={label} aria-label={label}>
       {OPEN_PATH}
     </a>
   )
@@ -257,7 +257,7 @@ export function IconBtn({ label, onClick, glyph }: {
   glyph?: 'open' | 'x'
 }): JSX.Element {
   return (
-    <button type="button" className="settings-iconbtn" title={label} aria-label={label} onClick={onClick}>
+    <button type="button" className="settings-iconbtn" data-tip={label} aria-label={label} onClick={onClick}>
       {glyph === 'x' ? '✕' : OPEN_PATH}
     </button>
   )

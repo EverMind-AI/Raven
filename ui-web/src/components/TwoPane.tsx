@@ -211,7 +211,7 @@ export function TwoPaneRow({ current, off, icon, name, sub, tone, when, trailing
       <button type="button" className="two-pane-hit" onClick={onOpen}>
         {icon}
         <span className="two-pane-txt">
-          <span className="nm" title={name}>{name}</span>
+          <span className="nm" data-tip={name}>{name}</span>
           {sub ? <span className={tone ? `ds ${tone}` : 'ds'}>{sub}</span> : null}
         </span>
         {when ? <span className="two-pane-when">{when}</span> : null}

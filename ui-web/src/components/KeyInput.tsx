@@ -83,7 +83,7 @@ export const KeyInput = forwardRef<HTMLInputElement, KeyInputProps>(
           className="peek"
           aria-pressed={shown}
           aria-label={label}
-          title={label}
+          data-tip={label}
           /* Not a tab stop: a key field is tabbed into and typed, and a control
              between it and the button that saves it interrupts that. */
           tabIndex={-1}

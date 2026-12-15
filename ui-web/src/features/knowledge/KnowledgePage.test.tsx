@@ -458,7 +458,7 @@ describe('the knowledge page', () => {
 
     const chip = document.querySelector('.knowledge-doc .knowledge-status') as HTMLElement
     expect(chip.textContent).toBe('Failed')
-    expect(chip.getAttribute('title')).toBe('password-protected')
+    expect(chip.getAttribute('data-tip')).toBe('password-protected')
     expect(chip.classList.contains('knowledge-why')).toBe(true)
     /* And nowhere else: it is one sentence in one place. */
     expect(screen.queryByText('password-protected')).toBeNull()
@@ -473,7 +473,7 @@ describe('the knowledge page', () => {
 
     const chip = document.querySelector('.knowledge-doc .knowledge-status') as HTMLElement
     expect(chip.textContent).toBe('Ready')
-    expect(chip.getAttribute('title')).toBe('3 figures could not be read')
+    expect(chip.getAttribute('data-tip')).toBe('3 figures could not be read')
   })
 
   it('leaves a status with nothing to add unmarked', async () => {
@@ -482,7 +482,7 @@ describe('the knowledge page', () => {
     await open()
 
     const chip = document.querySelector('.knowledge-doc .knowledge-status') as HTMLElement
-    expect(chip.getAttribute('title')).toBeNull()
+    expect(chip.getAttribute('data-tip')).toBeNull()
     expect(chip.classList.contains('knowledge-why')).toBe(false)
   })
 

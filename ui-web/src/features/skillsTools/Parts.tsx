@@ -36,7 +36,7 @@ export function Switch({ on, onChange, label, disabled, stop, hint }: {
       role="switch"
       aria-checked={on}
       aria-label={hint ? `${label}: ${hint}` : label}
-      title={hint}
+      data-tip={hint}
       disabled={disabled}
       onClick={(e) => {
         if (stop) e.stopPropagation()
@@ -132,7 +132,7 @@ export function KeyLink({ url }: { url?: string | null }): JSX.Element | null {
   if (!url) return null
   const label = t('gui.skillsTools.get_key')
   return (
-    <a className="skillsTools-keylink" href={url} target="_blank" rel="noopener" title={label} aria-label={label}>
+    <a className="skillsTools-keylink" href={url} target="_blank" rel="noopener" data-tip={label} aria-label={label}>
       <span>{label}</span>
       <Icon icon={LinkSquare02Icon} size={12} />
     </a>
@@ -187,7 +187,7 @@ export function CopyCmd({ command }: { command: string }): JSX.Element {
         type="button"
         className="skillsTools-cmdcopy"
         aria-label={t('gui.skillsTools.copy_cmd')}
-        title={t('gui.skillsTools.copy_cmd')}
+        data-tip={t('gui.skillsTools.copy_cmd')}
         onClick={trigger}
       >
         <Icon icon={done ? Tick01Icon : Copy01Icon} size={13} />

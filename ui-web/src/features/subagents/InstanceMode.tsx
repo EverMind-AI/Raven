@@ -140,7 +140,7 @@ export function InstanceMode({ row }: { row: InstanceRow }): JSX.Element | null 
         fn: () => { void pick(m.id) },
       })
     })
-    menuAt(at.left, at.bottom + 6, rows)
+    menuAt(at.left, at.bottom + 6, rows, at)
   }
 
   return (
@@ -150,7 +150,7 @@ export function InstanceMode({ row }: { row: InstanceRow }): JSX.Element | null 
       onClick={open}
       aria-haspopup="true"
       aria-label={`${t('gui.imode.title')}: ${label}`}
-      title={auto ? t('gui.imode.auto_tip') : t('gui.imode.set_tip')}
+      data-tip={auto ? t('gui.imode.auto_tip') : t('gui.imode.set_tip')}
     >
       {label}
     </button>

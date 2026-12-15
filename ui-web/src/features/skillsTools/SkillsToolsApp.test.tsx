@@ -305,16 +305,16 @@ describe('SkillsToolsApp', () => {
     const master = document.querySelector<HTMLButtonElement>('.skillsTools-proj-toggle .skillsTools-swi')!
     expect(master.getAttribute('aria-label'))
       .toBe('gui.skillsTools.skills.project_switch: gui.skillsTools.skills.project_switch_scope')
-    expect(master.getAttribute('title')).toBe('gui.skillsTools.skills.project_switch_scope')
+    expect(master.getAttribute('data-tip')).toBe('gui.skillsTools.skills.project_switch_scope')
     expect(screen.getByText('gui.skillsTools.skills.project_switch_scope')).toBeTruthy()
 
     const cardSwitch = screen.getByRole('switch', { name: /proj-lint/ })
     expect(cardSwitch.getAttribute('aria-label'))
       .toBe('proj-lint: gui.skillsTools.skills.block_scope_hint')
-    expect(cardSwitch.getAttribute('title')).toBe('gui.skillsTools.skills.block_scope_hint')
+    expect(cardSwitch.getAttribute('data-tip')).toBe('gui.skillsTools.skills.block_scope_hint')
 
     const builtinSwitch = screen.getByRole('switch', { name: 'sql-style' })
-    expect(builtinSwitch.getAttribute('title')).toBeNull()
+    expect(builtinSwitch.getAttribute('data-tip')).toBeNull()
   })
 
   it('counts no project skill as active while the project master switch is off', async () => {

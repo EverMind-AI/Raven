@@ -199,7 +199,7 @@ function ChanCard({ c, current }: { c: ConnChannel; current: boolean }): JSX.Ele
               e.stopPropagation()
               open()
             }}
-            title={t('gui.conn.connect')}
+            data-tip={t('gui.conn.connect')}
             type="button"
           >
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" aria-hidden="true">

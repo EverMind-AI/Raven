@@ -1192,19 +1192,6 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
     background: var(--rail-on); color: var(--rail-ink-on); border-radius: var(--ctl-r);
   }
 }
-
-.sess .quick button::after {
-  content: attr(aria-label); position: absolute; left: 50%; bottom: calc(100% + 6px);
-  z-index: 2; opacity: 0; transform: translate(-50%, 2px); pointer-events: none;
-  padding: 5px 10px; border-radius: 8px; background: var(--rail-tip); color: var(--rail-tip-ink);
-  box-shadow: 0 0 10px rgba(0, 0, 0, .12);
-  font-size: 13px; font-weight: 400; line-height: 18px; white-space: nowrap;
-  transition: opacity .08s ease .12s, transform .08s ease .12s;
-}
-.sess .quick button:focus-visible::after { opacity: 1; transform: translate(-50%, 0); }
-@media (hover: hover) {
-  .sess .quick button:hover::after { opacity: 1; transform: translate(-50%, 0); }
-}
 .sess .quick svg { width: 16px; height: 16px; }
 /* As wide as the name it holds, not as wide as the rail.
    The wrapper is a one-cell grid; `::after` renders the same text in that cell
@@ -4080,6 +4067,10 @@ textarea:focus, textarea:focus-visible,
 
 .pop {
   position: absolute; bottom: calc(100% + 8px); right: 0; width: 296px; z-index: var(--z-pop);
+  /* Capped to the room above the composer and scrolled inside: the popovers
+     open upward with no measuring, so the stylesheet is what keeps a long list
+     below the header bar and inside the window. */
+  max-width: calc(100vw - 32px); max-height: calc(100dvh - var(--topbar-h, 52px) - 96px); overflow-y: auto;
   border-radius: 11px; padding: 6px;
   /* These open upward from the chip below them, so the squash runs along the
      vertical axis and the box grows from its own bottom edge, which is the
@@ -7178,8 +7169,15 @@ button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
 .btn.key:disabled { background: var(--send-off); border-color: var(--send-off); color: var(--muted); cursor: default; }
 .btn.bad { background: var(--clay); border-color: var(--clay); color: var(--ink-on-accent); font-weight: 600; }
 
-.toasts { position: fixed; bottom: calc(22px + var(--tabbar-total) + var(--safe-bottom)); left: 50%; transform: translateX(-50%);
+/* 16px above the docked bottom bar or the phone tab bar, whichever stands
+   higher: --lift is the column's measured distance from the bottom edge to
+   the top of what is docked (composer, sheets), and features/composer/store.ts
+   publishes the same number on the root because this host stands at the body,
+   outside .chat. A module page covers the column and has no bar, so its
+   notices keep the plain window inset above the phone tab bar and safe area. */
+.toasts { position: fixed; bottom: calc(max(var(--lift, 0px), var(--tabbar-total) + var(--safe-bottom)) + 16px); left: 50%; transform: translateX(-50%);
   z-index: var(--z-toast); display: grid; gap: 8px; justify-items: center; pointer-events: none; }
+body:has(.app[data-page="on"]) .toasts { bottom: calc(16px + var(--tabbar-total) + var(--safe-bottom)); }
 .toast {
   pointer-events: auto; display: flex; align-items: center; gap: 12px;
   background: var(--raised); border: 1px solid var(--line); border-radius: 9px;
