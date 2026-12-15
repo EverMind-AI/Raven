@@ -2287,6 +2287,8 @@ async def test_a_change_while_the_user_is_asked_refuses_without_seeding(
             tool.request_cancel(run_id)
         elif mutation == "answer_the_node":
             assert desk.resolve("a", CONTINUE, "try again here")
+            resolved = desk.peek("a")
+            assert resolved is not None and resolved.decision == CONTINUE, f"{mutation}: the continue landed"
         elif mutation == "hot_disable_the_target":
             tool._registry.apply(
                 [
@@ -2308,7 +2310,7 @@ async def test_a_change_while_the_user_is_asked_refuses_without_seeding(
         if mutation != "answer_the_node":
             assert peeked is None, f"{mutation}: the move must not land an answer"
         else:
-            assert peeked is not None and peeked.decision != REASSIGN, f"{mutation}: the continue stands"
+            assert peeked is None or peeked.decision != REASSIGN, f"{mutation}: the continue stands"
         assert state.pending_moves == {}, f"{mutation}: nothing may be staged"
         assert state.pending_handovers == {}, f"{mutation}: nothing may be seeded"
         assert state.reassigned == set(), f"{mutation}: nothing may install"

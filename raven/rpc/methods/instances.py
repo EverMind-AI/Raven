@@ -26,6 +26,7 @@ background task with no turn to cancel reaches it over the wire through
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -355,6 +356,11 @@ def _drop_nodes_that_never_ran(rows: list[dict[str, Any]]) -> list[dict[str, Any
     return [r for r in rows if not (r.get("kind") == "dag-node" and r.get("status") in ("skipped", "not_executed"))]
 
 
+def _without_spawn_owner(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop the registry's internal spawn-owner token before a row goes on the wire."""
+    return [{key: value for key, value in row.items() if key != "spawnOwner"} for row in rows]
+
+
 async def instances_list(
     params: dict[str, Any],
     *,
@@ -367,7 +373,7 @@ async def instances_list(
     session_key = str(params.get("session_key") or "")
 
     reconciled = reconcile_instance_rows(
-        get_registry().list_instances(session_key),
+        await asyncio.to_thread(get_registry().list_instances, session_key),
         live_handles=(lambda key: manager.live_handles(key) if manager is not None else set()),
         # Every graph tool, not just the registered one -- see
         # ``raven.agent.subagent.dag_live``.
@@ -378,7 +384,7 @@ async def instances_list(
     # not a second instance, and the entry's own row already shows the handle.
     table = getattr(manager, "registry", None)
     hidden = {row.name for row in table.rows() if getattr(row, "hidden", False)} if table is not None else set()
-    reconciled = [row for row in reconciled if row.get("agent") not in hidden]
+    reconciled = _without_spawn_owner([row for row in reconciled if row.get("agent") not in hidden])
     session_dir = _session_dir(agent_loop_factory, session_key)
     return {
         "instances": _mark_turn_start(
@@ -483,7 +489,7 @@ async def instances_create(
     # its next `subagents.instances` refresh, and a row without `resumable`
     # falls off every surface that filters on it the moment it stops being the
     # active conversation.
-    return {"instance": _mark_resumable([row], manager)[0]}
+    return {"instance": _mark_resumable(_without_spawn_owner([row]), manager)[0]}
 
 
 async def instances_history(

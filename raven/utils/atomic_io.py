@@ -18,7 +18,7 @@ from functools import cache
 from pathlib import Path
 from typing import Any, Callable, Iterator, TypeVar
 
-from raven.utils.portable_lock import file_lock
+from raven.utils.portable_lock import LockTimeoutError, file_lock
 
 T = TypeVar("T")
 
@@ -87,7 +87,7 @@ def _read_text_with_retry(path: Path, *, encoding: str = "utf-8") -> str | None:
 
 
 @contextmanager
-def _locked(path: Path) -> Iterator[None]:
+def _locked(path: Path, *, timeout: float | None = None) -> Iterator[None]:
     # Reentrant within a thread: a helper called from inside write_transaction
     # on the same path must not flock the sidecar a second time — a second
     # LOCK_EX on another fd of the same file blocks even within one process.
@@ -103,17 +103,29 @@ def _locked(path: Path) -> Iterator[None]:
     if key in held:
         yield
         return
-    with _thread_lock_for(key):
-        with file_lock(lock_path):
+    tlock = _thread_lock_for(key)
+    deadline = None if timeout is None else time.monotonic() + max(0.0, timeout)
+    acquired = tlock.acquire(timeout=max(0.0, timeout)) if timeout is not None else tlock.acquire()
+    if not acquired:
+        raise LockTimeoutError(f"thread lock timed out after {timeout}s: {lock_path}")
+    try:
+        lock_ctx = (
+            file_lock(lock_path)
+            if deadline is None
+            else file_lock(lock_path, timeout=max(0.0, deadline - time.monotonic()))
+        )
+        with lock_ctx:
             held.add(key)
             try:
                 yield
             finally:
                 held.discard(key)
+    finally:
+        tlock.release()
 
 
 @contextmanager
-def write_transaction(path: Path) -> Iterator[None]:
+def write_transaction(path: Path, *, timeout: float | None = None) -> Iterator[None]:
     """Hold ``path``'s write lock across a wider read-modify-write.
 
     A read made inside the block is still current when the write lands —
@@ -123,7 +135,7 @@ def write_transaction(path: Path) -> Iterator[None]:
     (``atomic_replace`` / ``locked_append``) skip re-acquiring. Do not await
     while holding.
     """
-    with _locked(path):
+    with _locked(path, timeout=timeout):
         yield
 
 

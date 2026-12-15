@@ -2865,3 +2865,88 @@ async def test_a_move_never_overwrites_a_newer_row_under_the_successor(_isolated
     assert len(rows) == 1, rows
     assert rows[0]["handle"] == "run-B/r1"
     assert rows[0]["status"] == "completed", "the newer outcome under the successor survives the move"
+
+
+async def test_a_running_spawn_and_its_binding_stay_valid_instance_rows(
+    _isolated_registry: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The spawn-turn owner token stays internal: the running row and the
+    status-less binding a backend commits carry it on disk, while the rows
+    ``subagents.instances`` publishes still satisfy the strict ``InstanceRow``
+    model and the OpenRPC schema."""
+    import re
+
+    import jsonschema
+
+    from raven.agent.subagent import manager as manager_mod
+    from raven.agent.subagent.manager import SubagentManager
+    from raven.rpc.models import SubagentsInstancesResult
+
+    class _Provider:
+        def get_default_model(self) -> str:
+            return "stub-model"
+
+    class _Executor:
+        async def __aenter__(self) -> "_Executor":
+            return self
+
+        async def __aexit__(self, *exc: object) -> bool:
+            return False
+
+    registry = _isolated_registry
+    monkeypatch.setattr(manager_mod, "build_executor", lambda *a, **k: _Executor())
+    mgr = SubagentManager(provider=_Provider(), workspace=tmp_path, max_concurrent=1)
+    mgr.set_submit(lambda _req: None)
+    monkeypatch.setattr(mgr, "session_dir_for", lambda key: tmp_path / "sess")
+
+    running_entered = asyncio.Event()
+    commit_now = asyncio.Event()
+    binding_committed = asyncio.Event()
+    release = asyncio.Event()
+
+    class _Backend:
+        async def run(self, *a: Any, **k: Any) -> str:
+            running_entered.set()
+            await commit_now.wait()
+            await registry.commit("s1", GENERIC_AGENT, "h1", "sid-turn", kind="acp")
+            binding_committed.set()
+            await release.wait()
+            return "done"
+
+    backend = _Backend()
+    monkeypatch.setattr(mgr, "_resolve_backend", lambda agent: backend)
+
+    schema = json.loads((Path(__file__).resolve().parent.parent / "rpc-schema" / "openrpc.json").read_text())
+    components = schema["components"]
+
+    def assert_public(out: dict[str, Any]) -> None:
+        SubagentsInstancesResult.model_validate(out)
+        assert [row for row in out["instances"] if "spawnOwner" in row] == []
+        for row in out["instances"]:
+            jsonschema.validate(row, {**components["schemas"]["InstanceRow"], "components": components})
+
+    receipt = await mgr.spawn(task="work", task_summary="work", session_key="s1", agent=GENERIC_AGENT, instance="h1")
+    match = re.search(r"\(id: ([0-9a-f]+)\)", receipt)
+    assert match, receipt
+    task = mgr._running_tasks[match.group(1)]
+    try:
+        await asyncio.wait_for(running_entered.wait(), 5)
+        running_row = registry.spawn_entry("s1", GENERIC_AGENT, "h1")
+        assert running_row is not None and running_row["status"] == "running"
+        assert isinstance(running_row.get("spawnOwner"), str) and running_row["spawnOwner"]
+        running_out = await instances_list({"session_key": "s1"}, agent_loop_factory=_factory(_FakeLoop(mgr)))
+        assert_public(running_out)
+        assert [row["status"] for row in running_out["instances"]] == ["running"]
+
+        commit_now.set()
+        await asyncio.wait_for(binding_committed.wait(), 5)
+        binding_row = registry.spawn_entry("s1", GENERIC_AGENT, "h1")
+        assert binding_row is not None and "status" not in binding_row
+        assert binding_row.get("spawnOwner") == running_row["spawnOwner"]
+        binding_out = await instances_list({"session_key": "s1"}, agent_loop_factory=_factory(_FakeLoop(mgr)))
+        assert_public(binding_out)
+        assert "status" not in binding_out["instances"][0]
+    finally:
+        commit_now.set()
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)

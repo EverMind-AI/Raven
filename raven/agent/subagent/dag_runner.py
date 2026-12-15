@@ -64,7 +64,13 @@ from raven.agent.subagent.dag_store import (
 )
 from raven.agent.subagent.dag_verdict import RouteUndeterminedError, Verdict
 from raven.agent.subagent.instance_log import message_rows
-from raven.agent.subagent.instances import get_registry, hold_handle
+from raven.agent.subagent.instances import (
+    MoveReceipt,
+    RegistryConflictError,
+    bounded_write_lock,
+    get_registry,
+    hold_handle,
+)
 from raven.agent.subagent.live_control import LiveDelegation, cancel_execution, controlling, stop_requested
 from raven.agent.subagent.prompt_errors import DagValidationError
 from raven.agent.subagent.run_ending import RunEnding, classify_ending
@@ -82,6 +88,7 @@ from raven.observability import semconv
 from raven.providers.base import bound_llm_detail
 from raven.security.trust import wrap_untrusted
 from raven.tracing import trace
+from raven.utils.portable_lock import LockTimeoutError
 
 # In-context cap for terminal outputs returned to the main agent; the on-disk
 # .out.md always holds the full text.
@@ -96,6 +103,18 @@ _MAX_ATTEMPT_REASON_CHARS = 300
 # contention, a stuck disk) can never hang the node -- or, in _finalize's
 # reconciliation pass, the whole run -- indefinitely.
 _REGISTRY_WRITE_TIMEOUT_S = 2.0
+_ROLLBACK_ATTEMPTS = 4
+_ROLLBACK_BACKOFF_S = 0.25
+
+
+async def _sleep_uncancelled(delay: float) -> None:
+    """Sleep ``delay`` seconds even if the task is cancelled meanwhile (rollback must finish)."""
+    sleeper = asyncio.ensure_future(asyncio.sleep(delay))
+    while not sleeper.done():
+        try:
+            await asyncio.shield(sleeper)
+        except asyncio.CancelledError:
+            continue
 
 
 def _now_ms() -> int:
@@ -282,11 +301,10 @@ async def _write_node_status(
 
     A status row is never worth failing -- or hanging -- a node over, the same
     reasoning ``_emit`` already applies to progress events: a registry write
-    (unlike ``InstanceRegistry``'s own internal ``OSError`` handling on flush)
-    can also raise on read -- e.g. a corrupt/non-UTF-8 registry file surfaces
-    as a ``UnicodeDecodeError`` from ``_load`` -- and it can stall behind lock
-    contention; neither may abort or block the node (or, when this runs from
-    ``_finalize``'s reconciliation pass, the whole completed run).
+    can fail on the read side -- e.g. an unreadable or malformed registry file
+    makes ``_flush`` refuse to replace it with an ``OSError`` -- and it can
+    stall behind lock contention; neither may abort or block the node (or, when
+    this runs from ``_finalize``'s reconciliation pass, the whole completed run).
 
     ``reason``, ``selected_routes`` and ``route_evidence`` are the node's branch
     outcome, present on the same terms as on its finish event and in the manifest.
@@ -300,9 +318,32 @@ async def _write_node_status(
     """
     if not session_key:
         return
-    # Forwarded only when present: a write with no outcome -- every write of a
-    # graph without branches -- passes no keyword, only the five positional arguments.
-    outcome = {
+    try:
+        with bounded_write_lock(_REGISTRY_WRITE_TIMEOUT_S):
+            await asyncio.wait_for(
+                get_registry().upsert_dag_node(
+                    session_key,
+                    run_id,
+                    node_id,
+                    agent,
+                    status,
+                    **_node_write_kwargs(reason, selected_routes, route_evidence, assignment),
+                ),
+                timeout=_REGISTRY_WRITE_TIMEOUT_S,
+            )
+    except Exception:  # noqa: BLE001 - a status row must never fail or hang a node
+        logger.opt(exception=True).warning("DAG registry write failed for node {} (status={})", node_id, status)
+
+
+def _node_write_kwargs(
+    reason: str | None,
+    selected_routes: list[str] | None,
+    route_evidence: str | None,
+    assignment: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Optional upsert keywords, forwarded only when present: a write with no outcome
+    -- every write of a graph without branches -- passes none."""
+    outcome: dict[str, Any] = {
         key: value
         for key, value in (("reason", reason), ("selected_routes", selected_routes), ("route_evidence", route_evidence))
         if value is not None
@@ -313,13 +354,70 @@ async def _write_node_status(
             instance=assignment.get("instance"),
             instance_auto=bool(assignment.get("instance_auto")),
         )
-    try:
-        await asyncio.wait_for(
-            get_registry().upsert_dag_node(session_key, run_id, node_id, agent, status, **outcome),
-            timeout=_REGISTRY_WRITE_TIMEOUT_S,
+    return outcome
+
+
+async def _write_node_statuses(session_key: str | None, run_id: str, rows: list[dict[str, Any]]) -> None:
+    """Best-effort batched ``_write_node_status``: one lock hold, one flush for all rows.
+
+    Each row holds ``node_id``, ``agent``, ``status`` plus the optional ``reason``,
+    ``selected_routes``, ``route_evidence`` and ``assignment``. A batch the
+    registry refuses or whose flush does not land is retried row by row, so one
+    bad row or one transient flush failure does not drop every node's
+    reconciliation. A batch whose lock wait times out is not retried by row: the
+    lock is already unavailable, and a fresh timeout per row would make teardown
+    cost scale with node count.
+    """
+    if not session_key or not rows:
+        return
+    updates = [
+        dict(
+            session_key=session_key,
+            run_id=run_id,
+            node_id=r["node_id"],
+            agent=r["agent"],
+            status=r["status"],
+            **_node_write_kwargs(
+                r.get("reason"), r.get("selected_routes"), r.get("route_evidence"), r.get("assignment")
+            ),
         )
-    except Exception:  # noqa: BLE001 - a status row must never fail or hang a node
-        logger.opt(exception=True).warning("DAG registry write failed for node {} (status={})", node_id, status)
+        for r in rows
+    ]
+    try:
+        with bounded_write_lock(_REGISTRY_WRITE_TIMEOUT_S):
+            persisted = await asyncio.wait_for(
+                get_registry().upsert_dag_nodes(updates), timeout=_REGISTRY_WRITE_TIMEOUT_S
+            )
+        if persisted is not False:
+            return
+    except (TimeoutError, LockTimeoutError):
+        logger.opt(exception=True).warning(
+            "DAG registry batch write timed out for run {} ({} nodes); not retrying row by row",
+            run_id,
+            len(rows),
+        )
+        return
+    except Exception:  # noqa: BLE001 - a status row must never fail or hang a run
+        # One batch is all-or-nothing: a row the batch could not take would
+        # otherwise leave every node's reconciliation unwritten. Retry each row
+        # on its own so the ones the registry can take still land.
+        logger.opt(exception=True).warning(
+            "DAG registry batch write failed for run {} ({} nodes); retrying one by one", run_id, len(rows)
+        )
+    else:
+        logger.warning("DAG registry batch write failed for run {} ({} nodes); retrying one by one", run_id, len(rows))
+    for row in rows:
+        await _write_node_status(
+            session_key,
+            run_id,
+            row["node_id"],
+            row["agent"],
+            row["status"],
+            reason=row.get("reason"),
+            selected_routes=row.get("selected_routes"),
+            route_evidence=row.get("route_evidence"),
+            assignment=row.get("assignment"),
+        )
 
 
 async def _link_node_instance(
@@ -334,10 +432,11 @@ async def _link_node_instance(
     if not session_key or not handle:
         return
     try:
-        await asyncio.wait_for(
-            get_registry().link_dag_node(session_key, agent, handle, run_id, node_id),
-            timeout=_REGISTRY_WRITE_TIMEOUT_S,
-        )
+        with bounded_write_lock(_REGISTRY_WRITE_TIMEOUT_S):
+            await asyncio.wait_for(
+                get_registry().link_dag_node(session_key, agent, handle, run_id, node_id),
+                timeout=_REGISTRY_WRITE_TIMEOUT_S,
+            )
     except Exception:  # noqa: BLE001 - a link must never fail or hang a node
         logger.opt(exception=True).warning("DAG registry link failed for node {} (handle={})", node_id, handle)
 
@@ -1854,19 +1953,19 @@ async def _seal_predecessor(proposal: ReplanProposal, *, plan: CarryPlan, seal: 
             logger.opt(exception=True).warning("DAG run {} could not write its sealed {}", seal.run_id, what)
     if ctx.session_key:
         agents = {node.id: node.subagent for node in seal.nodes}
-        await asyncio.gather(
-            *(
-                _write_node_status(
-                    ctx.session_key,
-                    seal.run_id,
-                    nid,
-                    _current_agent(nid, ctx.state, agents[nid]),
-                    node_status,
-                    **seal.outcomes[nid],
+        await _write_node_statuses(
+            ctx.session_key,
+            seal.run_id,
+            [
+                dict(
+                    node_id=nid,
+                    agent=_current_agent(nid, ctx.state, agents[nid]),
+                    status=node_status,
                     assignment=_assignment_fields(nid, ctx.state),
+                    **seal.outcomes[nid],
                 )
                 for nid, node_status in stayed.items()
-            )
+            ],
         )
     activity.forget_settled(node_live_key(seal.run_id, nid) for nid in stayed)
 
@@ -1913,7 +2012,8 @@ async def _move_run_records(proposal: ReplanProposal, *, plan: CarryPlan, seal: 
 async def _best_effort(what: str, write: Callable[[], Awaitable[None]]) -> None:
     """One bounded registry write that is logged when it fails, never raised."""
     try:
-        await asyncio.wait_for(write(), timeout=_REGISTRY_WRITE_TIMEOUT_S)
+        with bounded_write_lock(_REGISTRY_WRITE_TIMEOUT_S):
+            await asyncio.wait_for(write(), timeout=_REGISTRY_WRITE_TIMEOUT_S)
     except Exception:  # noqa: BLE001 - a record move must never fail the run
         logger.opt(exception=True).warning("DAG registry write failed: {}", what)
 
@@ -3389,27 +3489,67 @@ async def _start_attempt_row(
         return True
     if replaced is not None and replaced.subagent == node.subagent:
         return True
+    registry = get_registry()
+    receipt: list[MoveReceipt] = []
+    task = asyncio.current_task()
+    cancelling = task.cancelling() if task is not None else 0
     try:
-        await asyncio.wait_for(
-            get_registry().move_dag_node(
-                session_key,
-                run_id=store.run_id,
-                node_id=node.id,
-                old_agent=replaced.subagent if replaced is not None else node.subagent,
-                new_agent=node.subagent,
-                status="running",
-                instance=node.instance,
-                instance_auto=node.id in state.auto_instances,
-                attempt_agents=list(state.attempt_agents.get(node.id, [])),
-            ),
-            timeout=_REGISTRY_WRITE_TIMEOUT_S,
-        )
-    except Exception as exc:  # noqa: BLE001 - an unrecorded attempt is not dispatched
+        with bounded_write_lock(_REGISTRY_WRITE_TIMEOUT_S):
+            await asyncio.wait_for(
+                registry.move_dag_node(
+                    session_key,
+                    run_id=store.run_id,
+                    node_id=node.id,
+                    old_agent=replaced.subagent if replaced is not None else node.subagent,
+                    new_agent=node.subagent,
+                    status="running",
+                    instance=node.instance,
+                    instance_auto=node.id in state.auto_instances,
+                    attempt_agents=list(state.attempt_agents.get(node.id, [])),
+                    receipt=receipt,
+                ),
+                timeout=_REGISTRY_WRITE_TIMEOUT_S,
+            )
+        if task is not None and task.cancelling() > cancelling:
+            raise asyncio.CancelledError
+    except (asyncio.CancelledError, Exception) as exc:  # noqa: BLE001 - an unrecorded attempt is not dispatched
+        if receipt:
+            # Another process may hold the file lock past one deadline: retry with
+            # backoff, uncancellable, so the destination row is never left `running`.
+            for attempt in range(_ROLLBACK_ATTEMPTS):
+                with bounded_write_lock(_REGISTRY_WRITE_TIMEOUT_S):
+                    restore = asyncio.create_task(registry.restore_dag_node_move(receipt[0]))
+                while not restore.done():
+                    try:
+                        await asyncio.shield(restore)
+                    except asyncio.CancelledError:
+                        continue
+                    except Exception:
+                        break
+                try:
+                    restore.result()
+                    break
+                except RegistryConflictError:
+                    # The row changed under the receipt: another writer owns it
+                    # now, and a retry compares against the same stale image.
+                    logger.opt(exception=True).warning(
+                        "DAG assignment changed while a cancelled node was being restored"
+                    )
+                    break
+                except (asyncio.CancelledError, Exception):
+                    if attempt + 1 == _ROLLBACK_ATTEMPTS:
+                        logger.opt(exception=True).error("Could not reconcile cancelled DAG assignment")
+                        break
+                await _sleep_uncancelled(_ROLLBACK_BACKOFF_S * (attempt + 1))
         state.attempt_agents[node.id].pop()
         if replaced is None:
             state.last_attempt_nodes.pop(node.id, None)
         else:
             state.last_attempt_nodes[node.id] = replaced
+        if isinstance(exc, asyncio.CancelledError):
+            raise
+        if task is not None and task.cancelling() > cancelling:
+            raise asyncio.CancelledError from exc
         _fail_node(
             status,
             errors,
@@ -3770,19 +3910,23 @@ async def _run_node(
             state.attempt_agents.setdefault(node.id, []).append(node.subagent)
             state.queued.discard(node.id)
             state.active_attempts[node.id] = _node_pair(node)
-            started = await _start_attempt_row(
-                state,
-                node,
-                replaced,
-                store=store,
-                session_key=session_key,
-                status=status,
-                errors=errors,
-                continuations=continuations,
-                progress_publisher=progress_publisher,
-                node_ended_at=node_ended_at,
-                submitted_agent=by_id[node.id].subagent,
-            )
+            try:
+                started = await _start_attempt_row(
+                    state,
+                    node,
+                    replaced,
+                    store=store,
+                    session_key=session_key,
+                    status=status,
+                    errors=errors,
+                    continuations=continuations,
+                    progress_publisher=progress_publisher,
+                    node_ended_at=node_ended_at,
+                    submitted_agent=by_id[node.id].subagent,
+                )
+            except BaseException:
+                state.active_attempts.pop(node.id, None)
+                raise
         try:
             ended = None
             if started:
@@ -4620,25 +4764,23 @@ async def _finalize(
     )
 
     if session_key:
-        # Concurrent, not sequential: each call already has its own bounded
-        # timeout (_REGISTRY_WRITE_TIMEOUT_S), so awaiting them one at a time
-        # would make teardown scale as N x that timeout under a contended
-        # registry. Run them all at once so the worst case is roughly one
-        # timeout window regardless of node count. Each carries the node's outcome:
-        # the row is rebuilt on every write, so a bare status here would erase it.
-        await asyncio.gather(
-            *(
-                _write_node_status(
-                    session_key,
-                    store.run_id,
-                    node.id,
-                    _current_agent(node.id, state, node.subagent),
-                    status[node.id],
-                    **outcomes[node.id],
+        # One batched write: a single lock hold and a single whole-file flush for
+        # every node, so teardown cost does not scale with node count. Each row carries
+        # the node's outcome: the row is rebuilt on every write, so a bare status
+        # here would erase it.
+        await _write_node_statuses(
+            session_key,
+            store.run_id,
+            [
+                dict(
+                    node_id=node.id,
+                    agent=_current_agent(node.id, state, node.subagent),
+                    status=status[node.id],
                     assignment=_assignment_fields(node.id, state),
+                    **outcomes[node.id],
                 )
                 for node in own_nodes
-            )
+            ],
         )
 
     terminal_outputs: list[dict] = []

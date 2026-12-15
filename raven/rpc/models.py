@@ -284,10 +284,10 @@ class InstanceRow(_Strict):
     """One sub-agent instance this session has used.
 
     camelCase field names, unlike every other model here, because a row is a
-    registry record verbatim (``raven/agent/subagent/instances.py``) and the
-    camelCase spelling is the registry's own. Renaming the fields here would
-    make this surface and the record disagree about what an instance is, which
-    is the hardest class of bug to find later.
+    registry record (``raven/agent/subagent/instances.py``) apart from the wire
+    adjustments below, and the camelCase spelling is the registry's own.
+    Renaming the fields here would make this surface and the record disagree
+    about what an instance is, which is the hardest class of bug to find later.
 
     ``runId`` / ``nodeId`` name the DAG node an instance belongs to. They are on
     a ``dag-node`` row and also on the ordinary row of a stateful node, which is
@@ -297,9 +297,12 @@ class InstanceRow(_Strict):
     node is reported on, and ``reason`` is on the ``dag-node`` row of a node that
     was not executed.
 
-    ``resumable`` is the exception to "verbatim": the registry does not store it,
-    because whether a row can be talked to depends on the agent's configured
-    backend rather than on anything in the record.
+    ``resumable`` is added on the wire: the registry does not store it, because
+    whether a row can be talked to depends on the agent's configured backend
+    rather than on anything in the record. ``title`` / ``runTitle`` and
+    ``turnStartedAtMs`` are also computed on the wire rather than stored in the
+    registry. The internal ``spawnOwner`` token is stripped before publication,
+    so a spawn turn's ownership marker stays on the registry side.
 
     The camelCase is carried by aliases rather than by the attribute names, so
     the wire keeps the registry's spelling while the Python side stays like
