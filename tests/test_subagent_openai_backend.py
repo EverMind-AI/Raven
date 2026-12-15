@@ -357,3 +357,59 @@ async def test_a_blank_reply_is_no_answer_on_the_streamed_path() -> None:
         backend = OpenAIApiBackend(name="Researcher", base_url=base_url, model="m")
         with pytest.raises(SubagentNoAnswerError, match="reply was empty"):
             await backend.run("q", task_id="t10", workspace=None, executor=None, on_delta=_no_delta)
+
+
+async def test_a_streamed_error_frame_fails_the_call_instead_of_returning_the_partial_text() -> None:
+    """An endpoint that fails after the 200 can only say so inside the stream, and
+    the text that arrived before it is not the answer."""
+    import pytest
+
+    frames = [
+        b'data: {"choices":[{"delta":{"content":"Hal"}}],"usage":{"prompt_tokens":100,"completion_tokens":20}}\n\n',
+        b'data: {"error":{"message":"overloaded"}}\n\n',
+        b"data: [DONE]\n\n",
+    ]
+    async with _sse_endpoint(frames) as base_url:
+        backend = OpenAIApiBackend(name="Researcher", base_url=base_url, model="m")
+        with activity.collecting() as did, pytest.raises(RuntimeError, match="stream error.*overloaded"):
+            await backend.run("q", task_id="t11", workspace=None, executor=None, on_delta=_no_delta)
+
+    assert (did.tokens_in, did.tokens_out) == (100, 20), "the tokens were spent whether or not it failed"
+
+
+async def test_a_streamed_error_frame_still_records_the_usage_it_carries() -> None:
+    """The failing frame can hold the latest cumulative usage, so it is read
+    before the call gives up; its delta is not."""
+    import pytest
+
+    frames = [
+        b'data: {"choices":[{"delta":{"content":"Hal"}}],"usage":{"prompt_tokens":7,"completion_tokens":1}}\n\n',
+        b'data: {"error":{"message":"overloaded"},"choices":[{"delta":{"content":"lo"}}],'
+        b'"usage":{"prompt_tokens":9,"completion_tokens":3}}\n\n',
+    ]
+    seen: list[str] = []
+
+    async def on_delta(piece: str) -> None:
+        seen.append(piece)
+
+    async with _sse_endpoint(frames) as base_url:
+        backend = OpenAIApiBackend(name="Researcher", base_url=base_url, model="m")
+        with activity.collecting() as did, pytest.raises(RuntimeError, match="stream error.*overloaded"):
+            await backend.run("q", task_id="t13", workspace=None, executor=None, on_delta=on_delta)
+
+    assert (did.tokens_in, did.tokens_out) == (9, 3)
+    assert seen == ["Hal"]
+
+
+async def test_a_streamed_call_skips_keep_alives_unreadable_frames_and_a_null_error() -> None:
+    frames = [
+        b": keep-alive\n\n",
+        b"data: not json\n\n",
+        b'data: {"error":null,"choices":[{"delta":{"content":"fine"}}]}\n\n',
+        b"data: [DONE]\n\n",
+    ]
+    async with _sse_endpoint(frames) as base_url:
+        backend = OpenAIApiBackend(name="Researcher", base_url=base_url, model="m")
+        reply = await backend.run("q", task_id="t12", workspace=None, executor=None, on_delta=_no_delta)
+
+    assert reply == "fine"
