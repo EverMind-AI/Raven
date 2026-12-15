@@ -543,6 +543,11 @@ All notable changes to Raven are documented here.
 
 ### Fixed
 
+- Proactive compaction no longer replaces parallel `read_file` images with
+  placeholders before the model has seen them. Both the prune and the head
+  summary now keep the newest three tool exchanges whole, and a parallel batch
+  counts as one exchange. Recovery from an actual context overflow or an image
+  refusal is unchanged.
 - A message containing U+2028, U+2029 or another Unicode line separator (common
   in pasted text) no longer splits its record when trajectory tools read
   `session.jsonl` and `spans.jsonl`: bug reports keep the message instead of
