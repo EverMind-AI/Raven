@@ -2038,6 +2038,14 @@ The hosted EverOS at `https://api.evermind.ai`, reached with a Bearer key from
 `raven` and `httpx` only and never imports the `everos` package. Flushes only on an
 **explicit end** and at `stop()`; every add is `mode: "agent"`.
 
+**EverMe** (`everme-memory`, backend name `everme`):
+An optional memory plugin installed by `evercli plugin install raven`.
+The Memory page uses its client for profile and search results and for
+paginated episodes and cases by Raven session id. EverMe scopes these
+reads to the installation's agent token. Its `agent_id` in
+`plugins.config["everme-memory"]` identifies that installation, independently
+of the Raven owner ids. The client follows the device's local or cloud route.
+
 **cloud slice**:
 `plugins.config["everos-cloud-memory"]`: `api_key` and an optional `base_url`. Holds no
 identity -- the **owner id** is the host's.

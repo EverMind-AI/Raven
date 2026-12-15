@@ -1459,8 +1459,9 @@ themselves.
 MEMORY_BACKEND_DISTRIBUTIONS: dict[str, str] = {
     SHIPPED_DEFAULT_BACKEND: "everos-memory",
     "everos-cloud": "everos-cloud-memory",
+    "everme": "everme-memory",
 }
-"""Which distribution contributes each memory backend raven ships a name for.
+"""Which plugin contributes each known backend, including the EverMe drop-in.
 
 The join between the two fields below: ``MemoryConfig.backend`` names a
 contribution, ``PluginsConfig.config`` is keyed by the distribution that

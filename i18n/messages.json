@@ -2985,6 +2985,70 @@
       "en": "No memories yet",
       "zh": "暂无记忆"
     },
+    "gui.mem.everme_connect": {
+      "en": "Connect EverMe",
+      "zh": "连接 EverMe"
+    },
+    "gui.mem.everme_connected": {
+      "en": "Connected to EverMe",
+      "zh": "已连接 EverMe"
+    },
+    "gui.mem.everme_disabled": {
+      "en": "EverMe is disabled",
+      "zh": "EverMe 已停用"
+    },
+    "gui.mem.everme_enable": {
+      "en": "Enable the everme-memory plugin in Raven and restart the app.",
+      "zh": "请在 Raven 中启用 everme-memory 插件，然后重启应用。"
+    },
+    "gui.mem.everme_install": {
+      "en": "Run evercli plugin install raven in a terminal, then restart Raven.",
+      "zh": "在终端运行 evercli plugin install raven，然后重启 Raven。"
+    },
+    "gui.mem.everme_lookup": {
+      "en": "Find memories by",
+      "zh": "记忆查找方式"
+    },
+    "gui.mem.everme_page": {
+      "en": "Page {p}",
+      "zh": "第 {p} 页"
+    },
+    "gui.mem.everme_refused": {
+      "en": "Reconnect EverMe",
+      "zh": "重新连接 EverMe"
+    },
+    "gui.mem.everme_retry": {
+      "en": "Check your connection. If you use local memory, make sure EverMe Desktop is running.",
+      "zh": "请检查网络连接。如果使用本地记忆，请确认 EverMe 桌面端已启动。"
+    },
+    "gui.mem.everme_search": {
+      "en": "Search",
+      "zh": "搜索"
+    },
+    "gui.mem.everme_search_hint": {
+      "en": "Enter a topic to search EverMe.",
+      "zh": "输入关键词，在 EverMe 中搜索记忆。"
+    },
+    "gui.mem.everme_session": {
+      "en": "By session",
+      "zh": "按会话"
+    },
+    "gui.mem.everme_session_hint": {
+      "en": "Enter the Raven session ID used to save the conversation.",
+      "zh": "输入保存这段对话时使用的 Raven 会话 ID。"
+    },
+    "gui.mem.everme_session_ph": {
+      "en": "Raven session ID",
+      "zh": "Raven 会话 ID"
+    },
+    "gui.mem.everme_sub": {
+      "en": "Search your memories, read your profile, or look up episodes and cases by session.",
+      "zh": "搜索记忆、查看个人画像，或按会话查找经历和案例。"
+    },
+    "gui.mem.everme_unavailable": {
+      "en": "Can't reach EverMe",
+      "zh": "无法连接 EverMe"
+    },
     "gui.mem.hero": {
       "zh": "数据与记忆",
       "en": "Data & memory"
@@ -3132,6 +3196,10 @@
     "gui.mem.src_cloud": {
       "zh": "EverOS 云端",
       "en": "EverOS Cloud"
+    },
+    "gui.mem.src_everme": {
+      "en": "EverMe",
+      "zh": "EverMe"
     },
     "gui.mem.src_local": {
       "zh": "本地 EverOS",
