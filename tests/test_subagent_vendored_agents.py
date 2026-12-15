@@ -138,6 +138,70 @@ def test_an_unready_acp_folder_is_listed_disabled_like_a_cli_one(tree: Path) -> 
     assert row.kind == "acp" and row.enabled is False
 
 
+def test_resolve_product_launch_matches_manifest_folder_and_case(tree: Path) -> None:
+    _product(tree, "raven-probe", manifest=_ACP_MANIFEST)
+
+    launch, problem = va.resolve_product_launch("Raven-Probe-Acp")
+    assert problem == ""
+    assert launch is not None
+    assert launch.name == "Raven-Probe-Acp"
+    assert launch.command == f"{sys.executable} {tree / 'raven-probe' / 'run.py'}"
+    assert launch.cwd == str(tree / "raven-probe")
+
+    for spelling in ("raven-probe", "raven-probe-acp", "RAVEN-PROBE-ACP"):
+        variant, reason = va.resolve_product_launch(spelling)
+        assert reason == ""
+        assert variant == launch
+
+
+def test_resolve_product_launch_refuses_a_non_acp_product(tree: Path) -> None:
+    _product(tree, "raven-probe")
+
+    launch, problem = va.resolve_product_launch("Raven-Probe")
+
+    assert launch is None
+    assert "not an ACP agent" in problem
+    assert "cli" in problem
+
+
+def test_resolve_product_launch_refuses_a_disabled_product(tree: Path) -> None:
+    _product(tree, "raven-probe", manifest={**_ACP_MANIFEST, "enabled": False})
+
+    launch, problem = va.resolve_product_launch("Raven-Probe-Acp")
+
+    assert launch is None
+    assert "disabled" in problem
+
+
+def test_resolve_product_launch_refuses_an_unready_product(tree: Path) -> None:
+    _product(tree, "raven-probe", manifest=_ACP_MANIFEST, launcher=False)
+
+    launch, problem = va.resolve_product_launch("Raven-Probe-Acp")
+
+    assert launch is None
+    assert "not ready" in problem and "launcher file missing" in problem
+
+
+def test_resolve_product_launch_names_the_available_products_when_unknown(tree: Path) -> None:
+    _product(tree, "raven-probe", manifest=_ACP_MANIFEST)
+
+    launch, problem = va.resolve_product_launch("Nobody")
+
+    assert launch is None
+    assert "no agent product named 'Nobody'" in problem
+    assert "Raven-Probe-Acp" in problem
+
+
+def test_resolve_product_launch_refuses_an_ambiguous_exact_name(tree: Path) -> None:
+    _product(tree, "raven-one", manifest={**_ACP_MANIFEST, "name": "Same"})
+    _product(tree, "raven-two", manifest={**_ACP_MANIFEST, "name": "Same"})
+
+    launch, problem = va.resolve_product_launch("Same")
+
+    assert launch is None
+    assert "matches more than one" in problem
+
+
 def test_the_manifests_name_wins_over_the_folders(tree: Path) -> None:
     """So a row written by the folder's own ``install.py`` collides with the
     discovered one and overrides it, instead of the table carrying both."""

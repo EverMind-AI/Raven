@@ -13,6 +13,7 @@ import asyncio
 import contextlib
 import ctypes
 import io
+import json
 import os
 import sys
 import threading
@@ -518,6 +519,53 @@ class TestAsSubagentOption:
             acp_commands.acp(SimpleNamespace(invoked_subcommand=None), config=None, verbose=False, as_subagent=name)
         return caught.value.exit_code
 
+    @staticmethod
+    def _product(monkeypatch, tmp_path, *, enabled: bool = True):
+        from raven.agent.subagent import vendored_agents as va
+
+        root = tmp_path / "agents"
+        folder = root / "raven-code"
+        folder.mkdir(parents=True)
+        manifest = {
+            "name": "Raven-Code",
+            "kind": "acp",
+            "description": "a coding agent",
+            "enabled": enabled,
+            "command": "{PYTHON} {SUBAGENT_DIR}/run.py --acp",
+            "cwd": "{SUBAGENT_DIR}",
+        }
+        (folder / "subagent.json").write_text(json.dumps(manifest), encoding="utf-8")
+        (folder / "config.json").write_text("{}", encoding="utf-8")
+        (folder / "run.py").write_text("", encoding="utf-8")
+        monkeypatch.setattr(va, "agents_root", lambda: root)
+        return folder
+
+    @staticmethod
+    def _capture_exec(monkeypatch):
+        seen: dict[str, object] = {}
+
+        class Replaced(Exception):
+            pass
+
+        def fake_chdir(path):
+            seen["cwd"] = path
+
+        def fake_exec(file, argv):
+            seen["file"] = file
+            seen["argv"] = argv
+            raise Replaced()
+
+        monkeypatch.setattr(acp_commands.os, "chdir", fake_chdir)
+        monkeypatch.setattr(acp_commands.os, "execvp", fake_exec)
+        return seen, Replaced
+
+    @staticmethod
+    def _must_not_serve(monkeypatch) -> None:
+        async def _serve(*, verbose: bool = False) -> None:
+            raise AssertionError("served instead of handing off")
+
+        monkeypatch.setattr(acp_commands, "_serve", _serve)
+
     def test_it_takes_the_role_and_the_name_before_serving(self, monkeypatch):
         assert self._run(monkeypatch, "Raven-General") == {"role": "1", "name": "Raven-General"}
 
@@ -556,9 +604,9 @@ class TestAsSubagentOption:
 
     @pytest.mark.parametrize("name", ["Raven-Code", "Nobody", "", "  "])
     def test_a_name_that_is_not_a_package_seed_exits_2(self, monkeypatch, name):
-        """A product row carries its identity in its own launcher, config and
-        ``soul.md``. A bare ``raven acp`` under its name would answer with the
-        right name and none of its abilities."""
+        """With no matching installed product, a name that is neither a seed nor
+        an agent product under ``agents/`` exits 2 rather than serving a bare
+        ``raven acp`` under that name."""
         assert self._refused(monkeypatch, name) == 2
         assert "RAVEN_SUBAGENT_NAME" not in os.environ
 
@@ -589,6 +637,102 @@ class TestAsSubagentOption:
         monkeypatch.setenv("RAVEN_SUBAGENT_NAME", "Raven-Code")
 
         assert self._run(monkeypatch, None) == {"role": None, "name": "Raven-Code"}
+
+    @pytest.mark.parametrize("requested", ["Raven-Code", "raven-code", "RAVEN-CODE"])
+    def test_a_product_name_hands_off_to_its_manifest_launcher(self, monkeypatch, tmp_path, requested):
+        folder = self._product(monkeypatch, tmp_path)
+        seen, Replaced = self._capture_exec(monkeypatch)
+        self._must_not_serve(monkeypatch)
+        monkeypatch.setattr(acp_commands, "relay_target", lambda: pytest.fail("the product owns the environment"))
+
+        with pytest.raises(Replaced):
+            acp_commands.acp(
+                SimpleNamespace(invoked_subcommand=None), config=None, verbose=False, as_subagent=requested
+            )
+
+        assert seen["cwd"] == folder
+        assert seen["file"] == sys.executable
+        assert seen["argv"] == [sys.executable, str(folder / "run.py"), "--acp"]
+        assert "RAVEN_SUBAGENT" not in os.environ
+        assert "RAVEN_SUBAGENT_NAME" not in os.environ
+
+    def test_a_product_name_from_the_environment_hands_off_without_rewriting_the_role(self, monkeypatch, tmp_path):
+        folder = self._product(monkeypatch, tmp_path)
+        seen, Replaced = self._capture_exec(monkeypatch)
+        self._must_not_serve(monkeypatch)
+        monkeypatch.setenv("RAVEN_SUBAGENT", "1")
+        monkeypatch.setenv("RAVEN_SUBAGENT_NAME", "raven-code")
+
+        with pytest.raises(Replaced):
+            acp_commands.acp(SimpleNamespace(invoked_subcommand=None), config=None, verbose=False, as_subagent=None)
+
+        assert seen["argv"] == [sys.executable, str(folder / "run.py"), "--acp"]
+        assert os.environ["RAVEN_SUBAGENT"] == "1"
+        assert os.environ["RAVEN_SUBAGENT_NAME"] == "raven-code"
+
+    def test_product_handoff_leaves_the_environment_for_the_product(self, monkeypatch, tmp_path):
+        self._product(monkeypatch, tmp_path)
+        _seen, Replaced = self._capture_exec(monkeypatch)
+        self._must_not_serve(monkeypatch)
+        monkeypatch.setenv("RAVEN_LLM_RELAY", "unix:/tmp/relay.sock")
+        monkeypatch.setenv("RAVEN_LLM_RELAY_TOKEN", "secret")
+
+        with pytest.raises(Replaced):
+            acp_commands.acp(
+                SimpleNamespace(invoked_subcommand=None), config=None, verbose=False, as_subagent="Raven-Code"
+            )
+
+        assert os.environ["RAVEN_LLM_RELAY"] == "unix:/tmp/relay.sock"
+        assert os.environ["RAVEN_LLM_RELAY_TOKEN"] == "secret"
+
+    def test_config_is_refused_beside_a_product(self, monkeypatch, tmp_path, capsys):
+        self._product(monkeypatch, tmp_path)
+        self._must_not_serve(monkeypatch)
+
+        with pytest.raises(typer.Exit) as caught:
+            acp_commands.acp(
+                SimpleNamespace(invoked_subcommand=None),
+                config="/tmp/host.json",
+                verbose=False,
+                as_subagent="Raven-Code",
+            )
+
+        assert caught.value.exit_code == 2
+        assert "--config cannot be combined with an agent product" in capsys.readouterr().err
+
+    def test_a_disabled_product_exits_2(self, monkeypatch, tmp_path, capsys):
+        self._product(monkeypatch, tmp_path, enabled=False)
+        self._must_not_serve(monkeypatch)
+
+        with pytest.raises(typer.Exit) as caught:
+            acp_commands.acp(
+                SimpleNamespace(invoked_subcommand=None), config=None, verbose=False, as_subagent="Raven-Code"
+            )
+
+        assert caught.value.exit_code == 2
+        assert "disabled" in capsys.readouterr().err
+
+    def test_windows_hands_off_through_a_child_and_returns_its_code(self, monkeypatch, tmp_path):
+        folder = self._product(monkeypatch, tmp_path)
+        calls: dict[str, object] = {}
+
+        def fake_call(argv, cwd=None):
+            calls.update(argv=argv, cwd=cwd)
+            return 7
+
+        self._must_not_serve(monkeypatch)
+        monkeypatch.setattr(acp_commands.sys, "platform", "win32")
+        monkeypatch.setattr(acp_commands.subprocess, "call", fake_call)
+        monkeypatch.setattr(acp_commands, "relay_target", lambda: pytest.fail("the product owns the environment"))
+
+        with pytest.raises(typer.Exit) as caught:
+            acp_commands.acp(
+                SimpleNamespace(invoked_subcommand=None), config=None, verbose=False, as_subagent="Raven-Code"
+            )
+
+        assert caught.value.exit_code == 7
+        assert calls["argv"] == [sys.executable, str(folder / "run.py"), "--acp"]
+        assert calls["cwd"] == str(folder)
 
 
 class TestFileLogLevel:

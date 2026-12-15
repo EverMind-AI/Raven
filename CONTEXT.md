@@ -436,9 +436,13 @@ agent is handed back a full registry.
 A role may carry a **sub-agent name** (`RAVEN_SUBAGENT_NAME`, read by `subagent_name()` in
 `raven/agent/subagent/role.py`): the roster row the process serves as, written by
 `raven acp --as-subagent <name>`, which also forces the role on so a named child can never
-hold `spawn`. Only a package seed name is accepted; the read resolves the value against the
-same vocabulary too, so a name written into the environment by another process reads as
-unnamed instead of as text in the prompt. The acp redeclaration of `Raven-General`
+hold `spawn`. Only a package seed name is accepted as a role name; the read resolves the
+value against the same vocabulary too, so a name written into the environment by another
+process reads as unnamed instead of as text in the prompt. The same flag also accepts an
+agent product name under `agents/` (manifest name or folder slug): that is a launcher
+handoff, not a named role -- `raven acp` replaces itself with the product's own launcher,
+leaving the environment untouched, and refuses `--config` beside it because the product
+renders its own config. The acp redeclaration of `Raven-General`
 does not accept a configured command on this computer: it runs this raven's generated
 `raven acp --as-subagent Raven-General`. On a registered machine, the row's command is what
 that machine's node runs, so it is preserved rather than replaced by a local path; the name
