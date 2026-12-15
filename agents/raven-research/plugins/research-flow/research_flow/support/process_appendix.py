@@ -324,9 +324,13 @@ def _norm(url: str) -> str:
     credential was removed must still match the citation that named the page.
     The MCP ledger's URL sanitizer is the single rule for userinfo, query and
     fragment credentials, so both sides pass through it before folding. The
-    sanitizer runs before decoding, so a percent-encoded slash inside a
-    credential route keeps its raw-segment boundary and is not folded with a
-    decoded spelling of the same address.
+    sanitizer runs before decoding, leaving the encoded and decoded spellings
+    distinct in one case: an encoded slash inside the secret segment after a
+    sensitive label (``#/token/head%2Ftail``) is redacted as that segment,
+    while its decoded spelling (``#/token/head/tail``) leaves an extra segment
+    after the label. A route whose slashes are all encoded (``#token%2Ffake``)
+    can still fold with its decoded spelling once decoded, the accepted
+    fail-open direction.
     """
     from raven.security.redact import redact
     from research_flow.support.mcp_ledger import _sanitize_url
