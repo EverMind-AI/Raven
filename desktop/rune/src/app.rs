@@ -52,6 +52,94 @@ pub struct DeskChange {
     pub diff: String,
 }
 
+#[derive(Clone)]
+pub struct ComposerAttachment {
+    pub name: String,
+    pub path: String,
+}
+
+pub const ATTACHMENT_NOTE: &str = "[attachments, saved in the workspace]";
+
+pub fn split_attachments(text: &str) -> (String, Vec<String>) {
+    let mut marker_paths: Vec<String> = Vec::new();
+    let mut kept_lines: Vec<&str> = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if (trimmed.starts_with("[Image: ") || trimmed.starts_with("[Attachment: "))
+            && trimmed.ends_with(']')
+            && let Some(start) = trimmed.find("(path: ")
+        {
+            let rest = &trimmed[start + 7..];
+            if let Some(end) = rest.find(')') {
+                let path = rest[..end].to_owned();
+                if !path.is_empty() {
+                    marker_paths.push(path);
+                    continue;
+                }
+            }
+        }
+        kept_lines.push(line);
+    }
+    let mut joined = kept_lines.join("\n");
+    while let Some(rest) = joined.strip_prefix("[image] ") {
+        joined = rest.to_owned();
+    }
+    let lead = format!("\n\n{ATTACHMENT_NOTE}\n");
+    let (body, tail) = if let Some(at) = joined.rfind(&lead) {
+        (
+            joined[..at].to_owned(),
+            Some(joined[at + lead.len()..].to_owned()),
+        )
+    } else if let Some(rest) = joined.strip_prefix(&format!("{ATTACHMENT_NOTE}\n")) {
+        (String::new(), Some(rest.to_owned()))
+    } else {
+        (joined.clone(), None)
+    };
+    if let Some(tail) = tail {
+        let mut note_paths: Vec<String> = Vec::new();
+        let mut valid = true;
+        for line in tail.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some(path) = trimmed.strip_prefix("- ") {
+                note_paths.push(path.trim().to_owned());
+            } else {
+                valid = false;
+                break;
+            }
+        }
+        if valid && !note_paths.is_empty() {
+            let mut taken = vec![false; marker_paths.len()];
+            let resolved: Vec<String> = note_paths
+                .into_iter()
+                .map(|att| {
+                    let wanted = att.replace('\\', "/");
+                    let found = marker_paths.iter().enumerate().position(|(index, abs)| {
+                        if taken[index] {
+                            return false;
+                        }
+                        let absolute = abs.replace('\\', "/");
+                        absolute == wanted || absolute.ends_with(&format!("/{wanted}"))
+                    });
+                    if let Some(index) = found {
+                        taken[index] = true;
+                        marker_paths[index].clone()
+                    } else {
+                        att
+                    }
+                })
+                .collect();
+            return (body.trim_end().to_owned(), resolved);
+        }
+    }
+    if !marker_paths.is_empty() {
+        return (body.trim_end().to_owned(), marker_paths);
+    }
+    (text.to_owned(), Vec::new())
+}
+
 fn export_default_name(title: &str) -> String {
     let kept: String = title
         .chars()
@@ -360,6 +448,7 @@ pub enum Action {
     Send {
         session: String,
         text: String,
+        media: Vec<String>,
         inject: bool,
     },
     SlashClear {
@@ -550,6 +639,7 @@ pub enum Update {
         text: String,
         turn: String,
         injected: bool,
+        media: Vec<String>,
     },
     Cleared {
         session: String,
@@ -638,6 +728,10 @@ pub struct State {
     pub composer_status: Option<String>,
     pub composer_confirm_clear: bool,
     pub slash_busy: bool,
+    pub attachments: Vec<ComposerAttachment>,
+    pub attach_open: bool,
+    pub attach_input: TextEdit,
+    pub attach_status: Option<String>,
     pub approvals: BTreeMap<String, Approval>,
     pub answering: Option<String>,
     pub clarify: Option<ClarifyRequest>,
@@ -838,6 +932,10 @@ impl Default for State {
             composer_status: None,
             composer_confirm_clear: false,
             slash_busy: false,
+            attachments: Vec::new(),
+            attach_open: false,
+            attach_input: TextEdit::new(""),
+            attach_status: None,
             approvals: BTreeMap::new(),
             answering: None,
             clarify: None,
@@ -1040,7 +1138,7 @@ impl State {
             && self.selected.is_some()
             && !self.running
             && !self.sending
-            && !self.composer.text.trim().is_empty()
+            && self.has_composer_content()
     }
 
     pub fn can_inject(&self) -> bool {
@@ -1048,7 +1146,11 @@ impl State {
             && self.selected.is_some()
             && self.running
             && !self.sending
-            && !self.composer.text.trim().is_empty()
+            && self.has_composer_content()
+    }
+
+    pub fn has_composer_content(&self) -> bool {
+        !self.composer.text.trim().is_empty() || !self.attachments.is_empty()
     }
 
     pub fn dispatch(&mut self, action: Action) -> bool {
@@ -1072,30 +1174,94 @@ impl State {
     }
 
     pub fn send(&mut self) {
-        let text = self.composer.text.trim().to_owned();
-        if text.is_empty() || self.sending || !self.can_switch() || self.selected.is_none() {
+        let typed = self.composer.text.trim().to_owned();
+        if (typed.is_empty() && self.attachments.is_empty())
+            || self.sending
+            || !self.can_switch()
+            || self.selected.is_none()
+        {
             return;
         }
-        if text.starts_with('/') {
-            self.run_slash(&text);
+        if typed.starts_with('/') {
+            self.run_slash(&typed);
             return;
         }
         let Some(session) = self.selected.as_ref().map(|entry| entry.id.clone()) else {
             return;
         };
         self.composer_status = None;
+        let media: Vec<String> = self
+            .attachments
+            .iter()
+            .map(|attachment| attachment.path.clone())
+            .collect();
+        let mut text = typed;
+        if !media.is_empty() {
+            let list = media
+                .iter()
+                .map(|path| format!("- {path}"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            text = format!("{text}\n\n{ATTACHMENT_NOTE}\n{list}");
+        }
         if self.running {
             self.sending = self.dispatch(Action::Send {
                 session,
                 text,
+                media,
                 inject: true,
             });
         } else if self.can_send() {
             self.sending = self.dispatch(Action::Send {
                 session,
                 text,
+                media,
                 inject: false,
             });
+        }
+    }
+
+    pub fn toggle_attach(&mut self) {
+        self.attach_open = !self.attach_open;
+        self.attach_input = TextEdit::new("");
+        self.attach_status = None;
+    }
+
+    pub fn cancel_attach(&mut self) {
+        self.attach_open = false;
+        self.attach_input = TextEdit::new("");
+        self.attach_status = None;
+    }
+
+    pub fn add_attachment(&mut self) {
+        let path = self.attach_input.text.trim().to_owned();
+        if path.is_empty() {
+            self.attach_status = Some("Enter a file path.".into());
+            return;
+        }
+        if self
+            .attachments
+            .iter()
+            .any(|attachment| attachment.path == path)
+        {
+            self.attach_status = Some("That file is already attached.".into());
+            return;
+        }
+        let name = path
+            .rsplit(|ch| ch == '/' || ch == '\\')
+            .next()
+            .filter(|name| !name.is_empty())
+            .unwrap_or(&path)
+            .to_owned();
+        self.attachments.push(ComposerAttachment { name, path });
+        self.attach_input = TextEdit::new("");
+        self.attach_open = false;
+        self.attach_status = None;
+    }
+
+    pub fn remove_attachment(&mut self, index: usize) {
+        if index < self.attachments.len() {
+            self.attachments.remove(index);
         }
     }
 
@@ -3678,6 +3844,10 @@ impl State {
                     self.composer_status = None;
                     self.composer_confirm_clear = false;
                     self.slash_busy = false;
+                    self.attachments.clear();
+                    self.attach_open = false;
+                    self.attach_input = TextEdit::new("");
+                    self.attach_status = None;
                     self.clarify = None;
                     self.clarify_answer = TextEdit::new("");
                     self.clarify_selected.clear();
@@ -3726,9 +3896,16 @@ impl State {
                 text,
                 turn,
                 injected,
+                media,
             } => {
-                if self.composer.text.trim() == text {
+                let body = split_attachments(&text).0;
+                let typed = self.composer.text.trim();
+                if typed == text.trim() || typed == body.trim() {
                     self.composer = TextEdit::new("");
+                }
+                if !media.is_empty() {
+                    self.attachments
+                        .retain(|attachment| !media.iter().any(|path| path == &attachment.path));
                 }
                 self.sending = false;
                 if !injected {
@@ -4187,5 +4364,34 @@ mod export_state_tests {
         assert!(group.contains(&"b".to_string()));
         assert!(group.contains(&"c".to_string()));
         assert!(!group.contains(&"d".to_string()));
+    }
+}
+
+#[cfg(test)]
+mod attachment_tests {
+    use super::*;
+
+    #[test]
+    fn splits_attachment_notes_and_runtime_markers() {
+        let text = "Look at this\n\n[attachments, saved in the workspace]\n- uploads/a.png\n[Image: a.png (path: /home/u/uploads/a.png) | 10x10px]";
+        let (body, atts) = split_attachments(text);
+        assert_eq!(body, "Look at this");
+        assert_eq!(atts, vec!["/home/u/uploads/a.png".to_string()]);
+
+        let only = "\n\n[attachments, saved in the workspace]\n- notes/plan.md";
+        let (body, atts) = split_attachments(only);
+        assert_eq!(body, "");
+        assert_eq!(atts, vec!["notes/plan.md".to_string()]);
+
+        let marked = "[image] Hello\n\n[attachments, saved in the workspace]\n- x.txt\n[Attachment: x.txt (path: /abs/x.txt) -- use the understand_media tool]";
+        let (body, atts) = split_attachments(marked);
+        assert_eq!(body, "Hello");
+        assert_eq!(atts, vec!["/abs/x.txt".to_string()]);
+
+        let plain = "No attachments here";
+        assert_eq!(
+            split_attachments(plain),
+            ("No attachments here".to_string(), Vec::new())
+        );
     }
 }

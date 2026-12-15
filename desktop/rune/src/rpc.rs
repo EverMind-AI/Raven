@@ -1396,11 +1396,15 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             Action::Send {
                 session,
                 text,
+                media,
                 inject,
             } if active == Some(session.as_str()) => {
                 let mut params = json!({"session_key": session, "content": text.clone()});
                 if inject {
                     params["busy"] = json!("inject");
+                }
+                if !media.is_empty() {
+                    params["media"] = json!(media);
                 }
                 let sent: Sent = self.rpc.call("turn.send", params).await?;
                 if sent.accepted {
@@ -1408,6 +1412,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                         text,
                         turn: sent.turn_id,
                         injected: inject,
+                        media,
                     });
                 } else {
                     (self.notify)(Update::Failed(
