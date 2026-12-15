@@ -32,6 +32,7 @@ from raven.agent.window.images import (
 from raven.agent.window.turn_log import STAND_IN_KEY
 from raven.config.raven import PRUNE_LINE_MAX_CHARS
 from raven.context_engine.history.markers import HISTORY_CHECKPOINT_KEY, HISTORY_PINNED_KEY
+from raven.context_engine.history_trimmer import HistoryTrimmer
 from raven.providers.capabilities import image_placeholder_text
 from raven.utils.images import is_image_part
 from raven.utils.refs import REF_PATTERN
@@ -88,8 +89,31 @@ ELIDED_TOOL_OUTPUT = "[earlier tool output elided to fit the context window]"
 # cheapest thing to give up.
 SHRINK_KEEP_RECENT_IMAGES = 1
 
+# Tool exchanges (one assistant message and all of its parallel results) the
+# proactive pass leaves whole. The model has not read the newest results yet, and
+# the per-message counts above would split one parallel batch. Counted over the
+# whole list, earlier turns' exchanges included, like the history pruner's
+# ``keepRecentPairs``, whose default it shares.
+PROACTIVE_KEEP_RECENT_EXCHANGES = 3
 
-def emergency_shrink(messages: list[dict]) -> tuple[list[dict], int]:
+
+def recent_exchanges_floor(messages: list[dict], *, keep: int) -> int:
+    """Index where the newest ``keep`` tool exchanges begin.
+
+    An exchange is an assistant message with every result answering its calls,
+    so a parallel batch counts once. With ``keep`` or fewer exchanges, everything
+    from the first one on is protected; with none, or ``keep`` not positive, the
+    floor is ``len(messages)`` and nothing is.
+    """
+    starts = HistoryTrimmer.exchange_starts(messages) if keep > 0 else []
+    if not starts:
+        return len(messages)
+    if len(starts) <= keep:
+        return starts[0]
+    return starts[-keep]
+
+
+def emergency_shrink(messages: list[dict], *, keep_exchanges: int = 0) -> tuple[list[dict], int]:
     """Elide the bodies of older tool-result messages to fit a tighter window.
 
     Mid-turn context overflow is almost always accumulated tool output, so
@@ -103,7 +127,19 @@ def emergency_shrink(messages: list[dict]) -> tuple[list[dict], int]:
     tool bodies, then -- only when those two freed nothing -- the pictures from
     earlier turns. That last pass can take the current question's picture too,
     keeping only the newest ``SHRINK_KEEP_RECENT_IMAGES``.
+
+    ``keep_exchanges`` leaves the newest that many tool exchanges untouched
+    (see ``recent_exchanges_floor``); only what precedes them is shrunk, by the
+    passes above on their own, so the head keeps its newest picture even when
+    the protected tail already carries some.
     """
+    floor = recent_exchanges_floor(messages, keep=keep_exchanges)
+    if floor < len(messages):
+        # The head alone takes the unprotected passes below.
+        head, elided = emergency_shrink(messages[:floor])
+        if not elided:
+            return messages, 0
+        return head + messages[floor:], elided
     messages, elided = elide_older_images(messages)
 
     placeholder = ELIDED_TOOL_OUTPUT
@@ -352,14 +388,17 @@ async def summarize_head(
     window: int,
     ceiling: int,
     cfg: Any,
+    keep_exchanges: int = 0,
 ) -> tuple[list[dict], str]:
     """Replace the transcript head with one LLM-written handoff brief.
 
     The system prefix and the first user message never enter the summary,
     and a recent tail (``preserve_recent_tokens`` budget) stays verbatim so
-    the model keeps its most recent working state. The summary runs on the
-    turn's own provider and model: a pinned summary model would outlive a
-    model switch and then route every summary to a retired endpoint.
+    the model keeps its most recent working state; ``keep_exchanges`` holds
+    the newest that many tool exchanges in it whatever the budget says. The
+    summary runs on the turn's own provider and model: a pinned summary model
+    would outlive a model switch and then route every summary to a retired
+    endpoint.
 
     It does not run at the turn's own reasoning effort. That was the shape
     first written -- a model call of the turn like any other -- and the
@@ -387,7 +426,8 @@ async def summarize_head(
     limit = window
     reserved = compaction.reserved_tokens(cfg.reserved_tokens, ceiling)
     budget = compaction.tail_budget(cfg.preserve_recent_tokens, limit, reserved)
-    split = compaction.select_split(messages, budget, estimate_prompt_tokens)
+    floor = recent_exchanges_floor(messages, keep=keep_exchanges)
+    split = compaction.select_split(messages, budget, estimate_prompt_tokens, protect_from=floor)
     protect_end = compaction.protected_prefix_end(messages)
     if split is None or protect_end is None:
         return messages, "skipped"

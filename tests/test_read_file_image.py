@@ -845,6 +845,48 @@ def test_emergency_shrink_is_a_noop_with_a_single_image() -> None:
     assert out[1]["content"][1]["type"] == "image_url"
 
 
+def _exchange(n: int, *results: dict) -> list[dict]:
+    """One assistant step and the results answering its calls."""
+    calls = [
+        {"id": f"x{n}_{i}", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}
+        for i in range(len(results))
+    ]
+    answered = [{**result, "tool_call_id": call["id"]} for result, call in zip(results, calls, strict=True)]
+    return [{"role": "assistant", "content": None, "tool_calls": calls}, *answered]
+
+
+def test_emergency_shrink_keeps_the_newest_exchanges_whole() -> None:
+    """Counted in exchanges: the newest three -- one of them a parallel batch of
+    four pictures -- stay whole, and only the step before them is shrunk, by the
+    usual per-message counts."""
+    oldest = _exchange(0, *({"role": "tool", "content": f"old body {i} " * 50} for i in range(5)))
+    newest = [
+        *_exchange(1, {"role": "tool", "content": "step one " * 50}),
+        *_exchange(2, {"role": "tool", "content": "step two " * 50}),
+        *_exchange(3, *(_img_msg("tool", f"page {i}") for i in range(4))),
+    ]
+    messages = [{"role": "user", "content": "render the deck"}, *oldest, *newest]
+
+    out, elided = shrink.emergency_shrink(messages, keep_exchanges=3)
+
+    assert elided == 2
+    assert [m["content"] for m in out[2:4]] == [shrink.ELIDED_TOOL_OUTPUT] * 2
+    assert out[4:7] == messages[4:7]
+    assert out[7:] == newest
+
+
+def test_emergency_shrink_without_kept_exchanges_still_elides_inside_the_newest_batch() -> None:
+    """The overflow path keeps its per-message counts: one picture, three bodies."""
+    batch = _exchange(0, *(_img_msg("tool", f"page {i}") for i in range(4)))
+    messages = [{"role": "user", "content": "render the deck"}, *batch]
+
+    out, elided = shrink.emergency_shrink(messages)
+
+    assert elided == 4
+    assert out[2]["content"] == shrink.ELIDED_TOOL_OUTPUT
+    assert [any(p["type"] == "image_url" for p in m["content"]) for m in out[3:]] == [False, False, True]
+
+
 # --------------------------------------------------------------------------
 # the shape lives in one place
 # --------------------------------------------------------------------------
