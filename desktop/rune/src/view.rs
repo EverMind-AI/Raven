@@ -883,6 +883,236 @@ fn composer_slash_rows(text: &str) -> Vec<(&'static str, &'static str)> {
     .collect()
 }
 
+fn templates_panel(state: &State) -> El {
+    let mut panel = col().key("templates-panel").w_full().gap(8.0);
+    let selected = state.template_selected.as_ref().and_then(|name| {
+        state
+            .templates
+            .as_ref()?
+            .iter()
+            .find(|template| &template.name == name)
+    });
+    if let Some(template) = selected {
+        let pick_name = template.name.clone();
+        panel = panel.child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(8.0)
+                .child(button(
+                    "template-back",
+                    "Back",
+                    false,
+                    true,
+                    State::close_template,
+                ))
+                .child(
+                    label(template.label.as_str(), 13.0, 600.0, TEXT)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(button(
+                    "template-use",
+                    "Use template",
+                    true,
+                    true,
+                    move |s: &mut State| s.pick_template(&pick_name),
+                )),
+        );
+        if state.template_pages_busy {
+            panel = panel.child(label("Rendering pages...", 12.5, 500.0, MUTED));
+        } else if let Some(pages) = &state.template_pages {
+            if pages.is_empty() {
+                panel = panel.child(label(
+                    "No page previews are available for this template.",
+                    12.5,
+                    500.0,
+                    MUTED,
+                ));
+            } else {
+                let index = state.template_page.min(pages.len() - 1);
+                let total = pages.len();
+                panel = panel.child(
+                    col()
+                        .w_full()
+                        .h(170.0)
+                        .radius(8.0)
+                        .fill(color(BASE))
+                        .border_sides([1.0; 4], color(RULE))
+                        .child(
+                            el().w_full()
+                                .h_full()
+                                .pixels_fit(&pages[index], SurfaceFit::Fit),
+                        ),
+                );
+                panel = panel.child(
+                    row()
+                        .w_full()
+                        .center_y()
+                        .gap(8.0)
+                        .child(button(
+                            "template-prev",
+                            "Previous",
+                            false,
+                            index > 0,
+                            State::template_page_prev,
+                        ))
+                        .child(label(
+                            format!("Page {} of {total}", index + 1),
+                            12.0,
+                            500.0,
+                            MUTED,
+                        ))
+                        .child(button(
+                            "template-next",
+                            "Next",
+                            false,
+                            index + 1 < total,
+                            State::template_page_next,
+                        ))
+                        .child(label(
+                            format!("{} ({})", template.name, file_size(template.size)),
+                            11.5,
+                            450.0,
+                            MUTED,
+                        )),
+                );
+            }
+        } else {
+            panel = panel.child(label("Rendering pages...", 12.5, 500.0, MUTED));
+        }
+        return panel;
+    }
+    panel = panel.child(
+        row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .child(label("Templates", 12.5, 600.0, MUTED))
+            .child(
+                row()
+                    .gap(6.0)
+                    .child(button(
+                        "templates-refresh",
+                        "Refresh",
+                        false,
+                        !state.templates_busy,
+                        State::refresh_templates,
+                    ))
+                    .child(button(
+                        "templates-close",
+                        "Close",
+                        false,
+                        true,
+                        State::toggle_templates,
+                    )),
+            ),
+    );
+    if let Some(status) = &state.templates_status {
+        panel = panel.child(label(status.as_str(), 12.0, 500.0, MUTED).wrap_anywhere());
+    }
+    match &state.templates {
+        None => {
+            panel = panel.child(label(
+                if state.templates_busy {
+                    "Loading templates..."
+                } else {
+                    "Templates have not been loaded."
+                },
+                12.5,
+                500.0,
+                MUTED,
+            ));
+        }
+        Some(_) if !state.templates_available => {
+            panel = panel.child(label(
+                "Deck templates are not available on this gateway.",
+                12.5,
+                500.0,
+                MUTED,
+            ));
+        }
+        Some(rows) if rows.is_empty() => {
+            panel = panel.child(label(
+                "No deck templates are installed.",
+                12.5,
+                500.0,
+                MUTED,
+            ));
+        }
+        Some(rows) => {
+            let mut grid = col()
+                .w_full()
+                .gap(6.0)
+                .max_h(300.0)
+                .scroll(ScrollSpec::default());
+            for pair in rows.chunks(2) {
+                let mut line = row().w_full().gap(6.0);
+                for template in pair {
+                    let name = template.name.clone();
+                    let caption = if template.label.is_empty() {
+                        template.name.clone()
+                    } else {
+                        template.label.clone()
+                    };
+                    let card = col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(4.0)
+                        .padding(5.0)
+                        .radius(8.0)
+                        .fill(color(BASE))
+                        .border_sides([1.0; 4], color(RULE))
+                        .child(match &template.cover {
+                            Some(cover) => {
+                                el().w_full().h(110.0).pixels_fit(cover, SurfaceFit::Fit)
+                            }
+                            None => col()
+                                .w_full()
+                                .h(110.0)
+                                .center()
+                                .radius(6.0)
+                                .fill(color(PANEL))
+                                .child(label(caption.clone(), 12.0, 600.0, TEXT)),
+                        })
+                        .child(
+                            row()
+                                .w_full()
+                                .center_y()
+                                .gap(6.0)
+                                .child(
+                                    label(caption.clone(), 12.0, 600.0, TEXT)
+                                        .shrink()
+                                        .truncate(),
+                                )
+                                .child(label(file_size(template.size), 10.5, 450.0, MUTED)),
+                        )
+                        .key(format!("template-{}", template.name))
+                        .role("button")
+                        .label(caption)
+                        .on_press(move |s: &mut State| s.open_template(&name));
+                    line = line.child(card);
+                }
+                if pair.len() == 1 {
+                    line = line.child(el().grow(1.0));
+                }
+                grid = grid.child(line);
+            }
+            panel = panel.child(grid);
+            if state.templates_pending {
+                panel = panel.child(label(
+                    "Some covers are still rendering; press Refresh to update.",
+                    11.5,
+                    450.0,
+                    MUTED,
+                ));
+            }
+        }
+    }
+    panel
+}
+
 fn composer(state: &State) -> El {
     let mut footer = col()
         .key("composer-area")
@@ -1059,6 +1289,9 @@ fn composer(state: &State) -> El {
         }
         panel = panel.child(list);
     }
+    if state.templates_open {
+        panel = panel.child(templates_panel(state));
+    }
     if state.attach_open {
         let mut path_input = text_input(&state.attach_input, TextStyle::new(13.0, 450.0).lh(19.0))
             .key("attach-path")
@@ -1206,6 +1439,13 @@ fn composer(state: &State) -> El {
                             state.attach_open,
                             true,
                             State::toggle_attach,
+                        ))
+                        .child(button(
+                            "templates-toggle",
+                            "Templates",
+                            state.templates_open,
+                            true,
+                            State::toggle_templates,
                         ))
                         .child(label(note, 12.0, 500.0, MUTED).shrink().truncate()),
                 )

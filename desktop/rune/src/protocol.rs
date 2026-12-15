@@ -126,6 +126,42 @@ pub struct ModelOptions {
     pub providers: Vec<ProviderModels>,
 }
 
+#[derive(Clone, Deserialize)]
+pub struct DeckTemplateRow {
+    pub name: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub cover: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct DeckTemplatesListReply {
+    #[serde(default)]
+    pub templates: Vec<DeckTemplateRow>,
+    #[serde(default)]
+    pub available: bool,
+    #[serde(default)]
+    pub pending: bool,
+}
+
+#[derive(Deserialize)]
+pub struct DeckTemplatePagesReply {
+    #[serde(default)]
+    pub pages: Vec<String>,
+}
+
+#[derive(Deserialize)]
+pub struct DeckTemplatePickReply {
+    pub path: String,
+    #[serde(default)]
+    pub abs_path: String,
+    #[serde(default)]
+    pub size: u64,
+}
+
 #[derive(Deserialize)]
 pub struct InputHistoryList {
     #[serde(default)]
@@ -1828,5 +1864,41 @@ mod upload_tests {
         .expect("upload result parses");
         assert_eq!(reply.abs_path, "/home/u/uploads/notes.md");
         assert_eq!(reply.size, 23);
+    }
+}
+
+#[cfg(test)]
+mod template_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_deck_template_replies() {
+        let list: DeckTemplatesListReply = serde_json::from_value(json!({
+            "templates": [{
+                "name": "minimal",
+                "label": "Minimal",
+                "size": 1234,
+                "cover": "data:image/jpeg;base64,abc"
+            }],
+            "available": true,
+            "pending": false
+        }))
+        .expect("template list parses");
+        assert!(list.available);
+        assert_eq!(list.templates[0].label, "Minimal");
+
+        let pages: DeckTemplatePagesReply =
+            serde_json::from_value(json!({"pages": ["data:image/jpeg;base64,abc"]}))
+                .expect("pages parse");
+        assert_eq!(pages.pages.len(), 1);
+
+        let pick: DeckTemplatePickReply = serde_json::from_value(json!({
+            "path": "uploads/minimal.pptx",
+            "abs_path": "/home/u/uploads/minimal.pptx",
+            "size": 1234
+        }))
+        .expect("pick parses");
+        assert_eq!(pick.abs_path, "/home/u/uploads/minimal.pptx");
     }
 }

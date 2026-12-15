@@ -4,19 +4,20 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use crate::app::{Action, AskKind, Update};
+use crate::app::{Action, AskKind, TemplateEntry, Update};
 use crate::protocol::{
     ApprovalList, ApprovalResult, AskResult, BrowserFrameReply, BrowserReadReply, BrowserState,
     BrowserTabsReply, BugReportItemResult, BugReportOk, BugReportProbe, BugReportStart,
     BugReportStatus, Cancelled, ChannelsConfigure, ChannelsStatus, ConfigGet, ConfigSet,
-    CronDeleted, CronEnabled, CronList, CronRun, DagGet, DagRunList, DeliverablesList,
-    ExtAgentRows, FsList, FsRead, FsUpload, ImportRun, ImportScan, ImportStatus, ImportStop,
-    InputHistoryList, KnowledgeBases, KnowledgeDocuments, KnowledgeSearch, KnowledgeStatus,
-    MemoryList, MemoryStats, ModelCheckKey, ModelDisconnect, ModelOptions, ModelSaveKey, Push,
-    Sent, Session, SessionCleared, SessionCompressed, SessionDelete, SessionExport, SessionList,
-    SessionOpen, SessionSearch, SessionTitle, SettingsSet, SettingsUsage, SetupStatus, SkillList,
-    SubagentContext, SubagentList, Subscription, SystemVersion, TaskBoards, TrajectoryDetail,
-    TrajectoryExportJob, TrajectoryExportStatus, TrajectoryList, TrajectoryState, TrajectoryTurns,
+    CronDeleted, CronEnabled, CronList, CronRun, DagGet, DagRunList, DeckTemplatePagesReply,
+    DeckTemplatePickReply, DeckTemplatesListReply, DeliverablesList, ExtAgentRows, FsList, FsRead,
+    FsUpload, ImportRun, ImportScan, ImportStatus, ImportStop, InputHistoryList, KnowledgeBases,
+    KnowledgeDocuments, KnowledgeSearch, KnowledgeStatus, MemoryList, MemoryStats, ModelCheckKey,
+    ModelDisconnect, ModelOptions, ModelSaveKey, Push, Sent, Session, SessionCleared,
+    SessionCompressed, SessionDelete, SessionExport, SessionList, SessionOpen, SessionSearch,
+    SessionTitle, SettingsSet, SettingsUsage, SetupStatus, SkillList, SubagentContext,
+    SubagentList, Subscription, SystemVersion, TaskBoards, TrajectoryDetail, TrajectoryExportJob,
+    TrajectoryExportStatus, TrajectoryList, TrajectoryState, TrajectoryTurns,
 };
 
 #[derive(Debug)]
@@ -107,6 +108,11 @@ fn base64_decoded_len(value: &str) -> usize {
         0
     };
     (text.len() / 4) * 3 - pad
+}
+
+fn decode_data_url_image(value: &str) -> Option<(u32, u32, Vec<u8>)> {
+    let (_, encoded) = value.split_once(',')?;
+    decode_browser_jpeg(encoded)
 }
 
 fn decode_browser_jpeg(data: &str) -> Option<(u32, u32, Vec<u8>)> {
@@ -1619,6 +1625,103 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             Action::AttachmentRejected { name, message } => {
                 (self.notify)(Update::AttachmentFailed { name, message });
             }
+            Action::LoadTemplates => {
+                let reply: DeckTemplatesListReply = match self
+                    .rpc
+                    .call("deck.templates.list", json!({"covers": true}))
+                    .await
+                {
+                    Ok(reply) => reply,
+                    Err(Failure::Rejected { .. }) => {
+                        (self.notify)(Update::Templates {
+                            templates: Vec::new(),
+                            available: false,
+                            pending: false,
+                        });
+                        return Ok(());
+                    }
+                    Err(error) => return Err(error),
+                };
+                let templates = reply
+                    .templates
+                    .into_iter()
+                    .map(|row| TemplateEntry {
+                        name: row.name,
+                        label: row.label,
+                        size: row.size,
+                        cover: row.cover.as_deref().and_then(decode_data_url_image),
+                    })
+                    .collect();
+                (self.notify)(Update::Templates {
+                    templates,
+                    available: reply.available,
+                    pending: reply.pending,
+                });
+            }
+            Action::OpenTemplatePages { name } => {
+                match self
+                    .rpc
+                    .call::<DeckTemplatePagesReply>(
+                        "deck.templates.pages",
+                        json!({"name": name.clone()}),
+                    )
+                    .await
+                {
+                    Ok(reply) => {
+                        let pages = reply
+                            .pages
+                            .iter()
+                            .filter_map(|url| decode_data_url_image(url))
+                            .collect();
+                        (self.notify)(Update::TemplatePages { name, pages });
+                    }
+                    Err(Failure::Rejected { .. }) => {
+                        (self.notify)(Update::TemplatePages {
+                            name,
+                            pages: Vec::new(),
+                        });
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            Action::PickTemplate {
+                name,
+                attachment_name,
+            } => {
+                let session = self
+                    .current
+                    .as_ref()
+                    .map(|entry| entry.id.clone())
+                    .unwrap_or_else(|| "tui:".into());
+                match self
+                    .rpc
+                    .call::<DeckTemplatePickReply>(
+                        "deck.templates.pick",
+                        json!({"name": name, "session": session}),
+                    )
+                    .await
+                {
+                    Ok(reply) => {
+                        let path = if reply.abs_path.is_empty() {
+                            reply.path
+                        } else {
+                            reply.abs_path
+                        };
+                        (self.notify)(Update::AttachmentUploaded {
+                            name: attachment_name,
+                            path,
+                            size: reply.size,
+                        });
+                    }
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::AttachmentFailed {
+                            name: attachment_name,
+                            message: error.message(),
+                        });
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
             Action::LoadHistory => {
                 match self
                     .rpc
@@ -1683,6 +1786,15 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decodes_a_data_url_cover() {
+        let jpeg = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDABALDA4MChAODQ4SERATGCgaGBYWGDEjJR0oOjM9PDkzODdASFxOQERXRTc4UG1RV19iZ2hnPk1xeXBkeFxlZ2P/2wBDARASEhgVGC8aGi9jQjhCY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2P/wAARCAABAAIDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDiKKKK0IP/2Q==";
+        let url = format!("data:image/jpeg;base64,{jpeg}");
+        let (width, height, rgba) = decode_data_url_image(&url).expect("data URL decodes");
+        assert_eq!((width, height), (2, 1));
+        assert_eq!(rgba.len(), 8);
+    }
 
     #[test]
     fn counts_base64_decoded_size() {

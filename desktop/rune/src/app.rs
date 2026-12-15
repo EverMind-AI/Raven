@@ -60,6 +60,21 @@ pub struct ComposerAttachment {
     pub size: Option<u64>,
 }
 
+#[derive(Clone)]
+pub struct DeckTemplate {
+    pub name: String,
+    pub label: String,
+    pub size: u64,
+    pub cover: Option<Pixels>,
+}
+
+pub struct TemplateEntry {
+    pub name: String,
+    pub label: String,
+    pub size: u64,
+    pub cover: Option<(u32, u32, Vec<u8>)>,
+}
+
 pub const ATTACHMENT_NOTE: &str = "[attachments, saved in the workspace]";
 
 pub fn split_attachments(text: &str) -> (String, Vec<String>) {
@@ -473,6 +488,14 @@ pub enum Action {
     AppendHistory {
         text: String,
     },
+    LoadTemplates,
+    OpenTemplatePages {
+        name: String,
+    },
+    PickTemplate {
+        name: String,
+        attachment_name: String,
+    },
     Stop {
         session: String,
         turn: String,
@@ -684,6 +707,16 @@ pub enum Update {
         message: String,
     },
     History(Vec<String>),
+    Templates {
+        templates: Vec<TemplateEntry>,
+        available: bool,
+        pending: bool,
+    },
+    TemplatePages {
+        name: String,
+        pages: Vec<(u32, u32, Vec<u8>)>,
+    },
+    TemplatesNotice(String),
     Event(TurnEvent),
     Approval(Approval),
     ApprovalClosed(String),
@@ -767,6 +800,16 @@ pub struct State {
     pub history_requested: bool,
     pub history_index: Option<usize>,
     pub history_draft: String,
+    pub templates_open: bool,
+    pub templates: Option<Vec<DeckTemplate>>,
+    pub templates_available: bool,
+    pub templates_pending: bool,
+    pub templates_busy: bool,
+    pub templates_status: Option<String>,
+    pub template_selected: Option<String>,
+    pub template_pages: Option<Vec<Pixels>>,
+    pub template_page: usize,
+    pub template_pages_busy: bool,
     pub approvals: BTreeMap<String, Approval>,
     pub answering: Option<String>,
     pub clarify: Option<ClarifyRequest>,
@@ -977,6 +1020,16 @@ impl Default for State {
             history_requested: false,
             history_index: None,
             history_draft: String::new(),
+            templates_open: false,
+            templates: None,
+            templates_available: false,
+            templates_pending: false,
+            templates_busy: false,
+            templates_status: None,
+            template_selected: None,
+            template_pages: None,
+            template_page: 0,
+            template_pages_busy: false,
             approvals: BTreeMap::new(),
             answering: None,
             clarify: None,
@@ -1327,6 +1380,100 @@ impl State {
             return;
         };
         crate::picker::pick(sender);
+    }
+
+    pub fn toggle_templates(&mut self) {
+        if self.templates_open {
+            self.templates_open = false;
+            self.template_selected = None;
+            self.template_pages = None;
+            return;
+        }
+        self.templates_open = true;
+        self.templates_status = None;
+        self.template_selected = None;
+        self.template_pages = None;
+        if self.templates.is_none() && !self.templates_busy {
+            self.refresh_templates();
+        }
+    }
+
+    pub fn refresh_templates(&mut self) {
+        if self.templates_busy {
+            return;
+        }
+        self.templates_status = None;
+        self.templates_busy = self.dispatch(Action::LoadTemplates);
+    }
+
+    pub fn open_template(&mut self, name: &str) {
+        let Some(_template) = self
+            .templates
+            .as_ref()
+            .and_then(|rows| rows.iter().find(|template| template.name == name))
+        else {
+            return;
+        };
+        self.template_selected = Some(name.to_owned());
+        self.template_pages = None;
+        self.template_page = 0;
+        self.template_pages_busy = true;
+        if !self.dispatch(Action::OpenTemplatePages {
+            name: name.to_owned(),
+        }) {
+            self.template_pages_busy = false;
+        }
+    }
+
+    pub fn close_template(&mut self) {
+        self.template_selected = None;
+        self.template_pages = None;
+        self.template_pages_busy = false;
+    }
+
+    pub fn template_page_prev(&mut self) {
+        if self.template_page > 0 {
+            self.template_page -= 1;
+        }
+    }
+
+    pub fn template_page_next(&mut self) {
+        let count = self.template_pages.as_ref().map_or(0, |pages| pages.len());
+        if self.template_page + 1 < count {
+            self.template_page += 1;
+        }
+    }
+
+    pub fn pick_template(&mut self, name: &str) {
+        let Some(template) = self
+            .templates
+            .as_ref()
+            .and_then(|rows| rows.iter().find(|template| template.name == name))
+            .cloned()
+        else {
+            return;
+        };
+        let attachment_name = format!("{}.pptx", template.name);
+        self.attachments.push(ComposerAttachment {
+            name: attachment_name.clone(),
+            path: String::new(),
+            uploading: true,
+            size: Some(template.size),
+        });
+        self.templates_open = false;
+        self.template_selected = None;
+        self.template_pages = None;
+        self.template_pages_busy = false;
+        if !self.dispatch(Action::PickTemplate {
+            name: template.name.clone(),
+            attachment_name: attachment_name.clone(),
+        }) && let Some(index) = self
+            .attachments
+            .iter()
+            .position(|attachment| attachment.uploading && attachment.name == attachment_name)
+        {
+            self.attachments.remove(index);
+        }
     }
 
     pub fn composer_changed(&mut self) {
@@ -3525,6 +3672,8 @@ impl State {
                 self.onboard_busy = false;
                 self.export_busy = false;
                 self.slash_busy = false;
+                self.templates_busy = false;
+                self.template_pages_busy = false;
                 self.ask_busy = false;
                 self.error = Some(message);
             }
@@ -4048,6 +4197,11 @@ impl State {
                     self.attach_status = None;
                     self.history_index = None;
                     self.history_draft.clear();
+                    self.templates_open = false;
+                    self.template_selected = None;
+                    self.template_pages = None;
+                    self.template_pages_busy = false;
+                    self.templates_status = None;
                     self.clarify = None;
                     self.clarify_answer = TextEdit::new("");
                     self.clarify_selected.clear();
@@ -4221,6 +4375,49 @@ impl State {
                     self.push_history_entry(&text);
                 }
                 self.history_loaded = true;
+            }
+            Update::Templates {
+                templates,
+                available,
+                pending,
+            } => {
+                self.templates = Some(
+                    templates
+                        .into_iter()
+                        .map(|entry| DeckTemplate {
+                            name: entry.name,
+                            label: entry.label,
+                            size: entry.size,
+                            cover: entry.cover.map(|(width, height, rgba)| {
+                                Pixels::from_rgba(width, height, rgba)
+                            }),
+                        })
+                        .collect(),
+                );
+                self.templates_available = available;
+                self.templates_pending = pending;
+                self.templates_busy = false;
+                if !available {
+                    self.template_selected = None;
+                    self.template_pages = None;
+                }
+            }
+            Update::TemplatePages { name, pages } => {
+                if self.template_selected.as_deref() == Some(name.as_str()) {
+                    self.template_pages = Some(
+                        pages
+                            .into_iter()
+                            .map(|(width, height, rgba)| Pixels::from_rgba(width, height, rgba))
+                            .collect(),
+                    );
+                    self.template_page = 0;
+                }
+                self.template_pages_busy = false;
+            }
+            Update::TemplatesNotice(message) => {
+                self.templates_status = Some(message);
+                self.templates_busy = false;
+                self.template_pages_busy = false;
             }
             Update::Event(event) => self.event(event),
             Update::Approval(approval) => {
@@ -4726,5 +4923,37 @@ mod history_tests {
         assert_eq!(state.history_entries[0], "p5");
         state.push_history_entry("p1004");
         assert_eq!(state.history_entries.len(), 1000);
+    }
+}
+
+#[cfg(test)]
+mod template_state_tests {
+    use super::*;
+
+    #[test]
+    fn picking_a_template_stages_a_pending_attachment() {
+        let mut state = State::default();
+        state.templates = Some(vec![DeckTemplate {
+            name: "minimal".into(),
+            label: "Minimal".into(),
+            size: 1234,
+            cover: None,
+        }]);
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.pick_template("minimal");
+        assert_eq!(state.attachments.len(), 1);
+        assert!(state.attachments[0].uploading);
+        assert_eq!(state.attachments[0].name, "minimal.pptx");
+        match actions.try_recv() {
+            Ok(Action::PickTemplate {
+                name,
+                attachment_name,
+            }) => {
+                assert_eq!(name, "minimal");
+                assert_eq!(attachment_name, "minimal.pptx");
+            }
+            _ => panic!("expected a PickTemplate action"),
+        }
     }
 }
