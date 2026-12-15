@@ -4,6 +4,7 @@
  * so the config snapshot, web-vendor tables, and extension inventory stay on
  * one canonical read/write path without duplicating gateway calls.
  */
+import { gateway } from '../../rpc/gateway'
 import {
   FETCH_KEYLESS,
   PPT_IMAGE_VENDORS,
@@ -60,4 +61,24 @@ export const skillsToolsSource: SkillsToolsSource = {
   authServer: (name) => settingsSource.authServer(name),
   agentPlugins: () => settingsSource.agentPlugins(),
   setPackageMcp: (name, on) => settingsSource.setPackageMcp(name, on),
+  /* The market is this page's own read: the settings source never draws it. */
+  hubSearch: (query) => gateway().call('skillhub.search', {
+    query: query.query || '',
+    category: query.category || '',
+    page: query.page || 1,
+    limit: query.limit || 24,
+  }),
+  hubDetail: (id) => gateway().call('skillhub.detail', { id }),
+  hubStats: () => gateway().call('skillhub.stats', {}),
+  hubInstall: (ask) => gateway().call('skillhub.install', {
+    id: ask.id,
+    scope: ask.scope,
+    ...(ask.projectDir ? { project_dir: ask.projectDir } : {}),
+    ...(ask.overwrite ? { overwrite: true } : {}),
+  }),
+  hubRemove: (ask) => gateway().call('skillhub.remove', {
+    name: ask.name,
+    scope: ask.scope,
+    ...(ask.projectDir ? { project_dir: ask.projectDir } : {}),
+  }),
 }

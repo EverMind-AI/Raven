@@ -258,28 +258,9 @@ export function WaitView({ tab }: { tab: SkillsToolsTab }): JSX.Element {
   return (
     <div className="skillsTools-wait" role="status" aria-busy="true" aria-label={t('gui.skillsTools.loading')}>
       {tab === 'skills' ? (
-        <div className="skillsTools-bento-hero">
-          <div className="skillsTools-hub-bento skillsTools-wcard">
-            <WBar w="42px" h={42} />
-            <div className="skillsTools-wcol">
-              <WBar w="52%" h={14} />
-              <WBar w="84%" h={11} />
-            </div>
-          </div>
-          <div className="skillsTools-summary-bento skillsTools-wcard">
-            <div className="skillsTools-summary-top">
-              <WBar w="32%" h={11} />
-              <WBar w="18%" h={11} />
-            </div>
-            <div className="skillsTools-summary-grid">
-              {[0, 1, 2].map((i) => (
-                <div key={i} className="skillsTools-stat-cell">
-                  <WBar w="48%" h={18} />
-                  <WBar w="66%" h={10} />
-                </div>
-              ))}
-            </div>
-          </div>
+        <div className="skillsTools-subtabs">
+          <WBar w="148px" h={22} />
+          <WBar w="168px" h={22} />
         </div>
       ) : null}
       <div className="skillsTools-grid">

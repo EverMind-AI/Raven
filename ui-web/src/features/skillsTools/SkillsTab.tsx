@@ -1,7 +1,7 @@
-/* Skills tab (Scheme C — Tactile Bento Studio): dot-grid Skill Hub hero bento,
- * 3-scope overview bento (Built-in / Global / Project), filterable toolbar,
- * project directory context bar, and grouped two-tone tray cards opening the
- * centered SKILL.md modal.
+/* Skills tab: everything already installed (built-in, global, project) in one
+ * view and the Skillhub market in the other. The installed view keeps the
+ * scope filter, the search box, the project directory context bar, and the
+ * grouped two-tone tray cards that open the centered SKILL.md modal.
  */
 import {
   AiContentGenerator01Icon,
@@ -9,20 +9,21 @@ import {
   Folder01Icon,
   PlusSignIcon,
   Search01Icon,
-  SparklesIcon,
 } from '@hugeicons/core-free-icons'
+import { useRef } from 'react'
 
 import { Icon } from '../../components/Icon'
 import { t } from '../../i18n/t'
 import { skillTone } from './helpers'
+import { HubTab } from './HubTab'
 import { CardName, EmptyBox, IconTile, Pill, SearchBox, StatusDot, Switch } from './Parts'
 import { ProjectContextBar, ProjectEmptyCard } from './ProjectSection'
 import * as store from './store'
 
-import type { SkillRow, SkillScopeFilter } from './types'
-import type { JSX } from 'react'
+import type { SkillRow, SkillScopeFilter, SkillsView } from './types'
+import type { JSX, KeyboardEvent } from 'react'
 
-const HUB_SWITCH = 'skillForge.router.hub.enabled'
+const VIEWS: readonly SkillsView[] = ['all', 'hub']
 
 const isBuiltin = (s: SkillRow): boolean => s.source === 'builtin'
 
@@ -89,6 +90,56 @@ function SectionHeading({ tone, label, count, sub }: {
   )
 }
 
+/* The two views of this tab, as a tablist of their own: the page's four
+   capability tabs above stay as they are, and this strip only chooses which
+   half of the Skills tab is showing. */
+function ViewTabs({ view, counts }: {
+  view: SkillsView
+  counts: Record<SkillsView, string>
+}): JSX.Element {
+  const refs = useRef<Partial<Record<SkillsView, HTMLButtonElement | null>>>({})
+
+  const onKeyDown = (e: KeyboardEvent<HTMLButtonElement>, idx: number): void => {
+    let next = -1
+    if (e.key === 'ArrowRight') next = (idx + 1) % VIEWS.length
+    else if (e.key === 'ArrowLeft') next = (idx - 1 + VIEWS.length) % VIEWS.length
+    else if (e.key === 'Home') next = 0
+    else if (e.key === 'End') next = VIEWS.length - 1
+    if (next < 0) return
+    e.preventDefault()
+    const target = VIEWS[next]!
+    store.setView(target)
+    refs.current[target]?.focus()
+  }
+
+  return (
+    <div className="skillsTools-subtabs" role="tablist" aria-label={t('gui.skillsTools.view.aria')}>
+      {VIEWS.map((id, idx) => {
+        const selected = id === view
+        return (
+          <button
+            key={id}
+            ref={(el) => { refs.current[id] = el }}
+            type="button"
+            role="tab"
+            id={`skillsTools-view-tab-${id}`}
+            aria-selected={selected}
+            aria-controls={`skillsTools-view-panel-${id}`}
+            tabIndex={selected ? 0 : -1}
+            className="skillsTools-subtab"
+            onClick={() => store.setView(id)}
+            onKeyDown={(e) => onKeyDown(e, idx)}
+          >
+            <span>{t(`gui.skillsTools.view.${id}`)}</span>
+            <span className="skillsTools-subtab-sub">{t(`gui.skillsTools.view.${id}_sub`)}</span>
+            <span className="skillsTools-pill-n">{counts[id]}</span>
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
 export function SkillsTab(): JSX.Element {
   const s = store.get()
   const rows = s.snap.skills
@@ -97,15 +148,7 @@ export function SkillsTab(): JSX.Element {
   const globalAll = rows.filter((r) => !isBuiltin(r))
   const hasProject = Boolean(s.projectDir)
   const projectAll = hasProject && s.projectInfo ? s.projectInfo.skills : []
-  /* The master switch is global: with it off the runtime offers no project
-     skill at all, so none of them is active however the blocklist reads. */
-  const projectOn = s.projectInfo ? s.projectInfo.enabled : s.snap.projectSkillsOn !== false
   const totalAll = builtinAll.length + globalAll.length + projectAll.length
-  const enabledAll = [
-    ...builtinAll,
-    ...globalAll,
-    ...(projectOn ? projectAll : []),
-  ].filter((r) => !r.blocked).length
 
   const matches = (r: SkillRow): boolean =>
     !q || r.name.toLowerCase().includes(q) || (r.description || '').toLowerCase().includes(q)
@@ -131,7 +174,6 @@ export function SkillsTab(): JSX.Element {
   const showGlobal = s.skillFilter === 'all' || s.skillFilter === 'global'
   const showProject = !s.projectUnsupported && (s.skillFilter === 'all' || s.skillFilter === 'project')
 
-  const hubLabel = t('gui.skillsTools.skills.hub_title')
   const countOf = (list: SkillRow[]): string => {
     const onN = list.filter((r) => !r.blocked).length
     return onN === list.length ? String(list.length) : t('gui.skillsTools.skills.on_of', { on: onN, total: list.length })
@@ -142,161 +184,133 @@ export function SkillsTab(): JSX.Element {
     && (!showGlobal || globalFiltered.length === 0)
     && (!showProject || projectFiltered.length === 0)
 
+  const counts: Record<SkillsView, string> = {
+    all: String(totalAll),
+    hub: s.hubLoaded ? String(s.hubTotal) : '—',
+  }
+
   return (
     <div className="skillsTools-pane">
-      <div className="skillsTools-bento-hero">
-        <div className="skillsTools-hub-bento">
-          <IconTile tone="amber" size="lg">
-            <Icon icon={SparklesIcon} size={20} />
-          </IconTile>
-          <div className="skillsTools-hub-copy">
-            <div className="skillsTools-hub-kicker">
-              <span className="skillsTools-hub-name">{t('gui.skillsTools.skills.hub_card')}</span>
-              <Pill tone="hub">{t('gui.skillsTools.skills.hub_badge')}</Pill>
-            </div>
-            <div className="skillsTools-hub-title">{hubLabel}</div>
-            <p className="skillsTools-hub-sub">{t('gui.skillsTools.skills.hub_sub')}</p>
+      <ViewTabs view={s.view} counts={counts} />
+
+      {/* Both views stay mounted and the inactive one is hidden, so a dialog
+          opened in one keeps its state across a switch and the strip's
+          aria-controls always names an element that is there. */}
+      <div
+        className="skillsTools-subpane"
+        role="tabpanel"
+        id="skillsTools-view-panel-all"
+        aria-labelledby="skillsTools-view-tab-all"
+        hidden={s.view !== 'all'}
+      >
+        <div className="skillsTools-toolbar">
+          <div className="skillsTools-filter-pills" role="group" aria-label={t('gui.skillsTools.skills.filter_aria')}>
+            {filters.map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                className="skillsTools-filter-pill"
+                aria-pressed={s.skillFilter === f.id}
+                onClick={() => store.set({ skillFilter: f.id })}
+              >
+                <span>{f.label}</span>
+                <span className="skillsTools-pill-n">{f.count}</span>
+              </button>
+            ))}
           </div>
-          <Switch
-            on={s.snap.skillHub.on}
-            label={hubLabel}
-            onChange={(next) => void store.write(HUB_SWITCH, next, { remount: false })}
+          <SearchBox
+            id="skillsTools-skq"
+            value={s.skq}
+            placeholder={t('gui.skillsTools.skills.search')}
+            onChange={(v) => store.set({ skq: v })}
           />
+          <button
+            type="button"
+            className="skillsTools-btn skillsTools-btn-primary skillsTools-toolbar-end"
+            onClick={() => store.addInChat(t('gui.skillsTools.skills.add_prompt'))}
+          >
+            <Icon icon={PlusSignIcon} size={14} />
+            <span>{t('gui.skillsTools.skills.add')}</span>
+          </button>
         </div>
 
-        <div className="skillsTools-summary-bento">
-          <div className="skillsTools-summary-top">
-            <span className="skillsTools-summary-active">
-              <StatusDot tone="ok" />
-              <span>{t('gui.skillsTools.skills.stat_enabled')}</span>
-            </span>
-            <span className="skillsTools-summary-ratio mono">{enabledAll} / {totalAll}</span>
-          </div>
-          <div className="skillsTools-summary-grid">
-            <div className="skillsTools-stat-cell">
-              <div className="skillsTools-stat-n">{builtinAll.length}</div>
-              <div className="skillsTools-stat-l">
-                <span className="skillsTools-scope-dot" data-scope="builtin" aria-hidden="true" />
-                <span>{t('gui.skillsTools.skills.builtin')}</span>
-              </div>
+        {showBuiltin && builtinFiltered.length > 0 ? (
+          <section className="skillsTools-sec">
+            <SectionHeading
+              tone="builtin"
+              label={t('gui.skillsTools.skills.builtin')}
+              count={countOf(builtinFiltered)}
+              sub={t('gui.skillsTools.skills.builtin_sub')}
+            />
+            <div className="skillsTools-grid">
+              {builtinFiltered.map((row) => <SkillCard key={row.name} row={row} />)}
             </div>
-            <div className="skillsTools-stat-cell">
-              <div className="skillsTools-stat-n">{globalAll.length}</div>
-              <div className="skillsTools-stat-l">
-                <span className="skillsTools-scope-dot" data-scope="global" aria-hidden="true" />
-                <span>{t('gui.skillsTools.skills.global')}</span>
-              </div>
+          </section>
+        ) : null}
+
+        {showGlobal && globalFiltered.length > 0 ? (
+          <section className="skillsTools-sec">
+            <SectionHeading
+              tone="global"
+              label={t('gui.skillsTools.skills.global')}
+              count={countOf(globalFiltered)}
+              sub={t('gui.skillsTools.skills.global_sub')}
+            />
+            <div className="skillsTools-grid">
+              {globalFiltered.map((row) => <SkillCard key={row.name} row={row} />)}
             </div>
-            <div className="skillsTools-stat-cell">
-              <div className={hasProject && !s.projectUnsupported ? 'skillsTools-stat-n' : 'skillsTools-stat-n skillsTools-stat-dim'}>
-                {hasProject && !s.projectUnsupported ? projectAll.length : '—'}
-              </div>
-              <div className="skillsTools-stat-l">
-                <span className="skillsTools-scope-dot" data-scope="project" aria-hidden="true" />
-                <span>{t('gui.skillsTools.skills.project')}</span>
-              </div>
-            </div>
-          </div>
-        </div>
+          </section>
+        ) : null}
+
+        {showProject && (!q || projectFiltered.length > 0 || s.skillFilter === 'project') ? (
+          <section className="skillsTools-sec">
+            <SectionHeading
+              tone="project"
+              label={t('gui.skillsTools.skills.project')}
+              count={hasProject ? countOf(projectFiltered) : '—'}
+              sub={t('gui.skillsTools.skills.project_sub')}
+            />
+            {hasProject ? (
+              <>
+                <ProjectContextBar />
+                {s.projectErr ? (
+                  <div className="skillsTools-err" role="alert">{s.projectErr}</div>
+                ) : s.projectLoading ? (
+                  <div className="skillsTools-note">{t('gui.skillsTools.loading')}</div>
+                ) : projectFiltered.length > 0 ? (
+                  <div className="skillsTools-grid">
+                    {projectFiltered.map((row) => (
+                      <SkillCard key={`project:${row.name}`} row={row} projectDir={s.projectDir || undefined} />
+                    ))}
+                  </div>
+                ) : (
+                  <EmptyBox icon={<Icon icon={Folder01Icon} size={22} />}>
+                    {q ? t('gui.skillsTools.skills.none') : t('gui.skillsTools.skills.project_none')}
+                  </EmptyBox>
+                )}
+              </>
+            ) : (
+              <ProjectEmptyCard />
+            )}
+          </section>
+        ) : null}
+
+        {noSearchHit ? (
+          <EmptyBox icon={<Icon icon={Search01Icon} size={22} />}>
+            {t('gui.skillsTools.skills.none')}
+          </EmptyBox>
+        ) : null}
       </div>
 
-      <div className="skillsTools-toolbar">
-        <div className="skillsTools-filter-pills" role="group" aria-label={t('gui.skillsTools.skills.filter_aria')}>
-          {filters.map((f) => (
-            <button
-              key={f.id}
-              type="button"
-              className="skillsTools-filter-pill"
-              aria-pressed={s.skillFilter === f.id}
-              onClick={() => store.set({ skillFilter: f.id })}
-            >
-              <span>{f.label}</span>
-              <span className="skillsTools-pill-n">{f.count}</span>
-            </button>
-          ))}
-        </div>
-        <SearchBox
-          id="skillsTools-skq"
-          value={s.skq}
-          placeholder={t('gui.skillsTools.skills.search')}
-          onChange={(v) => store.set({ skq: v })}
-        />
-        <button
-          type="button"
-          className="skillsTools-btn skillsTools-btn-primary skillsTools-toolbar-end"
-          onClick={() => store.addInChat(t('gui.skillsTools.skills.add_prompt'))}
-        >
-          <Icon icon={PlusSignIcon} size={14} />
-          <span>{t('gui.skillsTools.skills.add')}</span>
-        </button>
+      <div
+        className="skillsTools-subpane"
+        role="tabpanel"
+        id="skillsTools-view-panel-hub"
+        aria-labelledby="skillsTools-view-tab-hub"
+        hidden={s.view !== 'hub'}
+      >
+        <HubTab />
       </div>
-
-      {showBuiltin && builtinFiltered.length > 0 ? (
-        <section className="skillsTools-sec">
-          <SectionHeading
-            tone="builtin"
-            label={t('gui.skillsTools.skills.builtin')}
-            count={countOf(builtinFiltered)}
-            sub={t('gui.skillsTools.skills.builtin_sub')}
-          />
-          <div className="skillsTools-grid">
-            {builtinFiltered.map((row) => <SkillCard key={row.name} row={row} />)}
-          </div>
-        </section>
-      ) : null}
-
-      {showGlobal && globalFiltered.length > 0 ? (
-        <section className="skillsTools-sec">
-          <SectionHeading
-            tone="global"
-            label={t('gui.skillsTools.skills.global')}
-            count={countOf(globalFiltered)}
-            sub={t('gui.skillsTools.skills.global_sub')}
-          />
-          <div className="skillsTools-grid">
-            {globalFiltered.map((row) => <SkillCard key={row.name} row={row} />)}
-          </div>
-        </section>
-      ) : null}
-
-      {showProject && (!q || projectFiltered.length > 0 || s.skillFilter === 'project') ? (
-        <section className="skillsTools-sec">
-          <SectionHeading
-            tone="project"
-            label={t('gui.skillsTools.skills.project')}
-            count={hasProject ? countOf(projectFiltered) : '—'}
-            sub={t('gui.skillsTools.skills.project_sub')}
-          />
-          {hasProject ? (
-            <>
-              <ProjectContextBar />
-              {s.projectErr ? (
-                <div className="skillsTools-err" role="alert">{s.projectErr}</div>
-              ) : s.projectLoading ? (
-                <div className="skillsTools-note">{t('gui.skillsTools.loading')}</div>
-              ) : projectFiltered.length > 0 ? (
-                <div className="skillsTools-grid">
-                  {projectFiltered.map((row) => (
-                    <SkillCard key={`project:${row.name}`} row={row} projectDir={s.projectDir || undefined} />
-                  ))}
-                </div>
-              ) : (
-                <EmptyBox icon={<Icon icon={Folder01Icon} size={22} />}>
-                  {q ? t('gui.skillsTools.skills.none') : t('gui.skillsTools.skills.project_none')}
-                </EmptyBox>
-              )}
-            </>
-          ) : (
-            <ProjectEmptyCard />
-          )}
-        </section>
-      ) : null}
-
-      {noSearchHit ? (
-        <EmptyBox icon={<Icon icon={Search01Icon} size={22} />}>
-          {t('gui.skillsTools.skills.none')}
-        </EmptyBox>
-      ) : null}
     </div>
   )
 }

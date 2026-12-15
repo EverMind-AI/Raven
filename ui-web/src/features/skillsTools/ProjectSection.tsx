@@ -157,7 +157,7 @@ function DrivesList({ roots, err }: {
   )
 }
 
-function PickerPopover({ currentDir }: { currentDir: string | null }): JSX.Element | null {
+export function PickerPopover({ currentDir }: { currentDir: string | null }): JSX.Element | null {
   const s = store.get()
   const popRef = useRef<HTMLDivElement>(null)
 

@@ -7,7 +7,7 @@
 
 import type { FixtureEnv, Fixtures, Wire } from '../fixtureTransport'
 import type { ResultOf, SkillListRow } from '../generated'
-import type { ExtFixture } from './ext'
+import type { ExtFixture, ExtSkill } from './ext'
 
 type Item = ResultOf<'skillhub.search'>['items'][number]
 
@@ -58,6 +58,27 @@ const HUB_FIXTURE: Entry[] = [
     description: '按 STRIDE 给新功能画威胁模型' },
 ];
 
+const DEFAULT_PROJECT_DIR = '/home/me/work/notes'
+
+/* One row of a project pool. The two rows the canvas starts with carry an empty
+   dir, which every project answers with, so a directory nobody installed into
+   still has a section to draw; a row an install lands carries the directory it
+   was asked for. */
+interface ProjectSkill {
+  dir: string
+  name: string
+  description: string
+  hub: boolean
+  hub_id: string
+}
+
+const PROJECT_SEED: ProjectSkill[] = [
+  { dir: '', name: 'modern-web-guidance', hub: false, hub_id: '',
+    description: 'Search modern HTML/CSS and client-side JS best practices before editing web UI.' },
+  { dir: '', name: 'repo-release-check', hub: false, hub_id: '',
+    description: 'Verify repo lint gates, i18n catalogue sync, and visual snapshots before opening a PR.' },
+]
+
 /* The gateway sorts with Python's `sorted`, which compares code points, while
    `<` and the default `sort` compare UTF-16 code units. The two disagree on a
    name holding an astral character beside a BMP one in U+E000..U+FFFF, where
@@ -86,9 +107,22 @@ export function createSkillhub(env: FixtureEnv, ext: ExtFixture): SkillhubFixtur
      so an exact lookup is the whole match here; the live gateway trims and
      casefolds, which this library has no reason to reproduce. */
   const blocklist = ext.skills.filter((s) => s.blocked).map((s) => s.name)
+  const projectRows: ProjectSkill[] = PROJECT_SEED.map((row) => ({ ...row }))
+  /* What the cumulative counts answer: the hub entries a search has surfaced.
+     Nothing on this canvas runs an agent, so no skill is ever used. */
+  const searched = new Set<string>()
+
+  /* The rows one scope installs into, read and written in place. */
+  const pool = (scope: 'global' | 'project', dir: string): Array<ExtSkill | ProjectSkill> =>
+    scope === 'project' ? projectRows.filter((r) => r.dir === '' || r.dir === dir) : ext.skills
+
+  /* Whether a row at the target is this entry's own copy. Anything else there
+     -- a hand-written skill, or another hub entry under the same name -- is
+     replaced only when the caller asked for it. */
+  const owns = (row: ExtSkill | ProjectSkill, id: string): boolean => row.hub && row.hub_id === id
 
   const item = (e: Entry): Item => {
-    const installed = ext.skills.find((s) => s.name === e.name)
+    const installed = ext.skills.find((s) => owns(s, e.id))
     return {
       id: e.id, skill_id: e.id, name: e.name, description: e.description,
       source: e.source, source_url: e.source_url || '', category: e.category,
@@ -118,33 +152,20 @@ export function createSkillhub(env: FixtureEnv, ext: ExtFixture): SkillhubFixtur
           return { name, blocked, blocklist: [...blocklist] }
         }
         if (p.action === 'project_list') {
-          const dir = p.project_dir || '/home/me/work/notes'
-          const projectSkills = [
-            {
-              name: 'modern-web-guidance',
-              description: 'Search modern HTML/CSS and client-side JS best practices before editing web UI.',
-              source: 'project',
-              path: `${dir}/.agents/skills/modern-web-guidance/SKILL.md`,
-              always: false,
-              hub: false,
-              hub_id: '',
-              blocked: blocklist.includes('modern-web-guidance'),
-            },
-            {
-              name: 'repo-release-check',
-              description: 'Verify repo lint gates, i18n catalogue sync, and visual snapshots before opening a PR.',
-              source: 'project',
-              path: `${dir}/.agents/skills/repo-release-check/SKILL.md`,
-              always: false,
-              hub: false,
-              hub_id: '',
-              blocked: blocklist.includes('repo-release-check'),
-            },
-          ]
+          const dir = p.project_dir || DEFAULT_PROJECT_DIR
           return {
             project_dir: dir,
             project_skills_enabled: true,
-            project_skills: projectSkills,
+            project_skills: pool('project', dir).map((row) => ({
+              name: row.name,
+              description: row.description,
+              source: 'project',
+              path: dir + '/.agents/skills/' + row.name + '/SKILL.md',
+              always: false,
+              hub: row.hub,
+              hub_id: row.hub_id,
+              blocked: blocklist.includes(row.name),
+            })),
           }
         }
         if (p.action === 'open') return { opened: true }
@@ -206,43 +227,71 @@ export function createSkillhub(env: FixtureEnv, ext: ExtFixture): SkillhubFixtur
         return answer
       },
       'skillhub.search': (p) => {
-        const params = p as { query?: string; category?: string; page?: number; limit?: number }
-        const q = (params.query || '').toLowerCase()
-        const rows = HUB_FIXTURE.filter((x) => (!params.category || x.category === params.category)
-          && (!q || `${x.name} ${x.description}`.toLowerCase().includes(q)))
-        const limit = params.limit || 24
-        const page = params.page || 1
+        const q = (p.query || '').toLowerCase()
+        const rows = HUB_FIXTURE.filter((x) => (!p.category || x.category === p.category)
+          && (!q || (x.name + ' ' + x.description).toLowerCase().includes(q)))
+        const limit = p.limit || 24
+        const page = p.page || 1
         const from = (page - 1) * limit
+        const items = rows.slice(from, from + limit).map(item)
+        for (const row of items) searched.add(row.id)
         return {
-          items: rows.slice(from, from + limit).map(item),
+          items,
           total: rows.length, page, limit, base_url: 'https://example.invalid/skills',
         }
       },
       'skillhub.detail': (p) => {
         const e = HUB_FIXTURE.find((h) => h.id === p.id)
-        if (!e) throw new Error(`no skill ${p.id}`)
+        if (!e) throw new Error('no skill ' + p.id)
         return {
           ...item(e),
-          files: ['SKILL.md'], skill_md: `# ${e.name}\n\n${e.description}`,
+          files: ['SKILL.md'], skill_md: '# ' + e.name + '\n\n' + e.description,
           body_tokens: 1200, subscores: { utility: 8, robustness: 7, safety: 9, flags: [] },
         }
       },
       'skillhub.install': (p) => {
         const e = HUB_FIXTURE.find((h) => h.id === p.id)
-        if (e && !ext.skills.some((s) => s.name === e.name)) {
+        if (!e) throw new Error('no skill ' + p.id)
+        const scope = p.scope === 'project' ? 'project' : 'global'
+        const dir = p.project_dir || DEFAULT_PROJECT_DIR
+        const rows = pool(scope, dir)
+        const at = rows.findIndex((r) => r.name === e.name)
+        const held = rows[at]
+        if (held && !owns(held, e.id) && !p.overwrite) {
+          throw new Error('a skill named ' + e.name + ' already exists in ' + scope + '; enable overwrite to replace it')
+        }
+        if (held) {
+          held.description = e.description
+          held.hub = true
+          held.hub_id = e.id
+          if ('source' in held) held.source = e.source
+        } else if (scope === 'project') {
+          projectRows.push({ dir, name: e.name, description: e.description, hub: true, hub_id: e.id })
+        } else {
           ext.skills.push({ name: e.name, description: e.description, source: e.source,
             always: false, hub: true, hub_id: e.id, blocked: false })
         }
         return {
-          name: e ? e.name : '', path: `~/.raven/skills/${e ? e.name : ''}`, files: ['SKILL.md'],
-          skipped: [], replaced: false, size_bytes: 1200, install_count: 0,
+          name: e.name,
+          path: scope === 'project'
+            ? dir + '/.agents/skills/' + e.name
+            : '~/.raven/workspace/skills/' + e.name,
+          files: ['SKILL.md'],
+          skipped: [], replaced: at >= 0, size_bytes: 1200, install_count: 0, scope,
         }
       },
       'skillhub.remove': (p) => {
-        const at = ext.skills.findIndex((s) => s.name === p.name)
-        if (at >= 0) ext.skills.splice(at, 1)
-        return { removed: true, name: p.name }
+        const scope = p.scope === 'project' ? 'project' : 'global'
+        const dir = p.project_dir || DEFAULT_PROJECT_DIR
+        const rows = pool(scope, dir)
+        const at = rows.findIndex((r) => r.name === p.name)
+        const held = rows[at]
+        if (!held) throw new Error('no such installed skill: ' + p.name)
+        if (!held.hub) throw new Error('that skill was not installed from the hub, so it is not removed here')
+        rows.splice(at, 1)
+        return { removed: true, name: p.name, scope }
       },
+      'skillhub.stats': () => ({ searched: searched.size, used: 0 }),
     },
   }
 }
