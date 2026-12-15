@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use rune::{Pixels, TextEdit, Tx};
+use rune::{Key, KeyEvent, Pixels, TextEdit, Tx};
 use serde_json::{Map, Value};
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -469,6 +469,10 @@ pub enum Action {
         name: String,
         message: String,
     },
+    LoadHistory,
+    AppendHistory {
+        text: String,
+    },
     Stop {
         session: String,
         turn: String,
@@ -679,6 +683,7 @@ pub enum Update {
         name: String,
         message: String,
     },
+    History(Vec<String>),
     Event(TurnEvent),
     Approval(Approval),
     ApprovalClosed(String),
@@ -756,6 +761,12 @@ pub struct State {
     pub attach_open: bool,
     pub attach_input: TextEdit,
     pub attach_status: Option<String>,
+    pub history_entries: Vec<String>,
+    pub history_early: Vec<String>,
+    pub history_loaded: bool,
+    pub history_requested: bool,
+    pub history_index: Option<usize>,
+    pub history_draft: String,
     pub approvals: BTreeMap<String, Approval>,
     pub answering: Option<String>,
     pub clarify: Option<ClarifyRequest>,
@@ -960,6 +971,12 @@ impl Default for State {
             attach_open: false,
             attach_input: TextEdit::new(""),
             attach_status: None,
+            history_entries: Vec::new(),
+            history_early: Vec::new(),
+            history_loaded: false,
+            history_requested: false,
+            history_index: None,
+            history_draft: String::new(),
             approvals: BTreeMap::new(),
             answering: None,
             clarify: None,
@@ -1223,6 +1240,8 @@ impl State {
             self.composer_status = Some("Wait for attachments to finish uploading.".into());
             return;
         }
+        self.record_history(&typed);
+        self.reset_history_nav();
         let Some(session) = self.selected.as_ref().map(|entry| entry.id.clone()) else {
             return;
         };
@@ -1310,6 +1329,126 @@ impl State {
         crate::picker::pick(sender);
     }
 
+    pub fn composer_changed(&mut self) {
+        if let Some(index) = self.history_index
+            && self.history_entries.get(index).map(String::as_str)
+                != Some(self.composer.text.as_str())
+        {
+            self.history_draft = self.composer.text.clone();
+            self.history_index = None;
+        }
+    }
+
+    pub fn composer_key(&mut self, event: &KeyEvent) -> bool {
+        if event.mods.shift
+            || event.mods.ctrl
+            || event.mods.alt
+            || event.mods.cmd
+            || event.mods.logo
+        {
+            return false;
+        }
+        let up = match event.key {
+            Key::Up => true,
+            Key::Down => false,
+            _ => return false,
+        };
+        let (start, end) = self.composer.range();
+        if start != end {
+            return false;
+        }
+        let text = self.composer.text.clone();
+        let caret = end.min(text.len());
+        let edge = if up {
+            !text[..caret].contains('\n')
+        } else {
+            !text[caret..].contains('\n')
+        };
+        if !edge {
+            return false;
+        }
+        let Some(next) = self.history_navigate(up, &text) else {
+            return false;
+        };
+        self.composer.replace_text_recorded(next);
+        true
+    }
+
+    fn push_history_entry(&mut self, text: &str) {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if self
+            .history_entries
+            .last()
+            .is_some_and(|last| last == trimmed)
+        {
+            return;
+        }
+        self.history_entries.push(trimmed.to_owned());
+        if self.history_entries.len() > 1000 {
+            let excess = self.history_entries.len() - 1000;
+            self.history_entries.drain(0..excess);
+        }
+    }
+
+    pub fn record_history(&mut self, text: &str) {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.push_history_entry(trimmed);
+        if !self.history_loaded {
+            self.history_early.push(trimmed.to_owned());
+        }
+        self.dispatch(Action::AppendHistory {
+            text: trimmed.to_owned(),
+        });
+    }
+
+    fn reset_history_nav(&mut self) {
+        self.history_index = None;
+        self.history_draft.clear();
+    }
+
+    fn history_navigate(&mut self, up: bool, value: &str) -> Option<String> {
+        if self.history_entries.is_empty() {
+            self.history_index = None;
+            return None;
+        }
+        if let Some(index) = self.history_index
+            && index >= self.history_entries.len()
+        {
+            self.history_index = Some(self.history_entries.len() - 1);
+        }
+        if up {
+            match self.history_index {
+                None => {
+                    self.history_draft = value.to_owned();
+                    self.history_index = Some(self.history_entries.len() - 1);
+                    self.history_entries.last().cloned()
+                }
+                Some(0) => None,
+                Some(index) => {
+                    let next = index - 1;
+                    self.history_index = Some(next);
+                    self.history_entries.get(next).cloned()
+                }
+            }
+        } else {
+            let index = self.history_index?;
+            if index + 1 >= self.history_entries.len() {
+                self.history_index = None;
+                Some(std::mem::take(&mut self.history_draft))
+            } else {
+                let next = index + 1;
+                self.history_index = Some(next);
+                self.history_entries.get(next).cloned()
+            }
+        }
+    }
+
     pub fn remove_attachment(&mut self, index: usize) {
         if index < self.attachments.len() {
             self.attachments.remove(index);
@@ -1328,6 +1467,8 @@ impl State {
                     self.composer_status = Some("Stop the running turn before clearing.".into());
                     return;
                 }
+                self.record_history(trimmed);
+                self.reset_history_nav();
                 self.composer_confirm_clear = true;
                 self.composer_status =
                     Some("Clear this conversation? Messages are wiped; the session stays.".into());
@@ -1339,6 +1480,8 @@ impl State {
                 if self.slash_busy {
                     return;
                 }
+                self.record_history(trimmed);
+                self.reset_history_nav();
                 self.composer = TextEdit::new("");
                 self.composer_status = Some("Compressing the conversation...".into());
                 self.slash_busy = self.dispatch(Action::SlashCompress {
@@ -3340,6 +3483,10 @@ impl State {
             Update::Connected => {
                 self.connection = Connection::Online;
                 self.check_setup();
+                if !self.history_requested {
+                    self.history_requested = true;
+                    self.dispatch(Action::LoadHistory);
+                }
             }
             Update::Offline(message) => {
                 self.connection = Connection::Offline;
@@ -3899,6 +4046,8 @@ impl State {
                     self.attach_open = false;
                     self.attach_input = TextEdit::new("");
                     self.attach_status = None;
+                    self.history_index = None;
+                    self.history_draft.clear();
                     self.clarify = None;
                     self.clarify_answer = TextEdit::new("");
                     self.clarify_selected.clear();
@@ -4062,6 +4211,16 @@ impl State {
                 self.attachments
                     .retain(|attachment| !(attachment.uploading && attachment.name == name));
                 self.attach_status = Some(format!("{name}: {message}"));
+            }
+            Update::History(mut entries) => {
+                if entries.len() > 1000 {
+                    entries.drain(0..entries.len() - 1000);
+                }
+                self.history_entries = entries;
+                for text in std::mem::take(&mut self.history_early) {
+                    self.push_history_entry(&text);
+                }
+                self.history_loaded = true;
             }
             Update::Event(event) => self.event(event),
             Update::Approval(approval) => {
@@ -4474,5 +4633,98 @@ mod attachment_tests {
             split_attachments(plain),
             ("No attachments here".to_string(), Vec::new())
         );
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+    use rune::{Key, KeyEvent, Mods};
+
+    fn key(key: Key) -> KeyEvent {
+        KeyEvent {
+            key,
+            mods: Mods::default(),
+        }
+    }
+
+    fn state_with(entries: &[&str]) -> State {
+        let mut state = State::default();
+        state.history_entries = entries.iter().map(|entry| (*entry).to_owned()).collect();
+        state.history_loaded = true;
+        state
+    }
+
+    #[test]
+    fn arrows_walk_history_and_restore_the_draft() {
+        let mut state = state_with(&["one", "two"]);
+        state.composer = TextEdit::new("draft");
+        assert!(state.composer_key(&key(Key::Up)));
+        assert_eq!(state.composer.text, "two");
+        assert!(state.composer_key(&key(Key::Up)));
+        assert_eq!(state.composer.text, "one");
+        assert!(!state.composer_key(&key(Key::Up)));
+        assert_eq!(state.composer.text, "one");
+        assert!(state.composer_key(&key(Key::Down)));
+        assert_eq!(state.composer.text, "two");
+        assert!(state.composer_key(&key(Key::Down)));
+        assert_eq!(state.composer.text, "draft");
+        assert!(!state.composer_key(&key(Key::Down)));
+    }
+
+    #[test]
+    fn arrows_only_leave_a_multiline_draft_at_its_edges() {
+        let mut state = state_with(&["recalled"]);
+        state.composer = TextEdit::new("first\nsecond");
+        let len = state.composer.text.len();
+        state.composer.set_caret(len);
+        assert!(!state.composer_key(&key(Key::Up)));
+        state.composer.set_caret(0);
+        assert!(!state.composer_key(&key(Key::Down)));
+        assert!(state.composer_key(&key(Key::Up)));
+        assert_eq!(state.composer.text, "recalled");
+    }
+
+    #[test]
+    fn editing_a_recalled_entry_turns_it_into_the_draft() {
+        let mut state = state_with(&["one"]);
+        state.composer = TextEdit::new("draft");
+        assert!(state.composer_key(&key(Key::Up)));
+        state.composer.set_caret(0);
+        state.composer.insert("x");
+        state.composer_changed();
+        assert_eq!(state.history_index, None);
+        assert!(!state.composer_key(&key(Key::Down)));
+        assert_eq!(state.composer.text, "xone");
+    }
+
+    #[test]
+    fn modified_arrows_and_empty_history_are_not_recall() {
+        let mut state = state_with(&["one"]);
+        state.composer = TextEdit::new("draft");
+        let shifted = KeyEvent {
+            key: Key::Up,
+            mods: Mods {
+                shift: true,
+                ..Mods::default()
+            },
+        };
+        assert!(!state.composer_key(&shifted));
+        assert_eq!(state.composer.text, "draft");
+        let mut empty = State::default();
+        empty.composer = TextEdit::new("draft");
+        assert!(!empty.composer_key(&key(Key::Up)));
+    }
+
+    #[test]
+    fn history_caps_and_dedupes_the_newest_entry() {
+        let mut state = State::default();
+        for index in 0..1005 {
+            state.push_history_entry(&format!("p{index}"));
+        }
+        assert_eq!(state.history_entries.len(), 1000);
+        assert_eq!(state.history_entries[0], "p5");
+        state.push_history_entry("p1004");
+        assert_eq!(state.history_entries.len(), 1000);
     }
 }
