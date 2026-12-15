@@ -19,6 +19,7 @@ from raven.agent.loop._shared import (
     trace,
     vision_verdict,
 )
+from raven.agent.loop.recovery import looped
 from raven.memory_engine import DrainOutcome
 from raven.observability.purpose import purpose as _llm_purpose
 from raven.session.refs import tool_result_view
@@ -595,6 +596,9 @@ class OrganGlueMixin:
             return watch_work.read_verdict(None)
         except Exception as exc:  # noqa: BLE001 -- any provider failure leaves the turn unjudged, never failed
             logger.warning("watch-work judgement failed ({}); the turn goes on unjudged", exc)
+            return watch_work.read_verdict(None)
+        if looped(response):
+            logger.warning("watch-work judgement ended as a reasoning loop; the turn goes on unjudged")
             return watch_work.read_verdict(None)
         return watch_work.read_verdict(response.content)
 

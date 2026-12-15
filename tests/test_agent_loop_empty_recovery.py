@@ -78,7 +78,7 @@ from raven.providers.base import (
     ToolCallRequest,
 )
 from raven.providers.litellm_provider import LiteLLMProvider
-from raven.providers.reasoning_loop import LOOP_REDIRECT_NOTE
+from raven.providers.reasoning_loop import LOOP_REDIRECT_NOTE, REASONING_LOOP
 from raven.providers.streaming import STREAM_CUT
 from raven.spine.events import NoticeKind
 from raven.spine.message import ChatType, Source
@@ -303,6 +303,16 @@ def _kind(
 )
 def test_reply_kind(content, finish, extra, origin, streamed, kind):
     assert _kind(content, finish, origin=origin, streamed=streamed, **extra) is kind
+
+
+def test_a_looped_finish_is_thinking_only_whatever_the_leftover_inline_text():
+    """The loop stop's finish is our verdict, not the model's: the unpaired inline
+    thought left in the content is the dropped thought, so the reply reads
+    thinking-only instead of the text it would otherwise classify as."""
+    loop = "Need maybe mention X.\n" * 800
+    assert _kind(f"<think>\n{loop}", REASONING_LOOP) is ReplyKind.THINKING_ONLY
+    assert _kind("", REASONING_LOOP) is ReplyKind.THINKING_ONLY
+    assert _kind("<think>\n" + loop, REASONING_LOOP, prev_had_tool_calls=True) is ReplyKind.THINKING_ONLY
 
 
 @pytest.mark.parametrize("origin", [Origin.CRON, Origin.HEARTBEAT, Origin.SENTINEL, Origin.SUBAGENT])
@@ -1782,7 +1792,35 @@ async def test_a_looping_thought_is_dropped_and_the_step_asked_again_with_a_note
     )
 
     assert final == "the answer" and outcome.status == "completed"
-    assert next(looping._chunks, None) is not None, "the looping stream was read to its end"
+    assert next(looping._chunks, None) is not None, "the looping stream was stopped before its end"
+    assert len(calls) == 2
+    placeholder, note = calls[1]["messages"][-2:]
+    assert (placeholder["role"], placeholder["content"]) == ("assistant", "(empty)")
+    assert (note["role"], note["content"]) == ("user", LOOP_REDIRECT_NOTE)
+    assert "shattered.io" not in str(calls[1]["messages"]), "the looping thought was carried into the re-ask"
+
+
+@pytest.mark.asyncio
+async def test_an_inline_looping_thought_is_dropped_and_the_step_asked_again_with_a_note(workspace, monkeypatch):
+    """The same loop stop for a model that thinks inline: the `<think>` half it
+    streamed before the stop must not read as the answer (an unpaired block
+    survives the strip), so the loop redirect asks the step again without it."""
+    loop = "".join(f'Need maybe mention "section {i}" from shattered.io. Good.\n' for i in range(1600))
+    body = "<think>\n" + loop
+    looping = _Stream(
+        [*(_chunk(body[i : i + 200]) for i in range(0, len(body), 200)), _chunk(finish_reason="length")],
+        received_finish_reason="length",
+    )
+    calls = _served(monkeypatch, [looping, _finished_stream("the answer")])
+    _recorded_sleeps(monkeypatch)
+    sink = _Sink()
+
+    final, _used, _messages, outcome = await _litellm_agent(workspace)._run_agent_loop(
+        _seed(), on_token_delta=sink.delta
+    )
+
+    assert final == "the answer" and outcome.status == "completed"
+    assert next(looping._chunks, None) is not None, "the looping stream was stopped before its end"
     assert len(calls) == 2
     placeholder, note = calls[1]["messages"][-2:]
     assert (placeholder["role"], placeholder["content"]) == ("assistant", "(empty)")
@@ -1876,6 +1914,38 @@ async def test_an_unstreamed_resend_that_writes_its_call_as_text_shows_its_words
     assert shown.count("Searching first.") == 1, shown
     assert "secret plan" not in shown and "use_mcp_tool" not in shown
     assert final == "the answer"
+
+
+@pytest.mark.asyncio
+async def test_a_looping_inline_thought_does_not_recover_its_text_tool_call(workspace, monkeypatch):
+    """A looping inline thought that holds a valid text-form tool block is dropped as thought;
+    the text tool-call reader does not turn the dropped thought into a call."""
+    block = (
+        "<use_mcp_tool>\n<server_name>s</server_name>\n<tool_name>web_search</tool_name>\n"
+        '<arguments>\n{"query": "q"}\n</arguments>\n</use_mcp_tool>'
+    )
+    loop = "".join(f'Need maybe mention "section {i}" from shattered.io. Good.\n' for i in range(1600))
+    body = "<think>\n" + block + "\n" + loop
+    looping = _Stream(
+        [*(_chunk(body[i : i + 200]) for i in range(0, len(body), 200)), _chunk(finish_reason="length")],
+        received_finish_reason="length",
+    )
+    calls = _served(monkeypatch, [looping, _finished_stream("the answer")])
+    _recorded_sleeps(monkeypatch)
+    agent = _litellm_agent(workspace)
+    search = _Search()
+    agent.tools.register(search)
+    sink = _Sink()
+
+    final, _used, _messages, outcome = await agent._run_agent_loop(_seed(), on_token_delta=sink.delta)
+
+    assert final == "the answer" and outcome.status == "completed"
+    assert search.queries == [], "the dropped thought's block was run as a call"
+    assert len(calls) == 2
+    placeholder, note = calls[1]["messages"][-2:]
+    assert (placeholder["role"], placeholder["content"]) == ("assistant", "(empty)")
+    assert (note["role"], note["content"]) == ("user", LOOP_REDIRECT_NOTE)
+    assert "shattered.io" not in str(calls[1]["messages"]), "the looping thought was carried into the re-ask"
 
 
 class _ReplacesHeld(_HoldsDrafts):
@@ -2816,6 +2886,19 @@ class _DyingStream(_Stream):
             return next(self._chunks)
         except StopIteration:
             raise ConnectionError("connection reset by peer") from None
+
+
+def _looping_inline_body() -> str:
+    return "<think>\n" + "".join(f'Need maybe mention "section {i}" from shattered.io. Good.\n' for i in range(1600))
+
+
+def _looping_inline_stream() -> _Stream:
+    """A stream that thinks inline past the loop window, so ``stop_looping_thought`` stops it."""
+    body = _looping_inline_body()
+    return _Stream(
+        [*(_chunk(body[i : i + 200]) for i in range(0, len(body), 200)), _chunk(finish_reason="length")],
+        received_finish_reason="length",
+    )
 
 
 def _tool_stream(name: str = "list_dir", arguments: str = '{"path": "."}') -> _Stream:
@@ -4161,6 +4244,87 @@ async def test_a_wrap_up_cut_after_its_words_ends_on_the_static_line(workspace, 
     assert final == fallback
     assert (messages[-1]["role"], messages[-1]["content"]) == ("assistant", fallback)
     assert sink.text[-1] == fallback, "the static line reaches a reader whose stream already showed the cut words"
+
+
+class _WrapUpLoopsInlineProvider(LLMProvider):
+    """Spends the tool budget, then streams a looping inline thought as its wrap-up."""
+
+    def __init__(self) -> None:
+        super().__init__(api_key="test")
+        self.calls = 0
+
+    async def chat(self, *args, **kwargs):  # pragma: no cover - the streaming path is under test
+        raise AssertionError("the streaming path is the one under test")
+
+    async def chat_stream(self, messages, tools=None, **_kw):
+        self.calls += 1
+        if tools:
+            call = {"index": 0, "id": "t1", "function": {"name": "no_such_tool", "arguments": "{}"}}
+            yield ChatDelta(content=None, tool_call_delta={"tool_calls": [call]})
+            yield ChatDelta(content=None, finish_reason="tool_calls")
+            return
+        body = _looping_inline_body()
+        for i in range(0, len(body), 200):
+            yield ChatDelta(content=body[i : i + 200])
+        yield ChatDelta(content=None, finish_reason="stop")
+
+    def get_default_model(self) -> str:
+        return "stub"
+
+
+@pytest.mark.asyncio
+async def test_a_wrap_up_that_loops_its_inline_thought_ends_on_the_static_line(workspace):
+    """A streaming wrap-up stopped on a repeating inline thought leaves its unclosed
+    ``<think>`` text in content. That is the dropped thought, not the wrap-up, so the
+    turn ends on the static line instead of delivering the thought as its answer."""
+    provider = _WrapUpLoopsInlineProvider()
+    agent = _make_agent(workspace, provider, max_iterations=1)
+    sink = _Sink()
+
+    final, _used, messages, outcome = await agent._run_agent_loop(_seed(), on_token_delta=sink.delta)
+
+    fallback = _MAX_ITER_STATIC_FALLBACK.format(n=1)
+    assert provider.calls == 2, "the step that spent the budget and the wrap-up"
+    assert outcome.status == "interrupted"
+    assert final == fallback
+    assert "shattered.io" not in final
+    assert "shattered.io" not in str(messages)
+    assert (messages[-1]["role"], messages[-1]["content"]) == ("assistant", fallback)
+    assert sink.text[-1] == fallback
+
+
+@pytest.mark.asyncio
+async def test_a_cut_answer_continued_by_a_looping_inline_thought_keeps_its_partial(workspace, monkeypatch):
+    """A continuation whose thought loops inline leaves unclosed ``<think>`` text in
+    content. The cut answer already streamed stays the reply: the dropped thought is
+    neither joined to it nor persisted as the answer."""
+    calls = _served(monkeypatch, [_DyingStream("The answer is 42"), _looping_inline_stream()])
+    agent = _litellm_agent(workspace)
+
+    final, _used, messages, outcome = await agent._run_agent_loop(_seed(), on_token_delta=_Sink().delta)
+
+    assert len(calls) == 2, "the cut call and its continuation"
+    assert final == "The answer is 42"
+    assert "shattered.io" not in final
+    assert "shattered.io" not in str(messages)
+    assert (messages[-1]["role"], messages[-1]["content"]) == ("assistant", "The answer is 42")
+    assert outcome.status == "completed" and outcome.error is None
+
+
+@pytest.mark.asyncio
+async def test_with_recovery_off_a_looping_inline_thought_delivers_nothing(workspace, monkeypatch):
+    """With recovery off the looped reply is taken at its word, and its word is no
+    visible answer: the unclosed inline thought is not delivered or persisted."""
+    calls = _served(monkeypatch, [_looping_inline_stream()])
+    agent = _litellm_agent(workspace, limits=RecoveryLimits(enabled=False))
+
+    final, _used, messages, outcome = await agent._run_agent_loop(_seed(), on_token_delta=_Sink().delta)
+
+    assert len(calls) == 1
+    assert final is None
+    assert outcome.no_output is True and outcome.error is None
+    assert outcome.failure == "thinking_only"
+    assert "shattered.io" not in str(messages)
 
 
 # --------------------------------------------------------------------------- #

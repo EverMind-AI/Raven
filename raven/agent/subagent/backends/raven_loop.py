@@ -841,7 +841,7 @@ class RavenLoopBackend:
                 messages.append({"role": "user", "content": LOOP_REDIRECT_NOTE})
                 iteration -= 1
                 continue
-            if (recovered := recover_text_tool_calls(response, tool_definitions)) is not None:
+            if not looped and (recovered := recover_text_tool_calls(response, tool_definitions)) is not None:
                 logger.warning(
                     "Subagent [{}] read {} <use_mcp_tool> block(s) in the reply as calls",
                     task_id,
@@ -1003,7 +1003,10 @@ class RavenLoopBackend:
                 # reads its own blank reply as none; the first reply is read the
                 # same way. Measured with a real provider: a vendor's reply of
                 # one space, or empty, ended the run as the answer after one call.
-                final_result = response.content if (response.content or "").strip() else None
+                # A looped finish whose redirects are spent is still the dropped
+                # thought: an inline loop leaves its unclosed ``<think>`` text in
+                # the content, so read it as blank and let the wrap-up ask again.
+                final_result = response.content if not looped and (response.content or "").strip() else None
                 answered_blank = final_result is None
                 answer_streamed = reply_streamed and not answered_blank
                 break
