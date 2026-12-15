@@ -989,6 +989,7 @@ fn composer(state: &State) -> El {
     } else {
         editor = editor.disabled(true);
     }
+    let pending = state.attachments_pending();
     let note = if let Some(tool) = state.tools.values().next() {
         format!("Running {tool}")
     } else if state.opening {
@@ -999,6 +1000,10 @@ fn composer(state: &State) -> El {
         "Turn in progress".into()
     } else if state.sending {
         "Sending message".into()
+    } else if pending == 1 {
+        "Uploading 1 attachment".into()
+    } else if pending > 1 {
+        format!("Uploading {pending} attachments")
     } else if state.attachments.len() == 1 {
         "1 attachment staged".into()
     } else if state.attachments.len() > 1 {
@@ -1068,7 +1073,7 @@ fn composer(state: &State) -> El {
             col()
                 .w_full()
                 .gap(4.0)
-                .child(label("Attach a file", 12.0, 600.0, MUTED))
+                .child(label("Attach by path", 12.0, 600.0, MUTED))
                 .child(
                     col()
                         .w_full()
@@ -1079,7 +1084,7 @@ fn composer(state: &State) -> El {
                 )
                 .child(
                     label(
-                        "Enter an absolute path or one relative to the workspace. The file must exist on the gateway host.",
+                        "Enter an absolute path or one relative to the workspace. The file must exist on the gateway host; use Attach to upload a local file instead.",
                         11.0,
                         450.0,
                         MUTED,
@@ -1135,10 +1140,21 @@ fn composer(state: &State) -> El {
                             .truncate(),
                     )
                     .child(
-                        label(attachment.path.as_str(), 10.5, 450.0, MUTED)
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .truncate(),
+                        label(
+                            if attachment.uploading {
+                                "uploading...".to_owned()
+                            } else if let Some(size) = attachment.size {
+                                format!("{} ({})", attachment.path, file_size(size))
+                            } else {
+                                attachment.path.clone()
+                            },
+                            10.5,
+                            450.0,
+                            if attachment.uploading { GOLD } else { MUTED },
+                        )
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate(),
                     )
                     .child(button(
                         &format!("attach-remove-{index}"),
@@ -1174,9 +1190,16 @@ fn composer(state: &State) -> El {
                         .grow(1.0)
                         .min_w(0.0)
                         .child(button(
-                            "attach-toggle",
+                            "attach-pick",
                             "Attach",
                             false,
+                            true,
+                            State::pick_attachments,
+                        ))
+                        .child(button(
+                            "attach-toggle",
+                            "Path",
+                            state.attach_open,
                             true,
                             State::toggle_attach,
                         ))

@@ -1,0 +1,308 @@
+//! Host file picker for composer attachments.
+
+use tokio::sync::mpsc::UnboundedSender;
+
+use crate::app::Action;
+
+const MAX_UPLOAD_BYTES: usize = 100 * 1024 * 1024;
+
+pub fn pick(sender: UnboundedSender<Action>) {
+    host::pick(sender);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod host {
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    use base64::Engine;
+
+    use super::{MAX_UPLOAD_BYTES, UnboundedSender};
+    use crate::app::Action;
+
+    pub fn pick(sender: UnboundedSender<Action>) {
+        let spare = sender.clone();
+        let spawned = std::thread::Builder::new()
+            .name("raven-picker".into())
+            .spawn(move || {
+                let paths = match choose_files() {
+                    Ok(paths) => paths,
+                    Err(message) => {
+                        let _ = sender.send(Action::AttachmentRejected {
+                            name: "file picker".into(),
+                            message,
+                        });
+                        return;
+                    }
+                };
+                for path in paths {
+                    let name = path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("file")
+                        .to_owned();
+                    let size = match std::fs::metadata(&path) {
+                        Ok(meta) => meta.len(),
+                        Err(error) => {
+                            let _ = sender.send(Action::AttachmentRejected {
+                                name,
+                                message: format!("cannot read the file: {error}"),
+                            });
+                            continue;
+                        }
+                    };
+                    if size as usize > MAX_UPLOAD_BYTES {
+                        let _ = sender.send(Action::AttachmentRejected {
+                            name,
+                            message: format!(
+                                "The file is {:.1} MB; the limit is 100 MB.",
+                                size as f64 / 1_048_576.0
+                            ),
+                        });
+                        continue;
+                    }
+                    match std::fs::read(&path) {
+                        Ok(bytes) if !bytes.is_empty() => {
+                            let content_b64 =
+                                base64::engine::general_purpose::STANDARD.encode(&bytes);
+                            let _ = sender.send(Action::UploadAttachment {
+                                name,
+                                content_b64,
+                                size: Some(size),
+                            });
+                        }
+                        Ok(_) => {
+                            let _ = sender.send(Action::AttachmentRejected {
+                                name,
+                                message: "The file is empty.".into(),
+                            });
+                        }
+                        Err(error) => {
+                            let _ = sender.send(Action::AttachmentRejected {
+                                name,
+                                message: format!("cannot read the file: {error}"),
+                            });
+                        }
+                    }
+                }
+            });
+        if spawned.is_err() {
+            let _ = spare.send(Action::AttachmentRejected {
+                name: "file picker".into(),
+                message: "Could not start the file picker.".into(),
+            });
+        }
+    }
+
+    fn parse_lines(output: &[u8]) -> Vec<PathBuf> {
+        String::from_utf8_lossy(output)
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(PathBuf::from)
+            .collect()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn choose_files() -> Result<Vec<PathBuf>, String> {
+        let script = concat!(
+            "set chosen to choose file with prompt \"Attach files to Raven\" ",
+            "with multiple selections allowed\n",
+            "set out to \"\"\n",
+            "repeat with f in chosen\n",
+            "set out to out & (POSIX path of f) & linefeed\n",
+            "end repeat\n",
+            "return out"
+        );
+        let output = Command::new("osascript")
+            .args(["-e", script])
+            .output()
+            .map_err(|error| format!("could not open the file picker: {error}"))?;
+        if !output.status.success() {
+            return Ok(Vec::new());
+        }
+        Ok(parse_lines(&output.stdout))
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn choose_files() -> Result<Vec<PathBuf>, String> {
+        match Command::new("zenity")
+            .args([
+                "--file-selection",
+                "--multiple",
+                "--separator=\n",
+                "--title=Attach files to Raven",
+            ])
+            .output()
+        {
+            Ok(output) => {
+                if !output.status.success() {
+                    return Ok(Vec::new());
+                }
+                Ok(parse_lines(&output.stdout))
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                match Command::new("kdialog")
+                    .args([
+                        "--getopenfilename",
+                        ".",
+                        "*",
+                        "--multiple",
+                        "--separate-output",
+                        "--title",
+                        "Attach files to Raven",
+                    ])
+                    .output()
+                {
+                    Ok(output) => {
+                        if !output.status.success() {
+                            return Ok(Vec::new());
+                        }
+                        Ok(parse_lines(&output.stdout))
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(
+                        "No file chooser is installed. Install zenity or kdialog, or use Path."
+                            .into(),
+                    ),
+                    Err(error) => Err(format!("could not open the file picker: {error}")),
+                }
+            }
+            Err(error) => Err(format!("could not open the file picker: {error}")),
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn choose_files() -> Result<Vec<PathBuf>, String> {
+        let script = concat!(
+            "Add-Type -AssemblyName System.Windows.Forms; ",
+            "$d = New-Object System.Windows.Forms.OpenFileDialog; ",
+            "$d.Multiselect = $true; ",
+            "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { ",
+            "$d.FileNames -join \"`n\" }"
+        );
+        let output = Command::new("powershell")
+            .args(["-NoProfile", "-Command", script])
+            .output()
+            .map_err(|error| format!("could not open the file picker: {error}"))?;
+        if !output.status.success() {
+            return Ok(Vec::new());
+        }
+        Ok(parse_lines(&output.stdout))
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows", unix)))]
+    fn choose_files() -> Result<Vec<PathBuf>, String> {
+        Err("No file chooser is available on this platform; use Path.".into())
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+mod host {
+    use std::cell::RefCell;
+
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen::closure::Closure;
+    use web_sys::{Blob, FileReader, HtmlInputElement};
+
+    use super::{MAX_UPLOAD_BYTES, UnboundedSender};
+    use crate::app::Action;
+
+    thread_local! {
+        static SENDER: RefCell<Option<UnboundedSender<Action>>> = const { RefCell::new(None) };
+        static PICKER: RefCell<Option<HtmlInputElement>> = const { RefCell::new(None) };
+        static CHANGE: RefCell<Option<Closure<dyn FnMut()>>> = const { RefCell::new(None) };
+    }
+
+    fn send(action: Action) {
+        SENDER.with(|cell| {
+            if let Some(sender) = cell.borrow().as_ref() {
+                let _ = sender.send(action);
+            }
+        });
+    }
+
+    pub fn pick(sender: UnboundedSender<Action>) {
+        SENDER.with(|cell| *cell.borrow_mut() = Some(sender));
+        let input = PICKER.with(|cell| {
+            if let Some(input) = cell.borrow().as_ref() {
+                return Some(input.clone());
+            }
+            let document = web_sys::window()?.document()?;
+            let element = document.create_element("input").ok()?;
+            let input: HtmlInputElement = element.dyn_into().ok()?;
+            input.set_type("file");
+            input.set_multiple(true);
+            let _ = input.set_attribute("style", "display:none");
+            document.body()?.append_child(&input).ok()?;
+            let on_change = Closure::<dyn FnMut()>::new(move || {
+                let Some(input) = PICKER.with(|cell| cell.borrow().clone()) else {
+                    return;
+                };
+                let Some(files) = input.files() else {
+                    return;
+                };
+                for index in 0..files.length() {
+                    let Some(file) = files.get(index) else {
+                        continue;
+                    };
+                    let name = file.name();
+                    let size = file.size() as u64;
+                    if size as usize > MAX_UPLOAD_BYTES {
+                        send(Action::AttachmentRejected {
+                            name,
+                            message: format!(
+                                "The file is {:.1} MB; the limit is 100 MB.",
+                                size as f64 / 1_048_576.0
+                            ),
+                        });
+                        continue;
+                    }
+                    let Ok(reader) = FileReader::new() else {
+                        continue;
+                    };
+                    let reader_for_load = reader.clone();
+                    let name_for_load = name.clone();
+                    let on_load = Closure::<dyn FnMut()>::new(move || {
+                        let Some(text) = reader_for_load
+                            .result()
+                            .ok()
+                            .and_then(|value| value.as_string())
+                        else {
+                            return;
+                        };
+                        let content_b64 = text
+                            .split_once(',')
+                            .map(|(_, rest)| rest.to_owned())
+                            .unwrap_or_default();
+                        if content_b64.is_empty() {
+                            send(Action::AttachmentRejected {
+                                name: name_for_load.clone(),
+                                message: "The file is empty or unreadable.".into(),
+                            });
+                            return;
+                        }
+                        send(Action::UploadAttachment {
+                            name: name_for_load.clone(),
+                            content_b64,
+                            size: Some(size),
+                        });
+                    });
+                    FileReader::set_onload(&reader, Some(on_load.as_ref().unchecked_ref()));
+                    // The read resolves after this loop returns, so the callback
+                    // closure has to outlive it; one small closure per picked file.
+                    on_load.forget();
+                    let _ = reader.read_as_data_url(file.unchecked_ref::<Blob>());
+                }
+                input.set_value("");
+            });
+            let _ = input
+                .add_event_listener_with_callback("change", on_change.as_ref().unchecked_ref());
+            CHANGE.with(|cell| *cell.borrow_mut() = Some(on_change));
+            *cell.borrow_mut() = Some(input.clone());
+            Some(input)
+        });
+        if let Some(input) = input {
+            let _ = input.click();
+        }
+    }
+}
