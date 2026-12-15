@@ -34,7 +34,7 @@ LOOP_REDIRECT_NOTE = (
     "the next step now. If what you have gathered answers the task, write the answer; otherwise "
     "call the one tool you still need."
 )
-#: How many times one turn asks a step again after its thought looped.
+#: How many times a step is asked again after its thought looped.
 MAX_LOOP_REDIRECTS = 1
 
 # Measured on 2026-11-26: four MiroThinker-2.0 loops ("Need maybe mention X from Y.

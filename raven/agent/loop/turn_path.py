@@ -2782,6 +2782,10 @@ class TurnPathMixin:
                         messages = self.context.add_assistant_message(messages, final_content)
                         _stamp_context_used(messages, response, measured_parts)
                         break
+                # The loop redirect is owed per step, like the asks above: a step
+                # that acted gets its own note when its next thought loops. The
+                # reset waits for the hook so a rolled-back proposal keeps it spent.
+                recovery.redirects = 0
                 if draft is not None:
                     await draft.release()
                     if silence_gate is not None:

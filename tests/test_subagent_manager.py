@@ -7782,3 +7782,62 @@ async def test_a_delegated_run_whose_thought_loops_is_asked_the_step_again_witho
     assert "shattered.io" not in str(provider.seen[1]), "the looping thought was carried into the re-ask"
     assert "done" in result
     assert booked == [False, True]
+
+
+@pytest.mark.asyncio
+async def test_a_delegated_thought_that_loops_in_the_next_step_gets_its_own_redirect(tmp_path) -> None:
+    """The redirect note is owed per step in a delegated run too: a tool call round ends the
+    step that spent it, and a thought that loops in the next step is asked again with the
+    note instead of falling through to the wrap-up as an empty reply."""
+    from raven.agent.subagent.backends.raven_loop import RavenLoopBackend
+    from raven.providers.base import ChatDelta, LLMProvider
+    from raven.providers.reasoning_loop import LOOP_REDIRECT_NOTE
+
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    loop = "".join(f'Need maybe mention "section {i}" from shattered.io. Good.\n' for i in range(400))
+
+    class _LoopsThenCalls(LLMProvider):
+        def __init__(self) -> None:
+            super().__init__(api_key="test")
+            self.seen: list[list[dict]] = []
+
+        def get_default_model(self) -> str:
+            return "stub"
+
+        async def chat(self, messages, tools=None, model=None, **_):  # noqa: ANN001, ANN003
+            raise AssertionError("a watched run streams its calls")
+
+        async def chat_stream(self, messages, tools=None, model=None, **_):  # noqa: ANN001, ANN003
+            self.seen.append([dict(m) for m in messages])
+            if len(self.seen) in (1, 3):
+                for i in range(0, len(loop), 200):
+                    yield ChatDelta(content=None, reasoning_content=loop[i : i + 200])
+                yield ChatDelta(
+                    content=None, finish_reason="length", usage={"prompt_tokens": 9, "completion_tokens": 9}
+                )
+                return
+            if len(self.seen) == 2:
+                call = {"index": 0, "id": "c1", "function": {"name": "list_dir", "arguments": '{"path": "."}'}}
+                yield ChatDelta(content=None, tool_call_delta={"tool_calls": [call]})
+                yield ChatDelta(
+                    content=None, finish_reason="tool_calls", usage={"prompt_tokens": 5, "completion_tokens": 2}
+                )
+                return
+            yield ChatDelta(content="the answer")
+            yield ChatDelta(content=None, finish_reason="stop", usage={"prompt_tokens": 5, "completion_tokens": 1})
+
+    async def _watch(_text: str) -> None:
+        return None
+
+    provider = _LoopsThenCalls()
+    backend = RavenLoopBackend(provider=provider, model="stub", agent_home=tmp_path / "home")
+    result = await backend.run("look it up", task_id="t1", workspace=workspace, executor=None, on_delta=_watch)
+
+    assert len(provider.seen) == 4
+    assert any(m.get("role") == "tool" for m in provider.seen[3]), "the tool round between the two steps never ran"
+    placeholder, note = provider.seen[3][-2:]
+    assert (placeholder["role"], placeholder["content"]) == ("assistant", "(empty)")
+    assert (note["role"], note["content"]) == ("user", LOOP_REDIRECT_NOTE)
+    assert "shattered.io" not in str(provider.seen[3]), "the looping thought was carried into the re-ask"
+    assert "the answer" in result

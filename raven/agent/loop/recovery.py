@@ -40,7 +40,7 @@ REDIRECT answers a thought the stream stopped because it was repeating itself
 (``REASONING_LOOP``): the thought is dropped, not re-fed -- a prefill continues the
 loop it carries, measured twice in a row on one turn -- and the step is asked again
 with a note to take the next step instead of reasoning on. A loop is never prefilled;
-a second one goes on to STEP_DOWN.
+a second one in that step goes on to STEP_DOWN.
 
 PREFILL re-feeds the model its own reasoning so it continues into the answer. A
 provider that refuses a trailing assistant message (its
@@ -277,7 +277,7 @@ class RecoveryState:
 
     rungs_used: set[str]  # the turn's, shared by every attempt of it
     prefills: int = 0
-    redirects: int = 0
+    redirects: int = 0  # the step's, reset when a tool call starts the next one
     nudges: int = 0
     resends: int = 0
     continuations: int = 0
