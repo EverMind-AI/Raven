@@ -12,11 +12,11 @@ use crate::protocol::{
     CronDeleted, CronEnabled, CronList, CronRun, DagGet, DagRunList, DeliverablesList,
     ExtAgentRows, FsList, FsRead, ImportRun, ImportScan, ImportStatus, ImportStop, KnowledgeBases,
     KnowledgeDocuments, KnowledgeSearch, KnowledgeStatus, MemoryList, MemoryStats, ModelCheckKey,
-    ModelDisconnect, ModelOptions, ModelSaveKey, Push, Sent, Session, SessionDelete, SessionExport,
-    SessionList, SessionOpen, SessionSearch, SessionTitle, SettingsSet, SettingsUsage, SetupStatus,
-    SkillList, SubagentContext, SubagentList, Subscription, SystemVersion, TaskBoards,
-    TrajectoryDetail, TrajectoryExportJob, TrajectoryExportStatus, TrajectoryList, TrajectoryState,
-    TrajectoryTurns,
+    ModelDisconnect, ModelOptions, ModelSaveKey, Push, Sent, Session, SessionCleared,
+    SessionCompressed, SessionDelete, SessionExport, SessionList, SessionOpen, SessionSearch,
+    SessionTitle, SettingsSet, SettingsUsage, SetupStatus, SkillList, SubagentContext,
+    SubagentList, Subscription, SystemVersion, TaskBoards, TrajectoryDetail, TrajectoryExportJob,
+    TrajectoryExportStatus, TrajectoryList, TrajectoryState, TrajectoryTurns,
 };
 
 #[derive(Debug)]
@@ -59,6 +59,10 @@ impl Failure {
                 "The workspace folder is not ready yet. Run a turn in this session, then reopen Workspace."
                     .into()
             }
+            Self::Rejected {
+                method: "session.clear" | "session.compress",
+                code: -32003,
+            } => "Stop the running turn before clearing or compressing.".into(),
             Self::Rejected { method, code }
                 if method.starts_with("bugreport.") || method.starts_with("trajectory.export") =>
             {
@@ -1389,23 +1393,63 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 (self.notify)(Update::ProviderStatus(message));
                 self.load_models().await?;
             }
-            Action::Send { session, text } if active == Some(session.as_str()) => {
-                let sent: Sent = self
-                    .rpc
-                    .call(
-                        "turn.send",
-                        json!({"session_key": session, "content": text}),
-                    )
-                    .await?;
+            Action::Send {
+                session,
+                text,
+                inject,
+            } if active == Some(session.as_str()) => {
+                let mut params = json!({"session_key": session, "content": text.clone()});
+                if inject {
+                    params["busy"] = json!("inject");
+                }
+                let sent: Sent = self.rpc.call("turn.send", params).await?;
                 if sent.accepted {
                     (self.notify)(Update::Sent {
                         text,
                         turn: sent.turn_id,
+                        injected: inject,
                     });
                 } else {
                     (self.notify)(Update::Failed(
                         "The gateway did not accept the message.".into(),
                     ));
+                }
+            }
+            Action::SlashClear { session } if active == Some(session.as_str()) => {
+                let reply: SessionCleared = self
+                    .rpc
+                    .call("session.clear", json!({"session_id": session.clone()}))
+                    .await?;
+                if reply.cleared {
+                    (self.notify)(Update::Cleared { session });
+                } else {
+                    (self.notify)(Update::ComposerStatus(
+                        "The conversation was not cleared.".into(),
+                    ));
+                }
+            }
+            Action::SlashCompress { session, focus } if active == Some(session.as_str()) => {
+                let mut params = json!({"session_id": session.clone()});
+                if let Some(focus) = focus {
+                    params["focus_topic"] = json!(focus);
+                }
+                let reply: SessionCompressed = self.rpc.call("session.compress", params).await?;
+                let removed = reply.removed;
+                (self.notify)(Update::Compressed {
+                    session: session.clone(),
+                    removed,
+                    before_tokens: reply.before_tokens,
+                    after_tokens: reply.after_tokens,
+                    noop: reply.summary.noop,
+                    headline: reply.summary.headline,
+                    note: reply.summary.note,
+                });
+                if removed > 0 {
+                    let view: SessionOpen = self
+                        .rpc
+                        .call("session.resume", json!({"session_id": session}))
+                        .await?;
+                    (self.notify)(Update::Transcript(view.messages));
                 }
             }
             Action::Stop { session, turn } if active == Some(session.as_str()) => {

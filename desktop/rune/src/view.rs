@@ -830,6 +830,23 @@ fn credential_card(state: &State, request: &CredentialRequest) -> El {
     card
 }
 
+fn composer_slash_rows(text: &str) -> Vec<(&'static str, &'static str)> {
+    let trimmed = text.trim_start();
+    if !trimmed.starts_with('/')
+        || trimmed.contains('\n')
+        || trimmed.chars().any(char::is_whitespace)
+    {
+        return Vec::new();
+    }
+    [
+        ("/compress", "Compact the conversation now"),
+        ("/clear", "Clear this conversation"),
+    ]
+    .into_iter()
+    .filter(|(command, _)| command.starts_with(trimmed))
+    .collect()
+}
+
 fn composer(state: &State) -> El {
     let mut footer = col()
         .key("composer-area")
@@ -874,6 +891,51 @@ fn composer(state: &State) -> El {
     if state.selected.is_none() {
         return footer;
     }
+    if state.composer_confirm_clear {
+        footer = footer.child(
+            col()
+                .key("composer-clear-confirm")
+                .w_full()
+                .padding(12.0)
+                .gap(8.0)
+                .radius(9.0)
+                .fill(color(WASH))
+                .border_sides([1.0; 4], color("#71542b"))
+                .child(label("Clear this conversation?", 13.0, 650.0, GOLD))
+                .child(
+                    label(
+                        "This wipes the messages in this session; the session itself stays.",
+                        12.5,
+                        500.0,
+                        TEXT,
+                    )
+                    .wrap_anywhere(),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .justify_end()
+                        .gap(8.0)
+                        .child(button(
+                            "clear-cancel",
+                            "Cancel",
+                            false,
+                            true,
+                            State::cancel_clear,
+                        ))
+                        .child(button(
+                            "clear-confirm",
+                            "Clear conversation",
+                            true,
+                            !state.slash_busy,
+                            State::confirm_clear,
+                        )),
+                ),
+        );
+    }
+    if let Some(status) = &state.composer_status {
+        footer = footer.child(label(status.as_str(), 12.5, 500.0, MUTED).wrap_anywhere());
+    }
     let mut editor = text_input(&state.composer, TextStyle::new(14.0, 450.0).lh(21.0))
         .key("composer")
         .label("Message to Raven")
@@ -905,43 +967,69 @@ fn composer(state: &State) -> El {
         "Return to send".into()
     };
     let primary = if state.running {
-        button(
-            "stop",
-            "Stop",
-            false,
-            state.can_switch() && state.turn.is_some(),
-            State::stop,
-        )
+        row()
+            .gap(8.0)
+            .child(button(
+                "stop",
+                "Stop",
+                false,
+                state.can_switch() && state.turn.is_some(),
+                State::stop,
+            ))
+            .child(button(
+                "inject",
+                "Inject",
+                true,
+                state.can_inject(),
+                State::send,
+            ))
     } else {
         button("send", "Send", true, state.can_send(), State::send)
     };
-    footer.child(
-        col()
-            .w_full()
-            .padding(8.0)
-            .gap(5.0)
-            .radius(11.0)
-            .fill(color(PANEL))
-            .border_sides([1.0; 4], color(RULE))
-            .child(
-                col()
-                    .key("draft-scroll")
-                    .w_full()
-                    .max_h(93.0)
-                    .scroll(ScrollSpec::default())
-                    .child(editor),
-            )
-            .child(
-                row()
-                    .w_full()
-                    .center_y()
-                    .justify_between()
-                    .px(3.0)
-                    .gap(10.0)
-                    .child(label(note, 12.0, 500.0, MUTED).shrink().truncate())
-                    .child(primary),
-            ),
-    )
+    let mut panel = col()
+        .w_full()
+        .padding(8.0)
+        .gap(5.0)
+        .radius(11.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE));
+    let slash_rows = composer_slash_rows(&state.composer.text);
+    if !slash_rows.is_empty() {
+        let mut list = col().w_full().gap(4.0);
+        for (command, help) in slash_rows {
+            list = list.child(
+                button(
+                    &format!("slash-{}", &command[1..]),
+                    &format!("{command} - {help}"),
+                    false,
+                    true,
+                    move |s: &mut State| s.run_slash(command),
+                )
+                .w_full(),
+            );
+        }
+        panel = panel.child(list);
+    }
+    panel = panel
+        .child(
+            col()
+                .key("draft-scroll")
+                .w_full()
+                .max_h(93.0)
+                .scroll(ScrollSpec::default())
+                .child(editor),
+        )
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .justify_between()
+                .px(3.0)
+                .gap(10.0)
+                .child(label(note, 12.0, 500.0, MUTED).shrink().truncate())
+                .child(primary),
+        );
+    footer.child(panel)
 }
 
 fn export_step_names(flow: &str) -> Vec<(&'static str, &'static str)> {
@@ -6922,4 +7010,20 @@ fn trajectory_page(state: &State) -> El {
             .child(el().w(1.0).h_full().fill(color(RULE)))
             .child(detail),
     )
+}
+
+#[cfg(test)]
+mod composer_tests {
+    use super::composer_slash_rows;
+
+    #[test]
+    fn slash_palette_matches_command_prefixes() {
+        assert_eq!(composer_slash_rows("/").len(), 2);
+        assert_eq!(composer_slash_rows("/c").len(), 2);
+        assert_eq!(composer_slash_rows("/co").len(), 1);
+        assert_eq!(composer_slash_rows("/compress")[0].0, "/compress");
+        assert!(composer_slash_rows("/compress focus").is_empty());
+        assert!(composer_slash_rows("hello /clear").is_empty());
+        assert!(composer_slash_rows("/zzz").is_empty());
+    }
 }

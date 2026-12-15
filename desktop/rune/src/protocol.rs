@@ -60,6 +60,38 @@ pub struct SessionTitle {
 }
 
 #[derive(Deserialize)]
+pub struct SessionCleared {
+    #[serde(default)]
+    pub cleared: bool,
+}
+
+#[derive(Clone, Default, Deserialize)]
+pub struct SessionCompressedSummary {
+    #[serde(default)]
+    pub headline: String,
+    #[serde(default)]
+    pub noop: bool,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct SessionCompressed {
+    #[serde(default)]
+    pub before_messages: u64,
+    #[serde(default)]
+    pub after_messages: u64,
+    #[serde(default)]
+    pub before_tokens: u64,
+    #[serde(default)]
+    pub after_tokens: u64,
+    #[serde(default)]
+    pub removed: u64,
+    #[serde(default)]
+    pub summary: SessionCompressedSummary,
+}
+
+#[derive(Deserialize)]
 pub struct SessionDelete {
     #[serde(default)]
     pub still_on_disk: bool,
@@ -1428,6 +1460,12 @@ pub enum TurnEvent {
     },
     #[serde(rename = "session.titled")]
     Named { session_id: String, title: String },
+    #[serde(rename = "message.injected")]
+    Injected {
+        turn_id: String,
+        #[serde(default)]
+        content: String,
+    },
     #[serde(other)]
     Other,
 }
@@ -1721,5 +1759,41 @@ mod export_tests {
         let value = serde_json::to_value(&problem).expect("problem serializes");
         assert_eq!(value["description"], "It stopped");
         assert_eq!(value["severity"], "high");
+    }
+}
+
+#[cfg(test)]
+mod composer_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_compress_clear_and_injected_events() {
+        let reply: SessionCompressed = serde_json::from_value(json!({
+            "before_messages": 4,
+            "after_messages": 2,
+            "before_tokens": 1200,
+            "after_tokens": 400,
+            "removed": 2,
+            "summary": {"headline": "Archived 2 messages.", "noop": false}
+        }))
+        .expect("compress result parses");
+        assert_eq!(reply.removed, 2);
+        assert!(!reply.summary.noop);
+
+        let cleared: SessionCleared =
+            serde_json::from_value(json!({"session_id": "tui:x", "cleared": true}))
+                .expect("clear result parses");
+        assert!(cleared.cleared);
+
+        let event: TurnEvent = serde_json::from_value(json!({
+            "type": "message.injected",
+            "payload": {"turn_id": "inject-1", "content": "Change direction"}
+        }))
+        .expect("injected event parses");
+        match event {
+            TurnEvent::Injected { content, .. } => assert_eq!(content, "Change direction"),
+            _ => panic!("expected an injected event"),
+        }
     }
 }
