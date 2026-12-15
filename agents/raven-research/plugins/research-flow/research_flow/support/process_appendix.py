@@ -312,7 +312,9 @@ def _norm(url: str) -> str:
     tension with keeping query/fragment distinctions; accepted because a false
     fold marks a real citation opened, the harmless direction. Click-attribution
     parameters are dropped (``_drop_tracking``), as are the credential-bearing
-    userinfo, query and fragment parts the MCP ledger's sanitizer removes.
+    userinfo, query and fragment parts the MCP ledger's sanitizer removes. A
+    non-OAuth ``?code=`` value is dropped with them and can fold two pages that
+    differ only there; accepted for the same fail-open reason.
 
     The path is then handed to ``_fold_path``, which folds the parts of two named
     hosts' addresses that do not name the document - see it for why those two and

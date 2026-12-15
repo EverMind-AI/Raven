@@ -182,6 +182,9 @@ _KNOWN_TOOL_OPERATIONS = {
 # A real failure, not a page that merely starts with the word "Error".
 _ERROR_PREFIX = re.compile(r"^(Error:|Tool\b.*\bexecution failed:|\(MCP tool call (?:timed out|was cancelled|failed:))")
 _QUERY_KEYS = ("query", "q", "search", "keywords", "prompt")
+# ``code`` and ``code_verifier`` are dropped for every URL, including non-OAuth
+# ``?code=`` values that can name a page; the possible fold is accepted so an
+# authorization code never reaches the ledger.
 _SENSITIVE_QUERY_KEYS = frozenset(
     {
         "access_key",
@@ -248,6 +251,19 @@ _SENSITIVE_ROUTE_LABELS = frozenset(
         "token",
     }
 )
+_SENSITIVE_ROUTE_LABEL_WORDS = frozenset(
+    {
+        "apikey",
+        "bearer",
+        "credential",
+        "credentials",
+        "passwd",
+        "password",
+        "secret",
+        "signature",
+        "token",
+    }
+)
 
 
 def _text(content: Any) -> str | None:
@@ -294,14 +310,18 @@ def _is_error(msg: dict[str, Any], text: str) -> bool:
     return False
 
 
-def _is_sensitive_param(key: str, value: str) -> bool:
+def _is_sensitive_query_key(key: str) -> bool:
     norm = unquote(key).strip().lower()
-    if (
+    return (
         norm in _SENSITIVE_QUERY_KEYS
         or norm in _SIGNED_QUERY_KEYS
         or norm.startswith(_SIGNED_URL_PREFIXES)
-        or _SENSITIVE_KEY_RE.search(norm)
-    ):
+        or bool(_SENSITIVE_KEY_RE.search(norm))
+    )
+
+
+def _is_sensitive_param(key: str, value: str) -> bool:
+    if _is_sensitive_query_key(key):
         return True
     decoded = unquote(value)
     if decoded.startswith(("http://", "https://", "//")) or "://" in decoded:
@@ -344,44 +364,89 @@ def _redact_component(part: str) -> str:
     return quote(redacted, safe="/:@!$'()*+,;-._~[]", errors="replace")
 
 
+_ROUTE_SAFE = ":=@!$'()*+,;-._~[]"
+
+
 def _is_sensitive_route_label(segment: str) -> bool:
     """Whether a route segment names a credential, not just a path word like ``auth``."""
     norm = unquote(segment).strip().lower().replace("-", "_")
-    return norm in _SENSITIVE_ROUTE_LABELS
+    if norm.endswith(("=", ":")):
+        norm = norm[:-1].strip()
+    if norm in _SENSITIVE_ROUTE_LABELS:
+        return True
+    words = norm.split("_")
+    if any(word in _SENSITIVE_ROUTE_LABEL_WORDS for word in words):
+        return True
+    return any(left == "api" and right == "key" for left, right in zip(words, words[1:]))
+
+
+def _ends_with_sensitive_route_label(segment: str) -> bool:
+    parts = [part for part in unquote(segment).split("/") if part]
+    return bool(parts) and _is_sensitive_route_label(parts[-1])
+
+
+def _redact_route_subparts(piece: str) -> str | None:
+    if "/" not in piece:
+        return None
+    parts = piece.split("/")
+    kept: list[str] = []
+    for index, part in enumerate(parts):
+        key, sep, value = part.partition("=")
+        if not sep:
+            key, sep, value = part.partition(":")
+        if sep and value and value != REPLACEMENT and _is_sensitive_query_key(key):
+            kept.append(f"{key}{sep}{REPLACEMENT}")
+            return "/".join(kept)
+        kept.append(part)
+        if _is_sensitive_route_label(part) and any(after for after in parts[index + 1 :]):
+            kept.append(REPLACEMENT)
+            return "/".join(kept)
+    return None
+
+
+def _redact_route_piece(raw: str) -> tuple[str, bool]:
+    decoded = unquote(raw)
+    redacted = redact(_BEARER_VALUE_RE.sub(f"Bearer {REPLACEMENT}", decoded))
+    key, sep, value = redacted.partition("=")
+    if not sep:
+        key, sep, value = redacted.partition(":")
+    if sep and value and value != REPLACEMENT and _is_sensitive_query_key(key):
+        redacted = f"{key}{sep}{REPLACEMENT}"
+    subparts = _redact_route_subparts(redacted)
+    if subparts is not None:
+        redacted = subparts
+    if redacted == decoded:
+        return raw, False
+    return quote(redacted, safe=_ROUTE_SAFE, errors="replace"), True
 
 
 def _route_secret_segments(route: str) -> str:
-    segments = route.split("/")
     kept: list[str] = []
     redact_next = False
-    for segment in segments:
+    for raw_segment in route.split("/"):
         if redact_next:
-            redact_next = False
-            if segment and segment != REPLACEMENT:
-                kept.append(REPLACEMENT)
+            decoded = unquote(raw_segment)
+            if not decoded:
+                kept.append(raw_segment)
                 continue
-            kept.append(segment)
+            redact_next = False
+            kept.append(raw_segment if decoded == REPLACEMENT else REPLACEMENT)
             continue
-        key, sep, value = segment.partition("=")
-        if not sep:
-            key, sep, value = segment.partition(":")
-        if sep and value and value != REPLACEMENT and _is_sensitive_route_label(key):
-            kept.append(f"{key}{sep}{REPLACEMENT}")
-            continue
-        kept.append(segment)
-        if _is_sensitive_route_label(segment):
+        rendered_parts: list[str] = []
+        changed = False
+        for raw_part in raw_segment.split("&"):
+            rendered, part_changed = _redact_route_piece(raw_part)
+            rendered_parts.append(rendered)
+            changed = changed or part_changed
+        kept.append("&".join(rendered_parts))
+        if not changed and _ends_with_sensitive_route_label(raw_segment):
             redact_next = True
     return "/".join(kept)
 
 
 def _redact_route(route: str) -> str:
     """Redact credentials carried in a fragment route, keeping the raw spelling when clean."""
-    decoded = unquote(route)
-    redacted = redact(_BEARER_VALUE_RE.sub(f"Bearer {REPLACEMENT}", decoded))
-    redacted = _route_secret_segments(redacted)
-    if redacted == decoded:
-        return route
-    return quote(redacted, safe="/:@!$'()*+,;-._~[]=", errors="replace")
+    return _route_secret_segments(route)
 
 
 def _looks_like_route(text: str) -> bool:
