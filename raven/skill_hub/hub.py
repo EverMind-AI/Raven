@@ -528,9 +528,7 @@ async def search(
     # order each page by score here; the stable sort keeps relevance as the
     # tiebreak.
     items.sort(key=lambda i: i.get("quality_score") or 0.0, reverse=True)
-    await asyncio.to_thread(
-        usage.record_searched, [i["id"] or i["skill_id"] for i in items], root=_usage_root()
-    )
+    await asyncio.to_thread(usage.record_searched, [i["id"] or i["skill_id"] for i in items], root=_usage_root())
     return {
         "items": items,
         "total": int(result.get("total") or len(items)),
@@ -831,9 +829,7 @@ async def remove(
             _assert_inside(root, boundary, what="the project skill directory")
             _assert_inside(target, boundary, what=f"the skill directory {name}")
             if not target.is_dir():
-                raise SkillHubRequestError(
-                    "no such installed skill", data={"name": skill_name, "scope": scope}
-                )
+                raise SkillHubRequestError("no such installed skill", data={"name": skill_name, "scope": scope})
             if not (target / MARKER).is_file():
                 raise SkillHubRequestError(
                     "that skill was not installed from the hub, so it is not removed here",

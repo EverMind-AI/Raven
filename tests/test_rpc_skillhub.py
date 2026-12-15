@@ -215,7 +215,11 @@ async def test_remove_reaches_a_bundle_the_other_installer_cached(workspace, mon
         await skillhub.skillhub_remove({"name": "hand"})
     assert handmade.is_dir(), "an unstamped folder is not the hub's to remove"
 
-    assert (await skillhub.skillhub_remove({"name": "display-name"})) == {"removed": True, "scope": "global", "name": "display-name"}
+    assert (await skillhub.skillhub_remove({"name": "display-name"})) == {
+        "removed": True,
+        "scope": "global",
+        "name": "display-name",
+    }
     assert not flat.exists(), "a flat bundle is found by the name its SKILL.md declares"
 
     assert (await skillhub.skillhub_remove({"name": "tool"})) == {"removed": True, "scope": "global", "name": "tool"}
@@ -271,10 +275,18 @@ async def test_remove_finds_a_bundle_whose_name_a_path_sanitiser_would_change(wo
     (spaced / "SKILL.md").write_text("---\nname: my skill\n---\n# body\n")
     (spaced / hub.INSTALL_META).write_text(stamp)
 
-    assert (await skillhub.skillhub_remove({"name": "acme_tool@v0"})) == {"removed": True, "scope": "global", "name": "acme_tool@v0"}
+    assert (await skillhub.skillhub_remove({"name": "acme_tool@v0"})) == {
+        "removed": True,
+        "scope": "global",
+        "name": "acme_tool@v0",
+    }
     assert not unnamed.exists()
 
-    assert (await skillhub.skillhub_remove({"name": "my skill"})) == {"removed": True, "scope": "global", "name": "my skill"}
+    assert (await skillhub.skillhub_remove({"name": "my skill"})) == {
+        "removed": True,
+        "scope": "global",
+        "name": "my skill",
+    }
     assert not spaced.exists()
 
 
@@ -1107,9 +1119,7 @@ async def test_remove_takes_the_project_copy_and_leaves_the_global_one(workspace
     await skillhub.skillhub_install({"id": "uuid-1"})
     await skillhub.skillhub_install({"id": "uuid-1", "scope": "project", "project_dir": str(project)})
 
-    out = await skillhub.skillhub_remove(
-        {"name": "demo-skill", "scope": "project", "project_dir": str(project)}
-    )
+    out = await skillhub.skillhub_remove({"name": "demo-skill", "scope": "project", "project_dir": str(project)})
 
     assert out == {"removed": True, "name": "demo-skill", "scope": "project"}
     assert not (project / ".agents" / "skills" / "demo-skill").exists()
@@ -1157,6 +1167,7 @@ async def test_stats_counts_each_used_skill_once(workspace):
     usage.record_used("other", root=workspace.parent)
 
     assert await skillhub.skillhub_stats({}) == {"searched": 0, "used": 2}
+
 
 # ---------------------------------------------------------------------------
 # A project pool that is a link out of the project
