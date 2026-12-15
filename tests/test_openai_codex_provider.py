@@ -969,6 +969,92 @@ def test_every_replayed_assistant_message_carries_them_not_only_the_first() -> N
     assert all(p["annotations"] == [] for p in parts)
 
 
+def _reasoning_item(provider: str = "deepseek") -> dict:
+    return {
+        "type": "reasoning",
+        "id": "rs_1",
+        "status": "completed",
+        "content": [{"type": "reasoning_text", "text": "Thinking"}],
+        "summary": [],
+        "encrypted_content": "enc-1",
+        "_raven_provider": provider,
+    }
+
+
+def test_convert_messages_replays_reasoning_items_from_the_same_provider():
+    _system, items = _convert_messages(
+        [
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "42", "thinking_blocks": [_reasoning_item()]},
+        ],
+        reasoning_provider="deepseek",
+    )
+
+    assert [item.get("type") for item in items] == [None, "reasoning", "message"]
+    assert items[1] == {k: v for k, v in _reasoning_item().items() if k != "_raven_provider"}
+
+
+def test_convert_messages_drops_reasoning_items_from_another_provider():
+    messages = [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "42", "thinking_blocks": [_reasoning_item("openai")]},
+    ]
+
+    for provider in ("deepseek", None):
+        _system, items = _convert_messages(messages, reasoning_provider=provider)
+        assert [item.get("type") for item in items] == [None, "message"]
+
+
+def test_convert_messages_leaves_anthropic_thinking_blocks_out():
+    blocks = [{"type": "thinking", "thinking": "x", "signature": "signed"}]
+
+    _system, items = _convert_messages(
+        [
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "42", "thinking_blocks": blocks},
+        ],
+        reasoning_provider="deepseek",
+    )
+
+    assert [item.get("type") for item in items] == [None, "message"]
+
+
+def test_codex_is_not_a_responses_replay_destination():
+    from raven.agent.window.parts import REASONING, measure_parts
+    from raven.providers.replay import (
+        NO_REASONING,
+        destination_for,
+        is_responses_destination,
+        responses_destination_identity,
+    )
+
+    provider = OpenAICodexProvider(default_model="openai-codex/gpt-5")
+    model = provider.get_default_model()
+    destination = destination_for(provider, model)
+
+    assert provider.api_protocol == "responses"
+    assert not is_responses_destination(provider)
+    assert destination is not None and destination.carrier == NO_REASONING
+    item = {**_reasoning_item(), "_raven_provider": responses_destination_identity(provider, model)}
+    messages = [{"role": "assistant", "content": "42", "thinking_blocks": [item]}]
+    assert measure_parts(messages, provider=provider, model=model)[REASONING] == 0
+
+
+def test_codex_measure_parts_does_not_charge_reasoning_content():
+    from raven.agent.window.parts import REASONING, measure_parts
+    from raven.providers.replay import NO_REASONING, carrier_for
+
+    provider = OpenAICodexProvider(default_model="openai-codex/gpt-5")
+    model = provider.get_default_model()
+    messages = [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "42", "reasoning_content": "a private thought Codex never resends"},
+    ]
+
+    assert carrier_for(provider, model) == NO_REASONING
+    assert measure_parts(messages, provider=provider, model=model)[REASONING] == 0
+
+
 @pytest.fixture
 def impostor(tmp_path, monkeypatch):
     """An HTTPS endpoint whose certificate no trust store vouches for.

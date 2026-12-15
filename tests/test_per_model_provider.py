@@ -51,6 +51,18 @@ def test_default_falls_back_when_no_models():
     assert p.get_default_model() == "fallback-model"
 
 
+def test_reasoning_destination_asks_the_endpoint_that_would_serve_the_model():
+    p = _provider()
+
+    assert p.reasoning_destination("small") is p._by_model["small"]
+
+    fallback_destination = object()
+    p._fallback.reasoning_destination.return_value = fallback_destination
+
+    assert p.reasoning_destination("other") is fallback_destination
+    p._fallback.reasoning_destination.assert_called_once_with("other")
+
+
 def test_provider_name_is_the_fallbacks_only_while_nothing_is_routed():
     # The parent binding a sub-agent launch carries reads this; a wrapper that
     # hid it sent the child a model with no provider to route it by. With a

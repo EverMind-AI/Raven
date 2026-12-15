@@ -38,8 +38,9 @@ from typing import Any
 
 from raven.providers.replay import (
     REASONING_KEYS,
-    carrier_for,
+    ReplayDestination,
     carries_thought,
+    destination_for,
     replayed_reasoning,
 )
 from raven.utils.images import estimate_content_part_tokens, is_image_part
@@ -154,8 +155,8 @@ def measure_parts(
     ``provider`` and ``model`` name the request's destination: the reasoning
     is charged under the representation that destination replays (see
     :func:`raven.providers.replay.replayed_reasoning`), so a model switch
-    between an Anthropic and a LiteLLM target measures what each one sends.
-    Without them an unsent prompt is measured by its own shape.
+    between an Anthropic, a Responses and a LiteLLM target measures what each
+    one sends. Without them an unsent prompt is measured by its own shape.
 
     A user row that sent a turn scratch carries its own parts
     (:data:`TURN_SCRATCH_PARTS_KEY`, ``[source, text]`` pairs): the current
@@ -180,7 +181,7 @@ def measure_parts(
     same way either way.
     """
     scoped = window_parts or {}
-    carrier = carrier_for(provider, model)
+    destination = destination_for(provider, model)
     memory_texts = list(_texts(scoped, MEMORY))
     skill_texts = list(_texts(scoped, SKILLS))
     marks = [t for t in (_mark(m) for m in messages) if t]
@@ -204,7 +205,7 @@ def measure_parts(
     traffic = _calls_tokens(talk) + (estimate_prompt_tokens(tool_results) if tool_results else 0)
     return {
         SYSTEM: estimate_prompt_tokens(system_messages) if system_messages else 0,
-        REASONING: _reasoning_tokens(talk, carrier),
+        REASONING: _reasoning_tokens(talk, destination),
         TOOL_PROMPT: estimate_prompt_tokens([], tools) if tools else 0,
         TOOL_CALLS: traffic,
         CONVERSATION: estimate_prompt_tokens([_talk_only(m) for m in talk]) if talk else 0,
@@ -289,11 +290,14 @@ def _calls_tokens(talk: list[dict[str, Any]]) -> int:
     return estimate_prompt_tokens(calls) if calls else 0
 
 
-def _reasoning_tokens(talk: list[dict[str, Any]], carrier: str | None) -> int:
+def _reasoning_tokens(talk: list[dict[str, Any]], destination: ReplayDestination | None) -> int:
     """The model's reasoning, measured as the destination replays it."""
     thoughts = []
     for message in talk:
-        fields = replayed_reasoning(message, carrier)
+        if destination is None:
+            fields = replayed_reasoning(message, None)
+        else:
+            fields = replayed_reasoning(message, destination.carrier, origin=destination.origin)
         if fields:
             thoughts.append({"role": "assistant", **fields})
     return estimate_prompt_tokens(thoughts) if thoughts else 0

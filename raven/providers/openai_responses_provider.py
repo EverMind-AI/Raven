@@ -24,12 +24,13 @@ from raven.providers.base import (
 from raven.providers.call_timeout import call_timeout
 from raven.providers.first_byte import httpx_timeout, stream_first_byte_budget
 from raven.providers.openai_codex_provider import (
-    _consume_sse,
+    _consume_sse_state,
     _convert_messages,
     _convert_tool_choice,
     _convert_tools,
     _iter_sse,
 )
+from raven.providers.replay import responses_destination_identity, tag_responses_reasoning
 from raven.providers.responses_stream import _ResponsesStreamState
 from raven.providers.usage import responses_usage
 
@@ -58,6 +59,8 @@ class OpenAIResponsesProvider(LLMProvider):
     """Call an OpenAI-compatible Responses endpoint and consume its SSE body."""
 
     api_protocol = "responses"
+    replays_responses_reasoning = True
+    default_api_base = _DEFAULT_BASE
 
     def __init__(
         self,
@@ -123,7 +126,11 @@ class OpenAIResponsesProvider(LLMProvider):
         """The wire request ``chat`` and ``chat_stream`` both send."""
         wire_model = self.wire_model_id(stored_model)
         openai_item_ids = self._provider_name == "openai" or wire_model.rsplit("/", 1)[-1].lower().startswith("gpt-")
-        instructions, input_items = _convert_messages(messages, openai_item_ids=openai_item_ids)
+        instructions, input_items = _convert_messages(
+            messages,
+            openai_item_ids=openai_item_ids,
+            reasoning_provider=responses_destination_identity(self, stored_model),
+        )
         body: dict[str, Any] = {
             "model": wire_model,
             "input": input_items,
@@ -253,18 +260,22 @@ class OpenAIResponsesProvider(LLMProvider):
                         # And the first event on the first-byte bound, which is the
                         # one a stream that never starts needs: the idle cap is for a
                         # stream that stopped mid-answer, minutes further out.
-                        content, tool_calls, finish_reason = await _consume_sse(
+                        state = await _consume_sse_state(
                             response,
                             idle_timeout,
                             usage_sink=raw_usage,
                             first_byte=stream_first_byte_budget(self.generation),
                         )
+                        content, tool_calls, finish_reason = state.result()
+                        reasoning, items = state.reasoning_result()
                         break
             return LLMResponse(
                 content=content or None,
                 tool_calls=tool_calls,
                 finish_reason=finish_reason,
                 usage=responses_usage(raw_usage),
+                reasoning_content=reasoning or None,
+                thinking_blocks=_marked(items, self, stored_model) or None,
             )
         except Exception as exc:
             classification, message = self._failure(exc, relaxed=relaxed)
@@ -313,7 +324,8 @@ class OpenAIResponsesProvider(LLMProvider):
         raw_usage: dict[str, Any] = {}
         relaxed = False
         emitted = False
-        state: _ResponsesStreamState | None = None
+        reasoning_emitted = False
+        state = _ResponsesStreamState(raw_usage)
         try:
             async with (
                 call_timeout(gen.timeout),
@@ -340,9 +352,8 @@ class OpenAIResponsesProvider(LLMProvider):
                         # stream that stopped mid-answer, the first byte for one
                         # that never started.
                         idle_timeout = getattr(gen, "stream_idle_timeout", None) or gen.timeout
-                        state = _ResponsesStreamState(raw_usage)
                         async for event in _iter_sse(response, idle_timeout, stream_first_byte_budget(gen)):
-                            text_delta, refusal_delta = state.feed(event)
+                            text_delta, refusal_delta, reasoning_delta = state.feed(event)
                             if text_delta:
                                 emitted = True
                                 yield ChatDelta(content=text_delta)
@@ -351,14 +362,24 @@ class OpenAIResponsesProvider(LLMProvider):
                                 # the terminal chunk after it only says ``stop``.
                                 emitted = True
                                 yield ChatDelta(content=refusal_delta, finish_reason="refusal")
+                            if reasoning_delta:
+                                reasoning_emitted = True
+                                yield ChatDelta(content=None, reasoning_content=reasoning_delta)
                         break
-            content, tool_calls, finish_reason = state.result() if state is not None else ("", [], "unknown")
+            content, tool_calls, finish_reason = state.result()
+            reasoning_text, reasoning_items = state.reasoning_result()
             # A body that named its words only on a terminal event still answers
             # once: nothing has been shown yet, so it rides the terminal delta.
             if content and not emitted:
                 yield ChatDelta(content=content)
             yield ChatDelta(
                 content=None,
+                # A route that sent the thought only as an item still records it:
+                # the reader was shown no deltas, so the terminal chunk carries
+                # the text. A streamed thought is already in the accumulator and
+                # must not be counted twice.
+                reasoning_content=None if reasoning_emitted else (reasoning_text or None),
+                thinking_blocks=_marked(reasoning_items, self, stored_model) or None,
                 tool_call_delta=_tool_call_fragments(tool_calls) if tool_calls else None,
                 usage=responses_usage(raw_usage) or None,
                 finish_reason=finish_reason,
@@ -371,6 +392,17 @@ class OpenAIResponsesProvider(LLMProvider):
                 usage=responses_usage(raw_usage) or None,
                 error_classification=classification,
             )
+
+
+def _marked(items: list[dict[str, Any]], provider: Any, model: str) -> list[dict[str, Any]]:
+    """Tag reasoning items with the destination identity that minted them.
+
+    The encrypted content is that vendor's and endpoint's to verify, not another
+    Responses backend's, so the stored row records the route identity it came
+    from. The tag is stripped when the item is sent (``_convert_messages``
+    keeps only a matching destination).
+    """
+    return tag_responses_reasoning(items, responses_destination_identity(provider, model))
 
 
 def _tool_call_fragments(tool_calls: list[ToolCallRequest]) -> dict[str, Any]:

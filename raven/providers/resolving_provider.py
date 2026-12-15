@@ -206,6 +206,10 @@ class ResolvingProvider(LLMProvider):
         """
         return self._pick(model).wire_model_id(model)
 
+    def reasoning_destination(self, model: str | None = None) -> "LLMProvider | None":
+        """Asked of the vendor adapter that would serve ``model``, like ``wire_model_id``."""
+        return self._pick(model, refresh=False).reasoning_destination(model)
+
     def window_route(self, model: str) -> "tuple[tuple[str, Any | None] | None, str | None]":
         """The route and the address this router would hand ``model``, read once.
 

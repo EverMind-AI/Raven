@@ -23,6 +23,9 @@ class _FakeProvider:
     def emits_unparsed_reasoning(self) -> bool:
         return self._emits_unparsed_reasoning
 
+    def reasoning_destination(self, model=None):
+        return self
+
     async def chat(self, *args, **kwargs) -> str:
         return "chat"
 
@@ -133,6 +136,18 @@ def test_emits_unparsed_reasoning_forwards_after_materialization() -> None:
     asyncio.run(lp.chat([]))  # materializes _provider
 
     assert lp.emits_unparsed_reasoning() is True
+
+
+def test_reasoning_destination_is_none_before_the_build_and_forwards_after() -> None:
+    calls: list = []
+    lp = _lazy(calls)
+
+    assert lp.reasoning_destination("cfg-model") is None
+    assert calls == []
+
+    asyncio.run(lp.chat([]))
+
+    assert lp.reasoning_destination("cfg-model") is lp._provider
 
 
 def test_active_endpoint_label_is_the_initial_label_before_materialization() -> None:

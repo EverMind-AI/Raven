@@ -26,6 +26,7 @@ from __future__ import annotations
 import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import aclosing
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -129,6 +130,7 @@ class EndpointRotorProvider(LLMProvider):
         self._default_model = default_model
         self.strategy = strategy
         self._state = RotorState()
+        self._served_index: ContextVar[int | None] = ContextVar(f"endpoint_rotor_served_{id(self)}", default=None)
         self.generation = self.generation  # push the base class's default down now that inners exist
 
     @property
@@ -160,6 +162,10 @@ class EndpointRotorProvider(LLMProvider):
 
     def _mark_success(self, i: int) -> None:
         self._state.mark_success(i)
+
+    def _remember_served(self, i: int) -> None:
+        """Record the endpoint this task's latest request went to for its measurement."""
+        self._served_index.set(i)
 
     def _healthy_order(self) -> list[int]:
         """Endpoint indices to try, in the order to try them.
@@ -234,6 +240,7 @@ class EndpointRotorProvider(LLMProvider):
         last_response: LLMResponse | None = None
         tried: list[tuple[str, str]] = []
         for i in order:
+            self._remember_served(i)
             response = await self._inners[i]._chat_attempt_with_retry(
                 messages=messages,
                 tools=tools,
@@ -280,6 +287,7 @@ class EndpointRotorProvider(LLMProvider):
         job, handled by ``_chat_attempt_with_retry``.
         """
         idx = self._healthy_order()[0]
+        self._remember_served(idx)
         return await self._inners[idx].chat(messages, tools, model=model, **kwargs)
 
     async def chat_stream(
@@ -301,6 +309,7 @@ class EndpointRotorProvider(LLMProvider):
         last_failure: Exception | ChatDelta | None = None
         for i in order:
             inner = self._inners[i]
+            self._remember_served(i)
             async with aclosing(inner.chat_stream(messages, tools, model=model, **kwargs)) as agen:
                 try:
                     first = await agen.__anext__()
@@ -355,6 +364,26 @@ class EndpointRotorProvider(LLMProvider):
         which id a request goes out under is a property of the wire, and every
         endpoint under one rotor shares it."""
         return self._inners[0].wire_model_id(model)
+
+    def reasoning_destination(self, model: str | None = None) -> "LLMProvider | None":
+        """The endpoint that served this context's latest request, else the next one.
+
+        A measurement runs in the context whose call it reports: after a
+        response, the endpoint that actually answered -- not the round-robin
+        cursor already advanced for the next request -- decided which reasoning
+        items the request carried. Before any call in this context it names the
+        endpoint the next request would start on without advancing the rotation,
+        except when it inherited a served endpoint from its creator.
+
+        ``asyncio.create_task`` copies contextvars, so a child context inherits
+        the creator's most recently served endpoint and reports it until the
+        child makes its own call through this rotor.
+        """
+        served = self._served_index.get()
+        if served is not None:
+            return self._inners[served].reasoning_destination(model)
+        start = self._state.index if self.strategy == "round_robin" else 0
+        return self._inners[self._order_from(start)[0]].reasoning_destination(model)
 
     def wire_route(self, model: str) -> "tuple[str, Any | None] | None":
         """The route every endpoint agrees on, or ``None`` when they differ.
