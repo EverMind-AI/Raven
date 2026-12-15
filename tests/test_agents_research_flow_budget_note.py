@@ -278,7 +278,9 @@ def test_research_closes_at_once_when_the_context_leaves_less_than_the_reserve()
     assert "nearly full" in _held(obs, 60_000, ["page text " * 8_000], metadata)
     assert _offered(obs, metadata) == ["write_file"]
     assert metadata["budget_note"]["full"] is True and metadata["budget_note"]["held_tokens"] > 70_000
-    assert "nearly full" not in _held(obs, 80_000, ["page"], metadata), "said once"
+    next_note = _held(obs, 80_000, ["page"], metadata)
+    assert "nearly full" not in next_note, "said once"
+    assert "closes " not in next_note and "budget warning" not in next_note
 
 
 def test_a_full_context_stays_closed_through_an_evidence_round():
