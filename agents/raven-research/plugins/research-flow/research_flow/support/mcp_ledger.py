@@ -312,6 +312,15 @@ def _sanitize_query_param(value: str) -> tuple[str, bool] | None:
     return value, False
 
 
+def _redact_component(part: str) -> str:
+    """Redact a query or fragment component, keeping its raw spelling when clean."""
+    decoded = unquote(part)
+    redacted = redact(decoded)
+    if redacted == decoded:
+        return part
+    return quote(redacted, safe="/:@!$'()*+,;-._~[]")
+
+
 def _sanitize_query_string(query: str) -> str:
     if not query:
         return ""
@@ -323,13 +332,19 @@ def _sanitize_query_string(query: str) -> str:
         if _is_sensitive_param(raw_key, raw_value if sep else ""):
             continue
         if not sep:
-            kept.append(part)
+            kept.append(_redact_component(part))
             continue
         sanitized = _sanitize_query_param(raw_value)
         if sanitized is None:
             continue
+        new_key = _redact_component(raw_key)
         new_value, changed = sanitized
-        kept.append(f"{raw_key}={new_value}" if changed else part)
+        if changed:
+            kept.append(f"{new_key}={new_value}")
+        elif new_key != raw_key:
+            kept.append(f"{new_key}={raw_value}")
+        else:
+            kept.append(part)
     return "&".join(kept)
 
 
@@ -346,28 +361,29 @@ def _sanitize_fragment(fragment: str) -> str:
         if _is_sensitive_param(raw_key, raw_value if sep else ""):
             return ""
         if not sep:
-            kept.append(part)
+            kept.append(_redact_component(part))
             continue
         sanitized = _sanitize_query_param(raw_value)
         if sanitized is None:
             return ""
+        new_key = _redact_component(raw_key)
         new_value, changed = sanitized
-        kept.append(f"{raw_key}={new_value}" if changed else part)
+        if changed:
+            kept.append(f"{new_key}={new_value}")
+        elif new_key != raw_key:
+            kept.append(f"{new_key}={raw_value}")
+        else:
+            kept.append(part)
     return "&".join(kept)
 
 
 def _redact_path(path: str) -> str:
     """Redact URL path secrets without re-encoding a path that carries none."""
-    redacted = redact(path)
-    if redacted != path:
-        return redacted
     decoded = unquote(path)
-    if decoded == path:
+    redacted = redact(decoded)
+    if redacted == decoded:
         return path
-    redacted_decoded = redact(decoded)
-    if redacted_decoded == decoded:
-        return path
-    return quote(redacted_decoded, safe="/:@!$&'()*+,;=-._~%[]")
+    return quote(redacted, safe="/:@!$'()*+,;-._~[]")
 
 
 def _sanitize_url(raw: str) -> str:

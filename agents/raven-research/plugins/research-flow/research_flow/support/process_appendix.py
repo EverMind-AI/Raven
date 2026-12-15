@@ -311,7 +311,8 @@ def _norm(url: str) -> str:
     Decoding does fold ``a%2Fb`` with ``a/b`` (and ``%23`` with ``#``), a known
     tension with keeping query/fragment distinctions; accepted because a false
     fold marks a real citation opened, the harmless direction. Click-attribution
-    parameters are the one part of a query dropped (``_drop_tracking``).
+    parameters are dropped (``_drop_tracking``), as are the credential-bearing
+    userinfo, query and fragment parts the MCP ledger's sanitizer removes.
 
     The path is then handed to ``_fold_path``, which folds the parts of two named
     hosts' addresses that do not name the document - see it for why those two and
@@ -319,10 +320,14 @@ def _norm(url: str) -> str:
 
     Redaction is applied to both sides for the same reason: a ledger row whose
     credential was removed must still match the citation that named the page.
+    The MCP ledger's URL sanitizer is the single rule for userinfo, query and
+    fragment credentials, so both sides pass through it before folding.
     """
     from raven.security.redact import redact
+    from research_flow.support.mcp_ledger import _sanitize_url
 
-    u = redact(unquote(_drop_tracking(_clean(url).strip())))
+    cleaned = _clean(url).strip()
+    u = redact(unquote(_drop_tracking(_sanitize_url(cleaned) or cleaned)))
     for prefix in ("https://", "http://"):
         if u.lower().startswith(prefix):
             u = u[len(prefix) :]

@@ -268,8 +268,9 @@ def test_nested_url_in_fragment_drops_credentials(encoded):
         ("https://p.example/sk-1234567890abcdef/file", "sk-1234567890abcdef"),
         ("https://p.example/token=supersecretvalue/file", "supersecretvalue"),
         ("https://p.example/Bearer%20abcdefghijklmnop/file", "abcdefghijklmnop"),
+        ("https://p.example/Bearer%20abcdefghijklmnop%2541/file", "abcdefghijklmnop"),
     ],
-    ids=["sk-token", "named-token", "encoded-bearer"],
+    ids=["sk-token", "named-token", "encoded-bearer", "double-encoded"],
 )
 def test_mcp_url_path_credentials_are_redacted(url, secret):
     msgs = [
@@ -284,6 +285,126 @@ def test_mcp_url_path_credentials_are_redacted(url, secret):
     assert rows[0]["urls"] == [rows[0]["url"]]
     assert secret not in str(rows)
 
+    trail = build_trail(rows, f"[page]({url})")
+    assert trail.cited_not_opened == []
+    assert trail.cited_never_surfaced == []
+
+
+def test_mcp_url_path_credentials_redact_the_same_across_spellings():
+    ledger_url = "https://p.example/%74oken=supersecretvalue/file"
+    cited_url = "https://p.example/token=supersecretvalue/file"
+    msgs = [
+        _call("1", "mcp_firecrawl_firecrawl_scrape", {"url": ledger_url}),
+        _res("1", "mcp_firecrawl_firecrawl_scrape", f"body {ledger_url}"),
+    ]
+
+    rows = harvest_mcp_rows(msgs, set())
+
+    assert rows and rows[0]["op"] == "fetch"
+    assert "[redacted]" in rows[0]["url"]
+    assert "supersecretvalue" not in str(rows)
+    trail = build_trail(rows, f"[page]({cited_url})")
+    assert trail.cited_not_opened == []
+    assert trail.cited_never_surfaced == []
+
+
+def test_mcp_encoded_path_delimiter_matches_its_citation():
+    url = "https://p.example/token=abc%20defgh/file"
+    msgs = [
+        _call("1", "mcp_firecrawl_firecrawl_scrape", {"url": url}),
+        _res("1", "mcp_firecrawl_firecrawl_scrape", f"body {url}"),
+    ]
+
+    rows = harvest_mcp_rows(msgs, set())
+
+    assert rows and rows[0]["op"] == "fetch"
+    trail = build_trail(rows, f"[page]({url})")
+    assert trail.cited_not_opened == []
+    assert trail.cited_never_surfaced == []
+
+
+def test_mcp_url_percent_encoded_path_without_credentials_is_preserved():
+    url = "https://p.example/caf%C3%A9/research%20notes"
+    msgs = [
+        _call("1", "mcp_firecrawl_firecrawl_scrape", {"url": url}),
+        _res("1", "mcp_firecrawl_firecrawl_scrape", f"body {url}"),
+    ]
+
+    rows = harvest_mcp_rows(msgs, set())
+
+    assert rows and rows[0]["op"] == "fetch"
+    assert rows[0]["url"] == url
+    assert rows[0]["urls"] == [url]
+    trail = build_trail(rows, f"[page]({url})")
+    assert trail.cited_not_opened == []
+    assert trail.cited_never_surfaced == []
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        (
+            "https://paper.example/lookup?id=42&%74oken=fake-token&hint=Bearer%20fake-bearer",
+            "https://paper.example/lookup?id=42",
+        ),
+        (
+            "https://fixture-user:fixture-pass@paper.example/research"
+            "?X-Amz-Signature=fake-sig&X-Amz-Credential=fake-cred"
+            "&X-Amz-Security-Token=fake-session-token#access_token=fake-frag-token",
+            "https://paper.example/research",
+        ),
+        ("https://p.example/page?token=fake-token-value", "https://p.example/page"),
+        ("https://p.example/page#access_token=fake-frag-value", "https://p.example/page"),
+    ],
+    ids=["encoded-token-query", "signed-url", "token-query", "token-fragment"],
+)
+def test_mcp_credential_url_citations_match_the_sanitized_row(url, expected):
+    msgs = [
+        _call("1", "mcp_firecrawl_firecrawl_scrape", {"url": url}),
+        _res("1", "mcp_firecrawl_firecrawl_scrape", f"body {url}"),
+    ]
+
+    rows = harvest_mcp_rows(msgs, set())
+
+    assert rows and rows[0]["op"] == "fetch"
+    assert rows[0]["url"] == expected
+    assert rows[0]["urls"] == [expected]
+    assert "fake-" not in str(rows)
+    assert "fixture-" not in str(rows)
+    trail = build_trail(rows, f"[page]({url})")
+    assert trail.cited_not_opened == []
+    assert trail.cited_never_surfaced == []
+
+
+@pytest.mark.parametrize(
+    ("url", "secret"),
+    [
+        ("https://p.example/x?sk-1234567890abcdef", "sk-1234567890abcdef"),
+        ("https://p.example/x?Bearer%20abcdefghijklmnop", "abcdefghijklmnop"),
+        ("https://p.example/x?sk-1234567890abcdef=1", "sk-1234567890abcdef"),
+        ("https://p.example/x#sk-1234567890abcdef", "sk-1234567890abcdef"),
+        ("https://p.example/x#sk-1234567890abcdef=1", "sk-1234567890abcdef"),
+    ],
+    ids=[
+        "query-valueless-sk",
+        "query-valueless-bearer",
+        "query-key-sk",
+        "fragment-valueless-sk",
+        "fragment-key-sk",
+    ],
+)
+def test_mcp_query_and_fragment_key_credentials_are_redacted(url, secret):
+    msgs = [
+        _call("1", "mcp_firecrawl_firecrawl_scrape", {"url": url}),
+        _res("1", "mcp_firecrawl_firecrawl_scrape", f"body {url}"),
+    ]
+
+    rows = harvest_mcp_rows(msgs, set())
+
+    assert rows and rows[0]["op"] == "fetch"
+    assert "[redacted]" in rows[0]["url"]
+    assert rows[0]["urls"] == [rows[0]["url"]]
+    assert secret not in str(rows)
     trail = build_trail(rows, f"[page]({url})")
     assert trail.cited_not_opened == []
     assert trail.cited_never_surfaced == []
