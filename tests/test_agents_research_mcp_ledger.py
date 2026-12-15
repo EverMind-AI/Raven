@@ -263,6 +263,33 @@ def test_nested_url_in_fragment_drops_credentials(encoded):
 
 
 @pytest.mark.parametrize(
+    ("url", "secret"),
+    [
+        ("https://p.example/sk-1234567890abcdef/file", "sk-1234567890abcdef"),
+        ("https://p.example/token=supersecretvalue/file", "supersecretvalue"),
+        ("https://p.example/Bearer%20abcdefghijklmnop/file", "abcdefghijklmnop"),
+    ],
+    ids=["sk-token", "named-token", "encoded-bearer"],
+)
+def test_mcp_url_path_credentials_are_redacted(url, secret):
+    msgs = [
+        _call("1", "mcp_firecrawl_firecrawl_scrape", {"url": url}),
+        _res("1", "mcp_firecrawl_firecrawl_scrape", f"body {url}"),
+    ]
+
+    rows = harvest_mcp_rows(msgs, set())
+
+    assert rows and rows[0]["op"] == "fetch"
+    assert "[redacted]" in rows[0]["url"]
+    assert rows[0]["urls"] == [rows[0]["url"]]
+    assert secret not in str(rows)
+
+    trail = build_trail(rows, f"[page]({url})")
+    assert trail.cited_not_opened == []
+    assert trail.cited_never_surfaced == []
+
+
+@pytest.mark.parametrize(
     ("server", "tool", "operation"),
     [
         ("tavily", "tavily-search", "search"),

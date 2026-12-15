@@ -356,6 +356,20 @@ def _sanitize_fragment(fragment: str) -> str:
     return "&".join(kept)
 
 
+def _redact_path(path: str) -> str:
+    """Redact URL path secrets without re-encoding a path that carries none."""
+    redacted = redact(path)
+    if redacted != path:
+        return redacted
+    decoded = unquote(path)
+    if decoded == path:
+        return path
+    redacted_decoded = redact(decoded)
+    if redacted_decoded == decoded:
+        return path
+    return quote(redacted_decoded, safe="/:@!$&'()*+,;=-._~%[]")
+
+
 def _sanitize_url(raw: str) -> str:
     while raw.endswith("]") and raw.count("]") > raw.count("["):
         raw = raw[:-1]
@@ -370,9 +384,10 @@ def _sanitize_url(raw: str) -> str:
     if ":" in host and not host.startswith("["):
         host = f"[{host}]"
     netloc = f"{host}:{port}" if port is not None else host
+    path = _redact_path(parts.path)
     query = _sanitize_query_string(parts.query)
     fragment = _sanitize_fragment(parts.fragment)
-    return urlunsplit((parts.scheme, netloc, parts.path, query, fragment))
+    return urlunsplit((parts.scheme, netloc, path, query, fragment))
 
 
 def _sanitize_query(text: str) -> str:

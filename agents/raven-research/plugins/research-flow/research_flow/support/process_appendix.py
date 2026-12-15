@@ -316,8 +316,13 @@ def _norm(url: str) -> str:
     The path is then handed to ``_fold_path``, which folds the parts of two named
     hosts' addresses that do not name the document - see it for why those two and
     why only those parts.
+
+    Redaction is applied to both sides for the same reason: a ledger row whose
+    credential was removed must still match the citation that named the page.
     """
-    u = unquote(_drop_tracking(_clean(url).strip()))
+    from raven.security.redact import redact
+
+    u = redact(unquote(_drop_tracking(_clean(url).strip())))
     for prefix in ("https://", "http://"):
         if u.lower().startswith(prefix):
             u = u[len(prefix) :]
