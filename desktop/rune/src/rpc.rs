@@ -16,8 +16,8 @@ use crate::protocol::{
     ModelDisconnect, ModelOptions, ModelSaveKey, Push, Sent, Session, SessionCleared,
     SessionCompressed, SessionDelete, SessionExport, SessionList, SessionOpen, SessionSearch,
     SessionTitle, SettingsSet, SettingsUsage, SetupStatus, SkillList, SubagentContext,
-    SubagentList, Subscription, SystemVersion, TaskBoards, TrajectoryDetail, TrajectoryExportJob,
-    TrajectoryExportStatus, TrajectoryList, TrajectoryState, TrajectoryTurns,
+    SubagentList, Subscription, SystemVersion, TaskBoards, TaskList, TrajectoryDetail,
+    TrajectoryExportJob, TrajectoryExportStatus, TrajectoryList, TrajectoryState, TrajectoryTurns,
 };
 
 #[derive(Debug)]
@@ -373,6 +373,34 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             .call("tasks.boards", json!({"include_completed": true}))
             .await?;
         (self.notify)(Update::Boards(reply));
+        Ok(())
+    }
+
+    async fn load_tasks(&mut self, epoch: u64) -> Result<()> {
+        let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {
+            (self.notify)(Update::Tasks {
+                rows: Vec::new(),
+                epoch,
+            });
+            return Ok(());
+        };
+        let reply: TaskList = self
+            .rpc
+            .call("tasks.list", json!({"session_key": session}))
+            .await?;
+        (self.notify)(Update::Tasks {
+            rows: reply.tasks,
+            epoch,
+        });
+        Ok(())
+    }
+
+    async fn load_roster(&mut self) -> Result<()> {
+        let reply: ExtAgentRows = self
+            .rpc
+            .call("subagents.list", json!({"probe": false}))
+            .await?;
+        (self.notify)(Update::Roster(reply.rows));
         Ok(())
     }
 
@@ -1185,6 +1213,19 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 });
             }
             Action::LoadBoards => self.load_boards().await?,
+            Action::LoadTasks { epoch } => match self.load_tasks(epoch).await {
+                Ok(()) => {}
+                Err(Failure::Rejected { code: -32601, .. }) => (self.notify)(Update::Tasks {
+                    rows: Vec::new(),
+                    epoch,
+                }),
+                Err(error) => return Err(error),
+            },
+            Action::LoadRoster => match self.load_roster().await {
+                Ok(()) => {}
+                Err(Failure::Rejected { .. }) => (self.notify)(Update::Roster(Vec::new())),
+                Err(error) => return Err(error),
+            },
             Action::SetGroupStatus {
                 session,
                 group,
