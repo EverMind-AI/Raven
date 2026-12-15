@@ -192,6 +192,8 @@ _SENSITIVE_QUERY_KEYS = frozenset(
         "authorization",
         "bearer",
         "client_secret",
+        "code",
+        "code_verifier",
         "credential",
         "credentials",
         "key",
@@ -225,6 +227,27 @@ _SENSITIVE_KEY_RE = re.compile(
     r"(?:^|[^a-z0-9])(?:token|secret|password|passwd|api[_-]?key|auth|signature)(?:$|[^a-z0-9])"
 )
 _BEARER_VALUE_RE = re.compile(r"\bbearer\s+\S+", re.IGNORECASE)
+_SENSITIVE_ROUTE_LABELS = frozenset(
+    {
+        "access_key",
+        "access_token",
+        "api_key",
+        "apikey",
+        "bearer",
+        "client_secret",
+        "credential",
+        "credentials",
+        "passwd",
+        "password",
+        "private_key",
+        "refresh_token",
+        "secret",
+        "session_token",
+        "sig",
+        "signature",
+        "token",
+    }
+)
 
 
 def _text(content: Any) -> str | None:
@@ -321,6 +344,54 @@ def _redact_component(part: str) -> str:
     return quote(redacted, safe="/:@!$'()*+,;-._~[]", errors="replace")
 
 
+def _is_sensitive_route_label(segment: str) -> bool:
+    """Whether a route segment names a credential, not just a path word like ``auth``."""
+    norm = unquote(segment).strip().lower().replace("-", "_")
+    return norm in _SENSITIVE_ROUTE_LABELS
+
+
+def _route_secret_segments(route: str) -> str:
+    segments = route.split("/")
+    kept: list[str] = []
+    redact_next = False
+    for segment in segments:
+        if redact_next:
+            redact_next = False
+            if segment and segment != REPLACEMENT:
+                kept.append(REPLACEMENT)
+                continue
+            kept.append(segment)
+            continue
+        key, sep, value = segment.partition("=")
+        if not sep:
+            key, sep, value = segment.partition(":")
+        if sep and value and value != REPLACEMENT and _is_sensitive_route_label(key):
+            kept.append(f"{key}{sep}{REPLACEMENT}")
+            continue
+        kept.append(segment)
+        if _is_sensitive_route_label(segment):
+            redact_next = True
+    return "/".join(kept)
+
+
+def _redact_route(route: str) -> str:
+    """Redact credentials carried in a fragment route, keeping the raw spelling when clean."""
+    decoded = unquote(route)
+    redacted = redact(_BEARER_VALUE_RE.sub(f"Bearer {REPLACEMENT}", decoded))
+    redacted = _route_secret_segments(redacted)
+    if redacted == decoded:
+        return route
+    return quote(redacted, safe="/:@!$'()*+,;-._~[]=", errors="replace")
+
+
+def _looks_like_route(text: str) -> bool:
+    if text.startswith("/"):
+        return True
+    if "=" not in text:
+        return "/" in text
+    return "/" in text.split("=", 1)[0] and "://" not in text
+
+
 def _sanitize_query_string(query: str) -> str:
     if not query:
         return ""
@@ -332,8 +403,6 @@ def _sanitize_query_string(query: str) -> str:
         if _is_sensitive_param(raw_key, raw_value if sep else ""):
             continue
         if not sep:
-            if _is_sensitive_param(part, ""):
-                continue
             kept.append(_redact_component(part))
             continue
         sanitized = _sanitize_query_param(raw_value)
@@ -354,10 +423,12 @@ def _sanitize_fragment(fragment: str) -> str:
     if not fragment:
         return ""
     route, mark, query = fragment.partition("?")
-    if mark and "=" not in route:
-        cleaned_route = _redact_component(route)
+    if mark and (_looks_like_route(route) or "=" not in route):
+        cleaned_route = _redact_route(route)
         cleaned_query = _sanitize_query_string(query)
         return f"{cleaned_route}?{cleaned_query}" if cleaned_query else cleaned_route
+    if not mark and _looks_like_route(fragment):
+        return _redact_route(fragment)
     return _sanitize_query_string(fragment)
 
 

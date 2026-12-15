@@ -468,6 +468,95 @@ def test_mcp_query_credentials_preserve_non_credential_params():
     assert bad.cited_not_opened == [other]
 
 
+def test_mcp_fragment_routes_with_equals_do_not_fold_different_documents():
+    opened = "https://p.example/app#/search/q=alpha?token=fake-token-1"
+    other = "https://p.example/app#/search/q=beta?token=fake-token-2"
+    msgs = [
+        _call("1", "mcp_firecrawl_firecrawl_scrape", {"url": opened}),
+        _res("1", "mcp_firecrawl_firecrawl_scrape", f"body {opened}"),
+    ]
+
+    rows = harvest_mcp_rows(msgs, set())
+
+    assert rows and rows[0]["op"] == "fetch"
+    assert rows[0]["url"] == "https://p.example/app#/search/q=alpha"
+    assert "fake-token-1" not in str(rows)
+    good = build_trail(rows, f"[page]({opened})")
+    assert good.cited_not_opened == []
+    assert good.cited_never_surfaced == []
+    bad = build_trail(rows, f"[page]({other})")
+    assert bad.cited_not_opened == [other]
+    assert bad.cited_never_surfaced == [other]
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://p.example/app#/token/fake-secret-token", "https://p.example/app#/token/[redacted]"),
+        ("https://p.example/app#/token/fake-secret-token?x=1", "https://p.example/app#/token/[redacted]?x=1"),
+    ],
+    ids=["no-query", "with-query"],
+)
+def test_mcp_fragment_route_token_segments_are_redacted(url, expected):
+    msgs = [
+        _call("1", "mcp_firecrawl_firecrawl_scrape", {"url": url}),
+        _res("1", "mcp_firecrawl_firecrawl_scrape", f"body {url}"),
+    ]
+
+    rows = harvest_mcp_rows(msgs, set())
+
+    assert rows and rows[0]["op"] == "fetch"
+    assert rows[0]["url"] == expected
+    assert "fake-secret-token" not in str(rows)
+    trail = build_trail(rows, f"[page]({url})")
+    assert trail.cited_not_opened == []
+    assert trail.cited_never_surfaced == []
+
+
+def test_mcp_fragment_auth_routes_preserve_route_and_drop_oauth_code():
+    opened = "https://p.example/app#/auth/callback?code=fake-auth-code"
+    other = "https://p.example/app#/auth/login?code=fake-auth-code-2"
+    msgs = [
+        _call("1", "mcp_firecrawl_firecrawl_scrape", {"url": opened}),
+        _res("1", "mcp_firecrawl_firecrawl_scrape", f"body {opened}"),
+    ]
+
+    rows = harvest_mcp_rows(msgs, set())
+
+    assert rows and rows[0]["op"] == "fetch"
+    assert rows[0]["url"] == "https://p.example/app#/auth/callback"
+    assert "fake-auth-code" not in str(rows)
+    good = build_trail(rows, f"[page]({opened})")
+    assert good.cited_not_opened == []
+    assert good.cited_never_surfaced == []
+    bad = build_trail(rows, f"[page]({other})")
+    assert bad.cited_not_opened == [other]
+    assert bad.cited_never_surfaced == [other]
+
+
+def test_mcp_queryless_fragment_routes_do_not_fold_and_oauth_code_is_sensitive():
+    opened = "https://p.example/app#/auth/callback"
+    other = "https://p.example/app#/auth/login"
+    oauth = "https://p.example/app#access_token=fake-token&code=fake-auth-code"
+    msgs = [
+        _call("1", "mcp_firecrawl_firecrawl_scrape", {"url": opened}),
+        _res("1", "mcp_firecrawl_firecrawl_scrape", f"body {opened}"),
+        _call("2", "mcp_firecrawl_firecrawl_scrape", {"url": oauth}),
+        _res("2", "mcp_firecrawl_firecrawl_scrape", f"body {oauth}"),
+    ]
+
+    rows = harvest_mcp_rows(msgs, set())
+
+    assert [row["url"] for row in rows] == [opened, "https://p.example/app"]
+    assert "fake-auth-code" not in str(rows)
+    good = build_trail(rows, f"[page]({opened})")
+    assert good.cited_not_opened == []
+    good = build_trail(rows, f"[page]({oauth})")
+    assert good.cited_not_opened == []
+    bad = build_trail(rows, f"[page]({other})")
+    assert bad.cited_not_opened == [other]
+
+
 @pytest.mark.parametrize(
     ("server", "tool", "operation"),
     [
