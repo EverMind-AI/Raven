@@ -229,6 +229,11 @@ _SIGNED_URL_PREFIXES = ("x-amz-", "x-goog-", "x-oss-", "x-cos-", "x-obs-")
 _SENSITIVE_KEY_RE = re.compile(
     r"(?:^|[^a-z0-9])(?:token|secret|password|passwd|api[_-]?key|auth|signature)(?:$|[^a-z0-9])"
 )
+_CAMEL_BOUNDARY_RE = re.compile(r"([a-z0-9])([A-Z])")
+_CAMEL_ACRONYM_RE = re.compile(r"([A-Z]+)([A-Z][a-z])")
+_IDENTIFIER_SPLIT_RE = re.compile(r"[^a-z0-9]+")
+_ROUTE_LABEL_RE = re.compile(r"[A-Za-z0-9_-]+")
+_SENSITIVE_KEY_QUALIFIERS = frozenset({"api", "access", "private"})
 _BEARER_VALUE_RE = re.compile(r"\bbearer\s+\S+", re.IGNORECASE)
 _SENSITIVE_ROUTE_LABELS = frozenset(
     {
@@ -264,6 +269,12 @@ _SENSITIVE_ROUTE_LABEL_WORDS = frozenset(
         "token",
     }
 )
+# Compound labels such as ``reset-password`` and ``verify-token`` cannot be
+# told apart from ordinary action routes (``#/reset-password/confirm``); the
+# next segment is redacted in both and process_appendix._norm folds distinct
+# action routes. Accepted in the fail-open direction, like ``code`` above.
+# Inline route keys reuse the query-key rule, so a generic ``key=value`` path
+# parameter is redacted too.
 
 
 def _text(content: Any) -> str | None:
@@ -310,13 +321,26 @@ def _is_error(msg: dict[str, Any], text: str) -> bool:
     return False
 
 
+def _camel_separated(value: str) -> str:
+    separated = _CAMEL_BOUNDARY_RE.sub(r"\1_\2", value)
+    return _CAMEL_ACRONYM_RE.sub(r"\1_\2", separated)
+
+
+def _has_sensitive_key_pair(words: list[str]) -> bool:
+    return any(left in _SENSITIVE_KEY_QUALIFIERS and right == "key" for left, right in zip(words, words[1:]))
+
+
 def _is_sensitive_query_key(key: str) -> bool:
-    norm = unquote(key).strip().lower()
+    decoded = unquote(key).strip()
+    norm = decoded.lower()
+    words = [word for word in _IDENTIFIER_SPLIT_RE.split(_camel_separated(decoded).lower()) if word]
+    joined = "_".join(words)
+    forms = (norm, joined) if joined != norm else (norm,)
     return (
-        norm in _SENSITIVE_QUERY_KEYS
-        or norm in _SIGNED_QUERY_KEYS
+        any(form in _SENSITIVE_QUERY_KEYS or form in _SIGNED_QUERY_KEYS for form in forms)
         or norm.startswith(_SIGNED_URL_PREFIXES)
-        or bool(_SENSITIVE_KEY_RE.search(norm))
+        or any(_SENSITIVE_KEY_RE.search(form) for form in forms if form)
+        or _has_sensitive_key_pair(words)
     )
 
 
@@ -369,15 +393,19 @@ _ROUTE_SAFE = ":=@!$'()*+,;-._~[]"
 
 def _is_sensitive_route_label(segment: str) -> bool:
     """Whether a route segment names a credential, not just a path word like ``auth``."""
-    norm = unquote(segment).strip().lower().replace("-", "_")
-    if norm.endswith(("=", ":")):
-        norm = norm[:-1].strip()
-    if norm in _SENSITIVE_ROUTE_LABELS:
+    decoded = unquote(segment).strip()
+    if decoded.endswith(("=", ":")):
+        decoded = decoded[:-1].strip()
+    if not _ROUTE_LABEL_RE.fullmatch(decoded):
+        return False
+    words = [word for word in _camel_separated(decoded).lower().replace("-", "_").split("_") if word]
+    normalized = decoded.lower().replace("-", "_")
+    joined = "_".join(words)
+    if normalized in _SENSITIVE_ROUTE_LABELS or joined in _SENSITIVE_ROUTE_LABELS:
         return True
-    words = norm.split("_")
     if any(word in _SENSITIVE_ROUTE_LABEL_WORDS for word in words):
         return True
-    return any(left == "api" and right == "key" for left, right in zip(words, words[1:]))
+    return _has_sensitive_key_pair(words)
 
 
 def _ends_with_sensitive_route_label(segment: str) -> bool:
@@ -450,11 +478,12 @@ def _redact_route(route: str) -> str:
 
 
 def _looks_like_route(text: str) -> bool:
-    if text.startswith("/"):
+    decoded = unquote(text)
+    if decoded.startswith("/"):
         return True
-    if "=" not in text:
-        return "/" in text
-    return "/" in text.split("=", 1)[0] and "://" not in text
+    if "=" not in decoded:
+        return "/" in decoded
+    return "/" in decoded.split("=", 1)[0] and "://" not in decoded
 
 
 def _sanitize_query_string(query: str) -> str:

@@ -710,6 +710,207 @@ def test_mcp_fragment_route_ampersand_params_are_redacted(url, expected, secret)
     assert trail.cited_never_surfaced == []
 
 
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        (
+            "https://p.example/app#token%2Ffake-secret-token",
+            "https://p.example/app#token%2F[redacted]",
+        ),
+        (
+            "https://p.example/app#%2Ftoken%2Ffake-secret-token",
+            "https://p.example/app#%2Ftoken%2F[redacted]",
+        ),
+        (
+            "https://p.example/app#%2Freset-password%2Ffake-reset-token",
+            "https://p.example/app#%2Freset-password%2F[redacted]",
+        ),
+        (
+            "https://p.example/app#%2Ftoken%2Ffake-secret-token?x=1",
+            "https://p.example/app#%2Ftoken%2F[redacted]?x=1",
+        ),
+        (
+            "https://p.example/app#token%2Ffake-secret-token?x=1",
+            "https://p.example/app#token%2F[redacted]?x=1",
+        ),
+    ],
+    ids=[
+        "schemeless-encoded-route",
+        "encoded-leading-slash",
+        "encoded-reset-password-route",
+        "encoded-route-with-query",
+        "schemeless-encoded-route-with-query",
+    ],
+)
+def test_mcp_fragment_route_encoded_slash_only_forms_are_redacted(url, expected):
+    msgs = [
+        _call("1", "mcp_firecrawl_firecrawl_scrape", {"url": url}),
+        _res("1", "mcp_firecrawl_firecrawl_scrape", f"body {url}"),
+    ]
+
+    rows = harvest_mcp_rows(msgs, set())
+
+    assert rows and rows[0]["op"] == "fetch"
+    assert rows[0]["url"] == expected
+    assert "fake-" not in str(rows)
+    trail = build_trail(rows, f"[page]({url})")
+    assert trail.cited_not_opened == []
+    assert trail.cited_never_surfaced == []
+
+
+@pytest.mark.parametrize(
+    ("url", "expected", "secret"),
+    [
+        (
+            "https://p.example/item?accessToken=fake-token-value",
+            "https://p.example/item",
+            "fake-token-value",
+        ),
+        (
+            "https://p.example/item?access-key=fake-key-value",
+            "https://p.example/item",
+            "fake-key-value",
+        ),
+        (
+            "https://p.example/item?private-key=fake-private-value",
+            "https://p.example/item",
+            "fake-private-value",
+        ),
+        (
+            "https://p.example/item?accessKeyId=fake-key-id",
+            "https://p.example/item",
+            "fake-key-id",
+        ),
+        (
+            "https://p.example/app#/accessToken/fake-secret-token",
+            "https://p.example/app#/accessToken/[redacted]",
+            "fake-secret-token",
+        ),
+        (
+            "https://p.example/app#/resetPassword/fake-reset-token",
+            "https://p.example/app#/resetPassword/[redacted]",
+            "fake-reset-token",
+        ),
+        (
+            "https://p.example/app#/privateKey/fake-private-key",
+            "https://p.example/app#/privateKey/[redacted]",
+            "fake-private-key",
+        ),
+        (
+            "https://p.example/app#/my-access-key/fake-key-value",
+            "https://p.example/app#/my-access-key/[redacted]",
+            "fake-key-value",
+        ),
+        (
+            "https://p.example/app#/access_key_id/fake-key-id",
+            "https://p.example/app#/access_key_id/[redacted]",
+            "fake-key-id",
+        ),
+        (
+            "https://p.example/app#/callback/accessToken=abc123",
+            "https://p.example/app#/callback/accessToken=[redacted]",
+            "abc123",
+        ),
+    ],
+    ids=[
+        "query-camel-access-token",
+        "query-kebab-access-key",
+        "query-kebab-private-key",
+        "query-camel-access-key-id",
+        "route-camel-access-token",
+        "route-camel-reset-password",
+        "route-camel-private-key",
+        "route-prefixed-access-key",
+        "route-access-key-id",
+        "route-inline-camel-key",
+    ],
+)
+def test_mcp_compound_key_and_label_variants_are_redacted(url, expected, secret):
+    msgs = [
+        _call("1", "mcp_firecrawl_firecrawl_scrape", {"url": url}),
+        _res("1", "mcp_firecrawl_firecrawl_scrape", f"body {url}"),
+    ]
+
+    rows = harvest_mcp_rows(msgs, set())
+
+    assert rows and rows[0]["op"] == "fetch"
+    assert rows[0]["url"] == expected
+    assert secret not in str(rows)
+    trail = build_trail(rows, f"[page]({url})")
+    assert trail.cited_not_opened == []
+    assert trail.cited_never_surfaced == []
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        (
+            "https://p.example/app#/reset-password/confirm",
+            "https://p.example/app#/reset-password/[redacted]",
+        ),
+        (
+            "https://p.example/app#/verify-token/form",
+            "https://p.example/app#/verify-token/[redacted]",
+        ),
+        (
+            "https://p.example/app#/share/key=value",
+            "https://p.example/app#/share/key=[redacted]",
+        ),
+    ],
+    ids=["reset-password-action", "verify-token-action", "generic-key-param"],
+)
+def test_mcp_fragment_route_action_segments_are_redacted_with_the_next_segment(url, expected):
+    msgs = [
+        _call("1", "mcp_firecrawl_firecrawl_scrape", {"url": url}),
+        _res("1", "mcp_firecrawl_firecrawl_scrape", f"body {url}"),
+    ]
+
+    rows = harvest_mcp_rows(msgs, set())
+
+    assert rows and rows[0]["op"] == "fetch"
+    assert rows[0]["url"] == expected
+    trail = build_trail(rows, f"[page]({url})")
+    assert trail.cited_not_opened == []
+    assert trail.cited_never_surfaced == []
+
+
+def test_mcp_fragment_route_action_routes_fold_to_the_same_normalized_page():
+    opened = "https://p.example/app#/reset-password/confirm"
+    other = "https://p.example/app#/reset-password/verify"
+    msgs = [
+        _call("1", "mcp_firecrawl_firecrawl_scrape", {"url": opened}),
+        _res("1", "mcp_firecrawl_firecrawl_scrape", f"body {opened}"),
+    ]
+
+    rows = harvest_mcp_rows(msgs, set())
+
+    assert rows and rows[0]["op"] == "fetch"
+    assert rows[0]["url"] == "https://p.example/app#/reset-password/[redacted]"
+    folded = build_trail(rows, f"[page]({other})")
+    assert folded.cited_not_opened == []
+    assert folded.cited_never_surfaced == []
+
+
+def test_mcp_fragment_route_encoded_slash_decoded_citation_stays_distinct():
+    opened = "https://p.example/app#/token/secrethead%2Fsecrettail"
+    decoded = "https://p.example/app#/token/secrethead/secrettail"
+    msgs = [
+        _call("1", "mcp_firecrawl_firecrawl_scrape", {"url": opened}),
+        _res("1", "mcp_firecrawl_firecrawl_scrape", f"body {opened}"),
+    ]
+
+    rows = harvest_mcp_rows(msgs, set())
+
+    assert rows and rows[0]["op"] == "fetch"
+    assert rows[0]["url"] == "https://p.example/app#/token/[redacted]"
+    same = build_trail(rows, f"[page]({opened})")
+    assert same.cited_not_opened == []
+    assert same.cited_never_surfaced == []
+    other = build_trail(rows, f"[page]({decoded})")
+    assert other.cited_not_opened == [decoded]
+    assert other.cited_never_surfaced == [decoded]
+
+
 def test_mcp_code_query_parameter_is_stripped_and_folds_citations():
     opened = "https://p.example/item?id=1&code=A"
     other = "https://p.example/item?id=1&code=B"

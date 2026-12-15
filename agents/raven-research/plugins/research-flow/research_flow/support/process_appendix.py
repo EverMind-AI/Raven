@@ -323,7 +323,10 @@ def _norm(url: str) -> str:
     Redaction is applied to both sides for the same reason: a ledger row whose
     credential was removed must still match the citation that named the page.
     The MCP ledger's URL sanitizer is the single rule for userinfo, query and
-    fragment credentials, so both sides pass through it before folding.
+    fragment credentials, so both sides pass through it before folding. The
+    sanitizer runs before decoding, so a percent-encoded slash inside a
+    credential route keeps its raw-segment boundary and is not folded with a
+    decoded spelling of the same address.
     """
     from raven.security.redact import redact
     from research_flow.support.mcp_ledger import _sanitize_url
