@@ -9,12 +9,12 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::protocol::{
     Approval, BrowserConsoleLine, BrowserRef, BrowserState, BrowserTab, BugReportDecision,
     BugReportItemResult, BugReportProbe, BugReportProblem, BugReportStatus, ChannelRow,
-    ClarifyRequest, ConfirmRequest, CredentialRequest, CronJob, DagRunRow, DagRunSnapshot,
-    Decision, Deliverable, ExtAgentRow, FsEntry, ImportScan, ImportStatus, KnowledgeBase,
-    KnowledgeDocument, KnowledgeHit, KnowledgeStatus, MemoryItem, MemoryStats, ModelOptions,
-    SearchHit, Session, SettingsUsage, SkillInfo, StoredMessage, SubagentCall, SubagentContext,
-    TaskBoards, TrajectoryDetail, TrajectoryEntry, TrajectoryExportStatus, TrajectoryState,
-    TrajectoryTurn, TurnEvent,
+    ClarifyRequest, ConfirmRequest, CredentialRequest, CronJob, DagDoneFile, DagRunRow,
+    DagRunSnapshot, DagStartedNode, Decision, Deliverable, ExtAgentRow, FsEntry, ImportScan,
+    ImportStatus, KnowledgeBase, KnowledgeDocument, KnowledgeHit, KnowledgeStatus, MemoryItem,
+    MemoryStats, ModelOptions, SearchHit, Session, SettingsUsage, SkillInfo, StoredMessage,
+    SubagentCall, SubagentContext, TaskBoards, TaskNode, TaskRow, TrajectoryDetail,
+    TrajectoryEntry, TrajectoryExportStatus, TrajectoryState, TrajectoryTurn, TurnEvent,
 };
 
 #[derive(Clone, Copy)]
@@ -115,6 +115,309 @@ fn verb_seed(id: &str) -> u64 {
     id.bytes().fold(0xcbf29ce484222325u64, |hash, byte| {
         (hash ^ byte as u64).wrapping_mul(0x100000001b3)
     })
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SubagentOrb {
+    pub key: String,
+    pub name: String,
+    pub preset: Option<String>,
+    pub own: bool,
+    pub started_at: Option<i64>,
+}
+
+fn own_agent_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    let mut chars = trimmed.chars();
+    let prefix: String = chars
+        .by_ref()
+        .take(5)
+        .flat_map(char::to_lowercase)
+        .collect();
+    if prefix != "raven" {
+        return false;
+    }
+    match chars.next() {
+        None => true,
+        Some(next) => !next.is_ascii_alphanumeric(),
+    }
+}
+
+fn derive_task_status(nodes: &[TaskNode]) -> &'static str {
+    if nodes.iter().any(|node| node.status == "failed") {
+        return "failed";
+    }
+    if nodes.iter().any(|node| node.status == "interrupted") {
+        return "interrupted";
+    }
+    if nodes
+        .iter()
+        .any(|node| matches!(node.status.as_str(), "pending" | "running" | "exception"))
+    {
+        return "running";
+    }
+    if nodes
+        .iter()
+        .any(|node| matches!(node.status.as_str(), "cancelled" | "skipped"))
+    {
+        return "cancelled";
+    }
+    "completed"
+}
+
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn start_of_run_id(id: &str) -> Option<i64> {
+    let bytes = id.as_bytes();
+    if bytes.len() < 23 || bytes[8] != b'T' || bytes[21] != b'Z' || bytes[22] != b'-' {
+        return None;
+    }
+    let num = |range: std::ops::Range<usize>| -> Option<i64> {
+        let part = id.get(range)?;
+        if !part.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        part.parse().ok()
+    };
+    let year = num(0..4)?;
+    let month = num(4..6)?;
+    let day = num(6..8)?;
+    let hour = num(9..11)?;
+    let minute = num(11..13)?;
+    let second = num(13..15)?;
+    let micros = num(15..21)?;
+    let days = days_from_civil(year, month, day);
+    Some((days * 86_400 + hour * 3_600 + minute * 60 + second) * 1_000 + micros / 1_000)
+}
+
+pub fn orbs_of(rows: &[TaskRow], roster: &[ExtAgentRow]) -> Vec<SubagentOrb> {
+    let mut orbs = Vec::new();
+    for row in rows {
+        for node in &row.nodes {
+            if node.status != "running" {
+                continue;
+            }
+            let name = if row.kind == "spawn" {
+                row.agent
+                    .as_deref()
+                    .filter(|agent| !agent.is_empty())
+                    .unwrap_or(node.agent.as_str())
+            } else {
+                node.agent.as_str()
+            };
+            let (preset, own) = match roster.iter().find(|entry| entry.name == name) {
+                Some(entry) => (
+                    entry.preset.clone(),
+                    entry.own || entry.builtin || entry.vendored,
+                ),
+                None => (None, own_agent_name(name)),
+            };
+            let started_at = node
+                .started_at
+                .or_else(|| (row.kind == "spawn").then_some(row.started_at).flatten());
+            orbs.push(SubagentOrb {
+                key: if row.kind == "spawn" {
+                    row.id.clone()
+                } else {
+                    format!("{}:{}", row.id, node.node_id)
+                },
+                name: name.to_owned(),
+                preset,
+                own,
+                started_at,
+            });
+        }
+    }
+    orbs.sort_by(|a, b| match (a.started_at, b.started_at) {
+        (Some(left), Some(right)) => left.cmp(&right).then_with(|| a.key.cmp(&b.key)),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => a.key.cmp(&b.key),
+    });
+    orbs
+}
+
+pub fn apply_subagent_status(
+    rows: &mut Vec<TaskRow>,
+    task_id: &str,
+    agent: &str,
+    status: &str,
+    call_id: Option<&str>,
+    started_at: Option<i64>,
+    ended_at: Option<i64>,
+) {
+    let call_id = call_id.filter(|id| !id.is_empty());
+    let mut by_call = call_id.and_then(|id| {
+        rows.iter()
+            .position(|row| row.kind == "spawn" && row.id == id)
+    });
+    let mut by_task = rows
+        .iter()
+        .position(|row| row.kind == "spawn" && row.id == task_id);
+    if let (Some(call_at), Some(task_at)) = (by_call, by_task)
+        && call_at != task_at
+    {
+        rows.remove(task_at);
+        by_call = call_id.and_then(|id| {
+            rows.iter()
+                .position(|row| row.kind == "spawn" && row.id == id)
+        });
+        by_task = rows
+            .iter()
+            .position(|row| row.kind == "spawn" && row.id == task_id);
+    }
+    let ever_running = by_call.is_some();
+    let at = if ever_running { by_call } else { by_task };
+    if status == "cancelled" && !ever_running {
+        if let Some(index) = at {
+            rows.remove(index);
+        }
+        return;
+    }
+    let id = call_id.unwrap_or(task_id).to_owned();
+    let base = at
+        .and_then(|index| rows[index].nodes.first().cloned())
+        .unwrap_or_else(|| TaskNode {
+            node_id: id.clone(),
+            ..TaskNode::default()
+        });
+    let node = TaskNode {
+        node_id: id.clone(),
+        agent: agent.to_owned(),
+        status: status.to_owned(),
+        started_at: started_at.or(base.started_at),
+        ended_at: ended_at.or(base.ended_at),
+    };
+    let node_status = derive_task_status(std::slice::from_ref(&node));
+    let row = match at {
+        Some(index) => {
+            let held = &rows[index];
+            let held_agent = held.agent.clone();
+            let started = node.started_at.or(held.started_at);
+            let ended = node.ended_at.or(held.ended_at);
+            let agent_field = if agent.is_empty() {
+                held_agent
+            } else {
+                Some(agent.to_owned())
+            };
+            TaskRow {
+                id,
+                kind: "spawn".into(),
+                agent: agent_field,
+                status: node_status.into(),
+                started_at: started,
+                ended_at: ended,
+                nodes: vec![node],
+            }
+        }
+        None => TaskRow {
+            id,
+            kind: "spawn".into(),
+            agent: (!agent.is_empty()).then(|| agent.to_owned()),
+            status: node_status.into(),
+            started_at: node.started_at,
+            ended_at: node.ended_at,
+            nodes: vec![node],
+        },
+    };
+    match at {
+        Some(index) => rows[index] = row,
+        None => rows.insert(0, row),
+    }
+}
+
+pub fn apply_dag_started(rows: &mut Vec<TaskRow>, run_id: &str, started: &[DagStartedNode]) {
+    if rows.iter().any(|row| row.kind == "dag" && row.id == run_id) {
+        return;
+    }
+    let nodes = started
+        .iter()
+        .map(|node| TaskNode {
+            node_id: node.id.clone(),
+            agent: node.subagent.clone(),
+            status: "pending".into(),
+            started_at: None,
+            ended_at: None,
+        })
+        .collect();
+    rows.insert(
+        0,
+        TaskRow {
+            id: run_id.to_owned(),
+            kind: "dag".into(),
+            agent: None,
+            status: "running".into(),
+            started_at: start_of_run_id(run_id),
+            ended_at: None,
+            nodes,
+        },
+    );
+}
+
+pub fn apply_dag_node(
+    rows: &mut Vec<TaskRow>,
+    run_id: &str,
+    node_id: &str,
+    status: &str,
+    started_at: Option<i64>,
+    ended_at: Option<i64>,
+    subagent: Option<&str>,
+) {
+    let Some(row) = rows
+        .iter_mut()
+        .find(|row| row.kind == "dag" && row.id == run_id)
+    else {
+        return;
+    };
+    let Some(node) = row.nodes.iter_mut().find(|node| node.node_id == node_id) else {
+        return;
+    };
+    node.status = status.to_owned();
+    node.started_at = started_at.or(node.started_at);
+    node.ended_at = ended_at.or(node.ended_at);
+    if let Some(agent) = subagent.filter(|value| !value.is_empty()) {
+        node.agent = agent.to_owned();
+    }
+    row.status = derive_task_status(&row.nodes).into();
+}
+
+pub fn apply_dag_completed(rows: &mut Vec<TaskRow>, run_id: &str, files: &[DagDoneFile]) {
+    let Some(row) = rows
+        .iter_mut()
+        .find(|row| row.kind == "dag" && row.id == run_id)
+    else {
+        return;
+    };
+    if files.is_empty() {
+        row.status = "cancelled".into();
+        return;
+    }
+    for file in files {
+        if let Some(node) = row.nodes.iter_mut().find(|node| node.node_id == file.node) {
+            node.status = file.status.clone();
+            if let Some(agent) = file.subagent.as_deref().filter(|value| !value.is_empty()) {
+                node.agent = agent.to_owned();
+            }
+        }
+    }
+    row.status = derive_task_status(&row.nodes).into();
+}
+
+pub fn apply_dag_replanned(rows: &mut Vec<TaskRow>, run_id: &str) {
+    if let Some(row) = rows
+        .iter_mut()
+        .find(|row| row.kind == "dag" && row.id == run_id)
+    {
+        row.status = "cancelled".into();
+    }
 }
 
 pub const ATTACHMENT_NOTE: &str = "[attachments, saved in the workspace]";
@@ -350,6 +653,10 @@ pub enum Action {
         path: String,
     },
     LoadBoards,
+    LoadTasks {
+        epoch: u64,
+    },
+    LoadRoster,
     SetGroupStatus {
         session: String,
         group: String,
@@ -612,6 +919,11 @@ pub enum Update {
     },
     Boards(TaskBoards),
     BoardsStatus(String),
+    Tasks {
+        rows: Vec<TaskRow>,
+        epoch: u64,
+    },
+    Roster(Vec<ExtAgentRow>),
     DagRuns(Vec<DagRunRow>),
     DagSnapshot(Box<DagRunSnapshot>),
     DagStatus(String),
@@ -831,6 +1143,10 @@ pub struct State {
     pub clock_s: f64,
     pub turn_started: Option<f64>,
     pub turn_verb_seed: u64,
+    pub task_rows: Vec<TaskRow>,
+    pub task_epoch: u64,
+    pub subagent_roster: Option<Vec<ExtAgentRow>>,
+    pub roster_requested: bool,
     pub composer: TextEdit,
     pub composer_status: Option<String>,
     pub composer_confirm_clear: bool,
@@ -1054,6 +1370,10 @@ impl Default for State {
             clock_s: 0.0,
             turn_started: None,
             turn_verb_seed: 0,
+            task_rows: Vec::new(),
+            task_epoch: 0,
+            subagent_roster: None,
+            roster_requested: false,
             composer: TextEdit::new(""),
             composer_status: None,
             composer_confirm_clear: false,
@@ -1521,6 +1841,27 @@ impl State {
             .position(|attachment| attachment.uploading && attachment.name == attachment_name)
         {
             self.attachments.remove(index);
+        }
+    }
+
+    pub fn subagent_orbs(&self) -> Vec<SubagentOrb> {
+        let roster = self.subagent_roster.as_deref().unwrap_or(&[]);
+        orbs_of(&self.task_rows, roster)
+    }
+
+    pub fn waiting_for_subagents(&self) -> bool {
+        !self.running && self.task_rows.iter().any(|row| row.status == "running")
+    }
+
+    pub fn ensure_roster(&mut self) {
+        if self.subagent_roster.is_some() || self.roster_requested {
+            return;
+        }
+        if self.subagent_orbs().is_empty() {
+            return;
+        }
+        if self.dispatch(Action::LoadRoster) {
+            self.roster_requested = true;
         }
     }
 
@@ -3791,6 +4132,8 @@ impl State {
                         self.selected = None;
                         self.entries.clear();
                         self.approvals.clear();
+                        self.task_rows.clear();
+                        self.task_epoch += 1;
                         self.live = None;
                         self.running = false;
                         self.turn = None;
@@ -4143,6 +4486,26 @@ impl State {
                 self.boards_status = Some(message);
                 self.boards_busy = false;
             }
+            Update::Tasks { rows, epoch } => {
+                if epoch == self.task_epoch {
+                    self.task_rows = rows;
+                } else {
+                    for row in rows {
+                        if !self
+                            .task_rows
+                            .iter()
+                            .any(|held| held.kind == row.kind && held.id == row.id)
+                        {
+                            self.task_rows.push(row);
+                        }
+                    }
+                }
+                self.ensure_roster();
+            }
+            Update::Roster(rows) => {
+                self.subagent_roster = Some(rows);
+                self.roster_requested = false;
+            }
             Update::DagRuns(runs) => {
                 self.dag_runs = Some(runs);
                 self.dag_busy = false;
@@ -4289,6 +4652,15 @@ impl State {
                 self.revision += 1;
                 self.selected = Some(session);
                 self.update_session_row();
+                self.task_epoch += 1;
+                if changed {
+                    self.task_rows.clear();
+                    if self.subagent_roster.is_none() {
+                        self.roster_requested = false;
+                    }
+                }
+                let epoch = self.task_epoch;
+                let _ = self.dispatch(Action::LoadTasks { epoch });
                 for message in messages {
                     let role = match message.role.as_str() {
                         "user" => Role::User,
@@ -4725,6 +5097,61 @@ impl State {
                     self.update_session_row();
                 }
             }
+            TurnEvent::SubagentStatus {
+                task_id,
+                agent,
+                status,
+                call_id,
+                started_at,
+                ended_at,
+                ..
+            } => {
+                self.task_epoch += 1;
+                apply_subagent_status(
+                    &mut self.task_rows,
+                    &task_id,
+                    &agent,
+                    &status,
+                    call_id.as_deref(),
+                    started_at,
+                    ended_at,
+                );
+                self.ensure_roster();
+            }
+            TurnEvent::DagRunStarted { run_id, nodes } => {
+                self.task_epoch += 1;
+                apply_dag_started(&mut self.task_rows, &run_id, &nodes);
+                self.ensure_roster();
+            }
+            TurnEvent::DagNodeUpdated {
+                run_id,
+                node,
+                status,
+                started_at,
+                ended_at,
+                subagent,
+            } => {
+                self.task_epoch += 1;
+                apply_dag_node(
+                    &mut self.task_rows,
+                    &run_id,
+                    &node,
+                    &status,
+                    started_at,
+                    ended_at,
+                    subagent.as_deref(),
+                );
+                self.ensure_roster();
+            }
+            TurnEvent::DagRunCompleted { run_id, files } => {
+                self.task_epoch += 1;
+                apply_dag_completed(&mut self.task_rows, &run_id, &files);
+                self.ensure_roster();
+            }
+            TurnEvent::DagRunReplanned { run_id } => {
+                self.task_epoch += 1;
+                apply_dag_replanned(&mut self.task_rows, &run_id);
+            }
             _ => {}
         }
     }
@@ -5020,6 +5447,307 @@ mod template_state_tests {
             }
             _ => panic!("expected a PickTemplate action"),
         }
+    }
+}
+
+#[cfg(test)]
+mod orb_tests {
+    use super::*;
+
+    fn node(id: &str, agent: &str, status: &str, started_at: Option<i64>) -> TaskNode {
+        TaskNode {
+            node_id: id.into(),
+            agent: agent.into(),
+            status: status.into(),
+            started_at,
+            ended_at: None,
+        }
+    }
+
+    fn spawn_row(id: &str, agent: &str, started_at: Option<i64>, nodes: Vec<TaskNode>) -> TaskRow {
+        TaskRow {
+            id: id.into(),
+            kind: "spawn".into(),
+            agent: Some(agent.into()),
+            status: "running".into(),
+            started_at,
+            ended_at: None,
+            nodes,
+        }
+    }
+
+    fn roster_row(name: &str, preset: Option<&str>, own: bool) -> ExtAgentRow {
+        ExtAgentRow {
+            name: name.into(),
+            preset: preset.map(str::to_owned),
+            kind: String::new(),
+            description: String::new(),
+            enabled: true,
+            configured: true,
+            builtin: false,
+            vendored: false,
+            own,
+            machine: None,
+            probe_status: String::new(),
+            probe_detail: String::new(),
+            group: String::new(),
+            has_api_key: false,
+            test_running: false,
+        }
+    }
+
+    #[test]
+    fn orbs_join_spawn_and_dag_running_nodes_oldest_first() {
+        let rows = vec![
+            spawn_row(
+                "call-1",
+                "Raven-Code",
+                Some(100),
+                vec![node("call-1", "Raven-Code", "running", Some(120))],
+            ),
+            spawn_row(
+                "s2",
+                "claude_code",
+                Some(90),
+                vec![node("s2", "claude_code", "running", None)],
+            ),
+            TaskRow {
+                id: "20261215T101500123456Z-ab".into(),
+                kind: "dag".into(),
+                agent: None,
+                status: "running".into(),
+                started_at: Some(1),
+                ended_at: None,
+                nodes: vec![
+                    node("n1", "helper", "running", Some(110)),
+                    node("n2", "worker", "completed", Some(80)),
+                    node("n3", "Raven-Research", "running", None),
+                ],
+            },
+        ];
+        let roster = vec![
+            roster_row("Raven-Code", None, true),
+            roster_row("claude_code", Some("claude_code"), false),
+        ];
+        let orbs = orbs_of(&rows, &roster);
+        let summary: Vec<(&str, &str, Option<&str>, bool, Option<i64>)> = orbs
+            .iter()
+            .map(|orb| {
+                (
+                    orb.key.as_str(),
+                    orb.name.as_str(),
+                    orb.preset.as_deref(),
+                    orb.own,
+                    orb.started_at,
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("s2", "claude_code", Some("claude_code"), false, Some(90)),
+                (
+                    "20261215T101500123456Z-ab:n1",
+                    "helper",
+                    None,
+                    false,
+                    Some(110)
+                ),
+                ("call-1", "Raven-Code", None, true, Some(120)),
+                (
+                    "20261215T101500123456Z-ab:n3",
+                    "Raven-Research",
+                    None,
+                    true,
+                    None
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn orb_ties_break_on_key_and_own_names_match_the_waterfall_rule() {
+        let rows = vec![
+            spawn_row(
+                "b",
+                "raven",
+                Some(10),
+                vec![node("b", "raven", "running", Some(10))],
+            ),
+            spawn_row(
+                "a",
+                "Ravenclaw",
+                Some(10),
+                vec![node("a", "Ravenclaw", "running", Some(10))],
+            ),
+            spawn_row(
+                "c",
+                "local helper",
+                Some(10),
+                vec![node("c", "local helper", "running", Some(10))],
+            ),
+        ];
+        let orbs = orbs_of(&rows, &[]);
+        let keys: Vec<&str> = orbs.iter().map(|orb| orb.key.as_str()).collect();
+        assert_eq!(keys, vec!["a", "b", "c"]);
+        assert!(!orbs[0].own);
+        assert!(orbs[1].own);
+        assert!(!orbs[2].own);
+    }
+
+    #[test]
+    fn subagent_status_events_drive_the_spawn_row_and_waiting_state() {
+        let mut rows = Vec::new();
+        apply_subagent_status(&mut rows, "t1", "helper", "pending", None, None, None);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "t1");
+        assert_eq!(rows[0].status, "running");
+        assert!(orbs_of(&rows, &[]).is_empty());
+
+        let mut state = State::default();
+        state.task_rows = rows.clone();
+        state.running = false;
+        assert!(state.waiting_for_subagents());
+        state.running = true;
+        assert!(!state.waiting_for_subagents());
+
+        apply_subagent_status(
+            &mut rows,
+            "t1",
+            "helper",
+            "running",
+            Some("call-9"),
+            Some(50),
+            None,
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "call-9");
+        assert_eq!(rows[0].agent.as_deref(), Some("helper"));
+        let orbs = orbs_of(&rows, &[]);
+        assert_eq!(orbs.len(), 1);
+        assert_eq!(orbs[0].key, "call-9");
+        assert_eq!(orbs[0].name, "helper");
+        assert_eq!(orbs[0].started_at, Some(50));
+
+        apply_subagent_status(
+            &mut rows,
+            "t1",
+            "helper",
+            "completed",
+            Some("call-9"),
+            None,
+            Some(60),
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].status, "completed");
+        assert!(orbs_of(&rows, &[]).is_empty());
+        let mut state = State::default();
+        state.task_rows = rows;
+        assert!(!state.waiting_for_subagents());
+    }
+
+    #[test]
+    fn spawn_rows_merge_under_call_id_and_drop_unstarted_cancellations() {
+        let mut rows = vec![spawn_row(
+            "call-1",
+            "helper",
+            Some(10),
+            vec![node("call-1", "helper", "running", Some(10))],
+        )];
+        apply_subagent_status(&mut rows, "t1", "helper", "pending", None, None, None);
+        assert_eq!(rows.len(), 2);
+        apply_subagent_status(
+            &mut rows,
+            "t1",
+            "helper",
+            "running",
+            Some("call-1"),
+            Some(12),
+            None,
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "call-1");
+
+        let mut fresh = Vec::new();
+        apply_subagent_status(&mut fresh, "t2", "helper", "pending", None, None, None);
+        apply_subagent_status(
+            &mut fresh,
+            "t2",
+            "helper",
+            "cancelled",
+            None,
+            None,
+            Some(20),
+        );
+        assert!(fresh.is_empty());
+    }
+
+    #[test]
+    fn dag_events_track_running_nodes_and_row_status() {
+        let mut rows = Vec::new();
+        let run = "20261215T101500123456Z-ab";
+        apply_dag_started(
+            &mut rows,
+            run,
+            &[
+                DagStartedNode {
+                    id: "a".into(),
+                    subagent: "helper".into(),
+                },
+                DagStartedNode {
+                    id: "b".into(),
+                    subagent: "Raven-Code".into(),
+                },
+            ],
+        );
+        assert_eq!(rows[0].status, "running");
+        assert_eq!(rows[0].started_at, Some(1_797_329_700_123));
+        assert!(orbs_of(&rows, &[]).is_empty());
+
+        apply_dag_node(&mut rows, run, "a", "running", Some(200), None, None);
+        apply_dag_node(
+            &mut rows,
+            run,
+            "b",
+            "running",
+            Some(210),
+            None,
+            Some("Raven-Design"),
+        );
+        let orbs = orbs_of(&rows, &[]);
+        assert_eq!(orbs.len(), 2);
+        assert_eq!(orbs[0].key, format!("{run}:a"));
+        assert_eq!(orbs[0].started_at, Some(200));
+        assert_eq!(orbs[1].name, "Raven-Design");
+        assert!(orbs[1].own);
+
+        apply_dag_node(&mut rows, run, "a", "completed", None, Some(250), None);
+        assert_eq!(orbs_of(&rows, &[]).len(), 1);
+        assert_eq!(rows[0].status, "running");
+        apply_dag_node(&mut rows, run, "b", "failed", None, Some(260), None);
+        assert!(orbs_of(&rows, &[]).is_empty());
+        assert_eq!(rows[0].status, "failed");
+
+        apply_dag_started(&mut rows, "run-2", &[]);
+        apply_dag_completed(
+            &mut rows,
+            "run-2",
+            &[DagDoneFile {
+                node: "x".into(),
+                status: "completed".into(),
+                subagent: None,
+            }],
+        );
+        let second = rows.iter().find(|row| row.id == "run-2").expect("run-2");
+        assert_eq!(second.status, "completed");
+        apply_dag_started(&mut rows, "run-3", &[]);
+        apply_dag_completed(&mut rows, "run-3", &[]);
+        let third = rows.iter().find(|row| row.id == "run-3").expect("run-3");
+        assert_eq!(third.status, "cancelled");
+        apply_dag_started(&mut rows, "run-4", &[]);
+        apply_dag_replanned(&mut rows, "run-4");
+        let fourth = rows.iter().find(|row| row.id == "run-4").expect("run-4");
+        assert_eq!(fourth.status, "cancelled");
     }
 }
 
