@@ -1895,11 +1895,15 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
    Clear from --lift upward, which is the top of the HIGHEST docked thing
    (dockLift, features/composer/store.ts) -- a composer that has grown a line,
    queued rows, a clarify sheet -- so the edge tracks all three rather than the
-   resting card's height. .col reserves that same --lift as bottom padding, so
-   at the tail there is nothing under the ramp: it bites only while the reader
-   is scrolled up, which is the only time the overlap existed. */
+   resting card's height. .col reserves --lift plus a small gap below the
+   transcript, so at the tail no row is painted under the card: the ramp's
+   last pixels only soften that gap, and it bites content only while the
+   reader is scrolled up. */
 .scroll {
-  --tail-fade: 40px;
+  /* The column reserves 12px under its last row; this ramp starts just above
+     that row's text, so the tail stays opaque while a line scrolled up still
+     dissolves before the card. */
+  --tail-fade: 20px;
   -webkit-mask-image: linear-gradient(180deg, #000 calc(100% - var(--lift, 96px) - var(--tail-fade)), transparent calc(100% - var(--lift, 96px)));
   mask-image: linear-gradient(180deg, #000 calc(100% - var(--lift, 96px) - var(--tail-fade)), transparent calc(100% - var(--lift, 96px)));
 }
@@ -1919,7 +1923,7 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
    column it was supposed to be pulled to the right of. */
 .col {
   max-width: calc(var(--col) + 72px); margin: 0 auto; min-width: 0;
-  padding: 26px 36px calc(var(--lift, 96px) + 26px);
+  padding: 26px 36px calc(var(--lift, 96px) + 12px);
   display: flex; flex-direction: column; gap: 12px;
 }
 

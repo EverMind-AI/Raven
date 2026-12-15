@@ -328,6 +328,13 @@ export function install(): void {
       attributeFilter: ['data-open', 'hidden', 'style', 'class'],
     })
   }
+  /* A closing popover keeps its box until the exit transition lands -- it is
+     hidden with `visibility`, which flips only at the end -- so the lift taken
+     when it closed still counts it. Measure again once the transition is over,
+     or the tail keeps the popover's height reserved until the next dock write. */
+  dock.addEventListener('transitionend', (e) => {
+    if (e.target instanceof Element && e.target.closest('.pop')) store.dockLift()
+  })
 }
 
 /* Whether a batch of records changed anything docked. A write of the value an

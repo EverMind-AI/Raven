@@ -438,7 +438,11 @@ export function dockLift(): void {
   const boxes = [...dock.children, ...dock.querySelectorAll('.dock-in > *, .sheets > *')]
   boxes.forEach((n) => {
     const r = n.getBoundingClientRect()
-    if (r.height > 0) top = Math.min(top, r.top)
+    /* A closed popover stays in the layout so its close animation can start from
+       wherever the open got to: hidden with `visibility`, not removed, so its box
+       is still a box. Counting it reserved its height at the tail while it was
+       shut, and the slash palette parked 39px of empty transcript above the card. */
+    if (r.height > 0 && getComputedStyle(n).visibility !== 'hidden') top = Math.min(top, r.top)
   })
   const lift = chat.getBoundingClientRect().bottom - top
   /* Everything measured above rides on top of the field -- the sheets and the

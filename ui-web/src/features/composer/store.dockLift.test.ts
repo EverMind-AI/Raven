@@ -80,6 +80,21 @@ describe('the dock lift', () => {
     expect(lift()).toBe('100px')
   })
 
+  it('ignores a closed popover, which keeps its box while it waits to open', () => {
+    box(document.querySelector('.dockstrip')!, 0, 0)
+    box(document.querySelector('.sheets')!, 0, 0)
+    const pop = document.createElement('div')
+    pop.className = 'pop slash'
+    pop.style.visibility = 'hidden'
+    document.querySelector('.dock-in')!.appendChild(pop)
+    box(pop, 400, 60)
+    dockLift()
+    expect(lift()).toBe('100px')
+    pop.style.visibility = 'visible'
+    dockLift()
+    expect(lift()).toBe('200px')
+  })
+
   it('lifts nothing when the dock is not drawn, as on an imported session', () => {
     const dock = document.querySelector('.dock') as HTMLElement
     box(dock, 0, 0)
