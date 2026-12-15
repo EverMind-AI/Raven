@@ -256,13 +256,14 @@ async def _serve(*, verbose: bool = False) -> bool:
         "acp.log", file_level=_file_log_level(verbose), retention=3, terminal_level="WARNING"
     )
     install_crash_handlers()
-    # session/load and session/resume resolve a context window before they answer,
-    # and a client's resume timeout is shorter than a cold litellm import can be on
-    # a loaded machine; warm it during boot like the other serving commands.
-    warm_up_in_background()
     # A pooled host outlives every deck it renders, so it trims like the gateway.
     start_trimmer()
     with claim_stdin() as protocol_fd, claim_stdout() as out:
+        # session/load and session/resume resolve a context window before they answer,
+        # and a client's resume timeout is shorter than a cold litellm import can be on
+        # a loaded machine; warm it during boot like the other serving commands. After
+        # the stdout claim so anything the import writes cannot reach the protocol fd.
+        warm_up_in_background()
         logger.info("acp: serving on stdio, logs at {}", log_path)
         async with _open_stdin(protocol_fd) as reader:
             await serve(reader, out)
