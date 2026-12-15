@@ -470,12 +470,13 @@ async def test_a_cancelled_connect_leaves_the_record_retryable():
     assert reg.has("mcp_srv_a")
 
 
-async def test_a_cancelled_connect_takes_back_what_it_registered():
-    """The handshake can win the race and register before the cancel lands.
+async def test_a_cancelled_connect_never_publishes_its_registrations():
+    """Staged wrappers stay off the live registry until the epoch-checked commit.
 
-    Those names belong to a session inside the stack being closed, so leaving
-    them registered hands the agent a tool it cannot call and that no disconnect
-    can reach (the connection never recorded owning them).
+    A handshake that registered into the live registry before a cancel landed
+    left tools pointing at a session inside the closed stack. Registration now
+    happens in the attempt's staging area, so cancelling the attempt before
+    commit leaves nothing for the agent to call.
     """
     import asyncio as _asyncio
 
@@ -492,7 +493,7 @@ async def test_a_cancelled_connect_takes_back_what_it_registered():
     with patch(_PATCH, new=register_then_hang):
         task = _asyncio.create_task(mgr.connect("srv", _cfg()))
         await started.wait()
-        assert reg.has("mcp_srv_a")
+        assert not reg.has("mcp_srv_a")  # staged off-registry until the epoch-checked commit
         task.cancel()
         with pytest.raises(_asyncio.CancelledError):
             await task
@@ -1049,8 +1050,11 @@ async def test_reaping_the_attempt_takes_the_shielded_handshake_with_it():
     through. A shielded task outliving its waiter is exactly what a reap can
     miss, and it used to be reaped separately, after the detach.
 
-    The watchdog takes its shielded task down when its own caller is cancelled,
-    so for an attempt ``apply_config`` started, reaping the attempt is enough.
+    The watchdog only waits on the ``ready`` future through ``asyncio.shield``.
+    Cancelling an attempt still takes its handshake down: ``_run_connect`` closes
+    the owned stack on the way out, and ``signal_close()`` cancels the owner task
+    while the handshake is unfinished, so for an attempt ``apply_config`` started,
+    reaping the attempt is enough.
     This pins that half. It does NOT generalise -- ``connect()`` awaits
     ``_run_connect`` inline and has no attempt task at all, which is why
     ``reap_attempts`` sweeps the handshakes too and why

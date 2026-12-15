@@ -60,6 +60,12 @@ class _Manager:
     def session_of(self, server: str):
         return self._sessions.get(server)
 
+    async def session_for_call(self, server: str):
+        return self._sessions.get(server)
+
+    async def note_transport_error(self, server: str, session, error: BaseException) -> None:
+        return None
+
 
 def _text(s: str) -> types.TextContent:
     return types.TextContent(type="text", text=s)

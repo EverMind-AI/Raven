@@ -54,7 +54,7 @@ class _ResourceTool(Tool):
     def __init__(self, manager: "MCPConnectionManager") -> None:
         self._manager = manager
 
-    def _session_or_refusal(self, server: Any) -> tuple[Any, str | None]:
+    async def _session_or_refusal(self, server: Any) -> tuple[Any, str | None]:
         """The named server's session, or the sentence to return instead.
 
         The execution-time half of the capability gate. Registration decided that
@@ -74,7 +74,7 @@ class _ResourceTool(Tool):
                 f"Error: MCP server '{server}' does not serve resources right now. "
                 f"Serving resources: {', '.join(offering) or '(none)'}."
             )
-        session = self._manager.session_of(server)
+        session = await self._manager.session_for_call(server)
         if session is None:
             # Offered but unreachable: the two answers come from the same record,
             # so this is a narrow race rather than an ordinary state.
@@ -123,7 +123,7 @@ class ListMcpResourcesTool(_ResourceTool):
         rows: list[dict[str, Any]] = []
         errors: list[str] = []
         for target in targets:
-            session, refusal = self._session_or_refusal(target)
+            session, refusal = await self._session_or_refusal(target)
             if refusal is not None:
                 errors.append(refusal)
                 continue
@@ -131,6 +131,7 @@ class ListMcpResourcesTool(_ResourceTool):
                 resources = await _with_timeout(walk_resources(session))
             except Exception as exc:  # noqa: BLE001 -- one bad server must not hide the others
                 logger.warning("MCP resources: list on '{}' failed: {}", target, exc)
+                await self._manager.note_transport_error(target, session, exc)
                 errors.append(f"Error: listing '{target}' failed: {type(exc).__name__}.")
                 continue
             for res in resources:
@@ -182,7 +183,7 @@ class ListMcpResourceTemplatesTool(_ResourceTool):
         rows: list[dict[str, Any]] = []
         errors: list[str] = []
         for target in targets:
-            session, refusal = self._session_or_refusal(target)
+            session, refusal = await self._session_or_refusal(target)
             if refusal is not None:
                 errors.append(refusal)
                 continue
@@ -190,6 +191,7 @@ class ListMcpResourceTemplatesTool(_ResourceTool):
                 templates = await _with_timeout(walk_resource_templates(session))
             except Exception as exc:  # noqa: BLE001 -- see ListMcpResourcesTool
                 logger.warning("MCP resources: template list on '{}' failed: {}", target, exc)
+                await self._manager.note_transport_error(target, session, exc)
                 errors.append(f"Error: listing templates on '{target}' failed: {type(exc).__name__}.")
                 continue
             for tpl in templates:
@@ -240,7 +242,7 @@ class ReadMcpResourceTool(_ResourceTool):
         }
 
     async def execute(self, server: str, uri: str, **_: Any) -> str | ToolResult:
-        session, refusal = self._session_or_refusal(server)
+        session, refusal = await self._session_or_refusal(server)
         if refusal is not None:
             return refusal
         if not isinstance(uri, str) or not uri:
@@ -249,6 +251,7 @@ class ReadMcpResourceTool(_ResourceTool):
             result = await _with_timeout(session.read_resource(uri))
         except Exception as exc:  # noqa: BLE001 -- a server-side refusal is an answer, not a crash
             logger.warning("MCP resources: read of '{}' on '{}' failed: {}", uri, server, exc)
+            await self._manager.note_transport_error(server, session, exc)
             return f"Error: reading '{uri}' from '{server}' failed: {type(exc).__name__}: {exc}"
         return _render_contents(server, uri, result.contents, workspace=self._workspace)
 

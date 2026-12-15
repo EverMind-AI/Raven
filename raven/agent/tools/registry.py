@@ -933,6 +933,10 @@ class ToolRegistry:
         """Check if a tool is registered."""
         return self._visible(name) is not None
 
+    def registered(self, name: str) -> Tool | None:
+        """The process-registered tool under *name*, ignoring any session overlay."""
+        return self._tools.get(name)
+
     def resolve_configured(self, configured: str) -> list[str]:
         """Every registered name a config entry refers to (possibly empty).
 

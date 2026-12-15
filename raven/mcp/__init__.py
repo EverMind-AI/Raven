@@ -23,7 +23,8 @@ Layout:
 - :mod:`raven.mcp.endpoint`  -- one server's address, transport and auth, resolved
 
 The resource and prompt tools are addressed by server *name*, not through a
-wrapper per server, so they read the manager's ``session_of`` /
-``servers_offering`` rather than holding a session of their own. Those two are
-the package's second public seam, after the naming rules.
+wrapper per server, so they read the manager's ``session_for_call`` /
+``note_transport_error`` / ``servers_offering`` rather than holding a session
+of their own. Those are the package's second public seam, after the naming
+rules.
 """

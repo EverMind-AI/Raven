@@ -52,7 +52,7 @@ class _Session:
 
 
 class _Manager:
-    """Stands in for the connection manager's two addressing methods."""
+    """Stands in for the connection manager's addressing methods."""
 
     def __init__(self, sessions: dict[str, _Session], *, offering: list[str] | None = None) -> None:
         self._sessions = sessions
@@ -63,6 +63,12 @@ class _Manager:
 
     def session_of(self, server: str):
         return self._sessions.get(server)
+
+    async def session_for_call(self, server: str):
+        return self._sessions.get(server)
+
+    async def note_transport_error(self, server: str, session, error: BaseException) -> None:
+        return None
 
 
 def _res(uri: str, name: str, mime: str = "text/plain") -> types.Resource:
