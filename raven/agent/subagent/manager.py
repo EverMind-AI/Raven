@@ -1403,8 +1403,10 @@ class SubagentManager:
         ``_write_spawn_status``: that helper swallows every failure, which is
         right beside a spawn that runs regardless and wrong here, where the row
         *is* the result and a silent loss would report an instance the user
-        cannot then see. ``upsert_spawn`` already tolerates a failed flush on its
-        own, so only a genuine failure reaches the caller.
+        cannot then see. ``upsert_spawn`` still logs and drops the row on a
+        failed flush instead of raising, so a caller that must not report an
+        unrecorded instance reads the row back -- ``instances_create`` raises
+        ``RuntimeError`` when the row is absent.
         """
         agent = canonical_agent_name(agent)
         self.remember_session(session_key)

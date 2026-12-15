@@ -726,6 +726,12 @@ class InstanceRegistry:
         failed commit appends nothing, leaving the caller's prior snapshot as the
         row to settle against.
 
+        A failed flush is best-effort: an ``OSError`` invalidates the cached
+        records, logs a warning and drops the row instead of raising, so a
+        caller that reports the row onward must read it back. Unlike
+        ``bind_if_absent``'s strict write, the ``OSError`` does not reach the
+        caller.
+
         A row's status is one of ``idle`` | ``running`` | ``completed`` |
         ``failed`` | ``cancelled``. ``idle`` is an instance the user created and
         has not addressed yet, and it is deliberately not one of the two
