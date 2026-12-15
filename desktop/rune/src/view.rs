@@ -1113,6 +1113,29 @@ fn templates_panel(state: &State) -> El {
     panel
 }
 
+fn live_meter(state: &State) -> El {
+    let started = state.turn_started.unwrap_or(state.clock_s);
+    let elapsed_ms = ((state.clock_s - started).max(0.0) * 1000.0) as u64;
+    let (verb, clock) = crate::app::live_status(state.turn_verb_seed, elapsed_ms);
+    col()
+        .key("live-meter")
+        .role("status")
+        .label(format!("{verb} - {clock}"))
+        .w_full()
+        .items_center()
+        .child(
+            row()
+                .w_full()
+                .max_w(750.0)
+                .px(34.0)
+                .pb(4.0)
+                .center_y()
+                .gap(8.0)
+                .child(el().size(7.0, 7.0).radius(4.0).fill(color(GOLD)))
+                .child(label(format!("{verb} | {clock}"), 12.0, 500.0, MUTED)),
+        )
+}
+
 fn composer(state: &State) -> El {
     let mut footer = col()
         .key("composer-area")
@@ -3355,6 +3378,18 @@ pub fn build(state: &State, _: &mut Cx<State>) -> El {
         }));
     }
     header = header.child(header_actions);
+    let mut main = col()
+        .role("main")
+        .h_full()
+        .grow(1.0)
+        .min_w(0.0)
+        .items_center()
+        .child(header)
+        .child(transcript(state));
+    if state.running {
+        main = main.child(live_meter(state));
+    }
+    main = main.child(composer(state));
     let mut root = row()
         .key("raven-window")
         .w_full()
@@ -3362,17 +3397,7 @@ pub fn build(state: &State, _: &mut Cx<State>) -> El {
         .fill(color(BASE))
         .child(rail(state))
         .child(el().w(1.0).h_full().fill(color(RULE)))
-        .child(
-            col()
-                .role("main")
-                .h_full()
-                .grow(1.0)
-                .min_w(0.0)
-                .items_center()
-                .child(header)
-                .child(transcript(state))
-                .child(composer(state)),
-        );
+        .child(main);
     if state.desk_open {
         if state.desk_solo.is_none() {
             root = root.child(desk_palette(state));
