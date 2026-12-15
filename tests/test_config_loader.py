@@ -1624,8 +1624,8 @@ def test_rows_on_a_retired_shim_pin_follow_their_floor_in_the_file(tmp_path: Pat
     drain_migration_notices()
     cfg = load_config(p)
 
-    codex = loader._SHIM_MIGRATION_COMMANDS[21]["codex"]
-    claude = loader._SHIM_MIGRATION_COMMANDS[21]["claude_code"]
+    codex = loader._SHIM_MIGRATION_COMMANDS[22]["codex"]
+    claude = loader._SHIM_MIGRATION_COMMANDS[22]["claude_code"]
     assert [a.command for a in cfg.subagents.agents] == [codex, claude]
     assert json.loads(p.read_text(encoding="utf-8"))["subagents"]["agents"] == [
         _codex_row(codex, description="Mine.", model="gpt-5.6-sol"),
@@ -1655,8 +1655,8 @@ def test_the_shim_pin_migration_moves_only_a_stock_command_under_its_preset() ->
     """
     from raven.config import loader
 
-    current = loader._SHIM_MIGRATION_COMMANDS[21]["codex"]
-    claude = loader._SHIM_MIGRATION_COMMANDS[21]["claude_code"]
+    current = loader._SHIM_MIGRATION_COMMANDS[22]["codex"]
+    claude = loader._SHIM_MIGRATION_COMMANDS[22]["claude_code"]
     kept = [
         _codex_row("npx -y @agentclientprotocol/codex-acp@1.1.13", name="Codex-older"),
         _codex_row(_RETIRED_CODEX + " --debug", name="Codex-flagged"),
@@ -1729,7 +1729,7 @@ def test_every_retired_pin_floor_moves_only_to_a_build_measured_reopening_that_r
     build fails instead of shipping."""
     from raven.config import loader
 
-    _launches_run_on(_pi_install(tmp_path / "pi", "0.81.0"))
+    _launches_run_on(_pi_install(tmp_path / "pi", "0.99.0"))
     rows = {"claude_code": _claude_row, "codex": _codex_row, "pi": _pi_row}
     for floor, retired in loader._RETIRED_SHIM_COMMANDS.items():
         for preset, sources in retired.items():
@@ -1839,47 +1839,48 @@ def test_every_edge_into_a_shipped_build_carries_the_measurement_it_rests_on() -
 
 
 def test_the_new_floor_moves_the_pins_this_bump_replaces(tmp_path: Path) -> None:
-    """Floor 21 retires the three pins this bump replaces, so a config stamped
+    """Floor 22 retires the three pins this bump replaces, so a config stamped
     at the previous generation upgrades its rows on the next load. Each
     destination was measured reopening a session the old build wrote
     (``_SHIM_REOPENS_MEASURED``)."""
     from raven.config import loader
 
-    _launches_run_on(_pi_install(tmp_path / "pi", "0.81.0"))
+    _launches_run_on(_pi_install(tmp_path / "pi", "0.99.0"))
     data = {
         "subagents": {
             "agents": [
-                _claude_row("npx -y @agentclientprotocol/claude-agent-acp@0.108.0"),
-                _codex_row("npx -y @agentclientprotocol/codex-acp@2.7.0"),
-                _pi_row("npx -y pi-acp@0.0.34"),
+                _claude_row("npx -y @agentclientprotocol/claude-agent-acp@0.113.0"),
+                _codex_row("npx -y @agentclientprotocol/codex-acp@2.12.1"),
+                _pi_row("npx -y pi-acp@0.0.35"),
             ]
         }
     }
     loader._migration_notices.clear()
 
-    loader._migrate_config(data, from_version=20)
+    loader._migrate_config(data, from_version=21)
 
     assert [row["command"] for row in data["subagents"]["agents"]] == [
-        "npx -y @agentclientprotocol/claude-agent-acp@0.113.0",
-        "npx -y @agentclientprotocol/codex-acp@2.12.1",
-        "npx -y pi-acp@0.0.35",
+        "npx -y @agentclientprotocol/claude-agent-acp@0.117.1",
+        "npx -y @agentclientprotocol/codex-acp@2.14.1",
+        "npx -y pi-acp@0.0.36",
     ]
     assert len(loader.drain_migration_notices()) == 3
 
 
 def test_the_new_floor_finishes_a_pi_row_floor_fifteen_kept(tmp_path: Path) -> None:
     """Floor 15 could leave a pi-acp 0.0.33 row on its pin beside a pi too old
-    to move. Floor 21 retires that pin too and moves it only beside a pi at the
-    floor now, so an upgraded pi completes the move the earlier floor deferred."""
+    to move. Floor 22 retires 0.0.35 and chains 0.0.33 only beside a pi at the
+    0.99.0 floor now, so an upgraded pi completes the move the earlier floor
+    deferred."""
     from raven.config import loader
 
-    _launches_run_on(_pi_install(tmp_path / "pi", "0.81.0"))
+    _launches_run_on(_pi_install(tmp_path / "pi", "0.99.0"))
     data = {"subagents": {"agents": [_pi_row("npx -y pi-acp@0.0.33")]}}
     loader._migration_notices.clear()
 
     loader._migrate_config(data, from_version=20)
 
-    assert data == {"subagents": {"agents": [_pi_row("npx -y pi-acp@0.0.35")]}}
+    assert data == {"subagents": {"agents": [_pi_row("npx -y pi-acp@0.0.36")]}}
 
 
 def test_a_config_past_the_first_pin_floor_moves_the_pins_later_floors_retired(tmp_path: Path) -> None:
@@ -1894,8 +1895,8 @@ def test_a_config_past_the_first_pin_floor_moves_the_pins_later_floors_retired(t
     """
     from raven.config import loader
 
-    _launches_run_on(_pi_install(tmp_path / "pi", "0.81.0"))
-    claude, codex, pi = (loader._SHIM_MIGRATION_COMMANDS[21][key] for key in ("claude_code", "codex", "pi"))
+    _launches_run_on(_pi_install(tmp_path / "pi", "0.99.0"))
+    claude, codex, pi = (loader._SHIM_MIGRATION_COMMANDS[22][key] for key in ("claude_code", "codex", "pi"))
     put_back = _claude_row(_RETIRED_CLAUDE[1], name="Claude-put-back")
     loader._migration_notices.clear()
     data = {
@@ -1942,7 +1943,7 @@ def test_a_config_past_the_second_pin_floor_moves_the_pins_later_floors_retired(
     """
     from raven.config import loader
 
-    claude, codex = (loader._SHIM_MIGRATION_COMMANDS[21][key] for key in ("claude_code", "codex"))
+    claude, codex = (loader._SHIM_MIGRATION_COMMANDS[22][key] for key in ("claude_code", "codex"))
     put_back = _codex_row(_SECOND_RETIRED[1], name="Codex-put-back")
     loader._migration_notices.clear()
     data = {
@@ -1969,9 +1970,9 @@ def test_a_config_past_the_second_pin_floor_moves_the_pins_later_floors_retired(
 
 
 def test_a_pi_row_stays_on_the_adapter_its_pi_can_answer(tmp_path: Path) -> None:
-    """pi-acp 0.0.35 keeps the ask 0.0.34 made: it wants pi's model thinking
-    levels as a session opens, which a pi older than 0.81.0 refuses as an unknown
-    command, so no session opens (measured 2026-10-23 on pi 0.80.10). Moved over
+    """pi-acp 0.0.36 needs pi 0.99.0 to end an extension command's turn that
+    starts no model run, and still asks for the thinking levels a pi below 0.81.0
+    refuses as an unknown command (measured 2026-10-23 on pi 0.80.10). Moved over
     such a pi, a working row would stop working: it stays on the build that works
     with it, and its owner is told what to upgrade."""
     from raven.agent.subagent.presets import upgrade_hint_for
@@ -1988,7 +1989,7 @@ def test_a_pi_row_stays_on_the_adapter_its_pi_can_answer(tmp_path: Path) -> None
     assert notice.startswith(f"Kept: subagents.agents[Pi] still launches `{_SECOND_RETIRED[2]}`")
     assert "pi 0.80.10" in notice
     assert f"`{upgrade_hint_for(SimpleNamespace(preset='pi'))}`" in notice
-    assert f"`{loader._SHIM_MIGRATION_COMMANDS[15]['pi']}`" in notice
+    assert f"`{loader._SHIM_MIGRATION_COMMANDS[22]['pi']}`" in notice
 
 
 @pytest.mark.parametrize("where", ["no pi on the launch PATH", "a pi npm did not install", "on a machine"])
@@ -2020,7 +2021,7 @@ def test_a_pi_row_whose_pi_cannot_be_read_stays_where_it_works(tmp_path: Path, w
     assert data == {"subagents": {"agents": [row]}}
     (notice,) = loader.drain_migration_notices()
     assert notice.startswith(f"Kept: subagents.agents[Pi] still launches `{_SECOND_RETIRED[2]}`")
-    assert "pi 0.81.0 or newer" in notice
+    assert "pi 0.99.0 or newer" in notice
     assert "npm install" not in notice, "no pi was read, so none is called too old"
 
 
@@ -2031,7 +2032,7 @@ def test_a_pi_installed_beside_an_npm_shim_is_read_too(tmp_path: Path) -> None:
     prefix = tmp_path / "npm"
     package = prefix / "node_modules" / _PI_PACKAGE
     package.mkdir(parents=True)
-    (package / "package.json").write_text(json.dumps({"name": _PI_PACKAGE, "version": "0.81.0"}))
+    (package / "package.json").write_text(json.dumps({"name": _PI_PACKAGE, "version": "0.99.0"}))
     shim = prefix / "pi"
     shim.write_text("#!/bin/sh\n")
     shim.chmod(0o755)
@@ -2043,7 +2044,7 @@ def test_a_pi_installed_beside_an_npm_shim_is_read_too(tmp_path: Path) -> None:
 
     loader._migrate_config(data, from_version=14)
 
-    assert data == {"subagents": {"agents": [_pi_row(loader._SHIM_MIGRATION_COMMANDS[15]["pi"])]}}
+    assert data == {"subagents": {"agents": [_pi_row(loader._SHIM_MIGRATION_COMMANDS[22]["pi"])]}}
 
 
 def test_a_pi_install_is_still_read_where_a_symlink_needs_a_privilege(
@@ -2061,7 +2062,7 @@ def test_a_pi_install_is_still_read_where_a_symlink_needs_a_privilege(
 
     monkeypatch.setattr(Path, "symlink_to", denied)
 
-    _launches_run_on(_pi_install(tmp_path / "pi", "0.81.0"))
+    _launches_run_on(_pi_install(tmp_path / "pi", "0.99.0"))
     data = {"subagents": {"agents": [_pi_row(_SECOND_RETIRED[2])]}}
     loader._migrate_config(data, from_version=14)
 
@@ -2069,13 +2070,13 @@ def test_a_pi_install_is_still_read_where_a_symlink_needs_a_privilege(
 
 
 @pytest.mark.parametrize(
-    ("ravens_own", "launched_with", "moves"), [("0.82.3", "0.80.10", False), ("0.80.10", "0.82.3", True)]
+    ("ravens_own", "launched_with", "moves"), [("0.100.0", "0.98.9", False), ("0.98.9", "0.100.0", True)]
 )
 def test_the_pi_read_is_the_one_a_launch_runs_not_ravens_own(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ravens_own: str, launched_with: str, moves: bool
 ) -> None:
     """A launch runs on the login shell's PATH, not on raven's. Read off raven's, with the
-    login shell's pi at 0.80.10 and raven's at 0.82.3, the row moved beside the pi that
+    login shell's pi at 0.98.9 and raven's at 0.100.0, the row moved beside the pi that
     refuses it; the other way round it stayed, told to upgrade a pi already new."""
     from raven.config import loader
 
@@ -2085,7 +2086,7 @@ def test_the_pi_read_is_the_one_a_launch_runs_not_ravens_own(
 
     loader._migrate_config(data, from_version=14)
 
-    expected = loader._SHIM_MIGRATION_COMMANDS[15]["pi"] if moves else _SECOND_RETIRED[2]
+    expected = loader._SHIM_MIGRATION_COMMANDS[22]["pi"] if moves else _SECOND_RETIRED[2]
     assert data == {"subagents": {"agents": [_pi_row(expected)]}}
 
 
@@ -2094,28 +2095,28 @@ def test_a_row_that_sets_its_own_path_is_read_on_it(tmp_path: Path) -> None:
     from raven.config import loader
 
     _launches_run_on(_pi_install(tmp_path / "login", "0.80.10"))
-    own = {"PATH": _pi_install(tmp_path / "own", "0.81.0")}
+    own = {"PATH": _pi_install(tmp_path / "own", "0.99.0")}
     data = {"subagents": {"agents": [_pi_row(_SECOND_RETIRED[2], env=own)]}}
 
     loader._migrate_config(data, from_version=14)
 
-    assert data == {"subagents": {"agents": [_pi_row(loader._SHIM_MIGRATION_COMMANDS[15]["pi"], env=own)]}}
+    assert data == {"subagents": {"agents": [_pi_row(loader._SHIM_MIGRATION_COMMANDS[22]["pi"], env=own)]}}
 
 
 @pytest.mark.parametrize(
     ("version", "moves"),
     [
-        ("0.81.0", True),
-        ("0.80.10", False),
-        ("0.81.0-beta.1", False),
-        ("0.82.0-beta.1", True),
+        ("0.99.0", True),
+        ("0.98.9", False),
+        ("0.99.0-beta.1", False),
+        ("0.100.0-beta.1", True),
         ("0.9.0", False),
         ("0.100.0", True),
         ("1.4.0", True),
     ],
 )
 def test_a_pi_row_moves_only_beside_a_pi_at_or_past_the_floor(tmp_path: Path, version: str, moves: bool) -> None:
-    """Compared as versions: a pre-release of the floor comes before it, and 0.9 before 0.81."""
+    """Compared as versions: a pre-release of the floor comes before it, and 0.9 before 0.99."""
     from raven.config import loader
 
     _launches_run_on(_pi_install(tmp_path / "pi", version))
@@ -2123,7 +2124,7 @@ def test_a_pi_row_moves_only_beside_a_pi_at_or_past_the_floor(tmp_path: Path, ve
 
     loader._migrate_config(data, from_version=14)
 
-    expected = loader._SHIM_MIGRATION_COMMANDS[15]["pi"] if moves else _SECOND_RETIRED[2]
+    expected = loader._SHIM_MIGRATION_COMMANDS[22]["pi"] if moves else _SECOND_RETIRED[2]
     assert data == {"subagents": {"agents": [_pi_row(expected)]}}
 
 
@@ -2133,7 +2134,7 @@ def test_a_pi_row_waits_for_a_launch_path_before_it_moves_or_stays(tmp_path: Pat
     unannounced, and the floor stays open until a load that knows decides it once."""
     from raven.config import loader
 
-    pi = loader._SHIM_MIGRATION_COMMANDS[15]["pi"]
+    pi = loader._SHIM_MIGRATION_COMMANDS[22]["pi"]
     p = tmp_path / "config.json"
     _write(p, {"subagents": {"agents": [_pi_row(_SECOND_RETIRED[2])]}})
     _stamp_path(p).write_text(json.dumps({"version": 14}), encoding="utf-8")
@@ -2144,7 +2145,7 @@ def test_a_pi_row_waits_for_a_launch_path_before_it_moves_or_stays(tmp_path: Pat
     assert json.loads(_stamp_path(p).read_text(encoding="utf-8")) == {"version": 14}
     assert drain_migration_notices() == []
 
-    _launches_run_on(_pi_install(tmp_path / "pi", "0.81.0"))
+    _launches_run_on(_pi_install(tmp_path / "pi", "0.99.0"))
 
     assert [a.command for a in load_config(p).subagents.agents] == [pi]
     assert json.loads(p.read_text(encoding="utf-8"))["subagents"]["agents"] == [_pi_row(pi)]
@@ -2155,9 +2156,10 @@ def test_a_pi_row_waits_for_a_launch_path_before_it_moves_or_stays(tmp_path: Pat
 
 
 def test_a_pi_row_on_the_new_floor_waits_before_the_stamp_passes(tmp_path: Path) -> None:
-    """Floor 21 retires pi-acp 0.0.34. Before the launch PATH is known the row
-    stays and the stamp holds at 20, the floor before 21, so the load that
-    learns its pi decides it once instead of passing the floor on a guess."""
+    """Floors 21 and 22 retire pi-acp 0.0.34 and 0.0.35. Before the launch PATH
+    is known the row stays and the stamp holds at 20, the floor before 21, so the
+    load that learns its pi decides it once instead of passing the floor on a
+    guess."""
     from raven.config import loader
 
     p = tmp_path / "config.json"
@@ -2170,11 +2172,11 @@ def test_a_pi_row_on_the_new_floor_waits_before_the_stamp_passes(tmp_path: Path)
     assert json.loads(_stamp_path(p).read_text(encoding="utf-8")) == {"version": 20}
     assert drain_migration_notices() == []
 
-    _launches_run_on(_pi_install(tmp_path / "pi", "0.81.0"))
+    _launches_run_on(_pi_install(tmp_path / "pi", "0.99.0"))
 
-    assert [a.command for a in load_config(p).subagents.agents] == [loader._SHIM_MIGRATION_COMMANDS[21]["pi"]]
+    assert [a.command for a in load_config(p).subagents.agents] == [loader._SHIM_MIGRATION_COMMANDS[22]["pi"]]
     assert json.loads(p.read_text(encoding="utf-8"))["subagents"]["agents"] == [
-        _pi_row(loader._SHIM_MIGRATION_COMMANDS[21]["pi"])
+        _pi_row(loader._SHIM_MIGRATION_COMMANDS[22]["pi"])
     ]
     assert json.loads(_stamp_path(p).read_text(encoding="utf-8")) == {"version": CURRENT_CONFIG_VERSION}
     assert [n.split("]")[0] for n in drain_migration_notices()] == ["Migrated: subagents.agents[Pi"]
@@ -2199,7 +2201,7 @@ def test_a_row_kept_while_another_waits_is_announced_once_when_the_floor_passes(
         load_config(p)
         assert drain_migration_notices() == []
 
-    _launches_run_on(_pi_install(tmp_path / "pi", "0.81.0"))
+    _launches_run_on(_pi_install(tmp_path / "pi", "0.99.0"))
     load_config(p)
     assert sorted(n.split("]")[0] for n in drain_migration_notices()) == [
         "Kept: subagents.agents[Pi-box",
@@ -2257,7 +2259,7 @@ def test_a_file_past_the_first_pin_floor_has_its_second_floor_pins_carried_in_th
     drain_migration_notices()
     cfg = load_config(p)
 
-    codex = loader._SHIM_MIGRATION_COMMANDS[21]["codex"]
+    codex = loader._SHIM_MIGRATION_COMMANDS[22]["codex"]
     assert [a.command for a in cfg.subagents.agents] == [codex]
     assert json.loads(p.read_text(encoding="utf-8"))["subagents"]["agents"] == [_codex_row(codex)]
     assert json.loads(_stamp_path(p).read_text(encoding="utf-8")) == {"version": CURRENT_CONFIG_VERSION}
@@ -2282,7 +2284,7 @@ def test_a_file_past_the_second_pin_floor_has_its_third_floor_pins_carried_in_th
     drain_migration_notices()
     cfg = load_config(p)
 
-    codex = loader._SHIM_MIGRATION_COMMANDS[21]["codex"]
+    codex = loader._SHIM_MIGRATION_COMMANDS[22]["codex"]
     assert [a.command for a in cfg.subagents.agents] == [codex]
     assert json.loads(p.read_text(encoding="utf-8"))["subagents"]["agents"] == [_codex_row(codex)]
     assert json.loads(_stamp_path(p).read_text(encoding="utf-8")) == {"version": CURRENT_CONFIG_VERSION}

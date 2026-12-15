@@ -245,9 +245,11 @@ ACP_REGISTRY_PRESETS: dict[str, dict[str, Any]] = {
         # and no session opens (measured 2026-10-23 on pi 0.80.10), so a row on
         # 0.0.33 moves here only beside a `pi` that new (`_SHIM_COMMAND_NEEDS`,
         # raven/config/loader.py), and the probe names the upgrade
-        # (`_PI_TOO_OLD`). 0.0.35 keeps that session-open ask unchanged (read
-        # from its dist 2026-11-28), so the floor carries over.
-        "command": "npx -y pi-acp@0.0.35",
+        # (`_PI_TOO_OLD`). 0.0.36 keeps that ask and raises the floor to 0.99.0:
+        # it ends an extension command's turn through pi's prompt disposition,
+        # which pi answers only from 0.99.0 (read from the requirement commit,
+        # 2026-12-09), so a row on 0.0.35 moves here only beside a pi that new.
+        "command": "npx -y pi-acp@0.0.36",
         "readyTimeoutMs": _SHIM_READY_TIMEOUT_MS,
     },
 }
