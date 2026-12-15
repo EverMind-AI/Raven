@@ -167,6 +167,7 @@ conventions they are written to are `CONTRIBUTING.md` section 8.
 | `desk-reserve-css` | the chat's right inset while the anchored desk is over it |
 | `desk-page-gate` | the desk is bound to the chat, by a stylesheet rule |
 | `instance-composer-css` | a sub-agent's composer is the page's composer, one size down |
+| `composer-drop-css` | the composer's drag-over highlight follows the card's rounded shape |
 | `agents-roster-live` | what the desk's agent list is a list of, on the shipped wiring |
 | `direct-chat-media-live` | the instance composer's send carries its attachments |
 | `splash-motion-css` | the boot splash animates only `transform` and `opacity`, so it keeps moving while the bundle's long task holds the main thread |

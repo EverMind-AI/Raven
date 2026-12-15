@@ -3257,8 +3257,12 @@ body:has(> .lightbox) .sbar:not([data-over="lightbox"]) { display: none; }
 }
 .dock-in:focus-within { box-shadow: 0 0 24px var(--composer-sh); }
 /* Drag-over highlight moved up from the field: the card is the drop target
-   the reader sees. */
-.dock-in:has(.field.drop) { box-shadow: 0 0 20px var(--composer-sh), 0 0 0 1px var(--amber); }
+   the reader sees. The tint sits on the card too, so its 20px radius clips it;
+   a background on the bare `.field` paints a square inside the rounded card. */
+.dock-in:has(.field.drop) {
+  box-shadow: 0 0 20px var(--composer-sh), 0 0 0 1px var(--amber);
+  background: color-mix(in oklab, var(--amber) 6%, var(--composer-bg));
+}
 
 /* The card's height seam, at its top edge: a short pill that stays quiet until
    the pointer is on it, the restraint the pane grips show above. Laid over the
@@ -3533,7 +3537,6 @@ textarea:focus, textarea:focus-visible,
 /* Mirrored against the right edge the bubble is aligned to. */
 .turn.me > .ansfoot { flex-direction: row-reverse; margin-left: 0; margin-right: -5px; }
 .turnmeta { font-family: var(--mono); font-size: 10.5px; color: var(--faint); }
-.field.drop { border-color: var(--amber); background: color-mix(in oklab, var(--amber) 6%, var(--ink)); }
 .tool-btn {
   flex: none; color: var(--faint); padding: 5px; border-radius: 7px; line-height: 1;
   opacity: .7; transition: opacity .15s, color .15s;
