@@ -13,6 +13,7 @@ from __future__ import annotations
 import gzip
 import json
 import re
+import secrets
 from pathlib import Path
 
 import pytest
@@ -166,6 +167,7 @@ async def test_an_already_signed_in_browser_is_sent_back_to_the_app(gateway_clie
 
     auth = await client.get("/auth")
     assert auth.status == 200
+    assert auth.history[0].headers["Location"] == "/#", "a redirect must not inherit a bookmarked sign-in fragment"
     assert auth.url.path == "/", "a signed-in browser must be redirected to the app, not shown the sign-in page"
 
     # A browser without a session still gets the sign-in page.
@@ -228,6 +230,56 @@ async def test_a_nonce_signs_in_once_and_only_once(gateway_client) -> None:
 
     second = await client.post("/auth/exchange", json={"nonce": nonce})
     assert second.status == 403, "a redeemed nonce must not sign anyone in a second time"
+
+
+async def test_persistent_link_signs_in_two_browsers_without_granting_mint_access(monkeypatch) -> None:
+    from aiohttp import ClientSession, CookieJar
+
+    monkeypatch.setenv("RAVEN_SERVE_TOKEN", secrets.token_hex(32))
+    gateway = WsGateway()
+    headers = {"X-Raven-Token": gateway.session_token, "X-Raven-Persistent": "1"}
+    async with TestServer(build_app(gateway, None)) as server:
+        gateway.port = server.port
+        # Loopback IP cookies require an explicit opt-in in aiohttp.
+        async with (
+            ClientSession(cookie_jar=CookieJar(unsafe=True)) as first,
+            ClientSession(cookie_jar=CookieJar(unsafe=True)) as second,
+        ):
+            mint = server.make_url("/auth/nonce")
+            exchange = server.make_url("/auth/exchange")
+            response = await first.post(mint, headers=headers)
+            assert response.headers["Cache-Control"] == "no-store"
+            login = (await response.json())["login_token"]
+            assert login not in (gateway.session_token, gateway.session_cookie)
+            body = {"nonce": login}
+            assert (await first.post(exchange, json=body, headers={"Origin": "https://example.org"})).status == 403
+            assert (await first.post(exchange, json={"nonce": login + "x"})).status == 403
+            assert (await first.post(exchange, json=body)).status == 200
+            assert (await second.post(exchange, json=body)).status == 200
+            assert (await first.post(mint, headers={"X-Raven-Persistent": "1"})).status == 401
+            assert (await first.post(mint, headers={**headers, "X-Raven-Token": login})).status == 401
+            assert (await first.post(mint, headers={**headers, "X-Raven-Dev-Instance": "a" * 32})).status == 400
+            rpc = server.make_url("/rpc")
+            async with first.ws_connect(rpc) as left, second.ws_connect(rpc) as right:
+                await gateway.broadcast({"event": "ready"})
+                assert await left.receive_json(timeout=3) == await right.receive_json(timeout=3) == {"event": "ready"}
+
+
+async def test_persistent_link_survives_restart_until_the_key_changes(monkeypatch) -> None:
+    key = secrets.token_hex(32)
+    previous = None
+    for secret in (key, key, secrets.token_hex(32)):
+        monkeypatch.setenv("RAVEN_SERVE_TOKEN", secret)
+        gateway = WsGateway()
+        async with TestClient(TestServer(build_app(gateway, None))) as client:
+            headers = {"X-Raven-Token": secret, "X-Raven-Persistent": "1"}
+            response = await client.post("/auth/nonce", headers=headers)
+            login = (await response.json())["login_token"]
+            if previous is not None:
+                assert (login == previous) == (secret == key)
+                response = await client.post("/auth/exchange", json={"nonce": previous})
+                assert response.status == (200 if secret == key else 403)
+            previous = login
 
 
 async def test_developer_nonce_requires_the_launch_proof(gateway_client) -> None:

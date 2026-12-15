@@ -12,6 +12,31 @@ This command opens the WebUI in your browser and starts Raven in the
 background. Raven keeps running after you close the browser. To stop the
 service, run `raven web --stop`.
 
+## Sign in on multiple devices
+
+For a one-time link, run `raven web --print-url`. To reuse one link on your
+own devices, generate a random secret once with `openssl rand -hex 32`.
+Store it securely and set it as `RAVEN_SERVE_TOKEN` in the gateway's environment
+before starting Raven. Use a different secret for each deployment.
+
+On the host, with the same `RAVEN_HOME` as the running gateway, run
+
+```bash
+raven web --print-persistent-url
+```
+
+Save the full URL, including the `/auth#web.v1.` fragment. The link works
+again after a restart with the same key and address. Each browser keeps its
+cookie for up to 30 days. Reopen the link after clearing cookies or when
+they expire. For another machine, use a trusted port forward to reach the
+loopback listener and adjust the local port in the URL if necessary.
+
+!!! warning
+    Anyone who can reach the gateway with this link has access to the same
+    workspace, files and tools. Keep the link private. Rotate `RAVEN_SERVE_TOKEN`
+    and restart the gateway to revoke it. To sign out existing browsers too,
+    also set `RAVEN_SERVE_COOKIE` to a separate fresh random value before restarting.
+
 ## Trajectory view
 
 Once a session has content, a Session | Trajectory switch appears at

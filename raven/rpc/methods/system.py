@@ -531,6 +531,10 @@ async def system_upgrade(params: dict) -> dict:
         extra_env["RAVEN_SERVE_PORT_STRICT"] = "1"
         if SERVE.token:
             extra_env["RAVEN_SERVE_TOKEN"] = SERVE.token
+            # Passing a generated token to the new process must not make it
+            # look like an operator-pinned key for persistent sign-in links.
+            if os.environ.get("RAVEN_SERVE_TOKEN") != SERVE.token or os.environ.get("RAVEN_SERVE_EPHEMERAL_KEY") == "1":
+                extra_env["RAVEN_SERVE_EPHEMERAL_KEY"] = "1"
         if SERVE.cookie:
             extra_env["RAVEN_SERVE_COOKIE"] = SERVE.cookie
 

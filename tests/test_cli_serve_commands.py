@@ -254,6 +254,53 @@ async def _attach_recorded() -> str | None:
 class TestAttaching:
     """The probe, against a gateway that is really listening."""
 
+    @pytest.mark.parametrize("upgraded", [False, True])
+    async def test_persistent_link_requires_a_pinned_gateway_secret(self, home: Path, monkeypatch, upgraded) -> None:
+        monkeypatch.delenv("RAVEN_SERVE_TOKEN", raising=False)
+        if upgraded:
+            monkeypatch.setenv("RAVEN_SERVE_TOKEN", secrets.token_hex(32))
+            monkeypatch.setenv("RAVEN_SERVE_EPHEMERAL_KEY", "1")
+        server = await _live_gateway(home)
+        try:
+            port, token, _, boot = serve_commands._read_serve_state()
+            with pytest.raises(PermissionError, match="RAVEN_SERVE_TOKEN"):
+                await serve_commands._attach(port, token, boot, persistent=True)
+        finally:
+            await server.close()
+
+    async def test_only_an_explicit_request_gets_a_reusable_link(self, home: Path, monkeypatch) -> None:
+        monkeypatch.setenv("RAVEN_SERVE_TOKEN", secrets.token_hex(32))
+        server = await _live_gateway(home)
+        try:
+            port, token, _, boot = serve_commands._read_serve_state()
+            assert await serve_commands._attach(port, "not-the-secret", boot, persistent=True) is None
+            link = await serve_commands._attach(port, token, boot, persistent=True)
+            assert link.startswith(f"http://127.0.0.1:{port}/auth#")
+            assert token not in link
+            assert await serve_commands._attach(port, token, boot, persistent=True) == link
+            ordinary = await _attach_recorded()
+            assert ordinary is not None and ordinary != link
+            assert await _attach_recorded() != ordinary
+        finally:
+            await server.close()
+
+    async def test_an_older_gateway_cannot_pass_off_a_nonce_as_a_persistent_link(self, home: Path, monkeypatch) -> None:
+        from aiohttp import web
+
+        from raven.rpc.transports.ws import WsGateway
+
+        async def one_time_only(self, request):
+            return web.json_response({"nonce": self.mint_nonce()})
+
+        monkeypatch.setattr(WsGateway, "handle_mint_nonce", one_time_only)
+        server = await _live_gateway(home)
+        try:
+            port, token, _, boot = serve_commands._read_serve_state()
+            with pytest.raises(PermissionError, match="does not support"):
+                await serve_commands._attach(port, token, boot, persistent=True)
+        finally:
+            await server.close()
+
     async def test_it_returns_an_auth_url_the_gateway_will_honour(self, home: Path) -> None:
         """End to end rather than asserting the string: the nonce has to have been
         minted by that process, which is the only reason attaching authenticates
@@ -316,7 +363,8 @@ class TestAttaching:
         finally:
             await server.close()
 
-    async def test_a_dropped_verified_connection_is_reported_as_actionable(self, home: Path) -> None:
+    @pytest.mark.parametrize("mode", [{"dev_instance": "a" * 32}, {"persistent": True}])
+    async def test_a_dropped_verified_connection_is_reported_as_actionable(self, home: Path, mode) -> None:
         """The gateway answers health and then closes that connection before the
         nonce is minted. aiohttp rewrites an OSError raised there into a
         ClientOSError, so the refusal has to be a type of its own for the
@@ -346,8 +394,8 @@ class TestAttaching:
         server = TestServer(app)
         await server.start_server()
         try:
-            with pytest.raises(serve_commands._DevAttachRefusedError):
-                await serve_commands._attach(server.port, "t", "boot", dev_instance="a" * 32)
+            with pytest.raises(serve_commands._AttachRefusedError):
+                await serve_commands._attach(server.port, "t", "boot", **mode)
         finally:
             await server.close()
 
@@ -1265,6 +1313,55 @@ class TestThePrintUrlMode:
             "supervise": False,
             "print_url": True,
         }
+
+
+class TestPersistentUrl:
+    @staticmethod
+    def invoke(*args):
+        from typer.testing import CliRunner
+
+        app = typer.Typer()
+        serve_commands.register(app)
+        return CliRunner(mix_stderr=False).invoke(app, ["web", "--print-persistent-url", *args])
+
+    def test_prints_only_the_link_from_the_running_gateway(self, monkeypatch, opened) -> None:
+        monkeypatch.setattr(serve_commands, "_read_serve_state", lambda: (18792, "key", 123, "boot"))
+
+        async def attach(port, token, boot_id, *, persistent):
+            assert (port, token, boot_id, persistent) == (18792, "key", "boot", True)
+            return "http://127.0.0.1:18792/auth#example"
+
+        monkeypatch.setattr(serve_commands, "_attach", attach)
+        result = self.invoke()
+        assert result.exit_code == 0
+        assert result.stdout == "http://127.0.0.1:18792/auth#example\n"
+        assert opened == []
+
+    @pytest.mark.parametrize("other", ["--print-url", "--stop", "--foreground", "--supervise"])
+    def test_refuses_to_combine_modes(self, other, monkeypatch) -> None:
+        monkeypatch.setattr(serve_commands, "_web", lambda *a, **kw: pytest.fail("unexpected launch"))
+        result = self.invoke(other)
+        assert result.exit_code == 2
+        assert result.stdout == ""
+
+    def test_gateway_refusal_goes_to_stderr_only(self, monkeypatch) -> None:
+        monkeypatch.setattr(serve_commands, "_read_serve_state", lambda: (18792, "key", 123, "boot"))
+
+        async def refused(*args, **kwargs):
+            raise PermissionError("missing RAVEN_SERVE_TOKEN")
+
+        monkeypatch.setattr(serve_commands, "_attach", refused)
+        result = self.invoke()
+        assert result.exit_code == 1
+        assert "RAVEN_SERVE_TOKEN" in result.stderr
+        assert result.stdout == ""
+
+    def test_no_running_gateway_does_not_start_one(self, home, supervised) -> None:
+        result = self.invoke()
+        assert result.exit_code == 1
+        assert "running" in result.stderr
+        assert result.stdout == ""
+        assert supervised == []
 
 
 class TestTheSignInLink:

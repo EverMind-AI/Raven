@@ -1,10 +1,9 @@
 """aiohttp WebSocket + static transport for `raven serve`.
 
-Browser auth bootstrap (Jupyter-style): the launcher mints a one-time nonce
-and opens ``http://127.0.0.1:<port>/auth#<nonce>``. The fragment never enters
-the HTTP request line or server logs; the auth page POSTs it to
-``/auth/exchange`` which burns the nonce and sets an HttpOnly SameSite=Strict
-session cookie. The ``/rpc`` WebSocket upgrade and any future ``/files/*``
+The launcher puts a one-time nonce or an explicitly requested persistent
+login token in the fragment of ``/auth#...``. The fragment stays out of
+the request line and access logs. The page POSTs it to ``/auth/exchange``
+for an HttpOnly SameSite=Strict session cookie. The ``/rpc`` WebSocket upgrade and ``/files/*``
 endpoints require that cookie (or an ``X-Raven-Token`` header for local
 tooling), plus an Origin check when a browser sends one.
 
@@ -45,11 +44,7 @@ def dev_proof_key(token: str) -> bytes:
     return hmac.digest(token.encode(), b"raven-web-dev-proof", "sha256")
 
 
-# The page shows whatever the exchange answered, so the gateway is what says
-# why a sign-in was refused; the two refusals below need different remedies.
-# ``nonce or cookie`` covers the refresh that lands on /auth after the one-time
-# link already signed the tab in and cleared its hash: the nonce is spent on
-# the exchange, so the page would sit on its own text forever with no way out.
+# The page displays the gateway's refusal so the remedy matches the failure.
 _AUTH_PAGE = """<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>Raven</title></head>
 <body style="font-family:system-ui;display:grid;place-items:center;height:100vh;margin:0">
@@ -85,6 +80,8 @@ _REFUSED_ADDRESS = (
     "Open the sign-in link at one of those addresses; reaching this machine through a port forward is fine."
 )
 _SPENT_LINK = "This sign-in link was already used or has expired. Run raven web for a new one."
+_PERSISTENT_PREFIX = "web.v1."
+_INVALID_LINK = "This persistent sign-in link is invalid. Run raven web --print-persistent-url on the host."
 
 _COOKIE_BASE = "raven_session"
 
@@ -154,8 +151,15 @@ class WsGateway:
         # `system.upgrade` relaunch, which must keep an open browser signed in.
         import os
 
-        self.session_token = os.environ.get("RAVEN_SERVE_TOKEN") or secrets.token_hex(32)
+        configured = os.environ.get("RAVEN_SERVE_TOKEN")
+        self.session_token = configured or secrets.token_hex(32)
         self.session_cookie = os.environ.get("RAVEN_SERVE_COOKIE") or secrets.token_urlsafe(32)
+        # A bookmarked URL must survive a restart without giving its holder
+        # the shared secret that authorizes X-Raven-Token requests.
+        self._login_token: str | None = None
+        if configured and os.environ.get("RAVEN_SERVE_EPHEMERAL_KEY") != "1":
+            digest = hmac.digest(configured.encode(), b"raven-web-login-v1", "sha256")
+            self._login_token = _PERSISTENT_PREFIX + digest.hex()
         # Names this generation, not this credential. serve.json carries it
         # beside the token and /health reports it, so a launch probe can tell
         # the process that wrote a record from a later one the OS handed the
@@ -320,13 +324,11 @@ class WsGateway:
         return response
 
     async def handle_auth_page(self, request: web.Request) -> web.Response:
-        # An already-signed-in browser landing here has no hash to redeem: the
-        # nonce was one-time and the tab cleared it after the exchange, so the
-        # page could only sit on its refusal text forever. The app page at "/"
-        # is the same origin the tab came from, so send it back and let the
-        # cookie carry it in; a browser without a session keeps the page below.
+        # On a second visit the redirect skips the auth page's hash cleanup.
+        # An explicit empty fragment keeps the browser from forwarding the
+        # bookmarked credential to the app page.
         if self._authorized(request):
-            raise web.HTTPFound("/")
+            return web.Response(status=302, headers={"Location": "/#", "Cache-Control": "no-store"})
         return web.Response(text=_AUTH_PAGE, content_type="text/html")
 
     async def handle_auth_exchange(self, request: web.Request) -> web.Response:
@@ -339,14 +341,22 @@ class WsGateway:
         nonce = body.get("nonce") if isinstance(body, dict) else None
         token = body.get("token") if isinstance(body, dict) else None
         # A client already holding the shared secret may trade it for the
-        # cookie directly (local tooling / e2e); browsers go through the nonce.
-        token_ok = isinstance(token, str) and secrets.compare_digest(token, self.session_token)
-        nonce_ok = isinstance(nonce, str) and self.burn_nonce(
-            nonce, dev_proof=request.headers.get("X-Raven-Dev-Exchange", "")
-        )
-        if not (nonce_ok or token_ok):
-            raise web.HTTPForbidden(reason="invalid or used nonce", text=_SPENT_LINK)
-        resp = web.json_response({"ok": True})
+        # cookie directly (local tooling / e2e). Browsers post the fragment
+        # in the existing "nonce" field for both kinds of link.
+        token_ok = isinstance(token, str) and token.isascii() and secrets.compare_digest(token, self.session_token)
+        if isinstance(nonce, str) and nonce.startswith(_PERSISTENT_PREFIX):
+            link_ok = (
+                self._login_token is not None and nonce.isascii() and secrets.compare_digest(nonce, self._login_token)
+            )
+            refusal = _INVALID_LINK
+        else:
+            link_ok = isinstance(nonce, str) and self.burn_nonce(
+                nonce, dev_proof=request.headers.get("X-Raven-Dev-Exchange", "")
+            )
+            refusal = _SPENT_LINK
+        if not (link_ok or token_ok):
+            raise web.HTTPForbidden(reason="invalid sign-in credential", text=refusal)
+        resp = web.json_response({"ok": True}, headers={"Cache-Control": "no-store"})
         resp.set_cookie(
             self._cookie_name(request),
             self.session_cookie,
@@ -358,7 +368,7 @@ class WsGateway:
         return resp
 
     async def handle_mint_nonce(self, request: web.Request) -> web.Response:
-        """Trade the shared secret for a fresh one-time nonce.
+        """Issue a one-time nonce by default or a persistent link on request.
 
         Lets a relauncher (a second `raven serve --open` against an
         already-running gateway, or a desktop wrapper) bootstrap a new browser
@@ -371,7 +381,15 @@ class WsGateway:
         dev_instance = request.headers.get("X-Raven-Dev-Instance")
         if dev_instance is not None and not _DEV_ID.fullmatch(dev_instance):
             raise web.HTTPBadRequest(reason="invalid developer server identity")
-        return web.json_response({"nonce": self.mint_nonce(dev_instance=dev_instance)})
+        if request.headers.get("X-Raven-Persistent") == "1":
+            if dev_instance is not None:
+                raise web.HTTPBadRequest(reason="developer links must be single-use")
+            if self._login_token is None:
+                raise web.HTTPConflict(reason="persistent links require RAVEN_SERVE_TOKEN")
+            payload = {"login_token": self._login_token}
+        else:
+            payload = {"nonce": self.mint_nonce(dev_instance=dev_instance)}
+        return web.json_response(payload, headers={"Cache-Control": "no-store"})
 
     async def handle_file(self, request: web.Request) -> web.StreamResponse:
         """Serve one local file for the page's viewer.

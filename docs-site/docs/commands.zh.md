@@ -6,6 +6,8 @@
 | --- | --- |
 | `raven` 或 `raven tui` | 启动终端界面 |
 | `raven web` | 打开 WebUI，并让 Raven 在后台运行 |
+| `raven web --print-url` | 输出一次性登录链接，不打开浏览器 |
+| `raven web --print-persistent-url` | 从已配置固定 `RAVEN_SERVE_TOKEN` 的运行中网关获取[多设备登录链接](webui.md#sign-in-on-multiple-devices) |
 | `raven web --stop` | 停止 WebUI 后台服务 |
 | `raven agent -m "..."` | 从命令行执行单次任务 |
 | `raven onboard` | 配置模型服务商、沙箱、消息渠道、记忆、网络工具凭据、子 Agent 和数据导入 |
