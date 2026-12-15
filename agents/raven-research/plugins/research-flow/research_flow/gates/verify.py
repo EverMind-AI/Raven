@@ -238,19 +238,58 @@ _EVIDENCE_ROUND_PROMPT = (
 # and on the report the write step asked for: that one follows a draft set aside, and
 # shipped "the first draft had these errors" on 2 of 51 reports. With no review yet,
 # only the draft phrases are read there - "the previous version" names a product's
-# last release as often. A marker the task itself uses is the subject's word - a
-# report on peer review or code review - not talk about this one, and a web address
-# is no sentence at all, so neither trips the check.
-_DRAFT_TALK_EN = (
-    "earlier draft",
-    "previous draft",
-    "original draft",
-    "first draft",
-    "draft above",
+# last release as often. When the task is about peer review, code review or reviewers,
+# the review words are the subject's vocabulary, so a line using them as subject talk is
+# exempt; a line that also points at this answer's review is not, and a web address is
+# no sentence at all, so neither trips the check.
+_DRAFT_TALK_EN = tuple(
+    re.compile(rf"\b{marker}\b")
+    for marker in ("earlier drafts?", "previous drafts?", "original drafts?", "first drafts?", "draft above")
 )
-_REVIEW_TALK_EN = ("reviewer", "the review") + _DRAFT_TALK_EN
-_REVIEW_TALK_MARKERS = _REVIEW_TALK_EN + zh_lexicon.REVIEW_TALK_MARKERS
-_DRAFT_TALK_MARKERS = _DRAFT_TALK_EN + zh_lexicon.DRAFT_TALK_MARKERS
+_REVIEW_TALK_EN = (re.compile(r"\breviewers?\b"), re.compile(r"\bthe reviews?\b"))
+_REVIEW_TASK_RE = re.compile(r"\b(?:(?:peer|code)[ -]review(?:s|ers?|ing|ed)?|reviewers?)\b")
+# The subject's review vocabulary and a leak about this answer use the same words.
+# On a task about peer or code review, a review word is subject talk unless the
+# line points at this answer: a numbered reviewer or a possessive objection or
+# comment ("Reviewer 2", "the reviewer's objection", "the reviewer's comment"),
+# a named reviewer outside a heading ("Reviewer Smith rejected the claim"), or
+# an action on the answer's own artifacts or an "our/this" reference
+# ("the reviewer rejected the latency claim", "the reviewer questioned our
+# conclusions"). A title-case subject heading ("Reviewer Feedback") stays subject
+# talk. Generic nouns ("conclusions", "submissions") and a third-party owner
+# ("of the study") stay subject talk unless the line has an "our/this" reference
+# ("the reviewer rejected our claim about the study").
+_NUMBERED_REVIEWER_RE = re.compile(r"\b[Rr]eviewers?\s+(?:#\s*)?\d+\b")
+_NAMED_REVIEWER_RE = re.compile(r"\b[Rr]eviewer\s+(?:#\s*)?[A-Z][A-Za-z.'-]*\b")
+_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s")
+_THIS_ANSWER_RE = re.compile(
+    r"\b(?:our|this)\s+(?:answer|report|draft|revision|response|write-?up|analysis|"
+    r"summary|method(?:ology)?|approach|experiment|baseline|estimate|claim|table|"
+    r"wording|citation|results?|conclusions?|findings?|statements?|sections?|"
+    r"paragraphs?|sentences?|lines?|figures?|numbers?)\b"
+)
+_ANSWER_OBJECT_RE = re.compile(
+    r"\b(?:claims?|methods?|methodology|explanations?|experiments?|baselines?|"
+    r"wording|estimates?|tables?|citations?|drafts?|reports?|answers?)\b"
+)
+_SUBJECT_SOURCE_RE = re.compile(
+    r"\b(?:studies|study|papers?|articles?|manuscripts?|submissions?|authors?|"
+    r"journals?|venues?|participants?|respondents?|samples?|cohorts?|trials?)\b"
+)
+_REVIEW_ACTIONS_RE = re.compile(
+    r"\breview(?:er)?s?'?s?\s+(?:(?:first|main|only)\s+)?"
+    r"(?:(?:#\s*)?\d+\s+|[a-z][a-z.'-]*\s+)?"
+    r"(?:object(?:ed|ion|ions)|reject(?:ed|ion|ions)|flag(?:ged)|question(?:ed)|"
+    r"critici[sz]ed|complain(?:ed)|comment(?:ed|s)?|ask(?:ed|s)?|request(?:ed|s)?|"
+    r"suggest(?:ed|s)?|demand(?:ed|s)?|rais(?:ed|es?)|point(?:ed|s)? out|"
+    r"not(?:ed|es?)|mention(?:ed|s)?|observ(?:ed|es?)|stat(?:ed|es?)|"
+    r"argu(?:ed|es?)|cit(?:ed|es)|(?:said|says)|(?:wrote|writes)|"
+    r"pushed back|took issue)\b"
+)
+_REVIEW_OWNER_RE = re.compile(
+    r"\bthe review(?:er)?s?(?:'s|s')\s+(?:(?:first|main|only)\s+)?"
+    r"(?:objections?|critiques?|criticisms?|comments?|requests?|concerns?)\b"
+)
 _REVIEW_TALK_MAX_LINES = 8
 _ADDRESS_RE = re.compile(r"(?:https?://|www\.)\S+")
 _REVIEW_TALK_PROMPT = (
@@ -263,15 +302,44 @@ _REVIEW_TALK_PROMPT = (
 )
 
 
+def _points_at_this_review(low: str, line: str) -> bool:
+    """True when a review word on a review-topic task names this answer's own review.
+
+    A numbered reviewer, a named reviewer outside a heading, or a possessive
+    objection or comment is a cue by itself, so a title-case subject heading
+    ("Reviewer Feedback") stays subject talk. An action is a cue when its object
+    is one of the answer's own artifacts or an ``our``/``this`` reference; a
+    third-party source clears the bare object but not an ``our``/``this``
+    reference.
+    """
+    if _REVIEW_OWNER_RE.search(low) or _NUMBERED_REVIEWER_RE.search(line):
+        return True
+    if _NAMED_REVIEWER_RE.search(line) and not _HEADING_RE.match(line):
+        return True
+    if not _REVIEW_ACTIONS_RE.search(low):
+        return False
+    if _THIS_ANSWER_RE.search(low):
+        return True
+    return bool(_ANSWER_OBJECT_RE.search(low) and not _SUBJECT_SOURCE_RE.search(low))
+
+
 def review_talk_lines(text: str, task: str = "", *, drafts_only: bool = False) -> list[str]:
     """The lines of an answer that speak about the review, or only an earlier draft, rather than to the reader."""
     asked = task.lower()
-    pool = _DRAFT_TALK_MARKERS if drafts_only else _REVIEW_TALK_MARKERS
+    topic_task = not drafts_only and bool(_REVIEW_TASK_RE.search(asked))
+    draft_patterns = [pattern for pattern in _DRAFT_TALK_EN if not pattern.search(asked)]
+    review_patterns = () if drafts_only else _REVIEW_TALK_EN
+    pool = zh_lexicon.DRAFT_TALK_MARKERS if drafts_only else zh_lexicon.REVIEW_TALK_MARKERS
     markers = [marker for marker in pool if marker not in asked]
+    lines = text.splitlines()
+    lows = [_ADDRESS_RE.sub(" ", line.lower()) for line in lines]
+    cleaned = [_ADDRESS_RE.sub(" ", line) for line in lines]
     hits = []
-    for line in text.splitlines():
-        low = _ADDRESS_RE.sub(" ", line.lower())
-        if any(marker in low for marker in markers):
+    for index, line in enumerate(lines):
+        low = lows[index]
+        exempt = topic_task and not _points_at_this_review(low, cleaned[index])
+        line_patterns = draft_patterns if exempt else list(draft_patterns) + list(review_patterns)
+        if any(pattern.search(low) for pattern in line_patterns) or any(marker in low for marker in markers):
             hits.append(line.strip()[:240])
     return hits[:_REVIEW_TALK_MAX_LINES]
 
@@ -449,14 +517,15 @@ class DraftReviewerGate(Gate):
             {"revisions": 0, "reviews": 0, "fail_open": 0, "passes": 0, "rejects": 0},
         )
         written = bool((ctx.metadata.get("write_phase") or {}).get("asked"))
-        if (state["revisions"] or written) and not state.get("review_talk_bounces"):
-            talk = review_talk_lines(draft, task_for(ctx), drafts_only=not state["revisions"])
+        revision = state["revisions"]
+        if (revision or written) and state.get("review_talk_bounced_revision") != revision:
+            talk = review_talk_lines(draft, task_for(ctx), drafts_only=not revision)
             if talk:
-                state["review_talk_bounces"] = 1
+                state["review_talk_bounced_revision"] = revision
                 self._record(state, "review_talk", draft=draft, reviewed=False)
                 logger.warning(
                     "verify-gate: %s talks about the review or a draft in %d line(s); asking for a clean copy",
-                    "revision" if state["revisions"] else "written report",
+                    "revision" if revision else "written report",
                     len(talk),
                 )
                 passages = "\n".join(f"- {line}" for line in talk)

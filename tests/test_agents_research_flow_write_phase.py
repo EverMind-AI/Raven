@@ -71,7 +71,7 @@ def test_a_researched_draft_is_set_aside_and_the_report_asked_for_without_tools(
     gate, meta = WritePhaseGate(BRIEF), {}
     _, decision = _step(gate, meta, _Response(DRAFT))
     assert decision.rollback
-    assert decision.rollback_inject == [{"role": "user", "content": BRIEF, "_recovery_synthetic": True}]
+    assert decision.rollback_inject[-1] == {"role": "user", "content": BRIEF, "_recovery_synthetic": True}
 
     before, after = _step(gate, meta, _Response(DRAFT + " Rewritten."))
     assert before.modified_tools == []
@@ -86,6 +86,19 @@ def test_once_a_turn_a_later_draft_ships_as_written():
     # A revision after a rejection, the tools back on offer.
     before, after = _step(gate, meta, _Response(DRAFT))
     assert before.modified_tools is None and not after.rollback
+
+
+def test_a_tool_call_does_not_end_the_write_step():
+    gate, meta = WritePhaseGate(BRIEF), {}
+    _step(gate, meta, _Response(DRAFT))
+
+    before, after = _step(gate, meta, _Response("Calling a tool.", has_tool_calls=True))
+    assert before.modified_tools == [] and not after.rollback
+    assert "written_chars" not in meta["write_phase"]
+
+    before, after = _step(gate, meta, _Response(DRAFT))
+    assert before.modified_tools == [] and not after.rollback
+    assert meta["write_phase"]["written_chars"] == len(DRAFT)
 
 
 @pytest.mark.parametrize(
@@ -236,7 +249,10 @@ async def test_the_loop_writes_the_report_with_no_tools_and_keeps_it_not_the_bri
     assert provider.calls[1]["tools"], "research offered tools"
     write = provider.calls[2]
     assert write["tools"] == [] and write["messages"][-1]["content"] == BRIEF
+    separator = write["messages"][-2]
+    assert (separator["role"], separator["content"]) == ("assistant", "(empty)")
+    assert write["messages"][-3]["role"] == "tool"
     assert not any(m.get("content") == "first draft" for m in write["messages"]), "the draft was set aside"
     kept = loop.sessions.get_or_create("cli:c").messages
-    assert not any(m.get("content") == BRIEF for m in kept)
+    assert not any(m.get("content") in (BRIEF, "(empty)") for m in kept)
     assert [m.get("content") for m in kept if m.get("role") == "assistant"][-1] == "the report"

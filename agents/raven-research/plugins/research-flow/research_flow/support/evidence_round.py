@@ -42,6 +42,7 @@ class EvidenceRound:
     opened: int = 0
     deep_searches: int = 0
     spin_passes: int = 0
+    fetch_pending: bool = False
 
     @property
     def active(self) -> bool:
@@ -51,6 +52,7 @@ class EvidenceRound:
         """Grant one round's worth of deeper searches."""
         self.opened += 1
         self.remaining = self.searches
+        self.fetch_pending = False
 
     def consume(self) -> None:
         """Spend one deep search. Called only when a request is actually issued.
@@ -58,10 +60,13 @@ class EvidenceRound:
         Kept separate from reading ``depth`` because the depth participates in the
         repeat-search cache key: a round has to be able to ask what the key would
         be without paying for a call that then turns out to be a cache replay.
+        The last search leaves one iteration to fetch from its results if the
+        budget gate would otherwise withdraw both web tools.
         """
         if self.remaining > 0:
             self.remaining -= 1
             self.deep_searches += 1
+            self.fetch_pending = self.remaining == 0
 
     def note_spin_pass(self) -> None:
         self.spin_passes += 1
@@ -69,6 +74,7 @@ class EvidenceRound:
     def reset(self) -> None:
         """Close any open round at a turn boundary; keep the counters."""
         self.remaining = 0
+        self.fetch_pending = False
 
     def snapshot(self) -> dict[str, int]:
         return {

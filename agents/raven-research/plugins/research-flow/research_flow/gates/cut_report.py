@@ -2,9 +2,10 @@
 
 A reply that ends on ``finish_reason=length`` stops mid-way, and the loop takes it as
 the answer like any other: one run shipped a report cut in its third section, with no
-list of sources. This gate sets such a reply aside and asks for it again, whole and
-shorter than the cut one, with the tools withdrawn, at most ``max_asks`` times a turn;
-past that, the cut reply ships and the turn's state says so.
+list of sources. This gate sets such a reply aside and asks for a complete rewrite
+with a shorter target subject to a minimum length, and with the tools withdrawn.
+It retries up to ``max_asks`` times per turn. If the limit is reached, the cut reply
+ships and the turn's state records it.
 
 It sits after the write step, whose own draft is set aside whether cut or not, and
 before the reviewer, which should not spend a review on a reply that stops mid-way.
@@ -24,6 +25,7 @@ logger = logging.getLogger(__name__)
 _STATE = "cut_report"
 # The rewrite is asked to come in this far under the cut length.
 _SHORTER = 0.75
+_MIN_REWRITE_CHARS = 500
 _ASK = (
     "Your last reply was cut off at the output limit after about {chars} characters, so "
     "it stopped mid-way and the reader would get no ending and no sources. Write the whole "
@@ -79,11 +81,14 @@ class CutReportGate(Gate):
             state["asks"],
             self._max_asks,
         )
-        ask = _ASK.format(chars=len(reply), target=int(len(reply) * _SHORTER))
+        ask = _ASK.format(chars=len(reply), target=max(_MIN_REWRITE_CHARS, int(len(reply) * _SHORTER)))
         return HookDecision(
             rollback=True,
             # Synthetic: the persisted turn keeps the rewrite, not the ask.
-            rollback_inject=[{"role": "user", "content": ask, "_recovery_synthetic": True}],
+            rollback_inject=[
+                {"role": "assistant", "content": "(empty)", "_recovery_synthetic": True},
+                {"role": "user", "content": ask, "_recovery_synthetic": True},
+            ],
             notes=["cut_report: cut reply set aside, asked again shorter"],
         )
 

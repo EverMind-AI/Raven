@@ -1498,11 +1498,11 @@ _THIN_PAGE_CHARS = 400
 # is often months after submission (2602.20722 read as 24 Aug 2026), and the model took it
 # as the publication date. An arXiv ID's first four digits are the first version's year
 # and month, so the date is read from the ID instead.
-_PAGE_TIME_RE = re.compile(r"^Published Time:[ \t]*(.+)$", re.M)
+_PAGE_TIME_RE = re.compile(r"^Published Time:[ \t]*(.+)$", re.M | re.I)
 _PAGE_TIME_LABEL = "Page timestamp (when the page was crawled or rendered, not when the work was published): "
 _ARXIV_ID_RE = re.compile(
     r"^https?://(?:www\.)?(?:arxiv\.org|alphaxiv\.org|huggingface\.co/papers)/"
-    r"(?:(?:abs|pdf|html|overview)/)?(\d{2})(0[1-9]|1[0-2])\.\d{4,5}",
+    r"(?:(?:abs|pdf|html|overview)/)?(\d{2})(0[1-9]|1[0-2])\.\d{4,5}(?!\d)",
     re.I,
 )
 
@@ -1513,9 +1513,39 @@ def first_version(url: str) -> str | None:
     return f"20{m.group(1)}-{m.group(2)}" if m else None
 
 
-def _dated(url: str, text: str) -> tuple[str, dict[str, str]]:
-    """``text`` with the reader's page time named for what it is, and the arXiv month as a result field."""
-    text = _PAGE_TIME_RE.sub(lambda m: _PAGE_TIME_LABEL + m.group(1), text)
+#: A Jina response without the reader's ``Markdown Content:`` marker is an error page
+#: or another envelope. Its header is the leading block of known fields, or an explicit
+#: YAML head; a body line below that block is left alone, because a short response's
+#: own ``Published Time:`` line is not a header.
+_JINA_HEADER_FIELD_RE = re.compile(r"^(?:Title|URL Source|Published Time|Description|Keywords|Author):", re.I)
+
+
+def _jina_header_body(text: str) -> tuple[str, str]:
+    """Split a marker-less Jina response into its header block and the rest."""
+    lines = text.splitlines(keepends=True)
+    if lines and lines[0].strip() == "---":
+        for index in range(1, len(lines)):
+            if lines[index].strip() in ("---", "..."):
+                end = index + 1
+                return "".join(lines[:end]), "".join(lines[end:])
+        return "", text
+    end = 0
+    for index, line in enumerate(lines):
+        if not line.strip():
+            continue
+        if not _JINA_HEADER_FIELD_RE.match(line):
+            break
+        end = index + 1
+    return "".join(lines[:end]), "".join(lines[end:])
+
+
+def _dated(url: str, text: str, *, jina: bool) -> tuple[str, dict[str, str]]:
+    """Label the Jina header's page time and report the arXiv month."""
+    if jina:
+        header, separator, body = text.partition("\nMarkdown Content:")
+        if not separator:
+            header, body = _jina_header_body(text)
+        text = _PAGE_TIME_RE.sub(lambda m: _PAGE_TIME_LABEL + m.group(1), header) + separator + body
     month = first_version(url)
     return text, ({"first_version": month} if month else {})
 
@@ -2031,7 +2061,7 @@ class WebFetchTool(Tool):
         encoding_lost = _encoding_lost(text)
         source_chars = len(text)
         self._record_source(url, text, self.spec.extractor)
-        text, dated = _dated(url, text)
+        text, dated = _dated(url, text, jina=self.provider == "jina")
 
         recovery: dict[str, Any] = {}
         target_status, blocked = self._target_verdict(text)
