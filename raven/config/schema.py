@@ -1481,9 +1481,11 @@ class MCPOAuthConfig(Base):
     nobody is listening on."""
 
 
-# Where an MCP server came from: the host's own configuration, a portable
-# Agent Plugins package, or a definition a playbook carries with it.
-_SOURCES = Literal["host", "package", "playbook"]
+# Where an MCP server came from: the host's own configuration, a PlugHub
+# catalog install, a portable Agent Plugins package, a definition a playbook
+# carries with it, or a stanza an ACP client sent for one session (non-host
+# sources never expand host env).
+_SOURCES = Literal["host", "catalog", "package", "playbook", "acp"]
 
 
 class MCPServerConfig(Base):
@@ -1509,14 +1511,20 @@ class MCPServerConfig(Base):
     # that fails may just be waiting for a human.
     auth: Literal["none", "apikey", "oauth"] = "none"
     oauth: MCPOAuthConfig = Field(default_factory=MCPOAuthConfig)
-    # Who configured the server: the host's own configuration, a portable
-    # Agent Plugins package, or a definition a playbook carries with it. The
-    # registry probe reads a host server's project .npmrc (it runs in the
-    # server's cwd) but stays out of a package root and out of a directory a
-    # playbook definition names. Raven composes this marker; it is not a
-    # user-facing knob, and hand-writing a non-host value only turns the
-    # probe-cwd behaviour off for that server.
+    # Who configured the server: the host's own configuration, a PlugHub
+    # catalog install, a portable Agent Plugins package, a definition a
+    # playbook carries with it, or a stanza an ACP client sent for one session
+    # (non-host sources never expand host env). The registry probe reads a host
+    # server's project .npmrc (it runs in the server's cwd) but stays out of a
+    # package root and out of a directory a playbook definition names. Raven
+    # composes this marker; it is not a user-facing knob, and hand-writing a
+    # non-host value turns off both the probe-cwd behaviour and host ``${VAR}``
+    # expansion for that server.
     source: _SOURCES = "host"
+    # Set on a config exported to a CLI child: host-sourced env is already
+    # expanded, carried values remain literal, and the child must not expand
+    # placeholders again.
+    env_expanded: bool = Field(default=False, exclude=True)
 
     @model_validator(mode="before")
     @classmethod

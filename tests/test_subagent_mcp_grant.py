@@ -521,8 +521,9 @@ def test_a_bridged_receiver_gets_a_server_whose_env_holds_a_secret() -> None:
 
 
 def test_the_cli_child_still_pays_for_both_gates() -> None:
-    # for_child_config dumps env and headers verbatim into a file the child
-    # reads, so on that path the gates are still what they always were.
+    # for_child_config writes env and headers into a file the child reads
+    # (host-sourced env already expanded), so the gates are still what they
+    # always were.
     oauth = MCPServerConfig(type="streamableHttp", url="https://mcp.example.test", auth="oauth")
     secret = MCPServerConfig(command="/usr/local/bin/pg-mcp", env={"PGPASSWORD": "hunter2"})
     source = _Source(
@@ -615,6 +616,24 @@ def test_a_marked_playbook_definition_still_folds_onto_an_equal_host_server() ->
 
     manager = SimpleNamespace(status=lambda: [{"name": "pg", "state": "connected"}])
     host_cfg = MCPServerConfig(command="pg-mcp", env={"PGPASSWORD": "same"})
+    carried = host_cfg.model_copy(update={"source": "playbook"})
+    source = LiveMcpSource(
+        lambda: {"pg": host_cfg}, lambda: manager, ToolRegistry(), frozenset, run_servers=run_mcp_servers
+    )
+
+    with run_mcp_scope({"pg": carried}, scope="playbooks/portable"):
+        view = source.server("pg")
+
+    assert view.state == "connected"
+    assert view.scope is None
+
+
+def test_a_playbook_definition_still_folds_onto_an_equal_catalog_host_server() -> None:
+    """A PlugHub-installed host server is still the host's own definition."""
+    from raven.agent.subagent.dag_mcp_scope import run_mcp_scope, run_mcp_servers
+
+    manager = SimpleNamespace(status=lambda: [{"name": "pg", "state": "connected"}])
+    host_cfg = MCPServerConfig(command="pg-mcp", env={"PGPASSWORD": "same"}, source="catalog")
     carried = host_cfg.model_copy(update={"source": "playbook"})
     source = LiveMcpSource(
         lambda: {"pg": host_cfg}, lambda: manager, ToolRegistry(), frozenset, run_servers=run_mcp_servers

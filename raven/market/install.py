@@ -91,6 +91,7 @@ def _build_mcp_config(contrib: dict, form: dict) -> dict:
     from raven.security.urls import HubTrustError
 
     cfg: dict[str, Any] = dict(contrib.get("connection") or {})
+    cfg["source"] = "catalog"
     cfg["auth"] = ((contrib.get("auth") or {}).get("mode")) or "none"
     endpoints = (contrib.get("auth") or {}).get("endpoints")
     if cfg["auth"] == "oauth" and isinstance(endpoints, dict):

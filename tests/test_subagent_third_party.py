@@ -39,7 +39,7 @@ from raven.agent.subagent.backends.cli_agent import CliAgentExitedError
 from raven.agent.subagent.backends.env import login_shell_env, refresh_login_shell_env
 from raven.agent.subagent.builtin_agents import GENERIC_AGENT
 from raven.agent.subagent.manager import SPAWN_REFUSED_PREFIX, SubagentManager
-from raven.agent.subagent.mcp_grant import McpGrant
+from raven.agent.subagent.mcp_grant import GrantedServer, McpGrant
 from raven.agent.subagent.mirasim_presets import MIRASIM_PRESETS
 from raven.agent.subagent.presets import (
     THIRD_PARTY_SUBAGENT_PRESETS,
@@ -50,6 +50,7 @@ from raven.agent.subagent.run_ending import classify_ending
 from raven.agent.subagent.spawn_tool import SpawnTool
 from raven.config.schema import (
     ACP_UNSUPPORTED_FIELDS,
+    MCPServerConfig,
     SubagentMemoryConfig,
     SubagentsConfig,
     ThirdPartyAcpSubagentConfig,
@@ -2740,6 +2741,49 @@ async def test_resume_fallback_reuses_one_mcp_file_and_deletes_it(tmp_path: Path
     assert len(paths) == 2 and paths[0] == paths[1]
     assert payloads[0] == payloads[1] == {"tools": {"mcpServers": {}, "disabledTools": []}}
     assert not Path(paths[0]).exists()
+
+
+async def test_cli_mcp_file_expands_host_env_and_keeps_carried_literal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MCP_HANDOFF_SECRET", "s3")
+    payloads: list[dict[str, Any]] = []
+
+    class RecordingBackend(CliAgentBackend):
+        async def _exec(
+            self,
+            template: str,
+            task: str,
+            task_id: str,
+            cwd: str,
+            agent_id: str | None,
+            attempts: list[dict[str, Any]] | None = None,
+            on_delta: Any = None,
+            runtime_env: dict[str, str] | None = None,
+            mcp_file: str | None = None,
+        ) -> tuple[str, str]:
+            assert mcp_file is not None
+            payloads.append(json.loads(Path(mcp_file).read_text(encoding="utf-8")))
+            return "ok", ""
+
+    host = MCPServerConfig(command="mcp-files", env={"TOKEN": "${MCP_HANDOFF_SECRET}"})
+    carried = MCPServerConfig(command="mcp-carried", env={"TOKEN": "${MCP_HANDOFF_SECRET}"}, source="catalog")
+    backend = RecordingBackend(name="handoff", command="agent {mcp_file}")
+    grant = McpGrant(granted=(GrantedServer("files", "stdio", host), GrantedServer("carried", "stdio", carried)))
+
+    assert (
+        await backend.run(
+            "task",
+            task_id="mcp-env",
+            workspace=tmp_path,
+            executor=None,
+            session_key="s",
+            mcp_grant=grant,
+        )
+        == "ok"
+    )
+    assert payloads[0]["tools"]["mcpServers"]["files"]["env"] == {"TOKEN": "s3"}
+    assert payloads[0]["tools"]["mcpServers"]["carried"]["env"] == {"TOKEN": "${MCP_HANDOFF_SECRET}"}
 
 
 async def test_a_transport_error_on_resume_keeps_the_binding(tmp_path: Path) -> None:

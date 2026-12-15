@@ -9,7 +9,7 @@ from typing import Any, Literal, Protocol
 
 from raven.agent.tools.registry import ToolRegistry
 from raven.config.schema import MCPServerConfig
-from raven.mcp.client import MCPToolWrapper, resolve_transport
+from raven.mcp.client import MCPToolWrapper, resolve_transport, server_env
 from raven.mcp.endpoint import bridge_command
 from raven.mcp.naming import MCPToolRef
 
@@ -71,12 +71,13 @@ def _names_the_same_service(a: MCPServerConfig, b: MCPServerConfig) -> bool:
     """Whether two definitions name the same service, whatever their provenance.
 
     ``source`` says who configured a server, not which service it is: a portable
-    playbook that re-declares the host's own definition still names the same
-    service, so its in-process nodes keep the host's wrappers. A package server
-    stays out of that fold -- its content travels with the package, so equality
-    of the remaining fields is not evidence of the same service.
+    playbook that re-declares the host's own definition -- including a PlugHub
+    catalog install -- still names the same service, so its in-process nodes keep
+    the host's wrappers. A package server stays out of that fold -- its content
+    travels with the package, so equality of the remaining fields is not evidence
+    of the same service.
     """
-    if {getattr(a, "source", "host"), getattr(b, "source", "host")} == {"host", "playbook"}:
+    if {getattr(a, "source", "host"), getattr(b, "source", "host")} <= {"host", "catalog", "playbook"}:
         return a.model_dump(exclude={"source"}) == b.model_dump(exclude={"source"})
     return a == b
 
@@ -204,7 +205,8 @@ class McpGrantTarget:
     """Whether this receiver reads the server definition itself.
 
     True only for the vendored CLI child, whose config file carries ``env`` and
-    ``headers`` verbatim. The two credential gates below hang off this rather
+    ``headers`` (host-sourced env after expansion, carried definitions verbatim).
+    The two credential gates below hang off this rather
     than off ``kind``, because what they are about is a definition crossing a
     process boundary -- and on a bridged path nothing crosses: the sub-agent is
     handed one stdio stanza naming a socket, with an empty ``env``."""
@@ -273,10 +275,19 @@ class McpGrant:
         return tuple((tool.wrapper, tool.ref) for server in self.granted for tool in server.tools)
 
     def for_child_config(self, child_disabled_tools: Sequence[str] = ()) -> dict[str, Any]:
-        """A Raven ``tools`` stanza for a vendored CLI launcher."""
+        """A Raven ``tools`` stanza for a vendored CLI launcher.
+
+        Host-sourced env expands here, before the child's own launch environment
+        is built (which need not carry this process's variables), while carried
+        definitions keep their literal placeholders. The exported stanza marks
+        ``envExpanded`` so a Raven-shaped child keeps the exported values as they
+        are and does not expand them again.
+        """
         servers: dict[str, Any] = {}
         for server in self.granted:
             payload = server.config.model_dump(by_alias=True, exclude={"enabled", "auth", "oauth"})
+            payload["env"] = server_env(server.config)
+            payload["envExpanded"] = True
             servers[server.name] = payload
         disabled = sorted(set(self.disabled_tools) | set(child_disabled_tools))
         return {"mcpServers": servers, "disabledTools": disabled}
