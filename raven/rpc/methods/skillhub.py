@@ -79,9 +79,7 @@ async def skillhub_install(params: dict, *, agent_loop_factory=None, if_absent: 
 async def skillhub_remove(params: dict, *, agent_loop_factory=None) -> dict:
     p = _parse(SkillhubRemoveParams, params)
     with _translated():
-        return await hub.remove(
-            p.name, scope=p.scope, project_dir=p.project_dir, agent_loop_factory=agent_loop_factory
-        )
+        return await hub.remove(p.name, scope=p.scope, project_dir=p.project_dir, agent_loop_factory=agent_loop_factory)
 
 
 async def skillhub_stats(params: dict) -> dict:
