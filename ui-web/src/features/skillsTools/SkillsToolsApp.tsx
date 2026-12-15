@@ -85,7 +85,7 @@ function SegmentedTabs({ active, attention }: {
             aria-selected={selected}
             aria-controls={`skillsTools-panel-${id}`}
             aria-label={dot ? `${label}, ${attentionLabel}` : undefined}
-            title={dot ? attentionLabel : undefined}
+            data-tip={dot ? attentionLabel : undefined}
             tabIndex={selected ? 0 : -1}
             className="skillsTools-segtab"
             onClick={() => store.setTab(id)}

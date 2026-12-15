@@ -174,7 +174,7 @@ describe('subagents island, the list', () => {
     expect(screen.getByText('hermes')).toBeTruthy()
     expect(screen.getByText('gui.ws.instance_done')).toBeTruthy()
     const row = document.querySelector('.salist .sarow') as HTMLElement
-    expect(row.querySelector('.nm')?.getAttribute('title')).toBe('research-a2a-726da8')
+    expect(row.querySelector('.nm')?.getAttribute('data-tip')).toBe('research-a2a-726da8')
     expect(row.getAttribute('role')).toBe('button')
     expect(row.querySelector('.dot.ok')).toBeTruthy()
     /* Both facts about this row, as tags rather than as two headings. */
@@ -343,7 +343,7 @@ describe('subagents island, the list', () => {
     /* The warning the standalone row already carries, not a second wording:
        this drops an ACP agent's own session too, and the reader is owed that
        before clicking rather than after. */
-    expect(button.title).toBe('gui.ws.instance_forget_note')
+    expect(button.dataset.tip).toBe('gui.ws.instance_forget_note')
     expect(button.getAttribute('aria-label')).toBe('gui.ws.instance_forget')
     await act(async () => {
       button.click()

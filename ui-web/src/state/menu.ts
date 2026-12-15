@@ -7,9 +7,9 @@
  * (src/App.tsx) into div#menu, a standing host that root renders.
  *
  * `show` still commits synchronously, because the position is measured from the
- * menu AFTER its rows are in it: the clamps below keep the last row and the
- * right edge inside the viewport, and a menu measured before it had rows would
- * be placed as if it were empty.
+ * menu AFTER its rows are in it: the position below keeps the last row and the
+ * right edge inside the room, and a menu measured before it had rows would be
+ * placed as if it were empty.
  *
  * The host is the element found when the menu was raised, and the row that is
  * picked closes THAT element -- not whatever #menu answers with later. A test
@@ -19,6 +19,7 @@
  * closing the new one instead would leave those rows on screen.
  */
 
+import { overlayRoom } from './room'
 import { makeStore } from './store'
 
 export interface MenuItem {
@@ -38,6 +39,10 @@ export interface MenuState {
   readonly trigger: HTMLElement | null
 }
 
+/* The menu's resting gap from the row it hangs off, and from the room's edge.
+   The edge itself is the room's (state/room). */
+const GAP = 8
+
 const host = (): HTMLElement | null => document.getElementById('menu')
 
 const store = makeStore<MenuState>({ host: null, items: [], trigger: null })
@@ -45,8 +50,13 @@ const store = makeStore<MenuState>({ host: null, items: [], trigger: null })
 /** The rows to render, and where; `set` is what raises them. */
 export const { get, set, subscribe, _resetForTests } = store
 
+/* How to place the open menu again -- on a window resize -- without reopening
+   it. Null while it is down. */
+let placing: (() => void) | null = null
+
 function dismiss(menu: HTMLElement, restoreFocus: boolean): void {
   menu.dataset.open = 'false'
+  placing = null
   const { trigger } = get()
   trigger?.setAttribute('aria-expanded', 'false')
   if (restoreFocus) trigger?.focus({ preventScroll: true })
@@ -60,33 +70,72 @@ export function close(restoreFocus = false): void {
   if (menu?.dataset.open === 'true') dismiss(menu, restoreFocus)
 }
 
-export function show(x: number, y: number, items: Array<MenuItem | '-'>): void {
+/* Where the menu lands: inside the room, below its anchor when it fits and
+   above it when it does not (or at the point it was raised, for a pointer
+   menu). Capping the box to the room is what lets a menu taller than the space
+   scroll inside itself instead of running past the window. */
+function settle(
+  menu: HTMLElement,
+  x: number,
+  y: number,
+  anchor?: DOMRect,
+): { left: number; top: number; width: number; height: number } {
+  const room = overlayRoom(anchor)
+  menu.style.maxWidth = `${Math.max(0, room.right - room.left)}px`
+  menu.style.maxHeight = `${Math.max(0, room.bottom - room.top)}px`
+  /* The entrance scales the menu, so the live rect is smaller than the box it
+     settles at; the offset sizes are the untransformed box, the way
+     positionAnchored measures below. */
+  const width = menu.offsetWidth || menu.getBoundingClientRect().width
+  const height = menu.offsetHeight || menu.getBoundingClientRect().height
+  let left = x
+  let top = y
+  if (anchor) {
+    const below = anchor.bottom + GAP
+    const above = anchor.top - GAP - height
+    const fitsBelow = below + height <= room.bottom
+    const fitsAbove = above >= room.top
+    top = fitsBelow ? below : fitsAbove ? above : below
+    left = anchor.left
+  }
+  left = Math.max(room.left, Math.min(left, Math.max(room.left, room.right - width)))
+  top = Math.max(room.top, Math.min(top, Math.max(room.top, room.bottom - height)))
+  menu.style.left = `${left}px`
+  menu.style.top = `${top}px`
+  return { left, top, width, height }
+}
+
+function writeOrigin(
+  menu: HTMLElement,
+  x: number,
+  y: number,
+  box: { left: number; top: number; width: number; height: number },
+): void {
+  /* The menu grows out of the point it was raised at, so the origin is that
+     point inside the menu and the entrance starts a little back toward it.
+     Clamped to the menu's own box: a point clamped to the window edge can sit
+     outside the menu, and an origin outside the box would scale it off-screen. */
+  const ox = Math.max(0, Math.min(box.width, x - box.left))
+  const oy = Math.max(0, Math.min(box.height, y - box.top))
+  const dx = Math.max(-1, Math.min(1, (ox - box.width / 2) / (box.width / 2 || 1)))
+  const dy = Math.max(-1, Math.min(1, (oy - box.height / 2) / (box.height / 2 || 1)))
+  menu.style.setProperty('--menu-origin', `${ox}px ${oy}px`)
+  menu.style.setProperty('--menu-dx', `${dx * 6}px`)
+  menu.style.setProperty('--menu-dy', `${dy * 6}px`)
+}
+
+/* `anchor` is the trigger's box when the caller has one: the menu hangs GAP
+   below it, flips above when the below side has no room, and shifts into the
+   room along the other axis. Without it the menu opens at the point (x, y). */
+export function show(x: number, y: number, items: Array<MenuItem | '-'>, anchor?: DOMRect): void {
   const menu = host()
   if (!menu) return
   close()
   set({ host: menu, items, trigger: null })
   menu.removeAttribute('inert')
   menu.dataset.open = 'true'
-  /* The entrance scales the menu, so the live rect is smaller than the box it
-     settles at; the offset sizes are the untransformed box, the way
-     positionAnchored measures below. */
-  const width = menu.offsetWidth || menu.getBoundingClientRect().width
-  const height = menu.offsetHeight || menu.getBoundingClientRect().height
-  const left = Math.min(x, window.innerWidth - width - 8)
-  const top = Math.min(y, window.innerHeight - height - 8)
-  menu.style.left = `${left}px`
-  menu.style.top = `${top}px`
-  /* The menu grows out of the point it was raised at, so the origin is that
-     point inside the menu and the entrance starts a little back toward it.
-     Clamped to the menu's own box: a point clamped to the window edge can sit
-     outside the menu, and an origin outside the box would scale it off-screen. */
-  const ox = Math.max(0, Math.min(width, x - left))
-  const oy = Math.max(0, Math.min(height, y - top))
-  const dx = Math.max(-1, Math.min(1, (ox - width / 2) / (width / 2 || 1)))
-  const dy = Math.max(-1, Math.min(1, (oy - height / 2) / (height / 2 || 1)))
-  menu.style.setProperty('--menu-origin', `${ox}px ${oy}px`)
-  menu.style.setProperty('--menu-dx', `${dx * 6}px`)
-  menu.style.setProperty('--menu-dy', `${dy * 6}px`)
+  writeOrigin(menu, x, y, settle(menu, x, y, anchor))
+  placing = () => { writeOrigin(menu, x, y, settle(menu, x, y, anchor)) }
 }
 
 export function showAnchored(trigger: HTMLElement, items: Array<MenuItem | '-'>, alignTo = trigger): void {
@@ -104,6 +153,7 @@ export function showAnchored(trigger: HTMLElement, items: Array<MenuItem | '-'>,
   trigger.setAttribute('aria-expanded', 'true')
   set({ host: menu, items, trigger })
   positionAnchored(menu, trigger, alignTo)
+  placing = () => positionAnchored(menu, trigger, alignTo)
   const first = [...menu.children].find(child => child instanceof HTMLButtonElement)
   first?.focus({ preventScroll: true })
 }
@@ -115,16 +165,38 @@ export function toggleAnchored(trigger: HTMLElement, items: Array<MenuItem | '-'
 }
 
 function positionAnchored(menu: HTMLElement, trigger: HTMLElement, alignTo: HTMLElement): void {
-  const edge = 8
-  const gap = 4
+  const anchor = trigger.getBoundingClientRect()
+  const room = overlayRoom(anchor)
+  menu.style.maxWidth = `${Math.max(0, room.right - room.left)}px`
+  menu.style.maxHeight = `${Math.max(0, room.bottom - room.top)}px`
   const width = menu.offsetWidth
   const height = menu.offsetHeight
   const stop = alignTo.getBoundingClientRect().right
-  const { top, bottom } = trigger.getBoundingClientRect()
-  const below = bottom + gap
-  const fitsBelow = below + height <= window.innerHeight - edge
-  menu.style.left = `${Math.max(edge, Math.min(stop - width, window.innerWidth - width - edge))}px`
-  menu.style.top = `${fitsBelow ? below : Math.max(edge, top - height - gap)}px`
+  const { top, bottom } = anchor
+  const below = bottom + GAP
+  const above = top - GAP - height
+  const fitsBelow = below + height <= room.bottom
+  const fitsAbove = above >= room.top
+  const chosen = fitsBelow ? below : fitsAbove ? above : below
+  menu.style.left = `${Math.max(room.left, Math.min(stop - width, room.right - width))}px`
+  menu.style.top = `${Math.max(room.top, Math.min(chosen, Math.max(room.top, room.bottom - height)))}px`
+}
+
+/* A window resize re-places the menu still standing, rather than closing it. */
+export function onResize(): void {
+  const menu = get().host
+  if (menu?.dataset.open === 'true') placing?.()
+}
+
+/* The page scrolling under an open menu takes it down -- the rows point at a
+   trigger that has moved away. A scroll inside the menu itself is the reader
+   reading the rest of a capped menu and leaves it up. */
+export function onScroll(event: Event): void {
+  const menu = get().host
+  if (!menu || menu.dataset.open !== 'true') return
+  const target = event.target
+  if (target instanceof Node && menu.contains(target)) return
+  close()
 }
 
 /* A picked row: the menu it was raised in comes down, then the action runs.

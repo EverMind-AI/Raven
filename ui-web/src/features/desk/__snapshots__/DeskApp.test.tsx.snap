@@ -4,17 +4,17 @@ exports[`asking for the instance list > keeps its rendered shape 1`] = `
 "div.desk-palette[data-anchored=true][data-phase=in][data-tab=tasks]
   div.desk-drag
     div.desk-tabs
-      button
+      button[data-tip=gui.ws.deliverables]
         svg
           path
           path
         span.lb
-      button
+      button[data-tip=gui.ws.tasks]
         svg
           rect
           path
         span.lb
-      button
+      button[data-tip=gui.ws.changes]
         svg
           path
           path

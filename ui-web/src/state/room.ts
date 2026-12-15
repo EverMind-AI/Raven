@@ -1,0 +1,101 @@
+/* The room an overlay may occupy on screen, read from the page's own elements.
+ *
+ * The window, less 16px on each side. Inside the chat column it is also less
+ * the bar pinned at the top (`.chat > .top`) and whatever is docked at the
+ * bottom -- the composer and the sheets stacked over it, whose top the column
+ * publishes as `--lift` (features/composer/store.ts). Inside a module page it
+ * is less the page's own header. Modal layers cover the bars, so they place
+ * themselves without asking here.
+ */
+
+export const OVERLAY_EDGE = 16
+
+export interface Box {
+  readonly top: number
+  readonly right: number
+  readonly bottom: number
+  readonly left: number
+}
+
+/** A trigger as an element, or the rect the caller measured of it. */
+export type Anchor = Element | { readonly left: number; readonly right: number }
+
+function shown(el: Element | null): el is HTMLElement {
+  return !!el && el.getClientRects().length > 0
+}
+
+function child(el: HTMLElement, selector: string): HTMLElement | null {
+  for (const node of el.children) {
+    if (node.matches(selector)) return node as HTMLElement
+  }
+  return null
+}
+
+/* A control that stands in the bar itself: its own overlay sits beside it, and
+   the bar is not a bar to keep clear of. */
+function inBar(anchor: Anchor | null | undefined, selector: string): boolean {
+  return anchor instanceof Element && !!anchor.closest(selector)
+}
+
+/* Which column the anchor belongs to: the chat (which has the header and the
+   composer) or a module page (which has its own header). Anything else -- the
+   rail, a body-level drawer -- keeps the window's own bounds. */
+function column(anchor: Anchor | null | undefined): 'chat' | 'page' | null {
+  if (anchor instanceof Element) {
+    if (anchor.closest('.page')) return 'page'
+    if (anchor.closest('.chat')) return 'chat'
+    return null
+  }
+  const page = document.querySelector<HTMLElement>('.page[data-open="true"]')
+  if (page) {
+    return anchor && anchor.left >= page.getBoundingClientRect().left ? 'page' : null
+  }
+  if (!anchor) return null
+  const chat = document.querySelector<HTMLElement>('.chat')
+  if (!chat) return null
+  const box = chat.getBoundingClientRect()
+  return box.width > 0 && anchor.left >= box.left && anchor.right <= box.right + 1 ? 'chat' : null
+}
+
+/** What the reader can actually see of the page: the window less the bars that
+ * stay on screen. No inset, so a visibility check can use it as it stands. */
+export function visibleBounds(anchor?: Anchor | null): Box {
+  /* clientWidth excludes the scrollbar, which is what an overlay has to stay
+     inside; happy-dom reports 0 for it, and falls back to the window there. */
+  const vw = document.documentElement.clientWidth || window.innerWidth
+  const vh = document.documentElement.clientHeight || window.innerHeight
+  let top = 0
+  let bottom = vh
+  const col = column(anchor)
+  if (col === 'chat') {
+    const chat = document.querySelector<HTMLElement>('.chat')
+    if (chat && shown(chat)) {
+      const head = child(chat, '.top')
+      if (head && shown(head) && !inBar(anchor, '.chat > .top')) top = Math.max(top, head.getBoundingClientRect().bottom)
+      const lift = Number.parseFloat(getComputedStyle(chat).getPropertyValue('--lift'))
+      if (Number.isFinite(lift) && lift > 0 && !inBar(anchor, '.dock')) {
+        bottom = Math.min(bottom, chat.getBoundingClientRect().bottom - lift)
+      }
+    }
+  } else if (col === 'page') {
+    const page = anchor instanceof Element
+      ? anchor.closest<HTMLElement>('.page')
+      : document.querySelector<HTMLElement>('.page[data-open="true"]')
+    if (page) {
+      const head = child(page, 'header')
+      if (head && shown(head) && !inBar(anchor, '.page > header')) top = Math.max(top, head.getBoundingClientRect().bottom)
+    }
+  }
+  return { top, bottom, left: 0, right: vw }
+}
+
+/** The box an overlay is allowed to sit in: visibleBounds() less the edge. */
+export function overlayRoom(anchor?: Anchor | null): Box {
+  const b = visibleBounds(anchor)
+  return {
+    top: b.top + OVERLAY_EDGE,
+    bottom: Math.max(b.top + OVERLAY_EDGE, b.bottom - OVERLAY_EDGE),
+    left: OVERLAY_EDGE,
+    right: Math.max(OVERLAY_EDGE, b.right - OVERLAY_EDGE),
+  }
+}

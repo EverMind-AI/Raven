@@ -440,7 +440,7 @@ function ModelPill({
           className="extAgents-mrf"
           disabled={refreshing || !!s.joining[row.name] || testing}
           onClick={() => void store.refreshMenus(row, { force: true })}
-          title={t('gui.agent.model_refresh')}
+          data-tip={t('gui.agent.model_refresh')}
           type="button"
         >
           {refreshing ? <Spin /> : <RefreshGlyph />}
@@ -484,7 +484,7 @@ function ModelPill({
                   if (r.value) void store.setEffort(row, r.value)
                   else void store.clearEffort(row)
                 }}
-                title={r.title}
+                data-tip={r.title}
                 type="button"
               >
                 {r.label}
@@ -1113,7 +1113,7 @@ function PickRow({ row, s }: { row: ExtAgentRow; s: ExtAgentsState }): JSX.Eleme
         <Tile plain row={row} />
         <div className="extAgents-pickwho">
           <span className="extAgents-picknm">{row.name}</span>
-          <span className={'extAgents-pickone' + (failed ? ' extAgents-pickone-bad' : '')} title={failed ? failed.detail : line}>
+          <span className={'extAgents-pickone' + (failed ? ' extAgents-pickone-bad' : '')} data-tip={failed ? failed.detail : line}>
             {line}
           </span>
         </div>
@@ -1150,7 +1150,7 @@ function PickRow({ row, s }: { row: ExtAgentRow; s: ExtAgentsState }): JSX.Eleme
                 className="extAgents-mrf"
                 disabled={refreshing || busy}
                 onClick={() => void store.refreshMenus(row, { force: true })}
-                title={refreshFailed || t('gui.agent.model_refresh')}
+                data-tip={refreshFailed || t('gui.agent.model_refresh')}
                 type="button"
               >
                 {refreshing ? <Spin /> : <RefreshGlyph />}

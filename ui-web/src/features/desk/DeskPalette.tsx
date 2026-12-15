@@ -56,7 +56,7 @@ function DeskTabs({ value, onChange }: { value: DeskTab; onChange: (tab: DeskTab
             key={tab}
             role="tab"
             aria-label={label}
-            title={busy ? `${label} · ${t('gui.tasks.updating')}` : label}
+            data-tip={busy ? `${label} · ${t('gui.tasks.updating')}` : label}
             aria-busy={busy || undefined}
             aria-selected={value === tab}
             onClick={() => onChange(tab)}
@@ -111,7 +111,7 @@ function DiffRow({ entry, onClick }: { entry: desk.DeskDiffEntry; onClick: () =>
   return (
     <button className="desk-row desk-diff-row" onClick={onClick}>
       <i className={`chgc ${entry.kind}`}>{diffGlyph(entry.kind)}</i>
-      <span className="desk-name" title={path}>{entry.dir}{name}</span>
+      <span className="desk-name" data-tip={path}>{entry.dir}{name}</span>
       <span className="chgs">
         {entry.add ? <i className="a">+{entry.add}</i> : null}
         {entry.del ? <i className="d">−{entry.del}</i> : null}
@@ -185,7 +185,7 @@ function DeliverableRow({ row, here }: { row: DeliveryRow; here: boolean }): JSX
     <span className="desk-dlv">
       <button
         className={'desk-row desk-dlv-row' + (row.missing ? ' gone' : '')}
-        title={row.description || row.path}
+        data-tip={row.description || row.path}
         /* Through the workspace's own opener, not straight at the desk: that is
            the door the transcript's delivery card uses, and it is what keeps a
            source that cannot read files (the demo shell) answering with its own

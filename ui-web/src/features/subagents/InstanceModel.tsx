@@ -185,7 +185,7 @@ export function InstanceModel({ row }: { row: InstanceRow }): JSX.Element | null
         fn: () => { void pick(m.value) },
       })
     })
-    menuAt(at.left, at.bottom + 6, rows)
+    menuAt(at.left, at.bottom + 6, rows, at)
   }
 
   return (
@@ -195,7 +195,7 @@ export function InstanceModel({ row }: { row: InstanceRow }): JSX.Element | null
       onClick={open}
       aria-haspopup="true"
       aria-label={`${t('gui.imodel.title')}: ${label}`}
-      title={own ? t('gui.imodel.agent_tip') : t('gui.imodel.set_tip')}
+      data-tip={own ? t('gui.imodel.agent_tip') : t('gui.imodel.set_tip')}
     >
       {label}
     </button>

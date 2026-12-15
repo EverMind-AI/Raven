@@ -132,7 +132,7 @@ describe('the workspace a draft picks', () => {
     expect(folderRow()).toBeNull()
     expect(tag().hidden).toBe(false)
     expect(tag().textContent).toBe('thesis')
-    expect(tag().title).toBe('/w/thesis')
+    expect(tag().dataset.tip).toBe('/w/thesis')
     expect(tag().getAttribute('aria-label')).toBe('gui.wd.title: thesis')
     expect(tag().className).toBe('chrome-wd-tag')
     /* A click that arrives anyway raises nothing. */
@@ -162,7 +162,7 @@ describe('the workspace a draft picks', () => {
     expect(byName('gui.wd.none').getAttribute('aria-checked')).toBe('true')
     /* Names only; the path is on the row's title, and the rule stands between
        the default and the folders. */
-    expect(byName('alpha').title).toBe('/w/alpha')
+    expect(byName('alpha').dataset.tip).toBe('/w/alpha')
     expect(pop().querySelector('.sub, .hd')).toBeNull()
     expect(byName('gui.wd.none').nextElementSibling!.className).toBe('chrome-hr')
 
@@ -260,7 +260,7 @@ describe('the workspace a draft picks', () => {
     expect(wd.isPicking()).toBe(false)
     expect(pop().dataset.open).toBe('true')
     expect(pop().dataset.view).toBe('browse')
-    expect(pop().querySelector('.chrome-wd-p')?.getAttribute('title')).toBe('/home/me')
+    expect(pop().querySelector('.chrome-wd-p')?.getAttribute('data-tip')).toBe('/home/me')
     expect(pop().querySelector('.chrome-wd-err')).toBeNull()
   })
 
@@ -329,19 +329,19 @@ describe('the workspace a draft picks', () => {
     expect(asked).toEqual([undefined])
     expect(wd.get().view).toBe('browse')
     expect(pop().dataset.view).toBe('browse')
-    expect(pop().querySelector('.chrome-wd-p')?.getAttribute('title')).toBe('/srv')
+    expect(pop().querySelector('.chrome-wd-p')?.getAttribute('data-tip')).toBe('/srv')
     expect(prows().map((r) => r.querySelector('.nm')?.textContent)).toEqual(['proj', 'raven-home'])
     /* Marked and explained, but still a way in. */
     const anc = byName('raven-home')
     expect(anc.disabled).toBe(false)
     expect(anc.classList.contains('chrome-wd-off')).toBe(true)
-    expect(anc.title).toBe('gui.wd.blocked')
+    expect(anc.dataset.tip).toBe('gui.wd.blocked')
     act(() => anc.click())
     await settle()
     expect(asked.at(-1)).toBe('/srv/raven-home')
     const use = (): HTMLButtonElement => pop().querySelector<HTMLButtonElement>('.chrome-wd-use')!
     expect(use().disabled).toBe(true)
-    expect(use().title).toBe('gui.wd.blocked')
+    expect(use().dataset.tip).toBe('gui.wd.blocked')
     expect(byName('projects').classList.contains('chrome-wd-off')).toBe(false)
     expect(byName('workspace').classList.contains('chrome-wd-off')).toBe(true)
     act(() => byName('projects').click())
@@ -422,15 +422,15 @@ describe('the workspace a draft picks', () => {
     expect(pop().dataset.view).toBe('drives')
     expect(prows().map((r) => r.querySelector('.nm')?.textContent)).toEqual(['C:\\', 'D:\\'])
     expect(byName('C:\\').classList.contains('chrome-wd-off')).toBe(true)
-    expect(byName('C:\\').title).toBe('gui.wd.blocked')
+    expect(byName('C:\\').dataset.tip).toBe('gui.wd.blocked')
     expect(byName('C:\\').disabled).toBe(false)
     expect(byName('D:\\').classList.contains('chrome-wd-off')).toBe(false)
-    expect(byName('D:\\').title).toBe('D:\\')
+    expect(byName('D:\\').dataset.tip).toBe('D:\\')
     act(() => byName('D:\\').click())
     await settle()
     expect(asked.at(-1)).toBe('D:\\')
     expect(wd.get().view).toBe('browse')
-    expect(pop().querySelector('.chrome-wd-p')?.getAttribute('title')).toBe('D:\\')
+    expect(pop().querySelector('.chrome-wd-p')?.getAttribute('data-tip')).toBe('D:\\')
     expect(prows().map((r) => r.querySelector('.nm')?.textContent)).toEqual(['projects'])
   })
 
@@ -473,7 +473,7 @@ describe('the workspace a draft picks', () => {
     })
     await settle()
     expect(asked.at(-1)).toBe('/srv/elsewhere')
-    expect(pop().querySelector('.chrome-wd-p')?.getAttribute('title')).toBe('/srv/elsewhere')
+    expect(pop().querySelector('.chrome-wd-p')?.getAttribute('data-tip')).toBe('/srv/elsewhere')
     expect(field().value).toBe('/srv/elsewhere')
 
     act(() => {
@@ -489,7 +489,7 @@ describe('the workspace a draft picks', () => {
     expect(wd.get().view).toBe('browse')
     /* The refused path stays in the bar so it can be corrected, while the
        browser stays where it stood. */
-    expect(pop().querySelector('.chrome-wd-p')?.getAttribute('title')).toBe('/srv/elsewhere')
+    expect(pop().querySelector('.chrome-wd-p')?.getAttribute('data-tip')).toBe('/srv/elsewhere')
     expect(field().value).toBe('/srv/elsewhere')
   })
 

@@ -140,7 +140,7 @@ describe('the permission popover', () => {
       'gui.perm.smart_h',
       'gui.perm.full_h',
     ])
-    expect(rows().map((r) => r.getAttribute('title'))).toEqual([null, null, null])
+    expect(rows().map((r) => r.getAttribute('data-tip'))).toEqual([null, null, null])
     const glyphs = rows().map((r) => r.querySelector('svg.pico')!.outerHTML)
     expect(new Set(glyphs).size).toBe(rows().length)
     /* Each row's glyph sits in a plate of its own, so the icon reads as the

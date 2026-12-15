@@ -18,6 +18,7 @@
  * of which one covers the other.
  */
 import * as portals from './portals'
+import { overlayRoom, visibleBounds } from './room'
 import { makeStore } from './store'
 
 export interface Tip {
@@ -67,10 +68,11 @@ function usable(el: HTMLElement | null): el is HTMLElement {
    can see is worse than no pill. */
 function onScreen(el: HTMLElement): boolean {
   const r = el.getBoundingClientRect()
-  let top = Math.max(r.top, 0)
-  let bottom = Math.min(r.bottom, document.documentElement.clientHeight)
-  let left = Math.max(r.left, 0)
-  let right = Math.min(r.right, document.documentElement.clientWidth)
+  const bars = visibleBounds(el)
+  let top = Math.max(r.top, bars.top)
+  let bottom = Math.min(r.bottom, bars.bottom)
+  let left = Math.max(r.left, bars.left)
+  let right = Math.min(r.right, bars.right)
   if (bottom <= top || right <= left) return false
   for (let node = el.parentElement; node; node = node.parentElement) {
     const style = getComputedStyle(node)
@@ -103,9 +105,8 @@ function place(): void {
   if (!el) { lower(); return }
   const text = el.dataset.tip
   if (!text) { lower(); return }
-  const vw = document.documentElement.clientWidth
-  const vh = document.documentElement.clientHeight
   const r = el.getBoundingClientRect()
+  const room = overlayRoom(el)
   /* The store notifies synchronously (state/store.ts), and a scroll can call
      this many times; only a changed label is a write. */
   const state = get()
@@ -134,9 +135,14 @@ function place(): void {
   pill.style.setProperty('transform', 'none')
   const tr = pill.getBoundingClientRect()
   const below = el.classList.contains('tipdn')
-  let top = below ? r.bottom + 5 : r.top - tr.height - 5
-  if (top < 4) top = r.bottom + 5
-  if (top + tr.height > vh - 4) top = r.top - tr.height - 5
+  /* Prefer the side the control asks for (above, or below for `.tipdn`), flip
+     to the other when that side has no room in the room, and otherwise clamp
+     inside it. */
+  const preferred = below ? r.bottom + 5 : r.top - tr.height - 5
+  const other = below ? r.top - tr.height - 5 : r.bottom + 5
+  const fits = (t: number): boolean => t >= room.top && t + tr.height <= room.bottom
+  let top = fits(preferred) ? preferred : fits(other) ? other : preferred
+  top = Math.max(room.top, Math.min(top, Math.max(room.top, room.bottom - tr.height)))
   /* The pill comes from the side of the control it sits on, so the entrance
      has to know which side that ended up being -- the flip above can put a
      label under a control that asked for it over. A pill above its control
@@ -146,8 +152,8 @@ function place(): void {
   const under = top >= r.bottom
   pill.style.setProperty('--tip-offset', under ? '-4px' : '4px')
   pill.style.setProperty('--tip-origin', under ? '0%' : '100%')
-  pill.style.left = `${Math.max(4, Math.min(vw - tr.width - 4, r.left + r.width / 2 - tr.width / 2))}px`
-  pill.style.top = `${Math.max(4, top)}px`
+  pill.style.left = `${Math.max(room.left, Math.min(r.left + r.width / 2 - tr.width / 2, Math.max(room.left, room.right - tr.width)))}px`
+  pill.style.top = `${top}px`
   pill.style.removeProperty('transform')
   pill.style.removeProperty('transition')
   /* Removing the overrides and flipping `data-on` in one task would present
@@ -179,6 +185,11 @@ export function hide(): void {
     frame = 0
     place()
   })
+}
+
+/** The window changed size: put a standing pill back where it belongs. */
+export function reflow(): void {
+  if (pointed || focused) place()
 }
 
 function tipTarget(target: EventTarget | null): HTMLElement | null {

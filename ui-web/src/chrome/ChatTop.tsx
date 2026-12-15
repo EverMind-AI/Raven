@@ -263,7 +263,7 @@ export function ChatTop(): JSX.Element {
         id="wsGrip"
         role="separator"
         aria-orientation="vertical"
-        title={lang.attr('gui.resize_ws')}
+        data-tip={lang.attr('gui.resize_ws')}
         aria-label={lang.attr('gui.resize_ws')}
       />
       <Welcome />

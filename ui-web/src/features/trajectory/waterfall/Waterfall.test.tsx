@@ -1292,7 +1292,7 @@ describe('an agent’s name', () => {
     await draw([door('d', 'x', { agent: 'Claude Code', label: 'Fix the parser' }), E('x1', 1, { subagent_scope: 'x', turn_span_id: 'X1' })])
     const name = agentRow(1).querySelector<HTMLElement>('.trajectory-wf-name')!
     expect(name.textContent).toBe('Fix the parser')
-    expect(name.title).toBe('Claude Code \u00b7 Fix the parser')
+    expect(name.dataset.tip).toBe('Claude Code \u00b7 Fix the parser')
     expect(agentRow(1).querySelector('.trajectory-wf-sub')).toBeNull()
   })
 

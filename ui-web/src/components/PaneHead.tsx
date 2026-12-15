@@ -65,7 +65,7 @@ function Parts({ title, tip, back, parent, meta, icon, titleRef, children }: Pan
   return (
     <>
       {back ? (
-        <button type="button" className="pane-head-back" onClick={back.onBack} aria-label={back.label} title={back.label}>
+        <button type="button" className="pane-head-back" onClick={back.onBack} aria-label={back.label} data-tip={back.label}>
           <Chevron />
         </button>
       ) : <span className="pane-head-glyph">{icon}</span>}
@@ -73,11 +73,11 @@ function Parts({ title, tip, back, parent, meta, icon, titleRef, children }: Pan
         <span className="pane-head-line">
           {crumb ? (
             <>
-              <button type="button" className="pane-head-crumb" onClick={back!.onBack} title={crumb}>{crumb}</button>
+              <button type="button" className="pane-head-crumb" onClick={back!.onBack} data-tip={crumb}>{crumb}</button>
               <span className="pane-head-sep" aria-hidden="true">{'\u203a'}</span>
             </>
           ) : null}
-          <b className="pane-head-title" title={tip ?? title} ref={titleRef}>{title}</b>
+          <b className="pane-head-title" data-tip={tip ?? title} ref={titleRef}>{title}</b>
         </span>
         {meta ? <span className="pane-head-meta">{meta}</span> : null}
       </span>

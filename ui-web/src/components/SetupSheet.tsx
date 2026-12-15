@@ -17,7 +17,7 @@
  * rather than sitting in the page's path.
  */
 
-import { show as showMenu } from '../state/menu'
+import { toggleAnchored } from '../state/menu'
 
 import type { MenuItem } from '../state/menu'
 import type { JSX, ReactNode } from 'react'
@@ -32,8 +32,7 @@ function SheetMenu({ items }: { items: Array<MenuItem | '-'> }): JSX.Element | n
       className="mini ghost sumenu"
       aria-label="…"
       onClick={(e) => {
-        const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
-        showMenu(r.right - 4, r.bottom + 4, items)
+        toggleAnchored(e.currentTarget, items)
       }}
     >
       ⋯
@@ -126,7 +125,7 @@ export function Field({
 }): JSX.Element {
   return (
     <div className="sufield">
-      <label title={title}>{label}</label>
+      <label data-tip={title}>{label}</label>
       {children}
       {err ? <div className="e">{err}</div> : null}
     </div>

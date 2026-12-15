@@ -136,7 +136,7 @@ describe('the hover pill', () => {
     const btn = control('Expand workspace', { top: 200, left: 2 })
     box(pill(), { top: 0, left: 0, height: 24, width: 140 })
     point(btn)
-    expect(pill().style.left).toBe('4px')
+    expect(pill().style.left).toBe('16px')
   })
 
   it('marks the label as a card when the control asks for one', () => {

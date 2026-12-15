@@ -544,7 +544,7 @@ describe('the Mira family card', () => {
     const line = pickNamed('codex-Mira').querySelector<HTMLElement>('.extAgents-pickone')!
     expect(line.classList.contains('extAgents-pickone-bad')).toBe(true)
     expect(line.textContent).toBe('gui.agent.st_connect_bad · gui.agent.why_model')
-    expect(line.title).toBe('model not served')
+    expect(line.dataset.tip).toBe('model not served')
     /* Still a member of the card: nothing was written. */
     expect(rowsOf().map((r) => r.querySelector('.extAgents-t')!.textContent)).not.toContain('codex-Mira')
     expect(pickNamed('codex-Mira').querySelector<HTMLButtonElement>('.extAgents-pickgo')!.disabled).toBe(false)
@@ -831,7 +831,7 @@ describe('a card', () => {
     expect(rowNamed('claude_code').querySelector('.extAgents-mc')).toBeNull()
     const chip = rowNamed('claude_code@ravenx2').querySelector('.extAgents-one .extAgents-mc')!
     expect(chip.textContent).toBe('ravenx2')
-    expect(chip.getAttribute('title')).toBe('gui.agent.on_machine {"id":"ravenx2"}')
+    expect(chip.getAttribute('data-tip')).toBe('gui.agent.on_machine {"id":"ravenx2"}')
     /* The id leads the line about the agent, not the name row: a card is too
        narrow to carry both the name and the machine whole up there. */
     expect(rowNamed('claude_code@ravenx2').querySelector('.extAgents-nm .extAgents-mc')).toBeNull()
@@ -1581,7 +1581,7 @@ describe('the sheet', () => {
     expect(nameOf('on_warn')).toBe('gui.agent.hd_on_attention')
     expect(nameOf('on_bad')).toBe('gui.agent.hd_on_test_bad')
     /* The tooltip is on the name beside the dot, a target a pointer can find. */
-    expect(rowNamed('on_warn').querySelector('.extAgents-nm')!.getAttribute('title')).toBe('gui.agent.hd_on_attention')
+    expect(rowNamed('on_warn').querySelector('.extAgents-nm')!.getAttribute('data-tip')).toBe('gui.agent.hd_on_attention')
   })
 
   it('keeps its rendered shape, grid', async () => {
@@ -2493,7 +2493,7 @@ describe('the model pill', () => {
     const rungs = (): HTMLButtonElement[] => [...sheet()!.querySelectorAll<HTMLButtonElement>('.extAgents-rungs button')]
     expect(rungs().map((b) => b.textContent)).toEqual(['gui.agent.effort_default_short', 'Low', 'High', 'Max'])
     expect(rungs().map((b) => b.getAttribute('aria-pressed'))).toEqual(['false', 'false', 'true', 'false'])
-    expect(rungs()[0]!.title).toBe('gui.agent.effort_default')
+    expect(rungs()[0]!.dataset.tip).toBe('gui.agent.effort_default')
     /* The rung already on is no write. */
     await click(rungs()[2])
     await click(rungs()[3])

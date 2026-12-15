@@ -4,8 +4,8 @@ exports[`workspace island > keeps its rendered shape 1`] = `
 "div.wsgrp
 div.chg
   div.chghd
-    i.chgc.edit
-    span.chgp
+    i.chgc.edit[data-tip=gui.ws.chip.edit_t]
+    span.chgp[data-tip=/repo/src/app.py]
       span.dir
     span.chgs
       span.a
@@ -14,8 +14,8 @@ div.chg
 div.wsgrp
 div.chg
   div.chghd
-    i.chgc.write
-    span.chgp
+    i.chgc.write[data-tip=gui.ws.chip.write_t]
+    span.chgp[data-tip=/repo/README.md]
     span.chgs
       span.a
     button.chgm"

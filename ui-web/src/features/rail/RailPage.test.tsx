@@ -460,8 +460,8 @@ describe('rail island', () => {
     expect(labels(rowItems(host, 'a bug report'))).toEqual(['gui.sess.rename', '-', 'gui.sess.delete'])
     /* An ordinary row keeps its whole menu. */
     expect(rowItems(host, 'GTM research').map((x) => (x === '-' ? '-' : x.label))).toContain('gui.sess.archive')
-    expect(imported.getAttribute('title')).toBe('a bug report\nbr-1.tar.gz')
-    expect(rowByTitle(host, 'GTM research').getAttribute('title')).toBeNull()
+    expect(imported.getAttribute('data-tip')).toBe('a bug report\nbr-1.tar.gz')
+    expect(rowByTitle(host, 'GTM research').getAttribute('data-tip')).toBeNull()
   })
 
   it('renames an imported row on the row itself, from its menu, without opening it', () => {

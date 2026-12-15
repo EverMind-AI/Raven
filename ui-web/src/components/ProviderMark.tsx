@@ -377,5 +377,5 @@ export function ProviderLink({ homepage, name }: { homepage?: string; name: stri
  * dot that is drawn, so the one piece of state on the row is not colour-only. */
 export function ProviderStatus({ connected, label }: { connected: boolean; label: string }): JSX.Element | null {
   if (!connected) return null
-  return <span className="provider-status on" role="img" aria-label={label} title={label} />
+  return <span className="provider-status on" role="img" aria-label={label} data-tip={label} />
 }

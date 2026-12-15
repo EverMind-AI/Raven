@@ -37,7 +37,7 @@ import { onContextMenu } from './contextMenu'
 import * as escapeOrder from './escapeOrder'
 import { toggle as toggleFind } from './find'
 import { close as closeAtMenu } from './mentions'
-import { onPointerDown as menuAway } from './menu'
+import { onPointerDown as menuAway, onResize as menuResize, onScroll as menuScroll } from './menu'
 import { close as closeNavFly } from './navfly'
 import { close as closePermPopover } from './perm'
 import { close as closePlusMenu } from './plus'
@@ -206,6 +206,11 @@ export function installGlobalListeners(): void {
   document.addEventListener('focusout', tip.blur)
   tip.watch()
   document.addEventListener('scroll', tip.hide, true)
+  /* An open menu closes when the page scrolls under it, and re-places when the
+     window resizes; a pill that is up re-places on the same resize. */
+  document.addEventListener('scroll', menuScroll, true)
+  window.addEventListener('resize', tip.reflow)
+  window.addEventListener('resize', menuResize)
   /* The desktop shell's title band: a grab and a double-click on it move and
      zoom the window the page is drawn in. */
   document.addEventListener('mousedown', shellDrag)

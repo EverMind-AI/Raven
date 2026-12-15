@@ -219,7 +219,7 @@ export function ModelTags({ facts }: { facts: ModelTagFacts | undefined }): JSX.
   const window = facts.context_window
   if (!drawn.length && !window) return null
   return (
-    <span className="model-tags" title={modalitySentence(facts) || undefined}>
+    <span className="model-tags" data-tip={modalitySentence(facts) || undefined}>
       {drawn.map((name) => {
         const label = t(LABELS[name] as string, undefined, name)
         return (
@@ -230,7 +230,7 @@ export function ModelTags({ facts }: { facts: ModelTagFacts | undefined }): JSX.
         )
       })}
       {window ? (
-        <span className="model-window" title={t('gui.model.context_window', { tokens: String(window) })}>
+        <span className="model-window" data-tip={t('gui.model.context_window', { tokens: String(window) })}>
           {contextLabel(window)}
         </span>
       ) : null}

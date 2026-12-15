@@ -124,7 +124,7 @@ describe('browser island, links shape (the fixture source)', () => {
   it('opens a row through the source, and offers open/copy on right-click', () => {
     const { opened } = links([{ url: 'https://a.example/x', kind: 'fetch', at: 'now' }])
     mount()
-    const row = screen.getByTitle('https://a.example/x') as HTMLButtonElement & { _ctx?: () => Array<{ fn: () => void }> }
+    const row = document.querySelector('[data-tip="https://a.example/x"]') as HTMLButtonElement & { _ctx?: () => Array<{ fn: () => void }> }
     act(() => row.click())
     expect(opened).toEqual(['https://a.example/x'])
     const items = row._ctx!()
@@ -186,7 +186,7 @@ describe('browser island, embedded shape (the rpc source)', () => {
     const { calls } = chromium({ urls: () => [{ url: 'https://raven.dev/spec', kind: 'fetch', at: 'now' }] })
     mount()
     expect(await screen.findByText('gui.br.idle')).toBeTruthy()
-    const row = screen.getByTitle('https://raven.dev/spec')
+    const row = document.querySelector<HTMLElement>('[data-tip="https://raven.dev/spec"]')!
     await act(async () => row.click())
     expect(calls).toContainEqual(['open', { url: 'https://raven.dev/spec' }])
   })

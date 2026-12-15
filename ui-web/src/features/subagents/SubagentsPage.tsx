@@ -92,7 +92,7 @@ export function orderAgentGroups(roster: SubagentRow[], instances: InstanceRow[]
 function Mark({ status }: { status?: string }): JSX.Element {
   if (status !== 'run') return <span className={'dot ' + store.agentDot(status)} />
   return (
-    <span className="wkg sw" aria-hidden="true" title={t('gui.ws.agent_run')}>
+    <span className="wkg sw" aria-hidden="true" data-tip={t('gui.ws.agent_run')}>
       <i />
       <i />
       <i />
@@ -167,11 +167,11 @@ export function InstanceRowView({ it, onOpen = store.openInstanceRow, compact = 
       {/* What it was asked, then what asked it. The handle is the fallback and
           not a second line: it is a slug the runtime minted, and a row wearing
           one is a row whose dispatch predates the summaries. */}
-      <span className="nm" title={it.title || it.handle}>{it.title || it.nodeId || it.handle}</span>
+      <span className="nm" data-tip={it.title || it.handle}>{it.title || it.nodeId || it.handle}</span>
       {/* Only for a row that came out of a graph. A spawn has no source to name,
           and the run id it used to show here is a timestamp -- which is why the
           absence is drawn as nothing rather than as an id. */}
-      {it.runTitle ? <span className="source" title={it.runTitle}>{it.runTitle}</span> : null}
+      {it.runTitle ? <span className="source" data-tip={it.runTitle}>{it.runTitle}</span> : null}
       {/* Retiring was reachable only from the standalone panel, and the desk is
           where this list actually lives -- one run leaves six rows here and
           there was no way to clear any of them. The same verb, the same
@@ -183,7 +183,7 @@ export function InstanceRowView({ it, onOpen = store.openInstanceRow, compact = 
           would also open it. */}
       <button
         className="inst-retire"
-        title={t('gui.ws.instance_forget_note')}
+        data-tip={t('gui.ws.instance_forget_note')}
         aria-label={t('gui.ws.instance_forget')}
         onClick={(e) => { e.stopPropagation(); store.forgetInstance(it) }}
       >
@@ -208,7 +208,7 @@ export function InstanceRowView({ it, onOpen = store.openInstanceRow, compact = 
       <AgentMark preset={preset} own={own} agent={it.agent} />
       <Mark status={instanceMark(it.status ?? undefined)} />
       <div className="bd">
-        <div className="nm" title={it.title || it.handle}>{it.title || it.nodeId || it.handle}</div>
+        <div className="nm" data-tip={it.title || it.handle}>{it.title || it.nodeId || it.handle}</div>
         <div className="st">
           {it.status && state !== 'live' ? <span>{t('gui.ws.instance_' + state)}</span> : null}
           <span className="who">{it.agent}</span>
@@ -216,7 +216,7 @@ export function InstanceRowView({ it, onOpen = store.openInstanceRow, compact = 
           <Tags it={it} />
         </div>
       </div>
-      <button className="mini ghost" title={t('gui.ws.instance_forget_note')}
+      <button className="mini ghost" data-tip={t('gui.ws.instance_forget_note')}
         onClick={(e) => { e.stopPropagation(); store.forgetInstance(it) }}>
         {t('gui.ws.instance_forget')}
       </button>
@@ -305,7 +305,7 @@ export function AgentList({ s, onOpen, compact = false }: {
                   </svg>
                 </span>
                 <AgentMark preset={registered?.preset} own={isOwnAgent(registered)} agent={name} />
-                <b title={name}>{name}</b>
+                <b data-tip={name}>{name}</b>
                 <span className="agent-kind">{agentKindLabel(registered?.kind || children[0]?.kind)}</span>
               </button>
               {/* Outside the head, not inside it: the head is a button, and a
@@ -323,7 +323,7 @@ export function AgentList({ s, onOpen, compact = false }: {
               {store.addressable(registered) && canStart && (
                 <button
                   className="agent-new"
-                  title={t('gui.ws.instance_new_hint', { name })}
+                  data-tip={t('gui.ws.instance_new_hint', { name })}
                   aria-label={t('gui.ws.instance_new_hint', { name })}
                   disabled={!!s.starting}
                   onClick={() => { void store.startInstance(name, onOpen) }}
@@ -547,7 +547,7 @@ function InstanceComposer(
         {/* First, so the `atts + field` adjacency below is untouched and the
             hint sits where the card opens rather than between the staged
             files and the box they will be sent with. */}
-        <div className="subagents-handoff" title={note}>{note}</div>
+        <div className="subagents-handoff" data-tip={note}>{note}</div>
         {chat.queue.length ? (
           <div className="instance-queue" aria-label={t('gui.queue.title', undefined, 'Queued messages')}>
             {chat.queue.map((item, index) => (
@@ -620,7 +620,7 @@ function InstanceComposer(
               shared class, with the stop state as an attribute, the way the
               page composer's go button names its own. */}
           {chat.busy && store.canCancel() && (
-            <button className="go" data-state="stop" title={t('gui.stop')} aria-label={t('gui.stop')}
+            <button className="go" data-state="stop" data-tip={t('gui.stop')} aria-label={t('gui.stop')}
               onClick={() => store.cancelInstanceTurn(open.agent, open.handle)}>
               <StopGlyph />
             </button>

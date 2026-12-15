@@ -48,7 +48,7 @@ function Row({
     <div className={`knowledge-frow${on ? ' knowledge-cur' : ''}`}>
       <button className="knowledge-fname" onClick={onPick}>
         <FolderGlyph open={on} />
-        <span title={name}>{name}</span>
+        <span data-tip={name}>{name}</span>
       </button>
       <span className="knowledge-fcount">{count}</span>
       {onMenu && (
@@ -94,7 +94,7 @@ export function FolderTree({
         bad: true,
         fn: () => void store.removeFolder(target),
       },
-    ])
+    ], at)
   }
 
   return (
@@ -104,7 +104,7 @@ export function FolderTree({
         <button
           className="knowledge-fadd"
           aria-label={t('gui.knowledge.folder_new')}
-          title={t('gui.knowledge.folder_new')}
+          data-tip={t('gui.knowledge.folder_new')}
           onClick={() => setNaming(true)}
         >
           +
@@ -112,7 +112,7 @@ export function FolderTree({
         <button
           className="knowledge-fhide"
           aria-label={t('gui.knowledge.folders_hide')}
-          title={t('gui.knowledge.folders_hide')}
+          data-tip={t('gui.knowledge.folders_hide')}
           onClick={() => store.toggleTree()}
         >
           &#171;

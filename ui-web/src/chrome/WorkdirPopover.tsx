@@ -62,7 +62,7 @@ function Row({ row }: { row: wd.WdRow }): JSX.Element {
       className="prow"
       role="radio"
       aria-checked={row.ticked ? 'true' : 'false'}
-      title={row.path ?? undefined}
+      data-tip={row.path ?? undefined}
       onClick={() => wd.pick(row.path)}
     >
       <span className="nm">{row.name}</span>
@@ -135,7 +135,7 @@ function Browser({ at, loading, err, asked }: { at: DirListing; loading: boolean
           className="chrome-wd-p chrome-wd-typed"
           type="text"
           defaultValue={at.path}
-          title={at.path}
+          data-tip={at.path}
           aria-label={t('gui.wd.typed')}
           placeholder={t('gui.wd.typed')}
           spellCheck={false}
@@ -152,7 +152,7 @@ function Browser({ at, loading, err, asked }: { at: DirListing; loading: boolean
             key={e.path}
             role="listitem"
             className={e.ok ? 'prow' : 'prow chrome-wd-off'}
-            title={e.ok ? e.path : t('gui.wd.blocked')}
+            data-tip={e.ok ? e.path : t('gui.wd.blocked')}
             onClick={() => void wd.browse(e.path)}
           >
             <Glyph d={FOLDER} className="pico" />
@@ -168,7 +168,7 @@ function Browser({ at, loading, err, asked }: { at: DirListing; loading: boolean
         <button
           className="chrome-wd-btn chrome-wd-use"
           disabled={!at.ok || loading}
-          title={at.ok ? at.path : t('gui.wd.blocked')}
+          data-tip={at.ok ? at.path : t('gui.wd.blocked')}
           onClick={() => void wd.useHere(field.current?.value)}
         >
           {t('gui.wd.use')}
@@ -188,7 +188,7 @@ function Drives({ roots, err }: { roots: readonly { name: string; path: string; 
             key={root.path}
             role="listitem"
             className={root.ok ? 'prow' : 'prow chrome-wd-off'}
-            title={root.ok ? root.path : t('gui.wd.blocked')}
+            data-tip={root.ok ? root.path : t('gui.wd.blocked')}
             onClick={() => void wd.browse(root.path)}
           >
             <Glyph d={DRIVES} className="pico" />
