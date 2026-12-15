@@ -75,6 +75,48 @@ pub struct TemplateEntry {
     pub cover: Option<(u32, u32, Vec<u8>)>,
 }
 
+const LIVE_VERBS: [&str; 14] = [
+    "Circling",
+    "Scouting",
+    "Gathering",
+    "Sifting",
+    "Tracing",
+    "Turning",
+    "Weighing",
+    "Prying",
+    "Homing",
+    "Tallying",
+    "Caching",
+    "Watching",
+    "Perching",
+    "Plotting",
+];
+
+pub fn format_duration(ms: u64) -> String {
+    let total = ms / 1000;
+    let hours = total / 3600;
+    let minutes = (total % 3600) / 60;
+    let seconds = total % 60;
+    if hours > 0 {
+        format!("{hours}h {minutes}m")
+    } else if minutes > 0 {
+        format!("{minutes}m {seconds}s")
+    } else {
+        format!("{seconds}s")
+    }
+}
+
+pub fn live_status(seed: u64, elapsed_ms: u64) -> (&'static str, String) {
+    let index = ((seed + elapsed_ms / 2500) % LIVE_VERBS.len() as u64) as usize;
+    (LIVE_VERBS[index], format_duration(elapsed_ms))
+}
+
+fn verb_seed(id: &str) -> u64 {
+    id.bytes().fold(0xcbf29ce484222325u64, |hash, byte| {
+        (hash ^ byte as u64).wrapping_mul(0x100000001b3)
+    })
+}
+
 pub const ATTACHMENT_NOTE: &str = "[attachments, saved in the workspace]";
 
 pub fn split_attachments(text: &str) -> (String, Vec<String>) {
@@ -786,6 +828,9 @@ pub struct State {
     pub entries: Vec<Entry>,
     pub live: Option<usize>,
     pub revision: u64,
+    pub clock_s: f64,
+    pub turn_started: Option<f64>,
+    pub turn_verb_seed: u64,
     pub composer: TextEdit,
     pub composer_status: Option<String>,
     pub composer_confirm_clear: bool,
@@ -1006,6 +1051,9 @@ impl Default for State {
             entries: Vec::new(),
             live: None,
             revision: 0,
+            clock_s: 0.0,
+            turn_started: None,
+            turn_verb_seed: 0,
             composer: TextEdit::new(""),
             composer_status: None,
             composer_confirm_clear: false,
@@ -1473,6 +1521,18 @@ impl State {
             .position(|attachment| attachment.uploading && attachment.name == attachment_name)
         {
             self.attachments.remove(index);
+        }
+    }
+
+    pub fn poll_clock(&mut self, seconds: f64) -> bool {
+        self.clock_s = seconds;
+        if self.running {
+            if self.turn_started.is_none() {
+                self.turn_started = Some(seconds);
+            }
+            true
+        } else {
+            false
         }
     }
 
@@ -4508,6 +4568,10 @@ impl State {
     }
 
     fn begin_turn(&mut self, id: String) {
+        if self.turn.as_deref() != Some(id.as_str()) {
+            self.turn_started = None;
+            self.turn_verb_seed = verb_seed(&id);
+        }
         self.live = None;
         self.running = true;
         self.turn = Some(id);
@@ -4518,6 +4582,7 @@ impl State {
         self.running = false;
         self.stopping = false;
         self.turn = None;
+        self.turn_started = None;
         self.live = None;
         self.tools.clear();
         self.update_session_row();
@@ -4955,5 +5020,53 @@ mod template_state_tests {
             }
             _ => panic!("expected a PickTemplate action"),
         }
+    }
+}
+
+#[cfg(test)]
+mod meter_tests {
+    use super::*;
+
+    #[test]
+    fn formats_durations_like_the_web_and_tui() {
+        assert_eq!(format_duration(0), "0s");
+        assert_eq!(format_duration(999), "0s");
+        assert_eq!(format_duration(1000), "1s");
+        assert_eq!(format_duration(59_999), "59s");
+        assert_eq!(format_duration(60_000), "1m 0s");
+        assert_eq!(format_duration(3_599_000), "59m 59s");
+        assert_eq!(format_duration(3_600_000), "1h 0m");
+        assert_eq!(format_duration(3_720_000), "1h 2m");
+    }
+
+    #[test]
+    fn live_status_rotates_every_rotation_window() {
+        let (first, clock) = live_status(0, 0);
+        let (same, _) = live_status(0, 2499);
+        let (next, clock_next) = live_status(0, 2500);
+        assert_eq!(first, same);
+        assert_ne!(first, next);
+        assert_eq!(clock, "0s");
+        assert_eq!(clock_next, "2s");
+        let (wrapped, _) = live_status(14, 0);
+        assert_eq!(wrapped, first);
+    }
+
+    #[test]
+    fn a_turn_clock_starts_on_the_first_poll_and_survives_repeats() {
+        let mut state = State::default();
+        state.begin_turn("turn-1".into());
+        assert!(state.poll_clock(10.0));
+        assert_eq!(state.turn_started, Some(10.0));
+        assert!(state.poll_clock(12.5));
+        state.begin_turn("turn-1".into());
+        assert_eq!(state.turn_started, Some(10.0));
+        state.begin_turn("turn-2".into());
+        assert_eq!(state.turn_started, None);
+        assert!(state.poll_clock(13.0));
+        assert_eq!(state.turn_started, Some(13.0));
+        state.finish_turn();
+        assert!(!state.poll_clock(14.0));
+        assert_eq!(state.turn_started, None);
     }
 }
