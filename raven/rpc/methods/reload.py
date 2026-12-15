@@ -20,6 +20,8 @@ prints; ``reloaded``/``tools_changed`` are for callers that want the detail):
 
 from __future__ import annotations
 
+import asyncio
+import weakref
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
@@ -33,13 +35,26 @@ _CONFIRM_MESSAGE = (
     "existing session keeps its cached prefix and the reconciled tools join then. "
     "Run '/reload-mcp now' to proceed."
 )
+_RELOAD_LOCKS: weakref.WeakValueDictionary[int, asyncio.Lock] = weakref.WeakValueDictionary()
+
+
+def _reload_lock(lock: asyncio.Lock | None = None) -> asyncio.Lock:
+    if lock is not None:
+        return lock
+    key = id(asyncio.get_running_loop())
+    existing = _RELOAD_LOCKS.get(key)
+    if existing is not None:
+        return existing
+    created = asyncio.Lock()
+    _RELOAD_LOCKS[key] = created
+    return created
 
 
 def _noop(message: str) -> dict:
     return {"ok": True, "status": "noop", "message": message, "reloaded": 0, "tools_changed": False}
 
 
-async def reload_mcp(params: dict, *, agent_loop_factory: Any = None) -> dict:
+async def reload_mcp(params: dict, *, agent_loop_factory: Any = None, lock: asyncio.Lock | None = None) -> dict:
     """``reload.mcp`` -- re-read the MCP server config and reconcile.
 
     ``confirm`` skips the confirmation gate for this call. There is no "and
@@ -60,58 +75,60 @@ async def reload_mcp(params: dict, *, agent_loop_factory: Any = None) -> dict:
 
     from raven.config.loader import load_config
 
-    try:
-        servers = load_config().tools.mcp_servers
-    except (ValueError, OSError) as e:
-        return _noop(f"config could not be read: {e}")
+    async with _reload_lock(lock):
+        try:
+            servers = (await asyncio.to_thread(load_config)).tools.mcp_servers
+        except (ValueError, OSError) as e:
+            return _noop(f"config could not be read: {e}")
 
-    # The cheap gate, ahead of the confirmation: asking a person to approve a
-    # reload that would do nothing is worse than not offering it.
-    if not loop.mcp_config_changed(servers):
-        return _noop("MCP servers already match the config; nothing to reload")
+        # The cheap gate, ahead of the confirmation: asking a person to approve a
+        # reload that would do nothing is worse than not offering it.
+        if not loop.mcp_config_changed(servers):
+            return _noop("MCP servers already match the config; nothing to reload")
 
-    if not params.get("confirm"):
+        if not params.get("confirm"):
+            return {
+                "ok": True,
+                "status": "confirm_required",
+                "message": _CONFIRM_MESSAGE,
+                "reloaded": 0,
+                "tools_changed": False,
+            }
+
+        # Guarded because the contract above is MUST NOT throw and this call does:
+        # ``apply_config`` re-raises a ``SandboxInitError`` from any attempt, and any
+        # other exception from one, once every pending server has had its turn. A
+        # reconcile that failed is an answer -- ``noop`` with the reason, which is
+        # the branch ops.ts already prints ``message`` from -- not a JSON-RPC error
+        # for the caller to explain.
+        try:
+            report = await loop.apply_mcp_config(servers)
+        except Exception as e:  # noqa: BLE001 -- see above; a transport fault is not a protocol fault
+            logger.warning("reload.mcp: the reconcile failed: {}", e)
+            return _noop(f"reload failed: {type(e).__name__}: {e}")
+
+        # "reconciled", not "reconnected". The count is records touched -- a detach
+        # counts, and so does an attempt that failed or parked at the browser -- so
+        # naming it a reconnect reported a total outage as a successful reload.
+        tools = (
+            "the registered tool set changed; this conversation joins it at the next compaction or new conversation"
+            if report.tools_changed
+            else "the registered tool set is unchanged"
+        )
         return {
             "ok": True,
-            "status": "confirm_required",
-            "message": _CONFIRM_MESSAGE,
-            "reloaded": 0,
-            "tools_changed": False,
+            "status": "reloaded",
+            "message": f"reconciled {report.reloaded} MCP server(s); {tools}",
+            **report.as_dict(),
         }
-
-    # Guarded because the contract above is MUST NOT throw and this call does:
-    # ``apply_config`` re-raises a ``SandboxInitError`` from any attempt, and any
-    # other exception from one, once every pending server has had its turn. A
-    # reconcile that failed is an answer -- ``noop`` with the reason, which is
-    # the branch ops.ts already prints ``message`` from -- not a JSON-RPC error
-    # for the caller to explain.
-    try:
-        report = await loop.apply_mcp_config(servers)
-    except Exception as e:  # noqa: BLE001 -- see above; a transport fault is not a protocol fault
-        logger.warning("reload.mcp: the reconcile failed: {}", e)
-        return _noop(f"reload failed: {type(e).__name__}: {e}")
-
-    # "reconciled", not "reconnected". The count is records touched -- a detach
-    # counts, and so does an attempt that failed or parked at the browser -- so
-    # naming it a reconnect reported a total outage as a successful reload.
-    tools = (
-        "the registered tool set changed; this conversation joins it at the next compaction or new conversation"
-        if report.tools_changed
-        else "the registered tool set is unchanged"
-    )
-    return {
-        "ok": True,
-        "status": "reloaded",
-        "message": f"reconciled {report.reloaded} MCP server(s); {tools}",
-        **report.as_dict(),
-    }
 
 
 def register_reload_methods(dispatcher: "Dispatcher", *, agent_loop_factory: Any = None) -> None:
     """Register ``reload.mcp`` on a dispatcher instance."""
+    lock = asyncio.Lock()
 
     async def _handler(params: dict) -> dict:
-        return await reload_mcp(params, agent_loop_factory=agent_loop_factory)
+        return await reload_mcp(params, agent_loop_factory=agent_loop_factory, lock=lock)
 
     dispatcher.register("reload.mcp", _handler)
 

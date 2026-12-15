@@ -233,6 +233,38 @@ async def test_neither_cancellation_name_bypasses_a_dag_deny_rule(restricted) ->
     assert loop.cancel_calls == []
 
 
+async def test_the_other_dag_offers_check_runs_under_the_refresh_pin() -> None:
+    in_scope = False
+
+    class _Tools:
+        def get(self, name: str) -> Any:
+            return object() if name == "cancel_subagent" else None
+
+        async def refresh_live_config(self, *, force: bool = False):
+            @contextlib.contextmanager
+            def scope():
+                nonlocal in_scope
+                in_scope = True
+                try:
+                    yield
+                finally:
+                    in_scope = False
+
+            return scope()
+
+        def offers_by_name(self, name: str) -> bool:
+            assert in_scope, "offers_by_name read live config outside the refresh scope"
+            return True
+
+    loop = _Loop()
+    loop.tools = _Tools()
+    tool = CancelDagTool(loop)
+    tool.set_context("web", "chat-1", "s1")
+
+    assert await tool._check_other_dag_name("r1") is None
+    assert in_scope is False
+
+
 async def test_cancel_dag_reports_the_head_alone_when_the_run_cannot_be_read_back() -> None:
     # Ownership check reads once; the reconciled read after the cancel is the
     # one that fails mid-race. The head must stand on its own then.

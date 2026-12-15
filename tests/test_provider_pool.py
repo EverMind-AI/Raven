@@ -69,6 +69,42 @@ def test_the_same_pair_is_built_once() -> None:
     assert pool.bind("claude-opus-4-5") is first
 
 
+def test_concurrent_binds_build_one_provider(monkeypatch) -> None:
+    """The pin resolver runs in a worker thread; the pool's cache is serialized."""
+    import threading
+
+    import raven.providers.factory as helpers
+    from raven.providers.pool import ProviderPool
+
+    built: list[str] = []
+
+    class _Provider:
+        def __init__(self, cfg):
+            built.append(cfg.agents.defaults.model)
+
+    monkeypatch.setattr(helpers, "make_provider", _Provider)
+    pool = ProviderPool(_config(anthropic="sk-ant"))
+    start = threading.Barrier(4)
+    results: list[ModelBinding] = []
+    lock = threading.Lock()
+
+    def worker() -> None:
+        start.wait()
+        binding = pool.bind("claude-opus-4-5")
+        with lock:
+            results.append(binding)
+
+    threads = [threading.Thread(target=worker) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=5)
+
+    assert len(results) == 4
+    assert all(binding is results[0] for binding in results)
+    assert built == ["claude-opus-4-5"]
+
+
 def test_two_models_of_one_vendor_are_two_bindings() -> None:
     pool = _pool(anthropic="sk-ant")
 

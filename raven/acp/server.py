@@ -98,7 +98,7 @@ async def serve(reader: asyncio.StreamReader, out: BinaryIO, *, channel: str = A
         outbound=outbound,
         questions=questions,
         channel=channel,
-        background_hold_limit_s=float(load_config().acp.max_background_hold_seconds),
+        background_hold_limit_s=float((await asyncio.to_thread(load_config)).acp.max_background_hold_seconds),
     )
     logger.info("acp: engine ready on channel {} ({} methods)", channel, len(stack.dispatcher.methods()))
 

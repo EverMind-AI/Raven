@@ -14,6 +14,7 @@ vendor's model would answer with the forced one and pair the wrong key.
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
@@ -83,10 +84,12 @@ class ProviderPool:
         self._supplier: "Callable[[], Config]" = config if callable(config) else (lambda: config)
         self._cache: dict[tuple[str, str], ModelBinding] = {}
         self._cache_key: str | None = None
+        self._lock = threading.RLock()
 
     @property
     def config(self) -> "Config":
-        return self._supplier()
+        with self._lock:
+            return self._supplier()
 
     def _live_cache(self) -> dict[tuple[str, str], ModelBinding]:
         """Drop cached bindings when anything they were built from changed.
@@ -96,11 +99,12 @@ class ProviderPool:
         time and defeat the pool. A fingerprint of what a binding is actually
         built from is the thing that has to match.
         """
-        fingerprint = self._cache_fingerprint()
-        if self._cache_key != fingerprint:
-            self._cache_key = fingerprint
-            self._cache = {}
-        return self._cache
+        with self._lock:
+            fingerprint = self._cache_fingerprint()
+            if self._cache_key != fingerprint:
+                self._cache_key = fingerprint
+                self._cache = {}
+            return self._cache
 
     def _cache_fingerprint(self) -> str:
         """Everything a cached binding was built from.
@@ -131,24 +135,25 @@ class ProviderPool:
         vendor is derived from the model id, the same derivation
         ``config.set model`` uses for a hand-typed id.
         """
-        resolved = self._resolve_provider_name(model, provider_name)
-        cache = self._live_cache()
-        key = (resolved, model)
-        cached = cache.get(key)
-        if cached is not None:
-            return cached
+        with self._lock:
+            resolved = self._resolve_provider_name(model, provider_name)
+            cache = self._live_cache()
+            key = (resolved, model)
+            cached = cache.get(key)
+            if cached is not None:
+                return cached
 
-        from raven.providers.factory import make_provider
+            from raven.providers.factory import make_provider
 
-        cfg = self.config.model_copy(deep=True)
-        cfg.agents.defaults.model = model
-        cfg.agents.defaults.provider = resolved
-        # The pin travels with the binding rather than being read where the
-        # window is used: a session on another model still owes the user the
-        # number they pinned.
-        binding = ModelBinding(make_provider(cfg), model, cfg.agents.defaults.context_window_tokens)
-        cache[key] = binding
-        return binding
+            cfg = self.config.model_copy(deep=True)
+            cfg.agents.defaults.model = model
+            cfg.agents.defaults.provider = resolved
+            # The pin travels with the binding rather than being read where the
+            # window is used: a session on another model still owes the user the
+            # number they pinned.
+            binding = ModelBinding(make_provider(cfg), model, cfg.agents.defaults.context_window_tokens)
+            cache[key] = binding
+            return binding
 
     def bind_pin(self, model: str | None, provider_name: str | None = None) -> ModelBinding | None:
         """A subsystem's own model, on its own credential -- or None.
@@ -167,41 +172,42 @@ class ProviderPool:
         gateway branch binds whatever it is handed, because a gateway having no
         route for an id is not something this can see from here.
         """
-        if not model:
-            return None
-        if provider_name and provider_name != "auto":
-            configured = provider_name
-            if not self._has_credentials(configured, model):
-                # Explicitly configured and still unusable: a config error the
-                # user can fix, and silence here is what let a pinned
-                # subsystem look configured while never running.
-                logger.warning(
-                    "pinned model {!r} names provider {!r}, which has no usable credentials; "
-                    "the subsystem follows the conversation's model instead",
-                    model,
-                    configured,
-                )
+        with self._lock:
+            if not model:
                 return None
-            resolved = configured
-        else:
-            # A gateway (or a local deployment) serves whatever id it is handed
-            # under its own credential, so the pin is already paired -- asking
-            # whether the upstream vendor has a key of its own would drop a pin
-            # that works. Bind it through the gateway instead.
-            gateway = self._configured_gateway()
-            resolved = gateway if gateway is not None else self._resolve_provider_name(model, None)
-            if gateway is None and not self._has_credentials(resolved, model):
+            if provider_name and provider_name != "auto":
+                configured = provider_name
+                if not self._has_credentials(configured, model):
+                    # Explicitly configured and still unusable: a config error the
+                    # user can fix, and silence here is what let a pinned
+                    # subsystem look configured while never running.
+                    logger.warning(
+                        "pinned model {!r} names provider {!r}, which has no usable credentials; "
+                        "the subsystem follows the conversation's model instead",
+                        model,
+                        configured,
+                    )
+                    return None
+                resolved = configured
+            else:
+                # A gateway (or a local deployment) serves whatever id it is handed
+                # under its own credential, so the pin is already paired -- asking
+                # whether the upstream vendor has a key of its own would drop a pin
+                # that works. Bind it through the gateway instead.
+                gateway = self._configured_gateway()
+                resolved = gateway if gateway is not None else self._resolve_provider_name(model, None)
+                if gateway is None and not self._has_credentials(resolved, model):
+                    return None
+            try:
+                return self.bind(model, resolved)
+            except Exception as exc:
+                # Called from the context-engine factory at construction, so this
+                # must leave the subsystem following the conversation rather than
+                # stop the agent from starting. Deliberately broad: building a
+                # provider imports a vendor module, so the failure modes are not
+                # only the credential ones.
+                logger.warning("cannot build a provider for pinned model {!r}: {}", model, exc)
                 return None
-        try:
-            return self.bind(model, resolved)
-        except Exception as exc:
-            # Called from the context-engine factory at construction, so this
-            # must leave the subsystem following the conversation rather than
-            # stop the agent from starting. Deliberately broad: building a
-            # provider imports a vendor module, so the failure modes are not
-            # only the credential ones.
-            logger.warning("cannot build a provider for pinned model {!r}: {}", model, exc)
-            return None
 
     def _configured_gateway(self) -> str | None:
         """The agent's provider, when it is a gateway or a local deployment."""

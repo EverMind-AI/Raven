@@ -367,7 +367,8 @@ class ToolSearchController:
             if parsed is None:
                 return "Error: 'arguments' must be a JSON object."
             arguments = parsed
-        target = self.resolve_target(name)
+        with await self._registry.refresh_live_config():
+            target = self.resolve_target(name)
         if target.refusal is not None:
             return target.refusal
         return await self._registry.execute(name, arguments or {})
@@ -412,7 +413,8 @@ class ToolSearchTool(Tool):
         }
 
     async def execute(self, query: str, limit: int | None = None) -> str:
-        hits = self._ctrl.search(query, limit)
+        with await self._ctrl._registry.refresh_live_config():
+            hits = self._ctrl.search(query, limit)
         if not hits:
             return f"No tools matched '{query}'. Try broader or different keywords."
         return json.dumps(hits, ensure_ascii=False)

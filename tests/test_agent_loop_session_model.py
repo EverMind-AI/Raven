@@ -527,10 +527,12 @@ async def test_a_spawn_holds_its_binding_through_the_gate_and_the_sandbox_boot(t
     from raven.providers.base import LLMResponse as _Resp
 
     served: list[tuple[str, str | None]] = []
+    served_event = asyncio.Event()
 
     class _Recording(_Provider):
         async def chat_with_retry(self, **kwargs) -> _Resp:
             served.append((self.name, kwargs.get("model")))
+            served_event.set()
             return _Resp(content="done", finish_reason="stop")
 
     class _StubExecutor:
@@ -563,10 +565,7 @@ async def test_a_spawn_holds_its_binding_through_the_gate_and_the_sandbox_boot(t
         await _run(loop, "tui:a", _body)
         loop.set_session_binding("tui:a", ModelBinding(_Recording("switched-to"), "switched/model"))
         loop.subagents._gate.release()
-        for _ in range(50):
-            await asyncio.sleep(0)
-            if served:
-                break
+        await asyncio.wait_for(served_event.wait(), timeout=5)
     finally:
         manager_mod.build_executor = original_build
 

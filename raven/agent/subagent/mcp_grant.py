@@ -179,6 +179,10 @@ class LiveMcpSource:
     def disabled_tools(self) -> frozenset[str]:
         return self._disabled_tools_getter()
 
+    async def refresh_live_config(self, *, force: bool = False) -> Any:
+        """Refresh the underlying host registry's live config off the event loop."""
+        return await self._registry.refresh_live_config(force=force)
+
     def executor_provider(self) -> Any | None:
         return self._executor_provider
 

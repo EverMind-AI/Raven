@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from pathlib import Path
 
@@ -338,6 +339,12 @@ async def test_subagent_fences_on_both_the_session_dir_and_agent_home(tmp_path: 
         def set_withheld_source(self, source) -> None:
             pass
 
+        def set_live_config_refresher(self, refresher) -> None:
+            pass
+
+        async def refresh_live_config(self, *, force: bool = False):
+            return contextlib.nullcontext()
+
         def get_definitions(self):
             return []
 
@@ -365,6 +372,12 @@ class _ToolCapturingRegistry:
 
     def set_withheld_source(self, source) -> None:
         pass
+
+    def set_live_config_refresher(self, refresher) -> None:
+        pass
+
+    async def refresh_live_config(self, *, force: bool = False):
+        return contextlib.nullcontext()
 
     def get_definitions(self):
         return []

@@ -313,10 +313,12 @@ async def test_spawn_snapshots_before_the_task_queues(tmp_path) -> None:
     import raven.agent.subagent.manager as manager_mod
 
     served: list[str] = []
+    served_event = asyncio.Event()
 
     class _RecordingProvider(_Provider):
         async def chat_with_retry(self, **kwargs) -> LLMResponse:
             served.append(self.name)
+            served_event.set()
             return LLMResponse(content="done", finish_reason="stop")
 
     manager = SubagentManager(
@@ -334,10 +336,7 @@ async def test_spawn_snapshots_before_the_task_queues(tmp_path) -> None:
         await manager.spawn("do the thing", task_summary="thing", session_key="s")
         manager.set_provider(_RecordingProvider("switched-to"), NEW_MODEL)
         manager._gate.release()
-        for _ in range(50):
-            await asyncio.sleep(0)
-            if served:
-                break
+        await asyncio.wait_for(served_event.wait(), timeout=5)
     finally:
         manager_mod.build_executor = original_build
 
