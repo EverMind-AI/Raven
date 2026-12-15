@@ -948,6 +948,8 @@ pub struct ExtAgentRow {
     #[serde(default)]
     pub vendored: bool,
     #[serde(default)]
+    pub own: bool,
+    #[serde(default)]
     pub machine: Option<String>,
     #[serde(default)]
     pub probe_status: String,
@@ -1224,6 +1226,62 @@ pub struct TaskBoardCard {
     pub events: u64,
     #[serde(default)]
     pub sub_agents: u64,
+}
+
+#[derive(Clone, Default, Deserialize)]
+pub struct TaskNode {
+    #[serde(default)]
+    pub node_id: String,
+    #[serde(default)]
+    pub agent: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub started_at: Option<i64>,
+    #[serde(default)]
+    pub ended_at: Option<i64>,
+}
+
+#[derive(Clone, Default, Deserialize)]
+pub struct TaskRow {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub agent: Option<String>,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub started_at: Option<i64>,
+    #[serde(default)]
+    pub ended_at: Option<i64>,
+    #[serde(default)]
+    pub nodes: Vec<TaskNode>,
+}
+
+#[derive(Deserialize)]
+pub struct TaskList {
+    #[serde(default)]
+    pub tasks: Vec<TaskRow>,
+}
+
+#[derive(Clone, Default, Deserialize)]
+pub struct DagStartedNode {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub subagent: String,
+}
+
+#[derive(Clone, Default, Deserialize)]
+pub struct DagDoneFile {
+    #[serde(default)]
+    pub node: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub subagent: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1517,6 +1575,51 @@ pub enum TurnEvent {
         #[serde(default)]
         content: String,
     },
+    #[serde(rename = "subagent.status")]
+    SubagentStatus {
+        task_id: String,
+        #[serde(default)]
+        agent: String,
+        #[serde(default)]
+        label: String,
+        #[serde(default)]
+        status: String,
+        #[serde(default)]
+        call_id: Option<String>,
+        #[serde(default)]
+        instance: Option<String>,
+        #[serde(default)]
+        started_at: Option<i64>,
+        #[serde(default)]
+        ended_at: Option<i64>,
+    },
+    #[serde(rename = "dag.run_started")]
+    DagRunStarted {
+        run_id: String,
+        #[serde(default)]
+        nodes: Vec<DagStartedNode>,
+    },
+    #[serde(rename = "dag.node_updated")]
+    DagNodeUpdated {
+        run_id: String,
+        node: String,
+        #[serde(default)]
+        status: String,
+        #[serde(default)]
+        started_at: Option<i64>,
+        #[serde(default)]
+        ended_at: Option<i64>,
+        #[serde(default)]
+        subagent: Option<String>,
+    },
+    #[serde(rename = "dag.run_completed")]
+    DagRunCompleted {
+        run_id: String,
+        #[serde(default)]
+        files: Vec<DagDoneFile>,
+    },
+    #[serde(rename = "dag.run_replanned")]
+    DagRunReplanned { run_id: String },
     #[serde(other)]
     Other,
 }
@@ -1900,5 +2003,150 @@ mod template_tests {
         }))
         .expect("pick parses");
         assert_eq!(pick.abs_path, "/home/u/uploads/minimal.pptx");
+    }
+}
+
+#[cfg(test)]
+mod task_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_tasks_list_rows() {
+        let reply: TaskList = serde_json::from_value(json!({
+            "tasks": [
+                {
+                    "id": "call-1",
+                    "kind": "spawn",
+                    "agent": "helper",
+                    "status": "running",
+                    "started_at": 100,
+                    "nodes": [{
+                        "node_id": "call-1",
+                        "agent": "helper",
+                        "status": "running",
+                        "started_at": 120
+                    }]
+                },
+                {
+                    "id": "20261215T101500123456Z-ab",
+                    "kind": "dag",
+                    "status": "running",
+                    "nodes": []
+                }
+            ]
+        }))
+        .expect("tasks list parses");
+        assert_eq!(reply.tasks.len(), 2);
+        assert_eq!(reply.tasks[0].agent.as_deref(), Some("helper"));
+        assert_eq!(reply.tasks[0].nodes[0].started_at, Some(120));
+        assert_eq!(reply.tasks[1].kind, "dag");
+    }
+
+    #[test]
+    fn parses_task_lifecycle_events() {
+        let status: TurnEvent = serde_json::from_value(json!({
+            "type": "subagent.status",
+            "payload": {
+                "task_id": "t1",
+                "agent": "Raven-Code",
+                "label": "Draft the notes",
+                "status": "running",
+                "call_id": "call-1",
+                "instance": "helper-1",
+                "started_at": 120
+            }
+        }))
+        .expect("subagent.status parses");
+        match status {
+            TurnEvent::SubagentStatus {
+                task_id,
+                call_id,
+                status,
+                started_at,
+                ..
+            } => {
+                assert_eq!(task_id, "t1");
+                assert_eq!(call_id.as_deref(), Some("call-1"));
+                assert_eq!(status, "running");
+                assert_eq!(started_at, Some(120));
+            }
+            _ => panic!("expected subagent.status"),
+        }
+
+        let started: TurnEvent = serde_json::from_value(json!({
+            "type": "dag.run_started",
+            "payload": {
+                "run_id": "run-1",
+                "nodes": [{"id": "a", "subagent": "helper", "depends_on": []}]
+            }
+        }))
+        .expect("dag.run_started parses");
+        match started {
+            TurnEvent::DagRunStarted { run_id, nodes } => {
+                assert_eq!(run_id, "run-1");
+                assert_eq!(nodes[0].subagent, "helper");
+            }
+            _ => panic!("expected dag.run_started"),
+        }
+
+        let updated: TurnEvent = serde_json::from_value(json!({
+            "type": "dag.node_updated",
+            "payload": {
+                "run_id": "run-1",
+                "node": "a",
+                "status": "running",
+                "started_at": 400
+            }
+        }))
+        .expect("dag.node_updated parses");
+        match updated {
+            TurnEvent::DagNodeUpdated {
+                run_id,
+                node,
+                status,
+                started_at,
+                subagent,
+                ..
+            } => {
+                assert_eq!(run_id, "run-1");
+                assert_eq!(node, "a");
+                assert_eq!(status, "running");
+                assert_eq!(started_at, Some(400));
+                assert!(subagent.is_none());
+            }
+            _ => panic!("expected dag.node_updated"),
+        }
+
+        let done: TurnEvent = serde_json::from_value(json!({
+            "type": "dag.run_completed",
+            "payload": {
+                "run_id": "run-1",
+                "dir": "/tmp/run",
+                "summary": {},
+                "files": [{"node": "a", "status": "failed", "error": "boom"}]
+            }
+        }))
+        .expect("dag.run_completed parses");
+        match done {
+            TurnEvent::DagRunCompleted { run_id, files } => {
+                assert_eq!(run_id, "run-1");
+                assert_eq!(files[0].node, "a");
+                assert_eq!(files[0].status, "failed");
+            }
+            _ => panic!("expected dag.run_completed"),
+        }
+
+        let replanned: TurnEvent = serde_json::from_value(json!({
+            "type": "dag.run_replanned",
+            "payload": {
+                "run_id": "run-1",
+                "replan_run_id": "run-2",
+                "from_node": "b",
+                "reason": "stuck"
+            }
+        }))
+        .expect("dag.run_replanned parses");
+        assert!(matches!(replanned, TurnEvent::DagRunReplanned { .. }));
     }
 }

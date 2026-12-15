@@ -9,8 +9,8 @@ use rune::{
 use rune_kit::{Kit, Markdown};
 
 use crate::app::{
-    Action, Connection, DeskChange, DeskPane, DeskPaneKind, Role, SettingsTab, State, Theme,
-    split_attachments,
+    Action, Connection, DeskChange, DeskPane, DeskPaneKind, Role, SettingsTab, State, SubagentOrb,
+    Theme, split_attachments,
 };
 use crate::protocol::{
     Approval, BrowserRef, BrowserTab, BugReportItem, ChannelRow, ClarifyRequest, ConfirmRequest,
@@ -63,6 +63,7 @@ fn light_hex(hex: &str) -> Option<&'static str> {
         "#24201b" => "#ece5d9",
         "#8e8374" => "#9a9081",
         "#71542b" => "#b08a55",
+        "#ecebe7" => "#f2efe8",
         _ => return None,
     })
 }
@@ -1113,27 +1114,131 @@ fn templates_panel(state: &State) -> El {
     panel
 }
 
+const ORB_D: f32 = 30.0;
+const ORB_OVERLAP: f32 = 9.0;
+const ORB_STEP: f32 = 21.0;
+const ORB_CHIP: f32 = 37.5;
+const ORB_ROOM: f32 = 459.0;
+const PLATE: &str = "#ecebe7";
+
+pub fn orbs_that_fit(total: usize, room: f32) -> usize {
+    let total_f = total as f32;
+    if ORB_OVERLAP + ORB_STEP * total_f <= room {
+        return total;
+    }
+    let fits = ((room - ORB_CHIP) / ORB_STEP).floor();
+    let fits = if fits.is_finite() { fits.max(1.0) } else { 1.0 };
+    total.min(fits as usize)
+}
+
+fn orb_monogram(name: &str) -> String {
+    let words: Vec<&str> = name
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    match words.as_slice() {
+        [] => "?".into(),
+        [one] => one.chars().take(2).flat_map(char::to_uppercase).collect(),
+        [first, second, ..] => {
+            let mut mono = String::new();
+            if let Some(c) = first.chars().next() {
+                mono.extend(c.to_uppercase());
+            }
+            if let Some(c) = second.chars().next() {
+                mono.extend(c.to_uppercase());
+            }
+            mono
+        }
+    }
+}
+
+fn orb_ball(name: &str, own: bool, left: f32, key: String) -> El {
+    el().key(key)
+        .absolute(left, 0.0)
+        .size(ORB_D, ORB_D)
+        .radius(ORB_D / 2.0)
+        .fill(color(PLATE))
+        .border_sides([1.5; 4], color(if own { GOLD } else { "#71542b" }))
+        .center()
+        .a11y_hidden()
+        .child(label(orb_monogram(name), 10.5, 650.0, "#2b2620"))
+}
+
+fn subagent_orbs(orbs: &[SubagentOrb]) -> Option<El> {
+    if orbs.is_empty() {
+        return None;
+    }
+    let fit = orbs_that_fit(orbs.len(), ORB_ROOM);
+    let more = orbs.len() - fit;
+    let names = orbs
+        .iter()
+        .map(|orb| orb.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let accessible = if orbs.len() == 1 {
+        format!("1 subagent running: {names}")
+    } else {
+        format!("{} subagents running: {names}", orbs.len())
+    };
+    let width = ORB_STEP * fit as f32 + if more > 0 { ORB_CHIP } else { ORB_OVERLAP };
+    let mut stack = row()
+        .key("subagent-orbs")
+        .role("img")
+        .label(accessible)
+        .size(width, ORB_D);
+    if more > 0 {
+        stack = stack.child(
+            el().key("subagent-orbs-more")
+                .absolute(ORB_STEP * fit as f32, 0.0)
+                .size(ORB_CHIP, ORB_D)
+                .radius(ORB_D / 2.0)
+                .fill(color(PANEL))
+                .border_sides([1.0; 4], color(RULE))
+                .center()
+                .a11y_hidden()
+                .child(label(format!("+{more}"), 11.5, 600.0, MUTED)),
+        );
+    }
+    for (index, orb) in orbs.iter().take(fit).enumerate().rev() {
+        stack = stack.child(orb_ball(
+            orb.name.as_str(),
+            orb.own,
+            ORB_STEP * index as f32,
+            format!("subagent-orb-{}", orb.key),
+        ));
+    }
+    Some(stack)
+}
+
 fn live_meter(state: &State) -> El {
-    let started = state.turn_started.unwrap_or(state.clock_s);
-    let elapsed_ms = ((state.clock_s - started).max(0.0) * 1000.0) as u64;
-    let (verb, clock) = crate::app::live_status(state.turn_verb_seed, elapsed_ms);
+    let waiting = !state.running && state.waiting_for_subagents();
+    let (text, accessible) = if waiting {
+        ("Waiting".to_owned(), "Waiting".to_owned())
+    } else {
+        let started = state.turn_started.unwrap_or(state.clock_s);
+        let elapsed_ms = ((state.clock_s - started).max(0.0) * 1000.0) as u64;
+        let (verb, clock) = crate::app::live_status(state.turn_verb_seed, elapsed_ms);
+        (format!("{verb} | {clock}"), format!("{verb} - {clock}"))
+    };
+    let mut line = row()
+        .w_full()
+        .max_w(750.0)
+        .px(34.0)
+        .pb(4.0)
+        .center_y()
+        .gap(8.0)
+        .child(el().size(7.0, 7.0).radius(4.0).fill(color(GOLD)))
+        .child(label(text, 12.0, 500.0, MUTED).w(150.0).truncate());
+    if let Some(orbs) = subagent_orbs(&state.subagent_orbs()) {
+        line = line.child(orbs);
+    }
     col()
         .key("live-meter")
         .role("status")
-        .label(format!("{verb} - {clock}"))
+        .label(accessible)
         .w_full()
         .items_center()
-        .child(
-            row()
-                .w_full()
-                .max_w(750.0)
-                .px(34.0)
-                .pb(4.0)
-                .center_y()
-                .gap(8.0)
-                .child(el().size(7.0, 7.0).radius(4.0).fill(color(GOLD)))
-                .child(label(format!("{verb} | {clock}"), 12.0, 500.0, MUTED)),
-        )
+        .child(line)
 }
 
 fn composer(state: &State) -> El {
@@ -3386,7 +3491,7 @@ pub fn build(state: &State, _: &mut Cx<State>) -> El {
         .items_center()
         .child(header)
         .child(transcript(state));
-    if state.running {
+    if state.running || state.waiting_for_subagents() {
         main = main.child(live_meter(state));
     }
     main = main.child(composer(state));
@@ -7461,7 +7566,7 @@ fn trajectory_page(state: &State) -> El {
 
 #[cfg(test)]
 mod composer_tests {
-    use super::composer_slash_rows;
+    use super::{composer_slash_rows, orbs_that_fit};
 
     #[test]
     fn slash_palette_matches_command_prefixes() {
@@ -7472,5 +7577,15 @@ mod composer_tests {
         assert!(composer_slash_rows("/compress focus").is_empty());
         assert!(composer_slash_rows("hello /clear").is_empty());
         assert!(composer_slash_rows("/zzz").is_empty());
+    }
+
+    #[test]
+    fn orb_fit_matches_the_web_stack_geometry() {
+        assert_eq!(orbs_that_fit(7, 200.0), 7);
+        assert_eq!(orbs_that_fit(5, 114.0), 5);
+        assert_eq!(orbs_that_fit(5, 113.0), 3);
+        assert_eq!(orbs_that_fit(7, 120.0), 3);
+        assert_eq!(orbs_that_fit(4, 10.0), 1);
+        assert_eq!(orbs_that_fit(0, 100.0), 0);
     }
 }
