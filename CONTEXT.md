@@ -260,7 +260,7 @@ withhold tools for the iteration, the iteration phases may leave the model a har
 (`append_note` -- on the last message, or as a message of its own after a tool round, since
 a tool result is fenced as untrusted input), and `before_user_inbound` may rewrite the inbound text
 (`modified_content`, chained through `inbound_content`). `after_send` also fires on a **Silent
-Turn**, with `outbound_content` None (hook surface version 4). Multiple hooks chain via `CompositeHook`; the EvalEngine
+Turn**, with `outbound_content` None (hook surface version 6). Multiple hooks chain via `CompositeHook`; the EvalEngine
 wires three concrete implementations. It remains the loop's *timing* contract and stays open to
 any hook: what changed is that the bundled agents no longer write their product logic here, but
 as an Agent Participant seated in this chain.

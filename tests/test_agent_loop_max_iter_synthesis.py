@@ -141,6 +141,46 @@ async def test_synthesized_reply_lands_in_history(workspace):
 
 
 @pytest.mark.asyncio
+async def test_synthesis_payload_does_not_send_the_tool_ok_marker(workspace):
+    synthesis_messages: list[list[dict]] = []
+
+    class Provider(_ToolThenSynthProvider):
+        async def chat(self, messages, tools=None, **kwargs):
+            if tools is None:
+                synthesis_messages.append([dict(message) for message in messages])
+            else:
+                self.tool_iterations += 1
+                return LLMResponse(
+                    content="",
+                    tool_calls=[
+                        ToolCallRequest(
+                            id=f"t{self.tool_iterations}",
+                            name="list_dir",
+                            arguments={"path": "."},
+                        )
+                    ],
+                    finish_reason="tool_calls",
+                )
+            return await super().chat(messages, tools=tools, **kwargs)
+
+    provider = Provider()
+    agent = _make_agent(workspace, provider)
+
+    await agent._process_message(
+        TurnRequest(
+            origin=Origin.USER,
+            source=Source(channel="test", chat_id="c1", sender_id="user", chat_type=ChatType.DM),
+            text="do the thing",
+        ),
+        session_key="s1",
+    )
+
+    assert len(synthesis_messages) == 1
+    assert any(message.get("role") == "tool" for message in synthesis_messages[0])
+    assert not any("_tool_ok" in message for message in synthesis_messages[0])
+
+
+@pytest.mark.asyncio
 async def test_exhaustion_repairs_a_product_report_before_streaming_or_persisting(workspace):
     class Provider(_ToolThenSynthProvider):
         async def chat(self, messages, tools=None, **kwargs):

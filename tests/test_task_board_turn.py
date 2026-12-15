@@ -155,6 +155,27 @@ async def test_a_host_turn_calls_once_more_with_its_window_and_tools(tmp_path):
     assert load_board(agent.sessions.session_dir(KEY)).groups[0].title == "Fix bug A"
 
 
+async def test_the_board_call_does_not_send_the_tool_ok_marker(tmp_path):
+    provider = Recording(
+        [
+            LLMResponse(
+                content="",
+                tool_calls=[ToolCallRequest(id="t1", name="list_dir", arguments={"path": "."})],
+            ),
+            LLMResponse(content=ANSWER),
+            BOARD_REPLY,
+        ]
+    )
+    agent = _agent(tmp_path, provider)
+
+    await agent._process_message(_turn(), session_key=KEY)
+    await _drain(agent)
+
+    board_call = next(request for request in provider.requests if request["purpose"] == "task_board")
+    assert any(message.get("role") == "tool" for message in board_call["messages"])
+    assert not any("_tool_ok" in message for message in board_call["messages"])
+
+
 async def test_the_board_call_runs_at_the_turns_own_effort(tmp_path, monkeypatch):
     provider = Recording([LLMResponse(content=ANSWER), BOARD_REPLY])
     agent = _agent(tmp_path, provider)

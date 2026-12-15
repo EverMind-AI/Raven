@@ -34,6 +34,7 @@ from raven.agent.loop._shared import (
     _TOOL_FILE_REMOVED_KEY,
     _TOOL_FILE_WRITTEN_KEY,
     _TOOL_METADATA_KEY,
+    _TOOL_OK_KEY,
     _TOOL_PREVIEW_MAX_CHARS,
     _WALL_CLOCK_STATIC_FALLBACK,
     POST_TOOL_NUDGE,
@@ -284,6 +285,18 @@ def _marker_failure(reason: str | None) -> str:
         category, provider, _detail = parsed
         return llm_error_summary(category, provider)
     return reason or "unknown error"
+
+
+def _without_tool_ok(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """``rows`` with the loop-only tool verdict removed from a provider payload."""
+    out: list[dict[str, Any]] | None = None
+    for index, row in enumerate(rows):
+        if not isinstance(row, dict) or _TOOL_OK_KEY not in row:
+            continue
+        if out is None:
+            out = list(rows)
+        out[index] = {key: value for key, value in row.items() if key != _TOOL_OK_KEY}
+    return rows if out is None else out
 
 
 def _display_tokens(message: dict[str, Any]) -> int:
@@ -1858,7 +1871,7 @@ class TurnPathMixin:
                 if out is None:
                     out = list(rows)
                 out[index] = {**row, "content": preview}
-            return rows if out is None else out
+            return _without_tool_ok(rows if out is None else out)
 
         def _filed_tool_result(row: dict[str, Any]) -> str | None:
             """The body the session files for a recorded tool row.
@@ -2846,6 +2859,8 @@ class TurnPathMixin:
                                 else "Skipped because the deadline for this phase was reached."
                             )
                             messages = self.context.add_tool_result(messages, skipped.id, skipped.name, reason)
+                            if messages:
+                                messages[-1][_TOOL_OK_KEY] = False
                         if report_requested:
                             stopped_by = "report_now"
                         break
@@ -2883,6 +2898,7 @@ class TurnPathMixin:
                         setter(tool_call.id)
                     set_current_tool_call_id(tool_call.id)
                     tool_t0 = time.monotonic()
+                    tool_called_at = self._now_fn().isoformat()
                     tracker = self.strategies.get("usage_tracker")
                     if tracker is not None:
                         await tracker.record_tool_call(tool_call.name, tool_call.id)
@@ -3127,6 +3143,8 @@ class TurnPathMixin:
                         # transcript had to either invent a number or say nothing
                         # about a call that took two minutes.
                         messages[-1][_TOOL_DURATION_MS_KEY] = duration_ms
+                        messages[-1]["timestamp"] = tool_called_at
+                        messages[-1][_TOOL_OK_KEY] = not call_failed(result)
                         if tool_metadata:
                             messages[-1][_TOOL_METADATA_KEY] = tool_metadata
                     if (tool_diff := getattr(result, "diff", None)) and messages:
@@ -4918,6 +4936,8 @@ class TurnPathMixin:
                 # too, but there is no reply for a hook to modify or append to.
                 outbound_content=None if silent else final_content,
                 session_history=session.messages[: _turn_start()],
+                messages=live["log"].messages(),
+                turn_base=turn_start_idx,
                 metadata=turn_hook_meta,
             )
             _send_decision = await self.hooks.after_send(_send_ctx)
@@ -5231,7 +5251,7 @@ class TurnPathMixin:
                     rows, request_tools, model
                 )
                 return await self.provider.chat_with_retry(
-                    messages=merge_mid_turn(call_messages, replay=True),
+                    messages=_without_tool_ok(merge_mid_turn(call_messages, replay=True)),
                     tools=call_tools,
                     model=call_model,
                     fallback_models=fallback_models,
@@ -5243,7 +5263,7 @@ class TurnPathMixin:
             with _llm_purpose("task_board"), usage_context.bind(key):
                 call_messages, _, call_model = await self.strategies.before_llm_call(rows, [], model)
                 response = await self.provider.chat_with_retry(
-                    messages=call_messages,
+                    messages=_without_tool_ok(call_messages),
                     tools=[],
                     model=call_model,
                     fallback_models=fallback_models,
@@ -5701,6 +5721,7 @@ class TurnPathMixin:
                 entry["file_written"] = tool_written
             if tool_metadata := entry.pop(_TOOL_METADATA_KEY, None):
                 entry["metadata"] = tool_metadata
+            entry.pop(_TOOL_OK_KEY, None)
             # Provenance of pictures is turn-only; the pictures are filed below.
             entry.pop(IMAGE_SOURCES_KEY, None)
             attached_notice = entry.pop(ATTACHED_NOTICE_KEY, None)

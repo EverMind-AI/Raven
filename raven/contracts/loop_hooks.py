@@ -108,7 +108,7 @@ class AgentHookContext:
     #: so even at ``after_send`` the record still ends with the PREVIOUS
     #: turn. A gate deciding whether a follow-up needs new work reads the
     #: conversation here, not the working window a trimmer may have
-    #: shortened (the iteration phases carry that window in ``messages``).
+    #: shortened (the iteration phases and ``after_send`` carry that window in ``messages``).
     #: Two seams to know: the inbound fire reads the message's own session,
     #: before a caller-supplied key takes over and before token
     #: consolidation runs; from the iteration phases on this is the
@@ -118,6 +118,7 @@ class AgentHookContext:
 
     # ── before_iteration / before_execute_tools / after_iteration ──
     iteration: int | None = None
+    #: The turn's working window; populated at the iteration phases and at ``after_send`` (the live transcript).
     messages: list[dict[str, Any]] | None = None
     tools: list[dict[str, Any]] | None = None
     response: Any | None = None  # LLMResponse or dict; left as Any to avoid
@@ -128,6 +129,7 @@ class AgentHookContext:
     turn_question: str = ""
     #: Index in ``messages`` where this turn's own messages start; what a
     #: hook counts (searches this turn, fetches this turn) is ``messages[turn_base:]``.
+    #: Populated with ``messages`` at the iteration phases and at ``after_send``.
     turn_base: int = 0
     #: The iteration cap the loop enforces THIS turn: the per-session mode
     #: policy's cap when one is set, else the loop default, read once at
@@ -382,9 +384,10 @@ class AgentHook(ABC):
             and updates user behaviors (no short-circuit, no mod).
 
         Context fields populated: ``session_key``, ``outbound_content``,
-        ``session_history`` and ``metadata``, the turn's own dict, which holds
-        its ``turn_end`` record. A silent turn fires it too, with ``outbound_content``
-        None: nothing was said, and text a hook composes there goes out as the reply.
+        ``messages``, ``turn_base``, ``session_history`` and ``metadata``, the
+        turn's own dict, which holds its ``turn_end`` record. A silent turn
+        fires it too, with ``outbound_content`` None: nothing was said, and text
+        a hook composes there goes out as the reply.
         Returning ``HookDecision(modified_content=...)`` rewrites the
         outbound text — ``CompositeHook`` chains modifications so a
         downstream hook sees the upstream one's output.
@@ -399,11 +402,12 @@ class AgentHook(ABC):
 #: ``context_window_tokens`` on the iteration context, ``HookDecision.notes``
 #: chained by the composite, and the observers stamp moved to persist time,
 #: after the send fire; 4: ``after_send`` fires on a silent turn too;
-#: 5: the iteration context carries the configured minimum reply headroom). The
+#: 5: the iteration context carries the configured minimum reply headroom;
+#: 6: ``after_send`` carries the turn's live ``messages`` and ``turn_base``). The
 #: fingerprint test (tests/test_agent_hook_contract.py) pins the field and
 #: phase rosters to this number, so growth is a bump a reviewer -- and a
 #: product hook author -- sees, rather than a drift nobody counted.
-FACTORY_LOOP_SURFACE_VERSION = 5
+FACTORY_LOOP_SURFACE_VERSION = 6
 
 __tier__ = "factory_loop"
 __all__ = ["AgentHook", "AgentHookContext", "FACTORY_LOOP_SURFACE_VERSION", "HookDecision"]

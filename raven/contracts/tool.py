@@ -300,6 +300,9 @@ class Tool(ABC):
     agent_output: bool = False
     """The result carries another agent's content, whose redaction policy belongs to that agent."""
 
+    ok_authoritative: bool = False
+    """Whether this tool's own ok verdict is authoritative over the output-prefix check."""
+
     # Channels this tool works on; None means every channel. One gateway process
     # serves the page and every enabled IM channel from a single registry,
     # so a tool whose effect exists on only one of them (deliver_files needs the

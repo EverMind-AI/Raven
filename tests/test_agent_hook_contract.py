@@ -741,6 +741,8 @@ def test_the_factory_loop_surface_is_versioned() -> None:
     # 4 changed when ``after_send`` fires (on a silent turn too), not the vocabulary.
     pinned[4] = pinned[3]
     pinned[5] = {**pinned[4], "context": sorted([*pinned[4]["context"], "min_reply_headroom_tokens"])}
+    # 6 changed when ``after_send`` carries ``messages`` and ``turn_base``, not the vocabulary.
+    pinned[6] = pinned[5]
 
     assert lh.FACTORY_LOOP_SURFACE_VERSION in pinned, (
         "a new surface version needs its roster pinned here in the same change"
@@ -752,8 +754,8 @@ def test_the_factory_loop_surface_is_versioned() -> None:
     )
 
 
-def test_the_surface_version_is_5() -> None:
-    """The iteration context exposes the configured minimum reply headroom."""
+def test_the_surface_version_is_6() -> None:
+    """``after_send`` carries the turn's live ``messages`` and ``turn_base``."""
     import raven.contracts.loop_hooks as lh
 
-    assert lh.FACTORY_LOOP_SURFACE_VERSION == 5
+    assert lh.FACTORY_LOOP_SURFACE_VERSION == 6

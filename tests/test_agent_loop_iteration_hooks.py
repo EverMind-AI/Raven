@@ -1208,3 +1208,31 @@ async def test_a_turn_without_a_clock_clears_what_an_earlier_turn_set(tmp_path):
     await loop._process_message(_req())
 
     assert seen == [None]
+
+
+@pytest.mark.asyncio
+async def test_tool_ok_marker_reaches_hooks_but_not_the_provider_or_stored_transcript(tmp_path):
+    seen: list[list[dict]] = []
+
+    class ObserveToolOk(AgentHook):
+        async def after_iteration(self, ctx):
+            rows = [dict(m) for m in (ctx.messages or [])]
+            if any(m.get("role") == "tool" for m in rows):
+                seen.append(rows)
+            return HookDecision()
+
+    provider = _ScriptedProvider([_tool_call("list_dir", {"path": "."}), _text("done")])
+    loop = _loop(tmp_path, provider, [ObserveToolOk()])
+
+    out = await loop._process_message(_req("what is here"))
+
+    assert out is not None
+    assert seen
+    assert next(m for m in seen[0] if m.get("role") == "tool").get("_tool_ok") is True
+
+    sent = next(m for m in provider.calls[1]["messages"] if m.get("role") == "tool")
+    assert "_tool_ok" not in sent
+
+    stored = loop.sessions.get_or_create("cli:c").messages
+    stored_tool = next(m for m in stored if m.get("role") == "tool")
+    assert "_tool_ok" not in stored_tool

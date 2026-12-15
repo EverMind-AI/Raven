@@ -99,6 +99,7 @@ class MCPToolWrapper(Tool):
     """Wraps a single MCP server tool as an Raven Tool."""
 
     approval_kind = "mcp.call"
+    ok_authoritative = True
 
     def __init__(
         self,

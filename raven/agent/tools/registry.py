@@ -54,6 +54,7 @@ class ToolSpec:
     truncation_hint: str | None
     incomplete_hint: str | None
     agent_output: bool
+    ok_authoritative: bool
     # The optional availability declaration (raven/contracts/plugin_surface.py):
     # a tool that bills against a credential the deployment may not have
     # configured authors ``configured()``, and the withheld axis asks it per
@@ -111,6 +112,9 @@ def admit_tool(tool: Tool) -> ToolSpec:
     agent_output = getattr(tool, "agent_output", False)
     if not isinstance(agent_output, bool):
         raise ToolAdmissionError(f"tool {name!r}: agent_output must be a bool")
+    ok_authoritative = getattr(tool, "ok_authoritative", False)
+    if not isinstance(ok_authoritative, bool):
+        raise ToolAdmissionError(f"tool {name!r}: ok_authoritative must be a bool")
     configured = getattr(tool, "configured", None)
     if configured is not None and not callable(configured):
         # ``configured = False`` reads as an author declaring the tool
@@ -135,6 +139,7 @@ def admit_tool(tool: Tool) -> ToolSpec:
         truncation_hint=truncation if isinstance(truncation, str) else None,
         incomplete_hint=incomplete if isinstance(incomplete, str) else None,
         agent_output=agent_output,
+        ok_authoritative=ok_authoritative,
         configured=configured,
         tool=tool,
     )
@@ -276,8 +281,8 @@ def call_failed(result: Any) -> bool:
     calls a refused-before-dispatch call a success, and reading only the text
     calls a tool that answers with the word Error a failure.
     """
-    if not bool(getattr(result, "ok", True)):
-        return True
+    if hasattr(result, "ok"):
+        return not bool(result.ok)
     text = getattr(result, "model_text", None)
     return str(text if text is not None else result).startswith("Error")
 
@@ -1722,19 +1727,20 @@ class ToolRegistry:
             # rule that asks for a prior ``read_file`` is asking whether the
             # file was read; a read that errored read nothing, and letting it
             # satisfy the rule would hand the next call exactly the permission
-            # the rule exists to withhold. Judged by ``call_failed`` rather than
-            # by ``ok`` alone, for the reason that function was written: a tool
-            # answering with a bare error string carries no ``ok`` to read.
-            #
-            # The result itself, not its text: ``call_failed`` reads ``ok``
-            # first and falls back to the text only when there is no ``ok`` to
-            # read, so handing it the unwrapped string is what would lose the
-            # verdict -- a ``run_shell`` that exited non-zero says so through
-            # ``ok`` and its output rarely begins with the word Error.
-            if not call_failed(result):
+            # the rule exists to withhold. The verdict is the one this call
+            # finally returns: an Error-prefixed result fails unless the
+            # producing tool's ok is authoritative, and a bare refusal string
+            # carries that prefix because it has no ``ok`` to read.
+            owner_fn = getattr(tool, "metadata_owner", None)
+            owner = owner_fn(params) if owner_fn is not None else tool
+            owner_spec = self._specs.get(owner.name) if self._tools.get(owner.name) is owner else None
+            ok_authoritative = bool(getattr(owner_spec or owner, "ok_authoritative", False))
+            error_prefixed = model_text.startswith("Error")
+            authoritative_success = ok and ok_authoritative
+            if ok and not (error_prefixed and not authoritative_success):
                 _record_call(name, params)
 
-            if model_text.startswith("Error"):
+            if error_prefixed and not authoritative_success:
                 # ``Error:`` describes presentation, not retry semantics.
                 # Policy-aware tools return explicit control metadata so the
                 # registry does not accidentally turn a security decision into
