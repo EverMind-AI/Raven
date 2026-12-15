@@ -118,6 +118,7 @@ class AgentHookContext:
 
     # ── before_iteration / before_execute_tools / after_iteration ──
     iteration: int | None = None
+    #: The turn's working window; populated at the iteration phases and at ``after_send`` (the live transcript).
     messages: list[dict[str, Any]] | None = None
     tools: list[dict[str, Any]] | None = None
     response: Any | None = None  # LLMResponse or dict; left as Any to avoid
@@ -128,6 +129,7 @@ class AgentHookContext:
     turn_question: str = ""
     #: Index in ``messages`` where this turn's own messages start; what a
     #: hook counts (searches this turn, fetches this turn) is ``messages[turn_base:]``.
+    #: Populated with ``messages`` at the iteration phases and at ``after_send``.
     turn_base: int = 0
     #: The iteration cap the loop enforces THIS turn: the per-session mode
     #: policy's cap when one is set, else the loop default, read once at
