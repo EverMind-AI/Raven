@@ -127,6 +127,15 @@ pub struct ModelOptions {
 }
 
 #[derive(Deserialize)]
+pub struct FsUpload {
+    pub path: String,
+    #[serde(default)]
+    pub abs_path: String,
+    #[serde(default)]
+    pub size: u64,
+}
+
+#[derive(Deserialize)]
 pub struct SetupStatus {
     #[serde(default)]
     pub provider_configured: bool,
@@ -1795,5 +1804,23 @@ mod composer_tests {
             TurnEvent::Injected { content, .. } => assert_eq!(content, "Change direction"),
             _ => panic!("expected an injected event"),
         }
+    }
+}
+
+#[cfg(test)]
+mod upload_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_an_upload_result() {
+        let reply: FsUpload = serde_json::from_value(json!({
+            "path": "uploads/notes.md",
+            "abs_path": "/home/u/uploads/notes.md",
+            "size": 23
+        }))
+        .expect("upload result parses");
+        assert_eq!(reply.abs_path, "/home/u/uploads/notes.md");
+        assert_eq!(reply.size, 23);
     }
 }

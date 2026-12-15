@@ -56,6 +56,8 @@ pub struct DeskChange {
 pub struct ComposerAttachment {
     pub name: String,
     pub path: String,
+    pub uploading: bool,
+    pub size: Option<u64>,
 }
 
 pub const ATTACHMENT_NOTE: &str = "[attachments, saved in the workspace]";
@@ -458,6 +460,15 @@ pub enum Action {
         session: String,
         focus: Option<String>,
     },
+    UploadAttachment {
+        name: String,
+        content_b64: String,
+        size: Option<u64>,
+    },
+    AttachmentRejected {
+        name: String,
+        message: String,
+    },
     Stop {
         session: String,
         turn: String,
@@ -655,6 +666,19 @@ pub enum Update {
     },
     Transcript(Vec<StoredMessage>),
     ComposerStatus(String),
+    AttachmentStarted {
+        name: String,
+        size: Option<u64>,
+    },
+    AttachmentUploaded {
+        name: String,
+        path: String,
+        size: u64,
+    },
+    AttachmentFailed {
+        name: String,
+        message: String,
+    },
     Event(TurnEvent),
     Approval(Approval),
     ApprovalClosed(String),
@@ -1139,6 +1163,7 @@ impl State {
             && !self.running
             && !self.sending
             && self.has_composer_content()
+            && self.attachments_pending() == 0
     }
 
     pub fn can_inject(&self) -> bool {
@@ -1147,10 +1172,18 @@ impl State {
             && self.running
             && !self.sending
             && self.has_composer_content()
+            && self.attachments_pending() == 0
     }
 
     pub fn has_composer_content(&self) -> bool {
         !self.composer.text.trim().is_empty() || !self.attachments.is_empty()
+    }
+
+    pub fn attachments_pending(&self) -> usize {
+        self.attachments
+            .iter()
+            .filter(|attachment| attachment.uploading)
+            .count()
     }
 
     pub fn dispatch(&mut self, action: Action) -> bool {
@@ -1186,6 +1219,10 @@ impl State {
             self.run_slash(&typed);
             return;
         }
+        if self.attachments_pending() > 0 {
+            self.composer_status = Some("Wait for attachments to finish uploading.".into());
+            return;
+        }
         let Some(session) = self.selected.as_ref().map(|entry| entry.id.clone()) else {
             return;
         };
@@ -1193,6 +1230,7 @@ impl State {
         let media: Vec<String> = self
             .attachments
             .iter()
+            .filter(|attachment| !attachment.path.is_empty())
             .map(|attachment| attachment.path.clone())
             .collect();
         let mut text = typed;
@@ -1253,10 +1291,23 @@ impl State {
             .filter(|name| !name.is_empty())
             .unwrap_or(&path)
             .to_owned();
-        self.attachments.push(ComposerAttachment { name, path });
+        self.attachments.push(ComposerAttachment {
+            name,
+            path,
+            uploading: false,
+            size: None,
+        });
         self.attach_input = TextEdit::new("");
         self.attach_open = false;
         self.attach_status = None;
+    }
+
+    pub fn pick_attachments(&mut self) {
+        let Some(sender) = self.commands.clone() else {
+            self.composer_status = Some("The gateway worker is unavailable.".into());
+            return;
+        };
+        crate::picker::pick(sender);
     }
 
     pub fn remove_attachment(&mut self, index: usize) {
@@ -3981,6 +4032,36 @@ impl State {
             Update::ComposerStatus(message) => {
                 self.composer_status = Some(message);
                 self.slash_busy = false;
+            }
+            Update::AttachmentStarted { name, size } => {
+                if !self
+                    .attachments
+                    .iter()
+                    .any(|attachment| attachment.uploading && attachment.name == name)
+                {
+                    self.attachments.push(ComposerAttachment {
+                        name,
+                        path: String::new(),
+                        uploading: true,
+                        size,
+                    });
+                }
+            }
+            Update::AttachmentUploaded { name, path, size } => {
+                if let Some(attachment) = self
+                    .attachments
+                    .iter_mut()
+                    .find(|attachment| attachment.uploading && attachment.name == name)
+                {
+                    attachment.path = path;
+                    attachment.size = Some(size);
+                    attachment.uploading = false;
+                }
+            }
+            Update::AttachmentFailed { name, message } => {
+                self.attachments
+                    .retain(|attachment| !(attachment.uploading && attachment.name == name));
+                self.attach_status = Some(format!("{name}: {message}"));
             }
             Update::Event(event) => self.event(event),
             Update::Approval(approval) => {

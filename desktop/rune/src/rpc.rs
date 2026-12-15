@@ -10,13 +10,13 @@ use crate::protocol::{
     BrowserTabsReply, BugReportItemResult, BugReportOk, BugReportProbe, BugReportStart,
     BugReportStatus, Cancelled, ChannelsConfigure, ChannelsStatus, ConfigGet, ConfigSet,
     CronDeleted, CronEnabled, CronList, CronRun, DagGet, DagRunList, DeliverablesList,
-    ExtAgentRows, FsList, FsRead, ImportRun, ImportScan, ImportStatus, ImportStop, KnowledgeBases,
-    KnowledgeDocuments, KnowledgeSearch, KnowledgeStatus, MemoryList, MemoryStats, ModelCheckKey,
-    ModelDisconnect, ModelOptions, ModelSaveKey, Push, Sent, Session, SessionCleared,
-    SessionCompressed, SessionDelete, SessionExport, SessionList, SessionOpen, SessionSearch,
-    SessionTitle, SettingsSet, SettingsUsage, SetupStatus, SkillList, SubagentContext,
-    SubagentList, Subscription, SystemVersion, TaskBoards, TrajectoryDetail, TrajectoryExportJob,
-    TrajectoryExportStatus, TrajectoryList, TrajectoryState, TrajectoryTurns,
+    ExtAgentRows, FsList, FsRead, FsUpload, ImportRun, ImportScan, ImportStatus, ImportStop,
+    KnowledgeBases, KnowledgeDocuments, KnowledgeSearch, KnowledgeStatus, MemoryList, MemoryStats,
+    ModelCheckKey, ModelDisconnect, ModelOptions, ModelSaveKey, Push, Sent, Session,
+    SessionCleared, SessionCompressed, SessionDelete, SessionExport, SessionList, SessionOpen,
+    SessionSearch, SessionTitle, SettingsSet, SettingsUsage, SetupStatus, SkillList,
+    SubagentContext, SubagentList, Subscription, SystemVersion, TaskBoards, TrajectoryDetail,
+    TrajectoryExportJob, TrajectoryExportStatus, TrajectoryList, TrajectoryState, TrajectoryTurns,
 };
 
 #[derive(Debug)]
@@ -60,6 +60,11 @@ impl Failure {
                     .into()
             }
             Self::Rejected {
+                method: "fs.upload",
+                code: -32602,
+            } => "The gateway refused the upload; the file may be empty, too large, or unreadable."
+                .into(),
+            Self::Rejected {
                 method: "session.clear" | "session.compress",
                 code: -32003,
             } => "Stop the running turn before clearing or compressing.".into(),
@@ -89,6 +94,20 @@ impl Failure {
 }
 
 pub type Result<T> = std::result::Result<T, Failure>;
+
+const UPLOAD_MAX_BYTES: usize = 100 * 1024 * 1024;
+
+fn base64_decoded_len(value: &str) -> usize {
+    let text = value.trim();
+    let pad = if text.ends_with("==") {
+        2
+    } else if text.ends_with('=') {
+        1
+    } else {
+        0
+    };
+    (text.len() / 4) * 3 - pad
+}
 
 fn decode_browser_jpeg(data: &str) -> Option<(u32, u32, Vec<u8>)> {
     use base64::Engine;
@@ -1543,6 +1562,63 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     ));
                 }
             }
+            Action::UploadAttachment {
+                name,
+                content_b64,
+                size,
+            } => {
+                if base64_decoded_len(&content_b64) > UPLOAD_MAX_BYTES {
+                    (self.notify)(Update::AttachmentFailed {
+                        name,
+                        message: "The file exceeds the 100 MB upload limit.".into(),
+                    });
+                    return Ok(());
+                }
+                let session = self
+                    .current
+                    .as_ref()
+                    .map(|entry| entry.id.clone())
+                    .unwrap_or_else(|| "tui:".into());
+                (self.notify)(Update::AttachmentStarted {
+                    name: name.clone(),
+                    size,
+                });
+                match self
+                    .rpc
+                    .call::<FsUpload>(
+                        "fs.upload",
+                        json!({
+                            "name": name.clone(),
+                            "content_b64": content_b64,
+                            "session": session,
+                        }),
+                    )
+                    .await
+                {
+                    Ok(reply) => {
+                        let path = if reply.abs_path.is_empty() {
+                            reply.path
+                        } else {
+                            reply.abs_path
+                        };
+                        (self.notify)(Update::AttachmentUploaded {
+                            name,
+                            path,
+                            size: reply.size,
+                        });
+                    }
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::AttachmentFailed {
+                            name,
+                            message: error.message(),
+                        });
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            Action::AttachmentRejected { name, message } => {
+                (self.notify)(Update::AttachmentFailed { name, message });
+            }
             _ => (self.notify)(Update::Failed(
                 "The action belongs to a different session.".into(),
             )),
@@ -1583,6 +1659,13 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counts_base64_decoded_size() {
+        assert_eq!(base64_decoded_len("aGVsbG8="), 5);
+        assert_eq!(base64_decoded_len("YQ=="), 1);
+        assert_eq!(base64_decoded_len(""), 0);
+    }
 
     #[test]
     fn decodes_a_browser_frame() {

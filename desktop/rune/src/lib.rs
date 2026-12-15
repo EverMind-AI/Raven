@@ -12,6 +12,7 @@ pub mod gateway_web;
 pub mod macos;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod native;
+pub mod picker;
 pub mod protocol;
 pub mod rpc;
 pub mod view;
