@@ -108,8 +108,7 @@ class AgentHookContext:
     #: so even at ``after_send`` the record still ends with the PREVIOUS
     #: turn. A gate deciding whether a follow-up needs new work reads the
     #: conversation here, not the working window a trimmer may have
-    #: shortened (the iteration phases and ``after_send`` carry that window in
-    #: ``messages``).
+    #: shortened (the iteration phases and ``after_send`` carry that window in ``messages``).
     #: Two seams to know: the inbound fire reads the message's own session,
     #: before a caller-supplied key takes over and before token
     #: consolidation runs; from the iteration phases on this is the
@@ -119,8 +118,6 @@ class AgentHookContext:
 
     # ── before_iteration / before_execute_tools / after_iteration ──
     iteration: int | None = None
-    #: The turn's working window; populated at the iteration phases and at
-    #: ``after_send`` (the live transcript as the turn ends).
     messages: list[dict[str, Any]] | None = None
     tools: list[dict[str, Any]] | None = None
     response: Any | None = None  # LLMResponse or dict; left as Any to avoid
@@ -131,7 +128,6 @@ class AgentHookContext:
     turn_question: str = ""
     #: Index in ``messages`` where this turn's own messages start; what a
     #: hook counts (searches this turn, fetches this turn) is ``messages[turn_base:]``.
-    #: Populated at the iteration phases and at ``after_send``.
     turn_base: int = 0
     #: The iteration cap the loop enforces THIS turn: the per-session mode
     #: policy's cap when one is set, else the loop default, read once at
@@ -148,9 +144,6 @@ class AgentHookContext:
 
     # ── after_send ──
     outbound_content: str | None = None
-    #: ``messages`` and ``turn_base`` above are also populated here: the send
-    #: fire receives the turn's live transcript and the index where its own
-    #: messages start, so a hook can inspect what the turn did after the reply.
 
     # ── Free-form ──
     #: One dict per turn when the loop drives all phases: seeded at the
