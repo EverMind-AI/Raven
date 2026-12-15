@@ -839,3 +839,32 @@ class TestTheHubSwitch:
         out = await UseSkillTool(registry=reg, enabled_reader=lambda: False).execute(skill_id="local/x")
 
         assert "body" in out
+
+
+class TestUseSkillUsageCount:
+    """The routing box's "used" count is use_skill's own, once per skill."""
+
+    async def test_a_skill_the_agent_used_is_counted_once(self, tmp_path: Path) -> None:
+        from raven.skill_hub import usage
+
+        client = _FakeClient(
+            get_result={"score_safety": 0.9, "slug": "foo", "version": "v2"},
+            install_result={"slug": "foo", "version": "v2", "skill_md": "ok", "dir": str(tmp_path / "foo@v2")},
+        )
+        tool = UseSkillTool(client=client, usage_root=tmp_path)
+
+        await tool.execute(skill_id="hub/foo")
+        await tool.execute(skill_id="hub/foo")
+
+        assert usage.counts(root=tmp_path) == {"searched": 0, "used": 1}
+
+    async def test_a_refused_use_is_not_counted(self, tmp_path: Path) -> None:
+        from raven.skill_hub import usage
+
+        client = _FakeClient(get_result={"score_safety": 0.1, "slug": "risky"})
+        tool = UseSkillTool(client=client, min_safety=0.7, usage_root=tmp_path)
+
+        out = await tool.execute(skill_id="hub/risky")
+
+        assert out.startswith("Error")
+        assert usage.counts(root=tmp_path)["used"] == 0
