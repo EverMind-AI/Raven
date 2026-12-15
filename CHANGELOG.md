@@ -356,6 +356,12 @@ All notable changes to Raven are documented here.
   empty. A core that predates these hooks still runs at the rendered wall
   clock, and still refuses `--usage-dir`.
 
+- Sofya joins the `web_search` and `web_fetch` vendors:
+  `tools.web.search.provider: sofya` and `tools.web.fetch.provider: sofya`,
+  with the key under `tools.web.providers.sofya.apiKey` (or `SOFYA_API_KEY`).
+  The query, or the URL to read, is sent to https://sofya.co. The research
+  sub-agent's two tools route through it too. The defaults are unchanged.
+
 ### Changed
 
 - The product formerly shown as Mirasim is now shown as Mira in the Agent Hub,

@@ -1119,9 +1119,9 @@ class GatewayConfig(Base):
 
 
 WebSearchProvider = Literal[
-    "serper", "anysearch", "serpapi", "tavily", "exa", "brave", "firecrawl", "serply", "keenable", "deepseek"
+    "serper", "anysearch", "serpapi", "tavily", "exa", "brave", "firecrawl", "serply", "keenable", "deepseek", "sofya"
 ]
-WebFetchProvider = Literal["jina", "anysearch", "tavily", "exa", "firecrawl", "keenable", "deepseek"]
+WebFetchProvider = Literal["jina", "anysearch", "tavily", "exa", "firecrawl", "keenable", "deepseek", "sofya"]
 
 #: The bare environment variable each web vendor's tool falls back to when the
 #: config slot is empty, and the name ``~/.raven/env`` mirrors the slot out as.
@@ -1137,6 +1137,7 @@ WEB_VENDOR_ENV_VARS: dict[str, str] = {
     "serply": "SERPLY_API_KEY",
     "keenable": "KEENABLE_API_KEY",
     "deepseek": "DEEPSEEK_API_KEY",
+    "sofya": "SOFYA_API_KEY",
 }
 
 
@@ -1149,7 +1150,7 @@ class WebProviderKey(Base):
 class WebProvidersConfig(Base):
     """Credentials keyed by vendor, not by the tool that happens to use them.
 
-    AnySearch, Tavily, Exa, Firecrawl and Keenable each serve both ``web_search`` and
+    AnySearch, Tavily, Exa, Firecrawl, Keenable and Sofya each serve both ``web_search`` and
     ``web_fetch`` off one account, so a key held per tool would have to be
     pasted twice and could drift into two values for the same credential. Named
     fields rather than a free dict so a misspelled vendor fails validation
@@ -1171,6 +1172,7 @@ class WebProvidersConfig(Base):
     serply: WebProviderKey = Field(default_factory=WebProviderKey)
     keenable: WebProviderKey = Field(default_factory=WebProviderKey)
     deepseek: WebProviderKey = Field(default_factory=WebProviderKey)
+    sofya: WebProviderKey = Field(default_factory=WebProviderKey)
 
     def key_for(self, vendor: str) -> str:
         """One vendor's configured key, or an empty string for an unknown vendor."""

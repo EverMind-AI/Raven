@@ -54,8 +54,10 @@ class _Recorder:
         self.status = status
         self.text = text
         self.calls: list[tuple[str, str, dict[str, Any]]] = []
+        self.built: list[dict[str, Any]] = []
 
     def __call__(self, *args: Any, **kwargs: Any) -> "_Recorder":
+        self.built.append(kwargs)
         return self
 
     async def __aenter__(self) -> "_Recorder":
@@ -268,6 +270,12 @@ _SEARCH_REQUESTS: dict[str, tuple[str, str, dict[str, Any], dict[str, str]]] = {
         {"json": {"query": "q1", "count": 4}},
         {"Authorization": "Bearer k"},
     ),
+    "sofya": (
+        "POST",
+        "https://sofya.co/v1/search",
+        {"json": {"query": "q1", "max_results": 4, "search_depth": "snippets"}},
+        {"Authorization": "Bearer k"},
+    ),
 }
 
 
@@ -397,6 +405,7 @@ _SEARCH_PAYLOADS: dict[str, Any] = {
     "serply": {"results": [{"title": "T1", "link": "https://a.example", "description": "S1"}]},
     "keenable": {"results": [{"title": "T1", "url": "https://a.example", "description": "", "snippet": "S1"}]},
     "deepseek": {"results": [{"title": "T1", "url": "https://a.example", "snippet": "SHORT", "summary": "S1"}]},
+    "sofya": {"results": [{"title": "T1", "url": "https://a.example", "content": "S1", "description": "S1"}]},
 }
 
 
@@ -421,6 +430,59 @@ async def test_deepseek_renders_the_summary_it_publishes_for_the_model(monkeypat
 
     assert "S1" in rendered
     assert "SHORT" not in rendered
+
+
+async def test_sofya_renders_the_content_when_the_description_is_null(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``description`` is the snippet and ``content`` repeats it; a row may
+    carry a null ``description``, and its text must still reach the model."""
+    payload = {
+        "query": "q1",
+        "answer": None,
+        "results": [
+            {"title": "T1", "url": "https://a.example", "content": "FROM CONTENT", "description": None},
+            {"title": "T2", "url": "https://b.example", "content": "UNREAD", "description": "FROM DESCRIPTION"},
+        ],
+        "search_depth": "snippets",
+        "credits_used": 1,
+        "credits_remaining": 123,
+    }
+    with _patched(monkeypatch, payload):
+        rendered = await WebSearchTool(api_key="sofya_live_test", provider="sofya").execute("q1")
+
+    assert "1. T1\n   https://a.example\n   FROM CONTENT" in rendered
+    assert "2. T2\n   https://b.example\n   FROM DESCRIPTION" in rendered
+    assert "UNREAD" not in rendered and "Answer:" not in rendered
+
+
+async def test_sofya_with_no_results_is_a_dry_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    payload = {"query": "q1", "answer": None, "results": [], "search_depth": "snippets", "credits_used": 1}
+    with _patched(monkeypatch, payload):
+        rendered = await WebSearchTool(api_key="sofya_live_test", provider="sofya").execute("q1")
+
+    assert rendered == "No results for: q1"
+
+
+async def test_sofya_without_a_key_is_refused_before_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert not WebSearchTool.is_configured(None, provider="sofya")
+    with _patched(monkeypatch, {}) as client:
+        rendered = await WebSearchTool(provider="sofya").execute("q1")
+
+    assert client.calls == [], "a keyless call must not spend a request"
+    assert rendered.startswith("Error: Sofya API key not configured.")
+    assert "tools.web.providers.sofya.apiKey" in rendered and "SOFYA_API_KEY" in rendered
+
+
+@pytest.mark.parametrize("status", [422, 429, 503])
+async def test_a_sofya_status_error_names_the_vendor_and_status_only(
+    status: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Sofya answers an error as ``{"detail", "error"}``; like every vendor's,
+    it reaches the model as the vendor and the status."""
+    with _patched(monkeypatch, {"detail": "DETAIL-TEXT", "error": "some_code"}, status=status):
+        rendered = await WebSearchTool(api_key="sofya_live_test", provider="sofya").execute("q1")
+
+    assert rendered == f"Error: Sofya answered HTTP {status}"
+    assert "sofya_live_test" not in rendered
 
 
 async def test_a_firecrawl_refusal_inside_a_200_reads_as_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -547,6 +609,26 @@ _FETCH_CASES: dict[str, tuple[str, str, dict[str, Any], Any]] = {
         "https://api.deepseek.com/v1/tools/fetch",
         {"json": {"url": "https://a.example"}},
         {"title": "T", "content": "PAGE"},
+    ),
+    "sofya": (
+        "POST",
+        "https://sofya.co/v1/fetch",
+        {"json": {"urls": ["https://a.example"]}},
+        {
+            "results": [
+                {
+                    "url": "https://a.example",
+                    "title": "T",
+                    "content": "PAGE",
+                    "success": True,
+                    "error": None,
+                    "reason": None,
+                    "status": 200,
+                }
+            ],
+            "credits_used": 1,
+            "credits_remaining": 123,
+        },
     ),
 }
 
@@ -1033,6 +1115,70 @@ async def test_a_reader_answering_without_a_page_is_an_error_envelope(
     assert "blocked" in envelope["error"]
 
 
+async def test_the_sofya_reader_waits_longer_than_the_vendors_own_window(
+    monkeypatch: pytest.MonkeyPatch, _open_gate: None
+) -> None:
+    """Sofya gives a URL up to 50 seconds before it answers with a per-URL
+    timeout row. A client that gives up sooner cancels a read that was about to
+    arrive, so the reader's timeout has to clear that window."""
+    payload = {"results": [{"url": "https://a.example", "content": "PAGE", "success": True}]}
+    with _patched(monkeypatch, payload) as client:
+        raw = await WebFetchTool(api_key="sofya_live_test", provider="sofya").execute("https://a.example")
+
+    assert json.loads(raw)["text"] == "PAGE"
+    assert [built["timeout"] for built in client.built] == [web_mod.SOFYA_FETCH_TIMEOUT_S]
+    assert web_mod.SOFYA_FETCH_TIMEOUT_S > 50
+
+
+@pytest.mark.parametrize(
+    ("row", "said"),
+    [
+        (
+            {
+                "url": "https://a.example",
+                "content": "",
+                "success": False,
+                "error": "The site did not answer in time",
+                "reason": "timeout",
+                "status": None,
+            },
+            "Sofya: The site did not answer in time",
+        ),
+        (
+            {
+                "url": "https://a.example",
+                "content": "",
+                "success": False,
+                "error": None,
+                "reason": "http_4xx",
+                "status": 404,
+            },
+            "Sofya: http_4xx",
+        ),
+        (
+            {"url": "https://a.example", "content": "LEFTOVER", "success": False, "error": None, "reason": None},
+            "Sofya returned no page content",
+        ),
+        (
+            {"url": "https://a.example", "content": "", "success": True, "error": None, "reason": None},
+            "Sofya returned no page content",
+        ),
+        (None, "Sofya returned no page content"),
+    ],
+)
+async def test_a_sofya_page_that_could_not_be_read_is_an_error_not_an_empty_page(
+    row: dict[str, Any] | None, said: str, monkeypatch: pytest.MonkeyPatch, _open_gate: None
+) -> None:
+    """An unread page still answers 200: its row has ``success`` false, with
+    ``error`` as a sentence and ``reason`` as a fixed code. The sentence is
+    preferred, then the code; an empty ``results`` list reads the same way."""
+    payload = {"results": [row] if row else [], "credits_used": 1, "credits_remaining": 123}
+    with _patched(monkeypatch, payload):
+        raw = await WebFetchTool(api_key="sofya_live_test", provider="sofya").execute("https://a.example")
+
+    assert json.loads(raw) == {"error": said, "url": "https://a.example"}
+
+
 async def test_an_anysearch_envelope_failure_is_read_as_one(monkeypatch: pytest.MonkeyPatch, _open_gate: None) -> None:
     with _patched(monkeypatch, {"code": 401, "message": "bad key"}):
         raw = await WebFetchTool(api_key="k", provider="anysearch").execute("https://a.example")
@@ -1093,7 +1239,7 @@ def test_the_settings_page_offers_exactly_the_schemas_vendors() -> None:
     assert search["vendors"] == list(get_args(WebSearchProvider))
     assert fetch["vendors"] == list(get_args(WebFetchProvider))
     # Not vacuous: the parse found real lists, so an empty one cannot pass.
-    assert len(search["vendors"]) == 10 and len(fetch["vendors"]) == 7
+    assert len(search["vendors"]) == 11 and len(fetch["vendors"]) == 8
     assert search["fallback"] == DEFAULT_SEARCH_PROVIDER
     assert fetch["fallback"] == DEFAULT_FETCH_PROVIDER
     assert search["path"] == "tools.web.search.provider"

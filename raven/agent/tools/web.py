@@ -76,6 +76,9 @@ DEFAULT_FETCH_PROVIDER = "jina"
 DEEPSEEK_SEARCH_QUERY_MAX_CHARS = 128
 DIRECT_FETCH_MAX_BYTES = 2 * 1024 * 1024
 DIRECT_FETCH_TIMEOUT_S = 10.0
+# Sofya gives a URL up to 50 seconds before it answers with a per-URL timeout
+# row, so the client waits longer than that to receive the row, not cancel it.
+SOFYA_FETCH_TIMEOUT_S = 60.0
 
 SEARCH_PROVIDERS: dict[str, SearchProviderSpec] = {
     "serper": SearchProviderSpec("serper", "Serper", WEB_VENDOR_ENV_VARS["serper"], "https://serper.dev"),
@@ -96,6 +99,7 @@ SEARCH_PROVIDERS: dict[str, SearchProviderSpec] = {
     "deepseek": SearchProviderSpec(
         "deepseek", "DeepSeek", WEB_VENDOR_ENV_VARS["deepseek"], "https://platform.deepseek.com/api_keys"
     ),
+    "sofya": SearchProviderSpec("sofya", "Sofya", WEB_VENDOR_ENV_VARS["sofya"], "https://sofya.co/dashboard"),
 }
 
 FETCH_PROVIDERS: dict[str, FetchProviderSpec] = {
@@ -122,6 +126,9 @@ FETCH_PROVIDERS: dict[str, FetchProviderSpec] = {
         "https://platform.deepseek.com/api_keys",
         "deepseek-fetch",
         True,
+    ),
+    "sofya": FetchProviderSpec(
+        "sofya", "Sofya", WEB_VENDOR_ENV_VARS["sofya"], "https://sofya.co/dashboard", "sofya-fetch", True
     ),
 }
 
@@ -563,6 +570,17 @@ class WebSearchTool(Tool):
                 },
                 timeout=10.0,
             )
+        if vendor == "sofya":
+            return await client.post(
+                "https://sofya.co/v1/search",
+                json={"query": query, "max_results": n, "search_depth": "snippets"},
+                headers={
+                    "Accept": "application/json",
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {key}",
+                },
+                timeout=10.0,
+            )
         return await client.post(
             "https://api.anysearch.com/v1/search",
             json={"query": query, "max_results": n},
@@ -641,6 +659,20 @@ class WebSearchTool(Tool):
                         "title": str(item.get("title") or ""),
                         "link": str(item.get("url") or ""),
                         "snippet": str(item.get("summary") or item.get("snippet") or ""),
+                    }
+                    for item in (data.get("results") or [])
+                    if isinstance(item, dict)
+                ]
+            }
+        if vendor == "sofya":
+            # ``description`` is the snippet and may be null; ``content`` then carries it.
+            # It spans several passages of the page, so its line breaks are collapsed.
+            return {
+                "organic": [
+                    {
+                        "title": str(item.get("title") or ""),
+                        "link": str(item.get("url") or ""),
+                        "snippet": " ".join(str(item.get("description") or item.get("content") or "").split()),
                     }
                     for item in (data.get("results") or [])
                     if isinstance(item, dict)
@@ -1448,6 +1480,25 @@ class WebFetchTool(Tool):
             if not text:
                 raise _ProviderPageError("DeepSeek returned no page content")
             return text, r.status_code, {"title": str(data["title"])} if data.get("title") else {}
+
+        if vendor == "sofya":
+            async with httpx.AsyncClient(timeout=SOFYA_FETCH_TIMEOUT_S, proxy=self.proxy) as client:
+                r = await client.post(
+                    "https://sofya.co/v1/fetch",
+                    json={"urls": [url]},
+                    headers={**json_headers, "Authorization": f"Bearer {key}"},
+                )
+                r.raise_for_status()
+            data = r.json()
+            results = data.get("results") if isinstance(data, dict) else None
+            hit = results[0] if isinstance(results, list) and results and isinstance(results[0], dict) else None
+            text = str(hit.get("content") or "") if hit else ""
+            if hit is None or hit.get("success") is False or not text:
+                # A page that could not be read still answers 200: its row says
+                # why in ``error`` (a sentence) and ``reason`` (a fixed code).
+                why = (hit.get("error") or hit.get("reason")) if hit else None
+                raise _ProviderPageError(f"Sofya: {why}" if why else "Sofya returned no page content")
+            return text, r.status_code, {"title": str(hit["title"])} if hit.get("title") else {}
 
         # AnySearch: a 200 whose envelope reports the failure is the other shape
         # a refusal takes, so ``code`` is read as well as the HTTP status.
