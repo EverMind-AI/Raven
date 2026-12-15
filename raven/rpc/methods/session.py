@@ -32,9 +32,11 @@ import os
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext, suppress
 from datetime import date, datetime, timedelta
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Callable
 
 from loguru import logger
+from pydantic import ValidationError
 
 from raven.agent import session_effort
 from raven.agent.task_board.board import board_to_dict, drop_turns
@@ -42,7 +44,7 @@ from raven.agent.task_board.dispatches import dag_run_id_of, spawn_task_id_of
 from raven.agent.task_board.service import remove_unheard, reset_for
 from raven.agent.task_board.store import copy_board, load_board, save_board
 from raven.config.loader import drain_migration_notices, load_config, raven_home
-from raven.config.raven import load_raven_config
+from raven.config.raven import SessionsConfig, load_raven_config
 from raven.config.schema import REASONING_EFFORTS
 from raven.providers import effort_levels
 from raven.providers.binding import use_binding
@@ -58,8 +60,9 @@ from raven.rpc.errors import (
 )
 from raven.rpc.methods import turn as turn_module
 from raven.rpc.methods.system import _raven_version
+from raven.rpc.models import SessionResumeParams
 from raven.session.export import default_export_path, write_transcript
-from raven.session.manager import SessionWriterConflictError, new_chat_id
+from raven.session.manager import Session, SessionWriterConflictError, TailView, new_chat_id
 from raven.session.refs import tool_result_view
 from raven.session.resolve import manager_for
 from raven.session.search import search_sessions
@@ -740,6 +743,42 @@ async def session_close(
     return {"ok": True}
 
 
+def _observe_warm_up(future: "asyncio.Future[Any]") -> None:
+    """Consume a fire-and-forget warm-up's outcome so a failure reaches the log."""
+    if future.cancelled():
+        return
+    error = future.exception()
+    if error is not None:
+        logger.warning("session.resume: warming recent tails failed: {}", error)
+
+
+def _resume_params(params: dict[str, Any]) -> SessionResumeParams:
+    """Validate ``session.resume`` params, rejecting coercion and out-of-range paging."""
+    if isinstance(params, dict):
+        for name in ("before", "limit"):
+            value = params.get(name)
+            if value is not None and (isinstance(value, bool) or not isinstance(value, int)):
+                raise InvalidParamsError(f"{name}: must be an integer")
+    try:
+        return SessionResumeParams.model_validate(params, strict=True)
+    except ValidationError as exc:
+        first = exc.errors()[0] if exc.errors() else {}
+        raise InvalidParamsError(str(first.get("msg", "invalid params"))) from exc
+
+
+def _session_cache_settings() -> "SessionsConfig | None":
+    """The ``sessions`` cache block, or None when the config cannot be validated."""
+    try:
+        return load_raven_config().sessions
+    except Exception:
+        logger.warning("session.resume: could not read sessions settings; keeping the current settings")
+        return None
+
+
+def _resume_page_size(limit: int | None, tail: int) -> int:
+    return limit if limit is not None else (tail or 200)
+
+
 async def session_resume(
     params: dict,
     *,
@@ -747,12 +786,20 @@ async def session_resume(
 ) -> dict:
     """``session.resume`` — load stored messages and return the resumed session key.
 
-    Uses manager.peek() (consults cache first, then disk, without caching unknown
-    keys). An unknown or absent session_id — or any load failure — falls back to
-    a fresh-minted key with empty messages.
+    Without ``limit`` or ``before`` it returns the whole stored history through
+    ``manager.peek`` (cache first, then disk). ``limit`` opts into the tail: the
+    last ``limit`` rows are read through ``manager.peek_tail`` and returned with
+    ``total_messages``, ``oldest_index`` and ``has_more``; a tail with no stored
+    window reading, or a turn in flight, takes one whole-history snapshot so
+    page, count and usage agree. ``before`` asks for the page ending just before
+    that row index, which is what "load earlier" sends next. An unknown or
+    absent session_id — or any load failure — falls back to a fresh-minted key
+    with empty messages.
 
-    Wire shape: raw session.messages so N stored → N wire (not get_history(),
-    which slices and drops leading non-user messages).
+    Wire shape: the stored message rows themselves (not get_history(), which
+    slices and drops leading non-user messages). The unpaged response is one
+    wire row per stored row; a paged one carries the requested slice plus the
+    paging fields.
 
     ``info.usage.context_used`` is filled in from the loaded transcript. The
     zero baseline is right for a brand-new session and wrong for a resumed one:
@@ -762,25 +809,91 @@ async def session_resume(
     a tiktoken estimate where no call recorded one, which ``context_estimated``
     marks (:func:`_fill_resumed_context`).
     """
+    parsed = _resume_params(params)
     agent_loop = _safe_invoke_factory(agent_loop_factory)
     config = load_config()
-    session_key = params.get("session_id")
+    session_key = parsed.session_id
     if imported.is_imported_key(session_key):
-        return await _imported_resume(session_key, config)
+        return await _imported_resume(session_key, config, parsed.before, parsed.limit)
     # No restore call here: ``_default_session_info`` asks the loop for this
     # session's model, and the loop reads the stored one on first ask. Restoring
     # from this handler covered only the surface that calls it -- a conversation
     # arriving on a channel came back on the default with its choice unread.
-    info = await _default_session_info(agent_loop, config, session_key if isinstance(session_key, str) else None)
+    info = await _default_session_info(agent_loop, config, session_key)
 
     if session_key:
         try:
             mgr = manager_for(agent_loop, config)
-            raw = mgr.peek(session_key)
+            mgr.is_running = turn_module.is_session_answering
+            cache = _session_cache_settings()
+            if cache is not None and mgr.configure_resume_cache(cache.warm_recent, cache.resume_tail):
+                mgr._warmed = False
+            before, limit = parsed.before, parsed.limit
+            tail = mgr.resume_tail
+            if not getattr(mgr, "_warmed", False):
+                mgr._warmed = True  # off the loop; reset when the cache settings change
+                future = asyncio.get_running_loop().run_in_executor(None, mgr.warm_recent_tails)
+                mgr._warm_future = future  # kept, and its outcome observed below
+                future.add_done_callback(_observe_warm_up)
+            if before is not None:
+                # "Load earlier": a page ending just before the oldest row the client holds.
+                raw = await asyncio.to_thread(mgr.peek, session_key)
+                if raw is not None:
+                    # One snapshot, taken on the loop before any await: a live session may
+                    # append while the workdir warms, and page, total and usage must agree.
+                    rows = list(raw.messages)
+                    snap = _snapshot_session(raw, rows)
+                    size = _resume_page_size(limit, tail)
+                    hi = min(before, len(rows))
+                    lo = max(0, hi - size)
+                    _fill_resumed_context(info["usage"], snap)
+                    if info["running"]:
+                        info["running_ms"] = _running_ms(rows)
+                    title = snap.metadata.get("title")
+                    if isinstance(title, str) and title:
+                        info["title"] = title
+                    wire = _map_to_wire(rows[lo:hi], session_key)
+                    await _warm_workdir(agent_loop, session_key)
+                    return {
+                        "session_id": session_key,
+                        "info": info,
+                        "messages": wire,
+                        "total_messages": len(rows),
+                        "oldest_index": lo,
+                        "has_more": lo > 0,
+                    }
+            raw = None
+            req_limit = limit
+            view = await asyncio.to_thread(mgr.peek_tail, session_key, req_limit) if req_limit is not None else None
+            if view is not None and (info["running"] or not _last_window_reading(view.messages)[0]):
+                # No window reading in the tail, or a turn in flight (its timer needs the
+                # latest user row, which may lie outside the page): one whole-history
+                # snapshot, taken synchronously, supplies page, count, usage and timing.
+                raw = await asyncio.to_thread(mgr.peek, session_key)
+                if raw is not None:
+                    rows = list(raw.messages)
+                    total = len(rows)
+                    tail_msgs = rows[-req_limit:]
+                    view = TailView(
+                        tail_msgs,
+                        dict(raw.metadata or {}),
+                        total,
+                        (0, 0),
+                        oldest=max(0, total - len(tail_msgs)),
+                    )
+                    _fill_resumed_context(info["usage"], _snapshot_session(raw, rows))
+                    if info["running"]:
+                        info["running_ms"] = _running_ms(rows)
+                    raw = SimpleNamespace(messages=view.messages, metadata=view.metadata, estimated=True)
+            elif view is not None:
+                raw = SimpleNamespace(messages=view.messages, metadata=view.metadata)
+            else:
+                raw = await asyncio.to_thread(mgr.peek, session_key)
             if raw is not None:
-                _fill_resumed_context(info["usage"], raw)
-                if info["running"]:
-                    info["running_ms"] = _running_ms(raw.messages)
+                if not getattr(raw, "estimated", False):
+                    _fill_resumed_context(info["usage"], raw)
+                if info["running"] and not getattr(raw, "estimated", False):
+                    info["running_ms"] = _running_ms(list(raw.messages))
                 # The banner names what is being resumed. Read from the stored
                 # metadata rather than derived here: whoever named this session
                 # -- a person, `save`, or the naming call -- put the name there.
@@ -788,11 +901,14 @@ async def session_resume(
                 if isinstance(title, str) and title:
                     info["title"] = title
                 await _warm_workdir(agent_loop, session_key)
-                return {
+                result = {
                     "session_id": session_key,
                     "info": info,
                     "messages": _map_to_wire(raw.messages, session_key),
                 }
+                if view is not None:
+                    result.update(total_messages=view.total, oldest_index=view.oldest_index, has_more=view.has_more)
+                return result
         except Exception:
             logger.exception(
                 "session.resume: failed to load {}; falling back to fresh mint",
@@ -804,6 +920,16 @@ async def session_resume(
         "info": info,
         "messages": [],
     }
+
+
+def _snapshot_session(raw: Any, rows: list[dict[str, Any]]) -> Any:
+    """A detached Session over ``rows``, so ``get_history`` reads the captured snapshot."""
+    return Session(
+        key=getattr(raw, "key", ""),
+        messages=rows,
+        metadata=dict(raw.metadata or {}),
+        last_consolidated=getattr(raw, "last_consolidated", 0),
+    )
 
 
 def _fill_resumed_context(usage: dict[str, Any], session: Any) -> None:
@@ -1073,7 +1199,9 @@ async def _imported_rows() -> list[dict[str, Any]]:
     return [_imported_row(session) for session in sessions]
 
 
-async def _imported_resume(key: str, config: "Config") -> dict[str, Any]:
+async def _imported_resume(
+    key: str, config: "Config", before: int | None = None, limit: int | None = None
+) -> dict[str, Any]:
     imported_session = await asyncio.to_thread(imported.get, key)
     if imported_session is None:
         raise SessionNotFoundError(f"no imported session {key!r}")
@@ -1087,7 +1215,27 @@ async def _imported_resume(key: str, config: "Config") -> dict[str, Any]:
     messages: list[dict[str, Any]] = []
     if session is not None:
         _fill_resumed_context(info["usage"], session)
-        messages = _map_to_wire(session.messages, key, deliveries_on_disk=False)
+        rows = session.messages
+        paged = limit is not None or before is not None
+        if not paged:
+            return {
+                "session_id": key,
+                "info": info,
+                "messages": _map_to_wire(rows, key, deliveries_on_disk=False),
+            }
+        cache = _session_cache_settings()
+        tail = cache.resume_tail if cache is not None else SessionsConfig().resume_tail
+        size = _resume_page_size(limit, tail)
+        hi = min(before, len(rows)) if before is not None else len(rows)
+        lo = max(0, hi - size)
+        return {
+            "session_id": key,
+            "info": info,
+            "messages": _map_to_wire(rows[lo:hi], key, deliveries_on_disk=False),
+            "total_messages": len(rows),
+            "oldest_index": lo,
+            "has_more": lo > 0,
+        }
     return {"session_id": key, "info": info, "messages": messages}
 
 

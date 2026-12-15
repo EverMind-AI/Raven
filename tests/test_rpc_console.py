@@ -125,6 +125,12 @@ def test_the_settings_whitelist_is_exactly_this_set() -> None:
         "agents.defaults.maxToolIterations",
         "agents.defaults.contextWindowTokens",
         "sessions.autoArchiveAfterDays",
+        # The resume cache's two knobs: how many recent conversations stay warm
+        # and how many rows a tail read or pre-warm keeps. Both are bounded
+        # integers; neither names an address, carries a key, or moves a
+        # containment control.
+        "sessions.warmRecent",
+        "sessions.resumeTail",
     }
 
 

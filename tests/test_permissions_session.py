@@ -73,6 +73,26 @@ def test_the_loop_reads_the_mode_off_the_session_record(tmp_path):
     assert WiringMixin.stored_session_permission_mode(SimpleNamespace(), "tui:saved") is None
 
 
+def test_the_mode_read_does_not_load_the_transcript(tmp_path, monkeypatch):
+    from raven.agent.loop.wiring import WiringMixin
+    from raven.session.manager import SessionManager
+
+    sessions = SessionManager(tmp_path)
+    record = sessions.get_or_create("tui:saved")
+    record.metadata["permissions_mode"] = "full"
+    sessions.save(record)
+
+    import raven.session.manager as mgr_mod
+
+    def _boom(*_args, **_kwargs):
+        raise AssertionError("a mode read must not parse the transcript")
+
+    monkeypatch.setattr(mgr_mod, "read_session_file", _boom)
+    monkeypatch.setattr(mgr_mod, "_read_session_stream", _boom)
+    host = SimpleNamespace(sessions=SessionManager(tmp_path))
+    assert WiringMixin.stored_session_permission_mode(host, "tui:saved") == "full"
+
+
 def test_an_agent_loop_registers_itself_as_the_reader(tmp_path, fresh):
     from raven.agent.loop.bundles import EngineWiring
     from raven.agent.loop.main import AgentLoop

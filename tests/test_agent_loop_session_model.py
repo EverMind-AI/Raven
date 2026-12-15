@@ -451,13 +451,13 @@ def test_the_stored_model_is_read_once_per_session(tmp_path) -> None:
     """
     loop = _restorable_loop(tmp_path, {"tui:a": {"model": "claude-sonnet-4-5", "provider": "anthropic"}})
     reads: list[str] = []
-    real_peek = loop.sessions.peek
+    real_peek_metadata = loop.sessions.peek_metadata
 
-    def counting_peek(key: str):
+    def counting_peek_metadata(key: str):
         reads.append(key)
-        return real_peek(key)
+        return real_peek_metadata(key)
 
-    loop.sessions.peek = counting_peek
+    loop.sessions.peek_metadata = counting_peek_metadata
 
     for _ in range(3):
         loop.session_model("tui:a")
