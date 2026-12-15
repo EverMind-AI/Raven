@@ -11,6 +11,7 @@ import asyncio
 import json
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -193,10 +194,14 @@ def build_subagent_prompt(
     exists, the operator blocklist included; without it the menu builds its
     own.
     """
+    from raven.context_engine.segments.render import build_runtime_context
     from raven.memory_engine import LocalSkillCatalog
 
+    runtime_ctx = build_runtime_context(datetime.now, None, None)
     parts = [
         f"""# Subagent
+
+{runtime_ctx}
 
 You are a subagent spawned by the main agent to complete a specific task.
 Stay focused on the assigned task. Your final response will be reported back to the main agent.

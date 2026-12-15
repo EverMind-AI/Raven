@@ -380,10 +380,12 @@ def _owns_spawn_pending(
 async def _close_cancelled_spawn_row(session_key: str | None, agent: str, handle: str, owned: dict[str, Any]) -> bool:
     """Close the spawn's current row as cancelled while it still belongs to this turn.
 
-    The caller must hold the handle lock across this call. ``owned`` is the row
-    this turn wrote (pending or running); the current row must equal it or be a
-    binding/unbind rewrite of it, so another turn's row -- including a DAG
-    node's status-less binding row -- is never closed.
+    ``owned`` is the row this turn wrote (pending or running); the current row
+    must equal it or be a binding/unbind rewrite of it, so another turn's row --
+    including a DAG node's status-less binding row -- is never closed. Callers
+    inside a handle-locked turn hold that lock across this call; the outer
+    cancellation handler does not wait for it, because ``cancel_spawn_entry``
+    re-checks ``expected`` under the registry transaction.
     """
     if not session_key:
         return False
@@ -2417,19 +2419,16 @@ class SubagentManager:
                     cancelled = False
                     raise
                 if not skip_cancelled_row and session_key:
-                    async with hold_handle(session_key, agent, handle):
-                        owned = owned_entry
-                        if owned is None:
-                            if spawn_pending_known:
-                                owned = spawn_pending
-                            else:
-                                pending_entry, _interrupted = await _read_spawn_entry_settled(
-                                    session_key, agent, handle
-                                )
-                                if pending_entry is not None and pending_entry.get("status") == "pending":
-                                    owned = pending_entry
-                        if owned is not None:
-                            await _close_cancelled_spawn_row(session_key, agent, handle, owned)
+                    owned = owned_entry
+                    if owned is None:
+                        if spawn_pending_known:
+                            owned = spawn_pending
+                        else:
+                            pending_entry, _interrupted = await _read_spawn_entry_settled(session_key, agent, handle)
+                            if pending_entry is not None and pending_entry.get("status") == "pending":
+                                owned = pending_entry
+                    if owned is not None:
+                        await _close_cancelled_spawn_row(session_key, agent, handle, owned)
                 self._emit_status(
                     origin, task_id, task_summary, "cancelled", call_id=call_id, ended_at=int(time.time() * 1000)
                 )

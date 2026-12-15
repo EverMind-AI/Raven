@@ -1717,6 +1717,17 @@ def test_build_subagent_prompt_without_a_tool_list_gates_everything_tool_bound(t
     assert "weather" in prompt  # declares no requires.tools
 
 
+def test_build_subagent_prompt_carries_the_runtime_time_context(tmp_path):
+    """A sub-agent still sees the wall-clock block the main prompt carries."""
+    from raven.agent.subagent.backends.raven_loop import build_subagent_prompt
+    from raven.context_engine.runtime_context import RUNTIME_CONTEXT_TAG
+
+    prompt = build_subagent_prompt(tmp_path, tmp_path / "session")
+
+    assert RUNTIME_CONTEXT_TAG in prompt
+    assert "Current Time:" in prompt
+
+
 async def test_dag_tool_refuses_to_run_inside_a_subagent(tmp_path):
     """Backstop for the tool layer: even if a future backend registers the DAG
     tool on a sub-agent, the call fails loudly instead of fanning out."""
@@ -8440,6 +8451,60 @@ async def test_a_spawn_cancelled_while_waiting_for_the_handle_lock_closes_its_pe
     assert backend.runs == 0
     row = registry.spawn_entry("s1", GENERIC_AGENT, "h1")
     assert row is not None and row["status"] == "cancelled"
+
+
+async def test_cancelling_a_queued_spawn_does_not_wait_for_the_handle_holder(tmp_path, monkeypatch):
+    """A spawn queued on a held handle must close its pending row and finish
+    cancellation while the holder is still running, not wait for its lock."""
+    from raven.agent.subagent import instances as instances_mod
+    from raven.agent.subagent.instances import InstanceRegistry, hold_handle
+    from raven.config.agent_names import GENERIC_AGENT
+
+    registry = InstanceRegistry(tmp_path / "registry.json")
+    monkeypatch.setattr(manager_mod, "get_registry", lambda: registry)
+    monkeypatch.setattr(instances_mod, "_registry", registry)
+    monkeypatch.setattr(manager_mod, "build_executor", lambda *a, **k: _DummyExecutor())
+    mgr = SubagentManager(provider=_StubProvider(), workspace=tmp_path)
+    mgr.set_submit(lambda _req: None)
+
+    class _WaitingBackend:
+        runs = 0
+
+        async def run(self, *a, **k):
+            type(self).runs += 1
+            await asyncio.Event().wait()
+
+    backend = _WaitingBackend()
+    monkeypatch.setattr(mgr, "_resolve_backend", lambda agent: backend)
+    monkeypatch.setattr(mgr, "session_dir_for", lambda key: tmp_path / "sess")
+    waiting = asyncio.Event()
+
+    def note_wait(*_a, **_k):
+        waiting.set()
+        return None
+
+    monkeypatch.setattr(mgr, "instance_state", note_wait)
+
+    async with hold_handle("s1", GENERIC_AGENT, "h1"):
+        receipt = await mgr.spawn(
+            task="queued",
+            task_summary="queued",
+            session_key="s1",
+            agent=GENERIC_AGENT,
+            instance="h1",
+        )
+        match = re.search(r"\(id: ([0-9a-f]+)\)", receipt)
+        assert match, receipt
+        task_id = match.group(1)
+        task = mgr._running_tasks[task_id]
+        await asyncio.wait_for(waiting.wait(), 5)
+        assert await asyncio.wait_for(mgr.cancel_by_id(task_id, reason="a test stopped it"), timeout=2)
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 2)
+        row = registry.spawn_entry("s1", GENERIC_AGENT, "h1")
+        assert row is not None and row["status"] == "cancelled"
+
+    assert backend.runs == 0
 
 
 @pytest.mark.parametrize("failure_kind", ["cancelled", "timeout", "lock_timeout"])

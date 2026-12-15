@@ -301,11 +301,10 @@ async def _write_node_status(
 
     A status row is never worth failing -- or hanging -- a node over, the same
     reasoning ``_emit`` already applies to progress events: a registry write
-    (unlike ``InstanceRegistry``'s own internal ``OSError`` handling on flush)
-    can also raise on read -- e.g. a corrupt/non-UTF-8 registry file surfaces
-    as a ``UnicodeDecodeError`` from ``_load`` -- and it can stall behind lock
-    contention; neither may abort or block the node (or, when this runs from
-    ``_finalize``'s reconciliation pass, the whole completed run).
+    can fail on the read side -- e.g. an unreadable or malformed registry file
+    makes ``_flush`` refuse to replace it with an ``OSError`` -- and it can
+    stall behind lock contention; neither may abort or block the node (or, when
+    this runs from ``_finalize``'s reconciliation pass, the whole completed run).
 
     ``reason``, ``selected_routes`` and ``route_evidence`` are the node's branch
     outcome, present on the same terms as on its finish event and in the manifest.
