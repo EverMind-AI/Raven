@@ -115,7 +115,21 @@ pub struct ProviderModels {
     #[serde(default)]
     pub models: Vec<String>,
     #[serde(default)]
+    pub configured_models: Vec<String>,
+    #[serde(default = "default_true")]
+    pub accepts_api_key: bool,
+    #[serde(default)]
+    pub needs_api_base: bool,
+    #[serde(default)]
+    pub auth_type: String,
+    #[serde(default)]
+    pub key_url: Option<String>,
+    #[serde(default)]
     pub total_models: u64,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Clone, Deserialize)]
