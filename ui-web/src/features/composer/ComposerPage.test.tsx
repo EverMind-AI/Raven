@@ -812,7 +812,10 @@ describe('the waiting row after the host turn ends', () => {
   })
 
   it('waits with a word and the orbs once only subagents run', () => {
-    const orb = { key: 'c1', name: 'Codex', preset: 'codex', own: false, startedAt: Date.now() - 5000 }
+    const orb = {
+      key: 'c1', name: 'Codex', preset: 'codex', own: false, startedAt: Date.now() - 5000,
+      kind: 'spawn' as const, rowId: 'c1', nodeId: 'c1',
+    }
     for (const [language, word] of [['en', 'Waiting'], ['zh', '等待中']] as const) {
       cleanup()
       lang = language
@@ -833,7 +836,10 @@ describe('the waiting row after the host turn ends', () => {
     lang = 'en'
     wire()
     mountLive()
-    const orb = { key: 'c1', name: 'Codex', preset: 'codex', own: false, startedAt: Date.now() }
+    const orb = {
+      key: 'c1', name: 'Codex', preset: 'codex', own: false, startedAt: Date.now(),
+      kind: 'spawn' as const, rowId: 'c1', nodeId: 'c1',
+    }
     startHost()
     act(() => { store.setSubagentWork(1, [orb]) })
     const live = row() as HTMLElement

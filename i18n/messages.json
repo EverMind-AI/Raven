@@ -2917,6 +2917,10 @@
       "en": "{n} subagents running: {names}",
       "zh": "{n} 个子智能体在运行：{names}"
     },
+    "gui.live.orb_label": {
+      "en": "View progress for {name}",
+      "zh": "查看 {name} 的进度"
+    },
     "gui.mem.down": {
       "zh": "长期记忆当前写不进去，这段时间的内容不会被记住。",
       "en": "Long-term memory is not being written; nothing from here on will be remembered."

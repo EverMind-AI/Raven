@@ -34,6 +34,9 @@ export function orbsOf(rows: readonly TaskRow[], roster: readonly SubagentRow[])
         name,
         ...markOf(name, roster),
         startedAt: node.started_at ?? (row.kind === 'spawn' ? row.started_at ?? null : null),
+        kind: row.kind,
+        rowId: row.id,
+        nodeId: node.node_id,
       })
     }
   }

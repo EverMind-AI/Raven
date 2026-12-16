@@ -29,6 +29,7 @@ import { BoardCard, selectionText } from './BoardCard'
 import { BoardList } from './BoardList'
 import { fitChips } from './chipFit'
 import * as store from './store'
+import { paneIdOf } from './types'
 
 import type { Dims } from '../dag/graph'
 import type { DagNode } from '../dag/types'
@@ -40,7 +41,7 @@ import './styles.css'
 /* The pane id the desk files this row's window under (features/desk/store.ts's
    `openDeskTask`) -- also this domain's own key for which node each pane is
    showing, so the two never drift apart. */
-export const paneIdOf = (row: TaskRow): string => `task:${row.kind}:${row.id}`
+export { paneIdOf }
 
 /* Run / done / failed, the only three the page's shared `.dot` vocabulary
    carries a colour for. The status word beside it -- which the pane and the

@@ -11,6 +11,7 @@ import { pane } from '../../state/wsPane'
 import { instanceState } from '../subagents/history'
 import * as agents from '../subagents/store'
 import * as tasks from '../tasks/store'
+import { paneIdOf } from '../tasks/types'
 import * as deliveries from '../workspace/deliveries'
 import { hasDiffBody } from '../workspace/store'
 import * as workspace from '../workspace/store'
@@ -652,12 +653,23 @@ export function openDeskAgent(row: InstanceRow, recordId?: string | null): void 
 
 export function openDeskTask(row: TaskRow, supersedes?: string): void {
   const key = `${row.kind}:${row.id}`
+  const id = paneIdOf(row)
   readItem('tasks', key)
-  addPane({ id: `task:${key}`, kind: 'task', row }, supersedes)
+  addPane({ id, kind: 'task', row }, supersedes)
   /* A graph of one node -- a spawn, or a single-node dag -- has no second
      thing to pick, so opening on it is one click fewer rather than one more:
      the reader would only have picked the one node there is. */
-  if (row.nodes.length === 1) tasks.pickNode(`task:${key}`, row.nodes[0]!.node_id)
+  if (row.nodes.length === 1) tasks.pickNode(id, row.nodes[0]!.node_id)
+}
+
+/* Opens a task's pane at one of its nodes: the door the waiting row's orbs
+   use, since an orb names a step rather than the whole task. The task pane
+   reads the same record either way and opens on that step's panel. */
+export function openDeskTaskNode(row: TaskRow, nodeId: string): void {
+  openDeskTask(row)
+  if (!row.nodes.some((node) => node.node_id === nodeId)) return
+  const id = paneIdOf(row)
+  if (tasks.nodeOf(id) !== nodeId) tasks.pickNode(id, nodeId)
 }
 
 export function openDeskAgentRecord(row: AgentRow): void {

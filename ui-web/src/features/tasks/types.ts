@@ -55,6 +55,10 @@ export type TasksBoardUpdatingPayload = TasksBoardUpdatingEvent['payload']
    keys on the pair rather than on `id` alone. */
 export const taskKey = (row: TaskRow): string => `${row.kind}:${row.id}`
 
+/* The pane id the desk files a task's window under, shared by the task page
+   and the page's wiring so neither spells the key on its own. */
+export const paneIdOf = (row: TaskRow): string => `task:${taskKey(row)}`
+
 /* One step of a node's own conversation, in the order it happened. Built from
    the wire's `TranscriptMessage[]` (source.ts's `stepsOf`) rather than a
    second transcript vocabulary: an assistant entry's `reasoning_content` is a
@@ -86,6 +90,15 @@ export interface NodeRecord {
   messages: TranscriptMessage[]
 }
 
+/* A node's address without the whole row or node around it: the waiting row's
+   orbs carry just this, so opening one lands on the same task pane a task row
+   opens without reconstructing either parent object. */
+export interface NodeRef {
+  kind: TaskKind
+  rowId: string
+  nodeId: string
+}
+
 /* The seam the renderer reads. Every verb it needs:
    the list itself, one row addressed by (kind, id), the two stop calls folded
    into one by `kind`, a node's own record, and the roster the work-order tab
@@ -105,6 +118,11 @@ export interface TasksSource {
   /* The dag equivalent of `openByNode`: opens the task a `run_subagent_dag` /
      `load_playbook` call's own receipt named, when the list holds that run. */
   openRun?: (runId: string) => boolean
+  /* Opens the task pane on one node addressed by ref, picking that node's
+     panel -- the door the waiting row's orbs use. Answers whether the row was
+     already held; a row the list has not read yet is fetched and opened when
+     it lands. */
+  openNode?: (ref: NodeRef) => boolean
   /* One run's row as this conversation's list holds it, or null, and a way to
      hear the list change: the seam a sibling reads a run's title, agent and
      clock through (the transcript's delivered row), read-only. */

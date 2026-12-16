@@ -19,7 +19,7 @@ import { answerInChat, askInChat, focusChat, startTaskWith } from '../features/c
 import { setSubagentWork } from '../features/composer/store'
 import { connSource } from '../features/connections/source'
 import { cronSource } from '../features/cron/source'
-import { openDeskTask } from '../features/desk/store'
+import { openDeskTask, openDeskTaskNode } from '../features/desk/store'
 import { exportSource } from '../features/export/source'
 import { AgentsStepBody } from '../features/extAgents/AgentsBody'
 import { extAgentsSource, machinesSource } from '../features/extAgents/source'
@@ -265,6 +265,17 @@ export function installSources(): void {
       if (!row) return false
       openDeskTask(row)
       return true
+    },
+    openNode: (ref) => {
+      const row = taskByKey(ref.kind, ref.rowId)
+      if (row) {
+        openDeskTaskNode(row, ref.nodeId)
+        return true
+      }
+      void tasksSource.one(ref.kind, ref.rowId)
+        .then((found) => { if (found) openDeskTaskNode(found, ref.nodeId) })
+        .catch(() => {})
+      return false
     },
     rowOf: taskByKey,
     watch: subscribeTasks,
