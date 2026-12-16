@@ -10,7 +10,10 @@ The protocol itself is :mod:`raven.acp.server`, which this hands the channel to.
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 from pathlib import Path
+from typing import NoReturn
 
 import typer
 from loguru import logger
@@ -19,12 +22,14 @@ from raven.acp.server import install_crash_handlers, serve
 from raven.acp.stdio import claim_stdin, claim_stdout
 from raven.acp.stdio import open_stdin as _open_stdin
 from raven.agent.subagent.role import SUBAGENT_NAME_ENV_VAR
+from raven.agent.subagent.vendored_agents import resolve_product_launch
 from raven.cli._log_file import redirect_loguru_to_file
 from raven.config.agent_names import BUILTIN_AGENT_NAMES, canonical_agent_name, is_builtin_agent_name
 from raven.config.loader import set_config_path
 from raven.home import SUBAGENT_ENV_VAR, is_subagent_process
 from raven.providers.relay import target as relay_target
 from raven.utils import asyncio_runner as bounded_asyncio
+from raven.utils.commands import command_argv
 from raven.utils.heap import start_trimmer
 
 # Written out here rather than left to the docstring because this command has no
@@ -88,10 +93,12 @@ Environment:
                        while RAVEN_SUBAGENT is on: the prompt says
                        "You are <name>" instead of "You are Raven", and
                        initialize answers agentInfo.title with it.
+                       Names a package seed (Raven-General) only; the
+                       variable never selects an agent product.
                        --as-subagent writes it, and the role with it.
-                       Only a package seed name is accepted
-                       (Raven-General); an agent under agents/ carries
-                       its identity in its own launcher.
+                       The flag also accepts an agent product name
+                       under agents/ (Raven-Code), which instead hands
+                       this process to that product's own launcher.
 
 Design notes are in docs/specs, in the files named *-acp-*.
 """
@@ -121,7 +128,10 @@ def acp(
         None,
         "--as-subagent",
         metavar="NAME",
-        help="Serve as the named sub-agent row (Raven-General) instead of as Raven; see RAVEN_SUBAGENT_NAME.",
+        help=(
+            "Serve as a built-in sub-agent (Raven-General), or hand off to an agent product "
+            "under agents/ (Raven-Code); see RAVEN_SUBAGENT_NAME."
+        ),
     ),
 ) -> None:
     """Serve the Agent Client Protocol on stdin/stdout.
@@ -134,10 +144,17 @@ def acp(
     process is, and every one of them comes up on the host's config.
 
     ``--as-subagent`` is applied before the engine is built, because the role
-    decides which tools get registered at all.
+    decides which tools get registered at all. An agent product name under
+    ``agents/`` on the flag instead hands this process to that product's own
+    launcher, with the environment untouched and ``--config`` refused: the
+    product renders its own config. An inherited ``RAVEN_SUBAGENT_NAME`` names
+    a built-in role only.
     """
     if ctx.invoked_subcommand is not None:
         return
+    flag = as_subagent.strip() if as_subagent is not None else ""
+    if flag and not is_builtin_agent_name(canonical_agent_name(flag)):
+        _serve_product(flag, config=config)
     # Taken out of the environment before anything this agent starts -- an MCP
     # server, a shell command -- can inherit the host's LLM relay offer with it.
     relay_target()
@@ -178,6 +195,26 @@ def _use_config(path: str) -> None:
     set_config_path(resolved)
 
 
+def _subagent_request(flag: str | None) -> str | None:
+    """The name ``--as-subagent`` asks to serve as, from the flag or the environment.
+
+    The flag wins over the environment. An inherited name counts only while the
+    role is on, since only then does anything read it; a blank inherited name is
+    the same as none -- a launcher that assembles its environment from optional
+    pieces writes the variable before it has a value, and that is not a spawn
+    command that needs fixing. An explicit blank flag is returned as written so
+    the caller refuses it.
+    """
+    if flag is not None:
+        return flag
+    if not is_subagent_process():
+        return None
+    written = os.environ.get(SUBAGENT_NAME_ENV_VAR)
+    if written is None or not written.strip():
+        return None
+    return written
+
+
 def _take_subagent_name(flag: str | None) -> None:
     """Serve as the named sub-agent row, from ``--as-subagent`` or the environment.
 
@@ -192,21 +229,17 @@ def _take_subagent_name(flag: str | None) -> None:
     ``--as-subagent`` is still refused: the flag is the spawn command itself,
     and passing it with no name is a mistake.
 
-    Only a package seed name is accepted. A product under ``agents/`` carries its
-    identity in its own launcher, config and ``soul.md``; a bare ``raven acp``
-    under its name would answer with the right name and none of its abilities.
+    Only a package seed name is accepted from either source. An agent product
+    name under ``agents/`` is accepted on the ``--as-subagent`` flag alone, and
+    :func:`_serve_product` hands it off before this runs; the same name in
+    ``RAVEN_SUBAGENT_NAME`` is still refused, because the environment names a
+    role only.
     Exit 2 for the same reason as a missing ``--config``: the spawn command is
     wrong, and the agent did not crash.
     """
-    if flag is None:
-        if not is_subagent_process():
-            return
-        written = os.environ.get(SUBAGENT_NAME_ENV_VAR)
-        if written is None or not written.strip():
-            return
-        requested = written
-    else:
-        requested = flag
+    requested = _subagent_request(flag)
+    if requested is None:
+        return
     name = canonical_agent_name(requested.strip())
     if not is_builtin_agent_name(name):
         typer.echo(
@@ -217,6 +250,55 @@ def _take_subagent_name(flag: str | None) -> None:
         raise typer.Exit(code=2)
     os.environ[SUBAGENT_ENV_VAR] = "1"
     os.environ[SUBAGENT_NAME_ENV_VAR] = name
+
+
+def _serve_product(requested: str, *, config: str | None = None) -> NoReturn:
+    """Hand this process to an ``agents/`` product's own ACP launcher.
+
+    Selected from the ``--as-subagent`` flag alone -- the environment's
+    ``RAVEN_SUBAGENT_NAME`` names a built-in role. The product owns its config
+    rendering, plugins, identity and modes, so this process only selects its
+    manifest and replaces itself with it. The environment is left as inherited:
+    selecting a product is not the named-sub-agent role, and a caller that
+    already set the role keeps it.
+    """
+    launch, problem = resolve_product_launch(requested)
+    if launch is None:
+        typer.echo(f"raven acp: cannot serve as {requested!r}: {problem}", err=True)
+        raise typer.Exit(code=2)
+    if config:
+        typer.echo(
+            "raven acp: --config cannot be combined with an agent product; the product renders its own config",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    try:
+        argv = command_argv(launch.command)
+    except ValueError as exc:
+        typer.echo(f"raven acp: agent product {launch.name!r} has an invalid launch command: {exc}", err=True)
+        raise typer.Exit(code=2) from None
+    if not argv:
+        typer.echo(f"raven acp: agent product {launch.name!r} has an empty launch command", err=True)
+        raise typer.Exit(code=2)
+    cwd = Path(launch.cwd).expanduser() if launch.cwd else None
+    if cwd is not None and not cwd.is_dir():
+        typer.echo(f"raven acp: agent product {launch.name!r} has a missing cwd: {cwd}", err=True)
+        raise typer.Exit(code=2)
+    if sys.platform == "win32":
+        try:
+            code = subprocess.call(argv, cwd=str(cwd) if cwd else None)
+        except OSError as exc:
+            typer.echo(f"raven acp: could not start agent product {launch.name!r}: {exc}", err=True)
+            raise typer.Exit(code=1) from None
+        raise typer.Exit(code=code)
+    if cwd is not None:
+        os.chdir(cwd)
+    try:
+        os.execvp(argv[0], argv)
+    except OSError as exc:
+        typer.echo(f"raven acp: could not start agent product {launch.name!r}: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+    raise AssertionError("unreachable: execvp does not return")
 
 
 def _file_log_level(verbose: bool = False) -> str:

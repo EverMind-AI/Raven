@@ -73,6 +73,8 @@ __all__ = [
     "product_secret",
     "product_state",
     "Readiness",
+    "ProductLaunch",
+    "resolve_product_launch",
 ]
 
 _PLACEHOLDER_FIELDS = ("command", "resumeCommand", "cwd")
@@ -697,6 +699,14 @@ def _resolved_python() -> str:
     return os.environ.get("SUBAGENT_PYTHON", "").strip() or sys.executable
 
 
+class ProductLaunch(NamedTuple):
+    """The ACP launcher one discovered product folder declares."""
+
+    name: str
+    command: str
+    cwd: str | None
+
+
 class Readiness(NamedTuple):
     """Why a folder cannot run, as a kind the caller can branch on plus the text.
 
@@ -966,6 +976,50 @@ def product_folder(name: str, root: Path | None = None) -> Path | None:
         if str(entry.get("name") or folder.name) == name:
             return folder
     return None
+
+
+def resolve_product_launch(name: str, root: Path | None = None) -> tuple[ProductLaunch | None, str]:
+    """Resolve one discovered product name to its ACP launch, or say why not.
+
+    A request may spell the manifest's own name (``Raven-Code``) or the folder's
+    (``raven-code``), exact first and then case-insensitive. Only an enabled,
+    ready product whose manifest kind is ``acp`` can be handed the ACP channel.
+    """
+    requested = name.strip()
+    if not requested:
+        return None, "the name is empty"
+    found = list(_scan(root))
+    if not found:
+        return None, "no agent products are installed under agents/"
+    available = sorted({str(entry.get("name") or folder.name) for folder, entry, _reason in found})
+
+    def matches(folded: bool) -> list[tuple[Path, dict, Readiness]]:
+        def same(candidate: str) -> bool:
+            return candidate.casefold() == requested.casefold() if folded else candidate == requested
+
+        return [item for item in found if same(str(item[1].get("name") or item[0].name)) or same(item[0].name)]
+
+    candidates = matches(folded=False) or matches(folded=True)
+    if not candidates:
+        return None, f"no agent product named {requested!r} under agents/ (available: {', '.join(available)})"
+    if len(candidates) > 1:
+        return None, f"agent product name {requested!r} matches more than one folder"
+
+    folder, entry, readiness = candidates[0]
+    row_name = str(entry.get("name") or folder.name)
+    kind = str(entry.get("kind") or "cli")
+    if kind != "acp":
+        return None, f"agent product {row_name!r} is kind {kind!r}, not an ACP agent"
+    if not bool(entry.get("enabled", True)):
+        return None, f"agent product {row_name!r} is disabled in its subagent.json"
+    if not readiness.ready:
+        return None, f"agent product {row_name!r} is not ready: {readiness.detail}"
+    command = str(entry.get("command") or "").strip()
+    if not command:
+        return None, f"agent product {row_name!r} declares no launch command"
+    raw_cwd = entry.get("cwd")
+    cwd = str(raw_cwd).strip() if isinstance(raw_cwd, str) and raw_cwd.strip() else None
+    return ProductLaunch(row_name, command, cwd), ""
 
 
 def merge_product_seeds(configs: list[Any] | None, discovered: list[Any] | None) -> list[Any]:
