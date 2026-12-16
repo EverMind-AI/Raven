@@ -466,6 +466,22 @@ pub struct BrowserFrameReply {
 }
 
 #[derive(Clone, Deserialize)]
+pub struct BrowserFramePush {
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub loading: Option<bool>,
+    #[serde(default)]
+    pub vw: Option<u32>,
+    #[serde(default)]
+    pub vh: Option<u32>,
+    #[serde(default)]
+    pub jpeg: Option<String>,
+}
+
+#[derive(Clone, Deserialize)]
 pub struct ChannelField {
     pub key: String,
     #[serde(default)]
@@ -1575,6 +1591,8 @@ pub enum Push {
     },
     #[serde(rename = "confirm.request")]
     Confirm(ConfirmRequest),
+    #[serde(rename = "browser.frame")]
+    BrowserFrame(BrowserFramePush),
     #[serde(other)]
     Other,
 }

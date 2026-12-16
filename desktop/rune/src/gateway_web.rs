@@ -6,7 +6,7 @@ use gloo_net::websocket::futures::WebSocket;
 use tokio::sync::mpsc;
 
 use crate::app::{Action, Update};
-use crate::rpc::{Client, Failure, Result, Rpc, Wire};
+use crate::rpc::{Client, Failure, Result, Rpc, Wire, WireMessage};
 
 const RECONNECT_DELAY_MS: u32 = 500;
 
@@ -20,11 +20,11 @@ impl Wire for WebWire {
             .map_err(|_| Failure::Connection("The gateway connection was lost."))
     }
 
-    async fn recv_text(&mut self) -> Result<String> {
+    async fn recv_message(&mut self) -> Result<WireMessage> {
         loop {
             match self.0.next().await {
-                Some(Ok(Message::Text(text))) => return Ok(text),
-                Some(Ok(Message::Bytes(_))) => {}
+                Some(Ok(Message::Text(text))) => return Ok(WireMessage::Text(text)),
+                Some(Ok(Message::Bytes(bytes))) => return Ok(WireMessage::Binary(bytes)),
                 Some(Err(_)) | None => {
                     return Err(Failure::Connection("The gateway disconnected."));
                 }
