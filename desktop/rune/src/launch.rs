@@ -60,7 +60,7 @@ fn plan_from(inputs: PlanInputs<'_>, fallback: &[PathBuf]) -> Result<LaunchPlan,
     })
 }
 
-fn home_dir() -> Option<PathBuf> {
+pub(crate) fn home_dir() -> Option<PathBuf> {
     #[cfg(windows)]
     {
         std::env::var_os("USERPROFILE")

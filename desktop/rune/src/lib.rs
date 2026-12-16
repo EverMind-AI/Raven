@@ -3,6 +3,7 @@
 #![deny(unsafe_code)]
 
 pub mod app;
+pub mod download;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod gateway;
 #[cfg(target_arch = "wasm32")]
@@ -24,16 +25,43 @@ use rune::AppSpec;
 
 use crate::app::State;
 
+fn open_download(state: &mut State, requests: Vec<(String, String)>, _tx: &mut rune::Tx) {
+    for (url, _file_name) in requests {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = _tx;
+            if let Err(message) = download::trigger(&url, &_file_name) {
+                state.error = Some(format!("Could not start the download: {message}"));
+                state.download_notice = Some(format!("Download failed: {message}"));
+            } else {
+                state.download_notice = Some("Download started.".into());
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = _tx;
+            if state.dispatch(crate::app::Action::DownloadFile {
+                url,
+                file_name: _file_name,
+            }) {
+                state.download_notice = Some("Downloading export...".into());
+            }
+        }
+    }
+}
+
 fn poll(state: &mut State, seconds: f64, tx: &mut rune::Tx) -> bool {
-    if state.poll_clock(seconds) {
+    let mut active = state.poll_clock(seconds);
+    let downloads = state.take_downloads();
+    open_download(state, downloads, tx);
+    active |= state.poll_exports(seconds);
+    if active {
         tx.wake_after_key(
             rune::WakeKey::new(1),
             std::time::Duration::from_millis(1000),
         );
-        true
-    } else {
-        false
     }
+    active
 }
 
 fn app_spec(init: fn() -> State) -> AppSpec<State> {

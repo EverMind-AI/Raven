@@ -33,7 +33,7 @@ impl Wire for WebWire {
     }
 }
 
-async fn connect() -> Result<Rpc<WebWire>> {
+async fn connect() -> Result<(Rpc<WebWire>, String)> {
     let window =
         web_sys::window().ok_or(Failure::Connection("The browser window is unavailable."))?;
     let location = window.location();
@@ -48,7 +48,7 @@ async fn connect() -> Result<Rpc<WebWire>> {
         .map_err(|_| Failure::Connection("Could not open the gateway connection."))?;
     let mut rpc = Rpc::new(WebWire(socket));
     rpc.hello("page").await?;
-    Ok(rpc)
+    Ok((rpc, format!("{protocol}//{host}")))
 }
 
 async fn sleep() {
@@ -60,7 +60,8 @@ pub async fn run(mut actions: mpsc::UnboundedReceiver<Action>, notify: impl Fn(U
     loop {
         notify(Update::Connecting);
         let disconnected = match connect().await {
-            Ok(rpc) => {
+            Ok((rpc, origin)) => {
+                notify(Update::Origin(origin));
                 let mut client = Client {
                     rpc,
                     current: &mut current,

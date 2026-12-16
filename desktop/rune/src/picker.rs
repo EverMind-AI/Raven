@@ -1,5 +1,6 @@
 //! Host file picker for composer attachments.
 
+use base64::Engine as _;
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::app::Action;
@@ -10,6 +11,54 @@ pub fn pick(sender: UnboundedSender<Action>) {
     host::pick(sender);
 }
 
+pub fn upload_handles(sender: UnboundedSender<Action>, handles: &[rune::FileHandle]) {
+    host::upload_handles(sender, handles.to_vec());
+}
+
+pub fn upload_paths(sender: UnboundedSender<Action>, paths: &[std::path::PathBuf]) {
+    host::upload_paths(sender, paths.to_vec());
+}
+
+pub fn upload_web_files(sender: UnboundedSender<Action>, files: &[rune::WebFile]) {
+    host::upload_web_files(sender, files.to_vec());
+}
+
+pub fn upload_image(sender: UnboundedSender<Action>, name: &str, png: Vec<u8>) {
+    host::upload_image(sender, name.to_owned(), png);
+}
+
+fn upload_bytes(
+    sender: &UnboundedSender<Action>,
+    name: String,
+    bytes: Vec<u8>,
+    reported: Option<u64>,
+) {
+    let size = reported.unwrap_or(bytes.len() as u64);
+    if bytes.len() > MAX_UPLOAD_BYTES {
+        let _ = sender.send(Action::AttachmentRejected {
+            name,
+            message: format!(
+                "The file is {:.1} MB; the limit is 100 MB.",
+                bytes.len() as f64 / 1_048_576.0
+            ),
+        });
+        return;
+    }
+    if bytes.is_empty() {
+        let _ = sender.send(Action::AttachmentRejected {
+            name,
+            message: "The file is empty.".into(),
+        });
+        return;
+    }
+    let content_b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    let _ = sender.send(Action::UploadAttachment {
+        name,
+        content_b64,
+        size: Some(size),
+    });
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod host {
     use std::path::PathBuf;
@@ -17,8 +66,78 @@ mod host {
 
     use base64::Engine;
 
-    use super::{MAX_UPLOAD_BYTES, UnboundedSender};
+    use rune::FileHandle;
+
+    use super::{MAX_UPLOAD_BYTES, UnboundedSender, upload_bytes};
     use crate::app::Action;
+
+    fn spawn_uploader<F>(sender: UnboundedSender<Action>, label: &'static str, work: F)
+    where
+        F: FnOnce(UnboundedSender<Action>) + Send + 'static,
+    {
+        let spare = sender.clone();
+        let spawned = std::thread::Builder::new()
+            .name("raven-upload".into())
+            .spawn(move || work(sender));
+        if spawned.is_err() {
+            let _ = spare.send(Action::AttachmentRejected {
+                name: label.into(),
+                message: "Could not start the upload.".into(),
+            });
+        }
+    }
+
+    fn upload_handle(sender: &UnboundedSender<Action>, handle: &FileHandle) {
+        let name = if handle.name().is_empty() {
+            "file".to_owned()
+        } else {
+            handle.name().to_owned()
+        };
+        if let Some(size) = handle.size()
+            && size as usize > MAX_UPLOAD_BYTES
+        {
+            let _ = sender.send(Action::AttachmentRejected {
+                name,
+                message: format!(
+                    "The file is {:.1} MB; the limit is 100 MB.",
+                    size as f64 / 1_048_576.0
+                ),
+            });
+            return;
+        }
+        match handle.read_bytes() {
+            Ok(bytes) => upload_bytes(sender, name, bytes, handle.size()),
+            Err(error) => {
+                let _ = sender.send(Action::AttachmentRejected {
+                    name,
+                    message: format!("cannot read the file: {error}"),
+                });
+            }
+        }
+    }
+
+    pub fn upload_handles(sender: UnboundedSender<Action>, handles: Vec<FileHandle>) {
+        spawn_uploader(sender, "file drop", move |sender| {
+            for handle in handles {
+                upload_handle(&sender, &handle);
+            }
+        });
+    }
+
+    pub fn upload_paths(sender: UnboundedSender<Action>, paths: Vec<PathBuf>) {
+        upload_handles(
+            sender,
+            paths.into_iter().map(FileHandle::from_path).collect(),
+        );
+    }
+
+    pub fn upload_web_files(_sender: UnboundedSender<Action>, _files: Vec<rune::WebFile>) {}
+
+    pub fn upload_image(sender: UnboundedSender<Action>, name: String, png: Vec<u8>) {
+        spawn_uploader(sender, "pasted image", move |sender| {
+            upload_bytes(&sender, name, png, None);
+        });
+    }
 
     pub fn pick(sender: UnboundedSender<Action>) {
         let spare = sender.clone();
@@ -204,7 +323,7 @@ mod host {
     use wasm_bindgen::closure::Closure;
     use web_sys::{Blob, FileReader, HtmlInputElement};
 
-    use super::{MAX_UPLOAD_BYTES, UnboundedSender};
+    use super::{MAX_UPLOAD_BYTES, UnboundedSender, upload_bytes};
     use crate::app::Action;
 
     thread_local! {
@@ -218,6 +337,74 @@ mod host {
             if let Some(sender) = cell.borrow().as_ref() {
                 let _ = sender.send(action);
             }
+        });
+    }
+
+    fn reject(sender: &UnboundedSender<Action>, name: String, message: &str) {
+        let _ = sender.send(Action::AttachmentRejected {
+            name,
+            message: message.into(),
+        });
+    }
+
+    pub fn upload_handles(sender: UnboundedSender<Action>, handles: Vec<rune::FileHandle>) {
+        for handle in handles {
+            let sender = sender.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let name = if handle.name().is_empty() {
+                    "file".to_owned()
+                } else {
+                    handle.name().to_owned()
+                };
+                if let Some(size) = handle.size()
+                    && size as usize > MAX_UPLOAD_BYTES
+                {
+                    let _ = sender.send(Action::AttachmentRejected {
+                        name,
+                        message: format!(
+                            "The file is {:.1} MB; the limit is 100 MB.",
+                            size as f64 / 1_048_576.0
+                        ),
+                    });
+                    return;
+                }
+                match handle.read().await {
+                    Ok(bytes) => upload_bytes(&sender, name, bytes, handle.size()),
+                    Err(error) => reject(&sender, name, &format!("cannot read the file: {error}")),
+                }
+            });
+        }
+    }
+
+    pub fn upload_paths(_sender: UnboundedSender<Action>, _paths: Vec<std::path::PathBuf>) {}
+
+    pub fn upload_web_files(sender: UnboundedSender<Action>, files: Vec<rune::WebFile>) {
+        for file in files {
+            let sender = sender.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let name = file.name().to_owned();
+                let size = file.size();
+                if size as usize > MAX_UPLOAD_BYTES {
+                    let _ = sender.send(Action::AttachmentRejected {
+                        name,
+                        message: format!(
+                            "The file is {:.1} MB; the limit is 100 MB.",
+                            size as f64 / 1_048_576.0
+                        ),
+                    });
+                    return;
+                }
+                match file.read(MAX_UPLOAD_BYTES).await {
+                    Some(bytes) => upload_bytes(&sender, name, bytes, Some(size)),
+                    None => reject(&sender, name, "The file is empty or could not be read."),
+                }
+            });
+        }
+    }
+
+    pub fn upload_image(sender: UnboundedSender<Action>, name: String, png: Vec<u8>) {
+        wasm_bindgen_futures::spawn_local(async move {
+            upload_bytes(&sender, name, png, None);
         });
     }
 

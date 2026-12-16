@@ -1647,6 +1647,11 @@ fn composer(state: &State) -> El {
             .on_edit(|s: &mut State| &mut s.composer)
             .on_input_change(|s: &mut State, _| s.composer_changed())
             .on_submit(|s: &mut State, _| s.send())
+            .on_input_paste(
+                |s: &mut State, content: &rune::ClipboardContent, _tx: &mut rune::Tx| {
+                    s.paste_attachments(content)
+                },
+            )
             .on_input_key(
                 |s: &mut State, event: &rune::KeyEvent, _tx: &mut rune::Tx| s.composer_key(event),
             );
@@ -1709,8 +1714,11 @@ fn composer(state: &State) -> El {
         .padding(8.0)
         .gap(5.0)
         .radius(11.0)
-        .fill(color(PANEL))
-        .border_sides([1.0; 4], color(RULE));
+        .fill(color(if state.drop_active { WASH } else { PANEL }))
+        .border_sides([1.0; 4], color(if state.drop_active { GOLD } else { RULE }));
+    if state.drop_active {
+        panel = panel.child(label("Drop files to attach", 12.0, 600.0, GOLD));
+    }
     let slash_rows = composer_slash_rows(&state.composer.text);
     if !slash_rows.is_empty() {
         let mut list = col().w_full().gap(4.0);
@@ -2167,12 +2175,29 @@ fn export_package_step(state: &State) -> El {
                 card = card.child(label(error.as_str(), 12.0, 500.0, ERROR).wrap_anywhere());
             }
             if let Some(url) = &status.download_url {
+                let link = url.clone();
+                let file_name = status.file_name.clone();
                 card = card.child(
-                    text(url.as_str())
-                        .color(color(GOLD))
-                        .font(TextStyle::new(12.0, 450.0).mono().lh(18.0))
-                        .wrap_anywhere()
-                        .selectable(true),
+                    row()
+                        .w_full()
+                        .center_y()
+                        .gap(8.0)
+                        .child(
+                            text(url.as_str())
+                                .color(color(GOLD))
+                                .font(TextStyle::new(12.0, 450.0).mono().lh(18.0))
+                                .wrap_anywhere()
+                                .selectable(true)
+                                .grow(1.0)
+                                .min_w(0.0),
+                        )
+                        .child(button(
+                            "export-download",
+                            "Download",
+                            true,
+                            true,
+                            move |s: &mut State| s.request_download(&link, &file_name),
+                        )),
                 );
             }
         }
@@ -2198,6 +2223,9 @@ fn export_package_step(state: &State) -> El {
             ));
         }
         body = body.child(actions);
+    }
+    if let Some(notice) = &state.download_notice {
+        body = body.child(label(notice.as_str(), 12.5, 500.0, MUTED).wrap_anywhere());
     }
     body
 }
@@ -3465,7 +3493,7 @@ fn desk_change_row(change: &DeskChange) -> El {
 fn desk_palette(state: &State) -> El {
     let mut panel = col()
         .key("desk-palette")
-        .absolute(250.0, 74.0)
+        .absolute(state.desk_palette_x, state.desk_palette_y)
         .w(340.0)
         .h(560.0)
         .padding(12.0)
@@ -3478,7 +3506,26 @@ fn desk_palette(state: &State) -> El {
             .w_full()
             .center_y()
             .justify_between()
-            .child(label("Desk", 16.0, 650.0, TEXT))
+            .child(
+                row()
+                    .key("desk-palette-drag")
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .h(32.0)
+                    .center_y()
+                    .gap(6.0)
+                    .hit()
+                    .cursor(rune::Cursor::Grab)
+                    .child(label("Desk", 16.0, 650.0, TEXT))
+                    .on_drag(|s: &mut State, d: &mut rune::Drag, _| {
+                        if d.phase == rune::Phase::Down {
+                            d.set_data_xy([s.desk_palette_x, s.desk_palette_y]);
+                        } else {
+                            let start = d.data_xy();
+                            s.desk_move_palette(start, d.dx, d.dy);
+                        }
+                    }),
+            )
             .child(
                 row()
                     .gap(6.0)
@@ -3588,15 +3635,19 @@ fn desk_palette(state: &State) -> El {
     panel.child(list)
 }
 
-fn desk_pane_view(pane: &DeskPane, solo: bool, height: f32) -> El {
+fn desk_pane_view(pane: &DeskPane, solo: bool) -> El {
     let id = pane.id;
+    let drag_start = [pane.x, pane.y, pane.w, pane.h];
     let kind = match pane.kind {
         DeskPaneKind::File => "File",
         DeskPaneKind::Change => "Change",
         DeskPaneKind::Task => "Task",
     };
-    let mut head = row()
-        .w_full()
+    let mut grip = row()
+        .key(format!("desk-pane-{id}-drag"))
+        .grow(1.0)
+        .min_w(0.0)
+        .h(32.0)
         .center_y()
         .gap(8.0)
         .child(label(kind, 11.0, 650.0, GOLD))
@@ -3606,6 +3657,19 @@ fn desk_pane_view(pane: &DeskPane, solo: bool, height: f32) -> El {
                 .min_w(0.0)
                 .truncate(),
         );
+    if !solo {
+        grip = grip.hit().cursor(rune::Cursor::Grab).on_drag(
+            move |s: &mut State, d: &mut rune::Drag, _| {
+                if d.phase == rune::Phase::Down {
+                    d.set_data_rect(drag_start);
+                } else {
+                    let start = d.data_rect();
+                    s.desk_move_pane(id, start, d.dx, d.dy);
+                }
+            },
+        );
+    }
+    let mut head = row().w_full().center_y().gap(8.0).child(grip);
     if pane.kind == DeskPaneKind::Change {
         head = head.child(label(
             format!("+{} -{}", pane.added, pane.deleted),
@@ -3653,10 +3717,8 @@ fn desk_pane_view(pane: &DeskPane, solo: bool, height: f32) -> El {
             .wrap_anywhere()
             .selectable(true)
     };
-    col()
+    let mut card = col()
         .key(format!("desk-pane-{id}"))
-        .w_full()
-        .h(height)
         .padding(12.0)
         .gap(8.0)
         .radius(10.0)
@@ -3670,7 +3732,34 @@ fn desk_pane_view(pane: &DeskPane, solo: bool, height: f32) -> El {
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
                 .child(body),
-        )
+        );
+    if solo {
+        card = card.absolute(0.0, 0.0).w(1248.0).h(680.0);
+    } else {
+        let resize = row()
+            .key(format!("desk-pane-{id}-resize"))
+            .w_full()
+            .h(10.0)
+            .justify_center()
+            .center_y()
+            .hit()
+            .cursor(rune::Cursor::ResizeNwse)
+            .child(el().w(36.0).h(3.0).radius(1.5).fill(color(RULE)))
+            .on_drag(move |s: &mut State, d: &mut rune::Drag, _| {
+                if d.phase == rune::Phase::Down {
+                    d.set_data_rect(drag_start);
+                } else {
+                    let start = d.data_rect();
+                    s.desk_resize_pane(id, start, d.dx, d.dy);
+                }
+            });
+        card = card
+            .absolute(pane.x, pane.y)
+            .w(pane.w)
+            .h(pane.h)
+            .child(resize);
+    }
+    card
 }
 
 fn desk_panes(state: &State) -> El {
@@ -3681,23 +3770,12 @@ fn desk_panes(state: &State) -> El {
         .key("desk-panes")
         .absolute(left, 74.0)
         .w(width)
-        .h(700.0)
-        .gap(10.0)
-        .scroll(ScrollSpec::default());
-    let visible = if solo {
-        1
-    } else {
-        state.desk_panes.len().max(1)
-    };
-    let pane_height = if solo {
-        680.0
-    } else {
-        ((700.0 - 10.0 * visible.saturating_sub(1) as f32) / visible as f32).min(300.0)
-    };
+        .h(700.0);
     if state.desk_panes.is_empty() {
         area = area.child(
             col()
-                .w_full()
+                .absolute(0.0, 0.0)
+                .w(width)
                 .h(100.0)
                 .center()
                 .radius(10.0)
@@ -3717,11 +3795,7 @@ fn desk_panes(state: &State) -> El {
             {
                 continue;
             }
-            area = area.child(desk_pane_view(
-                pane,
-                state.desk_solo == Some(pane.id),
-                pane_height,
-            ));
+            area = area.child(desk_pane_view(pane, state.desk_solo == Some(pane.id)));
         }
     }
     area
@@ -3832,7 +3906,15 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
         .fill(color(BASE))
         .child(rail(state))
         .child(el().w(1.0).h_full().fill(color(RULE)))
-        .child(main);
+        .child(main)
+        .on_drop_file_handles(
+            |s: &mut State, files: &[rune::FileHandle], _tx: &mut rune::Tx| {
+                if let Some(sender) = s.commands.clone() {
+                    crate::picker::upload_handles(sender, files);
+                }
+            },
+        )
+        .on_drop_hover(|s: &mut State, over, _tx: &mut rune::Tx| s.drop_active = over);
     if state.desk_open {
         if state.desk_solo.is_none() {
             root = root.child(desk_palette(state));
@@ -5779,12 +5861,29 @@ fn import_export_page(state: &State) -> El {
             .wrap_anywhere(),
         );
         if let Some(url) = &status.download_url {
+            let link = url.clone();
+            let file_name = status.file_name.clone();
             package = package.child(
-                text(url.as_str())
-                    .color(color(GOLD))
-                    .font(TextStyle::new(12.0, 450.0).mono().lh(18.0))
-                    .wrap_anywhere()
-                    .selectable(true),
+                row()
+                    .w_full()
+                    .center_y()
+                    .gap(8.0)
+                    .child(
+                        text(url.as_str())
+                            .color(color(GOLD))
+                            .font(TextStyle::new(12.0, 450.0).mono().lh(18.0))
+                            .wrap_anywhere()
+                            .selectable(true)
+                            .grow(1.0)
+                            .min_w(0.0),
+                    )
+                    .child(button(
+                        "trajectory-export-download",
+                        "Download",
+                        true,
+                        true,
+                        move |s: &mut State| s.request_download(&link, &file_name),
+                    )),
             );
         }
         if let Some(error) = &status.error {
@@ -5792,6 +5891,9 @@ fn import_export_page(state: &State) -> El {
         }
     }
     if let Some(notice) = &state.trajectory_export_notice {
+        package = package.child(label(notice.as_str(), 12.5, 500.0, MUTED).wrap_anywhere());
+    }
+    if let Some(notice) = &state.download_notice {
         package = package.child(label(notice.as_str(), 12.5, 500.0, MUTED).wrap_anywhere());
     }
     body = body.child(package);
