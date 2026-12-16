@@ -3652,6 +3652,7 @@ fn desk_pane_view(pane: &DeskPane, solo: bool) -> El {
         DeskPaneKind::File => "File",
         DeskPaneKind::Change => "Change",
         DeskPaneKind::Task => "Task",
+        DeskPaneKind::Agent => "Agent",
     };
     let mut grip = row()
         .key(format!("desk-pane-{id}-drag"))
@@ -7752,8 +7753,15 @@ fn subagents_page(state: &State) -> El {
                     .wrap_anywhere(),
                 );
             }
+            let mut actions = row().w_full().gap(8.0).child(button(
+                "subagent-open-desk",
+                "Open in Desk",
+                false,
+                true,
+                State::open_subagent_in_desk,
+            ));
             if context.status == "run" {
-                detail = detail.child(button(
+                actions = actions.child(button(
                     "subagent-interrupt",
                     "Interrupt",
                     false,
@@ -7761,6 +7769,7 @@ fn subagents_page(state: &State) -> El {
                     State::interrupt_subagent,
                 ));
             }
+            detail = detail.child(actions);
             let mut messages = col()
                 .w_full()
                 .grow(1.0)
