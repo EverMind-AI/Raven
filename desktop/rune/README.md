@@ -2,20 +2,28 @@
 
 A native Rune UI for Raven, shared by the desktop window and the browser
 build. The session rail, transcript, composer, approvals and stop control
-are drawn by Rune; the Gateway protocol is unchanged.
+are drawn by Rune; the Gateway protocol is unchanged. The native window runs
+on macOS, Linux and Windows, and the same view compiles to WebAssembly for
+`raven web`.
 
-The WebKit host that loads the React page is still available behind
-`RAVEN_RUNE_WEB_HOST=1` while the remaining surfaces (settings, skills and
-tools, workspace) move to Rune.
+The previous WebKit host that loads the React page is still available on
+macOS behind `RAVEN_RUNE_WEB_HOST=1`.
 
-See the [macOS build and verification guide (Chinese)](README.zh-CN.md) for
+See the [desktop build and verification guide (Chinese)](README.zh-CN.md) for
 checkout, packaging, and smoke-test steps.
 
-## Run on macOS
+## Run on a desktop
 
-Install the Xcode Command Line Tools, Rust through rustup, and a Raven CLI
-that supports `raven web --print-url`. Configure a Raven model before sending
-a message. From this directory, run:
+Install Rust through rustup and a Raven CLI that supports `raven web --print-url`,
+with a configured model. The native window locates the CLI on `PATH`, then in
+`~/.local/bin` and the conventional system directories (`raven.exe` and
+`%USERPROFILE%\.local\bin` on Windows). It moves out of the home, instance and
+filesystem-root directories to the instance scratch root when launched from a
+desktop icon, matching the macOS launcher's rules.
+
+### macOS
+
+Install the Xcode Command Line Tools. From this directory, run:
 
 ```sh
 cargo run --locked
@@ -28,12 +36,57 @@ sh build.sh
 open 'build/Raven Rune.app'
 ```
 
-The installed Raven CLI supplies the Gateway. To open the previous WebKit
-host instead of the native client:
+The installed Raven CLI supplies the Gateway. To open the previous WebKit host
+instead of the native client:
 
 ```sh
 RAVEN_RUNE_WEB_HOST=1 cargo run --locked
 ```
+
+### Linux
+
+Install the runtime libraries Rune loads when it opens a window. On Debian or
+Ubuntu:
+
+```sh
+sudo apt-get install libxkbcommon0 libwayland-client0 libxkbcommon-x11-0 mesa-vulkan-drivers
+```
+
+From this directory, run the window with:
+
+```sh
+cargo run --locked
+```
+
+To build and stage a release executable with its icon and desktop entry:
+
+```sh
+sh build-linux.sh
+```
+
+The staged folder is `build/raven-rune-linux-<arch>/`. Run its `raven-rune`
+directly, or open the generated `raven-rune.desktop` entry. Wayland
+client-side decorations are built in for compositors such as GNOME that do
+not draw server-side frames.
+
+### Windows
+
+Install the Visual Studio C++ build tools and Rust's MSVC toolchain through
+rustup, then install Raven with the Windows installer so `raven.exe` is on
+`PATH` or at `%USERPROFILE%\.local\bin\raven.exe`.
+
+From this directory, run the window directly or build and stage the release
+executable:
+
+```powershell
+cargo run --locked
+.\build-windows.ps1
+```
+
+The staged executable is `build\raven-rune-windows-x64\raven-rune.exe` (the
+script picks the ARM64 folder on an ARM64 host). The release binary uses the
+Windows GUI subsystem, so launching it does not open a console window; a
+missing or failing `raven.exe` is shown in the window's own error line.
 
 ## Build for the browser
 
