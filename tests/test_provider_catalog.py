@@ -70,13 +70,14 @@ EXPECTED_PROVIDER_NAMES = {
     "gpustack",
     "ovms",
     "splash",
+    "rapid_mlx",
     "bigmodel",
 }
 
 
-def test_registry_has_exactly_57_providers() -> None:
-    assert len(PROVIDERS) == 57
-    assert len(EXPECTED_PROVIDER_NAMES) == 57
+def test_registry_has_exactly_58_providers() -> None:
+    assert len(PROVIDERS) == 58
+    assert len(EXPECTED_PROVIDER_NAMES) == 58
 
 
 def test_registry_provider_name_set_is_pinned() -> None:

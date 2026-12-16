@@ -1994,7 +1994,7 @@ NO_SHORTLIST_VENDORS = [
 #: Self-hosted servers added alongside vLLM, LM Studio and Ollama. Reached by
 #: address, and each also takes a key -- a server on somebody else's machine
 #: usually sits behind one.
-ADDED_LOCAL_RUNTIMES = ["gpustack", "ovms", "splash"]
+ADDED_LOCAL_RUNTIMES = ["gpustack", "ovms", "splash", "rapid_mlx"]
 
 
 @pytest.mark.parametrize("slug", ADDED_LOCAL_RUNTIMES)
