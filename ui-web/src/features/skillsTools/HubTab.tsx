@@ -21,6 +21,7 @@ import { useEffect, useRef, useState } from 'react'
 
 import { Icon } from '../../components/Icon'
 import { t } from '../../i18n/t'
+import * as confirm from '../../state/confirm'
 import { stripFrontmatter } from './helpers'
 import { fmtCount, globalSkillNames, hubCategories, hubConflict, hubCopies, hubSorted, HUB_SORTS } from './hub'
 import { IconTile, Pill, SearchBox, Switch } from './Parts'
@@ -172,6 +173,20 @@ function HubCard({ item, copies }: { item: HubItem; copies: HubCopies }): JSX.El
   const installing = store.isBusy(`hub:install:${item.id}`)
   const removing = store.isBusy(`hub:remove:${item.id}`)
 
+  const askRemove = (): void => {
+    const body = copies.global && copies.project
+      ? t('gui.skillsTools.hub.remove_body_both')
+      : t('gui.skillsTools.hub.remove_body_one', {
+          scope: scopeLabel(copies.global ? 'global' : 'project'),
+        })
+    confirm.ask(
+      t('gui.skillsTools.skills.uninstall_title', { name: item.name }),
+      body,
+      t('gui.skillsTools.hub.remove'),
+      () => { void store.removeHubSkill(item, copies) },
+    )
+  }
+
   return (
     <article className="skillsTools-hub-card" data-installed={installed}>
       <header className="skillsTools-hub-card-head">
@@ -225,7 +240,7 @@ function HubCard({ item, copies }: { item: HubItem; copies: HubCopies }): JSX.El
               type="button"
               className="skillsTools-btn skillsTools-btn-ghost skillsTools-btn-sm"
               disabled={removing}
-              onClick={() => void store.removeHubSkill(item, copies)}
+              onClick={askRemove}
             >
               {t('gui.skillsTools.hub.remove')}
             </button>

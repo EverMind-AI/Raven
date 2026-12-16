@@ -14409,6 +14409,14 @@
       "en": "Uninstall",
       "zh": "卸载"
     },
+    "gui.skillsTools.hub.remove_body_both": {
+      "en": "Removes both the Global and the Project copy from this machine.",
+      "zh": "会从本机移除 Global 和 Project 两处副本。"
+    },
+    "gui.skillsTools.hub.remove_body_one": {
+      "en": "Removes the {scope} copy from this machine.",
+      "zh": "会从本机移除 {scope} 副本。"
+    },
     "gui.skillsTools.hub.reset": {
       "en": "Clear filters",
       "zh": "清空筛选"

@@ -33,6 +33,7 @@ from urllib.parse import quote, quote_plus, urlencode
 
 import httpx
 
+from raven.skill_hub.locking import InstallLockError, install_lock
 from raven.skill_hub.staging import (
     is_owned_staging_tree,
     remove_staging_tree,
@@ -313,7 +314,14 @@ class SkillHubClient:
         self._require_cache_dest(dest)
         self._sweep_stale_staging()
         if not self._is_usable_cache_dir(dest):
-            self._extract_into_cache(await self.download(skill_id), dest)
+            data = await self.download(skill_id)
+            lock_root = self._cache_dir.resolve(strict=False)
+            try:
+                with install_lock(lock_root, dest.name):
+                    if not self._is_usable_cache_dir(dest):
+                        self._extract_into_cache(data, dest)
+            except InstallLockError as exc:
+                raise SkillHubError(str(exc)) from exc
         root = self._bundle_root(dest)
         scripts = root / "scripts"
         return {
