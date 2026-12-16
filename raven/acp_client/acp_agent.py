@@ -99,11 +99,10 @@ from raven.agent.subagent.backends.observability import (
 from raven.agent.subagent.instances import InstanceRegistry, get_registry
 from raven.agent.subagent.live_control import stop_requested
 from raven.agent.subagent.mcp_grant import McpDispatchError, McpGrant, McpSource, acp_target, resolve_grant
-from raven.agent.subagent.mirasim_presets import MIRASIM_SHIM_PRESETS
 from raven.agent.tools.removals import RemovalWatch
 from raven.agent.tools.snapshot import take as take_snapshot
 from raven.agent.turn_report import REPORT_INSTRUCTION
-from raven.config.agent_names import canonical_agent_name
+from raven.config.agent_names import canonical_agent_name, is_mirasim_preset_name
 from raven.contracts.path_policy import CONFIG_FILENAME, HOME_ENV_VAR
 from raven.contracts.subagent_backend import SubagentActionAbortedError
 from raven.contracts.tool import FileChange
@@ -2446,7 +2445,7 @@ class AcpAgentBackend:
                 )
         if self._session_mcp_refused and grant.granted:
             names = ", ".join(repr(server.name) for server in grant.granted)
-            if not self.session_mcp and self.preset in MIRASIM_SHIM_PRESETS:
+            if not self.session_mcp and is_mirasim_preset_name(self.preset):
                 notes.append(
                     f"MCP servers {names} were withheld because acp agent {self.name!r} runs on Mira's host, "
                     f"which takes no per-session servers: nothing handed over could reach the agent"

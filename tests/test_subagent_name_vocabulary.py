@@ -15,7 +15,7 @@ tests are the pin: the sets must be equal, in both directions.
 from __future__ import annotations
 
 from raven.agent.subagent import builtin_agents
-from raven.agent.subagent.presets import BUNDLED_SHIM_PRESETS, THIRD_PARTY_SUBAGENT_PRESETS
+from raven.agent.subagent.presets import THIRD_PARTY_SUBAGENT_PRESETS
 from raven.config.agent_names import (
     BUILTIN_AGENT_NAMES,
     BUNDLED_SHIM_PRESET_NAMES,
@@ -24,6 +24,10 @@ from raven.config.agent_names import (
     THIRD_PARTY_PRESET_NAMES,
     canonical_agent_name,
     is_builtin_agent_name,
+    is_bundled_shim_preset_name,
+    is_known_preset_name,
+    is_mirasim_preset_name,
+    mirasim_agent_id,
 )
 
 
@@ -44,14 +48,30 @@ def test_builtin_names_match_the_seed_table() -> None:
 
 
 def test_bundled_shim_names_match_the_preset_table() -> None:
-    """The rows whose command is this host's interpreter, which config has to
-    name for the load-time refresh and for the cross-machine refusal. A preset
-    added to the table without its key here would simply stop being refreshed --
-    silently, at the next install that moves."""
-    assert set(BUNDLED_SHIM_PRESETS) == set(BUNDLED_SHIM_PRESET_NAMES), (
-        "the bundled-shim table and the name vocabulary have drifted; a row whose "
-        "interpreter is never refreshed points at one that is gone"
-    )
+    """Mira presets are dynamic bundled shims and are recognized by key pattern."""
+    assert BUNDLED_SHIM_PRESET_NAMES == frozenset()
+    assert is_bundled_shim_preset_name("mirasim_claude")
+    assert is_bundled_shim_preset_name("mirasim_acp-raven-code")
+    assert not is_bundled_shim_preset_name("pi")
+    assert not is_bundled_shim_preset_name("mirasim_")
+
+
+def test_mirasim_preset_keys_are_recognized_by_pattern() -> None:
+    assert is_mirasim_preset_name("mirasim_claude")
+    assert is_mirasim_preset_name("mirasim_acp-raven-code")
+    assert not is_mirasim_preset_name("mirasim_")
+    assert not is_mirasim_preset_name("mirasim_Claude")
+    assert not is_mirasim_preset_name("claude_code")
+    assert not is_mirasim_preset_name(None)
+    assert mirasim_agent_id("mirasim_acp-raven-code") == "acp-raven-code"
+    assert mirasim_agent_id("claude_code") == ""
+
+
+def test_known_preset_names_accept_static_and_mira_presets() -> None:
+    assert is_known_preset_name("pi")
+    assert is_known_preset_name("mirasim_claude")
+    assert not is_known_preset_name("mirasim_")
+    assert not is_known_preset_name("not_a_preset")
 
 
 def test_the_generic_agent_is_seeded() -> None:

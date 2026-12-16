@@ -68,7 +68,8 @@ declared; a test holds every command to it.
 One shim is not fetched at all, because Raven ships it: the agents Mira runs
 (:mod:`raven.agent.subagent.mirasim_presets`) are reached through
 :mod:`raven.acp.mirasim`, launched on Raven's own interpreter, so its version is
-Raven's and there is nothing to pin (:data:`BUNDLED_SHIM_PRESETS`). Those rows
+Raven's and there is nothing to pin (the bundled shims, recognized by
+:func:`raven.config.agent_names.is_bundled_shim_preset_name`). Those rows
 are the one place an agent has a second preset. That is not a second transport
 for one install: a Mira row is the agent as Mira runs it, on Mira's
 accounts and model routes, which is a different thing to delegate to and to pay
@@ -100,8 +101,9 @@ from raven.agent.subagent.acp_registry_presets import (
     ACP_REGISTRY_PRESETS,
     ACP_REGISTRY_SHIM_PRESETS,
 )
-from raven.agent.subagent.mirasim_presets import MIRASIM_PRESETS, MIRASIM_SHIM_PRESETS
+from raven.agent.subagent.mirasim_presets import mirasim_row, mirasim_rows
 from raven.agent.subagent.vendored_agents import _resolved_python
+from raven.config.agent_names import is_bundled_shim_preset_name, mirasim_agent_id
 from raven.utils.commands import command_quote, resolve_subagent_command
 
 # Command templates for the cli transport, kept as reference rather than as
@@ -154,23 +156,17 @@ from raven.utils.commands import command_quote, resolve_subagent_command
 _CLAUDE_ACP = "npx -y @agentclientprotocol/claude-agent-acp@0.117.1"
 _CODEX_ACP = "npx -y @agentclientprotocol/codex-acp@2.14.1"
 
-SHIM_LAUNCHED_PRESETS = frozenset({"claude_code", "codex"}) | ACP_REGISTRY_SHIM_PRESETS | MIRASIM_SHIM_PRESETS
+SHIM_LAUNCHED_PRESETS = frozenset({"claude_code", "codex"}) | ACP_REGISTRY_SHIM_PRESETS
 """Presets whose command starts an ACP shim rather than naming a local agent.
 
 Membership is a fact about the package, not a preference -- see the module
 docstring. Every other acp preset must name an executable the user installed.
+Mira presets are discovered from Mira's roster and also run a bundled shim; see
+:func:`raven.config.agent_names.is_mirasim_preset_name`.
 
 Spelled with the preset key, not the row's ``name``: what a package is cannot
 depend on what the row is called, and a configured row's name is the user's to
 change (``test_provenance_survives_a_rename``).
-"""
-
-BUNDLED_SHIM_PRESETS = MIRASIM_SHIM_PRESETS
-"""The shims Raven ships in its own package, which every other shim is fetched for.
-
-Their command runs a module of this package on the interpreter Raven runs on
-(``{PYTHON} -P -m raven.acp.mirasim``), so there is no package to fetch and no
-version to pin: the shim that answers is the Raven that launched it.
 """
 
 SHIM_REQUIRED_EXECUTABLES: dict[str, tuple[str, str]] = {
@@ -338,7 +334,6 @@ THIRD_PARTY_SUBAGENT_PRESETS: dict[str, dict[str, Any]] = {
         "stateful": False,
     },
     **ACP_REGISTRY_PRESETS,
-    **MIRASIM_PRESETS,
 }
 
 THIRD_PARTY_SUBAGENT_PRESET_ALIASES: dict[str, tuple[str, ...]] = {
@@ -351,13 +346,13 @@ def _launchable(entry: dict[str, Any]) -> dict[str, Any]:
 
     A bundled shim runs on the interpreter Raven itself runs on, which differs
     per install and so cannot be spelled in the table. Which rows those are is
-    declared in :data:`BUNDLED_SHIM_PRESETS`, not inferred from the command's
+    declared in :func:`raven.config.agent_names.is_bundled_shim_preset_name`, not inferred from the command's
     text. Expanded when a preset is read -- the add path, the Test button and the
     agents page all read it here -- so the row written into config carries the
     absolute path, the same rule ``raven agents new --register`` follows for a
     folder's manifest.
     """
-    if entry.get("preset") not in BUNDLED_SHIM_PRESETS:
+    if not is_bundled_shim_preset_name(entry.get("preset")):
         return entry
     command = entry.get("command")
     if not isinstance(command, str):
@@ -382,9 +377,21 @@ def _normalized(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [cfg.model_dump(by_alias=True) for cfg in validated.agents]
 
 
+def preset_rows() -> dict[str, dict[str, Any]]:
+    """Every built-in preset row, static and currently reported by Mira."""
+    return {**THIRD_PARTY_SUBAGENT_PRESETS, **mirasim_rows()}
+
+
+def preset_row_for(key: Any) -> dict[str, Any] | None:
+    """The raw preset row a key names, static or Mira, or ``None``."""
+    if not isinstance(key, str):
+        return None
+    return THIRD_PARTY_SUBAGENT_PRESETS.get(key) or mirasim_row(key)
+
+
 def third_party_subagent_presets() -> list[dict[str, Any]]:
     """Return all built-in third-party subagent presets as wire-shaped config dicts."""
-    return _normalized(list(THIRD_PARTY_SUBAGENT_PRESETS.values()))
+    return _normalized(list(preset_rows().values()))
 
 
 def preset_key_for(asked: Any) -> Any:
@@ -396,10 +403,13 @@ def preset_key_for(asked: Any) -> Any:
     preset it renamed from. A name no preset answers to is returned unchanged,
     and the caller refuses it as unknown the way it already did.
     """
-    if not isinstance(asked, str) or asked in THIRD_PARTY_SUBAGENT_PRESETS:
+    if not isinstance(asked, str):
+        return asked
+    rows = preset_rows()
+    if asked in rows:
         return asked
     wanted = asked.strip().lower()
-    for key, preset in THIRD_PARTY_SUBAGENT_PRESETS.items():
+    for key, preset in rows.items():
         if wanted in (key.lower(), str(preset.get("name") or "").lower()):
             return key
     for key, aliases in THIRD_PARTY_SUBAGENT_PRESET_ALIASES.items():
@@ -410,7 +420,10 @@ def preset_key_for(asked: Any) -> Any:
 
 def third_party_subagent_preset(name: str) -> dict[str, Any]:
     """Return one preset by name as a wire-shaped config dict (KeyError if unknown)."""
-    return _normalized([THIRD_PARTY_SUBAGENT_PRESETS[name]])[0]
+    entry = preset_row_for(name)
+    if entry is None:
+        raise KeyError(name)
+    return _normalized([entry])[0]
 
 
 def session_mcp_for(cfg: Any) -> bool:
@@ -433,7 +446,10 @@ def session_mcp_for(cfg: Any) -> bool:
     declared = getattr(cfg, "session_mcp", None)
     if declared is not None:
         return bool(declared)
-    preset = THIRD_PARTY_SUBAGENT_PRESETS.get(getattr(cfg, "preset", None) or "") or {}
+    preset_name = getattr(cfg, "preset", None)
+    if mirasim_agent_id(preset_name):
+        return False
+    preset = THIRD_PARTY_SUBAGENT_PRESETS.get(preset_name or "") or {}
     return bool(preset.get("sessionMcp", True))
 
 
@@ -969,7 +985,6 @@ def shim_requirement_for(cfg: Any) -> tuple[str, str] | None:
 
 
 __all__ = [
-    "BUNDLED_SHIM_PRESETS",
     "DIAGNOSE_HINTS",
     "SHIM_LAUNCHED_PRESETS",
     "SHIM_REQUIRED_EXECUTABLES",
@@ -981,6 +996,8 @@ __all__ = [
     "install_hint_for",
     "lendable_keys",
     "preset_key_for",
+    "preset_row_for",
+    "preset_rows",
     "shim_requirement_for",
     "sign_in_hint_for",
     "THIRD_PARTY_SUBAGENT_PRESET_ALIASES",

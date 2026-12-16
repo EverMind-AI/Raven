@@ -72,6 +72,13 @@ describe('the agent catalogue', () => {
     expect(byOf(row({ name: 'DSH-Mira', preset: 'mirasim_dsh' }))).toBe('DeepSeek')
   })
 
+  it('falls back to the Mira family for a preset the catalogue has not named yet', () => {
+    const r = row({ name: 'Acme-Mira', preset: 'mirasim_acme' })
+    expect(shortOf(r)).toBe('gui.agent.short_mirasim')
+    expect(byOf(r)).toBe('')
+    expect(installOf(r)).toEqual({ site: 'mira.pro/download', cmd: undefined })
+  })
+
   it('credits DSH to DeepSeek, who publish it, on its own row and through Mira alike', () => {
     expect(byOf(row({ name: 'DSH', preset: 'dsh' }))).toBe('DeepSeek')
     expect(byOf(row({ name: 'DSH-Mira', preset: 'mirasim_dsh' }))).toBe(byOf(row({ name: 'DSH', preset: 'dsh' })))

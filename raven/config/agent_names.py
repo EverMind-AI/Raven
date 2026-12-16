@@ -22,6 +22,8 @@ does in fact ship.
 
 from __future__ import annotations
 
+import re
+
 GENERIC_AGENT = "Raven-General"
 """The generic in-process sub-agent.
 
@@ -76,15 +78,6 @@ THIRD_PARTY_PRESET_NAMES: frozenset[str] = frozenset(
         "kimi_code",
         "kiro",
         "minimax_code",
-        "mirasim_antigravity",
-        "mirasim_claude",
-        "mirasim_codex",
-        "mirasim_dsh",
-        "mirasim_grok",
-        "mirasim_kimi",
-        "mirasim_pi",
-        "mirasim_qwen",
-        "mirasim_zcode",
         "mirothinker",
         "openclaw",
         "opencode",
@@ -100,34 +93,45 @@ names none is refused at parse time: a hand-edited ``preset: "hermes"`` on an
 unrelated entry would otherwise both dodge the reserved-name guard and hide the
 real Hermes preset from the Presets group.
 
-Kept equal to ``THIRD_PARTY_SUBAGENT_PRESETS``'s keys by
-tests/test_subagent_name_vocabulary.py."""
+Kept equal to ``THIRD_PARTY_SUBAGENT_PRESETS``'s non-Mira keys by
+tests/test_subagent_name_vocabulary.py. Mira presets are discovered from the
+running Mira host and recognized by :func:`is_mirasim_preset_name`."""
 
 
-BUNDLED_SHIM_PRESET_NAMES: frozenset[str] = frozenset(
-    {
-        "mirasim_antigravity",
-        "mirasim_claude",
-        "mirasim_codex",
-        "mirasim_dsh",
-        "mirasim_grok",
-        "mirasim_kimi",
-        "mirasim_pi",
-        "mirasim_qwen",
-        "mirasim_zcode",
-    }
-)
-"""Presets whose command runs a shim Raven ships inside its own package.
+BUNDLED_SHIM_PRESET_NAMES: frozenset[str] = frozenset()
+"""Statically named presets whose command runs a shim Raven ships inside its own package.
 
-These are the rows whose command is this host's interpreter
-(``{PYTHON} -P -m raven.acp.mirasim``, expanded when the preset is read), which
-is why config needs to know them: a load-time refresh rewrites the interpreter
-in a stored one, and the write path refuses to register one on another machine.
-Spelled out for the reason the block above gives -- deriving them is the import
-this module exists to remove.
+Mira presets are also bundled shims, but their keys are discovered from Mira's
+``ui-cli clis`` list rather than listed here; config recognizes them through
+:func:`is_bundled_shim_preset_name`."""
 
-Kept equal to ``raven.agent.subagent.presets.BUNDLED_SHIM_PRESETS`` by
-tests/test_subagent_name_vocabulary.py."""
+
+MIRASIM_PRESET_PREFIX = "mirasim_"
+_MIRASIM_AGENT_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+
+
+def is_mirasim_preset_name(name: object) -> bool:
+    """Whether ``name`` is a ``mirasim_<agent-id>`` preset key."""
+    return (
+        isinstance(name, str)
+        and name.startswith(MIRASIM_PRESET_PREFIX)
+        and bool(_MIRASIM_AGENT_ID.match(name[len(MIRASIM_PRESET_PREFIX) :]))
+    )
+
+
+def mirasim_agent_id(name: object) -> str:
+    """The Mira agent id a ``mirasim_<agent-id>`` preset key names, or ``""``."""
+    return name[len(MIRASIM_PRESET_PREFIX) :] if is_mirasim_preset_name(name) else ""
+
+
+def is_known_preset_name(name: object) -> bool:
+    """Whether ``name`` is a known built-in or Mira preset key."""
+    return isinstance(name, str) and (name in THIRD_PARTY_PRESET_NAMES or is_mirasim_preset_name(name))
+
+
+def is_bundled_shim_preset_name(name: object) -> bool:
+    """Whether ``name`` is a preset whose command runs a shim Raven ships."""
+    return isinstance(name, str) and (name in BUNDLED_SHIM_PRESET_NAMES or is_mirasim_preset_name(name))
 
 
 def canonical_agent_name(name: str) -> str:
@@ -185,8 +189,13 @@ __all__ = [
     "BUILTIN_AGENT_NAMES",
     "GENERIC_AGENT",
     "LEGACY_AGENT_ALIASES",
+    "MIRASIM_PRESET_PREFIX",
     "THIRD_PARTY_PRESET_NAMES",
     "canonical_agent_name",
     "canonical_subagent_name",
     "is_builtin_agent_name",
+    "is_bundled_shim_preset_name",
+    "is_known_preset_name",
+    "is_mirasim_preset_name",
+    "mirasim_agent_id",
 ]

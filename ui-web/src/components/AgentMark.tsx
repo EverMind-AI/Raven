@@ -51,15 +51,6 @@ const MARKS: Record<string, { file: string; tone?: 'mono' | 'hybrid' }> = {
   kimi_code: { file: 'kimi', tone: 'mono' },
   kiro: { file: 'kiro' },
   minimax_code: { file: 'minimax-code' },
-  mirasim_antigravity: { file: 'antigravity-color' },
-  mirasim_claude: { file: 'claudecode-color' },
-  mirasim_codex: { file: 'codex-color' },
-  mirasim_dsh: { file: 'dsh' },
-  mirasim_grok: { file: 'grok', tone: 'mono' },
-  mirasim_kimi: { file: 'kimi', tone: 'mono' },
-  mirasim_pi: { file: 'pi', tone: 'mono' },
-  mirasim_qwen: { file: 'qwen-color' },
-  mirasim_zcode: { file: 'zai', tone: 'mono' },
   mirothinker: { file: 'miromind' },
   openclaw: { file: 'openclaw-color' },
   opencode: { file: 'opencode', tone: 'mono' },
@@ -127,18 +118,37 @@ function ownMarkFor(agent?: string | null): { file: string } {
   return OWN_MARK
 }
 
-/* The group card's mark: one tile standing for the nine `mirasim_*` rows the
+/* The group card's mark: one tile standing for the `mirasim_*` rows the
    reader has not picked an agent out of yet.
 
    Outside `MARKS` on purpose, and parsed separately in the test that reads this
    file, for the reason `OWN_MARK` is: that table's contract is that it equals
-   the third-party presets one for one, and this stands for nine of them at
-   once. It is Mira's own file, from `https://mira.pro/icon.svg` -- the
-   handwritten "m" the vendor's own `marks.tsx` draws -- copied byte for byte
+   the static third-party presets one for one, and this stands for the Mira
+   family at once. It is Mira's own file, from `https://mira.pro/icon.svg` --
+   the handwritten "m" the vendor's own `marks.tsx` draws -- copied byte for byte
    except for the comment the site carries. It answers the theme from a
    `prefers-color-scheme` rule inside itself, the way raven.svg and
    miromind.svg do. */
 const GROUP_MARK: { file: string } = { file: 'mirasim' }
+
+/* Mira's preset keys are discovered from the host (`mirasim_<agent-id>`), so
+   their marks are keyed by agent id rather than spelled into `MARKS`. An agent
+   id the table does not know still wears Mira's own mark rather than a generic
+   glyph: it is a row Mira runs either way. */
+const MIRASIM_MARKS: Record<string, { file: string; tone?: 'mono' | 'hybrid' }> = {
+  antigravity: { file: 'antigravity-color' },
+  claude: { file: 'claudecode-color' },
+  codex: { file: 'codex-color' },
+  dsh: { file: 'dsh' },
+  grok: { file: 'grok', tone: 'mono' },
+  kimi: { file: 'kimi', tone: 'mono' },
+  minimax: { file: 'minimax-code' },
+  opencode: { file: 'opencode', tone: 'mono' },
+  pi: { file: 'pi', tone: 'mono' },
+  qwen: { file: 'qwen-color' },
+  zcode: { file: 'zai', tone: 'mono' },
+  'acp-raven-code': { file: 'raven-code' },
+}
 
 /* The preset key the group card is drawn under. Not a preset: no row carries
    it, and `subagents.list` never sends one. It exists so the group card can
@@ -167,6 +177,10 @@ function markFor(
 ): { file: string; tone?: 'mono' | 'hybrid' } | undefined {
   if (own) return ownMarkFor(agent)
   if (preset === MIRASIM_GROUP) return GROUP_MARK
+  if (preset?.startsWith(`${MIRASIM_GROUP}_`)) {
+    const id = preset.slice(MIRASIM_GROUP.length + 1)
+    return Object.hasOwn(MIRASIM_MARKS, id) ? MIRASIM_MARKS[id]! : GROUP_MARK
+  }
   return preset && Object.hasOwn(MARKS, preset) ? MARKS[preset] : undefined
 }
 

@@ -44,10 +44,10 @@ const OWN_BY = 'gui.agent.by_raven'
 const MIRASIM_SHORT = 'gui.agent.short_mirasim'
 const MIRASIM_SITE = 'mira.pro/download'
 
-/* The nine presets that reach an agent through Mira, named by the prefix
-   they share. A family rather than a table of its own: the roster is the
-   server's, and a family spelled here would be a second place for it to
-   drift -- this one only has to answer which card a row folds into.
+/* The presets that reach an agent through Mira, named by the prefix they
+   share. A family rather than a table of its own: the roster is the server's,
+   and a family spelled here would be a second place for it to drift -- this
+   one only has to answer which card a row folds into.
    Derived from the preset and never from the name: a preset survives a
    rename, and `mirasim_` is what the server's own presets are keyed by. */
 export const MIRASIM_FAMILY = 'mirasim'
@@ -150,12 +150,15 @@ const CATALOGUE: Record<string, CatalogueEntry> = {
   mirasim_dsh: { short: MIRASIM_SHORT, brand: 'DeepSeek', site: MIRASIM_SITE },
   mirasim_pi: { short: MIRASIM_SHORT, brand: 'Pi', site: MIRASIM_SITE },
   mirasim_zcode: { short: MIRASIM_SHORT, brand: 'Z.ai', site: MIRASIM_SITE },
+  mirasim_minimax: { short: MIRASIM_SHORT, brand: 'MiniMax', site: MIRASIM_SITE },
+  mirasim_opencode: { short: MIRASIM_SHORT, by: 'gui.agent.by_oss', site: MIRASIM_SITE },
 }
 
 function entryOf(row: ExtAgentRow): CatalogueEntry | undefined {
   if (row.builtin) return CATALOGUE.Raven
   const byPreset = row.preset && Object.hasOwn(CATALOGUE, row.preset) ? CATALOGUE[row.preset] : undefined
   if (byPreset) return byPreset
+  if (row.preset?.startsWith(`${MIRASIM_FAMILY}_`)) return { short: MIRASIM_SHORT, site: MIRASIM_SITE }
   return Object.hasOwn(CATALOGUE, row.name) ? CATALOGUE[row.name] : undefined
 }
 

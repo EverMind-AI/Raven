@@ -321,13 +321,15 @@ Prefer the installed version's preset instead of reconstructing its flags.
 
 ### Mira { #mira }
 
-The `mirasim_*` presets run Claude Code, Codex, Kimi Code, Antigravity, Qwen
-Code, Grok Build, DSH, Pi and ZCode CLI on the accounts and model routes you
-configure in Mira (formerly Mirasim). New entries use names such as
-`Claude Code-Mira`. Existing entries retain their configured names. Raven ships
-the adapter in `raven/acp/mirasim/` and launches it with its own Python interpreter.
-Start the desktop app or `mirasim serve`, or reconnect from the Mira app that
-installed the host over SSH. Download Mira from https://mira.pro/download.
+The `mirasim_*` presets run the agents configured in Mira (formerly Mirasim) on
+the accounts and model routes you configure there. Raven reads the roster from
+the running Mira host with `mirasim ui-cli clis` and refreshes it in the
+background, so agents added to or hidden in Mira appear without a Raven update.
+New entries use names such as `Claude Code-Mira`. Existing entries retain their
+configured names. Raven ships the adapter in `raven/acp/mirasim/` and launches
+it with its own Python interpreter. Start the desktop app or `mirasim serve`, or
+reconnect from the Mira app that installed the host over SSH. Download Mira from
+https://mira.pro/download.
 
 Raven groups each agent's model menu under the agent's own name (your agent
 account), `Mira` (platform credit), and `Own key` (keys configured in Mira).

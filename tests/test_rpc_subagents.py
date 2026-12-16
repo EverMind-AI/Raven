@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from raven.agent.subagent.acp_registry_presets import ACP_REGISTRY_PRESETS
-from raven.agent.subagent.mirasim_presets import MIRASIM_PRESETS
+from raven.agent.subagent.mirasim_presets import mirasim_rows
 from raven.config.agent_names import GENERIC_AGENT
 from raven.config.schema import ThirdPartyCliSubagentConfig
 from raven.rpc.dispatcher import Dispatcher
@@ -761,7 +761,7 @@ async def test_list_with_probe_false_skips_the_network_probe(config_path: Path, 
         "OpenCode",
         "Hermes Agent",
         "DSH",
-    } | {p["name"] for p in ACP_REGISTRY_PRESETS.values()} | {p["name"] for p in MIRASIM_PRESETS.values()}
+    } | {p["name"] for p in ACP_REGISTRY_PRESETS.values()} | {p["name"] for p in mirasim_rows().values()}
     # Their own group, not installed/uninstalled: there is nothing to install, and
     # a row that could only ever read "uninstalled" would say the opposite.
     assert by_name[GENERIC_AGENT]["group"] == "builtin"
