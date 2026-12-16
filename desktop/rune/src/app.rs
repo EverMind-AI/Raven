@@ -6769,6 +6769,7 @@ mod onboard_state_tests {
                 extra_headers: BTreeMap::new(),
                 protocols: BTreeMap::new(),
                 protocol_overrides: BTreeMap::new(),
+                model_labels: BTreeMap::new(),
                 total_models: 1,
             }],
             oauth_completed_attempts: BTreeMap::new(),

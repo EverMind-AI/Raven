@@ -1426,9 +1426,26 @@ fn model_picker(state: &State) -> El {
                 .models
                 .iter()
                 .filter(|model| {
-                    query.is_empty()
-                        || model.to_lowercase().contains(&query)
-                        || provider.name.to_lowercase().contains(&query)
+                    if query.is_empty() || model.to_lowercase().contains(&query) {
+                        return true;
+                    }
+                    if provider.name.to_lowercase().contains(&query) {
+                        return true;
+                    }
+                    provider.model_labels.get(*model).is_some_and(|facts| {
+                        facts.label.to_lowercase().contains(&query)
+                            || facts
+                                .description
+                                .as_deref()
+                                .unwrap_or("")
+                                .to_lowercase()
+                                .contains(&query)
+                            || facts.kind.to_lowercase().contains(&query)
+                            || facts
+                                .capabilities
+                                .iter()
+                                .any(|cap| cap.to_lowercase().contains(&query))
+                    })
                 })
                 .collect();
             if matches.is_empty() {
@@ -3970,6 +3987,23 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
     root
 }
 
+fn model_meta(label: &crate::protocol::ModelLabel) -> String {
+    let mut parts = Vec::new();
+    if let Some(window) = label.context_window {
+        if window >= 1_000_000 {
+            parts.push(format!("{:.1}M context", window as f64 / 1_000_000.0));
+        } else if window >= 1_000 {
+            parts.push(format!("{}K context", window / 1_000));
+        } else {
+            parts.push(format!("{window} context"));
+        }
+    }
+    if !label.capabilities.is_empty() {
+        parts.push(label.capabilities.join(", "));
+    }
+    parts.join(" · ")
+}
+
 fn model_row(state: &State, provider: &ProviderModels, model: &str) -> El {
     let chosen = state
         .models
@@ -3978,13 +4012,49 @@ fn model_row(state: &State, provider: &ProviderModels, model: &str) -> El {
     let enabled = !state.model_busy;
     let slug = provider.slug.clone();
     let name = model.to_owned();
+    let facts = provider.model_labels.get(model);
+    let title = facts
+        .map(|facts| facts.label.trim())
+        .filter(|label| !label.is_empty())
+        .unwrap_or(model);
+    let meta = facts.map(model_meta).unwrap_or_default();
+    let has_meta = !meta.is_empty();
+    let accessible = if has_meta {
+        format!("{title} - {meta}")
+    } else {
+        title.to_owned()
+    };
+    let mut text_col = col().grow(1.0).min_w(0.0).gap(1.0).child(
+        label(
+            title,
+            13.0,
+            if chosen { 600.0 } else { 450.0 },
+            if chosen { TEXT } else { MUTED },
+        )
+        .truncate()
+        .help(model),
+    );
+    if has_meta {
+        text_col = text_col.child(label(meta, 10.5, 450.0, MUTED).truncate());
+    } else if title != model {
+        text_col = text_col.child(label(model, 10.5, 450.0, MUTED).truncate());
+    }
     let mut item = row()
         .key(format!("model-{}-{model}", provider.slug))
         .role("button")
-        .label(model)
+        .label(accessible)
+        .help(
+            facts
+                .and_then(|facts| facts.description.clone())
+                .unwrap_or_default(),
+        )
         .focusable(enabled)
         .disabled(!enabled)
-        .h(30.0)
+        .h(if !has_meta && title == model {
+            30.0
+        } else {
+            42.0
+        })
         .center_y()
         .gap(8.0)
         .px(8.0)
@@ -4001,16 +4071,7 @@ fn model_row(state: &State, provider: &ProviderModels, model: &str) -> El {
                 .radius(3.0)
                 .fill(color(if chosen { GOLD } else { RULE })),
         )
-        .child(
-            label(
-                model,
-                13.0,
-                if chosen { 600.0 } else { 450.0 },
-                if chosen { TEXT } else { MUTED },
-            )
-            .grow(1.0)
-            .truncate(),
-        );
+        .child(text_col);
     if enabled {
         item = item.on_press(move |s: &mut State| s.choose_model(&name, &slug));
     }
