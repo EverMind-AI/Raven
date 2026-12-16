@@ -824,18 +824,27 @@ async def remove(
         target = root / name
 
         def _delete() -> None:
-            # Re-checked right before the delete: the check above describes a
-            # directory that another process may have swapped for a link since.
-            _assert_inside(root, boundary, what="the project skill directory")
-            _assert_inside(target, boundary, what=f"the skill directory {name}")
+            # Asked before the lock: taking it creates the pool directory, and a
+            # project that never had one must not gain an empty .agents/skills
+            # because somebody asked to remove a skill it does not hold.
             if not target.is_dir():
                 raise SkillHubRequestError("no such installed skill", data={"name": skill_name, "scope": scope})
-            if not (target / MARKER).is_file():
-                raise SkillHubRequestError(
-                    "that skill was not installed from the hub, so it is not removed here",
-                    data={"name": name, "scope": scope},
-                )
-            shutil.rmtree(target)
+            # The lock an install of this name takes, so a swap in flight cannot
+            # be deleted underneath it. Every check runs again inside it: the
+            # directory the checks above described may have been swapped for a
+            # link since, and a check the lock does not cover is a check another
+            # install can invalidate.
+            with _install_lock(root, name):
+                _assert_inside(root, boundary, what="the project skill directory")
+                _assert_inside(target, boundary, what=f"the skill directory {name}")
+                if not target.is_dir():
+                    raise SkillHubRequestError("no such installed skill", data={"name": skill_name, "scope": scope})
+                if not (target / MARKER).is_file():
+                    raise SkillHubRequestError(
+                        "that skill was not installed from the hub, so it is not removed here",
+                        data={"name": name, "scope": scope},
+                    )
+                shutil.rmtree(target)
 
         await asyncio.to_thread(_delete)
         await asyncio.to_thread(_refresh_pool, agent_loop_factory)
@@ -845,12 +854,19 @@ async def remove(
     root = _skills_dir().resolve()
     target = (root / name).resolve()
     if target.parent == root and target.is_dir():
-        if not (target / MARKER).is_file():
-            raise SkillHubRequestError(
-                "that skill was not installed from the hub, so it is not removed here",
-                data={"name": name},
-            )
-        await asyncio.to_thread(shutil.rmtree, target)
+
+        def _delete_global() -> None:
+            # The lock an install of this name takes, so a swap in flight cannot
+            # be deleted underneath it; the marker is read again inside it.
+            with _install_lock(root, name):
+                if not (target / MARKER).is_file():
+                    raise SkillHubRequestError(
+                        "that skill was not installed from the hub, so it is not removed here",
+                        data={"name": name},
+                    )
+                shutil.rmtree(target)
+
+        await asyncio.to_thread(_delete_global)
         await asyncio.to_thread(_refresh_pool, agent_loop_factory)
         return {"removed": True, "name": name, "scope": scope}
     bundle = _bundle_for(root, skill_name, agent_loop_factory)

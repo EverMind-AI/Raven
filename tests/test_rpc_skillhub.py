@@ -1230,3 +1230,47 @@ async def test_a_project_removal_refuses_a_linked_skill_directory(workspace, pro
         await skillhub.skillhub_remove({"name": "demo-skill", "scope": "project", "project_dir": str(project)})
 
     assert (outside / "SKILL.md").is_file()
+
+
+# ---------------------------------------------------------------------------
+# A removal that would otherwise race an install of the same name
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_project_removal_refuses_while_an_install_holds_the_lock(workspace, project, monkeypatch):
+    _stub_hub(monkeypatch, zip_bytes=_zip({"demo-skill/SKILL.md": "# demo"}))
+    await skillhub.skillhub_install({"id": "uuid-1", "scope": "project", "project_dir": str(project)})
+    pool = project / ".agents" / "skills"
+    lock = pool / ".demo-skill.lock"
+    lock.mkdir()
+
+    with pytest.raises(ConfigValidationError):
+        await skillhub.skillhub_remove({"name": "demo-skill", "scope": "project", "project_dir": str(project)})
+
+    assert (pool / "demo-skill" / "SKILL.md").is_file()
+    assert lock.is_dir()
+
+
+@pytest.mark.asyncio
+async def test_a_project_removal_leaves_no_pool_behind_for_a_project_without_one(workspace, tmp_path):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    with pytest.raises(ConfigValidationError):
+        await skillhub.skillhub_remove({"name": "demo-skill", "scope": "project", "project_dir": str(empty)})
+
+    assert not (empty / ".agents").exists()
+
+
+@pytest.mark.asyncio
+async def test_a_global_removal_refuses_while_an_install_holds_the_lock(workspace, monkeypatch):
+    _stub_hub(monkeypatch, zip_bytes=_zip({"demo-skill/SKILL.md": "# demo"}))
+    await skillhub.skillhub_install({"id": "uuid-1"})
+    lock = workspace / ".demo-skill.lock"
+    lock.mkdir()
+
+    with pytest.raises(ConfigValidationError):
+        await skillhub.skillhub_remove({"name": "demo-skill"})
+
+    assert (workspace / "demo-skill" / "SKILL.md").is_file()
