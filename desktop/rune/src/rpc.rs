@@ -26,12 +26,14 @@ pub enum Failure {
     Connection(&'static str),
     Protocol(&'static str),
     Rejected { method: &'static str, code: i64 },
+    Download(String),
 }
 
 impl Failure {
     pub fn message(&self) -> String {
         match self {
             Self::Connection(message) | Self::Protocol(message) => (*message).into(),
+            Self::Download(message) => message.clone(),
             Self::Rejected {
                 method: "turn.send",
                 code: -32003,
@@ -156,6 +158,11 @@ fn channel_outcome(reply: &ChannelsConfigure) -> String {
 pub trait Wire {
     async fn send_text(&mut self, text: String) -> Result<()>;
     async fn recv_text(&mut self) -> Result<String>;
+    async fn download(&mut self, _url: &str, _file_name: &str) -> Result<String> {
+        Err(Failure::Download(
+            "Downloads are not supported on this transport.".into(),
+        ))
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -188,6 +195,10 @@ impl<W: Wire> Rpc<W> {
             request_id: 0,
             buffered: Vec::new(),
         }
+    }
+
+    pub async fn download(&mut self, url: &str, file_name: &str) -> Result<String> {
+        self.wire.download(url, file_name).await
     }
 
     pub async fn hello(&mut self, surface: &'static str) -> Result<()> {
@@ -605,6 +616,12 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
         let active = self.current.as_ref().map(|entry| entry.id.as_str());
         match action {
             Action::Reconnect => {}
+            Action::DownloadFile { url, file_name } => {
+                match self.rpc.download(&url, &file_name).await {
+                    Ok(path) => (self.notify)(Update::DownloadSaved(path)),
+                    Err(error) => (self.notify)(Update::DownloadFailed(error.message())),
+                }
+            }
             Action::Refresh => self.refresh().await?,
             Action::Open(session) => {
                 let view = self.resume(&session.id).await?;

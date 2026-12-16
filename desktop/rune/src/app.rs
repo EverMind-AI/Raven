@@ -41,6 +41,10 @@ pub struct DeskPane {
     pub loading: bool,
     pub added: u64,
     pub deleted: u64,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
 }
 
 #[derive(Clone)]
@@ -420,6 +424,43 @@ pub fn apply_dag_replanned(rows: &mut Vec<TaskRow>, run_id: &str) {
     }
 }
 
+fn is_raster_image_mime(mime: &str) -> bool {
+    matches!(
+        mime.trim().to_ascii_lowercase().as_str(),
+        "image/png"
+            | "image/jpeg"
+            | "image/jpg"
+            | "image/webp"
+            | "image/gif"
+            | "image/bmp"
+            | "image/tiff"
+            | "image/heic"
+            | "image/heif"
+            | "image/avif"
+    )
+}
+
+fn is_raster_image_path(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "png"
+                    | "jpg"
+                    | "jpeg"
+                    | "webp"
+                    | "gif"
+                    | "bmp"
+                    | "tif"
+                    | "tiff"
+                    | "heic"
+                    | "heif"
+                    | "avif"
+            )
+        })
+}
+
 pub const ATTACHMENT_NOTE: &str = "[attachments, saved in the workspace]";
 
 pub fn split_attachments(text: &str) -> (String, Vec<String>) {
@@ -612,6 +653,10 @@ fn line_delta(before: &str, after: &str) -> (u64, u64) {
 
 pub enum Action {
     Reconnect,
+    DownloadFile {
+        url: String,
+        file_name: String,
+    },
     Refresh,
     Open(Session),
     New,
@@ -897,6 +942,9 @@ pub enum Action {
 pub enum Update {
     Connecting,
     Connected,
+    Origin(String),
+    DownloadSaved(String),
+    DownloadFailed(String),
     Offline(String),
     Sessions(Vec<Session>),
     Searched {
@@ -1182,6 +1230,14 @@ pub struct Entry {
 pub struct State {
     pub connection: Connection,
     pub commands: Option<UnboundedSender<Action>>,
+    pub origin: String,
+    pub drop_active: bool,
+    pub pending_downloads: Vec<(String, String)>,
+    pub download_notice: Option<String>,
+    pub export_next_poll: f64,
+    pub export_downloaded_job: Option<String>,
+    pub trajectory_export_next_poll: f64,
+    pub trajectory_export_downloaded_job: Option<String>,
     pub sessions: Vec<Session>,
     pub selected: Option<Session>,
     pub entries: Vec<Entry>,
@@ -1396,6 +1452,8 @@ pub struct State {
     pub desk_changes: Vec<DeskChange>,
     pub desk_busy: bool,
     pub desk_status: Option<String>,
+    pub desk_palette_x: f32,
+    pub desk_palette_y: f32,
     pub trajectory_open: bool,
     pub trajectory_session: Option<String>,
     pub trajectory_state: Option<TrajectoryState>,
@@ -1429,6 +1487,14 @@ impl Default for State {
         Self {
             connection: Connection::Connecting,
             commands: None,
+            origin: String::new(),
+            drop_active: false,
+            pending_downloads: Vec::new(),
+            download_notice: None,
+            export_next_poll: 0.0,
+            export_downloaded_job: None,
+            trajectory_export_next_poll: 0.0,
+            trajectory_export_downloaded_job: None,
             sessions: Vec::new(),
             selected: None,
             entries: Vec::new(),
@@ -1643,6 +1709,8 @@ impl Default for State {
             desk_changes: Vec::new(),
             desk_busy: false,
             desk_status: None,
+            desk_palette_x: 250.0,
+            desk_palette_y: 74.0,
             trajectory_open: false,
             trajectory_session: None,
             trajectory_state: None,
@@ -2684,6 +2752,8 @@ impl State {
             return;
         }
         self.trajectory_export_notice = Some("Collecting turns...".into());
+        self.trajectory_export_next_poll = 0.0;
+        self.trajectory_export_downloaded_job = None;
         self.trajectory_export_busy = self.dispatch(Action::ExportTrajectory);
     }
 
@@ -3390,6 +3460,135 @@ impl State {
         });
     }
 
+    pub fn paste_attachments(&mut self, content: &rune::ClipboardContent) -> bool {
+        if self.connection != Connection::Online || self.selected.is_none() {
+            return false;
+        }
+        let Some(sender) = self.commands.clone() else {
+            return false;
+        };
+        let mut handled = false;
+        let has_image = content.image().is_some();
+        if let Some(image) = content.image() {
+            crate::picker::upload_image(sender.clone(), "pasted-image.png", image.png().to_vec());
+            handled = true;
+        }
+        let paths: Vec<_> = if has_image {
+            content
+                .files()
+                .iter()
+                .filter(|path| !is_raster_image_path(path))
+                .cloned()
+                .collect()
+        } else {
+            content.files().to_vec()
+        };
+        if !paths.is_empty() {
+            crate::picker::upload_paths(sender.clone(), &paths);
+            handled = true;
+        }
+        let web_files: Vec<_> = if has_image {
+            content
+                .web_files()
+                .iter()
+                .filter(|file| !is_raster_image_mime(file.mime()))
+                .cloned()
+                .collect()
+        } else {
+            content.web_files().to_vec()
+        };
+        if !web_files.is_empty() {
+            crate::picker::upload_web_files(sender.clone(), &web_files);
+            handled = true;
+        }
+        handled
+    }
+
+    pub fn resolve_download_url(&self, raw: &str) -> String {
+        if raw.starts_with("http://") || raw.starts_with("https://") {
+            return raw.to_owned();
+        }
+        let base = self.origin.trim_end_matches('/');
+        if base.is_empty() {
+            return raw.to_owned();
+        }
+        if raw.starts_with('/') {
+            format!("{base}{raw}")
+        } else {
+            format!("{base}/{raw}")
+        }
+    }
+
+    pub fn queue_export_download(&mut self, trajectory: bool, status: &TrajectoryExportStatus) {
+        if status.state != "done" {
+            return;
+        }
+        let Some(url) = status.download_url.as_deref() else {
+            return;
+        };
+        let marker = if trajectory {
+            &mut self.trajectory_export_downloaded_job
+        } else {
+            &mut self.export_downloaded_job
+        };
+        if marker.as_deref() == Some(status.job_id.as_str()) {
+            return;
+        }
+        *marker = Some(status.job_id.clone());
+        self.request_download(url, &status.file_name);
+    }
+
+    pub fn request_download(&mut self, url: &str, file_name: &str) {
+        let resolved = self.resolve_download_url(url);
+        if resolved.is_empty() {
+            return;
+        }
+        self.download_notice = None;
+        self.pending_downloads
+            .push((resolved, file_name.to_owned()));
+    }
+
+    pub fn take_downloads(&mut self) -> Vec<(String, String)> {
+        std::mem::take(&mut self.pending_downloads)
+    }
+
+    pub fn poll_exports(&mut self, seconds: f64) -> bool {
+        let mut active = false;
+        let modal_running = self.export_open
+            && self.export_job.is_some()
+            && self
+                .export_job_status
+                .as_ref()
+                .is_none_or(|status| status.state == "running");
+        if modal_running && !self.export_busy && seconds >= self.export_next_poll {
+            if let Some(job_id) = self.export_job.clone() {
+                self.export_next_poll = seconds + 1.0;
+                if self.dispatch(Action::CheckExportStatus { job_id }) {
+                    self.export_busy = true;
+                }
+            }
+        }
+        active |= modal_running;
+        let trajectory_running = self.trajectory_export_job.is_some()
+            && self
+                .trajectory_export_status
+                .as_ref()
+                .is_none_or(|status| status.state == "running");
+        if trajectory_running
+            && !self.trajectory_export_busy
+            && seconds >= self.trajectory_export_next_poll
+        {
+            if let Some(job_id) = self.trajectory_export_job.clone() {
+                self.trajectory_export_next_poll = seconds + 1.0;
+                if self.dispatch(Action::CheckTrajectoryExport { job_id }) {
+                    self.trajectory_export_busy = true;
+                }
+            }
+        }
+        active |= trajectory_running;
+        active
+    }
+
     pub fn choose_model(&mut self, model: &str, provider: &str) {
         if self.model_busy {
             return;
@@ -3415,6 +3614,8 @@ impl State {
         self.export_file_name = TextEdit::new(file_name);
         self.export_job = None;
         self.export_job_status = None;
+        self.export_next_poll = 0.0;
+        self.export_downloaded_job = None;
         self.export_probe = None;
         self.export_probe_done = false;
         self.export_description = TextEdit::new("");
@@ -3569,6 +3770,8 @@ impl State {
         }
         self.export_job = None;
         self.export_job_status = None;
+        self.export_next_poll = 0.0;
+        self.export_downloaded_job = None;
         self.export_status = Some("Starting export...".into());
         self.export_busy = self.dispatch(Action::StartExport {
             session_key,
@@ -3945,11 +4148,47 @@ impl State {
         self.desk_busy = self.dispatch(Action::LoadDesk);
     }
 
-    fn desk_push(&mut self, pane: DeskPane) -> u64 {
+    fn desk_push(&mut self, mut pane: DeskPane) -> u64 {
         let id = pane.id;
+        let index = self.desk_panes.len();
+        pane.x = 8.0 + (index % 3) as f32 * 20.0;
+        pane.y = 8.0 + (index % 2) as f32 * 338.0 + (index / 2) as f32 * 16.0;
+        pane.w = 624.0 - (index % 3) as f32 * 20.0;
+        pane.h = 330.0;
         self.desk_panes.push(pane);
         self.desk_solo = None;
         id
+    }
+
+    pub fn desk_move_pane(&mut self, id: u64, start: [f32; 4], dx: f32, dy: f32) {
+        if self.desk_solo == Some(id) {
+            return;
+        }
+        if let Some(pane) = self.desk_panes.iter_mut().find(|pane| pane.id == id) {
+            let max_x = (640.0 - pane.w).max(0.0);
+            let max_y = (700.0 - pane.h.min(700.0)).max(0.0);
+            pane.x = (start[0] + dx).clamp(0.0, max_x);
+            pane.y = (start[1] + dy).clamp(0.0, max_y);
+        }
+    }
+
+    pub fn desk_resize_pane(&mut self, id: u64, start: [f32; 4], dx: f32, dy: f32) {
+        if self.desk_solo == Some(id) {
+            return;
+        }
+        if let Some(pane) = self.desk_panes.iter_mut().find(|pane| pane.id == id) {
+            let max_w = (640.0 - pane.x).max(0.0);
+            let min_w = 280.0_f32.min(max_w);
+            pane.w = (start[2] + dx).clamp(min_w, max_w);
+            let max_h = (700.0 - pane.y).max(0.0);
+            let min_h = 140.0_f32.min(max_h);
+            pane.h = (start[3] + dy).clamp(min_h, max_h);
+        }
+    }
+
+    pub fn desk_move_palette(&mut self, start: [f32; 2], dx: f32, dy: f32) {
+        self.desk_palette_x = (start[0] + dx).clamp(8.0, 712.0);
+        self.desk_palette_y = (start[1] + dy).clamp(8.0, 170.0);
     }
 
     pub fn desk_open_deliverable(&mut self, path: &str) {
@@ -3987,6 +4226,10 @@ impl State {
             loading: true,
             added: 0,
             deleted: 0,
+            x: 0.0,
+            y: 0.0,
+            w: 624.0,
+            h: 330.0,
         }) != 0
             && self.dispatch(Action::LoadDeskFile {
                 pane_id: id,
@@ -4030,6 +4273,10 @@ impl State {
             loading: false,
             added: change.added,
             deleted: change.deleted,
+            x: 0.0,
+            y: 0.0,
+            w: 624.0,
+            h: 330.0,
         });
     }
 
@@ -4074,6 +4321,10 @@ impl State {
             loading: false,
             added: 0,
             deleted: 0,
+            x: 0.0,
+            y: 0.0,
+            w: 624.0,
+            h: 330.0,
         });
     }
 
@@ -4332,6 +4583,16 @@ impl State {
                 self.reset_requests();
                 self.approvals.clear();
             }
+            Update::Origin(origin) => {
+                self.origin = origin;
+            }
+            Update::DownloadSaved(path) => {
+                self.download_notice = Some(format!("Downloaded to {path}"));
+            }
+            Update::DownloadFailed(message) => {
+                self.download_notice = Some(format!("Download failed: {message}"));
+                self.error = Some(format!("Download failed: {message}"));
+            }
             Update::Connected => {
                 self.connection = Connection::Online;
                 self.check_setup();
@@ -4543,9 +4804,12 @@ impl State {
             Update::ExportJob { job_id } => {
                 self.export_job = Some(job_id);
                 self.export_job_status = None;
+                self.export_next_poll = self.clock_s + 1.0;
             }
             Update::ExportJobStatus(status) => {
-                self.export_job_status = Some(*status);
+                let status = *status;
+                self.queue_export_download(false, &status);
+                self.export_job_status = Some(status);
                 self.export_busy = false;
                 self.export_status = None;
             }
@@ -4672,11 +4936,14 @@ impl State {
                 if let Some(id) = job_id {
                     self.trajectory_export_job = Some(id);
                     self.trajectory_export_status = None;
+                    self.trajectory_export_next_poll = self.clock_s + 1.0;
+                    self.trajectory_export_downloaded_job = None;
                 }
                 self.trajectory_export_notice = Some(notice);
                 self.trajectory_export_busy = false;
             }
             Update::TrajectoryExportStatus(status) => {
+                let status = *status;
                 let notice = match status.state.as_str() {
                     "running" => format!(
                         "Export running: {}",
@@ -4702,7 +4969,8 @@ impl State {
                     "cancelled" => "Export cancelled.".into(),
                     other => format!("Export state: {other}"),
                 };
-                self.trajectory_export_status = Some(*status);
+                self.queue_export_download(true, &status);
+                self.trajectory_export_status = Some(status);
                 self.trajectory_export_notice = Some(notice);
                 self.trajectory_export_busy = false;
             }
@@ -6279,5 +6547,185 @@ mod parity_tests {
         assert!(entry.text.contains("tool: write_file"));
         assert!(entry.text.contains("/tmp/notes.md  +1 -0"));
         assert!(entry.text.contains("+hello"));
+    }
+
+    #[test]
+    fn export_download_urls_resolve_and_queue_once_per_job() {
+        let mut state = online_state();
+        state.origin = "http://127.0.0.1:18792".into();
+        assert_eq!(
+            state.resolve_download_url("/trajectory/export/download?token=abc"),
+            "http://127.0.0.1:18792/trajectory/export/download?token=abc"
+        );
+        assert_eq!(
+            state.resolve_download_url("https://example.invalid/file.zip"),
+            "https://example.invalid/file.zip"
+        );
+        let mut status = TrajectoryExportStatus {
+            job_id: "job-1".into(),
+            state: "done".into(),
+            phase: "done".into(),
+            file_name: "Plan.zip".into(),
+            download_url: Some("/trajectory/export/download?token=abc".into()),
+            size_bytes: Some(2048),
+            error: None,
+        };
+        state.queue_export_download(false, &status);
+        state.queue_export_download(false, &status);
+        assert_eq!(
+            state.take_downloads(),
+            vec![(
+                "http://127.0.0.1:18792/trajectory/export/download?token=abc".to_string(),
+                "Plan.zip".to_string()
+            )]
+        );
+        status.job_id = "job-2".into();
+        status.state = "running".into();
+        status.download_url = None;
+        state.queue_export_download(false, &status);
+        assert!(state.take_downloads().is_empty());
+        status.state = "done".into();
+        status.download_url = Some("/trajectory/export/download?token=def".into());
+        state.queue_export_download(true, &status);
+        assert_eq!(
+            state.take_downloads(),
+            vec![(
+                "http://127.0.0.1:18792/trajectory/export/download?token=def".to_string(),
+                "Plan.zip".to_string()
+            )]
+        );
+        state.queue_export_download(true, &status);
+        assert!(state.take_downloads().is_empty());
+    }
+
+    #[test]
+    fn running_exports_are_polled_until_done() {
+        let mut state = online_state();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.export_open = true;
+        state.export_job = Some("job-1".into());
+        assert!(state.poll_exports(10.0));
+        assert!(state.export_busy);
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::CheckExportStatus { job_id }) if job_id == "job-1"
+        ));
+        assert!(state.poll_exports(10.5));
+        state.export_busy = false;
+        assert!(state.poll_exports(10.5));
+        assert!(state.poll_exports(11.0));
+
+        state.export_open = false;
+        state.trajectory_export_job = Some("job-2".into());
+        state.trajectory_export_busy = false;
+        state.trajectory_export_next_poll = 12.0;
+        assert!(state.poll_exports(11.0));
+        while actions.try_recv().is_ok() {}
+        assert!(state.poll_exports(12.0));
+        assert!(state.trajectory_export_busy);
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::CheckTrajectoryExport { job_id }) if job_id == "job-2"
+        ));
+        state.trajectory_export_status = Some(TrajectoryExportStatus {
+            job_id: "job-2".into(),
+            state: "done".into(),
+            phase: "done".into(),
+            file_name: "out.zip".into(),
+            download_url: None,
+            size_bytes: None,
+            error: None,
+        });
+        assert!(!state.poll_exports(20.0));
+    }
+
+    #[test]
+    fn pasted_images_upload_as_composer_attachments() {
+        use base64::Engine as _;
+
+        let mut state = online_state();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        let plain = rune::ClipboardContent::new("plain text");
+        assert!(!state.paste_attachments(&plain));
+        let png = base64::engine::general_purpose::STANDARD.decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+        )
+        .expect("fixture png");
+        let image = rune::ClipboardImage::from_png(png).expect("valid png fixture");
+        let content = rune::ClipboardContent::new("")
+            .with_image(image)
+            .with_files(vec![std::path::PathBuf::from("/tmp/shot.PNG")]);
+        assert!(state.paste_attachments(&content));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let action = loop {
+            if let Ok(action) = actions.try_recv() {
+                break action;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "upload action arrived in time"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        match action {
+            Action::UploadAttachment {
+                name,
+                content_b64,
+                size,
+            } => {
+                assert_eq!(name, "pasted-image.png");
+                assert_eq!(size, Some(70));
+                assert!(!content_b64.is_empty());
+            }
+            _ => panic!("expected UploadAttachment"),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        assert!(
+            actions.try_recv().is_err(),
+            "the raster file beside the pasted image is not uploaded twice"
+        );
+    }
+
+    #[test]
+    fn raster_image_duplicates_are_recognized_for_paste_filtering() {
+        assert!(is_raster_image_mime("image/png"));
+        assert!(is_raster_image_mime(" IMAGE/JPEG "));
+        assert!(!is_raster_image_mime("application/pdf"));
+        assert!(is_raster_image_path(std::path::Path::new("/tmp/shot.PNG")));
+        assert!(is_raster_image_path(std::path::Path::new("photo.webp")));
+        assert!(!is_raster_image_path(std::path::Path::new("/tmp/notes.md")));
+    }
+
+    #[test]
+    fn desk_panes_move_resize_and_clamp_inside_the_desk() {
+        let mut state = State::default();
+        let id = state.desk_push(DeskPane {
+            id: 1,
+            kind: DeskPaneKind::File,
+            title: "notes.md".into(),
+            path: "/tmp/notes.md".into(),
+            body: "hello".into(),
+            loading: false,
+            added: 0,
+            deleted: 0,
+            x: 0.0,
+            y: 0.0,
+            w: 624.0,
+            h: 330.0,
+        });
+        let pane = state.desk_panes.iter().find(|pane| pane.id == id).unwrap();
+        assert_eq!((pane.x, pane.y, pane.w, pane.h), (8.0, 8.0, 624.0, 330.0));
+        state.desk_move_pane(1, [8.0, 8.0, 624.0, 330.0], 100.0, 60.0);
+        let pane = state.desk_panes.iter().find(|pane| pane.id == 1).unwrap();
+        assert_eq!((pane.x, pane.y), (16.0, 68.0));
+        state.desk_resize_pane(1, [16.0, 68.0, 624.0, 330.0], -500.0, 500.0);
+        let pane = state.desk_panes.iter().find(|pane| pane.id == 1).unwrap();
+        assert_eq!((pane.w, pane.h), (280.0, 632.0));
+        state.desk_move_palette([250.0, 74.0], -300.0, -100.0);
+        assert_eq!((state.desk_palette_x, state.desk_palette_y), (8.0, 8.0));
+        state.desk_move_palette([250.0, 74.0], 1000.0, 1000.0);
+        assert_eq!((state.desk_palette_x, state.desk_palette_y), (712.0, 170.0));
     }
 }

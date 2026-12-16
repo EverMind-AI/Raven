@@ -1,5 +1,6 @@
 //! Native gateway transport: launch the CLI, exchange the sign-in nonce, and drive the shared client.
 
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -25,11 +26,15 @@ const RECONNECT_DELAY: Duration = Duration::from_millis(500);
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
-struct NativeWire(Socket);
+struct NativeWire {
+    socket: Socket,
+    cookie: String,
+    origin: String,
+}
 
 impl Wire for NativeWire {
     async fn send_text(&mut self, text: String) -> Result<()> {
-        self.0
+        self.socket
             .send(Message::Text(text.into()))
             .await
             .map_err(|_| Failure::Connection("The gateway connection was lost."))
@@ -37,10 +42,10 @@ impl Wire for NativeWire {
 
     async fn recv_text(&mut self) -> Result<String> {
         loop {
-            match self.0.next().await {
+            match self.socket.next().await {
                 Some(Ok(Message::Text(text))) => return Ok(text.to_string()),
                 Some(Ok(Message::Ping(_))) => self
-                    .0
+                    .socket
                     .flush()
                     .await
                     .map_err(|_| Failure::Connection("The gateway connection was lost."))?,
@@ -53,6 +58,116 @@ impl Wire for NativeWire {
         }
         Err(Failure::Connection("The gateway disconnected."))
     }
+
+    async fn download(&mut self, url: &str, file_name: &str) -> Result<String> {
+        if !same_gateway_url(&self.origin, url) {
+            return Err(Failure::Download(
+                "The export link does not belong to the local gateway.".into(),
+            ));
+        }
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(120))
+            .build()
+            .map_err(|_| Failure::Download("Could not start the download.".into()))?;
+        let reply = http
+            .get(url)
+            .header(COOKIE, &self.cookie)
+            .header(ORIGIN, &self.origin)
+            .send()
+            .await
+            .map_err(|_| {
+                Failure::Download("Could not reach the gateway for the download.".into())
+            })?;
+        if !reply.status().is_success() {
+            return Err(Failure::Download(format!(
+                "The gateway answered {} for the download.",
+                reply.status().as_u16()
+            )));
+        }
+        let bytes = reply
+            .bytes()
+            .await
+            .map_err(|_| Failure::Download("The download was interrupted.".into()))?;
+        save_download(file_name, &bytes).map_err(Failure::Download)
+    }
+}
+
+fn same_gateway_url(origin: &str, url: &str) -> bool {
+    let (Ok(base), Ok(target)) = (Url::parse(origin), Url::parse(url)) else {
+        return false;
+    };
+    target.scheme() == base.scheme()
+        && target.host_str() == base.host_str()
+        && target.port_or_known_default() == base.port_or_known_default()
+        && target.username().is_empty()
+        && target.password().is_none()
+}
+
+fn safe_download_name(name: &str) -> String {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or("").trim();
+    let cleaned: String = base
+        .chars()
+        .map(|ch| {
+            if ch.is_control() || matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+            {
+                '_'
+            } else {
+                ch
+            }
+        })
+        .collect();
+    let cleaned = cleaned.trim().trim_matches('.').trim();
+    if cleaned.is_empty() {
+        "export.zip".into()
+    } else {
+        cleaned.to_owned()
+    }
+}
+
+fn unique_download_path(dir: &Path, name: &str) -> PathBuf {
+    let candidate = dir.join(name);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let path = Path::new(name);
+    let (stem, extension) = match (
+        path.file_stem().and_then(|value| value.to_str()),
+        path.extension().and_then(|value| value.to_str()),
+    ) {
+        (Some(stem), Some(extension)) if !stem.is_empty() => {
+            (stem.to_owned(), format!(".{extension}"))
+        }
+        _ => (name.to_owned(), String::new()),
+    };
+    for index in 1..10_000 {
+        let next = dir.join(format!("{stem} ({index}){extension}"));
+        if !next.exists() {
+            return next;
+        }
+    }
+    dir.join(format!("{stem}-1{extension}"))
+}
+
+fn download_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("RAVEN_DOWNLOAD_DIR").filter(|value| !value.is_empty()) {
+        return Some(PathBuf::from(dir));
+    }
+    crate::launch::home_dir().map(|home| home.join("Downloads"))
+}
+
+fn save_download_in(dir: &Path, name: &str, bytes: &[u8]) -> std::result::Result<PathBuf, String> {
+    std::fs::create_dir_all(dir)
+        .map_err(|error| format!("Could not open the downloads folder: {error}"))?;
+    let path = unique_download_path(dir, &safe_download_name(name));
+    std::fs::write(&path, bytes).map_err(|error| format!("Could not save the export: {error}"))?;
+    Ok(path)
+}
+
+fn save_download(name: &str, bytes: &[u8]) -> std::result::Result<String, String> {
+    let dir = download_dir().ok_or_else(|| "Could not find a downloads folder.".to_owned())?;
+    save_download_in(&dir, name, bytes).map(|path| path.display().to_string())
 }
 
 struct Endpoint {
@@ -130,7 +245,7 @@ impl Endpoint {
         Self::from_launch_output(&output.stdout)
     }
 
-    async fn authenticate(&self) -> Result<Socket> {
+    async fn authenticate(&self) -> Result<(Socket, String)> {
         let http = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -163,6 +278,7 @@ impl Endpoint {
             .ok_or(Failure::Protocol(
                 "The gateway did not issue a session cookie.",
             ))?;
+        let cookie = cookie.to_owned();
         let mut request = self
             .socket
             .as_str()
@@ -186,15 +302,21 @@ impl Endpoint {
             .map_err(|_| {
                 Failure::Connection("Could not open the authenticated gateway connection.")
             })?;
-        Ok(socket)
+        Ok((socket, cookie))
     }
 }
 
-async fn connect() -> Result<Rpc<NativeWire>> {
-    let socket = Endpoint::launch().await?.authenticate().await?;
-    let mut rpc = Rpc::new(NativeWire(socket));
+async fn connect() -> Result<(Rpc<NativeWire>, String)> {
+    let endpoint = Endpoint::launch().await?;
+    let origin = endpoint.origin.clone();
+    let (socket, cookie) = endpoint.authenticate().await?;
+    let mut rpc = Rpc::new(NativeWire {
+        socket,
+        cookie,
+        origin: origin.clone(),
+    });
     rpc.hello("shell").await?;
-    Ok(rpc)
+    Ok((rpc, origin))
 }
 
 pub async fn run(mut actions: mpsc::UnboundedReceiver<Action>, notify: impl Fn(Update)) {
@@ -202,7 +324,8 @@ pub async fn run(mut actions: mpsc::UnboundedReceiver<Action>, notify: impl Fn(U
     loop {
         notify(Update::Connecting);
         let disconnected = match connect().await {
-            Ok(rpc) => {
+            Ok((rpc, origin)) => {
+                notify(Update::Origin(origin));
                 let mut client = Client {
                     rpc,
                     current: &mut current,
@@ -237,7 +360,7 @@ pub async fn run(mut actions: mpsc::UnboundedReceiver<Action>, notify: impl Fn(U
 
 #[cfg(test)]
 mod tests {
-    use super::Endpoint;
+    use super::{Endpoint, safe_download_name, same_gateway_url, save_download_in};
 
     #[test]
     fn accepts_the_cli_link_and_keeps_the_nonce_out_of_the_socket_url() {
@@ -260,5 +383,50 @@ mod tests {
         ] {
             assert!(Endpoint::from_launch_output(link.as_bytes()).is_err());
         }
+    }
+
+    #[test]
+    fn downloads_stay_on_the_local_gateway() {
+        let origin = "http://127.0.0.1:18792";
+        assert!(same_gateway_url(
+            origin,
+            "http://127.0.0.1:18792/trajectory/export/download?token=abc"
+        ));
+        assert!(!same_gateway_url(
+            origin,
+            "http://127.0.0.1:18792.evil.test/trajectory/export/download"
+        ));
+        assert!(!same_gateway_url(
+            origin,
+            "http://127.0.0.1:18793/trajectory/export/download"
+        ));
+        assert!(!same_gateway_url(
+            origin,
+            "https://example.test/trajectory/export/download"
+        ));
+    }
+
+    #[test]
+    fn download_names_are_sanitized() {
+        assert_eq!(safe_download_name("../../plan.zip"), "plan.zip");
+        assert_eq!(safe_download_name("..\\..\\evil.zip"), "evil.zip");
+        assert_eq!(safe_download_name("  "), "export.zip");
+        assert_eq!(safe_download_name("report.tar.gz"), "report.tar.gz");
+        assert_eq!(safe_download_name("a:b*c?.zip"), "a_b_c_.zip");
+    }
+
+    #[test]
+    fn downloads_get_a_unique_name() {
+        let dir = std::env::temp_dir().join(format!("raven-download-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = save_download_in(&dir, "plan.zip", b"one").unwrap();
+        assert_eq!(first.file_name().unwrap(), "plan.zip");
+        let second = save_download_in(&dir, "plan.zip", b"two").unwrap();
+        assert_eq!(second.file_name().unwrap(), "plan (1).zip");
+        let third = save_download_in(&dir, "plan.zip", b"three").unwrap();
+        assert_eq!(third.file_name().unwrap(), "plan (2).zip");
+        assert_eq!(std::fs::read(&third).unwrap(), b"three");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
