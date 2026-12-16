@@ -7,6 +7,8 @@ pub mod app;
 pub mod gateway;
 #[cfg(target_arch = "wasm32")]
 pub mod gateway_web;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod launch;
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 pub mod macos;
