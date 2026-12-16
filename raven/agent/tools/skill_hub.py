@@ -531,6 +531,8 @@ class UseSkillTool(Tool):
             version=str(info.get("version") or ""),
             trigger="use_skill",
             score_safety=score,
+            hub_id=str(meta.get("id") or native),
+            skill_id=str(meta.get("skill_id") or ""),
         )
         logger.warning(
             "installed hub skill %s@%s via use_skill (score_safety=%s)",

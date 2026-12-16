@@ -33,6 +33,7 @@ from raven.skill_hub import usage
 from raven.skill_hub.audit import INSTALL_META, write_install_meta
 from raven.skill_hub.client import ALLOWED_SUFFIXES, MAX_ZIP_ENTRY_BYTES, MAX_ZIP_TOTAL_BYTES
 from raven.skill_hub.locking import InstallLockError, install_lock
+from raven.utils.paths import safe_path_segment
 
 
 class SkillHubError(Exception):
@@ -191,8 +192,82 @@ def _refresh_pool(agent_loop_factory) -> None:
         pass
 
 
+def _bundle_skill_dir(bundle: Path) -> Path | None:
+    """The stamped skill directory inside a cached ``<slug>@<version>`` bundle."""
+    if bundle.is_symlink():
+        return None
+    try:
+        if (bundle / INSTALL_META).is_file():
+            return bundle
+        entries = [p for p in bundle.iterdir() if not p.name.startswith(".")]
+    except OSError:
+        return None
+    if len(entries) == 1 and entries[0].is_dir() and not entries[0].is_symlink() and (entries[0] / INSTALL_META).is_file():
+        return entries[0]
+    return None
+
+
+def _bundle_skill_name(skill_dir: Path) -> str | None:
+    """The catalog name a bundle's ``SKILL.md`` gives it, or None when it has none."""
+    try:
+        from raven.memory_engine.skill_local.registry import build_skill_meta
+
+        meta = build_skill_meta(skill_dir, "hub", always_enabled=False)
+    except Exception:
+        return None
+    return meta.name if meta is not None and meta.name else None
+
+
+def _index_bundles(root: Path, out: dict[str, dict]) -> None:
+    """Add use_skill's bundle cache to the installed index."""
+    hub_root = root / "hub"
+    try:
+        bundles = sorted(hub_root.iterdir(), key=lambda path: path.name)
+    except OSError:
+        return
+    for bundle in bundles:
+        if bundle.name.startswith(".") or "@" not in bundle.name or not bundle.is_dir():
+            continue
+        skill_dir = _bundle_skill_dir(bundle)
+        if skill_dir is None:
+            continue
+        name = _bundle_skill_name(skill_dir)
+        if name is None:
+            continue
+        try:
+            data = json.loads((skill_dir / INSTALL_META).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        entry = {"name": name, "path": str(skill_dir)}
+        keys = [
+            data.get("hub_id"),
+            data.get("id"),
+            data.get("skill_id"),
+            data.get("slug"),
+            bundle.name.split("@", 1)[0],
+        ]
+        for value in keys:
+            if isinstance(value, str) and value:
+                out[value] = entry
+
+
+def _installed_hit(raw: dict, installed: dict[str, dict]) -> dict | None:
+    candidates: list[str] = []
+    for value in (raw.get("id"), raw.get("skill_id"), raw.get("slug")):
+        text = str(value or "").strip()
+        if text:
+            candidates.extend((text, safe_path_segment(text)))
+    for candidate in candidates:
+        hit = installed.get(candidate)
+        if hit is not None:
+            return hit
+    return None
+
+
 def _installed_index() -> dict[str, dict]:
-    """Map hub id and skill_id to the local directory that came from it."""
+    """Map hub id, skill_id and slug to the local directory that came from it."""
     out: dict[str, dict] = {}
     root = _skills_dir()
     if not root.is_dir():
@@ -213,6 +288,7 @@ def _installed_index() -> dict[str, dict]:
             value = data.get(key)
             if value:
                 out[str(value)] = entry
+    _index_bundles(root, out)
     return out
 
 
@@ -270,7 +346,7 @@ def _unwrap_body(status_code: int, raw: bytes) -> Any:
 
 
 def _item(raw: dict, installed: dict[str, dict]) -> dict:
-    hit = installed.get(str(raw.get("id"))) or installed.get(str(raw.get("skill_id")))
+    hit = _installed_hit(raw, installed)
     tags = raw.get("tags")
     return {
         "id": str(raw.get("id") or ""),
@@ -656,7 +732,14 @@ async def install(
     except OSError as exc:
         raise SkillHubUnavailableError(f"the skill could not be written: {exc}", data={"path": str(target)}) from exc
     await asyncio.to_thread(_refresh_pool, agent_loop_factory)
-    write_install_meta(target, slug=entry_id, version=str(detail.get("version") or ""), trigger="rpc")
+    write_install_meta(
+        target,
+        slug=entry_id,
+        version=str(detail.get("version") or ""),
+        trigger="rpc",
+        hub_id=entry_id,
+        skill_id=str(detail.get("skill_id") or ""),
+    )
     return {
         "name": name,
         "path": str(target),
