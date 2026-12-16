@@ -137,6 +137,10 @@ pub struct ProviderModels {
     pub warning: String,
     #[serde(default)]
     pub total_models: u64,
+    #[serde(default)]
+    pub image_api: bool,
+    #[serde(default)]
+    pub video_api: bool,
 }
 
 fn default_true() -> bool {
@@ -1465,6 +1469,54 @@ pub struct SettingsGet {
     pub config_path: String,
     #[serde(default)]
     pub settings: Map<String, Value>,
+    #[serde(default)]
+    pub context_window_tokens: Option<u64>,
+}
+
+#[derive(Clone, Default, Deserialize)]
+pub struct EverosSection {
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub api_key_set: bool,
+    #[serde(default)]
+    pub env_managed: bool,
+    #[serde(default)]
+    pub follows_main: bool,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct EverosRoles {
+    #[serde(default = "default_true")]
+    pub available: bool,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub sections: BTreeMap<String, EverosSection>,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default = "default_true")]
+    pub owned: bool,
+    #[serde(default)]
+    pub supports: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub required: Vec<String>,
+}
+
+impl Default for EverosRoles {
+    fn default() -> Self {
+        Self {
+            available: false,
+            note: None,
+            sections: BTreeMap::new(),
+            reason: None,
+            owned: true,
+            supports: BTreeMap::new(),
+            required: Vec::new(),
+        }
+    }
 }
 
 #[derive(Deserialize)]
