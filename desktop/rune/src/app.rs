@@ -12,8 +12,8 @@ use crate::protocol::{
     ClarifyRequest, ConfirmRequest, CredentialRequest, CronJob, DagDoneFile, DagRunRow,
     DagRunSnapshot, DagStartedNode, Decision, Deliverable, ExtAgentRow, FsEntry, ImportScan,
     ImportStatus, KnowledgeBase, KnowledgeDocument, KnowledgeHit, KnowledgeStatus, MemoryItem,
-    MemoryStats, ModelOptions, SearchHit, Session, SettingsUsage, SkillInfo, StoredMessage,
-    SubagentCall, SubagentContext, TaskBoards, TaskNode, TaskRow, TrajectoryDetail,
+    MemoryStats, ModelOptions, SearchHit, Session, SessionModeOption, SettingsUsage, SkillInfo,
+    StoredMessage, SubagentCall, SubagentContext, TaskBoards, TaskNode, TaskRow, TrajectoryDetail,
     TrajectoryEntry, TrajectoryExportStatus, TrajectoryState, TrajectoryTurn, TurnEvent,
 };
 
@@ -502,6 +502,16 @@ pub fn split_attachments(text: &str) -> (String, Vec<String>) {
     (text.to_owned(), Vec::new())
 }
 
+fn file_size_label(size: u64) -> String {
+    if size >= 1_048_576 {
+        format!("{:.1} MB", size as f64 / 1_048_576.0)
+    } else if size >= 1024 {
+        format!("{:.1} KB", size as f64 / 1024.0)
+    } else {
+        format!("{size} B")
+    }
+}
+
 fn export_default_name(title: &str) -> String {
     let kept: String = title
         .chars()
@@ -641,6 +651,9 @@ pub enum Action {
         id: String,
     },
     LoadVersion,
+    LoadSettingsInfo,
+    CheckUpdate,
+    Upgrade,
     LoadSkills,
     PinSkill {
         name: String,
@@ -744,6 +757,9 @@ pub enum Action {
         key: String,
     },
     LoadDesk,
+    LoadArtifacts {
+        seed: bool,
+    },
     LoadDeskFile {
         pane_id: u64,
         path: String,
@@ -794,6 +810,13 @@ pub enum Action {
         fields: Vec<(String, String)>,
     },
     LoadModels,
+    LoadSessionOptions,
+    SetTier {
+        mode: String,
+    },
+    SetEffort {
+        effort: Option<String>,
+    },
     ChooseModel {
         model: String,
         provider: String,
@@ -905,6 +928,14 @@ pub enum Update {
         server: String,
         schema: String,
     },
+    UpdateInfo {
+        latest_version: Option<String>,
+    },
+    AboutSettings {
+        config_path: String,
+        workspace: String,
+    },
+    UpgradeInfo(String),
     Skills(Vec<SkillInfo>),
     SkillsStatus(String),
     Workspace {
@@ -988,6 +1019,10 @@ pub enum Update {
     OnboardStatus(String),
     OnboardDone,
     DeskDeliverables(Vec<Deliverable>),
+    Artifacts {
+        files: Vec<Deliverable>,
+        emit: bool,
+    },
     DeskFile {
         pane_id: u64,
         content: String,
@@ -1021,6 +1056,15 @@ pub enum Update {
     ModelChosen {
         model: String,
         provider: String,
+    },
+    Tier {
+        mode: Option<String>,
+        options: Vec<SessionModeOption>,
+    },
+    Effort {
+        effort: Option<String>,
+        default_effort: Option<String>,
+        options: Vec<String>,
     },
     ProviderStatus(String),
     Opened {
@@ -1108,6 +1152,7 @@ pub struct ChannelEdit {
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Theme {
+    System,
     Dark,
     Light,
 }
@@ -1120,10 +1165,12 @@ pub enum Connection {
     Demo,
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum Role {
     User,
     Raven,
+    Tool,
+    Deliverable,
 }
 
 pub struct Entry {
@@ -1151,6 +1198,9 @@ pub struct State {
     pub composer_status: Option<String>,
     pub composer_confirm_clear: bool,
     pub slash_busy: bool,
+    pub queues: BTreeMap<String, Vec<String>>,
+    pub queue_edit_index: Option<usize>,
+    pub queue_edit_text: TextEdit,
     pub attachments: Vec<ComposerAttachment>,
     pub attach_open: bool,
     pub attach_input: TextEdit,
@@ -1182,6 +1232,7 @@ pub struct State {
     pub ask_busy: bool,
     pub ask_error: Option<String>,
     pub tools: BTreeMap<String, String>,
+    pub seen_deliverables: Vec<String>,
     pub error: Option<String>,
     pub running: bool,
     pub opening: bool,
@@ -1234,6 +1285,14 @@ pub struct State {
     pub channel_scratch: TextEdit,
     pub version: Option<(String, String, String)>,
     pub version_busy: bool,
+    pub about_config_path: Option<String>,
+    pub about_workspace: Option<String>,
+    pub latest_version: Option<String>,
+    pub checking_update: bool,
+    pub confirm_upgrade: bool,
+    pub upgrade_busy: bool,
+    pub upgrade_status: Option<String>,
+    pub about_busy: bool,
     pub skills_open: bool,
     pub skills: Option<Vec<SkillInfo>>,
     pub skills_busy: bool,
@@ -1349,6 +1408,14 @@ pub struct State {
     pub trajectory_status: Option<String>,
     pub models: Option<ModelOptions>,
     pub model_busy: bool,
+    pub model_picker_open: bool,
+    pub model_search: TextEdit,
+    pub tier_mode: Option<String>,
+    pub tier_options: Vec<SessionModeOption>,
+    pub effort: Option<String>,
+    pub effort_default: Option<String>,
+    pub effort_options: Vec<String>,
+    pub session_options_busy: bool,
     pub provider: Option<String>,
     pub provider_key: TextEdit,
     pub provider_base: TextEdit,
@@ -1378,6 +1445,9 @@ impl Default for State {
             composer_status: None,
             composer_confirm_clear: false,
             slash_busy: false,
+            queues: BTreeMap::new(),
+            queue_edit_index: None,
+            queue_edit_text: TextEdit::new(""),
             attachments: Vec::new(),
             attach_open: false,
             attach_input: TextEdit::new(""),
@@ -1409,6 +1479,7 @@ impl Default for State {
             ask_busy: false,
             ask_error: None,
             tools: BTreeMap::new(),
+            seen_deliverables: Vec::new(),
             error: None,
             running: false,
             opening: false,
@@ -1424,7 +1495,7 @@ impl Default for State {
             confirm_delete: false,
             settings_open: false,
             settings_tab: SettingsTab::General,
-            theme: Theme::Dark,
+            theme: Theme::System,
             language: "en".into(),
             general_busy: false,
             usage: None,
@@ -1461,6 +1532,14 @@ impl Default for State {
             channel_scratch: TextEdit::new(""),
             version: None,
             version_busy: false,
+            about_config_path: None,
+            about_workspace: None,
+            latest_version: None,
+            checking_update: false,
+            confirm_upgrade: false,
+            upgrade_busy: false,
+            upgrade_status: None,
+            about_busy: false,
             skills_open: false,
             skills: None,
             skills_busy: false,
@@ -1576,6 +1655,14 @@ impl Default for State {
             trajectory_status: None,
             models: None,
             model_busy: false,
+            model_picker_open: false,
+            model_search: TextEdit::new(""),
+            tier_mode: None,
+            tier_options: Vec::new(),
+            effort: None,
+            effort_default: None,
+            effort_options: Vec::new(),
+            session_options_busy: false,
             provider: None,
             provider_key: TextEdit::new(""),
             provider_base: TextEdit::new(""),
@@ -1615,6 +1702,185 @@ impl State {
 
     pub fn has_composer_content(&self) -> bool {
         !self.composer.text.trim().is_empty() || !self.attachments.is_empty()
+    }
+
+    pub fn can_queue(&self) -> bool {
+        self.can_switch()
+            && self.selected.is_some()
+            && self.running
+            && !self.sending
+            && self.has_composer_content()
+            && self.attachments_pending() == 0
+    }
+
+    pub fn queued_for(&self, session: Option<&str>) -> &[String] {
+        session
+            .and_then(|id| self.queues.get(id))
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    pub fn queue_message(&mut self) {
+        let typed = self.composer.text.trim().to_owned();
+        if (typed.is_empty() && self.attachments.is_empty())
+            || self.sending
+            || !self.can_switch()
+            || self.selected.is_none()
+            || typed.starts_with('/')
+        {
+            return;
+        }
+        if self.attachments_pending() > 0 {
+            self.composer_status = Some("Wait for attachments to finish uploading.".into());
+            return;
+        }
+        let Some(session) = self.selected.as_ref().map(|entry| entry.id.clone()) else {
+            return;
+        };
+        self.record_history(&typed);
+        self.reset_history_nav();
+        self.composer_status = None;
+        let media: Vec<String> = self
+            .attachments
+            .iter()
+            .filter(|attachment| !attachment.path.is_empty())
+            .map(|attachment| attachment.path.clone())
+            .collect();
+        let mut text = typed;
+        if !media.is_empty() {
+            let list = media
+                .iter()
+                .map(|path| format!("- {path}"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            text = format!("{text}\n\n{ATTACHMENT_NOTE}\n{list}");
+        }
+        self.queues.entry(session).or_default().push(text);
+        self.composer = TextEdit::new("");
+        self.attachments.clear();
+        self.queue_edit_index = None;
+        self.composer_status = Some("Message queued.".into());
+    }
+
+    pub fn begin_edit_queued(&mut self, index: usize) {
+        let Some(session) = self.selected.as_ref().map(|entry| entry.id.clone()) else {
+            return;
+        };
+        let Some(text) = self
+            .queues
+            .get(&session)
+            .and_then(|queue| queue.get(index))
+            .cloned()
+        else {
+            return;
+        };
+        self.queue_edit_index = Some(index);
+        self.queue_edit_text = TextEdit::new(text);
+    }
+
+    pub fn cancel_queue_edit(&mut self) {
+        self.queue_edit_index = None;
+        self.queue_edit_text = TextEdit::new("");
+    }
+
+    pub fn commit_queue_edit(&mut self) {
+        let Some(index) = self.queue_edit_index else {
+            return;
+        };
+        let Some(session) = self.selected.as_ref().map(|entry| entry.id.clone()) else {
+            return;
+        };
+        let text = self.queue_edit_text.text.trim().to_owned();
+        if let Some(queue) = self.queues.get_mut(&session) {
+            if index < queue.len() {
+                if text.is_empty() {
+                    queue.remove(index);
+                } else {
+                    queue[index] = text;
+                }
+            }
+        }
+        self.queue_edit_index = None;
+        self.queue_edit_text = TextEdit::new("");
+    }
+
+    pub fn remove_queued(&mut self, index: usize) {
+        let Some(session) = self.selected.as_ref().map(|entry| entry.id.clone()) else {
+            return;
+        };
+        if let Some(queue) = self.queues.get_mut(&session)
+            && index < queue.len()
+        {
+            queue.remove(index);
+        }
+        if let Some(editing) = self.queue_edit_index {
+            if editing == index {
+                self.cancel_queue_edit();
+            } else if editing > index {
+                self.queue_edit_index = Some(editing - 1);
+            }
+        }
+    }
+
+    fn drain_queue(&mut self) {
+        if self.running || self.sending || self.connection != Connection::Online {
+            return;
+        }
+        let Some(session) = self.selected.as_ref().map(|entry| entry.id.clone()) else {
+            return;
+        };
+        let Some(text) = self
+            .queues
+            .get_mut(&session)
+            .and_then(|queue| (!queue.is_empty()).then(|| queue.remove(0)))
+        else {
+            return;
+        };
+        self.queue_edit_index = None;
+        let (_, media) = split_attachments(&text);
+        if !self.dispatch(Action::Send {
+            session: session.clone(),
+            text: text.clone(),
+            media,
+            inject: false,
+        }) {
+            self.queues.entry(session).or_default().insert(0, text);
+            return;
+        }
+        self.sending = true;
+    }
+
+    pub fn toggle_model_picker(&mut self) {
+        self.model_picker_open = !self.model_picker_open;
+        if self.model_picker_open {
+            self.model_search = TextEdit::new("");
+            if self.models.is_none() && !self.model_busy {
+                self.model_busy = self.dispatch(Action::LoadModels);
+            }
+            if !self.session_options_busy {
+                self.session_options_busy = self.dispatch(Action::LoadSessionOptions);
+            }
+        }
+    }
+
+    pub fn close_model_picker(&mut self) {
+        self.model_picker_open = false;
+    }
+
+    pub fn set_tier(&mut self, mode: &str) {
+        if self.session_options_busy {
+            return;
+        }
+        self.session_options_busy = self.dispatch(Action::SetTier {
+            mode: mode.to_owned(),
+        });
+    }
+
+    pub fn set_effort(&mut self, effort: Option<String>) {
+        if self.session_options_busy {
+            return;
+        }
+        self.session_options_busy = self.dispatch(Action::SetEffort { effort });
     }
 
     pub fn attachments_pending(&self) -> usize {
@@ -2611,6 +2877,9 @@ impl State {
         if self.version.is_none() && !self.version_busy {
             self.load_version();
         }
+        if self.about_config_path.is_none() && !self.about_busy {
+            self.about_busy = self.dispatch(Action::LoadSettingsInfo);
+        }
     }
 
     fn load_version(&mut self) {
@@ -2618,6 +2887,37 @@ impl State {
             return;
         }
         self.version_busy = self.dispatch(Action::LoadVersion);
+    }
+
+    pub fn check_update(&mut self) {
+        if self.checking_update {
+            return;
+        }
+        self.upgrade_status = None;
+        self.checking_update = self.dispatch(Action::CheckUpdate);
+    }
+
+    pub fn ask_upgrade(&mut self) {
+        if self.latest_version.is_none() || self.upgrade_busy {
+            return;
+        }
+        self.confirm_upgrade = true;
+    }
+
+    pub fn cancel_upgrade(&mut self) {
+        self.confirm_upgrade = false;
+    }
+
+    pub fn confirm_upgrade_request(&mut self) {
+        if self.upgrade_busy {
+            return;
+        }
+        self.confirm_upgrade = false;
+        self.upgrade_status = Some("Starting upgrade...".into());
+        self.upgrade_busy = self.dispatch(Action::Upgrade);
+        if !self.upgrade_busy {
+            self.upgrade_status = Some("Could not start the upgrade.".into());
+        }
     }
 
     pub fn open_skills(&mut self) {
@@ -3067,6 +3367,10 @@ impl State {
         }) {
             self.trajectory_detail_busy = false;
         }
+    }
+
+    pub fn use_system(&mut self) {
+        self.theme = Theme::System;
     }
 
     pub fn use_dark(&mut self) {
@@ -4035,6 +4339,7 @@ impl State {
                     self.history_requested = true;
                     self.dispatch(Action::LoadHistory);
                 }
+                let _ = self.dispatch(Action::LoadGeneral);
             }
             Update::Offline(message) => {
                 self.connection = Connection::Offline;
@@ -4045,6 +4350,7 @@ impl State {
             Update::Failed(message) => {
                 self.reset_requests();
                 self.model_busy = false;
+                self.session_options_busy = false;
                 self.provider_busy = false;
                 self.general_busy = false;
                 self.usage_busy = false;
@@ -4056,6 +4362,9 @@ impl State {
                 self.import_stopping = false;
                 self.channels_busy = false;
                 self.version_busy = false;
+                self.about_busy = false;
+                self.checking_update = false;
+                self.upgrade_busy = false;
                 self.skills_busy = false;
                 self.workspace_busy = false;
                 self.boards_busy = false;
@@ -4313,6 +4622,32 @@ impl State {
                 self.desk_deliverables = Some(files);
                 self.desk_busy = false;
             }
+            Update::Artifacts { files, emit } => {
+                for file in files {
+                    if self.seen_deliverables.iter().any(|seen| seen == &file.path) {
+                        continue;
+                    }
+                    self.seen_deliverables.push(file.path.clone());
+                    if emit {
+                        let size = file_size_label(file.size);
+                        let title = file
+                            .title
+                            .as_deref()
+                            .filter(|title| !title.is_empty())
+                            .unwrap_or(file.name.as_str());
+                        let detail = file
+                            .description
+                            .as_deref()
+                            .filter(|detail| !detail.is_empty())
+                            .map(|detail| format!("\n{detail}"))
+                            .unwrap_or_default();
+                        self.add(
+                            Role::Deliverable,
+                            format!("{title} ({size}){detail}\n{}", file.path),
+                        );
+                    }
+                }
+            }
             Update::DeskFile {
                 pane_id,
                 content,
@@ -4446,6 +4781,23 @@ impl State {
             } => {
                 self.version = Some((raven, server, schema));
                 self.version_busy = false;
+            }
+            Update::UpdateInfo { latest_version } => {
+                self.latest_version = latest_version;
+                self.checking_update = false;
+                self.version_busy = false;
+            }
+            Update::AboutSettings {
+                config_path,
+                workspace,
+            } => {
+                self.about_config_path = Some(config_path);
+                self.about_workspace = Some(workspace);
+                self.about_busy = false;
+            }
+            Update::UpgradeInfo(message) => {
+                self.upgrade_status = Some(message);
+                self.upgrade_busy = false;
             }
             Update::Skills(skills) => {
                 self.skills = Some(skills);
@@ -4596,6 +4948,23 @@ impl State {
                     }
                 }
                 self.model_busy = false;
+                self.model_picker_open = false;
+                self.session_options_busy = self.dispatch(Action::LoadSessionOptions);
+            }
+            Update::Tier { mode, options } => {
+                self.tier_mode = mode;
+                self.tier_options = options;
+                self.session_options_busy = false;
+            }
+            Update::Effort {
+                effort,
+                default_effort,
+                options,
+            } => {
+                self.effort = effort;
+                self.effort_default = default_effort;
+                self.effort_options = options;
+                self.session_options_busy = false;
             }
             Update::Opened { session, messages } => {
                 let previous = self.selected.as_ref().map(|entry| &entry.id);
@@ -4615,6 +4984,15 @@ impl State {
                     self.composer_confirm_clear = false;
                     self.slash_busy = false;
                     self.attachments.clear();
+                    self.seen_deliverables.clear();
+                    self.queue_edit_index = None;
+                    self.model_picker_open = false;
+                    self.model_search = TextEdit::new("");
+                    self.tier_mode = None;
+                    self.tier_options.clear();
+                    self.effort = None;
+                    self.effort_default = None;
+                    self.effort_options.clear();
                     self.attach_open = false;
                     self.attach_input = TextEdit::new("");
                     self.attach_status = None;
@@ -4661,6 +5039,9 @@ impl State {
                 }
                 let epoch = self.task_epoch;
                 let _ = self.dispatch(Action::LoadTasks { epoch });
+                self.model_busy = self.dispatch(Action::LoadModels);
+                self.session_options_busy = self.dispatch(Action::LoadSessionOptions);
+                let _ = self.dispatch(Action::LoadArtifacts { seed: true });
                 for message in messages {
                     let role = match message.role.as_str() {
                         "user" => Role::User,
@@ -5027,7 +5408,11 @@ impl State {
                 file_removed,
                 file_written,
             } => {
-                self.tools.remove(&tool_call_id);
+                let tool_name = self.tools.remove(&tool_call_id);
+                let mut summary: Vec<String> = Vec::new();
+                if let Some(name) = tool_name {
+                    summary.push(format!("tool: {name}"));
+                }
                 if let Some(change) = file_change {
                     let (added, deleted) = match &change.before {
                         Some(before) => line_delta(before, &change.after),
@@ -5038,6 +5423,7 @@ impl State {
                     } else {
                         "write"
                     };
+                    summary.push(format!("{}  +{added} -{deleted}", change.path));
                     self.record_change(&change.path, kind, added, deleted, diff.as_deref());
                 }
                 if let Some(removed) = file_removed {
@@ -5046,20 +5432,26 @@ impl State {
                             .before
                             .as_deref()
                             .map_or(0, |before| before.lines().count() as u64);
+                        summary.push(format!("{}  deleted (-{deleted})", item.path));
                         self.record_change(&item.path, "delete", 0, deleted, None);
                     }
                 }
                 if let Some(written) = file_written {
                     for item in written {
                         let kind = if item.created { "add" } else { "write" };
-                        self.record_change(
-                            &item.path,
-                            kind,
-                            item.added.unwrap_or(0),
-                            item.removed.unwrap_or(0),
-                            item.diff.as_deref(),
-                        );
+                        let added = item.added.unwrap_or(0);
+                        let removed = item.removed.unwrap_or(0);
+                        summary.push(format!("{}  +{added} -{removed}", item.path));
+                        self.record_change(&item.path, kind, added, removed, item.diff.as_deref());
                     }
+                }
+                if let Some(diff) = diff.as_deref() {
+                    for line in diff.lines().take(12) {
+                        summary.push(line.to_owned());
+                    }
+                }
+                if !summary.is_empty() {
+                    self.add(Role::Tool, summary.join("\n"));
                 }
             }
             TurnEvent::Complete {
@@ -5067,6 +5459,8 @@ impl State {
                 target: None,
             } if self.turn.as_ref().is_none_or(|active| active == &turn_id) => {
                 self.finish_turn();
+                self.drain_queue();
+                let _ = self.dispatch(Action::LoadArtifacts { seed: false });
             }
             TurnEvent::Error {
                 code,
@@ -5088,6 +5482,7 @@ impl State {
                         |code| format!("The turn failed ({code})."),
                     )
                 });
+                self.drain_queue();
             }
             TurnEvent::Named { session_id, title } => {
                 if let Some(session) = &mut self.selected
@@ -5796,5 +6191,93 @@ mod meter_tests {
         state.finish_turn();
         assert!(!state.poll_clock(14.0));
         assert_eq!(state.turn_started, None);
+    }
+}
+
+#[cfg(test)]
+mod parity_tests {
+    use super::*;
+    use crate::protocol::{FileWritten, TurnEvent};
+
+    fn online_state() -> State {
+        let mut state = State::default();
+        state.connection = Connection::Online;
+        state.selected = Some(Session::new("s1".into(), "Session one"));
+        state.running = true;
+        state.turn = Some("turn-1".into());
+        state
+    }
+
+    #[test]
+    fn queued_messages_can_be_edited_removed_and_drain_after_the_turn() {
+        let mut state = online_state();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.composer = TextEdit::new("second");
+        state.queue_message();
+        assert_eq!(state.queued_for(Some("s1")), &["second".to_string()]);
+        assert!(state.composer.text.is_empty());
+        state.composer = TextEdit::new("third");
+        state.queue_message();
+        assert_eq!(state.queued_for(Some("s1")).len(), 2);
+
+        state.begin_edit_queued(0);
+        assert_eq!(state.queue_edit_text.text, "second");
+        state.queue_edit_text = TextEdit::new("second edited");
+        state.commit_queue_edit();
+        assert_eq!(state.queued_for(Some("s1"))[0], "second edited");
+        state.remove_queued(1);
+        assert_eq!(state.queued_for(Some("s1")), &["second edited".to_string()]);
+
+        state.event(TurnEvent::Complete {
+            turn_id: "turn-1".into(),
+            target: None,
+        });
+        assert!(state.queued_for(Some("s1")).is_empty());
+        let mut sent = None;
+        while let Ok(action) = actions.try_recv() {
+            if let Action::Send {
+                session,
+                text,
+                inject,
+                ..
+            } = action
+            {
+                sent = Some((session, text, inject));
+                break;
+            }
+        }
+        let (session, text, inject) = sent.expect("expected the queued message to be sent");
+        assert_eq!(session, "s1");
+        assert_eq!(text, "second edited");
+        assert!(!inject);
+        assert!(state.sending);
+    }
+
+    #[test]
+    fn tool_completion_adds_a_transcript_card_with_file_changes() {
+        let mut state = online_state();
+        state.event(TurnEvent::Tool {
+            tool_call_id: "call-1".into(),
+            name: "write_file".into(),
+        });
+        state.event(TurnEvent::ToolDone {
+            tool_call_id: "call-1".into(),
+            diff: Some("--- a/notes.md\n+++ b/notes.md\n+hello".into()),
+            file_change: None,
+            file_removed: None,
+            file_written: Some(vec![FileWritten {
+                path: "/tmp/notes.md".into(),
+                created: false,
+                added: Some(1),
+                removed: Some(0),
+                diff: Some("@@ -0,0 +1 @@\n+hello".into()),
+            }]),
+        });
+        let entry = state.entries.last().expect("tool card");
+        assert!(entry.role == Role::Tool);
+        assert!(entry.text.contains("tool: write_file"));
+        assert!(entry.text.contains("/tmp/notes.md  +1 -0"));
+        assert!(entry.text.contains("+hello"));
     }
 }

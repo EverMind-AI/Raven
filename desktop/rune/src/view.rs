@@ -69,7 +69,7 @@ fn light_hex(hex: &str) -> Option<&'static str> {
 }
 
 fn label(value: impl Into<String>, size: f32, weight: f32, ink: &str) -> El {
-    text(value.into())
+    text(crate::i18n::localize(value.into()))
         .font(TextStyle::new(size, weight).lh(size + 6.0))
         .color(color(ink))
 }
@@ -81,6 +81,8 @@ fn button(
     enabled: bool,
     action: impl Fn(&mut State) + 'static,
 ) -> El {
+    let title = crate::i18n::localize(title.to_owned());
+    let title = title.as_str();
     let (bg, hover, ink) = match (primary, enabled) {
         (true, true) => (GOLD, "#ffcc68", BASE),
         (false, true) => (PANEL, "#332b21", TEXT),
@@ -206,12 +208,15 @@ fn rail(state: &State) -> El {
         ));
     let mut search = text_input(&state.search, TextStyle::new(12.5, 450.0))
         .key("session-search")
-        .label("Search messages")
+        .label(crate::i18n::localize("Search messages".into()))
         .w_full()
         .h(32.0)
         .px(9.0)
         .color(color(TEXT))
-        .placeholder("Search messages", color(MUTED))
+        .placeholder(
+            crate::i18n::localize("Search messages".into()),
+            color(MUTED),
+        )
         .on_edit(|s: &mut State| &mut s.search)
         .on_submit(|s: &mut State, _| s.search_sessions());
     if !state.can_switch() {
@@ -351,7 +356,7 @@ fn rail(state: &State) -> El {
     col()
         .key("session-rail")
         .role("navigation")
-        .label("Sessions")
+        .label(crate::i18n::localize("Sessions".into()))
         .w(234.0)
         .h_full()
         .padding(16.0)
@@ -481,6 +486,10 @@ fn message(state: &State, position: usize) -> El {
                             .border_sides([1.0; 4], color(RULE))
                             .child(user_content(&entry.text)),
                     )
+            } else if entry.role == Role::Tool {
+                tool_entry_card(entry)
+            } else if entry.role == Role::Deliverable {
+                deliverable_entry_card(entry)
             } else {
                 let mut kit = Kit::neutral(!light_mode());
                 kit.c.text_base = color(TEXT);
@@ -510,7 +519,7 @@ fn transcript(state: &State) -> El {
     let mut viewport = col()
         .key("conversation")
         .role("log")
-        .label("Conversation")
+        .label(crate::i18n::localize("Conversation".into()))
         .grow(1.0)
         .min_h(0.0)
         .w_full()
@@ -599,7 +608,7 @@ fn approval(state: &State, pending: &Approval) -> El {
     col()
         .key(format!("approval-{}", pending.approval_id))
         .role("group")
-        .label("Tool approval")
+        .label(crate::i18n::localize("Tool approval".into()))
         .w_full()
         .padding(12.0)
         .gap(8.0)
@@ -774,7 +783,10 @@ fn credential_card(state: &State, request: &CredentialRequest) -> El {
     .h(34.0)
     .px(9.0)
     .color(color(TEXT))
-    .placeholder("Paste the credential", color(MUTED))
+    .placeholder(
+        crate::i18n::localize("Paste the credential".into()),
+        color(MUTED),
+    )
     .on_edit(|s: &mut State| &mut s.credential_value)
     .on_submit(|s: &mut State, _| s.submit_credential());
     if state.ask_busy {
@@ -833,7 +845,9 @@ fn user_content(value: &str) -> El {
     let mut content = col().w_full().gap(6.0);
     if !body.trim().is_empty() {
         content = content.child(
-            label(body.trim(), 14.0, 450.0, TEXT)
+            text(body.trim().to_owned())
+                .font(TextStyle::new(14.0, 450.0).lh(20.0))
+                .color(color(TEXT))
                 .wrap_anywhere()
                 .selectable(true),
         );
@@ -1241,6 +1255,294 @@ fn live_meter(state: &State) -> El {
         .child(line)
 }
 
+fn tool_entry_card(entry: &crate::app::Entry) -> El {
+    let mut body = col().w_full().gap(1.0);
+    for line in entry.text.lines().take(30) {
+        let (ink, weight) = if line.starts_with('+') && !line.starts_with("+++") {
+            (GREEN, 500.0)
+        } else if line.starts_with('-') && !line.starts_with("---") {
+            (ERROR, 500.0)
+        } else if line.starts_with("@@") {
+            (GOLD, 500.0)
+        } else {
+            (TEXT, 450.0)
+        };
+        body = body.child(
+            text(line.to_owned())
+                .font(TextStyle::new(11.5, weight).mono().lh(17.0))
+                .color(color(ink))
+                .wrap_anywhere()
+                .selectable(true),
+        );
+    }
+    col().w_full().gap(6.0).pr(24.0).child(
+        col()
+            .w_full()
+            .max_w(670.0)
+            .padding(10.0)
+            .radius(8.0)
+            .fill(color(PANEL))
+            .border_sides([1.0; 4], color(RULE))
+            .child(label("Tool", 11.0, 600.0, MUTED))
+            .child(body),
+    )
+}
+
+fn deliverable_entry_card(entry: &crate::app::Entry) -> El {
+    let mut lines = entry.text.lines();
+    let headline = lines.next().unwrap_or("");
+    let rest: Vec<&str> = lines.collect();
+    let mut card = col()
+        .w_full()
+        .max_w(670.0)
+        .padding(10.0)
+        .gap(4.0)
+        .radius(8.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color("#71542b"))
+        .child(label("Deliverables", 11.0, 600.0, GOLD))
+        .child(label(headline, 12.5, 600.0, TEXT).wrap_anywhere());
+    for line in rest {
+        card = card.child(label(line, 11.5, 450.0, MUTED).wrap_anywhere());
+    }
+    col().w_full().gap(6.0).pr(24.0).child(card)
+}
+
+fn model_chip_label(state: &State) -> String {
+    if let Some(options) = &state.models
+        && !options.model.is_empty()
+    {
+        let short = options.model.rsplit('/').next().unwrap_or(&options.model);
+        return short.to_owned();
+    }
+    if state.model_busy {
+        "Loading model...".into()
+    } else {
+        "Model".into()
+    }
+}
+
+fn tier_label(option: &crate::protocol::SessionModeOption) -> String {
+    if let Some(name) = option.name.as_deref().filter(|name| !name.is_empty()) {
+        return name.to_owned();
+    }
+    match option.id.as_str() {
+        "medium" => crate::i18n::tr("Tier Light"),
+        "high" => crate::i18n::tr("Standard"),
+        "max" => crate::i18n::tr("Max"),
+        other => {
+            let mut chars = other.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                None => other.to_owned(),
+            }
+        }
+    }
+}
+
+fn effort_label(id: &str) -> String {
+    match id {
+        "minimal" => crate::i18n::tr("Minimal"),
+        "low" => crate::i18n::tr("Low"),
+        "medium" => crate::i18n::tr("Medium"),
+        "high" => crate::i18n::tr("High"),
+        "xhigh" => crate::i18n::tr("Extra high"),
+        "max" => crate::i18n::tr("Max"),
+        other => other.to_owned(),
+    }
+}
+
+fn model_picker(state: &State) -> El {
+    let search = text_input(&state.model_search, TextStyle::new(13.0, 450.0).lh(19.0))
+        .key("model-search")
+        .label(crate::i18n::localize("Search models".into()))
+        .w_full()
+        .h(34.0)
+        .px(9.0)
+        .color(color(TEXT))
+        .placeholder(crate::i18n::localize("Search models".into()), color(MUTED))
+        .on_edit(|s: &mut State| &mut s.model_search);
+    let mut panel = col()
+        .key("model-picker")
+        .w_full()
+        .padding(10.0)
+        .gap(8.0)
+        .radius(9.0)
+        .fill(color(BASE))
+        .border_sides([1.0; 4], color(RULE))
+        .child(search);
+    if !state.tier_options.is_empty() {
+        let mut options = row().gap(6.0);
+        for option in &state.tier_options {
+            let id = option.id.clone();
+            options = options.child(button(
+                &format!("tier-{}", option.id),
+                &tier_label(option),
+                state.tier_mode.as_deref() == Some(option.id.as_str()),
+                !state.session_options_busy,
+                move |s: &mut State| s.set_tier(&id),
+            ));
+        }
+        panel = panel
+            .child(label("Mode", 11.0, 600.0, MUTED))
+            .child(options);
+    }
+    if !state.effort_options.is_empty() {
+        let mut options = row().gap(6.0);
+        options = options.child(button(
+            "effort-default",
+            "Default",
+            state.effort.is_none(),
+            !state.session_options_busy,
+            |s: &mut State| s.set_effort(None),
+        ));
+        for option in &state.effort_options {
+            let id = option.clone();
+            options = options.child(button(
+                &format!("effort-{option}"),
+                &effort_label(option),
+                state.effort.as_deref() == Some(option.as_str()),
+                !state.session_options_busy,
+                move |s: &mut State| s.set_effort(Some(id.clone())),
+            ));
+        }
+        panel = panel
+            .child(label("Reasoning effort", 11.0, 600.0, MUTED))
+            .child(options);
+    }
+    let query = state.model_search.text.trim().to_lowercase();
+    let mut list = col()
+        .key("model-list")
+        .w_full()
+        .max_h(250.0)
+        .scroll(ScrollSpec::default())
+        .gap(8.0);
+    let mut any = false;
+    if let Some(options) = &state.models {
+        for provider in &options.providers {
+            let matches: Vec<&String> = provider
+                .models
+                .iter()
+                .filter(|model| {
+                    query.is_empty()
+                        || model.to_lowercase().contains(&query)
+                        || provider.name.to_lowercase().contains(&query)
+                })
+                .collect();
+            if matches.is_empty() {
+                continue;
+            }
+            any = true;
+            let mut group = col().w_full().gap(2.0).child(label(
+                format!("{} ({})", provider.name, provider.slug),
+                10.5,
+                600.0,
+                MUTED,
+            ));
+            for model in matches {
+                group = group.child(model_row(state, provider, model));
+            }
+            list = list.child(group);
+        }
+    }
+    if any {
+        panel = panel.child(list);
+    } else if state.model_busy {
+        panel = panel.child(label("Loading models...", 12.0, 500.0, MUTED));
+    } else {
+        panel = panel.child(label("No matching models.", 12.0, 500.0, MUTED));
+    }
+    panel.child(row().w_full().justify_end().child(button(
+        "model-picker-close",
+        "Close",
+        false,
+        true,
+        State::close_model_picker,
+    )))
+}
+
+fn queued_rows(state: &State) -> Option<El> {
+    let session = state.selected.as_ref().map(|entry| entry.id.as_str());
+    let queue = state.queued_for(session);
+    if queue.is_empty() {
+        return None;
+    }
+    let mut list = col().key("queued-messages").w_full().gap(3.0);
+    for (index, text) in queue.iter().enumerate() {
+        if state.queue_edit_index == Some(index) {
+            let editor = text_input(&state.queue_edit_text, TextStyle::new(12.5, 450.0).lh(18.0))
+                .key("queue-edit")
+                .label("Edit queued message")
+                .grow(1.0)
+                .min_w(0.0)
+                .h(32.0)
+                .px(8.0)
+                .color(color(TEXT))
+                .on_edit(|s: &mut State| &mut s.queue_edit_text)
+                .on_submit(|s: &mut State, _| s.commit_queue_edit());
+            list = list.child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .gap(6.0)
+                    .padding(5.0)
+                    .radius(6.0)
+                    .fill(color(BASE))
+                    .border_sides([1.0; 4], color(RULE))
+                    .child(editor)
+                    .child(button(
+                        &format!("queue-save-{index}"),
+                        "Save",
+                        true,
+                        true,
+                        State::commit_queue_edit,
+                    ))
+                    .child(button(
+                        &format!("queue-cancel-{index}"),
+                        "Cancel",
+                        false,
+                        true,
+                        State::cancel_queue_edit,
+                    )),
+            );
+        } else {
+            let edit_index = index;
+            let remove_index = index;
+            list = list.child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .gap(6.0)
+                    .padding(6.0)
+                    .radius(6.0)
+                    .fill(color(BASE))
+                    .border_sides([1.0; 4], color(RULE))
+                    .child(
+                        label(text.as_str(), 12.0, 450.0, MUTED)
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .truncate(),
+                    )
+                    .child(button(
+                        &format!("queue-edit-{index}"),
+                        "Edit",
+                        false,
+                        true,
+                        move |s: &mut State| s.begin_edit_queued(edit_index),
+                    ))
+                    .child(button(
+                        &format!("queue-remove-{index}"),
+                        "Remove",
+                        false,
+                        true,
+                        move |s: &mut State| s.remove_queued(remove_index),
+                    )),
+            );
+        }
+    }
+    Some(list)
+}
+
 fn composer(state: &State) -> El {
     let mut footer = col()
         .key("composer-area")
@@ -1332,13 +1634,13 @@ fn composer(state: &State) -> El {
     }
     let mut editor = text_input(&state.composer, TextStyle::new(14.0, 450.0).lh(21.0))
         .key("composer")
-        .label("Message to Raven")
+        .label(crate::i18n::localize("Message to Raven".into()))
         .w_full()
         .min_h(51.0)
         .px(10.0)
         .py(7.0)
         .color(color(TEXT))
-        .placeholder("Message Raven", color(MUTED))
+        .placeholder(crate::i18n::localize("Message Raven".into()), color(MUTED))
         .reveal_caret_on_focus(true);
     if state.connection == Connection::Online {
         editor = editor
@@ -1353,25 +1655,27 @@ fn composer(state: &State) -> El {
     }
     let pending = state.attachments_pending();
     let note = if let Some(tool) = state.tools.values().next() {
-        format!("Running {tool}")
+        crate::i18n::tr("Running {tool}").replace("{tool}", tool)
     } else if state.opening {
-        "Opening session".into()
+        crate::i18n::localize("Opening session".into())
     } else if state.stopping {
-        "Stopping turn".into()
+        crate::i18n::localize("Stopping turn".into())
     } else if state.running {
-        "Turn in progress".into()
+        crate::i18n::localize("Turn in progress".into())
     } else if state.sending {
-        "Sending message".into()
+        crate::i18n::localize("Sending message".into())
     } else if pending == 1 {
-        "Uploading 1 attachment".into()
+        crate::i18n::localize("Uploading 1 attachment".into())
     } else if pending > 1 {
-        format!("Uploading {pending} attachments")
+        crate::i18n::tr("Uploading {pending} attachments")
+            .replace("{pending}", &pending.to_string())
     } else if state.attachments.len() == 1 {
-        "1 attachment staged".into()
+        crate::i18n::localize("1 attachment staged".into())
     } else if state.attachments.len() > 1 {
-        format!("{} attachments staged", state.attachments.len())
+        crate::i18n::tr("{count} attachments staged")
+            .replace("{count}", &state.attachments.len().to_string())
     } else {
-        "Return to send".into()
+        crate::i18n::localize("Return to send".into())
     };
     let primary = if state.running {
         row()
@@ -1382,6 +1686,13 @@ fn composer(state: &State) -> El {
                 false,
                 state.can_switch() && state.turn.is_some(),
                 State::stop,
+            ))
+            .child(button(
+                "queue",
+                "Queue",
+                false,
+                state.can_queue(),
+                State::queue_message,
             ))
             .child(button(
                 "inject",
@@ -1407,7 +1718,7 @@ fn composer(state: &State) -> El {
             list = list.child(
                 button(
                     &format!("slash-{}", &command[1..]),
-                    &format!("{command} - {help}"),
+                    &format!("{command} - {}", crate::i18n::tr(help)),
                     false,
                     true,
                     move |s: &mut State| s.run_slash(command),
@@ -1417,13 +1728,16 @@ fn composer(state: &State) -> El {
         }
         panel = panel.child(list);
     }
+    if state.model_picker_open {
+        panel = panel.child(model_picker(state));
+    }
     if state.templates_open {
         panel = panel.child(templates_panel(state));
     }
     if state.attach_open {
         let mut path_input = text_input(&state.attach_input, TextStyle::new(13.0, 450.0).lh(19.0))
             .key("attach-path")
-            .label("Attachment path")
+            .label(crate::i18n::localize("Attachment path".into()))
             .w_full()
             .h(34.0)
             .px(9.0)
@@ -1532,6 +1846,9 @@ fn composer(state: &State) -> El {
         }
         panel = panel.child(tray);
     }
+    if let Some(rows) = queued_rows(state) {
+        panel = panel.child(rows);
+    }
     panel = panel
         .child(
             col()
@@ -1574,6 +1891,13 @@ fn composer(state: &State) -> El {
                             state.templates_open,
                             true,
                             State::toggle_templates,
+                        ))
+                        .child(button(
+                            "model-chip",
+                            &model_chip_label(state),
+                            state.model_picker_open,
+                            true,
+                            State::toggle_model_picker,
                         ))
                         .child(label(note, 12.0, 500.0, MUTED).shrink().truncate()),
                 )
@@ -2853,7 +3177,7 @@ fn onboard_search_step(state: &State) -> El {
             TextStyle::new(13.0, 450.0).lh(19.0),
         )
         .key("onboard-search-key")
-        .label("Search API key")
+        .label(crate::i18n::localize("Search API key".into()))
         .secure()
         .w_full()
         .h(34.0)
@@ -3403,8 +3727,14 @@ fn desk_panes(state: &State) -> El {
     area
 }
 
-pub fn build(state: &State, _: &mut Cx<State>) -> El {
-    LIGHT.store(state.theme == Theme::Light, Ordering::Relaxed);
+pub fn build(state: &State, cx: &mut Cx<State>) -> El {
+    crate::i18n::set_language(&state.language);
+    let light = match state.theme {
+        Theme::Light => true,
+        Theme::Dark => false,
+        Theme::System => !cx.system_dark(),
+    };
+    LIGHT.store(light, Ordering::Relaxed);
     if state.export_open {
         return export_page(state);
     }
@@ -3706,7 +4036,7 @@ fn provider_row(state: &State, provider: &ProviderModels) -> El {
 fn provider_detail(state: &State, provider: &ProviderModels) -> El {
     let mut key = text_input(&state.provider_key, TextStyle::new(13.0, 450.0))
         .key("provider-key")
-        .label("API key")
+        .label(crate::i18n::localize("API key".into()))
         .w_full()
         .h(34.0)
         .px(9.0)
@@ -3715,7 +4045,7 @@ fn provider_detail(state: &State, provider: &ProviderModels) -> El {
         .on_edit(|s: &mut State| &mut s.provider_key);
     let mut base = text_input(&state.provider_base, TextStyle::new(13.0, 450.0))
         .key("provider-base")
-        .label("API base")
+        .label(crate::i18n::localize("API base".into()))
         .w_full()
         .h(34.0)
         .px(9.0)
@@ -3954,7 +4284,7 @@ fn general_page(state: &State) -> El {
                 .gap(3.0)
                 .child(label("Language", 14.0, 600.0, TEXT))
                 .child(label(
-                    "Changes Raven's reply language; the Rune interface stays English.",
+                    "Changes Raven's reply language and the interface language.",
                     12.0,
                     450.0,
                     MUTED,
@@ -3987,7 +4317,7 @@ fn general_page(state: &State) -> El {
                 .gap(3.0)
                 .child(label("Theme", 14.0, 600.0, TEXT))
                 .child(label(
-                    "The Rune client follows this choice; System is not offered yet.",
+                    "Follow the operating system appearance, or force Light or Dark.",
                     12.0,
                     450.0,
                     MUTED,
@@ -3996,6 +4326,13 @@ fn general_page(state: &State) -> El {
         .child(
             row()
                 .gap(8.0)
+                .child(button(
+                    "theme-system",
+                    "System",
+                    state.theme == Theme::System,
+                    true,
+                    State::use_system,
+                ))
                 .child(button(
                     "theme-dark",
                     "Dark",
@@ -5131,7 +5468,7 @@ fn browser_page(state: &State) -> El {
         .h(34.0)
         .px(9.0)
         .color(color(TEXT))
-        .placeholder("Enter a URL", color(MUTED))
+        .placeholder(crate::i18n::localize("Enter a URL".into()), color(MUTED))
         .on_edit(|s: &mut State| &mut s.browser_url)
         .on_submit(|s: &mut State, _| s.browser_open_url());
     if state.browser_busy {
@@ -5667,13 +6004,106 @@ fn about_page(state: &State) -> El {
             .w_full()
             .gap(10.0)
             .child(label(name, 13.0, 600.0, TEXT))
-            .child(label(value, 13.0, 450.0, MUTED))
+            .child(label(value, 13.0, 450.0, MUTED).wrap_anywhere())
     };
-    panel
+    panel = panel
         .child(line("Raven", raven.as_str()))
         .child(line("Server", server.as_str()))
-        .child(line("RPC schema", schema.as_str()))
-        .child(line("Repository", "https://github.com/EverMind-AI/Raven"))
+        .child(line("RPC schema", schema.as_str()));
+    let mut update = row()
+        .w_full()
+        .center_y()
+        .gap(10.0)
+        .child(label("Update", 13.0, 600.0, TEXT))
+        .child(
+            label(
+                if state.checking_update {
+                    "Checking for updates...".to_owned()
+                } else if let Some(latest) = &state.latest_version {
+                    format!("v{latest} is available")
+                } else {
+                    "No newer release found".to_owned()
+                },
+                13.0,
+                450.0,
+                if state.latest_version.is_some() {
+                    GOLD
+                } else {
+                    MUTED
+                },
+            )
+            .grow(1.0),
+        )
+        .child(button(
+            "about-check-update",
+            "Check for updates",
+            false,
+            !state.checking_update,
+            State::check_update,
+        ));
+    if let Some(latest) = &state.latest_version {
+        update = update.child(button(
+            "about-upgrade",
+            &format!("Upgrade to v{latest}"),
+            true,
+            !state.upgrade_busy,
+            State::ask_upgrade,
+        ));
+    }
+    panel = panel.child(update);
+    if state.confirm_upgrade {
+        panel = panel.child(
+            col()
+                .key("about-upgrade-confirm")
+                .w_full()
+                .padding(12.0)
+                .gap(8.0)
+                .radius(9.0)
+                .fill(color(WASH))
+                .border_sides([1.0; 4], color("#71542b"))
+                .child(label("Upgrade Raven now?", 13.0, 650.0, GOLD))
+                .child(
+                    label(
+                        "The serving process restarts after the new version is installed.",
+                        12.5,
+                        500.0,
+                        TEXT,
+                    )
+                    .wrap_anywhere(),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .justify_end()
+                        .gap(8.0)
+                        .child(button(
+                            "about-upgrade-cancel",
+                            "Cancel",
+                            false,
+                            true,
+                            State::cancel_upgrade,
+                        ))
+                        .child(button(
+                            "about-upgrade-confirm-go",
+                            "Upgrade",
+                            true,
+                            !state.upgrade_busy,
+                            State::confirm_upgrade_request,
+                        )),
+                ),
+        );
+    }
+    if let Some(status) = &state.upgrade_status {
+        panel = panel.child(label(status.as_str(), 12.5, 500.0, MUTED).wrap_anywhere());
+    }
+    panel = panel.child(row().w_full().h(1.0).fill(color(RULE)));
+    if let Some(config) = &state.about_config_path {
+        panel = panel.child(line("Config", config.as_str()));
+    }
+    if let Some(workspace) = &state.about_workspace {
+        panel = panel.child(line("Storage", workspace.as_str()));
+    }
+    panel.child(line("Repository", "https://github.com/EverMind-AI/Raven"))
 }
 
 fn skill_row(state: &State, skill: &SkillInfo) -> El {
