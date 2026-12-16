@@ -2,6 +2,8 @@
  * the copies already on this machine are read off the page's own lists, and
  * how a name clash at the install target is told from an upgrade.
  */
+import { hostPlatform } from '../../lib/platform'
+
 import type { HubItem, HubScope, ProjectSkillRow, SkillRow } from './types'
 
 export type HubSort = 'rank' | 'score' | 'installs'
@@ -38,6 +40,9 @@ export const skillDirName = (path: string): string => {
 
 const HUB_NAME_CHAR = /[\p{L}\p{N}_.-]/u
 const normalizePath = (path: string): string => path.replace(/\\/g, '/').replace(/\/+$/, '')
+/* NTFS resolves names case-insensitively; POSIX hosts stay exact. */
+const foldName = (value: string): string => (hostPlatform() === 'windows' ? value.toLowerCase() : value)
+const sameName = (a: string, b: string): boolean => foldName(a) === foldName(b)
 
 /* Mirror the server's install-directory sanitiser so a hand-written copy at the
    target directory is recognised as a conflict. */
@@ -51,8 +56,11 @@ const projectSkillRoot = (projectDir: string | null | undefined): string => {
   return dir ? `${normalizePath(dir)}/.agents/skills` : ''
 }
 
-const inProjectSkillRoot = (path: string, root: string): boolean =>
-  Boolean(root) && normalizePath(path).startsWith(`${root}/`)
+const inProjectSkillRoot = (path: string, root: string): boolean => {
+  if (!root) return false
+  const dir = foldName(normalizePath(root))
+  return foldName(normalizePath(path)).startsWith(`${dir}/`)
+}
 
 export const fmtCount = (n: number): string => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n))
 
@@ -96,11 +104,12 @@ export function hubCopies(
     global: item.installed,
     project: Boolean(owned),
     projectName: owned ? skillDirName(owned.path) : '',
-    projectConflict: !owned && local.some((row) => skillDirName(row.path) === target),
+    projectConflict: !owned && local.some((row) => sameName(skillDirName(row.path), target)),
   }
 }
 
-export const globalSkillNames = (rows: readonly SkillRow[]): Set<string> => new Set(rows.map((r) => r.name))
+export const globalSkillNames = (rows: readonly SkillRow[]): Set<string> =>
+  new Set(rows.map((r) => foldName(r.name)))
 
 /* Whether installing into `scope` meets a directory this entry does not own.
    A global copy the hub itself flagged is an upgrade, not a clash; any other
@@ -111,6 +120,6 @@ export function hubConflict(
   copies: HubCopies,
   globalNames: ReadonlySet<string>,
 ): boolean {
-  if (scope === 'global') return !copies.global && globalNames.has(item.name)
+  if (scope === 'global') return !copies.global && globalNames.has(foldName(item.name))
   return copies.projectConflict
 }

@@ -1257,11 +1257,20 @@ async def test_stats_counts_each_used_skill_once(workspace):
 # ---------------------------------------------------------------------------
 
 
+def _symlink_to(link: Path, target: Path) -> None:
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Windows symlink creation requires an unavailable privilege")
+        raise
+
+
 @pytest.mark.asyncio
 async def test_a_project_install_refuses_a_linked_agents_directory(workspace, project, monkeypatch, tmp_path):
     outside = tmp_path / "outside"
     outside.mkdir()
-    (project / ".agents").symlink_to(outside, target_is_directory=True)
+    _symlink_to(project / ".agents", outside)
     _stub_hub(monkeypatch, zip_bytes=_zip({"demo-skill/SKILL.md": "# demo"}))
 
     with pytest.raises(ConfigValidationError):
@@ -1275,7 +1284,7 @@ async def test_a_project_install_refuses_a_linked_skills_directory(workspace, pr
     outside = tmp_path / "outside"
     outside.mkdir()
     (project / ".agents").mkdir()
-    (project / ".agents" / "skills").symlink_to(outside, target_is_directory=True)
+    _symlink_to(project / ".agents" / "skills", outside)
     _stub_hub(monkeypatch, zip_bytes=_zip({"demo-skill/SKILL.md": "# demo"}))
 
     with pytest.raises(ConfigValidationError):
@@ -1291,7 +1300,7 @@ async def test_a_project_removal_refuses_a_linked_skills_directory(workspace, pr
     (outside / "demo-skill" / hub.MARKER).write_text("{}")
     (outside / "demo-skill" / "SKILL.md").write_text("# theirs")
     (project / ".agents").mkdir()
-    (project / ".agents" / "skills").symlink_to(outside, target_is_directory=True)
+    _symlink_to(project / ".agents" / "skills", outside)
 
     with pytest.raises(ConfigValidationError):
         await skillhub.skillhub_remove({"name": "demo-skill", "scope": "project", "project_dir": str(project)})
@@ -1307,7 +1316,7 @@ async def test_a_project_removal_refuses_a_linked_skill_directory(workspace, pro
     (outside / "SKILL.md").write_text("# theirs")
     pool = project / ".agents" / "skills"
     pool.mkdir(parents=True)
-    (pool / "demo-skill").symlink_to(outside, target_is_directory=True)
+    _symlink_to(pool / "demo-skill", outside)
 
     with pytest.raises(ConfigValidationError):
         await skillhub.skillhub_remove({"name": "demo-skill", "scope": "project", "project_dir": str(project)})
