@@ -29,6 +29,7 @@ pub enum DeskPaneKind {
     File,
     Change,
     Task,
+    Agent,
 }
 
 #[derive(Clone)]
@@ -482,6 +483,36 @@ pub fn browser_stage_point(x: f32, y: f32, w: f32, h: f32) -> Option<(f32, f32)>
     let px = ((x - left) / scale).clamp(0.0, BROWSER_STAGE_WIDTH - 0.01);
     let py = ((y - top) / scale).clamp(0.0, BROWSER_STAGE_HEIGHT - 0.01);
     Some((px, py))
+}
+
+fn agent_context_body(context: &SubagentContext) -> String {
+    let mut lines = Vec::new();
+    let agent = if context.agent.is_empty() {
+        "raven"
+    } else {
+        context.agent.as_str()
+    };
+    lines.push(format!("{} / {}", context.status, agent));
+    if let Some(tokens) = context.tokens {
+        lines.push(format!(
+            "{} tokens ({} in / {} out)",
+            tokens,
+            context.tokens_in.unwrap_or(0),
+            context.tokens_out.unwrap_or(0)
+        ));
+    }
+    if !context.tool_calls.is_empty() {
+        lines.push(format!("Tools: {}", context.tool_calls.join(", ")));
+    }
+    for message in &context.messages {
+        let role = if message.role.is_empty() {
+            "message"
+        } else {
+            message.role.as_str()
+        };
+        lines.push(format!("\n{role}:\n{}", message.text));
+    }
+    lines.join("\n")
 }
 
 pub const ATTACHMENT_NOTE: &str = "[attachments, saved in the workspace]";
@@ -3426,6 +3457,44 @@ impl State {
         self.subagent_busy = self.dispatch(Action::InterruptSubagent { id });
     }
 
+    pub fn open_subagent_in_desk(&mut self) {
+        let Some(context) = self.subagent_context.clone() else {
+            return;
+        };
+        self.subagents_open = false;
+        self.desk_open = true;
+        self.desk_solo = None;
+        self.desk_tab = "tasks".into();
+        if self
+            .desk_panes
+            .iter()
+            .any(|pane| pane.kind == DeskPaneKind::Agent && pane.path == context.id)
+        {
+            return;
+        }
+        let title = if context.label.trim().is_empty() {
+            context.id.clone()
+        } else {
+            context.label.clone()
+        };
+        let id = self.desk_next_id;
+        self.desk_next_id += 1;
+        self.desk_push(DeskPane {
+            id,
+            kind: DeskPaneKind::Agent,
+            title,
+            path: context.id.clone(),
+            body: agent_context_body(&context),
+            loading: false,
+            added: 0,
+            deleted: 0,
+            x: 0.0,
+            y: 0.0,
+            w: 624.0,
+            h: 330.0,
+        });
+    }
+
     pub fn open_extagents(&mut self) {
         self.extagents_open = true;
         self.browser_open = false;
@@ -5718,7 +5787,22 @@ impl State {
                 self.subagent_busy = false;
             }
             Update::SubagentContext(context) => {
-                self.subagent_context = Some(*context);
+                let context = *context;
+                let title = if context.label.trim().is_empty() {
+                    context.id.clone()
+                } else {
+                    context.label.clone()
+                };
+                let body = agent_context_body(&context);
+                if let Some(pane) = self
+                    .desk_panes
+                    .iter_mut()
+                    .find(|pane| pane.kind == DeskPaneKind::Agent && pane.path == context.id)
+                {
+                    pane.title = title;
+                    pane.body = body;
+                }
+                self.subagent_context = Some(context);
                 self.subagent_context_busy = false;
                 self.subagent_busy = false;
             }
@@ -7261,6 +7345,35 @@ mod parity_tests {
         assert!(is_raster_image_path(std::path::Path::new("/tmp/shot.PNG")));
         assert!(is_raster_image_path(std::path::Path::new("photo.webp")));
         assert!(!is_raster_image_path(std::path::Path::new("/tmp/notes.md")));
+    }
+
+    #[test]
+    fn desk_agent_pane_opens_once_from_a_subagent_context() {
+        let mut state = online_state();
+        state.subagents_open = true;
+        state.subagent_context = Some(
+            serde_json::from_value(serde_json::json!({
+                "id": "agent-1",
+                "label": "Review helper",
+                "status": "run",
+                "agent": "hermes",
+                "tokens": 120,
+                "tool_calls": ["read_file"],
+                "messages": [{"role": "user", "text": "check the diff"}]
+            }))
+            .unwrap(),
+        );
+        state.open_subagent_in_desk();
+        assert!(!state.subagents_open);
+        assert!(state.desk_open);
+        assert_eq!(state.desk_panes.len(), 1);
+        let pane = &state.desk_panes[0];
+        assert!(pane.kind == DeskPaneKind::Agent);
+        assert_eq!(pane.title, "Review helper");
+        assert!(pane.body.contains("run / hermes"));
+        assert!(pane.body.contains("check the diff"));
+        state.open_subagent_in_desk();
+        assert_eq!(state.desk_panes.len(), 1);
     }
 
     #[test]
