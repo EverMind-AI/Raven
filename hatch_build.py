@@ -42,6 +42,11 @@ from hatchling.builders.hooks.plugin.interface import BuildHookInterface
 
 PRODUCTS_ROOT = "agents"
 
+# The Rune web bundle built by ``desktop/rune/web.sh``. Its directory is what
+# ``desktop/rune/README.md`` documents as the browser build output, and the
+# wheel still installs it at ``raven/ui/dist`` where ``resolve_ui_dist`` looks.
+RUNE_WEB_DIST = Path("desktop/rune") / "target" / "web"
+
 # RAVEN_WHEEL_SLIM=1 builds the headless cloud wheel: no agent products and
 # no prebuilt UI bundles. The economics that once made this dramatic are gone
 # with the vendored forks (the old full wheel was ~106 MiB, ~94% of it fork
@@ -109,20 +114,36 @@ class CustomBuildHook(BuildHookInterface):
         # The same conditional treatment for the served page. `raven serve` looks
         # for the packaged copy first (resolve_ui_dist), so without this a wheel
         # answers `/` with the placeholder even though the source tree has a page.
-        # The source tree is `ui-web/`; the path INSIDE the wheel stays
-        # `raven/ui/dist`. Two different names on purpose: the first is this
-        # repository's business, the second is the installed layout, which
-        # `_install_guard` reads out of the RECORD and which anything packaging
-        # or copying an installed raven may name. Renaming the source directory
-        # is not a reason to move a path that leaves this repository.
+        # The Rune bundle is the primary page; the legacy React build stays a
+        # fallback for checkouts that only ran `make build-ui`. Both map to the
+        # installed layout `raven/ui/dist`, which `_install_guard` reads out of
+        # the RECORD and which anything packaging or copying an installed raven
+        # may name.
+        rune_dist = Path(self.root) / RUNE_WEB_DIST
+        if (
+            (rune_dist / "index.html").is_file()
+            and (rune_dist / "app.js").is_file()
+            and (rune_dist / "app_bg.wasm").is_file()
+        ):
+            build_data.setdefault("force_include", {})[str(rune_dist)] = "raven/ui/dist"
+            return
+
+        if (rune_dist / "index.html").is_file():
+            self.app.display_warning(
+                "desktop/rune/target/web has index.html but is missing app.js or "
+                "app_bg.wasm — ignoring the incomplete Rune bundle. Rebuild with "
+                "`cd desktop/rune && sh web.sh --out target/web`."
+            )
+
         ui_dist = Path(self.root) / "ui-web" / "dist"
         if ui_dist.is_dir() and (ui_dist / "index.html").is_file():
             build_data.setdefault("force_include", {})[str(ui_dist)] = "raven/ui/dist"
         else:
             self.app.display_warning(
-                "ui-web/dist/index.html not found — building WITHOUT the bundled page. "
-                "`raven serve` from this wheel will answer / with the placeholder; "
-                "run `python ui-web/build.py` before building a release wheel."
+                "desktop/rune/target/web or ui-web/dist/index.html not found — building "
+                "WITHOUT the bundled page. `raven serve` from this wheel will answer / "
+                "with the placeholder; run `cd desktop/rune && sh web.sh --out target/web` "
+                "or `python ui-web/build.py` before building a release wheel."
             )
 
     def _include_agent_products(self, build_data: dict, version: str) -> None:

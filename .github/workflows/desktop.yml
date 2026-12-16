@@ -55,3 +55,29 @@ jobs:
           /usr/bin/vtool -show-build "$RUNNER_TEMP/raven-desktop" |
             grep -F "minos 12.0"
           RAVEN_DESKTOP_SELFTEST=1 "$RUNNER_TEMP/raven-desktop"
+
+  rune:
+    name: Rune web bundle
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust and wasm-bindgen
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal --component rustfmt --target wasm32-unknown-unknown
+          rustup default 1.99.1
+          cargo install wasm-bindgen-cli --version 0.2.130 --locked
+
+      - name: Check formatting
+        working-directory: desktop/rune
+        run: cargo fmt --check
+
+      - name: Build Rune web bundle
+        working-directory: desktop/rune
+        run: |
+          cargo fetch --locked
+          sh web.sh --dev --out target/web
+          test -f target/web/index.html
+          test -f target/web/app.js
+          test -f target/web/app_bg.wasm
