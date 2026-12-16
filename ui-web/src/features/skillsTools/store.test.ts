@@ -2,12 +2,13 @@
 /* State and lifecycle tests for the Skills & Tools domain store. */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { hostPlatform, hostPlatformSet } from '../../lib/platform'
 import * as detail from '../../state/detail'
 import * as page from '../../state/page'
 import { PAGES } from '../../state/pages'
 import { resetSources, setSources } from '../../state/sources'
 import { pkgList, snap } from '../../test/settingsHarness'
-import { hubConflict, hubCopies } from './hub'
+import { globalSkillNames, hubConflict, hubCopies } from './hub'
 import * as store from './store'
 
 import type {
@@ -17,6 +18,7 @@ import type {
   ProjectSkillRow,
   ProjectSkillsInfo,
   SettingsSnapshot,
+  SkillRow,
   SkillsToolsSource,
 } from './types'
 
@@ -63,6 +65,26 @@ const projectRow = (over: Partial<ProjectSkillRow> = {}): ProjectSkillRow => ({
   blocked: false,
   ...over,
 })
+
+const skillRow = (name: string): SkillRow => ({
+  name,
+  description: 'A global skill',
+  source: 'workspace',
+  always: false,
+  hub: false,
+  hub_id: '',
+  blocked: false,
+})
+
+const withHostPlatform = (platform: string, run: () => void): void => {
+  const prior = hostPlatform()
+  hostPlatformSet(platform)
+  try {
+    run()
+  } finally {
+    hostPlatformSet(prior)
+  }
+}
 
 const sourceOf = (over: Partial<SkillsToolsSource> = {}): SkillsToolsSource => ({
   load: async () => snap(),
@@ -466,6 +488,72 @@ describe('the Skillhub shelf', () => {
       project: true,
       projectName: 'MySkill',
       projectConflict: false,
+    })
+  })
+
+  it('treats differently cased project paths and skill directories as the same target on Windows', () => {
+    withHostPlatform('windows', () => {
+      const item = hubRow('sh-demo', { name: 'demo-skill' })
+      const owned = projectRow({
+        name: 'Demo-Skill',
+        hub_id: 'sh-demo',
+        path: 'C:\\repo\\.agents\\skills\\Demo-Skill\\SKILL.md',
+      })
+      const handmade = projectRow({
+        name: 'Demo-Skill',
+        hub: false,
+        hub_id: '',
+        path: 'c:\\repo\\.agents\\skills\\Demo-Skill\\SKILL.md',
+      })
+
+      expect(hubCopies(item, [owned], 'c:\\repo')).toEqual({
+        global: false,
+        project: true,
+        projectName: 'Demo-Skill',
+        projectConflict: false,
+      })
+      const clash = hubCopies(item, [handmade], 'c:\\repo')
+      expect(clash).toEqual({
+        global: false,
+        project: false,
+        projectName: '',
+        projectConflict: true,
+      })
+      expect(hubConflict(item, 'project', clash, new Set())).toBe(true)
+      const names = globalSkillNames([skillRow('Demo-Skill')])
+      expect(hubConflict(item, 'global', hubCopies(item, [], 'c:\\repo'), names)).toBe(true)
+    })
+  })
+
+  it('keeps differently cased project paths and skill directories distinct on POSIX hosts', () => {
+    withHostPlatform('linux', () => {
+      const item = hubRow('sh-demo', { name: 'demo-skill' })
+      const owned = projectRow({
+        name: 'Demo-Skill',
+        hub_id: 'sh-demo',
+        path: 'C:\\repo\\.agents\\skills\\Demo-Skill\\SKILL.md',
+      })
+      const handmade = projectRow({
+        name: 'Demo-Skill',
+        hub: false,
+        hub_id: '',
+        path: 'c:\\repo\\.agents\\skills\\Demo-Skill\\SKILL.md',
+      })
+
+      expect(hubCopies(item, [owned], 'c:\\repo')).toEqual({
+        global: false,
+        project: false,
+        projectName: '',
+        projectConflict: false,
+      })
+      expect(hubCopies(item, [handmade], 'c:\\repo')).toEqual({
+        global: false,
+        project: false,
+        projectName: '',
+        projectConflict: false,
+      })
+      const names = globalSkillNames([skillRow('Demo-Skill')])
+      expect(hubConflict(item, 'global', hubCopies(item, [], 'c:\\repo'), names)).toBe(false)
     })
   })
 
