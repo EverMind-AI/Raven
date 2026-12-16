@@ -14,10 +14,11 @@ use crate::protocol::{
     FsUpload, ImportRun, ImportScan, ImportStatus, ImportStop, InputHistoryList, KnowledgeBases,
     KnowledgeDocuments, KnowledgeSearch, KnowledgeStatus, MemoryList, MemoryStats, ModelCheckKey,
     ModelDisconnect, ModelOptions, ModelSaveKey, Push, Sent, Session, SessionCleared,
-    SessionCompressed, SessionDelete, SessionExport, SessionList, SessionOpen, SessionSearch,
-    SessionTitle, SettingsSet, SettingsUsage, SetupStatus, SkillList, SubagentContext,
-    SubagentList, Subscription, SystemVersion, TaskBoards, TaskList, TrajectoryDetail,
-    TrajectoryExportJob, TrajectoryExportStatus, TrajectoryList, TrajectoryState, TrajectoryTurns,
+    SessionCompressed, SessionDelete, SessionEffortReply, SessionExport, SessionList,
+    SessionModeReply, SessionOpen, SessionSearch, SessionTitle, SettingsGet, SettingsSet,
+    SettingsUsage, SetupStatus, SkillList, SubagentContext, SubagentList, Subscription,
+    SystemUpgrade, SystemVersion, TaskBoards, TaskList, TrajectoryDetail, TrajectoryExportJob,
+    TrajectoryExportStatus, TrajectoryList, TrajectoryState, TrajectoryTurns,
 };
 
 #[derive(Debug)]
@@ -495,6 +496,54 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
         };
         let options: ModelOptions = self.rpc.call("model.options", params).await?;
         (self.notify)(Update::Models(options));
+        Ok(())
+    }
+
+    async fn load_session_options(&mut self) -> Result<()> {
+        let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {
+            (self.notify)(Update::Tier {
+                mode: None,
+                options: Vec::new(),
+            });
+            (self.notify)(Update::Effort {
+                effort: None,
+                default_effort: None,
+                options: Vec::new(),
+            });
+            return Ok(());
+        };
+        match self
+            .rpc
+            .call::<SessionModeReply>("session.set_mode", json!({"session_key": session.clone()}))
+            .await
+        {
+            Ok(reply) => (self.notify)(Update::Tier {
+                mode: reply.mode,
+                options: reply.available_modes,
+            }),
+            Err(Failure::Rejected { .. }) => (self.notify)(Update::Tier {
+                mode: None,
+                options: Vec::new(),
+            }),
+            Err(error) => return Err(error),
+        }
+        match self
+            .rpc
+            .call::<SessionEffortReply>("session.set_effort", json!({"session_key": session}))
+            .await
+        {
+            Ok(reply) => (self.notify)(Update::Effort {
+                effort: reply.effort,
+                default_effort: reply.default_effort,
+                options: reply.options,
+            }),
+            Err(Failure::Rejected { .. }) => (self.notify)(Update::Effort {
+                effort: None,
+                default_effort: None,
+                options: Vec::new(),
+            }),
+            Err(error) => return Err(error),
+        }
         Ok(())
     }
 
@@ -989,6 +1038,19 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 }
                 (self.notify)(Update::OnboardDone);
             }
+            Action::LoadArtifacts { seed } => {
+                let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {
+                    return Ok(());
+                };
+                let reply: DeliverablesList = self
+                    .rpc
+                    .call("deliverables.list", json!({"session_key": session}))
+                    .await?;
+                (self.notify)(Update::Artifacts {
+                    files: reply.files,
+                    emit: !seed,
+                });
+            }
             Action::LoadDesk => {
                 let session = self
                     .current
@@ -1171,6 +1233,61 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     server: reply.server_version,
                     schema: reply.schema_version,
                 });
+                (self.notify)(Update::UpdateInfo {
+                    latest_version: reply
+                        .latest_version
+                        .filter(|_| reply.update_available.unwrap_or(false)),
+                });
+            }
+            Action::LoadSettingsInfo => {
+                let reply: SettingsGet = self.rpc.call("settings.get", json!({})).await?;
+                let stated = reply
+                    .settings
+                    .get("agents")
+                    .and_then(|value| value.get("defaults"))
+                    .and_then(|value| value.get("workspace"))
+                    .and_then(|value| value.as_str())
+                    .filter(|value| !value.trim().is_empty())
+                    .map(str::to_owned);
+                let workspace = stated.unwrap_or_else(|| {
+                    let dir = reply
+                        .config_path
+                        .rsplit_once(['/', '\\'])
+                        .map(|(dir, _)| dir)
+                        .unwrap_or("");
+                    if dir.is_empty() {
+                        "~/.raven/workspace".into()
+                    } else {
+                        format!("{dir}/workspace")
+                    }
+                });
+                (self.notify)(Update::AboutSettings {
+                    config_path: reply.config_path,
+                    workspace,
+                });
+            }
+            Action::CheckUpdate => {
+                let reply: SystemVersion = self
+                    .rpc
+                    .call("system.version", json!({"check": true}))
+                    .await?;
+                (self.notify)(Update::Version {
+                    raven: reply.raven_version,
+                    server: reply.server_version,
+                    schema: reply.schema_version,
+                });
+                (self.notify)(Update::UpdateInfo {
+                    latest_version: reply
+                        .latest_version
+                        .filter(|_| reply.update_available.unwrap_or(false)),
+                });
+            }
+            Action::Upgrade => {
+                let reply: SystemUpgrade = self.rpc.call("system.upgrade", json!({})).await?;
+                (self.notify)(Update::UpgradeInfo(format!(
+                    "Upgrade started: v{} -> v{} ({}).",
+                    reply.from_version, reply.to_version, reply.status
+                )));
             }
             Action::LoadSkills => self.load_skills().await?,
             Action::PinSkill { name, pinned } => {
@@ -1382,6 +1499,53 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 (self.notify)(Update::TrajectoryDetail(Box::new(detail)));
             }
             Action::LoadModels => self.load_models().await?,
+            Action::LoadSessionOptions => self.load_session_options().await?,
+            Action::SetTier { mode } => {
+                let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {
+                    return Ok(());
+                };
+                match self
+                    .rpc
+                    .call::<SessionModeReply>(
+                        "session.set_mode",
+                        json!({"session_key": session, "mode": mode}),
+                    )
+                    .await
+                {
+                    Ok(reply) => (self.notify)(Update::Tier {
+                        mode: reply.mode,
+                        options: reply.available_modes,
+                    }),
+                    Err(Failure::Rejected { .. }) => (self.notify)(Update::Failed(
+                        "The gateway refused this mode switch.".into(),
+                    )),
+                    Err(error) => return Err(error),
+                }
+            }
+            Action::SetEffort { effort } => {
+                let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {
+                    return Ok(());
+                };
+                let params = match effort {
+                    Some(effort) => json!({"session_key": session, "effort": effort}),
+                    None => json!({"session_key": session, "clear": true}),
+                };
+                match self
+                    .rpc
+                    .call::<SessionEffortReply>("session.set_effort", params)
+                    .await
+                {
+                    Ok(reply) => (self.notify)(Update::Effort {
+                        effort: reply.effort,
+                        default_effort: reply.default_effort,
+                        options: reply.options,
+                    }),
+                    Err(Failure::Rejected { .. }) => (self.notify)(Update::Failed(
+                        "The gateway refused this effort setting.".into(),
+                    )),
+                    Err(error) => return Err(error),
+                }
+            }
             Action::ChooseModel { model, provider } => {
                 let current = self.current.as_ref().map(|session| session.id.clone());
                 let params = match current {

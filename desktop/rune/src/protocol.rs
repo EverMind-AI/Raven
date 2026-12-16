@@ -126,6 +126,34 @@ pub struct ModelOptions {
     pub providers: Vec<ProviderModels>,
 }
 
+#[derive(Clone, Default, Deserialize)]
+pub struct SessionModeOption {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+pub struct SessionModeReply {
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default, rename = "availableModes", alias = "available_modes")]
+    pub available_modes: Vec<SessionModeOption>,
+}
+
+#[derive(Default, Deserialize)]
+pub struct SessionEffortReply {
+    #[serde(default)]
+    pub effort: Option<String>,
+    #[serde(default, rename = "default")]
+    pub default_effort: Option<String>,
+    #[serde(default)]
+    pub options: Vec<String>,
+}
+
 #[derive(Clone, Deserialize)]
 pub struct DeckTemplateRow {
     pub name: String,
@@ -1350,6 +1378,30 @@ pub struct SystemVersion {
     pub server_version: String,
     #[serde(default)]
     pub schema_version: String,
+    #[serde(default)]
+    pub update_available: Option<bool>,
+    #[serde(default)]
+    pub latest_version: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct SettingsGet {
+    #[serde(default)]
+    pub config_path: String,
+    #[serde(default)]
+    pub settings: Map<String, Value>,
+}
+
+#[derive(Deserialize)]
+pub struct SystemUpgrade {
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub from_version: String,
+    #[serde(default)]
+    pub to_version: String,
+    #[serde(default)]
+    pub relaunch: bool,
 }
 
 #[derive(Clone, Deserialize)]
@@ -2148,5 +2200,37 @@ mod task_tests {
         }))
         .expect("dag.run_replanned parses");
         assert!(matches!(replanned, TurnEvent::DagRunReplanned { .. }));
+    }
+}
+
+#[cfg(test)]
+mod session_option_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_session_mode_and_effort_replies() {
+        let mode: SessionModeReply = serde_json::from_value(json!({
+            "mode": "high",
+            "availableModes": [
+                {"id": "medium", "name": "Standard"},
+                {"id": "high", "description": "sub-agents run at high"}
+            ]
+        }))
+        .expect("mode reply parses");
+        assert_eq!(mode.mode.as_deref(), Some("high"));
+        assert_eq!(mode.available_modes.len(), 2);
+        assert_eq!(mode.available_modes[0].name.as_deref(), Some("Standard"));
+
+        let effort: SessionEffortReply = serde_json::from_value(json!({
+            "session_key": "tui:one",
+            "effort": "high",
+            "default": "medium",
+            "options": ["low", "medium", "high"]
+        }))
+        .expect("effort reply parses");
+        assert_eq!(effort.effort.as_deref(), Some("high"));
+        assert_eq!(effort.default_effort.as_deref(), Some("medium"));
+        assert_eq!(effort.options, ["low", "medium", "high"]);
     }
 }
