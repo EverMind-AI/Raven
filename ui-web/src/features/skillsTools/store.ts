@@ -768,6 +768,22 @@ function patchHubItem(id: string, patch: Partial<HubItem>): void {
   })
 }
 
+/* One directory name can belong to another hub entry: installing over it moves
+   the directory here and removing it takes it off disk, so every other row
+   that named the same directory must stop reading as installed. */
+function clearHubInstalled(name: string, exceptId = ''): void {
+  if (!name) return
+  const cur = get()
+  const matches = (i: { id: string; name: string; installed_name: string }): boolean =>
+    i.id !== exceptId && (i.installed_name === name || i.name === name)
+  set({
+    hubItems: cur.hubItems.map((i) => (matches(i) ? { ...i, installed: false, installed_name: '' } : i)),
+    hubDetail: cur.hubDetail && matches(cur.hubDetail)
+      ? { ...cur.hubDetail, installed: false, installed_name: '' }
+      : cur.hubDetail,
+  })
+}
+
 export async function installHubSkill(enable = true): Promise<boolean> {
   const cur = get()
   const item = cur.hubItems.find((i) => i.id === cur.hubInstallId)
@@ -784,7 +800,10 @@ export async function installHubSkill(enable = true): Promise<boolean> {
       ...(cur.hubOverwrite ? { overwrite: true } : {}),
     })
     set({ hubInstallId: '', hubOverwrite: false })
-    if (cur.hubScope === 'global') patchHubItem(item.id, { installed: true, installed_name: out.name })
+    if (cur.hubScope === 'global') {
+      clearHubInstalled(out.name, item.id)
+      patchHubItem(item.id, { installed: true, installed_name: out.name })
+    }
     /* "Enable after install" is the operator blocklist: off leaves the skill
        on disk and out of reach until the switch on its card is thrown. */
     if (!enable) await source().blockSkill(out.name, true)
@@ -808,8 +827,10 @@ export async function removeHubSkill(item: HubItem, copies: { global: boolean; p
   set({ busy: [...get().busy, key], err: '' })
   try {
     if (copies.global) {
-      await source().hubRemove({ name: item.installed_name || item.name, scope: 'global' })
+      const removed = item.installed_name || item.name
+      await source().hubRemove({ name: removed, scope: 'global' })
       patchHubItem(item.id, { installed: false, installed_name: '' })
+      clearHubInstalled(removed, item.id)
       gone.push(t('gui.skillsTools.hub.scope_global'))
     }
     if (copies.project && cur.projectDir) {

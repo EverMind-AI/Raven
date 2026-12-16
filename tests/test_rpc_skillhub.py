@@ -1274,3 +1274,24 @@ async def test_a_global_removal_refuses_while_an_install_holds_the_lock(workspac
         await skillhub.skillhub_remove({"name": "demo-skill"})
 
     assert (workspace / "demo-skill" / "SKILL.md").is_file()
+
+
+@pytest.mark.asyncio
+async def test_a_bundle_removal_refuses_while_the_bundle_install_lock_is_held(workspace):
+    bundle, _skill = _stamped_bundle(workspace, "acme_tool", "tool")
+    lock = bundle.parent.resolve() / f".{bundle.name}.lock"
+    lock.mkdir()
+
+    with pytest.raises(ConfigValidationError):
+        await skillhub.skillhub_remove({"name": "tool"})
+
+    assert (bundle / "tool" / "SKILL.md").is_file()
+    assert lock.is_dir()
+
+    lock.rmdir()
+    assert (await skillhub.skillhub_remove({"name": "tool"})) == {
+        "removed": True,
+        "scope": "global",
+        "name": "tool",
+    }
+    assert not bundle.exists()

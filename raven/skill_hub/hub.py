@@ -32,6 +32,7 @@ from raven.config.raven import SKILL_HUB_ENDPOINT
 from raven.skill_hub import usage
 from raven.skill_hub.audit import INSTALL_META, write_install_meta
 from raven.skill_hub.client import ALLOWED_SUFFIXES, MAX_ZIP_ENTRY_BYTES, MAX_ZIP_TOTAL_BYTES
+from raven.skill_hub.locking import InstallLockError, install_lock
 
 
 class SkillHubError(Exception):
@@ -428,68 +429,14 @@ def _marker_owner(marker: Path) -> str:
         return ""
 
 
-def _take_lock(lock: Path) -> bool:
-    """Claim the lock directory, or report that somebody else holds it."""
-    try:
-        os.mkdir(lock)
-        return True
-    except FileExistsError:
-        return False
-
-
 @contextmanager
 def _install_lock(root: Path, name: str):
-    """Serialise installs of one skill name across processes.
-
-    Checking the target and swapping it are two steps, and between them another
-    install can move the directory away -- after which the second install's
-    "nothing here" reading is wrong and the first one's rollback deletes the
-    only remaining copy. ``mkdir`` is the atomic primitive available on every
-    filesystem raven runs on.
-    """
-    root.mkdir(parents=True, exist_ok=True)
-    lock = root / f".{name}.lock"
-    if not _take_lock(lock):
-        try:
-            age = time.time() - lock.stat().st_mtime
-        except OSError:
-            # The holder released it between the two attempts, so there is nothing
-            # to be blocked by -- reporting "already running" about an install that
-            # has finished would be a lie the caller cannot act on.
-            age = _LOCK_STALE_S + 1
-        if age < _LOCK_STALE_S and not _take_lock(lock):
-            raise SkillHubRequestError(
-                f"an install of {name} is already running; try again in a moment",
-                data={"name": name},
-            )
-        if age >= _LOCK_STALE_S:
-            # Older than any install could legitimately take, so the holder died
-            # mid-swap (a crash between the two renames leaves exactly this).
-            #
-            # The takeover has to be one atomic step. Removing the directory and
-            # then creating it lets every process that saw the same stale lock
-            # proceed together -- which is the interleaving the lock exists to
-            # prevent, and it stayed possible while the takeover was a log line
-            # and a fall-through. Only the process whose rename succeeds owns it.
-            logger.warning("skillhub: taking over a stale install lock for '{}' ({:.0f}s old)", name, age)
-            claimed = lock.with_name(f"{lock.name}.taken.{os.getpid()}")
-            try:
-                os.rename(lock, claimed)
-            except OSError:
-                raise SkillHubRequestError(
-                    f"an install of {name} is already running; try again in a moment",
-                    data={"name": name},
-                ) from None
-            shutil.rmtree(claimed, ignore_errors=True)
-            if not _take_lock(lock):
-                raise SkillHubRequestError(
-                    f"an install of {name} is already running; try again in a moment",
-                    data={"name": name},
-                )
+    """Serialise installs and removals of one skill name across processes."""
     try:
-        yield
-    finally:
-        shutil.rmtree(lock, ignore_errors=True)
+        with install_lock(root, name, stale_s=_LOCK_STALE_S):
+            yield
+    except InstallLockError as exc:
+        raise SkillHubRequestError(str(exc), data={"name": name}) from exc
 
 
 # ---------------------------------------------------------------------------
@@ -872,7 +819,16 @@ async def remove(
     bundle = _bundle_for(root, skill_name, agent_loop_factory)
     if bundle is None:
         raise SkillHubRequestError("no such installed skill", data={"name": skill_name})
-    await asyncio.to_thread(shutil.rmtree, bundle)
+
+    def _delete_bundle() -> None:
+        # The lock the bundle installer takes for this slug@version, so a swap in
+        # flight cannot be deleted underneath it.
+        with _install_lock(bundle.parent, bundle.name):
+            if not bundle.is_dir():
+                raise SkillHubRequestError("no such installed skill", data={"name": skill_name})
+            shutil.rmtree(bundle)
+
+    await asyncio.to_thread(_delete_bundle)
     await asyncio.to_thread(_refresh_pool, agent_loop_factory)
     return {"removed": True, "name": skill_name, "scope": scope}
 

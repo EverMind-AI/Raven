@@ -160,6 +160,38 @@ async def test_install_with_prefetched_metadata_does_not_fetch_the_detail_again(
     assert (info["slug"], info["version"]) == ("foo", "v1")
 
 
+@pytest.mark.asyncio
+async def test_install_refuses_while_the_bundle_lock_is_held(tmp_path: Path) -> None:
+    """The bundle cache and ``skillhub.remove`` share one lock per slug@version,
+    so a remove cannot delete the bundle while an install is publishing it."""
+    bundle = _zip({"SKILL.md": "---\nname: foo\n---\nbody\n"})
+    paths: list[str] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        return httpx.Response(200, content=bundle)
+
+    client = SkillHubClient(
+        "https://hub.example",
+        cache_dir=tmp_path,
+        client=httpx.AsyncClient(transport=httpx.MockTransport(_handler)),
+    )
+    lock = tmp_path / ".foo@v1.lock"
+    lock.mkdir()
+
+    with pytest.raises(SkillHubError, match="already running"):
+        await client.install("foo", prefetched_meta={"slug": "foo", "version": "v1", "skill_md": "body"})
+
+    assert paths == ["/openapi/v1/skills/foo/download"]
+    assert not (tmp_path / "foo@v1").exists()
+    assert lock.is_dir()
+
+    lock.rmdir()
+    info = await client.install("foo", prefetched_meta={"slug": "foo", "version": "v1", "skill_md": "body"})
+    assert (info["slug"], info["version"]) == ("foo", "v1")
+    assert (tmp_path / "foo@v1").is_dir()
+
+
 # ── resolve_hub_endpoint ────────────────────────────────────────────
 
 

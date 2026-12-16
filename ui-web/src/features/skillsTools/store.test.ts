@@ -399,4 +399,33 @@ describe('the Skillhub shelf', () => {
     expect(await store.removeHubSkill(item, copies)).toBe(true)
     expect(hubRemove).toHaveBeenCalledWith({ name: 'Straße', scope: 'project', projectDir: '/work/raven' })
   })
+
+  it('clears another same-named entry when an install overwrites its directory', async () => {
+    const hubInstall = vi.fn(async (ask: { id: string; scope: 'global'; overwrite?: boolean }) => ({
+      name: 'shared-skill',
+      path: '~/.raven/workspace/skills/shared-skill',
+      files: ['SKILL.md'],
+      skipped: [],
+      replaced: true,
+      size_bytes: 2048,
+      install_count: 0,
+      scope: ask.scope,
+    }))
+    const rows = [
+      hubRow('sh-old', { name: 'shared-skill', installed: true, installed_name: 'shared-skill' }),
+      hubRow('sh-new', { name: 'shared-skill' }),
+    ]
+    setSources({ skillsTools: sourceOf({ hubSearch: async () => hubAnswer(rows, { total: 2 }), hubInstall }) })
+
+    await store.hubLoad()
+    store.openHubInstall('sh-new')
+    store.setHubOverwrite(true)
+    expect(await store.installHubSkill(true)).toBe(true)
+
+    expect(store.get().hubItems.find((i) => i.id === 'sh-old')).toMatchObject({ installed: false, installed_name: '' })
+    expect(store.get().hubItems.find((i) => i.id === 'sh-new')).toMatchObject({
+      installed: true,
+      installed_name: 'shared-skill',
+    })
+  })
 })

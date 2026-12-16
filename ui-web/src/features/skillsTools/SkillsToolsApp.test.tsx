@@ -543,4 +543,57 @@ describe('SkillsToolsApp', () => {
     expect(attempts).toBe(2)
     expect(screen.getByText('code-review')).toBeTruthy()
   })
+
+  it('asks before uninstalling a shelf skill, then removes it', async () => {
+    const { calls } = setup()
+    const ask = vi.spyOn(confirm, 'ask').mockImplementation(() => {})
+    await mountPage('skills')
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.view.hub')) })
+
+    const card = [...document.querySelectorAll<HTMLElement>('.skillsTools-hub-card')]
+      .find((el) => el.textContent?.includes('sql-style'))!
+    await act(async () => { fireEvent.click(within(card).getByText('gui.skillsTools.hub.remove')) })
+
+    expect(ask).toHaveBeenCalledTimes(1)
+    expect(ask.mock.calls[0]![0]).toContain('gui.skillsTools.skills.uninstall_title')
+    expect(ask.mock.calls[0]![1]).toContain('gui.skillsTools.hub.remove_body_one')
+    expect(calls.some(([name]) => name === 'hubRemove')).toBe(false)
+
+    const yes = ask.mock.calls[0]![3] as () => void
+    await act(async () => { yes() })
+    await waitFor(() => expect(calls).toContainEqual(['hubRemove', { name: 'sql-style', scope: 'global' }]))
+  })
+
+  it('names both copies in the confirmation when global and project both hold the skill', async () => {
+    const { calls } = setup(snap(), {
+      projectSkills: async (projectDir) => ({
+        projectDir,
+        enabled: true,
+        skills: [{
+          name: 'sql-style',
+          description: 'Project copy',
+          source: 'project',
+          path: `${projectDir}/.agents/skills/sql-style/SKILL.md`,
+          always: false,
+          hub: false,
+          hub_id: '',
+          blocked: false,
+        }],
+      }),
+    })
+    const ask = vi.spyOn(confirm, 'ask').mockImplementation((_t, _b, _l, onYes) => { onYes() })
+    await mountPage('skills')
+    await act(async () => { await store.selectProjectDir('/work/raven') })
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.view.hub')) })
+
+    const card = [...document.querySelectorAll<HTMLElement>('.skillsTools-hub-card')]
+      .find((el) => el.textContent?.includes('sql-style'))!
+    await act(async () => { fireEvent.click(within(card).getByText('gui.skillsTools.hub.remove')) })
+
+    expect(ask.mock.calls[0]![1]).toBe('gui.skillsTools.hub.remove_body_both')
+    await waitFor(() => {
+      expect(calls).toContainEqual(['hubRemove', { name: 'sql-style', scope: 'global' }])
+      expect(calls).toContainEqual(['hubRemove', { name: 'sql-style', scope: 'project', projectDir: '/work/raven' }])
+    })
+  })
 })
