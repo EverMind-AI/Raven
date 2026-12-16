@@ -3545,10 +3545,20 @@ fn desk_palette(state: &State) -> El {
         ("tasks", "Tasks"),
         ("changes", "Changes"),
     ] {
+        let unseen = if state.desk_tab == id {
+            0
+        } else {
+            state.desk_tab_unseen(id)
+        };
+        let title = if unseen > 0 {
+            format!("{tab_label} ({unseen})")
+        } else {
+            tab_label.to_owned()
+        };
         tabs = tabs.child(
             button(
                 &format!("desk-tab-{id}"),
-                tab_label,
+                &title,
                 state.desk_tab == id,
                 true,
                 move |s: &mut State| s.show_desk_tab(id),
@@ -3867,9 +3877,19 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
         .justify_between()
         .border_sides([0.0, 0.0, 1.0, 0.0], color(RULE))
         .child(label(title, 16.0, 620.0, TEXT).shrink().truncate());
+    let desk_title = if state.desk_open {
+        "Hide desk".to_owned()
+    } else {
+        let unseen = state.desk_unseen_total();
+        if unseen > 0 {
+            format!("Desk ({unseen})")
+        } else {
+            "Desk".to_owned()
+        }
+    };
     let mut header_actions = row().gap(8.0).child(button(
         "desk-toggle",
-        if state.desk_open { "Hide desk" } else { "Desk" },
+        &desk_title,
         state.desk_open,
         true,
         State::toggle_desk,
@@ -5638,11 +5658,38 @@ fn browser_page(state: &State) -> El {
         .wrap_anywhere());
     } else if started {
         let mut stage = col()
+            .key("browser-stage")
             .w_full()
-            .h(340.0)
+            .h(crate::app::BROWSER_STAGE_HEIGHT)
             .radius(8.0)
             .fill(color(PANEL))
-            .border_sides([1.0; 4], color(RULE));
+            .border_sides([1.0; 4], color(RULE))
+            .focusable(true)
+            .cursor(rune::Cursor::Pointer)
+            .on_key(|s: &mut State, event: &rune::KeyEvent, tx: &mut rune::Tx| {
+                s.browser_key_event(event, tx)
+            })
+            .on_drag(|s: &mut State, d: &mut rune::Drag, _| {
+                let Some((px, py)) = crate::app::browser_stage_point(d.x, d.y, d.w, d.h) else {
+                    return;
+                };
+                match d.phase {
+                    rune::Phase::Down => s.browser_pointer("down", px, py, d.clicks),
+                    rune::Phase::Move => s.browser_pointer("move", px, py, 1),
+                    rune::Phase::Up => {
+                        if !d.cancelled() {
+                            s.browser_pointer("up", px, py, d.clicks);
+                        }
+                    }
+                }
+            })
+            .on_wheel(|s: &mut State, event: rune::WheelEvent, _| {
+                if event.dx.abs() < 0.01 && event.dy.abs() < 0.01 {
+                    return false;
+                }
+                s.browser_wheel(-event.dx, -event.dy);
+                true
+            });
         if let Some(pixels) = &state.browser_pixels {
             stage = stage.child(el().w_full().h_full().pixels_fit(pixels, SurfaceFit::Fit));
         } else {
