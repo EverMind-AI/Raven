@@ -4259,9 +4259,12 @@ fn provider_detail(state: &State, provider: &ProviderModels) -> El {
     });
     let mut panel = col()
         .w_full()
+        .h_full()
         .grow(1.0)
         .min_w(0.0)
+        .min_h(0.0)
         .gap(10.0)
+        .scroll(ScrollSpec::default())
         .child(label(provider.name.as_str(), 18.0, 620.0, TEXT))
         .child(label(provider.slug.as_str(), 12.0, 450.0, MUTED))
         .child(label(
@@ -4282,6 +4285,9 @@ fn provider_detail(state: &State, provider: &ProviderModels) -> El {
                 MUTED
             },
         ));
+    if !provider.warning.trim().is_empty() {
+        panel = panel.child(label(provider.warning.as_str(), 12.0, 500.0, GOLD).wrap_anywhere());
+    }
     if provider.accepts_api_key && provider.auth_type != "oauth" {
         panel = panel.child(key);
     }
@@ -4446,6 +4452,168 @@ fn provider_detail(state: &State, provider: &ProviderModels) -> El {
                 false,
                 !state.provider_busy,
                 State::add_provider_model,
+            )),
+    );
+    panel = panel.child(label("Model display names", 13.0, 600.0, MUTED));
+    let overlays = state.provider_overlays(&provider.slug);
+    for overlay in &overlays {
+        let model_id = overlay.model.clone();
+        let mut summary = Vec::new();
+        if !overlay.label.is_empty() {
+            summary.push(overlay.label.clone());
+        }
+        if !overlay.description.is_empty() {
+            summary.push(overlay.description.clone());
+        }
+        if !overlay.reasoning_efforts.is_empty() {
+            summary.push(overlay.reasoning_efforts.join(", "));
+        }
+        panel = panel.child(
+            row()
+                .key(format!("provider-overlay-{}", overlay.model))
+                .w_full()
+                .center_y()
+                .gap(8.0)
+                .px(7.0)
+                .py(4.0)
+                .radius(6.0)
+                .fill(color(BASE))
+                .border_sides([1.0; 4], color(RULE))
+                .child(label(overlay.model.as_str(), 11.5, 600.0, TEXT).truncate())
+                .child(
+                    label(summary.join(" · "), 11.0, 450.0, MUTED)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(button(
+                    &format!("provider-overlay-clear-{}", overlay.model),
+                    "Clear overlay",
+                    false,
+                    !state.provider_busy,
+                    move |s: &mut State| s.clear_provider_overlay(&model_id),
+                )),
+        );
+    }
+    if overlays.is_empty() {
+        panel = panel.child(label(
+            "No custom display names for this provider yet.",
+            12.0,
+            450.0,
+            MUTED,
+        ));
+    }
+    let mut overlay_model = text_input(
+        &state.provider_overlay_model,
+        TextStyle::new(12.5, 450.0).lh(18.0),
+    )
+    .key("provider-overlay-model")
+    .label("Overlay model")
+    .grow(1.0)
+    .min_w(0.0)
+    .h(32.0)
+    .px(8.0)
+    .color(color(TEXT))
+    .placeholder("Model id", color(MUTED))
+    .on_edit(|s: &mut State| &mut s.provider_overlay_model);
+    let mut overlay_label = text_input(
+        &state.provider_overlay_label,
+        TextStyle::new(12.5, 450.0).lh(18.0),
+    )
+    .key("provider-overlay-label")
+    .label("Display label")
+    .grow(1.0)
+    .min_w(0.0)
+    .h(32.0)
+    .px(8.0)
+    .color(color(TEXT))
+    .placeholder("Display label", color(MUTED))
+    .on_edit(|s: &mut State| &mut s.provider_overlay_label);
+    let mut overlay_description = text_input(
+        &state.provider_overlay_description,
+        TextStyle::new(12.5, 450.0).lh(18.0),
+    )
+    .key("provider-overlay-description")
+    .label("Description")
+    .grow(1.0)
+    .min_w(0.0)
+    .h(32.0)
+    .px(8.0)
+    .color(color(TEXT))
+    .placeholder("One-line description", color(MUTED))
+    .on_edit(|s: &mut State| &mut s.provider_overlay_description);
+    let mut overlay_efforts = text_input(
+        &state.provider_overlay_efforts,
+        TextStyle::new(12.5, 450.0).lh(18.0),
+    )
+    .key("provider-overlay-efforts")
+    .label("Reasoning efforts")
+    .grow(1.0)
+    .min_w(0.0)
+    .h(32.0)
+    .px(8.0)
+    .color(color(TEXT))
+    .placeholder("Reasoning efforts, comma separated", color(MUTED))
+    .on_edit(|s: &mut State| &mut s.provider_overlay_efforts);
+    if state.provider_busy {
+        overlay_model = overlay_model.disabled(true);
+        overlay_label = overlay_label.disabled(true);
+        overlay_description = overlay_description.disabled(true);
+        overlay_efforts = overlay_efforts.disabled(true);
+    }
+    panel = panel.child(
+        row()
+            .w_full()
+            .center_y()
+            .gap(6.0)
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .radius(6.0)
+                    .fill(color(PANEL))
+                    .border_sides([1.0; 4], color(RULE))
+                    .child(overlay_model),
+            )
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .radius(6.0)
+                    .fill(color(PANEL))
+                    .border_sides([1.0; 4], color(RULE))
+                    .child(overlay_label),
+            ),
+    );
+    panel = panel.child(
+        row()
+            .w_full()
+            .center_y()
+            .gap(6.0)
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .radius(6.0)
+                    .fill(color(PANEL))
+                    .border_sides([1.0; 4], color(RULE))
+                    .child(overlay_description),
+            )
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .radius(6.0)
+                    .fill(color(PANEL))
+                    .border_sides([1.0; 4], color(RULE))
+                    .child(overlay_efforts),
+            )
+            .child(button(
+                "provider-overlay-save",
+                "Save overlay",
+                false,
+                !state.provider_busy,
+                State::add_provider_overlay,
             )),
     );
     panel = panel.child(label("Extra headers", 13.0, 600.0, MUTED));

@@ -547,6 +547,36 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
         });
     }
 
+    async fn load_settings_info(&mut self) -> Result<()> {
+        let reply: SettingsGet = self.rpc.call("settings.get", json!({})).await?;
+        let stated = reply
+            .settings
+            .get("agents")
+            .and_then(|value| value.get("defaults"))
+            .and_then(|value| value.get("workspace"))
+            .and_then(|value| value.as_str())
+            .filter(|value| !value.trim().is_empty())
+            .map(str::to_owned);
+        let workspace = stated.unwrap_or_else(|| {
+            let dir = reply
+                .config_path
+                .rsplit_once(['/', '\\'])
+                .map(|(dir, _)| dir)
+                .unwrap_or("");
+            if dir.is_empty() {
+                "~/.raven/workspace".into()
+            } else {
+                format!("{dir}/workspace")
+            }
+        });
+        (self.notify)(Update::AboutSettings {
+            config_path: reply.config_path,
+            workspace,
+            settings: reply.settings,
+        });
+        Ok(())
+    }
+
     async fn load_channels(&mut self) -> Result<()> {
         let reply: ChannelsStatus = self.rpc.call("channels.status", json!({})).await?;
         (self.notify)(Update::Channels {
@@ -1440,33 +1470,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                         .filter(|_| reply.update_available.unwrap_or(false)),
                 });
             }
-            Action::LoadSettingsInfo => {
-                let reply: SettingsGet = self.rpc.call("settings.get", json!({})).await?;
-                let stated = reply
-                    .settings
-                    .get("agents")
-                    .and_then(|value| value.get("defaults"))
-                    .and_then(|value| value.get("workspace"))
-                    .and_then(|value| value.as_str())
-                    .filter(|value| !value.trim().is_empty())
-                    .map(str::to_owned);
-                let workspace = stated.unwrap_or_else(|| {
-                    let dir = reply
-                        .config_path
-                        .rsplit_once(['/', '\\'])
-                        .map(|(dir, _)| dir)
-                        .unwrap_or("");
-                    if dir.is_empty() {
-                        "~/.raven/workspace".into()
-                    } else {
-                        format!("{dir}/workspace")
-                    }
-                });
-                (self.notify)(Update::AboutSettings {
-                    config_path: reply.config_path,
-                    workspace,
-                });
-            }
+            Action::LoadSettingsInfo => self.load_settings_info().await?,
             Action::CheckUpdate => {
                 let reply: SystemVersion = self
                     .rpc
@@ -1917,6 +1921,33 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     }
                     Err(error) => return Err(error),
                 }
+            }
+            Action::SetProviderOverlay {
+                slug,
+                model,
+                label,
+                description,
+                reasoning_efforts,
+                clear,
+            } => {
+                let mut params = json!({"slug": slug, "model": model.clone()});
+                if clear {
+                    params["label"] = json!("");
+                    params["description"] = json!("");
+                    params["reasoning_efforts"] = json!([]);
+                } else {
+                    params["label"] = json!(label);
+                    params["description"] = json!(description);
+                    params["reasoning_efforts"] = json!(reasoning_efforts);
+                }
+                let _: ModelSaveKey = self.rpc.call("model.add_model", params).await?;
+                (self.notify)(Update::ProviderStatus(if clear {
+                    format!("Cleared display name for {model}.")
+                } else {
+                    format!("Saved display name for {model}.")
+                }));
+                self.load_models().await?;
+                self.load_settings_info().await?;
             }
             Action::Disconnect { slug } => {
                 let reply: ModelDisconnect = self
