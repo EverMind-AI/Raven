@@ -27,9 +27,10 @@ interface Staged { model: unknown; tier: string | null; perm: string | null }
 interface Listed { id: string; title?: string; message_count?: number; running?: boolean }
 
 async function harness(
-  { rows, deferSubscribe, subscribeRunning, realResidency, listed }: {
+  { rows, deferSubscribe, subscribeRunning, realResidency, listed, modelOptions }: {
     rows?: Row[]; deferSubscribe?: boolean; subscribeRunning?: boolean
     realResidency?: boolean; listed?: () => Listed[]
+    modelOptions?: (key: string) => Promise<unknown>
   } = {},
 ) {
   const calls: unknown[][] = []
@@ -215,6 +216,9 @@ async function harness(
   absorb(['model.options.selection_only'])
   await fakeGateway((method: string, params: Record<string, string> = {}) => {
     calls.push(['rpc', method, params || {}])
+    if (method === 'model.options' && modelOptions && 'include_providers' in params) {
+      return modelOptions(params.session_id!)
+    }
     if (method === 'session.resume') {
       return new Promise((res, rej) => pending.push({ id: params.session_id!, res, rej }))
     }
@@ -335,6 +339,78 @@ const bundles = (calls: unknown[][]) =>
 afterEach(() => { vi.useRealTimers() })
 
 describe('the live session switch', () => {
+  it('keeps the visible chip with each streaming conversation during rapid rail clicks', async () => {
+    const reads: string[] = []
+    const h = await harness({
+      realResidency: true, subscribeRunning: true,
+      modelOptions: async key => {
+        reads.push(key)
+        return { model: 'vendor/model-' + key, provider: 'vendor', providers: [] }
+      },
+    })
+    const { createElement } = await import('react')
+    const { createRoot } = await import('react-dom/client')
+    const { flushSync } = await import('react-dom')
+    const { ModelChip } = await import('../../chrome/ModelChip')
+    const root = createRoot(document.body.appendChild(document.createElement('div')))
+    flushSync(() => root.render(createElement(ModelChip)))
+    const label = () => document.getElementById('modelName')!.textContent
+    const chip = document.getElementById('modelChip') as HTMLButtonElement
+    try {
+      for (const id of ['a', 'b']) {
+        const opening = h.click({ id })
+        await h.settle(id, { info: { running: true } })
+        await opening
+        expect(label()).toBe('model-' + id)
+      }
+      for (let i = 0; i < 40; i += 1) {
+        const id = i % 2 ? 'b' : 'a'
+        let opening!: Promise<void>
+        flushSync(() => { opening = h.click({ id }) })
+        expect(label()).toBe('model-' + id)
+        expect(chip.title).toBe('vendor/model-' + id)
+        expect(chip.disabled).toBe(false)
+        await opening
+        expect(h.turnState().phase).toBe('streaming')
+      }
+      expect(reads).toEqual(['a', 'b'])
+      expect(h.asked('config.set')).toEqual([])
+      const { reset, state } = await import('./runtime')
+      reset(state())
+      expect(reads).toEqual(['a', 'b', 'b'])
+    } finally {
+      root.unmount()
+    }
+  })
+
+  it('reads a fresh model on a rapid return between two streaming sessions', async () => {
+    const reads: Array<{ key: string; resolve: (v: unknown) => void }> = []
+    const h = await harness({
+      realResidency: true, subscribeRunning: true,
+      modelOptions: key => new Promise(resolve => reads.push({ key, resolve })),
+    })
+    const model = await import('../../features/model/store')
+    const a = h.click({ id: 'a' })
+    await h.settle('a', { info: { running: true } })
+    await a
+    const b = h.click({ id: 'b' })
+    await h.settle('b', { info: { running: true } })
+    await b
+    reads[1]!.resolve({ model: 'model-b', provider: 'p-b' })
+    await vi.waitFor(() => expect(model.current()).toBe('model-b'))
+    await h.click({ id: 'a' })
+    expect(h.turnState().phase).toBe('streaming')
+    expect(reads.map(r => r.key)).toEqual(['a', 'b', 'a'])
+    expect(model.current()).toBe('')
+    expect(model.currentProvider()).toBe('')
+    reads[2]!.resolve({ model: 'model-a', provider: 'p-a' })
+    await vi.waitFor(() => expect(model.current()).toBe('model-a'))
+    reads[0]!.resolve({ model: 'stale', provider: 'p-old' })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect([model.current(), model.currentProvider()]).toEqual(['model-a', 'p-a'])
+    expect(h.asked('config.set')).toEqual([])
+  })
+
   it('paints one conversation when one is opened', async () => {
     const h = await harness({ rows: [{ id: 'a' }] })
 
@@ -901,6 +977,92 @@ describe('the live session switch', () => {
     await h.subscribe('a')
 
     expect(h.env.live.subId).toBe('sub:a')
+  })
+
+  it('binds a replacement session to its own stream without adopting the old queue', async () => {
+    const h = await harness({ realResidency: true })
+    const registry = await import('./registry')
+    registry.ensure('old').queue = [{ text: 'only for old' }]
+    h.click({ id: 'old' })
+    await h.settle('old', { session_id: 'fresh', info: {}, messages: [] })
+    expect(h.env.sessionCurrent()).toBe('fresh')
+    expect(h.asked('model.options')).toContainEqual({ session_id: 'fresh', include_providers: false })
+    expect(registry.viewRuntime()).toBe(registry.bySubscriptionRuntime('sub:fresh'))
+    expect(h.queue()).toEqual([])
+    expect(h.drainSpy).not.toHaveBeenCalled()
+  })
+
+  it('shares the subscription when a reader returns before it answers', async () => {
+    const h = await harness({ realResidency: true, deferSubscribe: true, subscribeRunning: true })
+    const first = h.click({ id: 'a' })
+    await h.settle('a', { info: { running: true } })
+    h.click({ id: 'b' })
+    const back = h.click({ id: 'a' })
+    expect(h.asked('turn.subscribe')).toEqual([{ session_key: 'a' }])
+    await h.settleSub('a')
+    await Promise.all([first, back])
+    expect(h.env.live.subId).toBe('sub:a')
+    expect(h.turnState().phase).toBe('streaming')
+  })
+
+  it.each([true, false])('recovers a missed end when returning before subscribe answers (%s)', async (early) => {
+    const h = await harness({ realResidency: true, deferSubscribe: true, subscribeRunning: false })
+    h.click({ id: 'a' })
+    await h.settle('a', { info: { running: true } })
+    h.setQueue([{ text: 'follow up' }])
+    h.click({ id: 'b' })
+    if (early) h.click({ id: 'a' })
+    await h.settleSub('a')
+    if (!early) {
+      expect(h.env.sessionCurrent()).toBe('b')
+      expect(h.inFlight()).toEqual(['b'])
+      h.click({ id: 'a' })
+    }
+    expect(h.inFlight()).toContain('a')
+    await h.settle('a', { info: { running: false }, messages: [{ text: 'answer' }] })
+    expect(painted(h.calls)).toEqual(['answer'])
+    expect(h.turnState().phase).toBe('idle')
+    expect(h.queue()).toEqual([{ text: 'follow up' }])
+    expect(h.drainSpy).toHaveBeenCalledOnce()
+  })
+
+  it('discards a subscription that was forgotten while registering', async () => {
+    const h = await harness({ deferSubscribe: true })
+    const pending = h.subscribe('a')
+    const registry = await import('./registry')
+    registry.forget('a')
+    await h.settleSub('a')
+    await pending
+    expect(registry.bySubscription('sub:a')).toBeUndefined()
+    expect(h.asked('turn.unsubscribe')).toEqual([{ subscription_id: 'sub:a' }])
+  })
+
+  it.each([true, false])('rebuilds an overflowing background stream (finished: %s)', async (finished) => {
+    const rows = [{ id: 'a' }, { id: 'b' }]
+    const h = await harness({ rows, realResidency: true, subscribeRunning: true, listed: () => rows })
+    const { stream } = await import('./pipeline')
+    const registry = await import('./registry')
+    h.click({ id: 'a' })
+    await h.settle('a', { info: { running: true } })
+    h.setQueue([{ text: 'follow up' }])
+    h.click({ id: 'b' })
+    await h.settle('b', { info: { running: true } })
+    const delta = { subscription_id: 'sub:a', event: { type: 'token.delta', payload: { text: 'x' } } }
+    for (let i = 0; i < 4000; i++) stream(delta)
+    stream(finished ? { subscription_id: 'sub:a', event: { type: 'message.complete' } } : delta)
+    expect(registry.get('a')?.events?.length ?? 0).toBeLessThanOrEqual(4000)
+    expect(h.turnState().phase).toBe('streaming')
+    h.click({ id: 'a' })
+    expect(h.inFlight()).toEqual(['a'])
+    await h.settle('a', { info: { running: true }, messages: [{ text: 'restored' }] })
+    expect(painted(h.calls)).toEqual(['restored'])
+    expect(h.turnState().phase).toBe(finished ? 'idle' : 'streaming')
+    expect(h.drainSpy).toHaveBeenCalledTimes(finished ? 1 : 0)
+    expect(h.queue()).toEqual([{ text: 'follow up' }])
+    if (!finished) {
+      expect(h.asked('turn.unsubscribe')).toContainEqual({ subscription_id: 'sub:a' })
+      expect(h.asked('turn.subscribe')).toHaveLength(3)
+    }
   })
 
   it('reuses a subscription the session already has', async () => {

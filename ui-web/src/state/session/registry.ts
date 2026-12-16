@@ -14,7 +14,7 @@
  */
 
 import { drawMeter, goPaint as goState, loadDraft, parkDraft, queueClear, queueRestore, setLiveAnchor, turn } from '../../features/composer/mount'
-import { loadProviders } from '../../features/model/source'
+import { loadProviders, selectionForStream } from '../../features/model/source'
 import { rowFrom, SESS_CHANNELS } from '../../features/rail/source'
 import { draw as sessionDraw, endRename, markNew as markNewCurrent, reconcileRows } from '../../features/rail/store'
 import { plainTitle } from '../../features/rail/title'
@@ -42,7 +42,7 @@ import { noteRow, pitch, readOnly, unpitch } from './conversation'
 import { applyUsage } from './ctxReport'
 import { drop as dropHost, dropAll as dropHeldHosts } from './hosts'
 import * as jump from './jump'
-import { park, resume as resumeInPlace } from './residency'
+import { park as parkInPlace, resume as resumeInPlace } from './residency'
 import { refreshDag, resume as resumeConversation } from './resume'
 import { open as sessionOpen, replace as sessionReplace, rows as sessionRows, sess } from './rows'
 import { drain, SessionRuntime, reset as resetTurnState } from './runtime'
@@ -135,7 +135,6 @@ export function mint(rt: SessionRuntime, key: string): void {
   byKey.set(key, rt)
   if (rt.subscriptionId) bySub.set(rt.subscriptionId, rt)
   if (draftRt === rt) draftRt = null
-  activeRt = rt
 }
 
 /* ---- subscriptions ----------------------------------------------------- */
@@ -145,19 +144,36 @@ export function mint(rt: SessionRuntime, key: string): void {
    call failed. Answered from the far side of the registration, so a `false`
    means the turn ended before this subscription existed and no event of it is
    coming -- see turn_subscribe in raven/rpc/methods/turn.py. */
-export async function subscribe(sessionKey: string): Promise<boolean | null> {
-  // One subscription per session per socket: re-opening a session reuses its
-  // stream, so a conversation's frames never double up.
-  const known = ensure(sessionKey)
-  if (known.subscriptionId) return null
-  try {
-    const r = await gateway().call('turn.subscribe', { session_key: sessionKey })
+export async function subscribe(sessionKey: string, resumingTurn = false): Promise<boolean | null> {
+  const rt = ensure(sessionKey)
+  if (rt.subscriptionId) return null
+  if (rt.subscribing) return rt.subscribing
+  /* Each registration replays the whole live turn. A quick return must join
+     the first registration even before the gateway gives it an id. */
+  const pending: Promise<boolean | null> = gateway().call('turn.subscribe', { session_key: sessionKey }).then(r => {
+    if (rt.subscribing !== pending) {
+      unsubscribe(r.subscription_id)
+      return null
+    }
     record(sessionKey, r.subscription_id)
+    if (resumingTurn && !r.running) {
+      rt.historyGap = 'ended'
+      const row = sess(sessionKey)
+      if (row?.status === 'run') { row.status = null; sessionDraw() }
+    }
     return !!r.running
-  } catch (e) {
-    toast(t('gui.op.subscribe_failed', { detail: (e as Error).message || e }))
+  }).catch((e: unknown) => {
+    if (rt.subscribing === pending) toast(t('gui.op.subscribe_failed', { detail: (e as Error).message || e }))
     return null
-  }
+  }).finally(() => {
+    if (rt.subscribing === pending) rt.subscribing = null
+  })
+  rt.subscribing = pending
+  return pending
+}
+
+function unsubscribe(id: string): void {
+  gateway().call('turn.unsubscribe', { subscription_id: id }).catch(() => {})
 }
 
 /* A conversation's stream, by the id the gateway answered with. Its own name
@@ -178,11 +194,13 @@ export const bySubscriptionRuntime = (id: string): SessionRuntime | undefined =>
 /** Stop reading a conversation's stream, and forget that it had one. */
 export function forget(key: string): void {
   const rt = get(key)
-  const subId = rt && rt.subscriptionId
-  if (!rt || !subId) return
+  if (!rt) return
+  rt.subscribing = null
+  const subId = rt.subscriptionId
+  if (!subId) return
   rt.subscriptionId = null
   bySub.delete(subId)
-  gateway().call('turn.unsubscribe', { subscription_id: subId }).catch(() => {})
+  unsubscribe(subId)
 }
 
 /* ---- the badge on a row this page is not listening to ------------------ */
@@ -286,6 +304,17 @@ export function switchToDraft(): void {
   pitch(); sessionDraw(); $('#ta')!.focus()
 }
 
+export function discardLane(rt: SessionRuntime): void {
+  rt.historyGap = null
+  rt.parkedModel = null
+  rt.events = null
+  if (rt.host) {
+    rt.host.remove()
+    dropHost(rt.host)
+    rt.host = null
+  }
+}
+
 /* `turnOver` is the re-open below telling the second pass what only the first
    one can know: the subscription this page already holds has said the turn is
    finished, and nothing on this side can learn that again -- `subscribe`
@@ -305,16 +334,12 @@ export async function switchTo(s: SessRow, turnOver = false, reload = false): Pr
   const leaving = activeRt
   park()
   parkDraft(); loadDraft(s.id)
-  const rt = ensure(s.id)
+  let rt = ensure(s.id)
   adoptRuntime(rt)
-  if (reload && !turn.busy()) {
-    rt.events = null
-    if (rt.host) {
-      rt.host.remove()
-      dropHost(rt.host)
-      rt.host = null
-    }
-  }
+  const gap = rt.historyGap
+  if (gap === 'overflow') forget(s.id)
+  if (gap === 'ended') turnOver = true
+  if (gap || reload) discardLane(rt)
   /* The window on screen is the conversation left behind's -- its fill, its
      size and its parts -- and nothing on either path below is sure to replace
      it: a resume carries no usage for a session that measured none, and a kept
@@ -328,8 +353,10 @@ export async function switchTo(s: SessRow, turnOver = false, reload = false): Pr
   // until below (and not at all on the parked-turn path). The gen lets the
   // refresh drop itself if a later open overtakes it, since model.options
   // answers off-thread and can land out of order.
-  rt.staged.model = null; rt.staged.tier = null; rt.staged.perm = null; rt.staged.effort = null
-  void loadProviders(s.id, gen)
+  if (!rt.promoting) {
+    rt.staged.model = null; rt.staged.tier = null; rt.staged.perm = null; rt.staged.effort = null
+  }
+  void loadProviders(s.id, gen, rt.events ? rt.parkedModel : null)
   /* Read here rather than from `session.onChange`, which is what the tier used
      and what left it stale: `setCurrent` returns early when the id is unchanged,
      and the reconnect path reopens the SAME id. The loop holds session policies
@@ -369,13 +396,12 @@ export async function switchTo(s: SessRow, turnOver = false, reload = false): Pr
   // not have the still-streaming content, the lane this conversation kept does.
   if (rt.events && !reload) {
     sessionSet(s.id)
+    wsSetRoot(rt.wsRoot)
+    adoptBases(rt.knowledgeBases)
     resume(rt)
-    /* Unconditional, where this used to claim the recorded subscription itself
-       and fall back to subscribing when there was none: `subscribe` already
-       does exactly that, and one path through it is what keeps the rule in a
-       single place. Nothing follows the await, so the extra microtask on the
-       reuse case changes no ordering. */
     await subscribe(s.id)
+    if (gen !== switches) return
+    if (rt.historyGap === 'ended') return recoverEnded(s, rt)
     /* The graph alone, and after the replay above so it reads whatever that put
        back. A conversation buffers the frames it misses, but only while its
        turn is running -- and a graph outlives the turn that started it, so every
@@ -394,7 +420,15 @@ export async function switchTo(s: SessRow, turnOver = false, reload = false): Pr
        transcript, the panes -- so a spent ticket has to stop here rather than
        repaint over the switch that overtook it. */
     if (gen !== switches) return
-    if (r.session_id && r.session_id !== s.id) s.id = r.session_id
+    if (r.session_id && r.session_id !== s.id) {
+      /* An unavailable transcript can return a fresh session. Its stream
+         and any subsequent send must agree on the new key. */
+      s.id = r.session_id
+      rt = adopt(s.id)
+      void loadProviders(s.id, gen)
+      queueClear()
+      loadDraft(s.id)
+    }
     sessionSet(s.id)
     /* resume hands back the canonical id, so the row rendered from the listed
        id no longer matches the current pointer -- without this redraw the rail
@@ -463,31 +497,14 @@ export async function switchTo(s: SessRow, turnOver = false, reload = false): Pr
        the socket dropped, and one whose messages a compaction has since
        archived. Not awaited: the shelf fills when it answers. */
     loadDeliveries(s.id)
-    const running = await subscribe(s.id)
+    const running = await subscribe(s.id, !!r.info?.running && !turnOver)
     /* Checked again on this side of the subscribe: the round trip is one more
        place a reader can leave from, and a replayed file window opens on
        whichever desk is on screen. */
     if (gen !== switches) return
-    /* The turn ended between the two round trips: resume said it was running,
-       the subscription that would carry its end says it is not, and the machine
-       armed above is still waiting for an event that will never arrive. Open the
-       conversation again rather than pushing the machine back to idle -- the
-       transcript painted above is missing the answer for the same reason, and a
-       re-open reads both back off disk. The second pass cannot come back here:
-       it is told the turn is over, so it never arms the machine this tests. */
-    if (r.info && r.info.running && running === false && turn.busy()) {
-      /* Disarmed here, before the re-open rather than by it: the second pass is
-         this same switch, and `park` keeps a turn that is still busy -- it
-         would file the armed machine on the runtime, leave `rt.events` truthy,
-         and the kept-turn branch would hand the streaming phase straight back
-         instead of reading the conversation off disk. Idle makes `park` return
-         at its first line; the anchor goes with it because it is island state
-         that outlives an idle machine on every paint this path does not make. */
-      rt.dispatch({ type: 'idle' })
-      setLiveAnchor(0)
-      await switchTo(s, true)
-      return
-    }
+    if (rt.historyGap === 'ended') return recoverEnded(s, rt)
+    showPendingError(rt)
+    if (rt.queue.length && running !== true && !turn.busy()) drain()
     /* Last, and only on this path. The reader may be arriving here after a
        reload -- or after an upgrade replaced the page under them -- in which
        case the graph they were watching and the windows they had open are
@@ -512,6 +529,14 @@ export async function switchTo(s: SessRow, turnOver = false, reload = false): Pr
   }
 }
 
+/* The turn ended between resume and subscribe. A switch may have parked
+   this runtime in the meantime. Only its current view can rebuild the lane. */
+function recoverEnded(s: SessRow, rt: SessionRuntime): Promise<void> {
+  rt.dispatch({ type: 'idle' })
+  setLiveAnchor(0)
+  return switchTo(s, true)
+}
+
 /** Read an already-open conversation back from disk, even if it kept a lane. */
 export async function replay(s: SessRow): Promise<void> {
   await switchTo(s, false, true)
@@ -524,7 +549,10 @@ export async function replay(s: SessRow): Promise<void> {
    conversation kept and let re-opens rebuild from disk. */
 export async function reconnect(): Promise<void> {
   killStatus()
-  for (const rt of byKey.values()) { rt.subscriptionId = null; rt.events = null; rt.host = null }
+  for (const rt of byKey.values()) {
+    rt.subscriptionId = null; rt.subscribing = null; rt.historyGap = null
+    rt.events = null; rt.host = null
+  }
   dropHeldHosts()
   draft().subscriptionId = null
   bySub.clear()
@@ -574,16 +602,32 @@ export async function reconnect(): Promise<void> {
 
 /* ---- residency --------------------------------------------------------- */
 
-export { park }
+export function park(): void {
+  const rt = activeRt
+  parkInPlace()
+  if (rt?.events) {
+    rt.parkedModel = rt.key && !rt.promoting && !rt.staged.pendingModel ? selectionForStream(rt.key) : null
+  }
+}
+
 export { dispatchTo } from './residency'
 
 /* The half of a return that residency cannot do on its own: what a buffered
    frame means is the pipeline's, so the applier is handed over here. */
 export function resume(rt: SessionRuntime): void {
   resumeInPlace(rt, dispatch)
+  showPendingError(rt)
   /* The queue moves once the conversation is back and its phase with it: a
      turn that ended while it was away leaves the engine free. */
   if (!turn.busy()) drain()
+}
+
+function showPendingError(rt: SessionRuntime): void {
+  if (!rt.showSendError) return
+  rt.showSendError()
+  rt.showSendError = null
+  const row = sess(rt.key)
+  if (row?.status === 'err') { row.status = null; sessionDraw() }
 }
 
 /** Whether the conversation still holds its turn while it is off screen. */

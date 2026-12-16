@@ -21,6 +21,8 @@ export interface StagedModel {
 
 export interface Staging {
   model: StagedModel | null
+  /** A composer pick can still be settling when the first send creates the session. */
+  pendingModel?: Promise<void>
   tier: string | null
   perm: string | null
   /** A reasoning effort picked for the draft; written once a session exists. */

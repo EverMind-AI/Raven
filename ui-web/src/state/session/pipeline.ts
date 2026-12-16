@@ -94,7 +94,13 @@ export function stream(frame: unknown): void {
   /* Holding a turn off screen: the frames are kept and replayed on the way
      back in, because nothing else has them. */
   if (rt.events) {
-    if (rt.events.length < BACKLOG_CAP) rt.events.push(ev)
+    if (!rt.historyGap && rt.events.length < BACKLOG_CAP) rt.events.push(ev)
+    else if (!ev.payload?.target) {
+      /* A terminal frame can precede the worker clearing its running flag.
+         Only a new turn can make the conversation live again. */
+      if (ev.type === 'message.complete' || ev.type === 'error') rt.historyGap = 'ended'
+      else if (!rt.historyGap || ev.type === 'message.start' || ev.type === 'turn.started') rt.historyGap = 'overflow'
+    }
     if (ev.type === 'message.complete' || ev.type === 'error') {
       const s = sess(rt.key)
       // This branch only ever runs for a conversation the reader is NOT looking

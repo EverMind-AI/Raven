@@ -151,8 +151,8 @@ export function namingEnded(id: string, reason: string): void | Promise<void> {
 const unnamed = (): string[] => [t('gui.new_task'), ...Object.values(I18N.ui['gui.new_task'] ?? {})]
   .filter((s): s is string => s != null)
 
-export function beginNaming(text: string): void {
-  const s = sess(sessionCurrent())
+export function beginNaming(text: string, owner = sessionCurrent()): void {
+  const s = sess(owner)
   if (!s || (s.title && !unnamed().includes(s.title))) return
   if (!String(text || '').trim()) return
   const id = s.id

@@ -83,6 +83,11 @@ export function chipModel(): Recent | null {
   return model && provider ? { model, provider } : null
 }
 
+/** The rail has already moved its pointer when the old stream is parked. */
+export function selectionForStream(key: string): Recent | null {
+  return selectionSession === key && loadStatus() === 'ready' ? chipModel() : null
+}
+
 /* A turn the server took ran on this: it heads the picker's recent list. */
 export const rememberUsed = (used: Recent): void => remember(used.model, used.provider)
 
@@ -185,7 +190,10 @@ export async function loadDefaultProviders(): Promise<void> {
 const inFlight = new Map<string, Promise<ResultOf<'model.options'>>>()
 
 function readOptions(params: ParamsOf<'model.options'>): Promise<ResultOf<'model.options'>> {
-  const key = JSON.stringify(params)
+  // A return to the same session must not reuse its earlier selection.
+  // A catalogue without a selection consumer can still share the slow read.
+  const selection = params.include_providers === false || !supportsModelSelectionOnly()
+  const key = JSON.stringify([selection ? generation() : null, params])
   let read = inFlight.get(key)
   if (!read) {
     read = gateway().call('model.options', params).finally(() => { inFlight.delete(key) })
@@ -194,15 +202,21 @@ function readOptions(params: ParamsOf<'model.options'>): Promise<ResultOf<'model
   return read
 }
 
-export async function loadSelection(sid?: string | null, gen?: number): Promise<void> {
+export async function loadSelection(sid?: string | null, gen?: number, live?: Recent | null): Promise<void> {
   const target = sid !== undefined ? sid : sessionCurrent()
   const ticket = gen !== undefined ? gen : generation()
   if (ticket !== generation()) return
   const preserveReady = selectionSession === target && selectionGeneration === ticket
   selectionSession = target
   selectionGeneration = ticket
-  const read = beginLoad(preserveReady)
-  const staged = !target ? staging().model : null
+  const read = beginLoad(preserveReady, live)
+  if (live) return
+  const held = staging()
+  while (held.pendingModel) {
+    await held.pendingModel
+    if (ticket !== generation() || read !== loadToken()) return
+  }
+  const staged = !target ? held.model : null
   if (staged) {
     showModel(staged.model, staged.provider)
     return
@@ -229,7 +243,7 @@ export function adoptSelection(sessionId: string, gen: number): void {
   if (selectionGeneration === gen) selectionSession = sessionId
 }
 
-export async function loadProviders(sid?: string | null, gen?: number): Promise<void> {
+export async function loadProviders(sid?: string | null, gen?: number, live?: Recent | null): Promise<void> {
   // The model is per conversation, so ask for the visible one's -- model.options
   // stars the row that conversation actually runs, not agents.defaults. Omit the
   // field when there is no session (boot, a draft): the Wire Schema types it as
@@ -245,7 +259,7 @@ export async function loadProviders(sid?: string | null, gen?: number): Promise<
   const read = ++providerRead
   providersLoading = true
   providersFailed = false
-  const selection = loadSelection(target, ticket)
+  const selection = loadSelection(target, ticket, live)
   try {
     const mo = await readOptions(target ? { session_id: target } : {})
     // model.options does its catalogue work off-thread, so responses can land
@@ -284,7 +298,22 @@ export async function loadProviders(sid?: string | null, gen?: number): Promise<
      longer runs. On a draft the default is what the minted session reads, and
      the pick is staged too so a default moved elsewhere in between cannot take
      it. */
-export async function persistModel(
+export function persistModel(
+  m: string, provider: string, scope: 'session' | 'default' | 'both',
+): Promise<void | 'staged' | 'needs_restart'> {
+  const owner = scope === 'both' ? staging() : null
+  const write = writeModel(m, provider, scope)
+  if (owner) {
+    // Promotion waits for this draft's choice, even if the page has moved on.
+    // The picker handles a refusal and the draft keeps its last accepted pair.
+    const finish = () => { if (owner.pendingModel === pending) delete owner.pendingModel }
+    const pending = write.then(finish, finish)
+    owner.pendingModel = pending
+  }
+  return write
+}
+
+async function writeModel(
   m: string, provider: string, scope: 'session' | 'default' | 'both',
 ): Promise<void | 'staged' | 'needs_restart'> {
   const sid = sessionCurrent()
@@ -375,8 +404,9 @@ export const modelSource: ModelSource = {
   loading: () => providersLoading,
   persist: persistModel,
   addModel: async (m: string, provider: string, kind?: Kind) => {
+    const ticket = generation()
     await gateway().call('model.add_model', { slug: provider, model: m, ...(kind ? statedTags(kind) : {}) })
-    await loadProviders()
+    if (ticket === generation()) await loadProviders()
   },
   setProtocol: async (model: string, provider: string, protocol: ApiProtocol) => {
     await gateway().call('model.set_protocol', { model, slug: provider, protocol })

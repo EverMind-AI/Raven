@@ -16,7 +16,7 @@ interface Read {
 
 async function live({ selectionOnly = true } = {}) {
   let generation = 0
-  const staged: { model: { model: string; provider: string } | null } = { model: null }
+  const staged: { model: { model: string; provider: string } | null; pendingModel?: Promise<void> } = { model: null }
   const toasts: string[] = []
   const source = await loadPart(() => import('./source'), {
     fakes: {
@@ -52,6 +52,23 @@ async function live({ selectionOnly = true } = {}) {
 }
 
 describe('model initialization', () => {
+  it('waits for a pending model write on return, but stops if that session is left again', async () => {
+    const h = await live()
+    let finish!: () => void
+    h.staged.pendingModel = new Promise(resolve => { finish = resolve })
+    const earlier = h.source.loadSelection('a')
+    h.bump()
+    const back = h.source.loadSelection('a')
+    expect(h.reads).toHaveLength(0)
+    delete h.staged.pendingModel
+    finish()
+    await earlier
+    expect(h.reads).toHaveLength(1)
+    h.reads[0]!.resolve(h.answer('new-model', 'new-provider'))
+    await back
+    expect(h.source.chipModel()).toEqual({ model: 'new-model', provider: 'new-provider' })
+  })
+
   it('starts without an invented selection', async () => {
     const h = await live()
     expect(h.store.current()).toBe('')
@@ -161,6 +178,23 @@ describe('model initialization', () => {
     h.reads[1]!.resolve(h.answer('second-model'))
     await next
     expect(h.store.current()).toBe('second-model')
+  })
+
+  it.each([true, false])('does not reuse an earlier selection on return (selection-only: %s)', async (selectionOnly) => {
+    const h = await live({ selectionOnly })
+    const first = h.source.loadSelection('a')
+    h.bump()
+    const other = h.source.loadSelection('b')
+    h.bump()
+    const back = h.source.loadSelection('a')
+    expect(h.reads).toHaveLength(3)
+    h.reads[2]!.resolve(h.answer('current-a', 'current-provider'))
+    await back
+    h.reads[0]!.reject(new Error('late failure'))
+    h.reads[1]!.resolve(h.answer('current-b', 'other-provider'))
+    await Promise.all([first, other])
+    expect(h.source.chipModel()).toEqual({ model: 'current-a', provider: 'current-provider' })
+    expect(h.source.blockSendForModel()).toBe(false)
   })
 
   it.each([true, false])('waits after navigation even when the session key is unchanged (selection-only: %s)', async (selectionOnly) => {

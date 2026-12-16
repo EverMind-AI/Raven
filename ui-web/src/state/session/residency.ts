@@ -22,6 +22,7 @@ import { restore as wsRestoreSnapshot, snapshot as wsSnapshot } from '../../feat
 import { $ } from '../../lib/dom'
 import { current as sessionCurrent } from '../../lib/session'
 import { draw as drawBanner } from '../banner'
+import { staged as selectedBases } from '../mentions'
 import { draw as drawWs, open as wsOpen, restore as wsRestore, view as wsView } from '../ws'
 import { drop as dropHost, hold as holdHost } from './hosts'
 import { adoptRuntime, get, release, viewRuntime } from './registry'
@@ -66,6 +67,7 @@ export function park(): void {
      conversation. */
   rt.liveT0 = liveAnchor()
   rt.ws = wsSnapshot()
+  rt.knowledgeBases = selectedBases()
   /* Asked for, not read off the panel's own bindings: this is where the pane
      state is kept, not where it is owned. */
   rt.pane = wsView()

@@ -47,11 +47,10 @@ function serving(current: string): { provider: Provider; id: string } | null {
   try {
     const rows = model.source().providers()
     const named = model.currentProvider()
-    /* The account a pick or the gateway named first, because two accounts can
-       list one id and only that one answers which the conversation is on. The
-       scan behind it is for a page that has been told neither. */
-    const order = named ? [...rows.filter((p) => p.id === named), ...rows.filter((p) => p.id !== named)] : rows
-    for (const p of order) {
+    // The catalogue can still belong to the previous session. Another
+    // account can list the same ID under an entirely different name.
+    for (const p of rows) {
+      if (named && p.id !== named) continue
       const id = model.column(p).find((m) => sameModel(p, m, current))
       if (id !== undefined) return { provider: p, id }
     }
