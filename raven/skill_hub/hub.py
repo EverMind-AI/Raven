@@ -215,7 +215,7 @@ def _bundle_skill_dir(bundle: Path) -> Path | None:
 def _bundle_skill_name(skill_dir: Path) -> str | None:
     """The catalog name a bundle's ``SKILL.md`` gives it, or None when it has none."""
     try:
-        from raven.memory_engine.skill_local.registry import build_skill_meta
+        from raven.memory_engine import build_skill_meta
 
         meta = build_skill_meta(skill_dir, "hub", always_enabled=False)
     except Exception:
