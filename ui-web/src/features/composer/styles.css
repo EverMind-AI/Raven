@@ -193,3 +193,11 @@
 }
 .cp-ik .rm:focus-visible { display: grid; }
 .cp-ik .rm:hover { color: var(--composer-ink); background: none; }
+
+/* The orb is a real button now: this resets the browser's button chrome so the
+   mark and sphere look exactly as they did as a span, and gives focus a ring
+   around the sphere. */
+.cp-orb-btn { appearance: none; padding: 0; border: 0; background: none; font: inherit; color: inherit; cursor: pointer; }
+.cp-orb-btn:focus-visible { outline: none; }
+.cp-orb-btn:focus-visible .cp-ball { outline: 2px solid var(--focus-warm); outline-offset: 2px; }
+.cp-orb-btn[data-leave] { pointer-events: none; }

@@ -1,12 +1,14 @@
 // @vitest-environment happy-dom
 /* The orb stack on the waiting row: how many it draws, what it tells a
    screen reader and a pointer, and how an orb comes and goes. */
-import { act, cleanup, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { t } from '../../i18n/t'
+import { resetSources, setSources } from '../../state/sources'
 import { openOverlap, orbsThatFit, SubagentOrbs } from './SubagentOrbs'
 
+import type { NodeRef, TasksSource } from '../tasks/types'
 import type { SubagentOrb } from './store'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -16,7 +18,7 @@ const NOW = 1_000_000
    system time set, the fake clock's frame boundary can sit up to 31 ms out. */
 const FRAME = 40
 const orb = (key: string, name = key, startedAt: number | null = NOW - 1000): SubagentOrb =>
-  ({ key, name, preset: null, own: false, startedAt })
+  ({ key, name, preset: null, own: false, startedAt, kind: 'spawn', rowId: key, nodeId: key })
 const many = (n: number): SubagentOrb[] => Array.from({ length: n }, (_, i) => orb(`k${i}`, `Agent ${i}`))
 
 const orbEls = (): HTMLElement[] => [...document.querySelectorAll<HTMLElement>('.cp-orb:not(.cp-more)')]
@@ -40,6 +42,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   cleanup()
+  resetSources()
   vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -86,7 +89,7 @@ describe('the orb stack', () => {
     const orbs = many(6)
     render(<SubagentOrbs orbs={orbs} />)
     const stack = document.querySelector('.cp-orbs') as HTMLElement
-    expect(stack.getAttribute('role')).toBe('img')
+    expect(stack.getAttribute('role')).toBe('group')
     expect(stack.getAttribute('aria-label')).toBe(
       t('gui.live.orbs_label_n', { n: 6, names: orbs.map((o) => o.name).join(', ') }),
     )
@@ -178,5 +181,46 @@ describe('how many orbs fit', () => {
     expect(openOverlap(7, false, 200)).toBeCloseTo(1.67, 2)
     expect(openOverlap(3, true, 200)).toBe(-4.5)
     expect(openOverlap(1, false, 10)).toBe(-4.5)
+  })
+})
+
+const installOpener = (openNode: (ref: NodeRef) => boolean): void => {
+  setSources({ tasks: { openNode } as unknown as TasksSource })
+}
+
+describe('opening an orb\'s task pane', () => {
+  it('asks the tasks seam to open the node each orb names', () => {
+    const openNode = vi.fn(() => true)
+    installOpener(openNode)
+    const spawn = orb('a', 'Agent A')
+    const dag = { ...orb('r:b', 'Agent B'), kind: 'dag' as const, rowId: 'r', nodeId: 'b' }
+    render(<SubagentOrbs orbs={[spawn, dag]} />)
+
+    fireEvent.click(keyed('a')[0]!)
+    expect(openNode).toHaveBeenLastCalledWith({ kind: 'spawn', rowId: 'a', nodeId: 'a' })
+
+    fireEvent.click(keyed('r:b')[0]!)
+    expect(openNode).toHaveBeenLastCalledWith({ kind: 'dag', rowId: 'r', nodeId: 'b' })
+    expect(openNode).toHaveBeenCalledTimes(2)
+  })
+
+  it('is a button reachable with the keyboard and opens on Enter and Space', () => {
+    const openNode = vi.fn(() => true)
+    installOpener(openNode)
+    render(<SubagentOrbs orbs={[orb('a', 'Agent A')]} />)
+    const button = keyed('a')[0] as HTMLButtonElement
+    expect(button.tagName).toBe('BUTTON')
+    expect(button.getAttribute('type')).toBe('button')
+    expect(button.getAttribute('aria-label')).toBe(t('gui.live.orb_label', { name: 'Agent A' }))
+    expect(button.hasAttribute('tabindex')).toBe(false)
+    expect(button.getAttribute('aria-haspopup')).toBeNull()
+    expect(button.getAttribute('aria-expanded')).toBeNull()
+
+    button.focus()
+    expect(document.activeElement).toBe(button)
+    fireEvent.keyDown(button, { key: 'Enter' })
+    fireEvent.keyDown(button, { key: ' ' })
+    expect(openNode).toHaveBeenCalledTimes(2)
+    expect(openNode).toHaveBeenNthCalledWith(2, { kind: 'spawn', rowId: 'a', nodeId: 'a' })
   })
 })

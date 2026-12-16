@@ -31,7 +31,8 @@ import type { Attachment, ComposerSource, QueuedMessage, SlashCmd, TemplateRow }
  * rendering cannot diverge.
  */
 
-/* One running subagent as the waiting row draws it: a mark and a name.
+/* One running subagent as the waiting row draws it: a mark and a name, plus
+   the task node its conversation pane is opened at.
    `preset`/`own` are AgentMark's own props, resolved by the page's wiring
    from the subagents roster. */
 export interface SubagentOrb {
@@ -40,6 +41,9 @@ export interface SubagentOrb {
   preset: string | null
   own: boolean
   startedAt: number | null
+  kind: 'spawn' | 'dag'
+  rowId: string
+  nodeId: string
 }
 
 export interface ComposerState {
@@ -651,7 +655,9 @@ export function setSubagentWork(runs: number, orbs: SubagentOrb[]): void {
 }
 
 const orbsKey = (orbs: readonly SubagentOrb[]): string =>
-  orbs.map((o) => `${o.key}|${o.name}|${o.preset ?? ''}|${o.own ? 1 : 0}|${o.startedAt ?? ''}`).join('\n')
+  orbs.map((o) => [
+    o.key, o.name, o.preset ?? '', o.own ? 1 : 0, o.startedAt ?? '', o.kind, o.rowId, o.nodeId,
+  ].join('|')).join('\n')
 
 /* Whether delegated work is still running after the host's turn ended. The
    host has said everything it is going to say, but Raven is not done: the

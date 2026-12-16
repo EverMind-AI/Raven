@@ -66,8 +66,8 @@ describe('the tasks seam installSources grows', () => {
     const opened: TaskRow[] = []
     const wiring = await harness({
       'src/features/desk/store': {
-        openDeskTab: () => {},
         openDeskTask: (r: TaskRow) => opened.push(r),
+        openDeskTaskNode: () => {},
       },
     })
     const { setSources, sources } = await import('../state/sources')
@@ -87,6 +87,33 @@ describe('the tasks seam installSources grows', () => {
     expect(found).toBe(true)
     expect(missing).toBe(false)
     expect(opened).toEqual([row])
+  })
+
+  it('opens the task pane at the node ref the waiting row orb names', async () => {
+    const opened: TaskRow[] = []
+    const nodes: string[] = []
+    const wiring = await harness({
+      'src/features/desk/store': {
+        openDeskTask: () => {},
+        openDeskTaskNode: (r: TaskRow, nodeId: string) => { opened.push(r); nodes.push(nodeId) },
+      },
+    })
+    const { setSources, sources } = await import('../state/sources')
+    setSources({ composer: { slash: [] } } as unknown as Partial<Sources>)
+    const row = { kind: 'dag', id: 'run-1' } as TaskRow
+
+    wiring.installSources()
+    const { set: setTasks } = await import('../features/tasks/store')
+    setTasks({
+      rows: [row], loaded: true, nodes: {}, tabByPane: {}, nodeVersions: {},
+      board: null, lineage: {}, boardLoaded: false, boardUpdating: false, focus: null, moveOn: null,
+    })
+
+    expect(sources.tasks!.openNode!({ kind: 'dag', rowId: 'run-1', nodeId: 'b' })).toBe(true)
+    expect(sources.tasks!.openNode!({ kind: 'dag', rowId: 'missing', nodeId: 'b' })).toBe(false)
+
+    expect(opened).toEqual([row])
+    expect(nodes).toEqual(['b'])
   })
 })
 

@@ -8,6 +8,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { AgentMark } from '../../components/AgentMark'
 import { t } from '../../i18n/t'
 import { formatDuration } from '../../lib/duration'
+import { ds } from '../../state/sources'
 
 import type { SubagentOrb } from './store'
 
@@ -72,6 +73,12 @@ function mergeSlots(prev: readonly Slot[], shown: readonly SubagentOrb[]): Slot[
 
 const tipOf = (orb: SubagentOrb, now: number): string =>
   orb.startedAt === null ? orb.name : `${orb.name} · ${formatDuration(now - orb.startedAt)}`
+
+/* Opens the existing task pane on the orb's own task node: the same panel a
+   transcript card opens, picked at the agent's step rather than at its task. */
+function openOrb(orb: SubagentOrb): void {
+  ds('tasks').openNode?.({ kind: orb.kind, rowId: orb.rowId, nodeId: orb.nodeId })
+}
 
 export function SubagentOrbs({ orbs }: { orbs: readonly SubagentOrb[] }): ReactElement | null {
   /* From the stack's left edge to the right edge of the box that holds the
@@ -150,18 +157,26 @@ export function SubagentOrbs({ orbs }: { orbs: readonly SubagentOrb[] }): ReactE
     : t('gui.live.orbs_label_n', { n: orbs.length, names })
   const open = { '--ov-open': `${Math.round(openOverlap(fit, more > 0, room) * 10) / 10}px` } as CSSProperties
   return (
-    <span className="cp-orbs" role="img" aria-label={label} ref={attach} style={open}>
+    <span className="cp-orbs" role="group" aria-label={label} ref={attach} style={open}>
       {slots.map(({ orb, phase }) => (
-        <span
+        <button
           key={orb.key}
-          className="cp-orb"
+          type="button"
+          className="cp-orb cp-orb-btn"
           data-key={orb.key}
           data-tip={tipOf(orb, now)}
           data-enter={phase === 'enter' ? '' : undefined}
           data-leave={phase === 'leave' ? '' : undefined}
+          aria-label={t('gui.live.orb_label', { name: orb.name })}
+          onClick={() => openOrb(orb)}
+          onKeyDown={(e) => {
+            if (e.key !== 'Enter' && e.key !== ' ') return
+            e.preventDefault()
+            openOrb(orb)
+          }}
         >
           <span className="cp-ball"><AgentMark preset={orb.preset} own={orb.own} agent={orb.name} /></span>
-        </span>
+        </button>
       ))}
       {more ? (
         <span className="cp-orb cp-more"><span className="cp-ball"><span>{`+${more}`}</span></span></span>

@@ -5,8 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetTranslator, setTranslator } from '../../i18n/t'
 import { setCurrent } from '../../lib/session'
 import * as confirmStore from '../../state/confirm'
+import * as escapeOrder from '../../state/escapeOrder'
 import * as pageStore from '../../state/page'
 import { resetSources, setSources } from '../../state/sources'
+import { installWsPane } from '../../test/wsPaneHarness'
+import { SubagentOrbs } from '../composer/SubagentOrbs'
 import * as agents from '../subagents/store'
 import * as tasksStore from '../tasks/store'
 import * as deliveries from '../workspace/deliveries'
@@ -14,8 +17,9 @@ import * as workspace from '../workspace/store'
 import { DeskFollowToggle, DeskSurface } from './DeskSurface'
 import * as desk from './store';
 
+import type { SubagentOrb } from '../composer/store'
 import type { InstanceRow } from '../subagents/types'
-import type { TaskNode, TaskRow, TasksSource } from '../tasks/types'
+import type { NodeRecord, TaskNode, TaskRow, TasksSource } from '../tasks/types'
 import type { WorkspaceSource, WsChange } from '../workspace/types'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -995,5 +999,125 @@ describe('a pane named once, in its header', () => {
     await act(async () => { pointer('pointerup', window, 400, 450) })
     expect(desk.get().panes.map((pane) => pane.id)).toEqual(['file:/workspace/b.ts', 'file:/workspace/a.ts'])
     vi.restoreAllMocks()
+  })
+})
+
+
+describe('opening a running subagent from its waiting-row orb', () => {
+  const node = (over: Partial<TaskNode> & Pick<TaskNode, 'node_id' | 'status'>): TaskNode => ({
+    agent: 'raven', node_summary: null, instance: null, depends_on: [], started_at: 1000, ended_at: null,
+    error: null, tokens_in: null, tokens_out: null, tool_call_count: null,
+    has_output: null, prompt_template: null, files: [],
+    ...over,
+  })
+  const record = (word: string): NodeRecord => ({
+    dispatch: `dispatch ${word}`,
+    steps: [{ kind: 'say', text: word }],
+    answer: `answer ${word}`,
+    outputTruncated: false,
+    messages: [{ role: 'user', text: `dispatch ${word}` }, { role: 'assistant', text: `answer ${word}` }],
+  })
+  const records: Record<string, NodeRecord> = {
+    'spawn-1': record('spawn'),
+    draft: record('draft'),
+    render: record('render'),
+  }
+  const rows = new Map<string, TaskRow>()
+  const orbs: SubagentOrb[] = [
+    { key: 'spawn-1', name: 'Raven-Code', preset: null, own: true, startedAt: 1000, kind: 'spawn', rowId: 'spawn-1', nodeId: 'spawn-1' },
+    { key: 'run-1:draft', name: 'Codex', preset: 'codex', own: false, startedAt: 1000, kind: 'dag', rowId: 'run-1', nodeId: 'draft' },
+    { key: 'run-1:render', name: 'Raven-PPT', preset: null, own: true, startedAt: 1000, kind: 'dag', rowId: 'run-1', nodeId: 'render' },
+  ]
+  const settle = async (): Promise<void> => {
+    await Promise.resolve()
+    await Promise.resolve()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  }
+  const orbButton = (key: string): HTMLButtonElement => document.querySelector<HTMLButtonElement>(`.cp-orb[data-key="${key}"]`)!
+  const activePane = (): HTMLElement | null => document.querySelector<HTMLElement>('.desk-pane[data-active="true"]')
+  const title = (): string | undefined => activePane()?.querySelector('.pane-head-title')?.textContent ?? undefined
+  const meta = (): string => activePane()?.querySelector('.pane-head-meta')?.textContent ?? ''
+  const recordText = (): string => activePane()?.querySelector('.tkrecord')?.textContent ?? ''
+
+  beforeEach(() => {
+    installWsPane()
+    tasksStore.reset()
+    rows.clear()
+    rows.set('spawn:spawn-1', {
+      ...taskRow('spawn-1'), task_summary: 'Clear the stale build cache', status: 'running', agent: 'Raven-Code',
+      nodes: [node({ node_id: 'spawn-1', agent: 'Raven-Code', node_summary: 'Clear the stale build cache', status: 'running' })],
+    })
+    rows.set('dag:run-1', {
+      ...taskRow('run-1'), kind: 'dag', task_summary: 'Ship the release', status: 'running', agent: null,
+      nodes: [
+        node({ node_id: 'draft', agent: 'Codex', node_summary: 'Draft the notes', status: 'running' }),
+        node({ node_id: 'render', agent: 'Raven-PPT', node_summary: 'Render the deck', status: 'completed', ended_at: 2000 }),
+      ],
+    })
+    setSources({
+      tasks: {
+        ...stubTasks(),
+        node: async (_row, picked) => records[picked.node_id]!,
+        openNode: (ref) => {
+          const found = rows.get(`${ref.kind}:${ref.rowId}`)
+          if (!found) return false
+          desk.openDeskTaskNode(found, ref.nodeId)
+          return true
+        },
+      },
+      transcript: {
+        clean: (x: unknown) => String(x ?? ''),
+        okOf: () => true,
+        stagePaint: (box, ctx) => {
+          box.textContent = ((ctx?.messages ?? []) as Array<{ text?: string }>).map((m) => m.text ?? '').join(' | ')
+        },
+      },
+    })
+    const rectOf = (left: number, right: number) =>
+      ({ left, right, width: right - left, top: 0, bottom: 20, height: 20, x: left, y: 0, toJSON: () => ({}) })
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return (this.classList.contains('cp-orbs') ? rectOf(0, 0) : rectOf(0, 600)) as DOMRect
+    })
+    vi.stubGlobal('ResizeObserver', class { observe(): void {} disconnect(): void {} })
+  })
+
+  it('opens the task pane at the node each orb names, showing that agent and its record', async () => {
+    render(<><SubagentOrbs orbs={orbs} /><DeskSurface /></>)
+
+    await act(async () => { fireEvent.click(orbButton('spawn-1')); await settle() })
+    expect(title()).toBe('Clear the stale build cache')
+    expect(meta()).toContain('Raven-Code')
+    expect(meta()).toContain('gui.tasks.node_st_running')
+    expect(recordText()).toContain('answer spawn')
+
+    await act(async () => { fireEvent.click(orbButton('run-1:draft')); await settle() })
+    expect(title()).toBe('Draft the notes')
+    expect(meta()).toContain('Codex')
+    expect(recordText()).toContain('answer draft')
+    expect(recordText()).not.toContain('answer render')
+
+    await act(async () => { fireEvent.click(orbButton('run-1:render')); await settle() })
+    expect(title()).toBe('Render the deck')
+    expect(meta()).toContain('Raven-PPT')
+    expect(meta()).toContain('gui.tasks.node_st_completed')
+    expect(recordText()).toContain('answer render')
+    expect(recordText()).not.toContain('answer draft')
+  })
+
+  it('closes the opened pane with its close button, and Escape retreats node then pane', async () => {
+    render(<><SubagentOrbs orbs={orbs} /><DeskSurface /></>)
+
+    await act(async () => { fireEvent.click(orbButton('run-1:draft')); await settle() })
+    expect(document.querySelectorAll('.desk-pane')).toHaveLength(1)
+    await act(async () => { fireEvent.click(activePane()!.querySelector('.desk-pane-close')!) })
+    expect(document.querySelectorAll('.desk-pane')).toHaveLength(0)
+
+    await act(async () => { fireEvent.click(orbButton('run-1:draft')); await settle() })
+    expect(title()).toBe('Draft the notes')
+    expect(escapeOrder.dispatch()).toBe(true)
+    expect(document.querySelectorAll('.desk-pane')).toHaveLength(1)
+    expect(title()).toBe('Ship the release')
+    expect(escapeOrder.dispatch()).toBe(true)
+    expect(document.querySelectorAll('.desk-pane')).toHaveLength(0)
   })
 })

@@ -19,7 +19,10 @@ const dag = (id: string, nodes: ReturnType<typeof node>[]): TaskRow =>
 describe('the orbs of the running subagents', () => {
   it('gives a spawn one orb once its node runs', () => {
     expect(orbsOf([spawn('c1', 'Codex', 'running')], [])).toEqual([
-      { key: 'c1', name: 'Codex', preset: null, own: false, startedAt: 5 },
+      {
+        key: 'c1', name: 'Codex', preset: null, own: false, startedAt: 5,
+        kind: 'spawn', rowId: 'c1', nodeId: 'n',
+      },
     ])
     expect(orbsOf([spawn('c1', 'Codex', 'pending')], [])).toEqual([])
   })
