@@ -58,6 +58,14 @@ pub struct DeskChange {
 }
 
 #[derive(Clone)]
+pub struct ProviderOverlay {
+    pub model: String,
+    pub label: String,
+    pub description: String,
+    pub reasoning_efforts: Vec<String>,
+}
+
+#[derive(Clone)]
 pub struct ProviderOauth {
     pub slug: String,
     pub uri: String,
@@ -978,6 +986,14 @@ pub enum Action {
     OauthLogin {
         slug: String,
     },
+    SetProviderOverlay {
+        slug: String,
+        model: String,
+        label: String,
+        description: String,
+        reasoning_efforts: Vec<String>,
+        clear: bool,
+    },
     CheckKey {
         slug: String,
         key: String,
@@ -1089,6 +1105,7 @@ pub enum Update {
     AboutSettings {
         config_path: String,
         workspace: String,
+        settings: Map<String, Value>,
     },
     UpgradeInfo(String),
     Skills(Vec<SkillInfo>),
@@ -1614,6 +1631,11 @@ pub struct State {
     pub provider_header_name: TextEdit,
     pub provider_header_value: TextEdit,
     pub provider_protocol_model: TextEdit,
+    pub provider_overlay_model: TextEdit,
+    pub provider_overlay_label: TextEdit,
+    pub provider_overlay_description: TextEdit,
+    pub provider_overlay_efforts: TextEdit,
+    pub settings_raw: Map<String, Value>,
     pub provider_oauth: Option<ProviderOauth>,
     pub provider_status: Option<String>,
     pub provider_busy: bool,
@@ -1884,6 +1906,11 @@ impl Default for State {
             provider_header_name: TextEdit::new(""),
             provider_header_value: TextEdit::new(""),
             provider_protocol_model: TextEdit::new(""),
+            provider_overlay_model: TextEdit::new(""),
+            provider_overlay_label: TextEdit::new(""),
+            provider_overlay_description: TextEdit::new(""),
+            provider_overlay_efforts: TextEdit::new(""),
+            settings_raw: Map::new(),
             provider_oauth: None,
             provider_status: None,
             provider_busy: false,
@@ -5056,6 +5083,9 @@ impl State {
 
     pub fn show_providers(&mut self) {
         self.settings_tab = SettingsTab::Providers;
+        if self.settings_raw.is_empty() && !self.about_busy {
+            self.about_busy = self.dispatch(Action::LoadSettingsInfo);
+        }
     }
 
     pub fn select_provider(&mut self, slug: &str) {
@@ -5065,6 +5095,10 @@ impl State {
         self.provider_header_name = TextEdit::new("");
         self.provider_header_value = TextEdit::new("");
         self.provider_protocol_model = TextEdit::new("");
+        self.provider_overlay_model = TextEdit::new("");
+        self.provider_overlay_label = TextEdit::new("");
+        self.provider_overlay_description = TextEdit::new("");
+        self.provider_overlay_efforts = TextEdit::new("");
         self.provider_oauth = None;
         let base = self
             .models
@@ -5269,6 +5303,113 @@ impl State {
             self.model_busy = self.dispatch(Action::LoadModels);
         }
         true
+    }
+
+    pub fn add_provider_overlay(&mut self) {
+        let Some(slug) = self.provider.clone() else {
+            return;
+        };
+        if self.provider_busy {
+            return;
+        }
+        let model = self.provider_overlay_model.text.trim().to_owned();
+        let label = self.provider_overlay_label.text.trim().to_owned();
+        let description = self.provider_overlay_description.text.trim().to_owned();
+        let reasoning_efforts: Vec<String> = self
+            .provider_overlay_efforts
+            .text
+            .split(',')
+            .map(str::trim)
+            .filter(|word| !word.is_empty())
+            .map(str::to_owned)
+            .collect();
+        if model.is_empty() {
+            self.provider_status = Some("Enter a model id for the display name.".into());
+            return;
+        }
+        if label.is_empty() && description.is_empty() && reasoning_efforts.is_empty() {
+            self.provider_status =
+                Some("Enter a label, description or effort for the model.".into());
+            return;
+        }
+        self.provider_status = Some("Saving model display name...".into());
+        self.provider_busy = self.dispatch(Action::SetProviderOverlay {
+            slug,
+            model,
+            label,
+            description,
+            reasoning_efforts,
+            clear: false,
+        });
+    }
+
+    pub fn clear_provider_overlay(&mut self, model: &str) {
+        let Some(slug) = self.provider.clone() else {
+            return;
+        };
+        if self.provider_busy {
+            return;
+        }
+        self.provider_status = Some("Clearing model display name...".into());
+        self.provider_busy = self.dispatch(Action::SetProviderOverlay {
+            slug,
+            model: model.to_owned(),
+            label: String::new(),
+            description: String::new(),
+            reasoning_efforts: Vec::new(),
+            clear: true,
+        });
+    }
+
+    pub fn provider_overlays(&self, slug: &str) -> Vec<ProviderOverlay> {
+        let Some(section) = self
+            .settings_raw
+            .get("providers")
+            .and_then(Value::as_object)
+            .and_then(|providers| providers.get(slug))
+            .and_then(Value::as_object)
+        else {
+            return Vec::new();
+        };
+        let Some(overlay) = section
+            .get("modelOverlay")
+            .or_else(|| section.get("model_overlay"))
+            .and_then(Value::as_object)
+        else {
+            return Vec::new();
+        };
+        let mut rows: Vec<ProviderOverlay> = overlay
+            .iter()
+            .map(|(model, value)| {
+                let field = |key: &str| {
+                    value
+                        .get(key)
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned()
+                };
+                let reasoning_efforts = value
+                    .get("reasoningEfforts")
+                    .or_else(|| value.get("reasoning_efforts"))
+                    .and_then(Value::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                ProviderOverlay {
+                    model: model.clone(),
+                    label: field("label"),
+                    description: field("description"),
+                    reasoning_efforts,
+                }
+            })
+            .collect();
+        rows.sort_by(|left, right| left.model.cmp(&right.model));
+        rows
     }
 
     pub fn apply(&mut self, update: Update, tx: &mut Tx) {
@@ -5826,9 +5967,11 @@ impl State {
             Update::AboutSettings {
                 config_path,
                 workspace,
+                settings,
             } => {
                 self.about_config_path = Some(config_path);
                 self.about_workspace = Some(workspace);
+                self.settings_raw = settings;
                 self.about_busy = false;
             }
             Update::UpgradeInfo(message) => {
@@ -6770,6 +6913,7 @@ mod onboard_state_tests {
                 protocols: BTreeMap::new(),
                 protocol_overrides: BTreeMap::new(),
                 model_labels: BTreeMap::new(),
+                warning: String::new(),
                 total_models: 1,
             }],
             oauth_completed_attempts: BTreeMap::new(),
@@ -7647,6 +7791,52 @@ mod parity_tests {
             actions.try_recv(),
             Ok(Action::OauthLogin { slug }) if slug == "openrouter"
         ));
+        state.provider_busy = false;
+        state.provider_overlay_model = TextEdit::new("gpt-5");
+        state.provider_overlay_label = TextEdit::new("GPT-5");
+        state.provider_overlay_description = TextEdit::new("Flagship model");
+        state.provider_overlay_efforts = TextEdit::new("low, high");
+        state.add_provider_overlay();
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::SetProviderOverlay { slug, model, label, description, reasoning_efforts, clear })
+                if slug == "openrouter"
+                    && model == "gpt-5"
+                    && label == "GPT-5"
+                    && description == "Flagship model"
+                    && reasoning_efforts == vec!["low".to_string(), "high".to_string()]
+                    && !clear
+        ));
+        state.provider_busy = false;
+        state.clear_provider_overlay("gpt-5");
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::SetProviderOverlay { slug, model, clear, .. })
+                if slug == "openrouter" && model == "gpt-5" && clear
+        ));
+        state.settings_raw = serde_json::from_value(serde_json::json!({
+            "providers": {
+                "openrouter": {
+                    "modelOverlay": {
+                        "gpt-5": {
+                            "label": "GPT-5",
+                            "description": "Flagship model",
+                            "reasoningEfforts": ["low", "high"]
+                        }
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        let overlays = state.provider_overlays("openrouter");
+        assert_eq!(overlays.len(), 1);
+        assert_eq!(overlays[0].model, "gpt-5");
+        assert_eq!(overlays[0].label, "GPT-5");
+        assert_eq!(overlays[0].description, "Flagship model");
+        assert_eq!(
+            overlays[0].reasoning_efforts,
+            vec!["low".to_string(), "high".to_string()]
+        );
     }
 
     #[test]
