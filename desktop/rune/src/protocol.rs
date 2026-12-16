@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Deserialize)]
 pub struct Session {
@@ -124,6 +125,12 @@ pub struct ProviderModels {
     pub auth_type: String,
     #[serde(default)]
     pub key_url: Option<String>,
+    #[serde(default)]
+    pub extra_headers: BTreeMap<String, String>,
+    #[serde(default)]
+    pub protocols: BTreeMap<String, String>,
+    #[serde(default)]
+    pub protocol_overrides: BTreeMap<String, String>,
     #[serde(default)]
     pub total_models: u64,
 }
