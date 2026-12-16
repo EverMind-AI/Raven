@@ -391,7 +391,7 @@ function Shelf(): JSX.Element {
         <>
           <div className="skillsTools-hub-grid">
             {rows.map((item) => (
-              <HubCard key={item.id} item={item} copies={hubCopies(item, projectRows)} />
+              <HubCard key={item.id} item={item} copies={hubCopies(item, projectRows, s.projectDir)} />
             ))}
           </div>
           <div className="skillsTools-hub-more">
@@ -430,12 +430,12 @@ function InstallDialog(): JSX.Element {
     )
   }
 
-  const copies = hubCopies(item, s.projectInfo?.skills ?? [])
+  const copies = hubCopies(item, s.projectInfo?.skills ?? [], s.projectDir)
   const names = globalSkillNames(s.snap.skills)
   const dir = s.projectDir || ''
   const scope = s.hubScope
   const conflict = hubConflict(item, scope, copies, names)
-  const own = scope === 'global' && copies.global
+  const own = scope === 'global' ? copies.global : copies.project
   const otherScope: HubScope | null = scope === 'global' ? (copies.project ? 'project' : null) : (copies.global ? 'global' : null)
   const blocked = conflict && !s.hubOverwrite
   const installing = store.isBusy(`hub:install:${item.id}`)
@@ -588,7 +588,7 @@ function DetailDialog(): JSX.Element {
   const d = s.hubDetail
   const open = Boolean(s.hubDetailId)
   const close = (): void => store.closeHubDetail()
-  const copies = d ? hubCopies(d, s.projectInfo?.skills ?? []) : null
+  const copies = d ? hubCopies(d, s.projectInfo?.skills ?? [], s.projectDir) : null
   const where = copies
     ? [copies.global ? scopeLabel('global') : '', copies.project ? scopeLabel('project') : ''].filter(Boolean).join(' + ')
     : ''
