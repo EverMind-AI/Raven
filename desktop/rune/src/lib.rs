@@ -56,6 +56,7 @@ fn poll(state: &mut State, seconds: f64, tx: &mut rune::Tx) -> bool {
     open_download(state, downloads, tx);
     active |= state.poll_exports(seconds);
     active |= state.poll_browser_watch(seconds);
+    active |= state.poll_provider_oauth(seconds);
     if active {
         tx.wake_after_key(
             rune::WakeKey::new(1),

@@ -58,6 +58,18 @@ pub struct DeskChange {
 }
 
 #[derive(Clone)]
+pub struct ProviderOauth {
+    pub slug: String,
+    pub uri: String,
+    pub code: String,
+    pub until: f64,
+    pub next_poll: f64,
+    pub expired: bool,
+    pub attempt_id: Option<String>,
+    pub already_authorized: bool,
+}
+
+#[derive(Clone)]
 pub struct ComposerAttachment {
     pub name: String,
     pub path: String,
@@ -963,6 +975,9 @@ pub enum Action {
         model: String,
         protocol: String,
     },
+    OauthLogin {
+        slug: String,
+    },
     CheckKey {
         slug: String,
         key: String,
@@ -1218,6 +1233,13 @@ pub enum Update {
         options: Vec<String>,
     },
     ProviderStatus(String),
+    ProviderOauth {
+        slug: String,
+        verification_uri: String,
+        user_code: String,
+        expires_in: u64,
+        attempt_id: Option<String>,
+    },
     Opened {
         session: Session,
         messages: Vec<StoredMessage>,
@@ -1592,6 +1614,7 @@ pub struct State {
     pub provider_header_name: TextEdit,
     pub provider_header_value: TextEdit,
     pub provider_protocol_model: TextEdit,
+    pub provider_oauth: Option<ProviderOauth>,
     pub provider_status: Option<String>,
     pub provider_busy: bool,
     drafts: BTreeMap<String, TextEdit>,
@@ -1861,6 +1884,7 @@ impl Default for State {
             provider_header_name: TextEdit::new(""),
             provider_header_value: TextEdit::new(""),
             provider_protocol_model: TextEdit::new(""),
+            provider_oauth: None,
             provider_status: None,
             provider_busy: false,
             drafts: BTreeMap::new(),
@@ -5041,6 +5065,7 @@ impl State {
         self.provider_header_name = TextEdit::new("");
         self.provider_header_value = TextEdit::new("");
         self.provider_protocol_model = TextEdit::new("");
+        self.provider_oauth = None;
         let base = self
             .models
             .as_ref()
@@ -5195,6 +5220,55 @@ impl State {
             model,
             protocol: protocol.to_owned(),
         });
+    }
+
+    pub fn start_provider_oauth(&mut self) {
+        let Some(slug) = self.provider.clone() else {
+            return;
+        };
+        if self.provider_busy {
+            return;
+        }
+        self.provider_status = Some("Starting sign-in...".into());
+        self.provider_busy = self.dispatch(Action::OauthLogin { slug });
+    }
+
+    pub fn open_provider_oauth_uri(&mut self, tx: &mut Tx) {
+        let Some(uri) = self.provider_oauth.as_ref().map(|oauth| oauth.uri.clone()) else {
+            return;
+        };
+        if let Err(error) = tx.open_url_then(&uri, |s: &mut State, result, _| {
+            if let Err(error) = result {
+                s.provider_status = Some(format!("Could not open the sign-in page: {error}"));
+            }
+        }) {
+            self.provider_status = Some(format!("Could not open the sign-in page: {error}"));
+        }
+    }
+
+    pub fn poll_provider_oauth(&mut self, seconds: f64) -> bool {
+        let Some(oauth) = self.provider_oauth.clone() else {
+            return false;
+        };
+        if oauth.expired {
+            return false;
+        }
+        if seconds >= oauth.until {
+            if let Some(current) = self.provider_oauth.as_mut() {
+                current.expired = true;
+            }
+            if !self.model_busy {
+                self.model_busy = self.dispatch(Action::LoadModels);
+            }
+            return false;
+        }
+        if !self.model_busy && seconds >= oauth.next_poll {
+            if let Some(current) = self.provider_oauth.as_mut() {
+                current.next_poll = seconds + 3.0;
+            }
+            self.model_busy = self.dispatch(Action::LoadModels);
+        }
+        true
     }
 
     pub fn apply(&mut self, update: Update, tx: &mut Tx) {
@@ -5907,6 +5981,30 @@ impl State {
                 self.trajectory_busy = false;
             }
             Update::Models(options) => {
+                if let Some(oauth) = self.provider_oauth.clone() {
+                    let provider = options
+                        .providers
+                        .iter()
+                        .find(|provider| provider.slug == oauth.slug);
+                    let landed = match oauth.attempt_id.as_deref() {
+                        Some(attempt) => {
+                            options
+                                .oauth_completed_attempts
+                                .get(&oauth.slug)
+                                .map(String::as_str)
+                                == Some(attempt)
+                        }
+                        None => !oauth.already_authorized,
+                    };
+                    if provider.is_some_and(|provider| provider.authenticated) && landed {
+                        self.provider_oauth = None;
+                        self.provider_status = Some("Signed in.".into());
+                    } else if self.clock_s > oauth.until
+                        && let Some(current) = self.provider_oauth.as_mut()
+                    {
+                        current.expired = true;
+                    }
+                }
                 if let Some(selected) = self.provider.clone()
                     && let Some(provider) = options
                         .providers
@@ -5927,6 +6025,37 @@ impl State {
             Update::ProviderStatus(message) => {
                 self.provider_status = Some(message);
                 self.provider_busy = false;
+            }
+            Update::ProviderOauth {
+                slug,
+                verification_uri,
+                user_code,
+                expires_in,
+                attempt_id,
+            } => {
+                let already_authorized = self
+                    .models
+                    .as_ref()
+                    .and_then(|options| {
+                        options
+                            .providers
+                            .iter()
+                            .find(|provider| provider.slug == slug)
+                    })
+                    .is_some_and(|provider| provider.authenticated);
+                let now = self.clock_s;
+                self.provider_oauth = Some(ProviderOauth {
+                    slug,
+                    uri: verification_uri,
+                    code: user_code,
+                    until: now + expires_in as f64,
+                    next_poll: now + 3.0,
+                    expired: false,
+                    attempt_id,
+                    already_authorized,
+                });
+                self.provider_busy = false;
+                self.provider_status = Some("Waiting for browser sign-in...".into());
             }
             Update::ModelChosen { model, provider } => {
                 if let Some(options) = self.models.as_mut() {
@@ -6642,6 +6771,7 @@ mod onboard_state_tests {
                 protocol_overrides: BTreeMap::new(),
                 total_models: 1,
             }],
+            oauth_completed_attempts: BTreeMap::new(),
         });
         assert!(state.onboard_model_done());
     }
@@ -7509,6 +7639,12 @@ mod parity_tests {
             actions.try_recv(),
             Ok(Action::SetProviderProtocol { slug, model, protocol })
                 if slug == "openrouter" && model == "gpt-5" && protocol == "responses"
+        ));
+        state.provider_busy = false;
+        state.start_provider_oauth();
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::OauthLogin { slug }) if slug == "openrouter"
         ));
     }
 

@@ -13,12 +13,12 @@ use crate::protocol::{
     DeckTemplatePickReply, DeckTemplatesListReply, DeliverablesList, ExtAgentRows, FsList, FsRead,
     FsUpload, ImportRun, ImportScan, ImportStatus, ImportStop, InputHistoryList, KnowledgeBases,
     KnowledgeDocuments, KnowledgeSearch, KnowledgeStatus, MemoryList, MemoryStats, ModelCheckKey,
-    ModelDisconnect, ModelOptions, ModelSaveKey, Push, Sent, Session, SessionCleared,
-    SessionCompressed, SessionDelete, SessionEffortReply, SessionExport, SessionList,
-    SessionModeReply, SessionOpen, SessionSearch, SessionTitle, SettingsGet, SettingsSet,
-    SettingsUsage, SetupStatus, SkillList, SubagentContext, SubagentList, Subscription,
-    SystemUpgrade, SystemVersion, TaskBoards, TaskList, TrajectoryDetail, TrajectoryExportJob,
-    TrajectoryExportStatus, TrajectoryList, TrajectoryState, TrajectoryTurns,
+    ModelDisconnect, ModelOptions, ModelSaveKey, OauthLoginReply, Push, Sent, Session,
+    SessionCleared, SessionCompressed, SessionDelete, SessionEffortReply, SessionExport,
+    SessionList, SessionModeReply, SessionOpen, SessionSearch, SessionTitle, SettingsGet,
+    SettingsSet, SettingsUsage, SetupStatus, SkillList, SubagentContext, SubagentList,
+    Subscription, SystemUpgrade, SystemVersion, TaskBoards, TaskList, TrajectoryDetail,
+    TrajectoryExportJob, TrajectoryExportStatus, TrajectoryList, TrajectoryState, TrajectoryTurns,
 };
 
 #[derive(Debug)]
@@ -1896,6 +1896,27 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 }));
                 let _ = reply;
                 self.load_models().await?;
+            }
+            Action::OauthLogin { slug } => {
+                match self
+                    .rpc
+                    .call::<OauthLoginReply>("model.oauth_login", json!({"slug": slug}))
+                    .await
+                {
+                    Ok(reply) => {
+                        (self.notify)(Update::ProviderOauth {
+                            slug,
+                            verification_uri: reply.verification_uri,
+                            user_code: reply.user_code,
+                            expires_in: reply.expires_in,
+                            attempt_id: reply.attempt_id,
+                        });
+                    }
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::ProviderStatus(error.message()));
+                    }
+                    Err(error) => return Err(error),
+                }
             }
             Action::Disconnect { slug } => {
                 let reply: ModelDisconnect = self

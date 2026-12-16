@@ -145,6 +145,8 @@ pub struct ModelOptions {
     pub provider: String,
     #[serde(default)]
     pub providers: Vec<ProviderModels>,
+    #[serde(default)]
+    pub oauth_completed_attempts: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Default, Deserialize)]
@@ -255,6 +257,18 @@ pub struct ConfigSet {
 #[derive(Deserialize)]
 pub struct ModelSaveKey {
     pub provider: ProviderModels,
+}
+
+#[derive(Deserialize)]
+pub struct OauthLoginReply {
+    #[serde(default)]
+    pub verification_uri: String,
+    #[serde(default)]
+    pub user_code: String,
+    #[serde(default)]
+    pub expires_in: u64,
+    #[serde(default)]
+    pub attempt_id: Option<String>,
 }
 
 #[derive(Deserialize)]

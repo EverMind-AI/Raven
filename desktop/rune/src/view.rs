@@ -4227,30 +4227,43 @@ fn provider_detail(state: &State, provider: &ProviderModels) -> El {
     if provider.auth_type != "oauth" {
         panel = panel.child(base);
     }
-    let mut actions = row()
-        .w_full()
-        .gap(8.0)
-        .child(button(
-            "provider-save",
-            "Save key",
+    let mut actions = row().w_full().gap(8.0);
+    if provider.auth_type == "oauth" {
+        actions = actions.child(button(
+            "provider-oauth-start",
+            if provider.authenticated {
+                "Re-authorize"
+            } else {
+                "Sign in"
+            },
             true,
             !state.provider_busy,
-            State::save_key,
-        ))
-        .child(button(
-            "provider-check",
-            "Check",
-            false,
-            !state.provider_busy,
-            State::check_key,
-        ))
-        .child(button(
-            "provider-disconnect",
-            "Disconnect",
-            false,
-            !state.provider_busy && provider.has_key,
-            State::disconnect_provider,
+            State::start_provider_oauth,
         ));
+    } else {
+        actions = actions
+            .child(button(
+                "provider-save",
+                "Save key",
+                true,
+                !state.provider_busy,
+                State::save_key,
+            ))
+            .child(button(
+                "provider-check",
+                "Check",
+                false,
+                !state.provider_busy,
+                State::check_key,
+            ));
+    }
+    actions = actions.child(button(
+        "provider-disconnect",
+        "Disconnect",
+        false,
+        !state.provider_busy && (provider.has_key || provider.authenticated),
+        State::disconnect_provider,
+    ));
     if base_resettable {
         actions = actions.child(button(
             "provider-base-reset",
@@ -4261,14 +4274,50 @@ fn provider_detail(state: &State, provider: &ProviderModels) -> El {
         ));
     }
     panel = panel.child(actions);
-    if provider.auth_type == "oauth" {
-        panel = panel.child(label(
-            "This provider signs in through the browser; OAuth sign-in is not available here yet.",
-            12.0,
-            500.0,
-            MUTED,
-        )
-        .wrap_anywhere());
+    if provider.auth_type == "oauth"
+        && let Some(oauth) = &state.provider_oauth
+        && oauth.slug == provider.slug
+    {
+        if oauth.expired {
+            panel = panel.child(
+                label(
+                    "The sign-in code has expired. Start sign-in again for a fresh code.",
+                    12.5,
+                    500.0,
+                    ERROR,
+                )
+                .wrap_anywhere(),
+            );
+        } else {
+            panel = panel.child(label(
+                format!("Sign-in code: {}", oauth.code),
+                14.0,
+                650.0,
+                GOLD,
+            ));
+            panel = panel.child(
+                text(oauth.uri.as_str())
+                    .color(color(GOLD))
+                    .font(TextStyle::new(12.0, 450.0).mono().lh(18.0))
+                    .wrap_anywhere()
+                    .selectable(true),
+            );
+            panel = panel.child(
+                row()
+                    .key("provider-oauth-open")
+                    .role("button")
+                    .label("Open sign-in page")
+                    .focusable(true)
+                    .h(36.0)
+                    .px(13.0)
+                    .center()
+                    .radius(7.0)
+                    .fill(color(PANEL))
+                    .hover_fill(color("#332b21"))
+                    .child(label("Open sign-in page", 13.0, 600.0, TEXT))
+                    .on_press(|s: &mut State, tx: &mut rune::Tx| s.open_provider_oauth_uri(tx)),
+            );
+        }
     }
     panel = panel.child(label("Configured models", 13.0, 600.0, MUTED));
     let mut models = row().w_full().flex_wrap().gap(6.0);
