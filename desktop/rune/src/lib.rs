@@ -55,6 +55,7 @@ fn poll(state: &mut State, seconds: f64, tx: &mut rune::Tx) -> bool {
     let downloads = state.take_downloads();
     open_download(state, downloads, tx);
     active |= state.poll_exports(seconds);
+    active |= state.poll_browser_watch(seconds);
     if active {
         tx.wake_after_key(
             rune::WakeKey::new(1),

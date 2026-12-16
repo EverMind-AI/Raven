@@ -123,10 +123,48 @@ fn decode_browser_jpeg(data: &str) -> Option<(u32, u32, Vec<u8>)> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(data)
         .ok()?;
-    let decoded = image::load_from_memory(&bytes).ok()?;
+    decode_browser_jpeg_bytes(&bytes)
+}
+
+fn decode_browser_jpeg_bytes(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let decoded = image::load_from_memory(bytes).ok()?;
     let rgba = decoded.to_rgba8();
     let (width, height) = rgba.dimensions();
     Some((width, height, rgba.into_raw()))
+}
+
+#[derive(serde::Deserialize)]
+struct BinaryFrameHead {
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    loading: Option<bool>,
+    #[serde(default)]
+    vw: Option<u32>,
+    #[serde(default)]
+    vh: Option<u32>,
+}
+
+fn decode_binary_browser_frame(bytes: &[u8]) -> Option<BrowserFramePacket> {
+    if bytes.len() < 8 || &bytes[..4] != b"RVF1" {
+        return None;
+    }
+    let header_len = u32::from_be_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
+    let start = 8usize.checked_add(header_len)?;
+    if bytes.len() <= start {
+        return None;
+    }
+    let head: BinaryFrameHead = serde_json::from_slice(&bytes[8..start]).ok()?;
+    Some(BrowserFramePacket {
+        url: head.url,
+        title: head.title,
+        loading: head.loading,
+        vw: head.vw,
+        vh: head.vh,
+        jpeg: bytes[start..].to_vec(),
+    })
 }
 
 fn channel_outcome(reply: &ChannelsConfigure) -> String {
@@ -155,9 +193,25 @@ fn channel_outcome(reply: &ChannelsConfigure) -> String {
 }
 
 #[allow(async_fn_in_trait)]
+pub enum WireMessage {
+    Text(String),
+    Binary(Vec<u8>),
+}
+
+#[derive(Clone, Debug)]
+pub struct BrowserFramePacket {
+    pub url: Option<String>,
+    pub title: Option<String>,
+    pub loading: Option<bool>,
+    pub vw: Option<u32>,
+    pub vh: Option<u32>,
+    pub jpeg: Vec<u8>,
+}
+
+#[allow(async_fn_in_trait)]
 pub trait Wire {
     async fn send_text(&mut self, text: String) -> Result<()>;
-    async fn recv_text(&mut self) -> Result<String>;
+    async fn recv_message(&mut self) -> Result<WireMessage>;
     async fn download(&mut self, _url: &str, _file_name: &str) -> Result<String> {
         Err(Failure::Download(
             "Downloads are not supported on this transport.".into(),
@@ -186,6 +240,12 @@ pub struct Rpc<W> {
     wire: W,
     request_id: u64,
     pub buffered: Vec<Push>,
+    pub buffered_frames: Vec<BrowserFramePacket>,
+}
+
+pub enum Incoming {
+    Message(Value),
+    Frame(BrowserFramePacket),
 }
 
 impl<W: Wire> Rpc<W> {
@@ -194,6 +254,7 @@ impl<W: Wire> Rpc<W> {
             wire,
             request_id: 0,
             buffered: Vec::new(),
+            buffered_frames: Vec::new(),
         }
     }
 
@@ -214,10 +275,21 @@ impl<W: Wire> Rpc<W> {
         Ok(())
     }
 
-    pub async fn receive(&mut self) -> Result<Value> {
-        let text = self.wire.recv_text().await?;
-        serde_json::from_str(&text)
-            .map_err(|_| Failure::Protocol("The gateway sent an invalid RPC frame."))
+    pub async fn receive(&mut self) -> Result<Incoming> {
+        loop {
+            match self.wire.recv_message().await? {
+                WireMessage::Text(text) => {
+                    return serde_json::from_str(&text)
+                        .map(Incoming::Message)
+                        .map_err(|_| Failure::Protocol("The gateway sent an invalid RPC frame."));
+                }
+                WireMessage::Binary(bytes) => {
+                    if let Some(frame) = decode_binary_browser_frame(&bytes) {
+                        return Ok(Incoming::Frame(frame));
+                    }
+                }
+            }
+        }
     }
 
     pub async fn call<T: DeserializeOwned>(
@@ -231,17 +303,21 @@ impl<W: Wire> Rpc<W> {
         with_timeout(async {
             self.wire.send_text(frame.to_string()).await?;
             loop {
-                let mut reply = self.receive().await?;
-                if reply["id"].as_u64() == Some(id) {
-                    if let Some(code) = reply["error"]["code"].as_i64() {
-                        return Err(Failure::Rejected { method, code });
+                match self.receive().await? {
+                    Incoming::Message(mut reply) => {
+                        if reply["id"].as_u64() == Some(id) {
+                            if let Some(code) = reply["error"]["code"].as_i64() {
+                                return Err(Failure::Rejected { method, code });
+                            }
+                            return serde_json::from_value(reply["result"].take()).map_err(|_| {
+                                Failure::Protocol("The gateway returned an invalid RPC result.")
+                            });
+                        }
+                        if let Ok(push) = serde_json::from_value(reply) {
+                            self.buffered.push(push);
+                        }
                     }
-                    return serde_json::from_value(reply["result"].take()).map_err(|_| {
-                        Failure::Protocol("The gateway returned an invalid RPC result.")
-                    });
-                }
-                if let Ok(push) = serde_json::from_value(reply) {
-                    self.buffered.push(push);
+                    Incoming::Frame(frame) => self.buffered_frames.push(frame),
                 }
             }
         })
@@ -558,7 +634,32 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
         Ok(())
     }
 
+    fn push_frame(
+        &self,
+        url: Option<String>,
+        title: Option<String>,
+        loading: Option<bool>,
+        frame: Option<(u32, u32, Vec<u8>)>,
+    ) {
+        (self.notify)(Update::BrowserFrame {
+            url,
+            title,
+            loading,
+            frame,
+        });
+    }
+
+    fn push_binary_frame(&self, frame: BrowserFramePacket) {
+        let pixels = decode_browser_jpeg_bytes(&frame.jpeg);
+        self.push_frame(frame.url, frame.title, frame.loading, pixels);
+    }
+
     fn push(&self, push: Push) {
+        if let Push::BrowserFrame(frame) = push {
+            let pixels = frame.jpeg.as_deref().and_then(decode_browser_jpeg);
+            self.push_frame(frame.url, frame.title, frame.loading, pixels);
+            return;
+        }
         let Some(active) = self.current.as_ref() else {
             return;
         };
@@ -609,6 +710,9 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
     fn flush(&mut self) {
         for push in std::mem::take(&mut self.rpc.buffered) {
             self.push(push);
+        }
+        for frame in std::mem::take(&mut self.rpc.buffered_frames) {
+            self.push_binary_frame(frame);
         }
     }
 
@@ -1103,6 +1207,38 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 }
             }
             Action::LoadBrowser => self.load_browser().await?,
+            Action::BrowserWatch { on, width, height } => {
+                let mut params = json!({"on": on, "quality": 70});
+                if on && width > 0 && height > 0 {
+                    params["width"] = json!(width);
+                    params["height"] = json!(height);
+                }
+                match self.rpc.call::<Value>("browser.watch", params).await {
+                    Ok(reply) => {
+                        (self.notify)(Update::BrowserWatch {
+                            supported: true,
+                            watching: reply["watching"].as_bool().unwrap_or(false),
+                            started: reply["started"].as_bool().unwrap_or(false),
+                        });
+                    }
+                    Err(Failure::Rejected { code: -32601, .. }) => {
+                        (self.notify)(Update::BrowserWatch {
+                            supported: false,
+                            watching: false,
+                            started: false,
+                        });
+                    }
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::BrowserWatch {
+                            supported: true,
+                            watching: false,
+                            started: false,
+                        });
+                        (self.notify)(Update::BrowserStatus(error.message()));
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
             Action::BrowserOpen { url } => {
                 let reply: BrowserState =
                     self.rpc.call("browser.open", json!({"url": url})).await?;
@@ -1996,8 +2132,13 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     self.flush();
                 }
                 frame = self.rpc.receive() => {
-                    if let Ok(push) = serde_json::from_value(frame?) {
-                        self.push(push);
+                    match frame? {
+                        Incoming::Message(frame) => {
+                            if let Ok(push) = serde_json::from_value(frame) {
+                                self.push(push);
+                            }
+                        }
+                        Incoming::Frame(frame) => self.push_binary_frame(frame),
                     }
                 }
             }
@@ -2023,6 +2164,24 @@ mod tests {
         assert_eq!(base64_decoded_len("aGVsbG8="), 5);
         assert_eq!(base64_decoded_len("YQ=="), 1);
         assert_eq!(base64_decoded_len(""), 0);
+    }
+
+    #[test]
+    fn decodes_a_binary_browser_frame() {
+        let head = br#"{"url":"https://example.test/live","title":"Live","loading":true,"vw":1000,"vh":340}"#;
+        let mut packet = b"RVF1".to_vec();
+        packet.extend_from_slice(&(head.len() as u32).to_be_bytes());
+        packet.extend_from_slice(head);
+        packet.extend_from_slice(&[0xff, 0xd8, 0xff, 0x00]);
+        let frame = decode_binary_browser_frame(&packet).expect("binary frame decodes");
+        assert_eq!(frame.url.as_deref(), Some("https://example.test/live"));
+        assert_eq!(frame.title.as_deref(), Some("Live"));
+        assert_eq!(frame.loading, Some(true));
+        assert_eq!((frame.vw, frame.vh), (Some(1000), Some(340)));
+        assert_eq!(frame.jpeg, vec![0xff, 0xd8, 0xff, 0x00]);
+        assert!(decode_binary_browser_frame(b"NOPE    ").is_none());
+        assert!(decode_binary_browser_frame(&packet[..packet.len() - 5]).is_none());
+        assert!(decode_binary_browser_frame(&packet[..12]).is_none());
     }
 
     #[test]

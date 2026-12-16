@@ -19,7 +19,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 use url::Url;
 
 use crate::app::{Action, Update};
-use crate::rpc::{Client, Failure, Result, Rpc, Wire};
+use crate::rpc::{Client, Failure, Result, Rpc, Wire, WireMessage};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const RECONNECT_DELAY: Duration = Duration::from_millis(500);
@@ -40,10 +40,11 @@ impl Wire for NativeWire {
             .map_err(|_| Failure::Connection("The gateway connection was lost."))
     }
 
-    async fn recv_text(&mut self) -> Result<String> {
+    async fn recv_message(&mut self) -> Result<WireMessage> {
         loop {
             match self.socket.next().await {
-                Some(Ok(Message::Text(text))) => return Ok(text.to_string()),
+                Some(Ok(Message::Text(text))) => return Ok(WireMessage::Text(text.to_string())),
+                Some(Ok(Message::Binary(bytes))) => return Ok(WireMessage::Binary(bytes.to_vec())),
                 Some(Ok(Message::Ping(_))) => self
                     .socket
                     .flush()

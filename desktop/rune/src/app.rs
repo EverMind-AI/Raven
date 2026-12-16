@@ -823,6 +823,11 @@ pub enum Action {
     BrowserClick {
         reference: String,
     },
+    BrowserWatch {
+        on: bool,
+        width: u32,
+        height: u32,
+    },
     BrowserMode {
         headful: bool,
     },
@@ -1042,6 +1047,17 @@ pub enum Update {
         refs: Option<Vec<BrowserRef>>,
         console: Option<Vec<BrowserConsoleLine>>,
         frame: Option<(u32, u32, Vec<u8>)>,
+    },
+    BrowserFrame {
+        url: Option<String>,
+        title: Option<String>,
+        loading: Option<bool>,
+        frame: Option<(u32, u32, Vec<u8>)>,
+    },
+    BrowserWatch {
+        supported: bool,
+        watching: bool,
+        started: bool,
     },
     BrowserStatus(String),
     ExportTurns(Vec<TrajectoryTurn>),
@@ -1409,6 +1425,10 @@ pub struct State {
     pub browser_url: TextEdit,
     pub browser_busy: bool,
     pub browser_status: Option<String>,
+    pub browser_watching: bool,
+    pub browser_watch_supported: bool,
+    pub browser_watch_busy: bool,
+    pub browser_watch_next: f64,
     pub onboard_open: bool,
     pub onboard_step: u8,
     pub onboard_checked: bool,
@@ -1666,6 +1686,10 @@ impl Default for State {
             browser_url: TextEdit::new(""),
             browser_busy: false,
             browser_status: None,
+            browser_watching: false,
+            browser_watch_supported: true,
+            browser_watch_busy: false,
+            browser_watch_next: 0.0,
             onboard_open: false,
             onboard_step: 0,
             onboard_checked: false,
@@ -3589,6 +3613,36 @@ impl State {
         active
     }
 
+    pub fn poll_browser_watch(&mut self, seconds: f64) -> bool {
+        let should_watch = self.browser_open
+            && self.connection == Connection::Online
+            && self.browser_watch_supported
+            && self.browser.as_ref().is_some_and(|browser| {
+                browser.started == Some(true) && browser.headful != Some(true)
+            });
+        if should_watch {
+            if !self.browser_watch_busy && seconds >= self.browser_watch_next {
+                self.browser_watch_next = seconds + 10.0;
+                self.browser_watch_busy = self.dispatch(Action::BrowserWatch {
+                    on: true,
+                    width: 1000,
+                    height: 340,
+                });
+            }
+            return true;
+        }
+        if self.browser_watching && !self.browser_watch_busy {
+            self.browser_watching = false;
+            self.browser_watch_busy = self.dispatch(Action::BrowserWatch {
+                on: false,
+                width: 0,
+                height: 0,
+            });
+            return self.browser_watch_busy;
+        }
+        self.browser_watch_busy
+    }
+
     pub fn choose_model(&mut self, model: &str, provider: &str) {
         if self.model_busy {
             return;
@@ -4387,6 +4441,7 @@ impl State {
 
     pub fn open_browser(&mut self) {
         self.browser_open = true;
+        self.browser_watch_supported = true;
         self.settings_open = false;
         self.skills_open = false;
         self.workspace_open = false;
@@ -4606,6 +4661,7 @@ impl State {
                 self.connection = Connection::Offline;
                 self.reset_requests();
                 self.approvals.clear();
+                self.browser_watch_busy = false;
                 self.error = Some(message);
             }
             Update::Failed(message) => {
@@ -4639,6 +4695,7 @@ impl State {
                 self.trajectory_busy = false;
                 self.trajectory_detail_busy = false;
                 self.browser_busy = false;
+                self.browser_watch_busy = false;
                 self.desk_busy = false;
                 self.onboard_busy = false;
                 self.export_busy = false;
@@ -4779,6 +4836,52 @@ impl State {
                 self.browser_refs = refs;
                 self.browser_console = console;
                 self.browser_busy = false;
+            }
+            Update::BrowserFrame {
+                url,
+                title,
+                loading,
+                frame,
+            } => {
+                let next_url = url.clone();
+                if let Some(browser) = self.browser.as_mut() {
+                    browser.ok = true;
+                    browser.available = Some(true);
+                    browser.started = Some(true);
+                    if let Some(url) = url {
+                        browser.url = Some(url);
+                    }
+                    if let Some(title) = title {
+                        browser.title = Some(title);
+                    }
+                    if let Some(loading) = loading {
+                        browser.loading = Some(loading);
+                    }
+                }
+                if let Some(url) = next_url
+                    && self.browser_url.text != url
+                {
+                    self.browser_url = TextEdit::new(url);
+                }
+                if let Some((width, height, rgba)) = frame {
+                    self.browser_pixels = Some(Pixels::from_rgba(width, height, rgba));
+                }
+            }
+            Update::BrowserWatch {
+                supported,
+                watching,
+                started,
+            } => {
+                self.browser_watch_supported = supported;
+                self.browser_watch_busy = false;
+                self.browser_watching = supported && watching;
+                if self.browser_watching
+                    && started
+                    && let Some(browser) = self.browser.as_mut()
+                {
+                    browser.started = Some(true);
+                    browser.headful = Some(false);
+                }
             }
             Update::BrowserStatus(message) => {
                 self.browser_status = Some(message);
@@ -6696,6 +6799,52 @@ mod parity_tests {
         assert!(is_raster_image_path(std::path::Path::new("/tmp/shot.PNG")));
         assert!(is_raster_image_path(std::path::Path::new("photo.webp")));
         assert!(!is_raster_image_path(std::path::Path::new("/tmp/notes.md")));
+    }
+
+    #[test]
+    fn browser_watch_is_leased_while_a_started_page_shows() {
+        let mut state = online_state();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.browser_open = true;
+        state.browser = Some(
+            serde_json::from_value(serde_json::json!({
+                "ok": true,
+                "started": true,
+                "headful": false,
+                "url": "https://example.test/"
+            }))
+            .unwrap(),
+        );
+        assert!(state.poll_browser_watch(0.0));
+        assert!(state.browser_watch_busy);
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::BrowserWatch {
+                on: true,
+                width: 1000,
+                height: 340
+            })
+        ));
+        state.browser_watch_busy = false;
+        state.browser_watching = true;
+        state.browser_watch_next = 10.0;
+        assert!(state.poll_browser_watch(5.0));
+        assert!(actions.try_recv().is_err());
+        assert!(state.poll_browser_watch(10.0));
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::BrowserWatch { on: true, .. })
+        ));
+        state.browser_watch_busy = false;
+        state.browser_watching = true;
+        state.browser.as_mut().unwrap().headful = Some(true);
+        assert!(state.poll_browser_watch(11.0));
+        assert!(!state.browser_watching);
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::BrowserWatch { on: false, .. })
+        ));
     }
 
     #[test]

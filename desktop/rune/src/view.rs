@@ -5477,6 +5477,9 @@ fn browser_page(state: &State) -> El {
     if loading {
         facts.push("loading".into());
     }
+    if state.browser_watching {
+        facts.push("live view".into());
+    }
     if let Some(title) = browser.title.as_ref().filter(|title| !title.is_empty()) {
         facts.push(title.clone());
     }
