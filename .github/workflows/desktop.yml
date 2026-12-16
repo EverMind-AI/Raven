@@ -106,3 +106,11 @@ jobs:
       - name: Check native host
         working-directory: desktop/rune
         run: cargo check --locked --all-targets
+
+      - name: Render the headless demo snapshot
+        working-directory: desktop/rune
+        shell: bash
+        run: |
+          cargo run --locked -- --scene demo --snap raven-rune-smoke.png --tree raven-rune-smoke.json
+          test -s raven-rune-smoke.png
+          test -s raven-rune-smoke.json
