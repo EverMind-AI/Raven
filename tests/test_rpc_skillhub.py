@@ -189,6 +189,14 @@ async def test_search_flags_bundles_cached_by_use_skill(workspace, monkeypatch):
         encoding="utf-8",
     )
 
+    legacy = workspace / "hub" / "acme_legacy@v2" / "legacy-tool"
+    legacy.mkdir(parents=True)
+    (legacy / "SKILL.md").write_text("---\nname: legacy-tool\n---\n# legacy\n", encoding="utf-8")
+    (legacy / hub.INSTALL_META).write_text(
+        json.dumps({"slug": "acme_legacy", "version": "v2", "source": "hub"}),
+        encoding="utf-8",
+    )
+
     _stub_hub(
         monkeypatch,
         search={
@@ -201,9 +209,10 @@ async def test_search_flags_bundles_cached_by_use_skill(workspace, monkeypatch):
                     "slug": "acme_tool",
                 },
                 {**DETAIL, "id": "uuid-flat", "skill_id": "acme/flat", "name": "flat-tool"},
+                {**DETAIL, "id": "uuid-legacy", "skill_id": "acme/legacy", "name": "legacy-tool"},
                 {**DETAIL, "id": "uuid-other", "skill_id": "acme/other", "name": "other-tool"},
             ],
-            "total": 3,
+            "total": 4,
         },
     )
 
@@ -214,6 +223,8 @@ async def test_search_flags_bundles_cached_by_use_skill(workspace, monkeypatch):
     assert by_name["wrapped-tool"]["installed_name"] == "wrapped-tool"
     assert by_name["flat-tool"]["installed"] is True
     assert by_name["flat-tool"]["installed_name"] == "flat-tool"
+    assert by_name["legacy-tool"]["installed"] is True
+    assert by_name["legacy-tool"]["installed_name"] == "legacy-tool"
     assert by_name["other-tool"]["installed"] is False
 
 
