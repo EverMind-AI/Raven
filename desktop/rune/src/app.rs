@@ -910,6 +910,18 @@ pub enum Action {
         key: String,
         base: String,
     },
+    AddProviderModel {
+        slug: String,
+        model: String,
+    },
+    RemoveProviderModel {
+        slug: String,
+        model: String,
+    },
+    SetProviderBase {
+        slug: String,
+        base: String,
+    },
     CheckKey {
         slug: String,
         key: String,
@@ -1535,6 +1547,7 @@ pub struct State {
     pub provider: Option<String>,
     pub provider_key: TextEdit,
     pub provider_base: TextEdit,
+    pub provider_model: TextEdit,
     pub provider_status: Option<String>,
     pub provider_busy: bool,
     drafts: BTreeMap<String, TextEdit>,
@@ -1800,6 +1813,7 @@ impl Default for State {
             provider: None,
             provider_key: TextEdit::new(""),
             provider_base: TextEdit::new(""),
+            provider_model: TextEdit::new(""),
             provider_status: None,
             provider_busy: false,
             drafts: BTreeMap::new(),
@@ -4938,6 +4952,7 @@ impl State {
     pub fn select_provider(&mut self, slug: &str) {
         self.provider = Some(slug.to_owned());
         self.provider_key = TextEdit::new("");
+        self.provider_model = TextEdit::new("");
         let base = self
             .models
             .as_ref()
@@ -4992,6 +5007,50 @@ impl State {
         }
         self.provider_status = Some("Disconnecting...".into());
         self.provider_busy = self.dispatch(Action::Disconnect { slug });
+    }
+
+    pub fn add_provider_model(&mut self) {
+        let Some(slug) = self.provider.clone() else {
+            return;
+        };
+        if self.provider_busy {
+            return;
+        }
+        let model = self.provider_model.text.trim().to_owned();
+        if model.is_empty() {
+            self.provider_status = Some("Enter a model id to add.".into());
+            return;
+        }
+        self.provider_status = Some("Adding model...".into());
+        self.provider_busy = self.dispatch(Action::AddProviderModel { slug, model });
+    }
+
+    pub fn remove_provider_model(&mut self, model: &str) {
+        let Some(slug) = self.provider.clone() else {
+            return;
+        };
+        if self.provider_busy {
+            return;
+        }
+        self.provider_status = Some("Removing model...".into());
+        self.provider_busy = self.dispatch(Action::RemoveProviderModel {
+            slug,
+            model: model.to_owned(),
+        });
+    }
+
+    pub fn reset_provider_base(&mut self) {
+        let Some(slug) = self.provider.clone() else {
+            return;
+        };
+        if self.provider_busy {
+            return;
+        }
+        self.provider_status = Some("Resetting address...".into());
+        self.provider_busy = self.dispatch(Action::SetProviderBase {
+            slug,
+            base: String::new(),
+        });
     }
 
     pub fn apply(&mut self, update: Update, tx: &mut Tx) {
@@ -5689,10 +5748,20 @@ impl State {
                 self.trajectory_busy = false;
             }
             Update::Models(options) => {
+                if let Some(selected) = self.provider.clone()
+                    && let Some(provider) = options
+                        .providers
+                        .iter()
+                        .find(|provider| provider.slug == selected)
+                {
+                    self.provider_base =
+                        TextEdit::new(provider.api_base.clone().unwrap_or_default());
+                }
                 self.models = Some(options);
                 self.model_busy = false;
                 self.provider_busy = false;
                 self.provider_key = TextEdit::new("");
+                self.provider_model = TextEdit::new("");
             }
             Update::ProviderStatus(message) => {
                 self.provider_status = Some(message);
@@ -6402,6 +6471,11 @@ mod onboard_state_tests {
                 api_base: None,
                 default_api_base: None,
                 models: vec!["acme-chat-1".into()],
+                configured_models: Vec::new(),
+                accepts_api_key: true,
+                needs_api_base: false,
+                auth_type: String::new(),
+                key_url: None,
                 total_models: 1,
             }],
         });
@@ -7187,6 +7261,38 @@ mod parity_tests {
         assert!(is_raster_image_path(std::path::Path::new("/tmp/shot.PNG")));
         assert!(is_raster_image_path(std::path::Path::new("photo.webp")));
         assert!(!is_raster_image_path(std::path::Path::new("/tmp/notes.md")));
+    }
+
+    #[test]
+    fn provider_model_and_base_actions_dispatch_for_the_selected_provider() {
+        let mut state = online_state();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.provider = Some("openrouter".into());
+        state.provider_model = TextEdit::new("google/gemini-2.5-pro");
+        state.add_provider_model();
+        assert!(state.provider_busy);
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::AddProviderModel { slug, model })
+                if slug == "openrouter" && model == "google/gemini-2.5-pro"
+        ));
+        state.provider_busy = false;
+        state.remove_provider_model("google/gemini-2.5-pro");
+        assert!(state.provider_busy);
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::RemoveProviderModel { slug, model })
+                if slug == "openrouter" && model == "google/gemini-2.5-pro"
+        ));
+        state.provider_busy = false;
+        state.reset_provider_base();
+        assert!(state.provider_busy);
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::SetProviderBase { slug, base })
+                if slug == "openrouter" && base.is_empty()
+        ));
     }
 
     #[test]

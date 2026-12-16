@@ -1811,6 +1811,49 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 };
                 (self.notify)(Update::ProviderStatus(message));
             }
+            Action::AddProviderModel { slug, model } => {
+                let reply: ModelSaveKey = self
+                    .rpc
+                    .call(
+                        "model.add_model",
+                        json!({"slug": slug, "model": model.clone()}),
+                    )
+                    .await?;
+                (self.notify)(Update::ProviderStatus(format!(
+                    "Added {model} to {}.",
+                    reply.provider.name
+                )));
+                self.load_models().await?;
+            }
+            Action::RemoveProviderModel { slug, model } => {
+                let reply: ModelSaveKey = self
+                    .rpc
+                    .call(
+                        "model.remove_model",
+                        json!({"slug": slug, "model": model.clone()}),
+                    )
+                    .await?;
+                (self.notify)(Update::ProviderStatus(format!(
+                    "Removed {model} from {}.",
+                    reply.provider.name
+                )));
+                self.load_models().await?;
+            }
+            Action::SetProviderBase { slug, base } => {
+                let _: Value = self
+                    .rpc
+                    .call(
+                        "model.set_fields",
+                        json!({"slug": slug, "fields": {"api_base": base}}),
+                    )
+                    .await?;
+                (self.notify)(Update::ProviderStatus(if base.is_empty() {
+                    "Provider address reset.".into()
+                } else {
+                    "Provider address saved.".into()
+                }));
+                self.load_models().await?;
+            }
             Action::Disconnect { slug } => {
                 let reply: ModelDisconnect = self
                     .rpc

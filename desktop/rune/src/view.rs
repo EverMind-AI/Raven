@@ -4145,6 +4145,11 @@ fn provider_detail(state: &State, provider: &ProviderModels) -> El {
         .color(color(TEXT))
         .placeholder("API key (empty keeps the stored one)", color(MUTED))
         .on_edit(|s: &mut State| &mut s.provider_key);
+    let base_placeholder = provider
+        .default_api_base
+        .clone()
+        .filter(|base| !base.is_empty())
+        .unwrap_or_else(|| "API base (optional)".into());
     let mut base = text_input(&state.provider_base, TextStyle::new(13.0, 450.0))
         .key("provider-base")
         .label(crate::i18n::localize("API base".into()))
@@ -4152,12 +4157,19 @@ fn provider_detail(state: &State, provider: &ProviderModels) -> El {
         .h(34.0)
         .px(9.0)
         .color(color(TEXT))
-        .placeholder("API base (optional)", color(MUTED))
+        .placeholder(base_placeholder, color(MUTED))
         .on_edit(|s: &mut State| &mut s.provider_base);
     if state.provider_busy {
         key = key.disabled(true);
         base = base.disabled(true);
     }
+    let base_resettable = provider.default_api_base.as_deref().is_some_and(|default| {
+        !default.is_empty()
+            && provider
+                .api_base
+                .as_deref()
+                .is_some_and(|base| !base.is_empty() && base != default)
+    });
     let mut panel = col()
         .w_full()
         .grow(1.0)
@@ -4182,35 +4194,124 @@ fn provider_detail(state: &State, provider: &ProviderModels) -> El {
             } else {
                 MUTED
             },
+        ));
+    if provider.accepts_api_key && provider.auth_type != "oauth" {
+        panel = panel.child(key);
+    }
+    if provider.auth_type != "oauth" {
+        panel = panel.child(base);
+    }
+    let mut actions = row()
+        .w_full()
+        .gap(8.0)
+        .child(button(
+            "provider-save",
+            "Save key",
+            true,
+            !state.provider_busy,
+            State::save_key,
         ))
-        .child(key)
-        .child(base)
-        .child(
+        .child(button(
+            "provider-check",
+            "Check",
+            false,
+            !state.provider_busy,
+            State::check_key,
+        ))
+        .child(button(
+            "provider-disconnect",
+            "Disconnect",
+            false,
+            !state.provider_busy && provider.has_key,
+            State::disconnect_provider,
+        ));
+    if base_resettable {
+        actions = actions.child(button(
+            "provider-base-reset",
+            "Reset base",
+            false,
+            !state.provider_busy,
+            State::reset_provider_base,
+        ));
+    }
+    panel = panel.child(actions);
+    if provider.auth_type == "oauth" {
+        panel = panel.child(label(
+            "This provider signs in through the browser; OAuth sign-in is not available here yet.",
+            12.0,
+            500.0,
+            MUTED,
+        )
+        .wrap_anywhere());
+    }
+    panel = panel.child(label("Configured models", 13.0, 600.0, MUTED));
+    let mut models = row().w_full().flex_wrap().gap(6.0);
+    for model in &provider.configured_models {
+        let model_id = model.clone();
+        models = models.child(
             row()
-                .w_full()
-                .gap(8.0)
+                .key(format!("provider-model-{model}"))
+                .center_y()
+                .gap(4.0)
+                .px(7.0)
+                .py(3.0)
+                .radius(6.0)
+                .fill(color(BASE))
+                .border_sides([1.0; 4], color(RULE))
+                .child(label(model.as_str(), 11.5, 450.0, TEXT))
                 .child(button(
-                    "provider-save",
-                    "Save key",
-                    true,
-                    !state.provider_busy,
-                    State::save_key,
-                ))
-                .child(button(
-                    "provider-check",
-                    "Check",
+                    &format!("provider-model-remove-{model}"),
+                    "Remove",
                     false,
                     !state.provider_busy,
-                    State::check_key,
-                ))
-                .child(button(
-                    "provider-disconnect",
-                    "Disconnect",
-                    false,
-                    !state.provider_busy && provider.has_key,
-                    State::disconnect_provider,
+                    move |s: &mut State| s.remove_provider_model(&model_id),
                 )),
         );
+    }
+    panel = panel.child(models);
+    if provider.configured_models.is_empty() {
+        panel = panel.child(label(
+            "No models configured for this provider yet.",
+            12.0,
+            450.0,
+            MUTED,
+        ));
+    }
+    let mut model_input = text_input(&state.provider_model, TextStyle::new(13.0, 450.0).lh(19.0))
+        .key("provider-model-input")
+        .label("Add model")
+        .w_full()
+        .h(34.0)
+        .px(9.0)
+        .color(color(TEXT))
+        .placeholder("Model id, for example google/gemini-2.5-pro", color(MUTED))
+        .on_edit(|s: &mut State| &mut s.provider_model)
+        .on_submit(|s: &mut State, _| s.add_provider_model());
+    if state.provider_busy {
+        model_input = model_input.disabled(true);
+    }
+    panel = panel.child(
+        row()
+            .w_full()
+            .center_y()
+            .gap(8.0)
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .radius(6.0)
+                    .fill(color(PANEL))
+                    .border_sides([1.0; 4], color(RULE))
+                    .child(model_input),
+            )
+            .child(button(
+                "provider-model-add",
+                "Add model",
+                false,
+                !state.provider_busy,
+                State::add_provider_model,
+            )),
+    );
     if let Some(status) = &state.provider_status {
         panel = panel.child(label(status, 12.5, 500.0, MUTED).wrap_anywhere());
     }
