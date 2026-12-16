@@ -876,3 +876,36 @@ class TestUseSkillUsageCount:
 
         assert out.startswith("Error")
         assert usage.counts(root=tmp_path)["used"] == 0
+
+    async def test_local_and_project_uses_do_not_increment_the_skillhub_count(self, tmp_path: Path) -> None:
+        from raven.skill_hub import usage
+
+        repo = _project_repo(tmp_path / "repo")
+        _project_skill(repo, "pdf-tools", "Extract text from PDF files.")
+        tool = UseSkillTool(
+            registry=_registry_with(tmp_path, workspace=["local-skill"]),
+            project=_project(tmp_path, repo),
+            usage_root=tmp_path,
+        )
+
+        local_out = await tool.execute(skill_id="local/local-skill")
+        project_out = await tool.execute(skill_id="project/pdf-tools")
+
+        assert local_out.startswith("## ")
+        assert project_out.startswith("## ")
+        assert usage.counts(root=tmp_path) == {"searched": 0, "used": 0}
+
+    async def test_a_held_memory_hit_does_not_increment_the_skillhub_count(self, tmp_path: Path) -> None:
+        from raven.skill_hub import usage
+
+        held = RouterHit(qualified_id="everos/sk_42", name="pg-backup-rotation", content="rotate backups", score=1.0)
+        tool = UseSkillTool(
+            registry=_registry_with(tmp_path),
+            held_hit=lambda skill_id: held if skill_id == "everos/sk_42" else None,
+            usage_root=tmp_path,
+        )
+
+        out = await tool.execute(skill_id="everos/sk_42")
+
+        assert out.startswith("## ")
+        assert usage.counts(root=tmp_path) == {"searched": 0, "used": 0}

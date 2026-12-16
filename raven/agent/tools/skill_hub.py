@@ -433,10 +433,9 @@ class UseSkillTool(Tool):
             answer = await self._use_hub(native)
         else:
             answer = self._use_on_disk(skill_id, source, native)
-        # Every successful answer opens with the skill's own "## <name>"
-        # heading; a refusal or a skipped install does not, so that is what
-        # counts as a skill the agent actually used.
-        if answer.startswith("## ") and self._usage_root is not None:
+        # The routing-box total is Skillhub-only; local, project, and held
+        # memory hits return a body too but must not raise that count.
+        if source == "hub" and answer.startswith("## ") and self._usage_root is not None:
             await asyncio.to_thread(usage.record_used, native, root=self._usage_root)
         return answer
 
