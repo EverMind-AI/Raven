@@ -8,6 +8,25 @@ export type HubSort = 'rank' | 'score' | 'installs'
 
 export const HUB_SORTS: readonly HubSort[] = ['rank', 'score', 'installs']
 
+export const HUB_CATEGORIES: readonly string[] = [
+  'AI-ML',
+  'AUTH',
+  'COMMS',
+  'DATA',
+  'DEV',
+  'DEVOPS-INFRA',
+  'DOC-PROC',
+  'FRONTEND-UI',
+  'META',
+  'MULTIMEDIA',
+  'OTHER',
+  'PRODUCTIVITY',
+  'SECURITY',
+  'TESTING',
+  'WORKFLOW',
+  'WRITING',
+]
+
 /* The directory a skill lives in. `project_list` names the skill's SKILL.md,
    so the directory is that file's parent; a path that already names a
    directory is its own answer. */
@@ -49,18 +68,6 @@ export function hubSorted(items: readonly HubItem[], sort: HubSort): HubItem[] {
   if (sort === 'rank') return [...items]
   const key = sort === 'score' ? 'quality_score' : 'install_count'
   return [...items].sort((a, b) => (b[key] || 0) - (a[key] || 0))
-}
-
-export function hubCategories(items: readonly HubItem[]): string[] {
-  const seen = new Set<string>()
-  const out: string[] = []
-  for (const item of items) {
-    if (item.category && !seen.has(item.category)) {
-      seen.add(item.category)
-      out.push(item.category)
-    }
-  }
-  return out
 }
 
 export interface HubCopies {

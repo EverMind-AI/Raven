@@ -1132,6 +1132,17 @@ async def test_a_project_install_needs_an_absolute_existing_directory(workspace,
 
 
 @pytest.mark.asyncio
+async def test_a_project_install_refuses_the_user_home_directory(workspace, project, monkeypatch):
+    _stub_hub(monkeypatch, zip_bytes=_zip({"demo-skill/SKILL.md": "# demo"}))
+    monkeypatch.setattr(Path, "home", lambda: project)
+
+    with pytest.raises(ConfigValidationError, match="user-level"):
+        await skillhub.skillhub_install({"id": "uuid-1", "scope": "project", "project_dir": str(project)})
+
+    assert not (project / ".agents").exists()
+
+
+@pytest.mark.asyncio
 async def test_a_same_named_local_skill_is_only_replaced_when_overwrite_is_asked_for(workspace, monkeypatch):
     _stub_hub(monkeypatch, zip_bytes=_zip({"demo-skill/SKILL.md": "# hub"}))
     handmade = workspace / "demo-skill"

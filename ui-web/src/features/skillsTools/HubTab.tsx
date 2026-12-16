@@ -23,7 +23,7 @@ import { Icon } from '../../components/Icon'
 import { t } from '../../i18n/t'
 import * as confirm from '../../state/confirm'
 import { stripFrontmatter } from './helpers'
-import { fmtCount, globalSkillNames, hubCategories, hubConflict, hubCopies, hubSorted, HUB_SORTS } from './hub'
+import { fmtCount, globalSkillNames, hubConflict, hubCopies, hubSorted, HUB_CATEGORIES, HUB_SORTS } from './hub'
 import { IconTile, Pill, SearchBox, Switch } from './Parts'
 import { PickerPopover } from './ProjectSection'
 import * as store from './store'
@@ -315,7 +315,7 @@ function RoutingBox(): JSX.Element {
 function Shelf(): JSX.Element {
   const s = store.get()
   const rows = hubSorted(s.hubItems, s.hubSort)
-  const cats = hubCategories(s.hubItems)
+  const cats = HUB_CATEGORIES
   const projectRows = s.projectInfo?.skills ?? []
   const openSite = /^https?:\/\//.test(s.hubBase)
 

@@ -17,7 +17,7 @@ import { SkillsToolsApp } from './SkillsToolsApp'
 import * as store from './store'
 
 import type { ModelSource, Provider } from '../model/types'
-import type { HubItem, HubSearch, SettingsSnapshot, SkillsToolsSource } from './types'
+import type { HubItem, HubQuery, HubSearch, SettingsSnapshot, SkillsToolsSource } from './types'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -448,6 +448,54 @@ describe('SkillsToolsApp', () => {
     expect(calls).toContainEqual(['hubStats', null])
     expect(screen.getByText('code-review')).toBeTruthy()
     expect(document.querySelector('.skillsTools-hub-card')!.getAttribute('data-installed')).toBe('false')
+  })
+
+  it('offers every category before the first page contains it', async () => {
+    const categories = [
+      'AI-ML',
+      'AUTH',
+      'COMMS',
+      'DATA',
+      'DEV',
+      'DEVOPS-INFRA',
+      'DOC-PROC',
+      'FRONTEND-UI',
+      'META',
+      'MULTIMEDIA',
+      'OTHER',
+      'PRODUCTIVITY',
+      'SECURITY',
+      'TESTING',
+      'WORKFLOW',
+      'WRITING',
+    ]
+    const labels = ['gui.skillsTools.hub.categories_all', ...categories]
+    const hubSearch = vi.fn(async (query: HubQuery): Promise<HubSearch> => {
+      if (query.category === 'SECURITY') {
+        return hubPage([hubItem({
+          id: 'sh-threat-model',
+          skill_id: 'sh-threat-model',
+          name: 'threat-model',
+          category: 'SECURITY',
+        })])
+      }
+      return hubPage([hubItem()])
+    })
+    setup(snap(), { hubSearch })
+    await mountPage('skills')
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.view.hub')) })
+
+    const group = screen.getByRole('group', { name: 'gui.skillsTools.hub.categories' })
+    const chipLabels = (): Array<string | null> =>
+      within(group).getAllByRole('button').map((button) => button.textContent)
+    expect(chipLabels()).toEqual(labels)
+
+    await act(async () => { fireEvent.click(within(group).getByRole('button', { name: 'SECURITY' })) })
+
+    expect(hubSearch).toHaveBeenLastCalledWith({ query: '', category: 'SECURITY', page: 1, limit: 8 })
+    expect(store.get().hubItems.map((item) => item.id)).toEqual(['sh-threat-model'])
+    expect(chipLabels()).toEqual(labels)
+    expect(within(group).getByRole('button', { name: 'SECURITY' }).getAttribute('aria-pressed')).toBe('true')
   })
 
   it('moves between the two views with the keyboard', async () => {
