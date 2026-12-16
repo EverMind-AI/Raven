@@ -81,3 +81,28 @@ jobs:
           test -f target/web/index.html
           test -f target/web/app.js
           test -f target/web/app_bg.wasm
+
+  rune-native:
+    name: Rune native host (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        shell: bash
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal --component rustfmt
+          rustup default 1.99.1
+
+      - name: Check formatting
+        working-directory: desktop/rune
+        run: cargo fmt --check
+
+      - name: Check native host
+        working-directory: desktop/rune
+        run: cargo check --locked --all-targets

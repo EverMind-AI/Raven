@@ -20,7 +20,6 @@ use url::Url;
 use crate::app::{Action, Update};
 use crate::rpc::{Client, Failure, Result, Rpc, Wire};
 
-const LAUNCH: &str = include_str!("../../macos/scripts/launch.sh");
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const RECONNECT_DELAY: Duration = Duration::from_millis(500);
 
@@ -101,11 +100,24 @@ impl Endpoint {
     }
 
     async fn launch() -> Result<Self> {
-        let mut command = Command::new("/bin/sh");
+        let plan = crate::launch::plan().map_err(Failure::Connection)?;
+        let mut command = Command::new(&plan.program);
         command
-            .args(["-c", LAUNCH])
+            .args(["web", "--print-url"])
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
+        if let Some(cwd) = &plan.cwd {
+            command.current_dir(cwd);
+        }
+        if let Some(home) = &plan.raven_home {
+            command.env("RAVEN_HOME", home);
+        }
+        if let Some(path) = &plan.path {
+            command.env("PATH", path);
+        }
+        #[cfg(windows)]
+        command.creation_flags(0x0800_0000);
         let output = timeout(Duration::from_secs(90), command.output())
             .await
             .map_err(|_| Failure::Connection("Raven took too long to start."))?

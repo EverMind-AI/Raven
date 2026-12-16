@@ -22,6 +22,19 @@ pub fn run() {
         }
     }
 
+    #[cfg(any(
+        target_os = "windows",
+        all(
+            unix,
+            not(target_os = "macos"),
+            not(target_os = "ios"),
+            not(target_os = "android")
+        )
+    ))]
+    {
+        let _ = rune::set_app_icon(include_bytes!("../../../ui-web/src/assets/raven.png").to_vec());
+    }
+
     let app = App::new(crate::spec()).app_id("ai.evermind.raven.rune");
     let handle = app.handle();
     app.on_ready(move |_| {

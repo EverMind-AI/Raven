@@ -1,6 +1,34 @@
-# Raven Rune macOS 打包与验证
+# Raven Rune 桌面宿主打包与验证
 
-在 Mac 上构建 `Raven Rune.app`。应用默认用 Rune 原生界面渲染会话；迁移期间，设置、技能与工具、工作区仍可通过 `RAVEN_RUNE_WEB_HOST=1` 启动的 WKWebView 宿主查看。Gateway 与已安装的 Raven CLI 版本不变。
+Raven Rune 原生界面支持 macOS、Linux 和 Windows，并与浏览器构建共用同一份 Rune 视图。应用默认用 Rune 原生界面渲染完整功能；macOS 上仍可通过 `RAVEN_RUNE_WEB_HOST=1` 使用加载 React 页面的旧 WebKit 宿主。Gateway 与已安装的 Raven CLI 版本不变。
+
+## Linux 与 Windows
+
+两个平台的原生窗口都通过 Rust 内的启动器调用 `raven web --print-url`（Windows 上查找 `raven.exe`），不依赖 `/bin/sh`：先查 `PATH`，再查 `~/.local/bin` 和系统常规目录（Windows 还会查 `%USERPROFILE%\.local\bin`）；从根目录、主目录或实例目录启动时会自动切到实例的 `tmp` 临时目录。
+
+### Linux
+
+- 安装 rustup 与已配置模型的 Raven CLI。进入目录后 rustup 会按 `desktop/rune/rust-toolchain.toml` 选择 Rust 版本。
+- 安装 Rune 打开窗口时加载的运行库。Debian/Ubuntu：
+
+  ```sh
+  sudo apt-get install libxkbcommon0 libwayland-client0 libxkbcommon-x11-0 mesa-vulkan-drivers
+  ```
+
+- 在 `desktop/rune` 目录运行 `cargo run --locked`，或执行 `sh build-linux.sh` 构建发布版并暂存到 `build/raven-rune-linux-<arch>/`（含可执行文件、图标和 `.desktop` 入口）。Wayland 下已内置客户端装饰，适配 GNOME 等不绘制服务端边框的合成器。
+
+### Windows
+
+- 安装 Visual Studio C++ 构建工具和 rustup 的 MSVC 工具链，并用 Windows 安装脚本安装 Raven，使 `raven.exe` 位于 `PATH` 或 `%USERPROFILE%\.local\bin\raven.exe`。
+- 在 `desktop/rune` 目录运行 `cargo run --locked`，或执行：
+
+  ```powershell
+  .\build-windows.ps1
+  ```
+
+  产物位于 `build\raven-rune-windows-x64\raven-rune.exe`（ARM64 主机自动使用 ARM64 目录）。发布版使用 Windows GUI 子系统，不会弹出控制台窗口；找不到或无法启动 `raven.exe` 时错误会显示在窗口内。
+
+## macOS 打包与验证
 
 ## 1. 准备环境
 

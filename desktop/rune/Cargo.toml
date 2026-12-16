@@ -11,7 +11,7 @@ crate-type = ["cdylib", "rlib"]
 base64 = "0.22"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
-rune = { git = "https://github.com/anomalyco/rune", rev = "540093331ba330cd57fd031376f57a01512df418", default-features = false, features = ["accessibility", "embedded-fonts", "metal-backend", "png", "tooling", "x11"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "540093331ba330cd57fd031376f57a01512df418", default-features = false, features = ["accessibility", "embedded-fonts", "metal-backend", "png", "tooling", "wayland-csd-frame", "wayland-csd-title", "x11"] }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "540093331ba330cd57fd031376f57a01512df418", default-features = false, features = ["markdown"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -35,4 +35,5 @@ web-sys = { version = "0.3", features = ["Blob", "Document", "Element", "Event",
 wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "540093331ba330cd57fd031376f57a01512df418" }
 naga = { git = "https://github.com/anomalyco/rune", rev = "540093331ba330cd57fd031376f57a01512df418" }
 winit = { git = "https://github.com/anomalyco/rune", rev = "540093331ba330cd57fd031376f57a01512df418" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "540093331ba330cd57fd031376f57a01512df418" }
 parley_engine = { git = "https://github.com/anomalyco/rune", rev = "540093331ba330cd57fd031376f57a01512df418" }
