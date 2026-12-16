@@ -134,6 +134,8 @@ pub struct ProviderModels {
     #[serde(default)]
     pub model_labels: BTreeMap<String, ModelLabel>,
     #[serde(default)]
+    pub warning: String,
+    #[serde(default)]
     pub total_models: u64,
 }
 
