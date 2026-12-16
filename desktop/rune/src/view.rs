@@ -76,6 +76,29 @@ fn label(value: impl Into<String>, size: f32, weight: f32, ink: &str) -> El {
         .help_when_truncated(value)
 }
 
+fn provider_monogram(name: &str, slug: &str) -> String {
+    name.chars()
+        .find(|ch| ch.is_alphanumeric())
+        .or_else(|| slug.chars().find(|ch| ch.is_alphanumeric()))
+        .map(|ch| ch.to_uppercase().collect())
+        .unwrap_or_else(|| "?".into())
+}
+
+fn provider_mark(name: &str, slug: &str, size: f32) -> El {
+    col()
+        .size(size, size)
+        .center()
+        .radius(size * 0.26)
+        .fill(color(WASH))
+        .border_sides([1.0; 4], color(RULE))
+        .child(label(
+            provider_monogram(name, slug),
+            size * 0.45,
+            650.0,
+            GOLD,
+        ))
+}
+
 fn button(
     key: &str,
     title: &str,
@@ -102,6 +125,8 @@ fn button(
         .radius(7.0)
         .fill(color(bg))
         .hover_fill(color(hover))
+        .press_fill(color(if primary { "#d9a43a" } else { "#332b21" }))
+        .press_scale(0.97)
         .child(label(title, 13.0, 600.0, ink));
     if enabled {
         control.on_press(action)
@@ -1452,12 +1477,19 @@ fn model_picker(state: &State) -> El {
                 continue;
             }
             any = true;
-            let mut group = col().w_full().gap(2.0).child(label(
-                format!("{} ({})", provider.name, provider.slug),
-                10.5,
-                600.0,
-                MUTED,
-            ));
+            let mut group = col().w_full().gap(2.0).child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .gap(6.0)
+                    .child(provider_mark(&provider.name, &provider.slug, 16.0))
+                    .child(label(
+                        format!("{} ({})", provider.name, provider.slug),
+                        10.5,
+                        600.0,
+                        MUTED,
+                    )),
+            );
             for model in matches {
                 group = group.child(model_row(state, provider, model));
             }
@@ -4017,7 +4049,21 @@ fn model_row(state: &State, provider: &ProviderModels, model: &str) -> El {
         .map(|facts| facts.label.trim())
         .filter(|label| !label.is_empty())
         .unwrap_or(model);
-    let meta = facts.map(model_meta).unwrap_or_default();
+    let mut meta_parts = Vec::new();
+    if let Some(protocol) = provider
+        .protocols
+        .get(model)
+        .filter(|protocol| !protocol.is_empty())
+    {
+        meta_parts.push(protocol.clone());
+    }
+    if let Some(facts) = facts {
+        let fact_meta = model_meta(facts);
+        if !fact_meta.is_empty() {
+            meta_parts.push(fact_meta);
+        }
+    }
+    let meta = meta_parts.join(" · ");
     let has_meta = !meta.is_empty();
     let accessible = if has_meta {
         format!("{title} - {meta}")
@@ -4185,17 +4231,7 @@ fn provider_row(state: &State, provider: &ProviderModels) -> El {
             Color::TRANSPARENT
         })
         .hover_fill(color(WASH))
-        .child(
-            el().size(6.0, 6.0)
-                .radius(3.0)
-                .fill(color(if provider.authenticated {
-                    GREEN
-                } else if provider.has_key {
-                    GOLD
-                } else {
-                    RULE
-                })),
-        )
+        .child(provider_mark(&provider.name, &provider.slug, 20.0))
         .child(
             label(
                 provider.name.as_str(),
@@ -4265,8 +4301,21 @@ fn provider_detail(state: &State, provider: &ProviderModels) -> El {
         .min_h(0.0)
         .gap(10.0)
         .scroll(ScrollSpec::default())
-        .child(label(provider.name.as_str(), 18.0, 620.0, TEXT))
-        .child(label(provider.slug.as_str(), 12.0, 450.0, MUTED))
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(10.0)
+                .child(provider_mark(&provider.name, &provider.slug, 34.0))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(label(provider.name.as_str(), 18.0, 620.0, TEXT).truncate())
+                        .child(label(provider.slug.as_str(), 12.0, 450.0, MUTED).truncate()),
+                ),
+        )
         .child(label(
             if provider.authenticated {
                 "Connected"
