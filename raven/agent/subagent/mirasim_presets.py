@@ -29,8 +29,10 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
+import tempfile
 import threading
 import time
 from collections.abc import Mapping
@@ -51,6 +53,10 @@ AGENTS_TTL_S = 300.0
 """How long a read stands before the next roster read schedules a refresh."""
 AGENTS_RETRY_S = 30.0
 """How long a failed read holds off the next attempt."""
+
+_TASKKILL_TIMEOUT_S = 5.0
+REFRESH_JOIN_TIMEOUT_S = CLIS_TIMEOUT_S + _TASKKILL_TIMEOUT_S + 5.0
+"""How long a caller waits for a refresh thread before serving the last snapshot."""
 
 
 @dataclass(frozen=True)
@@ -189,6 +195,69 @@ def _cli_port(env: Mapping[str, str]) -> int | None:
     return None
 
 
+def _kill_process_tree(proc: subprocess.Popen[bytes], *, windows: bool) -> None:
+    """End the CLI and any descendants that inherited its files."""
+    if windows:
+        if proc.poll() is None:
+            taskkill = shutil.which("taskkill")
+            if taskkill:
+                try:
+                    subprocess.run(
+                        [taskkill, "/T", "/F", "/PID", str(proc.pid)],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=_TASKKILL_TIMEOUT_S,
+                        check=False,
+                    )
+                except (OSError, subprocess.SubprocessError):
+                    pass
+        if proc.poll() is None:
+            with contextlib.suppress(OSError):
+                proc.kill()
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (AttributeError, OSError):
+        with contextlib.suppress(OSError):
+            proc.kill()
+
+
+def _run_cli(argv: list[str], env: Mapping[str, str]) -> tuple[int, str, str] | None:
+    """Run one roster read without pipes that a timed-out descendant can hold open."""
+    windows = os.name == "nt"
+    out = tempfile.TemporaryFile()
+    err = tempfile.TemporaryFile()
+    try:
+        kwargs: dict[str, Any] = {
+            "stdin": subprocess.DEVNULL,
+            "stdout": out,
+            "stderr": err,
+            "env": env,
+        }
+        if windows:
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(
+                subprocess, "CREATE_NO_WINDOW", 0
+            )
+        else:
+            kwargs["start_new_session"] = True
+        proc = subprocess.Popen(argv, **kwargs)
+        try:
+            returncode = proc.wait(timeout=CLIS_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            _kill_process_tree(proc, windows=windows)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=_TASKKILL_TIMEOUT_S)
+            logger.debug("Mira did not say which agents it has within {:.0f}s", CLIS_TIMEOUT_S)
+            return None
+        out.seek(0)
+        err.seek(0)
+        return returncode, out.read().decode("utf-8", "replace"), err.read().decode("utf-8", "replace")
+    finally:
+        for stream in (out, err):
+            with contextlib.suppress(OSError):
+                stream.close()
+
+
 def _fetch_agents() -> tuple[MiraAgent, ...] | None:
     from raven.agent.subagent.backends.env import login_shell_env
 
@@ -207,23 +276,17 @@ def _fetch_agents() -> tuple[MiraAgent, ...] | None:
         return None
     argv = [cli, "ui-cli", "--port", str(port), "clis"]
     try:
-        done = subprocess.run(
-            argv,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=CLIS_TIMEOUT_S,
-            env=env,
-            check=False,
-        )
+        completed = _run_cli(argv, env)
     except (OSError, subprocess.SubprocessError) as exc:
         logger.debug("Mira was not asked which agents it has: {}", exc)
         return None
-    if done.returncode != 0:
-        logger.debug("Mira did not say which agents it has: {}", done.stderr.strip())
+    if completed is None:
         return None
-    agents = _parse_clis(done.stdout)
+    returncode, stdout, stderr = completed
+    if returncode != 0:
+        logger.debug("Mira did not say which agents it has: {}", stderr.strip())
+        return None
+    agents = _parse_clis(stdout)
     if agents is None:
         logger.debug("Mira did not say which agents it has: unreadable answer")
     return agents
@@ -247,8 +310,12 @@ def _start_refresh_locked(*, force: bool = False) -> threading.Thread | None:
 def _refresh_worker() -> None:
     global _SNAPSHOT, _SNAPSHOT_AT
     try:
-        with _FETCH_LOCK:
+        if not _FETCH_LOCK.acquire(blocking=False):
+            return
+        try:
             agents = _fetch_agents()
+        finally:
+            _FETCH_LOCK.release()
         if agents is None:
             return
         with _SNAPSHOT_LOCK:
@@ -256,6 +323,16 @@ def _refresh_worker() -> None:
             _SNAPSHOT_AT = time.monotonic()
     except Exception as exc:  # noqa: BLE001 - a background refresh must never escape its thread
         logger.debug("Mira did not say which agents it has: {}", exc)
+
+
+def _settle_refresh(thread: threading.Thread, *, timed_out: bool) -> tuple[MiraAgent, ...]:
+    global _REFRESH_THREAD
+    if timed_out:
+        logger.warning("Mira roster refresh did not finish within {:.0f}s", REFRESH_JOIN_TIMEOUT_S)
+    with _SNAPSHOT_LOCK:
+        if timed_out and _REFRESH_THREAD is thread:
+            _REFRESH_THREAD = None
+        return _SNAPSHOT or ()
 
 
 def mira_agents() -> tuple[MiraAgent, ...]:
@@ -278,9 +355,8 @@ def refresh_agents(*, force: bool = False) -> tuple[MiraAgent, ...]:
         thread = _start_refresh_locked(force=force)
         if thread is None:
             return snapshot or ()
-    thread.join()
-    with _SNAPSHOT_LOCK:
-        return _SNAPSHOT or ()
+    thread.join(timeout=REFRESH_JOIN_TIMEOUT_S)
+    return _settle_refresh(thread, timed_out=thread.is_alive())
 
 
 async def ensure_agents(*, force: bool = False) -> tuple[MiraAgent, ...]:
@@ -293,9 +369,8 @@ async def ensure_agents(*, force: bool = False) -> tuple[MiraAgent, ...]:
         thread = _start_refresh_locked(force=force)
         if thread is None:
             return snapshot or ()
-    await asyncio.to_thread(thread.join)
-    with _SNAPSHOT_LOCK:
-        return _SNAPSHOT or ()
+    await asyncio.to_thread(thread.join, REFRESH_JOIN_TIMEOUT_S)
+    return _settle_refresh(thread, timed_out=thread.is_alive())
 
 
 def mirasim_rows() -> dict[str, dict[str, Any]]:
@@ -595,6 +670,7 @@ __all__ = [
     "PRESET_PREFIX",
     "REMOTE_SERVERS",
     "REMOTE_START",
+    "REFRESH_JOIN_TIMEOUT_S",
     "SERVE_PORT",
     "TOKEN_FILE",
     "ensure_agents",
