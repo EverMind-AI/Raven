@@ -16,7 +16,7 @@ import { makeStore } from '../../state/store'
 import { show as toast } from '../../state/toast'
 import { fmtBytes } from './hub'
 
-import type { HubSort } from './hub'
+import type { HubCopies, HubSort } from './hub'
 import type {
   AgentPluginList,
   DetailTarget,
@@ -820,7 +820,7 @@ export async function installHubSkill(enable = true): Promise<boolean> {
   }
 }
 
-export async function removeHubSkill(item: HubItem, copies: { global: boolean; project: boolean; projectName: string }): Promise<boolean> {
+export async function removeHubSkill(item: HubItem, copies: HubCopies): Promise<boolean> {
   const cur = get()
   const key = `hub:remove:${item.id}`
   const gone: string[] = []

@@ -7,10 +7,18 @@ import * as page from '../../state/page'
 import { PAGES } from '../../state/pages'
 import { resetSources, setSources } from '../../state/sources'
 import { pkgList, snap } from '../../test/settingsHarness'
-import { hubCopies } from './hub'
+import { hubConflict, hubCopies } from './hub'
 import * as store from './store'
 
-import type { HubItem, HubQuery, HubSearch, ProjectSkillsInfo, SettingsSnapshot, SkillsToolsSource } from './types'
+import type {
+  HubItem,
+  HubQuery,
+  HubSearch,
+  ProjectSkillRow,
+  ProjectSkillsInfo,
+  SettingsSnapshot,
+  SkillsToolsSource,
+} from './types'
 
 const PAGE_SHELL =
   '<div class="app"></div>'
@@ -41,6 +49,18 @@ const hubAnswer = (items: HubItem[], over: Partial<HubSearch> = {}): HubSearch =
   page: 1,
   limit: 8,
   base_url: '',
+  ...over,
+})
+
+const projectRow = (over: Partial<ProjectSkillRow> = {}): ProjectSkillRow => ({
+  name: 'Straße',
+  description: 'Project copy',
+  source: 'project',
+  path: '/work/raven/.agents/skills/Straße/SKILL.md',
+  always: false,
+  hub: true,
+  hub_id: 'sh-strasse',
+  blocked: false,
   ...over,
 })
 
@@ -388,16 +408,65 @@ describe('the Skillhub shelf', () => {
   it('names a project copy by the directory its SKILL.md sits in', async () => {
     document.body.innerHTML = PAGE_SHELL
     const hubRemove = vi.fn(async () => ({ removed: true, name: 'Straße', scope: 'project' as const }))
-    const projectSkills = vi.fn(async () => projectInfo(false))
+    const projectSkills = vi.fn(async () => ({ ...projectInfo(false), skills: [projectRow()] }))
     setSources({ skillsTools: sourceOf({ hubRemove, projectSkills }) })
 
     await store.loadProjectSkills('/work/raven')
     const item = hubRow('sh-strasse', { name: 'Straße' })
-    const copies = hubCopies(item, store.get().projectInfo?.skills ?? [])
+    const copies = hubCopies(item, store.get().projectInfo?.skills ?? [], '/work/raven')
 
-    expect(copies).toEqual({ global: false, project: true, projectName: 'Straße' })
+    expect(copies).toEqual({ global: false, project: true, projectName: 'Straße', projectConflict: false })
     expect(await store.removeHubSkill(item, copies)).toBe(true)
     expect(hubRemove).toHaveBeenCalledWith({ name: 'Straße', scope: 'project', projectDir: '/work/raven' })
+  })
+
+  it('does not claim a hand-written or differently-owned project skill as this entry', () => {
+    const item = hubRow('sh-strasse', { name: 'Straße' })
+    const handWritten = projectRow({ hub: false, hub_id: '' })
+    const otherHub = projectRow({ hub_id: 'sh-other' })
+
+    expect(hubCopies(item, [handWritten], '/work/raven')).toEqual({
+      global: false,
+      project: false,
+      projectName: '',
+      projectConflict: true,
+    })
+    expect(hubCopies(item, [otherHub], '/work/raven')).toEqual({
+      global: false,
+      project: false,
+      projectName: '',
+      projectConflict: true,
+    })
+    expect(hubConflict(item, 'project', hubCopies(item, [handWritten], '/work/raven'), new Set())).toBe(true)
+    expect(hubConflict(item, 'project', hubCopies(item, [projectRow()], '/work/raven'), new Set())).toBe(false)
+  })
+
+  it('ignores a project skill found in an ancestor .agents/skills directory', () => {
+    const item = hubRow('sh-strasse', { name: 'Straße' })
+    const ancestor = projectRow({ path: '/work/repo/.agents/skills/Straße/SKILL.md' })
+
+    expect(hubCopies(item, [ancestor], '/work/repo/packages/app')).toEqual({
+      global: false,
+      project: false,
+      projectName: '',
+      projectConflict: false,
+    })
+  })
+
+  it('maps the sanitised project directory back to the hub entry', () => {
+    const item = hubRow('sh-my-skill', { name: 'My Skill!' })
+    const row = projectRow({
+      name: 'my-skill',
+      hub_id: 'sh-my-skill',
+      path: '/work/raven/.agents/skills/MySkill/SKILL.md',
+    })
+
+    expect(hubCopies(item, [row], '/work/raven')).toEqual({
+      global: false,
+      project: true,
+      projectName: 'MySkill',
+      projectConflict: false,
+    })
   })
 
   it('clears another same-named entry when an install overwrites its directory', async () => {

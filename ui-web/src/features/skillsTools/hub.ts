@@ -17,6 +17,24 @@ export const skillDirName = (path: string): string => {
   return last === 'SKILL.md' && parts.length > 1 ? parts[parts.length - 2] || '' : last
 }
 
+const HUB_NAME_CHAR = /[\p{L}\p{N}_.-]/u
+const normalizePath = (path: string): string => path.replace(/\\/g, '/').replace(/\/+$/, '')
+
+/* Mirror the server's install-directory sanitiser so a hand-written copy at the
+   target directory is recognised as a conflict. */
+export const hubDirName = (name: string): string => {
+  const cleaned = Array.from(name.trim()).filter((ch) => HUB_NAME_CHAR.test(ch)).join('').replace(/^\.+/, '')
+  return Array.from(cleaned || 'skill').slice(0, 80).join('')
+}
+
+const projectSkillRoot = (projectDir: string | null | undefined): string => {
+  const dir = (projectDir || '').trim()
+  return dir ? `${normalizePath(dir)}/.agents/skills` : ''
+}
+
+const inProjectSkillRoot = (path: string, root: string): boolean =>
+  Boolean(root) && normalizePath(path).startsWith(`${root}/`)
+
 export const fmtCount = (n: number): string => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n))
 
 export const fmtBytes = (n: number): string => {
@@ -48,18 +66,30 @@ export function hubCategories(items: readonly HubItem[]): string[] {
 export interface HubCopies {
   /* The workspace pool holds this hub entry's own copy. */
   global: boolean
-  /* A project skill of the same name sits in the chosen project. */
+  /* This hub entry's own copy sits in the chosen project's .agents/skills. */
   project: boolean
   /* The directory that copy lives in, which is what a removal names. */
   projectName: string
+  /* Another directory at the project install target blocks installing here. */
+  projectConflict: boolean
 }
 
-export function hubCopies(item: HubItem, projectRows: readonly ProjectSkillRow[]): HubCopies {
-  const row = projectRows.find((r) => r.name === item.name || skillDirName(r.path) === item.name)
+export function hubCopies(
+  item: HubItem,
+  projectRows: readonly ProjectSkillRow[],
+  projectDir?: string | null,
+): HubCopies {
+  const root = projectSkillRoot(projectDir)
+  const local = projectRows.filter((row) => inProjectSkillRoot(row.path, root))
+  const owned = local.find(
+    (row) => row.hub && row.hub_id !== '' && (row.hub_id === item.id || row.hub_id === item.skill_id),
+  )
+  const target = hubDirName(item.name)
   return {
     global: item.installed,
-    project: Boolean(row),
-    projectName: row ? skillDirName(row.path) : '',
+    project: Boolean(owned),
+    projectName: owned ? skillDirName(owned.path) : '',
+    projectConflict: !owned && local.some((row) => skillDirName(row.path) === target),
   }
 }
 
@@ -75,5 +105,5 @@ export function hubConflict(
   globalNames: ReadonlySet<string>,
 ): boolean {
   if (scope === 'global') return !copies.global && globalNames.has(item.name)
-  return copies.project
+  return copies.projectConflict
 }
