@@ -1854,6 +1854,49 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 }));
                 self.load_models().await?;
             }
+            Action::SetProviderHeader { slug, name, value } => {
+                let mut patch = serde_json::Map::new();
+                patch.insert(
+                    name.clone(),
+                    match value.as_deref() {
+                        Some(header) => json!(header),
+                        None => Value::Null,
+                    },
+                );
+                let _: Value = self
+                    .rpc
+                    .call(
+                        "model.set_fields",
+                        json!({"slug": slug, "fields": {"extra_headers": patch}}),
+                    )
+                    .await?;
+                (self.notify)(Update::ProviderStatus(if value.is_some() {
+                    format!("Saved header {name}.")
+                } else {
+                    format!("Removed header {name}.")
+                }));
+                self.load_models().await?;
+            }
+            Action::SetProviderProtocol {
+                slug,
+                model,
+                protocol,
+            } => {
+                let reply: ModelSaveKey = self
+                    .rpc
+                    .call(
+                        "model.set_protocol",
+                        json!({"slug": slug, "model": model.clone(), "protocol": protocol}),
+                    )
+                    .await?;
+                (self.notify)(Update::ProviderStatus(if protocol == "auto" {
+                    format!("Reset protocol for {model}.")
+                } else {
+                    format!("Saved protocol {protocol} for {model}.")
+                }));
+                let _ = reply;
+                self.load_models().await?;
+            }
             Action::Disconnect { slug } => {
                 let reply: ModelDisconnect = self
                     .rpc
