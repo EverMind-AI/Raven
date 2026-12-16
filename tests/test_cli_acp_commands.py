@@ -68,6 +68,8 @@ class TestServe:
         monkeypatch.setattr(acp_commands, "claim_stdout", _claim)
         monkeypatch.setattr(acp_commands, "redirect_loguru_to_file", lambda *a, **k: tmp_path / "acp.log")
         monkeypatch.setattr(acp_commands, "_open_stdin", _open)
+        # Keep the real warm-up out: its thread would import litellm inside the test process.
+        monkeypatch.setattr(acp_commands, "warm_up_in_background", lambda: None)
         # Keep the real trimmer out: it would read /proc and leave heap._task set after the test.
         monkeypatch.setattr(acp_commands, "start_trimmer", lambda: None)
         return written, released
@@ -86,6 +88,32 @@ class TestServe:
         await acp_commands._serve()
 
         assert order == ["trimmer", "serve"]
+
+    async def test_litellm_is_warmed_after_stdout_is_claimed_before_serving(self, monkeypatch, tmp_path):
+        """The first session resume resolves a context window on its reply path;
+        a cold litellm import there can outlast a client's resume timeout, and the
+        import must run after the stdout claim so it cannot write into the protocol."""
+        order = []
+        self._stub(monkeypatch, tmp_path, b"")
+        stub_claim = acp_commands.claim_stdout
+
+        @contextlib.contextmanager
+        def _claim():
+            order.append("claim")
+            with stub_claim() as out:
+                yield out
+
+        monkeypatch.setattr(acp_commands, "claim_stdout", _claim)
+        monkeypatch.setattr(acp_commands, "warm_up_in_background", lambda: order.append("warm-up"))
+
+        async def _serve(reader, out):
+            order.append("serve")
+
+        monkeypatch.setattr(acp_commands, "serve", _serve)
+
+        await acp_commands._serve()
+
+        assert order == ["claim", "warm-up", "serve"]
 
     async def test_the_server_is_handed_the_claimed_writer_and_the_opened_reader(self, monkeypatch, tmp_path):
         written, released = self._stub(monkeypatch, tmp_path, b'{"jsonrpc":"2.0","id":1,"method":"x"}\n')
