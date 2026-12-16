@@ -28,9 +28,9 @@ from raven.agent.subagent.backends import acp_menus, acp_snapshot_for, agent_met
 from raven.agent.subagent.backends.env import refresh_login_shell_env
 from raven.agent.subagent.mirasim_presets import MIRASIM_LEGACY_NAMES, holds_legacy_name
 from raven.agent.subagent.presets import (
-    BUNDLED_SHIM_PRESETS,
-    THIRD_PARTY_SUBAGENT_PRESETS,
     preset_key_for,
+    preset_row_for,
+    preset_rows,
     third_party_subagent_preset,
     third_party_subagent_presets,
 )
@@ -44,6 +44,7 @@ from raven.agent.subagent.probe import (
     run_test,
 )
 from raven.agent.subagent.probe_state import TestStateStore
+from raven.config.agent_names import is_bundled_shim_preset_name
 from raven.config.loader import get_config_path
 from raven.config.schema import SubagentsConfig
 from raven.config.update_subagents import (
@@ -60,6 +61,13 @@ from raven.rpc.errors import (
     SubagentNotFoundError,
     SubagentNotReadyError,
 )
+
+
+async def _ensure_mirasim_roster() -> None:
+    from raven.agent.subagent import mirasim_presets
+
+    await mirasim_presets.ensure_agents()
+
 
 if TYPE_CHECKING:
     from raven.rpc.dispatcher import Dispatcher
@@ -87,7 +95,7 @@ def _legacy_taken_names(configured: list[Any]) -> set[str]:
         ):
             continue
         held.add(legacy)
-        name = THIRD_PARTY_SUBAGENT_PRESETS.get(key, {}).get("name")
+        name = (preset_row_for(key) or {}).get("name")
         if isinstance(name, str):
             held.add(name)
     return held
@@ -107,7 +115,7 @@ def _upgrade_transport(cfg: Any, source: str) -> str | None:
     if source != "config":
         return None
     preset_name = getattr(cfg, "preset", None)
-    preset = THIRD_PARTY_SUBAGENT_PRESETS.get(preset_name) if preset_name else None
+    preset = preset_row_for(preset_name) if preset_name else None
     if preset is None:
         return None
     preset_kind = preset.get("kind")
@@ -250,6 +258,7 @@ async def _rows(*, probe: bool = True) -> list[dict]:
     entry without a "ready" probe is uninstalled) without the up-to-10s-per-entry
     round trip a mutation's follow-up list call has no reason to pay for.
     """
+    await _ensure_mirasim_roster()
     try:
         configured_raw = get_agents(config_path=get_config_path())
     except ValidationError as exc:
@@ -565,11 +574,12 @@ async def subagents_add(params: dict, *, agent_loop_factory: "AgentLoopFactory |
     connected, and a row that could not be proved has to stay one Connect away
     rather than becoming a second thing to switch on.
     """
+    await _ensure_mirasim_roster()
     preset_name = _preset_key(params.get("preset"))
-    if preset_name not in THIRD_PARTY_SUBAGENT_PRESETS:
+    if preset_row_for(preset_name) is None:
         raise SubagentNotFoundError(
             f"unknown preset: {preset_name!r}",
-            data={"preset": preset_name, "known": sorted(THIRD_PARTY_SUBAGENT_PRESETS)},
+            data={"preset": preset_name, "known": sorted(preset_rows())},
         )
     entry = third_party_subagent_preset(preset_name)
     machine = _clean_name(params.get("machine"), field="machine")
@@ -737,7 +747,7 @@ def _refuse_unless_it_can_run_there(entry: dict, machine: str, *, remote_cwd: st
             "machine; reach the machine from it with exec instead",
             data={"field": "machine", "machine": machine},
         )
-    if entry.get("preset") in BUNDLED_SHIM_PRESETS:
+    if is_bundled_shim_preset_name(entry.get("preset")):
         raise ConfigValidationError(
             f"preset {shown!r} is served by Raven's own Mira adapter, started on this host's interpreter, which "
             "runs on no other machine",
@@ -798,7 +808,7 @@ def _preset_key(asked: Any) -> Any:
 def _preset_by_key(asked: Any) -> dict[str, Any] | None:
     """The shipped preset a selector names, or None when no preset answers to it."""
     key = _preset_key(asked)
-    return THIRD_PARTY_SUBAGENT_PRESETS.get(key) if isinstance(key, str) else None
+    return preset_row_for(key)
 
 
 def _row_field(row: Any, key: str) -> Any:
@@ -829,7 +839,7 @@ def _holds_preset(row: Any, preset_key: str) -> bool:
 
 def _held_preset_keys(rows: list[Any]) -> set[Any]:
     """Every shipped preset key one of these rows occupies, through `_holds_preset`."""
-    return {key for key in THIRD_PARTY_SUBAGENT_PRESETS if any(_holds_preset(row, key) for row in rows)}
+    return {key for key in preset_rows() if any(_holds_preset(row, key) for row in rows)}
 
 
 def _factory_description(name: str, preset_name: str | None) -> str:
@@ -847,8 +857,8 @@ def _factory_description(name: str, preset_name: str | None) -> str:
     today's seed text in would pin it, and the row would stop following the
     package from then on.
     """
-    if preset_name and preset_name in THIRD_PARTY_SUBAGENT_PRESETS:
-        return third_party_subagent_preset(preset_name)["description"]
+    if preset_name and (preset := preset_row_for(preset_name)) is not None:
+        return str(preset.get("description") or "")
     from raven.agent.subagent.vendored_agents import discover_product_rows
 
     discovered = next((cfg for cfg in discover_product_rows() if getattr(cfg, "name", None) == name), None)
@@ -1116,6 +1126,7 @@ def _effort_menu_unread(name: str, model: Any, detail: str) -> ConfigValidationE
 async def subagents_update(params: dict, *, agent_loop_factory: "AgentLoopFactory | None" = None) -> dict:
     """Change editable presentation, credential, MCP policy and model fields."""
     name = params.get("name")
+    await _ensure_mirasim_roster()
     try:
         entries = get_agents(config_path=get_config_path())
     except ValidationError as exc:
@@ -1901,6 +1912,7 @@ async def subagents_test(params: dict, *, agent_loop_factory: "AgentLoopFactory 
     """
     name = params.get("name", "")
     source = params.get("source", "config")
+    await _ensure_mirasim_roster()
     # A preset's run is tracked under the name the preset ships under, whichever
     # spelling its selector used (key, current display name or a former one), so a
     # Test, its cancel and the connect proving the same row (`_run_once`) address
@@ -2000,6 +2012,7 @@ async def subagents_test_cancel(params: dict) -> dict:
     computer or through the machine's node. Neither leaves a process behind.
     """
     name = params.get("name", "")
+    await _ensure_mirasim_roster()
     task = _RUNNING.get(name)
     if task is None or task.done():
         # The same key derivation the Test uses (`_preset_by_key`): a preset's run
@@ -2187,6 +2200,7 @@ async def subagents_refresh_models(params: dict, *, agent_loop_factory: "AgentLo
     name = params.get("name", "")
     source = params.get("source", "config")
     force = bool(params.get("force", False))
+    await _ensure_mirasim_roster()
     cfg = _find(name, source)
     # Tracked under the name the preset ships under, so two spellings of the
     # same selector share one read and one cooldown.
@@ -2278,12 +2292,13 @@ async def subagents_presets(params: dict) -> dict:
     computer has it too (``connected_here``), so the add's own refusals are
     not the first word.
     """
+    await _ensure_mirasim_roster()
     configured = _as_configs(_read_agents())
     presets: list[dict[str, Any]] = []
     for preset in third_party_subagent_presets():
         key = str(preset.get("preset") or "")
         kind = preset.get("kind")
-        if kind not in ("acp", "cli") or key in BUNDLED_SHIM_PRESETS:
+        if kind not in ("acp", "cli") or is_bundled_shim_preset_name(key):
             continue
         name = str(preset.get("name") or key)
         # The roster's own predicate, so a row saved under a former display name is

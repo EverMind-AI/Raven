@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import sys
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +19,7 @@ from raven.acp_client.capabilities import verify_agent
 from raven.acp_client.client import AcpClient
 from raven.acp_client.pool import close_pool
 from raven.agent.subagent.instances import InstanceRegistry
-from raven.agent.subagent.mirasim_presets import MIRASIM_AGENTS, MIRASIM_PRESETS
+from raven.agent.subagent.mirasim_presets import mira_agents, mirasim_rows
 from raven.agent.subagent.presets import third_party_subagent_preset
 from raven.config.schema import ThirdPartyAcpSubagentConfig
 from raven.utils.commands import command_argv
@@ -51,13 +54,14 @@ def adapter_config(tmp_path: Path, host: FakeHost) -> ThirdPartyAcpSubagentConfi
 
 def test_each_row_runs_the_adapter_on_this_interpreter(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("SUBAGENT_PYTHON", raising=False)
-    for key, (agent, label, _) in MIRASIM_AGENTS.items():
+    for agent in mira_agents():
+        key = f"mirasim_{agent.id}"
         row = third_party_subagent_preset(key)
-        assert row["name"] == f"{label}-Mira"
-        assert command_argv(row["command"]) == [sys.executable, "-P", "-m", "raven.acp.mirasim", "--agent", agent]
+        assert row["name"] == f"{agent.label}-Mira"
+        assert command_argv(row["command"]) == [sys.executable, "-P", "-m", "raven.acp.mirasim", "--agent", agent.id]
         assert row["sessionMcp"] is False
     # The table itself keeps the template, so nothing machine-specific is shipped.
-    assert all(row["command"].startswith("{PYTHON} ") for row in MIRASIM_PRESETS.values())
+    assert all(row["command"].startswith("{PYTHON} ") for row in mirasim_rows().values())
     interpreter = str(Path("Python with spaces") / "python")
     monkeypatch.setenv("SUBAGENT_PYTHON", interpreter)
     assert command_argv(third_party_subagent_preset("mirasim_codex")["command"]) == [
@@ -373,7 +377,7 @@ def test_a_rows_budgets_cover_the_adapters_own_slowest_answers() -> None:
     connect = host_mod.HEALTH_TIMEOUT_S + host_mod.CONNECT_TIMEOUT_S
     menus = server_mod.CLIS_TIMEOUT_S + server_mod.QUERY_TIMEOUT_S
     # A session/new may read the menus twice: again when the first read says the agent is not installed.
-    for row in MIRASIM_PRESETS.values():
+    for row in mirasim_rows().values():
         assert row["readyTimeoutMs"] / 1000 > connect + 2 * menus
     assert mirasim_presets.INSTALLED_TIMEOUT_S > connect + server_mod.CLIS_TIMEOUT_S
 
@@ -618,11 +622,300 @@ def test_the_socket_of_a_server_run_over_ssh_is_a_host_only_while_it_answers(
 
 def test_which_rows_get_ravens_interpreter_is_declared_not_inferred_from_the_command() -> None:
     """A command that happens to spell a placeholder does not make its row a bundled shim."""
-    from raven.agent.subagent.presets import BUNDLED_SHIM_PRESETS, _launchable
+    from raven.agent.subagent.presets import _launchable
 
     shaped = {"preset": "codex", "command": "{PYTHON} -P -m example"}
     assert _launchable(shaped) == shaped
 
-    bundled = {"preset": next(iter(BUNDLED_SHIM_PRESETS)), "command": "{PYTHON} -P -m example"}
+    bundled = {"preset": "mirasim_claude", "command": "{PYTHON} -P -m example"}
     expanded = _launchable(bundled)["command"]
     assert "{PYTHON}" not in expanded and expanded.endswith(" -P -m example")
+
+
+# -- the roster comes from Mira's ui-cli clis -------------------------------
+
+
+def test_clis_output_becomes_the_mira_roster() -> None:
+    from raven.agent.subagent import mirasim_presets as mp
+
+    rows = mp._parse_clis(
+        json.dumps(
+            [
+                {"id": "claude", "label": "Claude Code", "installed": True},
+                {"id": "acp-raven-code", "label": "Raven-Code", "installed": False},
+                {"id": "echo"},
+                {"id": "Bad Id", "label": "bad"},
+                {"id": "claude", "label": "Duplicate"},
+                "not-a-row",
+            ]
+        )
+    )
+    assert rows == (
+        mp.MiraAgent("claude", "Claude Code", True),
+        mp.MiraAgent("acp-raven-code", "Raven-Code", False),
+        mp.MiraAgent("echo", "echo", False),
+    )
+    assert mp._parse_clis("not json") is None
+    assert mp._parse_clis(json.dumps({"id": "claude"})) is None
+
+
+def test_a_mira_agent_row_uses_the_hosts_label_and_known_description(monkeypatch: pytest.MonkeyPatch) -> None:
+    from raven.agent.subagent import mirasim_presets as mp
+
+    monkeypatch.setattr(
+        mp,
+        "_SNAPSHOT",
+        (mp.MiraAgent("claude", "Claude Code", True), mp.MiraAgent("acme", "Acme Agent")),
+    )
+    monkeypatch.setattr(mp, "_SNAPSHOT_AT", time.monotonic())
+    rows = mp.mirasim_rows()
+    assert set(rows) == {"mirasim_claude", "mirasim_acme"}
+    assert rows["mirasim_claude"]["name"] == "Claude Code-Mira"
+    assert rows["mirasim_claude"]["description"] == "Anthropic's agentic coding tool, run through Mira."
+    assert rows["mirasim_acme"]["name"] == "Acme Agent-Mira"
+    assert rows["mirasim_acme"]["description"] == "Acme Agent, a coding agent run through Mira."
+    assert rows["mirasim_acme"]["command"] == "{PYTHON} -P -m raven.acp.mirasim --agent acme"
+    assert mp.mirasim_row("mirasim_acme") == rows["mirasim_acme"]
+    assert mp.mirasim_row("mirasim_missing") is None
+    assert mp.mirasim_row("claude_code") is None
+
+
+def test_dynamic_mira_presets_participate_in_selector_resolution() -> None:
+    from raven.agent.subagent.presets import preset_key_for, preset_row_for
+
+    assert preset_key_for("Claude Code-Mira") == "mirasim_claude"
+    assert preset_key_for("mirasim_acme") == "mirasim_acme"
+    assert preset_row_for("mirasim_claude") is not None
+    assert preset_row_for(None) is None
+
+
+def test_a_stored_mira_row_accepts_an_agent_id_the_host_did_not_list() -> None:
+    from raven.config.schema import ThirdPartyAcpSubagentConfig
+
+    row = {
+        "name": "Acme-Mira",
+        "preset": "mirasim_acme",
+        "command": f"{sys.executable} -P -m raven.acp.mirasim --agent acme",
+    }
+    cfg = ThirdPartyAcpSubagentConfig.model_validate(row)
+    assert cfg.preset == "mirasim_acme"
+
+
+def test_the_roster_reads_ui_cli_clis_from_the_running_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    from raven.agent.subagent import mirasim_presets as mp
+    from raven.agent.subagent.backends import env as backends_env
+
+    env = {"PATH": "/login/bin", "MIRASIM_HOME": "/mirasim", "RAVEN_MIRASIM_HOST": "127.0.0.1:4939"}
+    monkeypatch.setattr(backends_env, "login_shell_env", lambda: env)
+    monkeypatch.setattr(
+        mp.shutil,
+        "which",
+        lambda exe, path=None: "/usr/bin/mirasim" if exe == "mirasim" and path == "/login/bin" else None,
+    )
+    calls: list[tuple[list[str], dict[str, Any]]] = []
+
+    def fake_run(argv: list[str], **kwargs: Any) -> Any:
+        calls.append((argv, kwargs))
+        return type(
+            "Done",
+            (),
+            {
+                "returncode": 0,
+                "stdout": json.dumps([{"id": "claude", "label": "Claude Code", "installed": True}]),
+                "stderr": "",
+            },
+        )()
+
+    monkeypatch.setattr(mp.subprocess, "run", fake_run)
+    assert mp._fetch_agents() == (mp.MiraAgent("claude", "Claude Code", True),)
+    assert calls[0][0] == ["/usr/bin/mirasim", "ui-cli", "--port", "4939", "clis"]
+    assert calls[0][1]["env"] == env
+
+
+def test_the_mirasim_cli_falls_back_to_the_launcher_under_miras_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from raven.agent.subagent import mirasim_presets as mp
+
+    monkeypatch.setattr(mp.shutil, "which", lambda exe, path=None: None)
+    home = tmp_path / "mirasim"
+    launcher = home.joinpath(*mp.LAUNCHER)
+    launcher.parent.mkdir(parents=True)
+    launcher.write_text("#!/bin/sh\n", encoding="utf-8")
+    assert mp._mirasim_cli({"MIRASIM_HOME": str(home)}, None) == str(launcher)
+    assert mp._mirasim_cli({"MIRASIM_HOME": str(tmp_path / "missing")}, None) is None
+
+
+def test_the_ui_cli_port_comes_from_the_named_host_or_the_listening_token_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from raven.agent.subagent import mirasim_presets as mp
+
+    assert mp._cli_port({"RAVEN_MIRASIM_HOST": "4939"}) == 4939
+    assert mp._cli_port({"RAVEN_MIRASIM_HOST": "127.0.0.1:4939"}) == 4939
+    assert mp._cli_port({"RAVEN_MIRASIM_HOST": "unix:/tmp/s.sock"}) is None
+    assert mp._cli_port({"RAVEN_MIRASIM_HOST": "nope"}) is None
+    env = {"MIRASIM_HOME": str(tmp_path)}
+    monkeypatch.setattr(mp, "_listening", lambda port: port == 4939)
+    mp.token_file(env, 4939).parent.mkdir(parents=True)
+    mp.token_file(env, 4939).write_text("tok\n", encoding="utf-8")
+    assert mp._cli_port(env) == 4939
+    assert mp._cli_port({"MIRASIM_HOME": str(tmp_path / "empty")}) is None
+
+
+def test_a_roster_read_that_cannot_reach_mira_returns_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    from raven.agent.subagent import mirasim_presets as mp
+    from raven.agent.subagent.backends import env as backends_env
+
+    monkeypatch.setattr(backends_env, "login_shell_env", lambda: {"PATH": "/login/bin"})
+    monkeypatch.setattr(mp, "_mirasim_cli", lambda env, path: None)
+    assert mp._fetch_agents() is None
+    monkeypatch.setattr(mp, "_mirasim_cli", lambda env, path: "/usr/bin/mirasim")
+    monkeypatch.setattr(mp, "_cli_port", lambda env: None)
+    assert mp._fetch_agents() is None
+    monkeypatch.setattr(mp, "_cli_port", lambda env: 4939)
+    monkeypatch.setattr(
+        mp.subprocess,
+        "run",
+        lambda argv, **kwargs: (_ for _ in ()).throw(OSError("cannot start")),
+    )
+    assert mp._fetch_agents() is None
+    monkeypatch.setattr(
+        mp.subprocess,
+        "run",
+        lambda argv, **kwargs: type("Done", (), {"returncode": 1, "stdout": "", "stderr": "no host"})(),
+    )
+    assert mp._fetch_agents() is None
+    monkeypatch.setattr(
+        mp.subprocess,
+        "run",
+        lambda argv, **kwargs: type("Done", (), {"returncode": 0, "stdout": "not json", "stderr": ""})(),
+    )
+    assert mp._fetch_agents() is None
+    monkeypatch.setattr(
+        backends_env,
+        "login_shell_env",
+        lambda: (_ for _ in ()).throw(RuntimeError("shell failed")),
+    )
+    assert mp._fetch_agents() is None
+
+
+def test_a_fresh_roster_is_returned_without_asking_mira(monkeypatch: pytest.MonkeyPatch) -> None:
+    from raven.agent.subagent import mirasim_presets as mp
+
+    seeded = (mp.MiraAgent("claude", "Claude Code"),)
+    now = time.monotonic()
+    monkeypatch.setattr(mp, "_SNAPSHOT", seeded)
+    monkeypatch.setattr(mp, "_SNAPSHOT_AT", now)
+    monkeypatch.setattr(mp, "_ATTEMPT_AT", now)
+    monkeypatch.setattr(mp, "_REFRESH_THREAD", None)
+    monkeypatch.setattr(
+        mp,
+        "_fetch_agents",
+        lambda: (_ for _ in ()).throw(AssertionError("a fresh roster must not be refetched")),
+    )
+    assert mp.mira_agents() == seeded
+    assert mp.refresh_agents() == seeded
+
+
+def test_a_stale_roster_is_served_while_a_background_refresh_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    from raven.agent.subagent import mirasim_presets as mp
+
+    old = (mp.MiraAgent("claude", "Claude Code"),)
+    new = (mp.MiraAgent("claude", "Claude Code"), mp.MiraAgent("kimi", "Kimi Code"))
+    started = threading.Event()
+    release = threading.Event()
+
+    def fake_fetch() -> tuple[Any, ...]:
+        started.set()
+        release.wait(5)
+        return new
+
+    monkeypatch.setattr(mp, "_SNAPSHOT", old)
+    monkeypatch.setattr(mp, "_SNAPSHOT_AT", time.monotonic() - mp.AGENTS_TTL_S - 1)
+    monkeypatch.setattr(mp, "_ATTEMPT_AT", 0.0)
+    monkeypatch.setattr(mp, "_REFRESH_THREAD", None)
+    monkeypatch.setattr(mp, "_fetch_agents", fake_fetch)
+    assert mp.mira_agents() == old
+    assert started.wait(2)
+    thread = mp._REFRESH_THREAD
+    assert thread is not None
+    release.set()
+    thread.join(2)
+    assert mp.mira_agents() == new
+
+
+def test_a_failed_refresh_keeps_the_previous_roster_and_waits_before_retrying(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from raven.agent.subagent import mirasim_presets as mp
+
+    old = (mp.MiraAgent("claude", "Claude Code"),)
+    calls: list[int] = []
+
+    def fake_fetch() -> None:
+        calls.append(1)
+        return None
+
+    monkeypatch.setattr(mp, "_SNAPSHOT", old)
+    monkeypatch.setattr(mp, "_SNAPSHOT_AT", time.monotonic() - mp.AGENTS_TTL_S - 1)
+    monkeypatch.setattr(mp, "_ATTEMPT_AT", 0.0)
+    monkeypatch.setattr(mp, "_REFRESH_THREAD", None)
+    monkeypatch.setattr(mp, "_fetch_agents", fake_fetch)
+    assert mp.refresh_agents(force=True) == old
+    assert calls == [1]
+    assert mp.refresh_agents() == old
+    assert calls == [1]
+
+
+def test_a_refresh_worker_keeps_the_snapshot_when_the_read_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    from raven.agent.subagent import mirasim_presets as mp
+
+    old = (mp.MiraAgent("claude", "Claude Code"),)
+    monkeypatch.setattr(mp, "_SNAPSHOT", old)
+    monkeypatch.setattr(mp, "_SNAPSHOT_AT", 0.0)
+    monkeypatch.setattr(mp, "_ATTEMPT_AT", 0.0)
+    monkeypatch.setattr(mp, "_REFRESH_THREAD", None)
+    monkeypatch.setattr(mp, "_fetch_agents", lambda: (_ for _ in ()).throw(RuntimeError("boom")))
+    assert mp.refresh_agents(force=True) == old
+
+
+async def test_ensure_agents_waits_for_a_stale_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
+    from raven.agent.subagent import mirasim_presets as mp
+
+    old = (mp.MiraAgent("claude", "Claude Code"),)
+    new = (mp.MiraAgent("claude", "Claude Code"), mp.MiraAgent("kimi", "Kimi Code"))
+    monkeypatch.setattr(mp, "_SNAPSHOT", old)
+    monkeypatch.setattr(mp, "_SNAPSHOT_AT", time.monotonic() - mp.AGENTS_TTL_S - 1)
+    monkeypatch.setattr(mp, "_ATTEMPT_AT", 0.0)
+    monkeypatch.setattr(mp, "_REFRESH_THREAD", None)
+    monkeypatch.setattr(mp, "_fetch_agents", lambda: new)
+    assert await mp.ensure_agents() == new
+
+
+async def test_ensure_agents_force_rereads_a_fresh_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
+    from raven.agent.subagent import mirasim_presets as mp
+
+    old = (mp.MiraAgent("claude", "Claude Code"),)
+    new = (mp.MiraAgent("codex", "Codex"),)
+    now = time.monotonic()
+    monkeypatch.setattr(mp, "_SNAPSHOT", old)
+    monkeypatch.setattr(mp, "_SNAPSHOT_AT", now)
+    monkeypatch.setattr(mp, "_ATTEMPT_AT", now)
+    monkeypatch.setattr(mp, "_REFRESH_THREAD", None)
+    monkeypatch.setattr(mp, "_fetch_agents", lambda: new)
+    assert await mp.ensure_agents() == old
+    assert await mp.ensure_agents(force=True) == new
+
+
+async def test_ensure_agents_returns_the_old_roster_while_a_failed_read_is_gated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from raven.agent.subagent import mirasim_presets as mp
+
+    monkeypatch.setattr(mp, "_SNAPSHOT", None)
+    monkeypatch.setattr(mp, "_SNAPSHOT_AT", 0.0)
+    monkeypatch.setattr(mp, "_ATTEMPT_AT", time.monotonic())
+    monkeypatch.setattr(mp, "_REFRESH_THREAD", None)
+    monkeypatch.setattr(mp, "_fetch_agents", lambda: (_ for _ in ()).throw(AssertionError("must not retry")))
+    assert await mp.ensure_agents() == ()

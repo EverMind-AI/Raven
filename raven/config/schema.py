@@ -18,7 +18,7 @@ from pydantic import (
 from pydantic.alias_generators import to_camel
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from raven.config.agent_names import THIRD_PARTY_PRESET_NAMES
+from raven.config.agent_names import is_known_preset_name
 from raven.contracts.path_policy import WORKSPACE_DEFAULT_SENTINEL
 from raven.sandbox.config import SandboxConfig
 
@@ -1731,10 +1731,9 @@ def _resolve_preset_provenance(name: str, preset: str | None) -> str | None:
     downward; the two spellings of the name set are pinned equal by
     tests/test_subagent_name_vocabulary.py.
     """
-    presets = THIRD_PARTY_PRESET_NAMES
     if preset is None:
-        return name if name in presets else None
-    if preset not in presets:
+        return name if is_known_preset_name(name) else None
+    if not is_known_preset_name(preset):
         raise ValueError(f"preset {preset!r} is not a known built-in preset name")
     return preset
 

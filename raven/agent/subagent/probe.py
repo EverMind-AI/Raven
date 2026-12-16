@@ -30,19 +30,17 @@ from raven.agent.subagent.backends.base import optional_keyword
 from raven.agent.subagent.backends.env import login_shell_env
 from raven.agent.subagent.instances import InstanceRegistry
 from raven.agent.subagent.mirasim_presets import (
-    MIRASIM_AGENTS,
     MIRASIM_EXECUTABLE,
     MIRASIM_INSTALL_HINT,
-    MIRASIM_SHIM_PRESETS,
 )
 from raven.agent.subagent.node_runtime import NodeTooOld, node_too_old
 from raven.agent.subagent.presets import (
     SHIM_REQUIRED_EXECUTABLES,
-    THIRD_PARTY_SUBAGENT_PRESETS,
     diagnose_hint_for,
     install_hint_for,
     model_switch_hint_for,
     preset_key_for,
+    preset_row_for,
     runs_on_node,
     shim_requirement_for,
     sign_in_hint_for,
@@ -51,6 +49,7 @@ from raven.agent.subagent.presets import (
     version_gap_for,
 )
 from raven.agent.subagent.probe_state import LastTest, Remedy
+from raven.config.agent_names import is_mirasim_preset_name, mirasim_agent_id
 from raven.utils.commands import command_argv
 from raven.utils.paths import resolve_directory_program
 from raven.utils.scratch import ScratchDir
@@ -747,7 +746,7 @@ def _probe_acp(cfg: Any, *, source: Source, path: str | None) -> ProbeResult:
                 off,
             )
         return replace(done("missing", _missing_exe_detail(cfg, exe), exe), absent=exe)
-    if getattr(cfg, "preset", None) in MIRASIM_SHIM_PRESETS:
+    if is_mirasim_preset_name(getattr(cfg, "preset", None)):
         # The adapter runs no executable of Mira's; it reaches the host. So the
         # row is read by whether a host is there to reach, then by whether
         # Mira is installed at all -- told apart, because the reader's next
@@ -1124,7 +1123,7 @@ def _shipped_command(cfg: Any) -> str | None:
     not. A row whose command was edited is told to run its launch command
     without it being quoted.
     """
-    preset = THIRD_PARTY_SUBAGENT_PRESETS.get(getattr(cfg, "preset", None) or "") or {}
+    preset = preset_row_for(getattr(cfg, "preset", None)) or {}
     shipped = str(preset.get("command") or "").strip()
     return shipped if shipped and (getattr(cfg, "command", None) or "").strip() == shipped else None
 
@@ -1679,7 +1678,7 @@ def _unconfigured_acp_preset_rows(
         requirement = SHIM_REQUIRED_EXECUTABLES.get(key)
         if requirement is not None and shutil.which(requirement[0], path=path or None) is None:
             continue
-        if key in MIRASIM_SHIM_PRESETS:
+        if is_mirasim_preset_name(key):
             if any(mirasim_presets.holds_legacy_name(name, held, key) for name, held in pairs):
                 continue
             # Asked once for all of Mira's rows: what their handshake needs is a
@@ -1786,6 +1785,7 @@ async def _verify_missing_snapshots(
     path: str | None = None
     if configured is not None:
         path = await _captured_login_path()
+        await mirasim_presets.ensure_agents()
         rows = [
             *rows,
             *_unconfigured_acp_preset_rows(configured, configured_here=configured_here, path=path),
@@ -1833,14 +1833,14 @@ async def _verify_missing_snapshots(
                 and getattr(snapshot, "effort_measured", True)
             ):
                 continue
-            agent = MIRASIM_AGENTS.get(getattr(cfg, "preset", None) or "") if isinstance(row, _PresetRow) else None
-            if agent is not None:
+            agent_id = mirasim_agent_id(getattr(cfg, "preset", None)) if isinstance(row, _PresetRow) else ""
+            if agent_id:
                 if not mirasim_asked:
                     mirasim_asked = True
                     mirasim_has = await mirasim_presets.installed_agents(path=path)
                 own_host = any(key in (getattr(cfg, "env", None) or {}) for key in mirasim_presets.HOST_ENV_KEYS)
-                if mirasim_has is not None and agent[0] not in mirasim_has and not own_host:
-                    logger.debug("acp agent {!r}: Mira lists no {} on its host; not handshaken", name, agent[0])
+                if mirasim_has is not None and agent_id not in mirasim_has and not own_host:
+                    logger.debug("acp agent {!r}: Mira lists no {} on its host; not handshaken", name, agent_id)
                     continue
             result = await verify_agent(cfg, **_launch_kw(cfg))
             _note_menu_re_measured(result, name)
