@@ -138,6 +138,7 @@ const GROUP_MARK: { file: string } = { file: 'mirasim' }
 const MIRASIM_MARKS: Record<string, { file: string; tone?: 'mono' | 'hybrid' }> = {
   antigravity: { file: 'antigravity-color' },
   claude: { file: 'claudecode-color' },
+  codebuddy: { file: 'codebuddy-color' },
   codex: { file: 'codex-color' },
   dsh: { file: 'dsh' },
   grok: { file: 'grok', tone: 'mono' },
