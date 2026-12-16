@@ -132,11 +132,33 @@ pub struct ProviderModels {
     #[serde(default)]
     pub protocol_overrides: BTreeMap<String, String>,
     #[serde(default)]
+    pub model_labels: BTreeMap<String, ModelLabel>,
+    #[serde(default)]
     pub total_models: u64,
 }
 
 fn default_true() -> bool {
     true
+}
+
+#[derive(Clone, Default, Deserialize)]
+pub struct ModelLabel {
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    #[serde(default)]
+    pub input_modalities: Vec<String>,
+    #[serde(default)]
+    pub output_modalities: Vec<String>,
+    #[serde(default)]
+    pub reasoning_efforts: Vec<String>,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub context_window: Option<u64>,
 }
 
 #[derive(Clone, Deserialize)]
