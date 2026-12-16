@@ -953,6 +953,16 @@ pub enum Action {
         slug: String,
         base: String,
     },
+    SetProviderHeader {
+        slug: String,
+        name: String,
+        value: Option<String>,
+    },
+    SetProviderProtocol {
+        slug: String,
+        model: String,
+        protocol: String,
+    },
     CheckKey {
         slug: String,
         key: String,
@@ -1579,6 +1589,9 @@ pub struct State {
     pub provider_key: TextEdit,
     pub provider_base: TextEdit,
     pub provider_model: TextEdit,
+    pub provider_header_name: TextEdit,
+    pub provider_header_value: TextEdit,
+    pub provider_protocol_model: TextEdit,
     pub provider_status: Option<String>,
     pub provider_busy: bool,
     drafts: BTreeMap<String, TextEdit>,
@@ -1845,6 +1858,9 @@ impl Default for State {
             provider_key: TextEdit::new(""),
             provider_base: TextEdit::new(""),
             provider_model: TextEdit::new(""),
+            provider_header_name: TextEdit::new(""),
+            provider_header_value: TextEdit::new(""),
+            provider_protocol_model: TextEdit::new(""),
             provider_status: None,
             provider_busy: false,
             drafts: BTreeMap::new(),
@@ -5022,6 +5038,9 @@ impl State {
         self.provider = Some(slug.to_owned());
         self.provider_key = TextEdit::new("");
         self.provider_model = TextEdit::new("");
+        self.provider_header_name = TextEdit::new("");
+        self.provider_header_value = TextEdit::new("");
+        self.provider_protocol_model = TextEdit::new("");
         let base = self
             .models
             .as_ref()
@@ -5119,6 +5138,62 @@ impl State {
         self.provider_busy = self.dispatch(Action::SetProviderBase {
             slug,
             base: String::new(),
+        });
+    }
+
+    pub fn add_provider_header(&mut self) {
+        let Some(slug) = self.provider.clone() else {
+            return;
+        };
+        if self.provider_busy {
+            return;
+        }
+        let name = self.provider_header_name.text.trim().to_owned();
+        let value = self.provider_header_value.text.trim().to_owned();
+        if name.is_empty() || value.is_empty() {
+            self.provider_status = Some("Enter a header name and value.".into());
+            return;
+        }
+        self.provider_status = Some("Saving header...".into());
+        self.provider_busy = self.dispatch(Action::SetProviderHeader {
+            slug,
+            name,
+            value: Some(value),
+        });
+    }
+
+    pub fn remove_provider_header(&mut self, name: &str) {
+        let Some(slug) = self.provider.clone() else {
+            return;
+        };
+        if self.provider_busy {
+            return;
+        }
+        self.provider_status = Some("Removing header...".into());
+        self.provider_busy = self.dispatch(Action::SetProviderHeader {
+            slug,
+            name: name.to_owned(),
+            value: None,
+        });
+    }
+
+    pub fn set_provider_protocol(&mut self, protocol: &str) {
+        let Some(slug) = self.provider.clone() else {
+            return;
+        };
+        if self.provider_busy {
+            return;
+        }
+        let model = self.provider_protocol_model.text.trim().to_owned();
+        if model.is_empty() {
+            self.provider_status = Some("Enter a model id for the protocol.".into());
+            return;
+        }
+        self.provider_status = Some("Saving protocol...".into());
+        self.provider_busy = self.dispatch(Action::SetProviderProtocol {
+            slug,
+            model,
+            protocol: protocol.to_owned(),
         });
     }
 
@@ -5846,6 +5921,8 @@ impl State {
                 self.provider_busy = false;
                 self.provider_key = TextEdit::new("");
                 self.provider_model = TextEdit::new("");
+                self.provider_header_name = TextEdit::new("");
+                self.provider_header_value = TextEdit::new("");
             }
             Update::ProviderStatus(message) => {
                 self.provider_status = Some(message);
@@ -6560,6 +6637,9 @@ mod onboard_state_tests {
                 needs_api_base: false,
                 auth_type: String::new(),
                 key_url: None,
+                extra_headers: BTreeMap::new(),
+                protocols: BTreeMap::new(),
+                protocol_overrides: BTreeMap::new(),
                 total_models: 1,
             }],
         });
@@ -7405,6 +7485,30 @@ mod parity_tests {
             actions.try_recv(),
             Ok(Action::SetProviderBase { slug, base })
                 if slug == "openrouter" && base.is_empty()
+        ));
+        state.provider_busy = false;
+        state.provider_header_name = TextEdit::new("X-Title");
+        state.provider_header_value = TextEdit::new("Raven");
+        state.add_provider_header();
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::SetProviderHeader { slug, name, value })
+                if slug == "openrouter" && name == "X-Title" && value.as_deref() == Some("Raven")
+        ));
+        state.provider_busy = false;
+        state.remove_provider_header("X-Title");
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::SetProviderHeader { slug, name, value })
+                if slug == "openrouter" && name == "X-Title" && value.is_none()
+        ));
+        state.provider_busy = false;
+        state.provider_protocol_model = TextEdit::new("gpt-5");
+        state.set_provider_protocol("responses");
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::SetProviderProtocol { slug, model, protocol })
+                if slug == "openrouter" && model == "gpt-5" && protocol == "responses"
         ));
     }
 

@@ -4262,7 +4262,7 @@ fn provider_detail(state: &State, provider: &ProviderModels) -> El {
                 .child(label(model.as_str(), 11.5, 450.0, TEXT))
                 .child(button(
                     &format!("provider-model-remove-{model}"),
-                    "Remove",
+                    "Remove model",
                     false,
                     !state.provider_busy,
                     move |s: &mut State| s.remove_provider_model(&model_id),
@@ -4312,6 +4312,177 @@ fn provider_detail(state: &State, provider: &ProviderModels) -> El {
                 !state.provider_busy,
                 State::add_provider_model,
             )),
+    );
+    panel = panel.child(label("Extra headers", 13.0, 600.0, MUTED));
+    for (name, value) in &provider.extra_headers {
+        let header_name = name.clone();
+        panel = panel.child(
+            row()
+                .key(format!("provider-header-{name}"))
+                .w_full()
+                .center_y()
+                .gap(8.0)
+                .px(7.0)
+                .py(4.0)
+                .radius(6.0)
+                .fill(color(BASE))
+                .border_sides([1.0; 4], color(RULE))
+                .child(label(name.as_str(), 11.5, 600.0, TEXT).truncate())
+                .child(
+                    label(value.as_str(), 11.0, 450.0, MUTED)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(button(
+                    &format!("provider-header-remove-{name}"),
+                    "Remove header",
+                    false,
+                    !state.provider_busy,
+                    move |s: &mut State| s.remove_provider_header(&header_name),
+                )),
+        );
+    }
+    let mut header_name = text_input(
+        &state.provider_header_name,
+        TextStyle::new(12.5, 450.0).lh(18.0),
+    )
+    .key("provider-header-name")
+    .label("Header name")
+    .grow(1.0)
+    .min_w(0.0)
+    .h(32.0)
+    .px(8.0)
+    .color(color(TEXT))
+    .placeholder("Header name", color(MUTED))
+    .on_edit(|s: &mut State| &mut s.provider_header_name);
+    let mut header_value = text_input(
+        &state.provider_header_value,
+        TextStyle::new(12.5, 450.0).lh(18.0),
+    )
+    .key("provider-header-value")
+    .label("Header value")
+    .grow(1.0)
+    .min_w(0.0)
+    .h(32.0)
+    .px(8.0)
+    .color(color(TEXT))
+    .placeholder("Header value", color(MUTED))
+    .on_edit(|s: &mut State| &mut s.provider_header_value);
+    if state.provider_busy {
+        header_name = header_name.disabled(true);
+        header_value = header_value.disabled(true);
+    }
+    panel = panel.child(
+        row()
+            .w_full()
+            .center_y()
+            .gap(6.0)
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .radius(6.0)
+                    .fill(color(PANEL))
+                    .border_sides([1.0; 4], color(RULE))
+                    .child(header_name),
+            )
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .radius(6.0)
+                    .fill(color(PANEL))
+                    .border_sides([1.0; 4], color(RULE))
+                    .child(header_value),
+            )
+            .child(button(
+                "provider-header-add",
+                "Add header",
+                false,
+                !state.provider_busy,
+                State::add_provider_header,
+            )),
+    );
+    panel = panel.child(label("Model protocols", 13.0, 600.0, MUTED));
+    for (model, protocol) in &provider.protocol_overrides {
+        let model_id = model.clone();
+        let effective = provider
+            .protocols
+            .get(model)
+            .map(String::as_str)
+            .unwrap_or(protocol.as_str());
+        panel = panel.child(
+            row()
+                .key(format!("provider-protocol-{model}"))
+                .w_full()
+                .center_y()
+                .gap(8.0)
+                .px(7.0)
+                .py(4.0)
+                .radius(6.0)
+                .fill(color(BASE))
+                .border_sides([1.0; 4], color(RULE))
+                .child(label(model.as_str(), 11.5, 450.0, TEXT).truncate())
+                .child(
+                    label(format!("{protocol} ({effective})"), 11.0, 500.0, GOLD)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(button(
+                    &format!("provider-protocol-reset-{model}"),
+                    "Auto",
+                    false,
+                    !state.provider_busy,
+                    move |s: &mut State| {
+                        s.provider_protocol_model = rune::TextEdit::new(&model_id);
+                        s.set_provider_protocol("auto");
+                    },
+                )),
+        );
+    }
+    let mut protocol_model = text_input(
+        &state.provider_protocol_model,
+        TextStyle::new(12.5, 450.0).lh(18.0),
+    )
+    .key("provider-protocol-model")
+    .label("Protocol model")
+    .grow(1.0)
+    .min_w(0.0)
+    .h(32.0)
+    .px(8.0)
+    .color(color(TEXT))
+    .placeholder("Model id", color(MUTED))
+    .on_edit(|s: &mut State| &mut s.provider_protocol_model);
+    if state.provider_busy {
+        protocol_model = protocol_model.disabled(true);
+    }
+    let mut protocol_actions = row().center_y().gap(6.0);
+    for protocol in ["auto", "chat", "responses", "anthropic"] {
+        protocol_actions = protocol_actions.child(button(
+            &format!("provider-protocol-{protocol}"),
+            protocol,
+            false,
+            !state.provider_busy,
+            move |s: &mut State| s.set_provider_protocol(protocol),
+        ));
+    }
+    panel = panel.child(
+        row()
+            .w_full()
+            .center_y()
+            .gap(6.0)
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .radius(6.0)
+                    .fill(color(PANEL))
+                    .border_sides([1.0; 4], color(RULE))
+                    .child(protocol_model),
+            )
+            .child(protocol_actions),
     );
     if let Some(status) = &state.provider_status {
         panel = panel.child(label(status, 12.5, 500.0, MUTED).wrap_anywhere());
