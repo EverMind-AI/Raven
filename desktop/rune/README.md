@@ -54,8 +54,20 @@ RAVEN_UI_DIST=$PWD/target/web raven web --print-url
 ```
 
 Open the printed link; the sign-in page redirects to the Rune UI and the
-footer reads `Local gateway connected`. Packaging the bundle into the wheel
-is the next migration step.
+footer reads `Local gateway connected`.
+
+To put this page in a wheel, build the release bundle into the directory the
+wheel hook packages:
+
+```sh
+sh web.sh --out target/web
+uv build --wheel   # from the repository root
+```
+
+The hook packages `desktop/rune/target/web` as `raven/ui/dist`, so an installed
+`raven web` serves the Rune page with no `RAVEN_UI_DIST` override. In a source
+checkout point `RAVEN_UI_DIST` at the build as above, or run `make build-rune`
+from the repository root.
 
 ## Headless checks
 

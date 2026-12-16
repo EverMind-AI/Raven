@@ -5,9 +5,11 @@ Run from a clean worktree after merging what testers should get:
     make beta
 
 The build steps mirror ``.github/workflows/release.yml`` exactly -- the TUI
-bundle and the served page are gitignored build artifacts, so a wheel built
+bundle and the Rune wasm page are gitignored build artifacts, so a wheel built
 without them installs a Raven whose `raven tui` cannot start and whose page
-answers "No front end built here".
+answers "No front end built here". The Rune page needs the Rust toolchain from
+``desktop/rune/rust-toolchain.toml``, the ``wasm32-unknown-unknown`` target and
+the matching ``wasm-bindgen`` CLI, as in the release workflow.
 
 Versions are ``<next patch>b<serial>``: a beta of 0.1.11 is 0.1.12b1, which
 orders above released 0.1.11 and below an eventual 0.1.12. The serial comes
@@ -160,12 +162,13 @@ def _build(root: Path, version: str) -> tuple[Path, Path, list[Path]]:
     if not (root / "ui-tui/dist/entry.js").is_file():
         raise PublishError("ui-tui/dist/entry.js did not land")
 
-    print("Building the served page...", flush=True)
-    _run(["npm", "ci", "--prefix", "ui-web"], cwd=root)
-    _run(["npm", "run", "--prefix", "ui-web", "build"], cwd=root)
-    _run([sys.executable, "ui-web/build.py"], cwd=root)
-    if not (root / "ui-web/dist/index.html").is_file():
-        raise PublishError("ui-web/dist/index.html did not land")
+    print("Building the Rune web bundle...", flush=True)
+    _run(["cargo", "fetch", "--locked"], cwd=root / "desktop" / "rune")
+    _run(["sh", "web.sh", "--out", "target/web"], cwd=root / "desktop" / "rune")
+    rune_web = root / "desktop" / "rune" / "target" / "web"
+    for artifact in ("index.html", "app.js", "app_bg.wasm"):
+        if not (rune_web / artifact).is_file():
+            raise PublishError(f"desktop/rune/target/web/{artifact} did not land")
 
     pyproject = root / "pyproject.toml"
     original = pyproject.read_text(encoding="utf-8")
@@ -223,7 +226,13 @@ def _verify_wheel(wheel: Path) -> None:
         raise PublishError("entry.js missing from wheel")
     if "raven/ui/dist/index.html" not in names:
         raise PublishError("index.html missing from wheel")
-    if not any(name.startswith("raven/ui/dist/assets/") for name in names):
+    if "raven/ui/dist/app.js" not in names:
+        raise PublishError("page assets missing from wheel")
+    if "raven/ui/dist/app_bg.wasm" not in names:
+        raise PublishError("Rune wasm missing from wheel")
+    if not any(name.startswith("raven/ui/dist/snippets/") for name in names):
+        raise PublishError("page assets missing from wheel")
+    if not any(name.startswith("raven/ui/dist/Inter-") for name in names):
         raise PublishError("page assets missing from wheel")
     if any("node_modules" in name for name in names):
         raise PublishError("node_modules leaked into wheel")

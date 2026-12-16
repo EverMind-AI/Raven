@@ -43,6 +43,16 @@ def _write(path: Path, text: str = "x") -> None:
     path.write_text(text, encoding="utf-8")
 
 
+def _rune_bundle(root: Path, *, app: bool = True, wasm: bool = True) -> Path:
+    base = root / hatch_build.RUNE_WEB_DIST
+    _write(base / "index.html")
+    if app:
+        _write(base / "app.js")
+    if wasm:
+        _write(base / "app_bg.wasm")
+    return base
+
+
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     """A project root whose ``agents/`` mixes committed source with the
@@ -233,3 +243,43 @@ def test_still_packages_the_tui_bundle(repo: Path) -> None:
     force_include, _ = _run_hook(repo)
 
     assert force_include[str(repo / "ui-tui" / "dist")] == "raven/ui-tui/dist"
+
+
+def test_packages_the_rune_web_bundle_as_the_served_page(repo: Path) -> None:
+    _write(repo / "ui-tui" / "dist" / "entry.js")
+    rune = _rune_bundle(repo)
+
+    force_include, app = _run_hook(repo)
+
+    assert force_include[str(rune)] == "raven/ui/dist"
+    assert not any("release wheel" in warning for warning in app.warnings)
+
+
+def test_the_rune_bundle_wins_over_the_legacy_react_page(repo: Path) -> None:
+    rune = _rune_bundle(repo)
+    _write(repo / "ui-web" / "dist" / "index.html")
+
+    force_include, _ = _run_hook(repo)
+
+    assert force_include[str(rune)] == "raven/ui/dist"
+    assert str(repo / "ui-web" / "dist") not in force_include
+
+
+def test_an_incomplete_rune_bundle_warns_and_falls_back_to_react(repo: Path) -> None:
+    _rune_bundle(repo, wasm=False)
+    _write(repo / "ui-web" / "dist" / "index.html")
+
+    force_include, app = _run_hook(repo)
+
+    assert force_include[str(repo / "ui-web" / "dist")] == "raven/ui/dist"
+    assert any("incomplete Rune bundle" in warning for warning in app.warnings)
+
+
+def test_an_editable_install_gets_no_copy_of_the_rune_bundle(repo: Path) -> None:
+    _rune_bundle(repo)
+
+    standard, _ = _run_hook(repo, version="standard")
+    assert standard[str(repo / hatch_build.RUNE_WEB_DIST)] == "raven/ui/dist"
+
+    editable, _ = _run_hook(repo, version="editable")
+    assert not any(target.startswith("raven/ui") for target in editable.values())

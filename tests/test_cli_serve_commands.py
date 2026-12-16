@@ -1,7 +1,8 @@
 """`raven serve` -- locating the page it serves.
 
 Two independent pieces of the repo have to agree on one path for a released
-raven to answer with the real page: the wheel build hook copies ``ui-web/dist`` to
+raven to answer with the real page: the wheel build hook copies the Rune web
+bundle (``desktop/rune/target/web``) or the legacy ``ui-web/dist`` fallback to
 ``raven/ui/dist``, and ``resolve_ui_dist`` looks for it there. Nothing failed
 loudly when they disagreed -- the gateway came up, the WebSocket worked, and
 ``/`` answered with the "No front end built here" placeholder, which is
@@ -128,6 +129,21 @@ def test_an_explicit_ui_directory_without_a_page_resolves_to_none(two_candidates
     assert serve_commands.resolve_ui_dist() is None
 
 
+def test_the_packaged_rune_bundle_is_served_from_the_same_dist(two_candidates) -> None:
+    """The Rune wasm bundle is packaged at ``raven/ui/dist`` like the React page.
+
+    ``build_app`` recognizes the bundle by ``app_bg.wasm`` and serves the whole
+    directory at the root; ``resolve_ui_dist`` only needs the page's index.
+    """
+    packaged, source = two_candidates
+    _build(packaged, "rune")
+    (packaged / "app.js").write_text("export default async () => {};", encoding="utf-8")
+    (packaged / "app_bg.wasm").write_bytes(b"\0asm")
+    _build(source, "source")
+
+    assert serve_commands.resolve_ui_dist() == packaged
+
+
 def test_a_directory_without_an_index_does_not_count(two_candidates) -> None:
     """A directory is not a built page.
 
@@ -153,9 +169,9 @@ def test_the_build_hook_copies_the_page_where_serve_looks_for_it() -> None:
     matters is the literal destination string either way.
     """
     hook = (Path(__file__).resolve().parent.parent / "hatch_build.py").read_text(encoding="utf-8")
-    destinations = re.findall(r'=\s*"(raven/ui/[^"]+)"', hook)
+    destinations = set(re.findall(r'=\s*"(raven/ui/[^"]+)"', hook))
 
-    assert destinations == ["raven/ui/dist"], f"the hook's destination moved: {destinations}"
+    assert destinations == {"raven/ui/dist"}, f"the hook's destination moved: {destinations}"
 
     packaged = serve_commands._PACKAGED_UI_DIST
     assert packaged.parts[-3:] == ("raven", "ui", "dist")
