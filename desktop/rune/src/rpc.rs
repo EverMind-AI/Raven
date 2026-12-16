@@ -1239,6 +1239,54 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     Err(error) => return Err(error),
                 }
             }
+            Action::BrowserInput {
+                kind,
+                x,
+                y,
+                button,
+                count,
+                dx,
+                dy,
+                key,
+                text,
+            } => {
+                let mut params = json!({"kind": kind});
+                if let Some(value) = x {
+                    params["x"] = json!(value);
+                }
+                if let Some(value) = y {
+                    params["y"] = json!(value);
+                }
+                if let Some(value) = button {
+                    params["button"] = json!(value);
+                }
+                if let Some(value) = count {
+                    params["count"] = json!(value);
+                }
+                if let Some(value) = dx {
+                    params["dx"] = json!(value);
+                }
+                if let Some(value) = dy {
+                    params["dy"] = json!(value);
+                }
+                if let Some(value) = key {
+                    params["key"] = json!(value);
+                }
+                if let Some(value) = text {
+                    params["text"] = json!(value);
+                }
+                match self.rpc.call::<Value>("browser.input", params).await {
+                    Ok(reply) => {
+                        if reply["ok"].as_bool() == Some(false)
+                            && let Some(error) = reply["error"].as_str()
+                        {
+                            (self.notify)(Update::BrowserStatus(error.to_owned()));
+                        }
+                    }
+                    Err(Failure::Rejected { .. }) => {}
+                    Err(error) => return Err(error),
+                }
+            }
             Action::BrowserOpen { url } => {
                 let reply: BrowserState =
                     self.rpc.call("browser.open", json!({"url": url})).await?;

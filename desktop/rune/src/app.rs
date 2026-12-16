@@ -461,6 +461,29 @@ fn is_raster_image_path(path: &std::path::Path) -> bool {
         })
 }
 
+pub const BROWSER_STAGE_WIDTH: f32 = 1000.0;
+pub const BROWSER_STAGE_HEIGHT: f32 = 340.0;
+
+pub fn browser_stage_point(x: f32, y: f32, w: f32, h: f32) -> Option<(f32, f32)> {
+    if !(w > 0.0 && h > 0.0) {
+        return None;
+    }
+    let scale = (w / BROWSER_STAGE_WIDTH).min(h / BROWSER_STAGE_HEIGHT);
+    if !(scale > 0.0) {
+        return None;
+    }
+    let drawn_w = BROWSER_STAGE_WIDTH * scale;
+    let drawn_h = BROWSER_STAGE_HEIGHT * scale;
+    let left = (w - drawn_w) * 0.5;
+    let top = (h - drawn_h) * 0.5;
+    if x < left || x > left + drawn_w || y < top || y > top + drawn_h {
+        return None;
+    }
+    let px = ((x - left) / scale).clamp(0.0, BROWSER_STAGE_WIDTH - 0.01);
+    let py = ((y - top) / scale).clamp(0.0, BROWSER_STAGE_HEIGHT - 0.01);
+    Some((px, py))
+}
+
 pub const ATTACHMENT_NOTE: &str = "[attachments, saved in the workspace]";
 
 pub fn split_attachments(text: &str) -> (String, Vec<String>) {
@@ -827,6 +850,17 @@ pub enum Action {
         on: bool,
         width: u32,
         height: u32,
+    },
+    BrowserInput {
+        kind: String,
+        x: Option<f64>,
+        y: Option<f64>,
+        button: Option<String>,
+        count: Option<u32>,
+        dx: Option<f64>,
+        dy: Option<f64>,
+        key: Option<String>,
+        text: Option<String>,
     },
     BrowserMode {
         headful: bool,
@@ -1474,6 +1508,10 @@ pub struct State {
     pub desk_status: Option<String>,
     pub desk_palette_x: f32,
     pub desk_palette_y: f32,
+    pub desk_seen_deliverables: Vec<String>,
+    pub desk_unseen_deliverables: Vec<String>,
+    pub desk_seen_changes: Vec<String>,
+    pub desk_unseen_changes: Vec<String>,
     pub trajectory_open: bool,
     pub trajectory_session: Option<String>,
     pub trajectory_state: Option<TrajectoryState>,
@@ -1735,6 +1773,10 @@ impl Default for State {
             desk_status: None,
             desk_palette_x: 250.0,
             desk_palette_y: 74.0,
+            desk_seen_deliverables: Vec::new(),
+            desk_unseen_deliverables: Vec::new(),
+            desk_seen_changes: Vec::new(),
+            desk_unseen_changes: Vec::new(),
             trajectory_open: false,
             trajectory_session: None,
             trajectory_state: None,
@@ -3625,8 +3667,8 @@ impl State {
                 self.browser_watch_next = seconds + 10.0;
                 self.browser_watch_busy = self.dispatch(Action::BrowserWatch {
                     on: true,
-                    width: 1000,
-                    height: 340,
+                    width: BROWSER_STAGE_WIDTH as u32,
+                    height: BROWSER_STAGE_HEIGHT as u32,
                 });
             }
             return true;
@@ -4169,6 +4211,96 @@ impl State {
         });
     }
 
+    fn desk_showing(&self, tab: &str) -> bool {
+        self.desk_open && self.desk_solo.is_none() && self.desk_tab == tab
+    }
+
+    pub fn desk_running_tasks(&self) -> usize {
+        self.boards
+            .as_ref()
+            .map(|boards| {
+                boards
+                    .cards
+                    .iter()
+                    .filter(|card| card.status == "running")
+                    .count()
+            })
+            .unwrap_or(0)
+    }
+
+    pub fn desk_tab_unseen(&self, tab: &str) -> usize {
+        match tab {
+            "deliverables" => self.desk_unseen_deliverables.len(),
+            "changes" => self.desk_unseen_changes.len(),
+            "tasks" => self.desk_running_tasks(),
+            _ => 0,
+        }
+    }
+
+    pub fn desk_unseen_total(&self) -> usize {
+        self.desk_unseen_deliverables.len()
+            + self.desk_unseen_changes.len()
+            + self.desk_running_tasks()
+    }
+
+    fn mark_deliverable_seen(&mut self, path: &str) {
+        if !self.desk_seen_deliverables.iter().any(|seen| seen == path) {
+            self.desk_seen_deliverables.push(path.to_owned());
+        }
+        self.desk_unseen_deliverables
+            .retain(|unseen| unseen != path);
+    }
+
+    fn mark_change_seen(&mut self, path: &str) {
+        if !self.desk_seen_changes.iter().any(|seen| seen == path) {
+            self.desk_seen_changes.push(path.to_owned());
+        }
+        self.desk_unseen_changes.retain(|unseen| unseen != path);
+    }
+
+    pub fn mark_desk_tab_seen(&mut self, tab: &str) {
+        match tab {
+            "deliverables" => {
+                let paths: Vec<String> = self
+                    .desk_deliverables
+                    .iter()
+                    .flatten()
+                    .map(|file| file.path.clone())
+                    .collect();
+                for path in paths {
+                    if !self.desk_seen_deliverables.iter().any(|seen| seen == &path) {
+                        self.desk_seen_deliverables.push(path);
+                    }
+                }
+                let unseen = std::mem::take(&mut self.desk_unseen_deliverables);
+                for path in unseen {
+                    if !self.desk_seen_deliverables.iter().any(|seen| seen == &path) {
+                        self.desk_seen_deliverables.push(path);
+                    }
+                }
+            }
+            "changes" => {
+                let paths: Vec<String> = self
+                    .desk_changes
+                    .iter()
+                    .map(|change| change.path.clone())
+                    .collect();
+                for path in paths {
+                    if !self.desk_seen_changes.iter().any(|seen| seen == &path) {
+                        self.desk_seen_changes.push(path);
+                    }
+                }
+                let unseen = std::mem::take(&mut self.desk_unseen_changes);
+                for path in unseen {
+                    if !self.desk_seen_changes.iter().any(|seen| seen == &path) {
+                        self.desk_seen_changes.push(path);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub fn toggle_desk(&mut self) {
         if self.desk_open {
             self.desk_open = false;
@@ -4178,6 +4310,7 @@ impl State {
         self.desk_open = true;
         self.desk_tab = "deliverables".into();
         self.desk_solo = None;
+        self.mark_desk_tab_seen("deliverables");
         if self.desk_deliverables.is_none() && !self.desk_busy {
             self.refresh_desk();
         }
@@ -4190,6 +4323,9 @@ impl State {
 
     pub fn show_desk_tab(&mut self, tab: &str) {
         self.desk_tab = tab.to_owned();
+        if self.desk_solo.is_none() {
+            self.mark_desk_tab_seen(tab);
+        }
         if self.desk_deliverables.is_none() && !self.desk_busy {
             self.refresh_desk();
         }
@@ -4258,6 +4394,7 @@ impl State {
             self.desk_status = Some("This deliverable is missing on disk.".into());
             return;
         }
+        self.mark_deliverable_seen(path);
         if self
             .desk_panes
             .iter()
@@ -4304,6 +4441,7 @@ impl State {
         else {
             return;
         };
+        self.mark_change_seen(path);
         if self
             .desk_panes
             .iter()
@@ -4425,18 +4563,26 @@ impl State {
                 }
                 existing.diff.push_str(diff);
             }
-            return;
+        } else {
+            self.desk_changes.insert(
+                0,
+                DeskChange {
+                    path: path.to_owned(),
+                    kind: kind.to_owned(),
+                    added,
+                    deleted,
+                    diff: diff.unwrap_or("").to_owned(),
+                },
+            );
         }
-        self.desk_changes.insert(
-            0,
-            DeskChange {
-                path: path.to_owned(),
-                kind: kind.to_owned(),
-                added,
-                deleted,
-                diff: diff.unwrap_or("").to_owned(),
-            },
-        );
+        if self.desk_showing("changes") {
+            self.mark_change_seen(path);
+        } else {
+            self.desk_seen_changes.retain(|seen| seen != path);
+            if !self.desk_unseen_changes.iter().any(|unseen| unseen == path) {
+                self.desk_unseen_changes.push(path.to_owned());
+            }
+        }
     }
 
     pub fn open_browser(&mut self) {
@@ -4536,6 +4682,226 @@ impl State {
         self.browser_busy = self.dispatch(Action::BrowserClick {
             reference: reference.to_owned(),
         });
+    }
+
+    pub fn browser_pointer(&mut self, kind: &str, x: f32, y: f32, count: u32) {
+        if self.connection != Connection::Online {
+            return;
+        }
+        self.dispatch(Action::BrowserInput {
+            kind: kind.to_owned(),
+            x: Some(f64::from(x)),
+            y: Some(f64::from(y)),
+            button: Some("left".into()),
+            count: Some(count),
+            dx: None,
+            dy: None,
+            key: None,
+            text: None,
+        });
+    }
+
+    pub fn browser_wheel(&mut self, dx: f32, dy: f32) {
+        if self.connection != Connection::Online {
+            return;
+        }
+        self.dispatch(Action::BrowserInput {
+            kind: "wheel".into(),
+            x: None,
+            y: None,
+            button: None,
+            count: None,
+            dx: Some(f64::from(dx)),
+            dy: Some(f64::from(dy)),
+            key: None,
+            text: None,
+        });
+    }
+
+    pub fn browser_input_key(&mut self, key: String) {
+        if self.connection != Connection::Online {
+            return;
+        }
+        self.dispatch(Action::BrowserInput {
+            kind: "key".into(),
+            x: None,
+            y: None,
+            button: None,
+            count: None,
+            dx: None,
+            dy: None,
+            key: Some(key),
+            text: None,
+        });
+    }
+
+    pub fn browser_text(&mut self, text: String) {
+        if self.connection != Connection::Online {
+            return;
+        }
+        self.dispatch(Action::BrowserInput {
+            kind: "text".into(),
+            x: None,
+            y: None,
+            button: None,
+            count: None,
+            dx: None,
+            dy: None,
+            key: None,
+            text: Some(text),
+        });
+    }
+
+    fn browser_named_key(&mut self, name: &str, mods: &rune::Mods) {
+        let mut parts = Vec::new();
+        if mods.cmd || mods.ctrl {
+            parts.push("ControlOrMeta".to_owned());
+        }
+        if mods.alt {
+            parts.push("Alt".to_owned());
+        }
+        if mods.shift {
+            parts.push("Shift".to_owned());
+        }
+        parts.push(name.to_owned());
+        self.browser_input_key(parts.join("+"));
+    }
+
+    fn browser_command_key(&mut self, key: char, shift: bool, tx: &mut Tx) -> bool {
+        match key.to_ascii_lowercase() {
+            'l' => {
+                tx.focus("browser-url", true);
+                true
+            }
+            'r' => {
+                let loading = self
+                    .browser
+                    .as_ref()
+                    .and_then(|browser| browser.loading)
+                    .unwrap_or(false);
+                self.browser_nav(if loading { "stop" } else { "reload" });
+                true
+            }
+            't' => {
+                self.browser_new_tab();
+                true
+            }
+            'w' => {
+                if let Some(index) = self
+                    .browser_tabs
+                    .as_ref()
+                    .and_then(|tabs| tabs.iter().find(|tab| tab.active))
+                    .map(|tab| tab.index)
+                {
+                    self.browser_close_tab(index);
+                }
+                true
+            }
+            '[' => {
+                self.browser_nav("back");
+                true
+            }
+            ']' => {
+                self.browser_nav("forward");
+                true
+            }
+            'a' | 'c' | 'z' | 'y' | 'x' => {
+                let letter = key.to_ascii_uppercase();
+                let key_name = if shift {
+                    format!("ControlOrMeta+Shift+{letter}")
+                } else {
+                    format!("ControlOrMeta+{letter}")
+                };
+                self.browser_input_key(key_name);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn browser_key_event(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        if self.connection != Connection::Online {
+            return false;
+        }
+        let mods = event.mods;
+        match &event.key {
+            Key::Command(key) => self.browser_command_key(*key, mods.shift, tx),
+            Key::Text(text) => {
+                if text.is_empty() {
+                    return false;
+                }
+                if (mods.cmd || mods.ctrl) && text.chars().count() == 1 {
+                    let key = text.chars().next().unwrap_or(' ').to_ascii_lowercase();
+                    return self.browser_command_key(key, mods.shift, tx);
+                }
+                if mods.cmd || mods.ctrl {
+                    return false;
+                }
+                self.browser_text(text.clone());
+                true
+            }
+            Key::Enter => {
+                self.browser_named_key("Enter", &mods);
+                true
+            }
+            Key::Backspace => {
+                self.browser_named_key("Backspace", &mods);
+                true
+            }
+            Key::Delete => {
+                self.browser_named_key("Delete", &mods);
+                true
+            }
+            Key::Left => {
+                self.browser_named_key("ArrowLeft", &mods);
+                true
+            }
+            Key::Right => {
+                self.browser_named_key("ArrowRight", &mods);
+                true
+            }
+            Key::Up => {
+                self.browser_named_key("ArrowUp", &mods);
+                true
+            }
+            Key::Down => {
+                self.browser_named_key("ArrowDown", &mods);
+                true
+            }
+            Key::Home => {
+                self.browser_named_key("Home", &mods);
+                true
+            }
+            Key::End => {
+                self.browser_named_key("End", &mods);
+                true
+            }
+            Key::PageUp => {
+                self.browser_named_key("PageUp", &mods);
+                true
+            }
+            Key::PageDown => {
+                self.browser_named_key("PageDown", &mods);
+                true
+            }
+            Key::Insert => {
+                self.browser_named_key("Insert", &mods);
+                true
+            }
+            Key::Escape => {
+                self.browser_named_key("Escape", &mods);
+                true
+            }
+            Key::Tab => {
+                self.browser_named_key("Tab", &mods);
+                true
+            }
+            Key::Function(number) => {
+                self.browser_named_key(&format!("F{number}"), &mods);
+                true
+            }
+            _ => false,
+        }
     }
 
     pub fn browser_mode(&mut self, headful: bool) {
@@ -4988,6 +5354,9 @@ impl State {
             Update::DeskDeliverables(files) => {
                 self.desk_deliverables = Some(files);
                 self.desk_busy = false;
+                if self.desk_showing("deliverables") {
+                    self.mark_desk_tab_seen("deliverables");
+                }
             }
             Update::Artifacts { files, emit } => {
                 for file in files {
@@ -4996,6 +5365,19 @@ impl State {
                     }
                     self.seen_deliverables.push(file.path.clone());
                     if emit {
+                        if self.desk_showing("deliverables") {
+                            self.mark_deliverable_seen(&file.path);
+                        } else if !self
+                            .desk_seen_deliverables
+                            .iter()
+                            .any(|seen| seen == &file.path)
+                            && !self
+                                .desk_unseen_deliverables
+                                .iter()
+                                .any(|unseen| unseen == &file.path)
+                        {
+                            self.desk_unseen_deliverables.push(file.path.clone());
+                        }
                         let size = file_size_label(file.size);
                         let title = file
                             .title
@@ -5012,6 +5394,12 @@ impl State {
                             Role::Deliverable,
                             format!("{title} ({size}){detail}\n{}", file.path),
                         );
+                    } else if !self
+                        .desk_seen_deliverables
+                        .iter()
+                        .any(|seen| seen == &file.path)
+                    {
+                        self.desk_seen_deliverables.push(file.path.clone());
                     }
                 }
             }
@@ -6799,6 +7187,62 @@ mod parity_tests {
         assert!(is_raster_image_path(std::path::Path::new("/tmp/shot.PNG")));
         assert!(is_raster_image_path(std::path::Path::new("photo.webp")));
         assert!(!is_raster_image_path(std::path::Path::new("/tmp/notes.md")));
+    }
+
+    #[test]
+    fn desk_unseen_badges_clear_when_the_tab_or_item_is_seen() {
+        let mut state = online_state();
+        state.record_change("/tmp/a.rs", "edit", 2, 1, None);
+        assert_eq!(state.desk_tab_unseen("changes"), 1);
+        state.desk_open = true;
+        state.desk_tab = "changes".into();
+        state.mark_desk_tab_seen("changes");
+        assert_eq!(state.desk_tab_unseen("changes"), 0);
+        state.desk_open = false;
+        state.record_change("/tmp/b.rs", "edit", 1, 0, None);
+        assert_eq!(state.desk_tab_unseen("changes"), 1);
+        state.desk_open = true;
+        state.desk_tab = "deliverables".into();
+        state.desk_open = false;
+        state.desk_unseen_deliverables.push("/tmp/out.md".into());
+        assert_eq!(state.desk_unseen_total(), 2);
+        state.toggle_desk();
+        assert_eq!(state.desk_tab_unseen("deliverables"), 0);
+        let file: Deliverable = serde_json::from_value(serde_json::json!({
+            "path": "/tmp/out.md",
+            "name": "out.md",
+            "title": "Out",
+            "size": 12
+        }))
+        .unwrap();
+        state.desk_open = false;
+        state.desk_tab = "tasks".into();
+        state.desk_deliverables = Some(vec![file]);
+        state.mark_desk_tab_seen("deliverables");
+        assert!(
+            !state
+                .desk_unseen_deliverables
+                .iter()
+                .any(|path| path == "/tmp/out.md")
+        );
+    }
+
+    #[test]
+    fn browser_stage_points_map_through_the_fitted_frame() {
+        assert_eq!(
+            browser_stage_point(200.0, 100.0, 1000.0, 340.0),
+            Some((200.0, 100.0))
+        );
+        assert_eq!(
+            browser_stage_point(312.0, 100.0, 1224.0, 340.0),
+            Some((200.0, 100.0))
+        );
+        assert_eq!(browser_stage_point(10.0, 100.0, 1224.0, 340.0), None);
+        assert_eq!(
+            browser_stage_point(500.0, 170.0, 500.0, 170.0),
+            Some((1000.0 - 0.01, 340.0 - 0.01))
+        );
+        assert_eq!(browser_stage_point(1.0, 1.0, 0.0, 340.0), None);
     }
 
     #[test]
