@@ -4,17 +4,19 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use crate::app::{Action, AskKind, TemplateEntry, Update};
+use crate::app::{
+    Action, AskKind, TemplateEntry, Update, role_everos_section, role_name, role_stated_tags,
+};
 use crate::protocol::{
     ApprovalList, ApprovalResult, AskResult, BrowserFrameReply, BrowserReadReply, BrowserState,
     BrowserTabsReply, BugReportItemResult, BugReportOk, BugReportProbe, BugReportStart,
     BugReportStatus, Cancelled, ChannelsConfigure, ChannelsStatus, ConfigGet, ConfigSet,
     CronDeleted, CronEnabled, CronList, CronRun, DagGet, DagRunList, DeckTemplatePagesReply,
-    DeckTemplatePickReply, DeckTemplatesListReply, DeliverablesList, ExtAgentRows, FsList, FsRead,
-    FsUpload, ImportRun, ImportScan, ImportStatus, ImportStop, InputHistoryList, KnowledgeBases,
-    KnowledgeDocuments, KnowledgeSearch, KnowledgeStatus, MemoryList, MemoryStats, ModelCheckKey,
-    ModelDisconnect, ModelOptions, ModelSaveKey, OauthLoginReply, Push, Sent, Session,
-    SessionCleared, SessionCompressed, SessionDelete, SessionEffortReply, SessionExport,
+    DeckTemplatePickReply, DeckTemplatesListReply, DeliverablesList, EverosRoles, ExtAgentRows,
+    FsList, FsRead, FsUpload, ImportRun, ImportScan, ImportStatus, ImportStop, InputHistoryList,
+    KnowledgeBases, KnowledgeDocuments, KnowledgeSearch, KnowledgeStatus, MemoryList, MemoryStats,
+    ModelCheckKey, ModelDisconnect, ModelOptions, ModelSaveKey, OauthLoginReply, Push, Sent,
+    Session, SessionCleared, SessionCompressed, SessionDelete, SessionEffortReply, SessionExport,
     SessionList, SessionModeReply, SessionOpen, SessionSearch, SessionTitle, SettingsGet,
     SettingsSet, SettingsUsage, SetupStatus, SkillList, SubagentContext, SubagentList,
     Subscription, SystemUpgrade, SystemVersion, TaskBoards, TaskList, TrajectoryDetail,
@@ -573,7 +575,24 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             config_path: reply.config_path,
             workspace,
             settings: reply.settings,
+            context_window_tokens: reply.context_window_tokens,
         });
+        Ok(())
+    }
+
+    async fn load_roles(&mut self) -> Result<()> {
+        let everos: EverosRoles = match self.rpc.call("settings.everos", json!({})).await {
+            Ok(roles) => roles,
+            Err(Failure::Rejected { .. }) => EverosRoles {
+                available: true,
+                owned: true,
+                ..Default::default()
+            },
+            Err(error) => return Err(error),
+        };
+        self.load_settings_info().await?;
+        self.load_models().await?;
+        (self.notify)(Update::Roles(everos));
         Ok(())
     }
 
@@ -1948,6 +1967,170 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 }));
                 self.load_models().await?;
                 self.load_settings_info().await?;
+            }
+            Action::LoadRoles => self.load_roles().await?,
+            Action::SetRole {
+                role,
+                model,
+                provider,
+                kind,
+                typed,
+                media_value,
+                disabled_tools,
+            } => {
+                if typed {
+                    let mut params = json!({"slug": provider, "model": model});
+                    if let Value::Object(tags) = role_stated_tags(&kind) {
+                        for (name, value) in tags {
+                            params[name] = value;
+                        }
+                    }
+                    let _: ModelSaveKey = self.rpc.call("model.add_model", params).await?;
+                }
+                let mut warning = None;
+                if role == "chat" {
+                    let reply: ConfigSet = self
+                        .rpc
+                        .call(
+                            "config.set",
+                            json!({
+                                "key": "model",
+                                "value": model,
+                                "provider": provider,
+                                "scope": "default",
+                            }),
+                        )
+                        .await?;
+                    if !reply.applied {
+                        return Err(Failure::Protocol("The gateway refused this model switch."));
+                    }
+                } else if role == "title" {
+                    let first: SettingsSet = self
+                        .rpc
+                        .call(
+                            "settings.set",
+                            json!({"key": "sessionTitle.model", "value": model}),
+                        )
+                        .await?;
+                    warning = first.warning;
+                    let second: SettingsSet = self
+                        .rpc
+                        .call(
+                            "settings.set",
+                            json!({"key": "sessionTitle.provider", "value": provider}),
+                        )
+                        .await?;
+                    if warning.is_none() {
+                        warning = second.warning;
+                    }
+                } else if let Some(_kind) = crate::app::role_media_kind(&role) {
+                    let reply: SettingsSet = self
+                        .rpc
+                        .call(
+                            "settings.set",
+                            json!({
+                                "key": format!("tools.media.{role}"),
+                                "value": media_value.unwrap_or_else(|| json!({})),
+                            }),
+                        )
+                        .await?;
+                    warning = reply.warning;
+                    if let Some(tools) = disabled_tools {
+                        let _: SettingsSet = self
+                            .rpc
+                            .call(
+                                "settings.set",
+                                json!({"key": "tools.disabledTools", "value": tools}),
+                            )
+                            .await?;
+                    }
+                } else if let Some(section) = role_everos_section(&role) {
+                    let _: Value = self
+                        .rpc
+                        .call(
+                            "settings.everosSet",
+                            json!({"section": section, "model": model, "provider": provider}),
+                        )
+                        .await?;
+                }
+                let base = format!("{} model set to {model}.", role_name(&role));
+                let message = match warning {
+                    Some(note) => format!("{base} {note}"),
+                    None => base,
+                };
+                self.load_roles().await?;
+                (self.notify)(Update::RoleSaved(message));
+            }
+            Action::ClearRole {
+                role,
+                media_value,
+                disabled_tools,
+            } => {
+                if role == "title" {
+                    let _: SettingsSet = self
+                        .rpc
+                        .call(
+                            "settings.set",
+                            json!({"key": "sessionTitle.model", "value": null}),
+                        )
+                        .await?;
+                    let _: SettingsSet = self
+                        .rpc
+                        .call(
+                            "settings.set",
+                            json!({"key": "sessionTitle.provider", "value": null}),
+                        )
+                        .await?;
+                } else if let Some(_kind) = crate::app::role_media_kind(&role) {
+                    let _: SettingsSet = self
+                        .rpc
+                        .call(
+                            "settings.set",
+                            json!({
+                                "key": format!("tools.media.{role}"),
+                                "value": media_value.unwrap_or_else(|| json!({})),
+                            }),
+                        )
+                        .await?;
+                    if let Some(tools) = disabled_tools {
+                        let _: SettingsSet = self
+                            .rpc
+                            .call(
+                                "settings.set",
+                                json!({"key": "tools.disabledTools", "value": tools}),
+                            )
+                            .await?;
+                    }
+                } else if let Some(section) = role_everos_section(&role) {
+                    let _: Value = self
+                        .rpc
+                        .call(
+                            "settings.everosSet",
+                            json!({"section": section, "clear": true}),
+                        )
+                        .await?;
+                }
+                self.load_roles().await?;
+                (self.notify)(Update::RoleSaved(format!(
+                    "Cleared the {} model.",
+                    role_name(&role)
+                )));
+            }
+            Action::SetChatSetting {
+                key,
+                value,
+                message,
+            } => {
+                let reply: SettingsSet = self
+                    .rpc
+                    .call("settings.set", json!({"key": key, "value": value}))
+                    .await?;
+                let message = match reply.warning {
+                    Some(note) => format!("{message} {note}"),
+                    None => message,
+                };
+                self.load_roles().await?;
+                (self.notify)(Update::RoleSaved(message));
             }
             Action::Disconnect { slug } => {
                 let reply: ModelDisconnect = self
