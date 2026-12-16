@@ -69,9 +69,11 @@ fn light_hex(hex: &str) -> Option<&'static str> {
 }
 
 fn label(value: impl Into<String>, size: f32, weight: f32, ink: &str) -> El {
-    text(crate::i18n::localize(value.into()))
+    let value = crate::i18n::localize(value.into());
+    text(value.clone())
         .font(TextStyle::new(size, weight).lh(size + 6.0))
         .color(color(ink))
+        .help_when_truncated(value)
 }
 
 fn button(
@@ -1879,34 +1881,46 @@ fn composer(state: &State) -> El {
                         .gap(8.0)
                         .grow(1.0)
                         .min_w(0.0)
-                        .child(button(
-                            "attach-pick",
-                            "Attach",
-                            false,
-                            true,
-                            State::pick_attachments,
-                        ))
-                        .child(button(
-                            "attach-toggle",
-                            "Path",
-                            state.attach_open,
-                            true,
-                            State::toggle_attach,
-                        ))
-                        .child(button(
-                            "templates-toggle",
-                            "Templates",
-                            state.templates_open,
-                            true,
-                            State::toggle_templates,
-                        ))
-                        .child(button(
-                            "model-chip",
-                            &model_chip_label(state),
-                            state.model_picker_open,
-                            true,
-                            State::toggle_model_picker,
-                        ))
+                        .child(
+                            button(
+                                "attach-pick",
+                                "Attach",
+                                false,
+                                true,
+                                State::pick_attachments,
+                            )
+                            .help("Pick local files to attach"),
+                        )
+                        .child(
+                            button(
+                                "attach-toggle",
+                                "Path",
+                                state.attach_open,
+                                true,
+                                State::toggle_attach,
+                            )
+                            .help("Attach a file already on the gateway host"),
+                        )
+                        .child(
+                            button(
+                                "templates-toggle",
+                                "Templates",
+                                state.templates_open,
+                                true,
+                                State::toggle_templates,
+                            )
+                            .help("Choose a deck template"),
+                        )
+                        .child(
+                            button(
+                                "model-chip",
+                                &model_chip_label(state),
+                                state.model_picker_open,
+                                true,
+                                State::toggle_model_picker,
+                            )
+                            .help("Choose model, mode and reasoning effort"),
+                        )
                         .child(label(note, 12.0, 500.0, MUTED).shrink().truncate()),
                 )
                 .child(primary),
@@ -3516,6 +3530,7 @@ fn desk_palette(state: &State) -> El {
                     .gap(6.0)
                     .hit()
                     .cursor(rune::Cursor::Grab)
+                    .help("Drag the desk")
                     .child(label("Desk", 16.0, 650.0, TEXT))
                     .on_drag(|s: &mut State, d: &mut rune::Drag, _| {
                         if d.phase == rune::Phase::Down {
@@ -3669,16 +3684,18 @@ fn desk_pane_view(pane: &DeskPane, solo: bool) -> El {
                 .truncate(),
         );
     if !solo {
-        grip = grip.hit().cursor(rune::Cursor::Grab).on_drag(
-            move |s: &mut State, d: &mut rune::Drag, _| {
+        grip = grip
+            .hit()
+            .cursor(rune::Cursor::Grab)
+            .help("Drag to move the pane")
+            .on_drag(move |s: &mut State, d: &mut rune::Drag, _| {
                 if d.phase == rune::Phase::Down {
                     d.set_data_rect(drag_start);
                 } else {
                     let start = d.data_rect();
                     s.desk_move_pane(id, start, d.dx, d.dy);
                 }
-            },
-        );
+            });
     }
     let mut head = row().w_full().center_y().gap(8.0).child(grip);
     if pane.kind == DeskPaneKind::Change {
@@ -3755,6 +3772,7 @@ fn desk_pane_view(pane: &DeskPane, solo: bool) -> El {
             .center_y()
             .hit()
             .cursor(rune::Cursor::ResizeNwse)
+            .help("Drag to resize the pane")
             .child(el().w(36.0).h(3.0).radius(1.5).fill(color(RULE)))
             .on_drag(move |s: &mut State, d: &mut rune::Drag, _| {
                 if d.phase == rune::Phase::Down {
@@ -3888,13 +3906,20 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
             "Desk".to_owned()
         }
     };
-    let mut header_actions = row().gap(8.0).child(button(
-        "desk-toggle",
-        &desk_title,
-        state.desk_open,
-        true,
-        State::toggle_desk,
-    ));
+    let mut header_actions = row().gap(8.0).child(
+        button(
+            "desk-toggle",
+            &desk_title,
+            state.desk_open,
+            true,
+            State::toggle_desk,
+        )
+        .help(if state.desk_open {
+            "Hide the desk"
+        } else {
+            "Open the desk for deliverables, tasks and changes"
+        }),
+    );
     header_actions = header_actions.child(button(
         "open-export",
         "Export",
@@ -5808,35 +5833,47 @@ fn browser_page(state: &State) -> El {
         .w_full()
         .center_y()
         .gap(6.0)
-        .child(button(
-            "browser-back",
-            "Back",
-            false,
-            started && browser.can_back.unwrap_or(false) && !state.browser_busy,
-            |s: &mut State| s.browser_nav("back"),
-        ))
-        .child(button(
-            "browser-forward",
-            "Forward",
-            false,
-            started && browser.can_forward.unwrap_or(false) && !state.browser_busy,
-            |s: &mut State| s.browser_nav("forward"),
-        ))
-        .child(button(
-            "browser-reload",
-            "Reload",
-            false,
-            started && !state.browser_busy,
-            |s: &mut State| s.browser_nav("reload"),
-        ));
+        .child(
+            button(
+                "browser-back",
+                "Back",
+                false,
+                started && browser.can_back.unwrap_or(false) && !state.browser_busy,
+                |s: &mut State| s.browser_nav("back"),
+            )
+            .help("Go back"),
+        )
+        .child(
+            button(
+                "browser-forward",
+                "Forward",
+                false,
+                started && browser.can_forward.unwrap_or(false) && !state.browser_busy,
+                |s: &mut State| s.browser_nav("forward"),
+            )
+            .help("Go forward"),
+        )
+        .child(
+            button(
+                "browser-reload",
+                "Reload",
+                false,
+                started && !state.browser_busy,
+                |s: &mut State| s.browser_nav("reload"),
+            )
+            .help("Reload the page"),
+        );
     if loading {
-        controls = controls.child(button(
-            "browser-stop",
-            "Stop",
-            false,
-            !state.browser_busy,
-            |s: &mut State| s.browser_nav("stop"),
-        ));
+        controls = controls.child(
+            button(
+                "browser-stop",
+                "Stop",
+                false,
+                !state.browser_busy,
+                |s: &mut State| s.browser_nav("stop"),
+            )
+            .help("Stop loading"),
+        );
     }
     let mut address = text_input(&state.browser_url, TextStyle::new(13.0, 450.0).lh(19.0))
         .key("browser-url")
@@ -5939,6 +5976,7 @@ fn browser_page(state: &State) -> El {
             .border_sides([1.0; 4], color(RULE))
             .focusable(true)
             .cursor(rune::Cursor::Pointer)
+            .help("Click, type and scroll in the page")
             .on_key(|s: &mut State, event: &rune::KeyEvent, tx: &mut rune::Tx| {
                 s.browser_key_event(event, tx)
             })
