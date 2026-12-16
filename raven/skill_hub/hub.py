@@ -202,7 +202,12 @@ def _bundle_skill_dir(bundle: Path) -> Path | None:
         entries = [p for p in bundle.iterdir() if not p.name.startswith(".")]
     except OSError:
         return None
-    if len(entries) == 1 and entries[0].is_dir() and not entries[0].is_symlink() and (entries[0] / INSTALL_META).is_file():
+    if (
+        len(entries) == 1
+        and entries[0].is_dir()
+        and not entries[0].is_symlink()
+        and (entries[0] / INSTALL_META).is_file()
+    ):
         return entries[0]
     return None
 

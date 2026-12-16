@@ -193,7 +193,13 @@ async def test_search_flags_bundles_cached_by_use_skill(workspace, monkeypatch):
         monkeypatch,
         search={
             "items": [
-                {**DETAIL, "id": "uuid-wrapped", "skill_id": "acme/wrapped", "name": "wrapped-tool", "slug": "acme_tool"},
+                {
+                    **DETAIL,
+                    "id": "uuid-wrapped",
+                    "skill_id": "acme/wrapped",
+                    "name": "wrapped-tool",
+                    "slug": "acme_tool",
+                },
                 {**DETAIL, "id": "uuid-flat", "skill_id": "acme/flat", "name": "flat-tool"},
                 {**DETAIL, "id": "uuid-other", "skill_id": "acme/other", "name": "other-tool"},
             ],
