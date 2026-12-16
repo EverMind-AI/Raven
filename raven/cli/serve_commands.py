@@ -26,10 +26,10 @@ gateway cannot start at all; the page then reaches those adapters over
 is still there, still looks live, and every send fails. `raven web --stop` is how
 you end it, and `--foreground` is the old behaviour for someone debugging.
 
-A page is served from ``<repo>/ui-web/dist`` or the wheel's packaged copy when one is
-present; with none built, ``/`` answers with a short notice and the WebSocket
-endpoint stays live. `web` refuses instead, because the page is the whole point
-of it.
+A page is served from ``RAVEN_UI_DIST``, the wheel's packaged copy when one is
+present, or the checkout's ``ui-web/dist``; with none built, ``/`` answers with
+a short notice and the WebSocket endpoint stays live. `web` refuses instead,
+because the page is the whole point of it.
 
 ``ui-web/`` is one front end, not two: the desktop window is a browser view of the
 same page a browser gets, so nothing here distinguishes them and nothing should.
@@ -57,8 +57,9 @@ from raven.utils import asyncio_runner as bounded_asyncio
 from raven.utils.heap import start_trimmer
 
 # The repository's source tree, and the copy inside an installed wheel. The two
-# names differ on purpose: `ui-web/` is what this repository calls the page's
-# sources, `raven/ui/dist` is the installed layout the build hook writes and
+# names differ on purpose: `ui-web/` is what this repository calls the legacy
+# React page's sources, `raven/ui/dist` is the installed layout the build hook
+# writes (the Rune web bundle when built, else the React page) and
 # `_install_guard` reads back out of the RECORD.
 _UI_DIR = Path(__file__).resolve().parent.parent.parent / "ui-web"
 _PACKAGED_UI_DIST = Path(__file__).resolve().parent.parent / "ui" / "dist"
@@ -101,11 +102,12 @@ def port_strict() -> bool:
 def resolve_ui_dist() -> Optional[Path]:
     """Locate the built ui page: explicit override, wheel copy, then source tree.
 
-    ``RAVEN_UI_DIST`` names a built page directly. It exists for the Rune
-    migration: the wasm bundle is a different layout from the React build, and
-    a source checkout has to be able to point the Gateway at it without
-    repackaging the wheel. An override that does not hold a page resolves to
-    None rather than falling through to another front end.
+    The wheel's copy is the Rune wasm bundle when the wheel was built with one
+    (``hatch_build`` maps ``desktop/rune/target/web`` to ``raven/ui/dist``),
+    falling back to the legacy React build. ``RAVEN_UI_DIST`` names a built
+    page directly, so a source checkout can point the Gateway at either build
+    without repackaging the wheel. An override that does not hold a page
+    resolves to None rather than falling through to another front end.
 
     A source-tree page older than what it is built from is reported here on
     every resolve, because every path that serves or opens the page resolves

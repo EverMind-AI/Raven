@@ -1,4 +1,4 @@
-.PHONY: help install install-deps fetch-resources lint lint-python lint-imports lint-deps lint-types lint-tui lint-bridge test test-python test-tui build build-tui build-bridge build-ui build-core check-commits check-pr-title check-large-files check-source-language check-soul-legacy check-core-wheel fetch-templates verify-templates beta ci clean coverage coverage-shard coverage-combine coverage-summary coverage-diff coverage-ratchet coverage-baseline-check coverage-baseline-candidate docker-build docker-up docker-down docs-serve docs-build
+.PHONY: help install install-deps fetch-resources lint lint-python lint-imports lint-deps lint-types lint-tui lint-bridge test test-python test-tui build build-tui build-bridge build-ui build-rune build-core check-commits check-pr-title check-large-files check-source-language check-soul-legacy check-core-wheel fetch-templates verify-templates beta ci clean coverage coverage-shard coverage-combine coverage-summary coverage-diff coverage-ratchet coverage-baseline-check coverage-baseline-candidate docker-build docker-up docker-down docs-serve docs-build
 
 PYTHON ?= python3
 PYTHON_VERSION ?= 3.12
@@ -30,6 +30,7 @@ help:
 	@echo "  install        Install Python deps, Node deps, git hooks and the fetched resources"
 	@echo "  fetch-resources Download the tokenizer dictionary and the deepdoc models (idempotent)"
 	@echo "  install-deps   Install Python deps only (CI uses this)"
+	@echo "  build-rune     Build the Rune wasm page (desktop/rune/target/web)"
 	@echo "  lint           Run Python, TUI, and bridge lint gates"
 	@echo "  lint-python    Ruff check + format gate over raven/, evolver/, tests/, scripts/"
 	@echo "  lint-tui       TypeScript lint + RPC drift check"
@@ -168,6 +169,9 @@ build-ui:
 	# wrong interpreter.
 	uv run --frozen --python $(PYTHON_VERSION) python ui-web/build.py
 
+build-rune:
+	cd desktop/rune && sh web.sh --out target/web $(RUNE_WEB_FLAGS)
+
 build-bridge:
 	npm run build --prefix bridge
 
@@ -216,6 +220,7 @@ clean:
 	rm -rf ui-tui/dist ui-tui/coverage ui-tui/.vitest-cache ui-tui/packages/hermes-ink/dist
 	rm -rf bridge/dist
 	rm -rf ui-web/dist
+	rm -rf desktop/rune/target/web
 	find . -type d -name __pycache__ -prune -exec rm -rf {} +
 
 # Not an install step: the ten templates are tracked, and a clone already has

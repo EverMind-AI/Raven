@@ -20,7 +20,10 @@ _COMPLETE = (
     "raven/__init__.py",
     "raven/ui-tui/dist/entry.js",
     "raven/ui/dist/index.html",
-    "raven/ui/dist/assets/app.js",
+    "raven/ui/dist/app.js",
+    "raven/ui/dist/app_bg.wasm",
+    "raven/ui/dist/Inter-Regular.ttf",
+    "raven/ui/dist/snippets/rune/src/platform/web/bridge.js",
     "raven/agents/raven-code/run.py",
     "raven/agents/raven-code/subagent.json",
     "raven/agents/raven-code/.env.example",
@@ -44,7 +47,9 @@ def test_a_complete_wheel_passes(tmp_path: Path) -> None:
     [
         ("raven/ui-tui/dist/entry.js", "entry.js missing"),
         ("raven/ui/dist/index.html", "index.html missing"),
-        ("raven/ui/dist/assets/app.js", "page assets missing"),
+        ("raven/ui/dist/app.js", "page assets missing"),
+        ("raven/ui/dist/app_bg.wasm", "Rune wasm missing"),
+        ("raven/ui/dist/snippets/rune/src/platform/web/bridge.js", "page assets missing"),
         ("raven/agents/raven-code/subagent.json", "agent products missing"),
     ],
 )

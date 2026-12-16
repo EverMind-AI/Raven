@@ -91,6 +91,15 @@ sh web.sh --dev --out target/web
 RAVEN_UI_DIST=$PWD/target/web raven web --print-url
 ```
 
-打开输出的登录链接，认证页会跳到 Rune 界面，左下角显示 **Local gateway connected**。当前仍需 `RAVEN_UI_DIST` 显式指定页面目录；把 bundle 打进 wheel 是下一步。
+打开输出的登录链接，认证页会跳到 Rune 界面，左下角显示 **Local gateway connected**。
+
+要把这个页面打进 wheel，先在 `desktop/rune` 构建发布版 bundle，再在仓库根目录打包：
+
+```sh
+sh web.sh --out target/web
+uv build --wheel
+```
+
+wheel 构建钩子会把 `desktop/rune/target/web` 打包为 `raven/ui/dist`，因此安装后的 `raven web` 无需 `RAVEN_UI_DIST` 就会直接提供 Rune 页面。源码检出仍可如上用 `RAVEN_UI_DIST` 指向构建目录，或在仓库根目录执行 `make build-rune`。
 
 记录提交号、macOS 版本、机器架构、`codesign` 结果和界面停留的步骤，便于定位实机差异。
