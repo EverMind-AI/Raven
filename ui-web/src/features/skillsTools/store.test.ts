@@ -7,6 +7,7 @@ import * as page from '../../state/page'
 import { PAGES } from '../../state/pages'
 import { resetSources, setSources } from '../../state/sources'
 import { pkgList, snap } from '../../test/settingsHarness'
+import { hubCopies } from './hub'
 import * as store from './store'
 
 import type { HubItem, HubQuery, HubSearch, ProjectSkillsInfo, SettingsSnapshot, SkillsToolsSource } from './types'
@@ -380,5 +381,22 @@ describe('the Skillhub shelf', () => {
     expect(store.get().hubItems[0]).toMatchObject({ installed: true, installed_name: 'code-review' })
     expect(hubSearch).toHaveBeenCalledTimes(1)
     expect(store.get().hubInstallId).toBe('')
+  })
+
+  /* `project_list` names a skill's SKILL.md, so the directory a removal has to
+     name is that file's parent -- not the file. */
+  it('names a project copy by the directory its SKILL.md sits in', async () => {
+    document.body.innerHTML = PAGE_SHELL
+    const hubRemove = vi.fn(async () => ({ removed: true, name: 'Straße', scope: 'project' as const }))
+    const projectSkills = vi.fn(async () => projectInfo(false))
+    setSources({ skillsTools: sourceOf({ hubRemove, projectSkills }) })
+
+    await store.loadProjectSkills('/work/raven')
+    const item = hubRow('sh-strasse', { name: 'Straße' })
+    const copies = hubCopies(item, store.get().projectInfo?.skills ?? [])
+
+    expect(copies).toEqual({ global: false, project: true, projectName: 'Straße' })
+    expect(await store.removeHubSkill(item, copies)).toBe(true)
+    expect(hubRemove).toHaveBeenCalledWith({ name: 'Straße', scope: 'project', projectDir: '/work/raven' })
   })
 })

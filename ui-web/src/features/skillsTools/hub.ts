@@ -8,10 +8,13 @@ export type HubSort = 'rank' | 'score' | 'installs'
 
 export const HUB_SORTS: readonly HubSort[] = ['rank', 'score', 'installs']
 
-export const dirBaseName = (path: string): string => {
-  const clean = path.replace(/[\\/]+$/, '')
-  const parts = clean.split(/[\\/]/)
-  return parts[parts.length - 1] || clean
+/* The directory a skill lives in. `project_list` names the skill's SKILL.md,
+   so the directory is that file's parent; a path that already names a
+   directory is its own answer. */
+export const skillDirName = (path: string): string => {
+  const parts = path.replace(/[\\/]+$/, '').split(/[\\/]/).filter(Boolean)
+  const last = parts[parts.length - 1] || ''
+  return last === 'SKILL.md' && parts.length > 1 ? parts[parts.length - 2] || '' : last
 }
 
 export const fmtCount = (n: number): string => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n))
@@ -52,11 +55,11 @@ export interface HubCopies {
 }
 
 export function hubCopies(item: HubItem, projectRows: readonly ProjectSkillRow[]): HubCopies {
-  const row = projectRows.find((r) => r.name === item.name || dirBaseName(r.path) === item.name)
+  const row = projectRows.find((r) => r.name === item.name || skillDirName(r.path) === item.name)
   return {
     global: item.installed,
     project: Boolean(row),
-    projectName: row ? dirBaseName(row.path) : '',
+    projectName: row ? skillDirName(row.path) : '',
   }
 }
 
