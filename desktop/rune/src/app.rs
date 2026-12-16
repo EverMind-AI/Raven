@@ -3,18 +3,19 @@
 use std::collections::BTreeMap;
 
 use rune::{Key, KeyEvent, Pixels, TextEdit, Tx};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::protocol::{
     Approval, BrowserConsoleLine, BrowserRef, BrowserState, BrowserTab, BugReportDecision,
     BugReportItemResult, BugReportProbe, BugReportProblem, BugReportStatus, ChannelRow,
     ClarifyRequest, ConfirmRequest, CredentialRequest, CronJob, DagDoneFile, DagRunRow,
-    DagRunSnapshot, DagStartedNode, Decision, Deliverable, ExtAgentRow, FsEntry, ImportScan,
-    ImportStatus, KnowledgeBase, KnowledgeDocument, KnowledgeHit, KnowledgeStatus, MemoryItem,
-    MemoryStats, ModelOptions, SearchHit, Session, SessionModeOption, SettingsUsage, SkillInfo,
-    StoredMessage, SubagentCall, SubagentContext, TaskBoards, TaskNode, TaskRow, TrajectoryDetail,
-    TrajectoryEntry, TrajectoryExportStatus, TrajectoryState, TrajectoryTurn, TurnEvent,
+    DagRunSnapshot, DagStartedNode, Decision, Deliverable, EverosRoles, ExtAgentRow, FsEntry,
+    ImportScan, ImportStatus, KnowledgeBase, KnowledgeDocument, KnowledgeHit, KnowledgeStatus,
+    MemoryItem, MemoryStats, ModelOptions, ProviderModels, SearchHit, Session, SessionModeOption,
+    SettingsUsage, SkillInfo, StoredMessage, SubagentCall, SubagentContext, TaskBoards, TaskNode,
+    TaskRow, TrajectoryDetail, TrajectoryEntry, TrajectoryExportStatus, TrajectoryState,
+    TrajectoryTurn, TurnEvent,
 };
 
 #[derive(Clone, Copy)]
@@ -63,6 +64,12 @@ pub struct ProviderOverlay {
     pub label: String,
     pub description: String,
     pub reasoning_efforts: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RoleValue {
+    pub model: String,
+    pub provider: String,
 }
 
 #[derive(Clone)]
@@ -691,6 +698,432 @@ fn config_str(config: &Map<String, Value>, path: &str) -> String {
     node.and_then(Value::as_str).unwrap_or("").to_owned()
 }
 
+pub const ROLE_IDS: [&str; 9] = [
+    "chat",
+    "title",
+    "memllm",
+    "embedding",
+    "rerank",
+    "multimodal",
+    "image",
+    "speech",
+    "video",
+];
+
+pub fn role_name(role: &str) -> &'static str {
+    match role {
+        "chat" => "Chat",
+        "title" => "Session naming",
+        "memllm" => "Memory extraction",
+        "embedding" => "Embedding",
+        "rerank" => "Rerank",
+        "multimodal" => "Multimodal understanding",
+        "image" => "Image generation",
+        "speech" => "Speech",
+        "video" => "Video",
+        _ => "Model role",
+    }
+}
+
+pub fn role_use(role: &str) -> &'static str {
+    match role {
+        "chat" => "The default model configuration a new session starts on",
+        "title" => "Titles a new session from its first message",
+        "memllm" => "Distills memories from sessions into EverOS",
+        "embedding" => "Vector search over memories; without it, keyword search",
+        "rerank" => "Reorders memory hits; without it, the extraction model does",
+        "multimodal" => {
+            "Reads media files and stores multimodal memories; without it the tool is not registered"
+        }
+        "image" => "Used by image_generate; without it the tool is not registered",
+        "speech" => "Used by text_to_speech; without it the tool is not registered",
+        "video" => "Used by video_generate; without it the tool is not registered",
+        _ => "",
+    }
+}
+
+pub fn role_kind(role: &str) -> &'static str {
+    match role {
+        "embedding" => "embedding",
+        "rerank" => "reranker",
+        "image" => "image",
+        "speech" => "audio",
+        "video" => "video",
+        _ => "text",
+    }
+}
+
+pub fn role_optional(role: &str) -> bool {
+    matches!(
+        role,
+        "embedding" | "rerank" | "multimodal" | "image" | "speech" | "video"
+    )
+}
+
+pub fn role_everos_section(role: &str) -> Option<&'static str> {
+    match role {
+        "memllm" => Some("llm"),
+        "embedding" => Some("embedding"),
+        "rerank" => Some("rerank"),
+        "multimodal" => Some("multimodal"),
+        _ => None,
+    }
+}
+
+pub fn role_media_kind(role: &str) -> Option<&'static str> {
+    match role {
+        "image" => Some("image"),
+        "speech" => Some("speech"),
+        "video" => Some("video"),
+        _ => None,
+    }
+}
+
+pub fn role_tool(role: &str) -> Option<&'static str> {
+    match role {
+        "image" => Some("image_generate"),
+        "speech" => Some("text_to_speech"),
+        "video" => Some("video_generate"),
+        _ => None,
+    }
+}
+
+pub fn role_stated_tags(kind: &str) -> Value {
+    match kind {
+        "text" => json!({"output_modalities": ["text"]}),
+        "image" => {
+            json!({"capabilities": ["image-generation"], "output_modalities": ["text", "image"]})
+        }
+        "audio" => json!({"capabilities": ["audio-generation"], "output_modalities": ["audio"]}),
+        "video" => json!({"capabilities": ["video-generation"], "output_modalities": ["video"]}),
+        "embedding" => json!({"capabilities": ["embedding"], "output_modalities": ["vector"]}),
+        "reranker" => json!({"capabilities": ["rerank"], "output_modalities": ["text"]}),
+        _ => json!({}),
+    }
+}
+
+fn snake_head(head: &str) -> String {
+    head.chars()
+        .enumerate()
+        .fold(String::new(), |mut out, (index, ch)| {
+            if ch.is_uppercase() {
+                if index > 0 {
+                    out.push('_');
+                }
+                out.push(ch.to_ascii_lowercase());
+            } else {
+                out.push(ch);
+            }
+            out
+        })
+}
+
+pub fn config_value<'a>(raw: &'a Map<String, Value>, path: &str) -> Option<&'a Value> {
+    let mut parts = path.split('.');
+    let head = parts.next().unwrap_or("");
+    let snake = snake_head(head);
+    let mut node = raw.get(head).or_else(|| raw.get(&snake))?;
+    for key in parts {
+        node = node.get(key)?;
+    }
+    Some(node)
+}
+
+fn config_text(raw: &Map<String, Value>, path: &str) -> String {
+    config_value(raw, path)
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned()
+}
+
+pub fn disabled_tools(raw: &Map<String, Value>) -> Vec<String> {
+    config_value(raw, "tools.disabledTools")
+        .or_else(|| config_value(raw, "tools.disabled_tools"))
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn media_selection(
+    raw: &Map<String, Value>,
+    kind: &str,
+    model: &str,
+    provider: Option<&str>,
+) -> Value {
+    let quality = config_value(raw, &format!("tools.media.{kind}"))
+        .and_then(|value| value.get("quality"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let mut map = Map::new();
+    map.insert("model".into(), json!(model));
+    map.insert("quality".into(), json!(quality));
+    if matches!(kind, "image" | "video")
+        && let Some(provider) = provider
+    {
+        map.insert(
+            "provider".into(),
+            json!(if provider == "openrouter" {
+                ""
+            } else {
+                provider
+            }),
+        );
+    }
+    Value::Object(map)
+}
+
+pub fn role_value(state: &State, role: &str) -> Option<RoleValue> {
+    if role == "chat" {
+        let options = state.models.as_ref()?;
+        return (!options.model.is_empty() && !options.provider.is_empty()).then(|| RoleValue {
+            model: options.model.clone(),
+            provider: options.provider.clone(),
+        });
+    }
+    if role == "title" {
+        let model = config_text(&state.settings_raw, "sessionTitle.model");
+        if model.is_empty() {
+            return None;
+        }
+        return Some(RoleValue {
+            model,
+            provider: config_text(&state.settings_raw, "sessionTitle.provider"),
+        });
+    }
+    if let Some(section) = role_everos_section(role) {
+        let section = state.everos_roles.as_ref()?.sections.get(section)?;
+        if section.model.is_empty() {
+            return None;
+        }
+        return Some(RoleValue {
+            model: section.model.clone(),
+            provider: section.provider.clone(),
+        });
+    }
+    if let Some(kind) = role_media_kind(role) {
+        let selected = config_value(&state.settings_raw, &format!("tools.media.{kind}"));
+        let model = selected
+            .and_then(|value| value.get("model"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if model.is_empty() {
+            return None;
+        }
+        let provider = selected
+            .and_then(|value| value.get("provider"))
+            .and_then(Value::as_str)
+            .filter(|provider| !provider.is_empty())
+            .unwrap_or("openrouter");
+        return Some(RoleValue {
+            model: model.to_owned(),
+            provider: provider.to_owned(),
+        });
+    }
+    None
+}
+
+pub fn role_follows_chat(state: &State, role: &str) -> bool {
+    if role == "title" {
+        return true;
+    }
+    let Some(section) = role_everos_section(role) else {
+        return false;
+    };
+    state
+        .everos_roles
+        .as_ref()
+        .and_then(|roles| roles.sections.get(section))
+        .is_some_and(|section| section.follows_main)
+}
+
+pub fn role_locked(state: &State, role: &str) -> Option<&'static str> {
+    let section = role_everos_section(role)?;
+    let roles = state.everos_roles.as_ref()?;
+    if !roles.owned {
+        return Some("foreign");
+    }
+    roles
+        .sections
+        .get(section)
+        .filter(|section| section.env_managed)
+        .map(|_| "env")
+}
+
+pub fn role_visible(state: &State, role: &str) -> bool {
+    let Some(section) = role_everos_section(role) else {
+        return true;
+    };
+    let Some(roles) = state.everos_roles.as_ref() else {
+        return true;
+    };
+    if roles.reason.as_deref() == Some("other_backend") {
+        return roles.sections.contains_key(section);
+    }
+    true
+}
+
+pub fn role_everos_missing(state: &State, role: &str) -> bool {
+    let Some(_) = role_everos_section(role) else {
+        return false;
+    };
+    state
+        .everos_roles
+        .as_ref()
+        .is_some_and(|roles| !roles.available && role_value(state, role).is_none())
+}
+
+pub fn role_clearable(state: &State, role: &str) -> bool {
+    if role == "chat" || role_value(state, role).is_none() || role_locked(state, role).is_some() {
+        return false;
+    }
+    if let Some(section) = role_everos_section(role)
+        && state
+            .everos_roles
+            .as_ref()
+            .is_some_and(|roles| roles.required.iter().any(|entry| entry == section))
+    {
+        return false;
+    }
+    true
+}
+
+pub fn role_providers<'a>(state: &'a State, role: &str) -> Vec<&'a ProviderModels> {
+    let Some(options) = state.models.as_ref() else {
+        return Vec::new();
+    };
+    let active: Vec<&ProviderModels> = options
+        .providers
+        .iter()
+        .filter(|provider| provider.authenticated)
+        .collect();
+    if let Some(kind) = role_media_kind(role) {
+        return active
+            .into_iter()
+            .filter(|provider| match kind {
+                "image" => provider.image_api,
+                "video" => provider.video_api,
+                "speech" => provider.slug == "openrouter",
+                _ => false,
+            })
+            .collect();
+    }
+    if let Some(section) = role_everos_section(role) {
+        let Some(roles) = state.everos_roles.as_ref() else {
+            return Vec::new();
+        };
+        if !roles.available {
+            return Vec::new();
+        }
+        if section == "rerank" {
+            let pinned = roles
+                .sections
+                .get(section)
+                .map(|entry| entry.provider.as_str())
+                .unwrap_or("");
+            return active
+                .into_iter()
+                .filter(|provider| {
+                    roles
+                        .supports
+                        .get(&provider.slug)
+                        .is_some_and(|list| list.iter().any(|entry| entry == section))
+                })
+                .filter(|provider| {
+                    !(provider.auth_type == "local" || provider.slug == "custom")
+                        || provider.slug == pinned
+                })
+                .collect();
+        }
+    }
+    active
+}
+
+fn model_kind<'a>(provider: &'a ProviderModels, model: &str) -> &'a str {
+    const KNOWN: [&str; 6] = ["text", "image", "embedding", "reranker", "audio", "video"];
+    provider
+        .model_labels
+        .get(model)
+        .map(|facts| facts.kind.as_str())
+        .filter(|kind| KNOWN.contains(kind))
+        .unwrap_or("text")
+}
+
+pub fn role_offered_models(
+    provider: &ProviderModels,
+    kind: &str,
+    current: Option<&str>,
+) -> Vec<String> {
+    let listed: &[String] = if !provider.configured_models.is_empty() {
+        &provider.configured_models
+    } else if kind == "text" {
+        &provider.models
+    } else {
+        &[]
+    };
+    let mut rows: Vec<String> = listed
+        .iter()
+        .filter(|model| model_kind(provider, model) == kind)
+        .cloned()
+        .collect();
+    if let Some(current) = current.filter(|value| !value.is_empty())
+        && !rows.iter().any(|model| model.eq_ignore_ascii_case(current))
+    {
+        rows.insert(0, current.to_owned());
+    }
+    rows
+}
+
+pub fn role_provider_name(state: &State, slug: &str) -> String {
+    state
+        .models
+        .as_ref()
+        .and_then(|options| options.providers.iter().find(|p| p.slug == slug))
+        .map(|provider| provider.name.clone())
+        .unwrap_or_else(|| slug.to_owned())
+}
+
+pub fn chat_effort(state: &State) -> String {
+    config_text(&state.settings_raw, "agents.defaults.reasoningEffort")
+}
+
+pub fn chat_iter_cap(state: &State) -> (bool, u64) {
+    for path in [
+        "agents.defaults.maxToolIterations",
+        "agents.defaults.max_tool_iterations",
+    ] {
+        let Some(value) = config_value(&state.settings_raw, path) else {
+            continue;
+        };
+        if value.is_null() {
+            return (true, 40);
+        }
+        if let Some(number) = value.as_i64() {
+            if number == 0 {
+                return (true, 40);
+            }
+            if number > 0 {
+                return (false, number as u64);
+            }
+            return (false, 40);
+        }
+    }
+    (false, 40)
+}
+
+pub fn chat_context_pin(state: &State) -> Option<u64> {
+    config_value(&state.settings_raw, "agents.defaults.contextWindowTokens")
+        .or_else(|| config_value(&state.settings_raw, "agents.defaults.context_window_tokens"))
+        .and_then(Value::as_u64)
+        .filter(|value| *value > 0)
+}
+
 fn onboard_search_key(config: &Map<String, Value>, vendor: &str) -> String {
     let direct = config_str(config, &format!("tools.web.providers.{vendor}.apiKey"));
     if !direct.is_empty() {
@@ -994,6 +1427,26 @@ pub enum Action {
         reasoning_efforts: Vec<String>,
         clear: bool,
     },
+    LoadRoles,
+    SetRole {
+        role: String,
+        model: String,
+        provider: String,
+        kind: String,
+        typed: bool,
+        media_value: Option<Value>,
+        disabled_tools: Option<Vec<String>>,
+    },
+    ClearRole {
+        role: String,
+        media_value: Option<Value>,
+        disabled_tools: Option<Vec<String>>,
+    },
+    SetChatSetting {
+        key: String,
+        value: Value,
+        message: String,
+    },
     CheckKey {
         slug: String,
         key: String,
@@ -1106,7 +1559,10 @@ pub enum Update {
         config_path: String,
         workspace: String,
         settings: Map<String, Value>,
+        context_window_tokens: Option<u64>,
     },
+    Roles(EverosRoles),
+    RoleSaved(String),
     UpgradeInfo(String),
     Skills(Vec<SkillInfo>),
     SkillsStatus(String),
@@ -1636,6 +2092,14 @@ pub struct State {
     pub provider_overlay_description: TextEdit,
     pub provider_overlay_efforts: TextEdit,
     pub settings_raw: Map<String, Value>,
+    pub everos_roles: Option<EverosRoles>,
+    pub roles_busy: bool,
+    pub roles_status: Option<String>,
+    pub role_picker: Option<String>,
+    pub role_search: TextEdit,
+    pub chat_params_open: bool,
+    pub role_context_input: TextEdit,
+    pub context_window_tokens: Option<u64>,
     pub provider_oauth: Option<ProviderOauth>,
     pub provider_status: Option<String>,
     pub provider_busy: bool,
@@ -1911,6 +2375,14 @@ impl Default for State {
             provider_overlay_description: TextEdit::new(""),
             provider_overlay_efforts: TextEdit::new(""),
             settings_raw: Map::new(),
+            everos_roles: None,
+            roles_busy: false,
+            roles_status: None,
+            role_picker: None,
+            role_search: TextEdit::new(""),
+            chat_params_open: false,
+            role_context_input: TextEdit::new(""),
+            context_window_tokens: None,
             provider_oauth: None,
             provider_status: None,
             provider_busy: false,
@@ -5079,6 +5551,172 @@ impl State {
 
     pub fn show_models(&mut self) {
         self.settings_tab = SettingsTab::Model;
+        self.reload_roles();
+    }
+
+    pub fn reload_roles(&mut self) {
+        if !self.roles_busy && self.connection == Connection::Online {
+            self.roles_busy = self.dispatch(Action::LoadRoles);
+        }
+    }
+
+    pub fn open_role_picker(&mut self, role: &str) {
+        if self.roles_busy {
+            return;
+        }
+        self.role_picker = Some(role.to_owned());
+        self.role_search = TextEdit::new("");
+        self.roles_status = None;
+        if self.models.is_none() && !self.model_busy {
+            self.model_busy = self.dispatch(Action::LoadModels);
+        }
+    }
+
+    pub fn close_role_picker(&mut self) {
+        self.role_picker = None;
+    }
+
+    pub fn pick_role(&mut self, model: &str, provider: &str, typed: bool) {
+        let Some(role) = self.role_picker.clone() else {
+            return;
+        };
+        if self.roles_busy || model.trim().is_empty() || provider.is_empty() {
+            return;
+        }
+        let model = model.trim().to_owned();
+        let kind = role_kind(&role).to_owned();
+        let media_value = role_media_kind(&role)
+            .map(|kind| media_selection(&self.settings_raw, kind, &model, Some(provider)));
+        let disabled_tools = role_tool(&role).map(|tool| {
+            let mut tools = disabled_tools(&self.settings_raw);
+            tools.retain(|entry| entry != tool);
+            tools
+        });
+        self.roles_busy = self.dispatch(Action::SetRole {
+            role,
+            model,
+            provider: provider.to_owned(),
+            kind,
+            typed,
+            media_value,
+            disabled_tools,
+        });
+    }
+
+    pub fn clear_role(&mut self, role: &str) {
+        if self.roles_busy || !role_clearable(self, role) {
+            return;
+        }
+        let media_value =
+            role_media_kind(role).map(|kind| media_selection(&self.settings_raw, kind, "", None));
+        let disabled_tools = role_tool(role).map(|tool| {
+            let mut tools = disabled_tools(&self.settings_raw);
+            if !tools.iter().any(|entry| entry == tool) {
+                tools.push(tool.to_owned());
+            }
+            tools
+        });
+        self.roles_busy = self.dispatch(Action::ClearRole {
+            role: role.to_owned(),
+            media_value,
+            disabled_tools,
+        });
+    }
+
+    pub fn connect_role_provider(&mut self, role: &str) {
+        self.show_providers();
+        if role_media_kind(role).is_some()
+            && self
+                .models
+                .as_ref()
+                .is_some_and(|options| options.providers.iter().any(|p| p.slug == "openrouter"))
+        {
+            self.select_provider("openrouter");
+        }
+    }
+
+    pub fn toggle_chat_params(&mut self) {
+        self.chat_params_open = !self.chat_params_open;
+    }
+
+    pub fn set_chat_effort(&mut self, effort: Option<&str>) {
+        if self.roles_busy {
+            return;
+        }
+        let value = match effort {
+            Some(effort) => json!(effort),
+            None => Value::Null,
+        };
+        let message = match effort {
+            Some(effort) => format!("Reasoning effort set to {effort}."),
+            None => "Reasoning effort reset to the provider default.".into(),
+        };
+        self.roles_busy = self.dispatch(Action::SetChatSetting {
+            key: "agents.defaults.reasoningEffort".into(),
+            value,
+            message,
+        });
+    }
+
+    pub fn bump_chat_iterations(&mut self, delta: i64) {
+        if self.roles_busy {
+            return;
+        }
+        let (unbounded, current) = chat_iter_cap(self);
+        if unbounded {
+            return;
+        }
+        let step = if current >= 100 { 10 } else { 1 };
+        let next = current as i64 + delta * step;
+        if next < 1 {
+            self.roles_status = Some("At least 1".into());
+            return;
+        }
+        if next > 200 {
+            self.roles_status = Some("At most 200".into());
+            return;
+        }
+        self.roles_busy = self.dispatch(Action::SetChatSetting {
+            key: "agents.defaults.maxToolIterations".into(),
+            value: json!(next),
+            message: format!("Tool iteration cap set to {next}."),
+        });
+    }
+
+    pub fn pin_chat_context(&mut self) {
+        if self.roles_busy {
+            return;
+        }
+        let text = self.role_context_input.text.trim().to_owned();
+        let parsed = if text.is_empty() {
+            self.context_window_tokens
+        } else {
+            text.parse::<u64>().ok()
+        };
+        let Some(value) = parsed else {
+            self.roles_status = Some("Enter a context window size in tokens.".into());
+            return;
+        };
+        if value < 1024 {
+            self.roles_status = Some("At least 1024 tokens".into());
+            return;
+        }
+        self.roles_busy = self.dispatch(Action::SetChatSetting {
+            key: "agents.defaults.contextWindowTokens".into(),
+            value: json!(value),
+            message: format!("Context window fixed at {value} tokens."),
+        });
+    }
+
+    pub fn clear_chat_context_pin(&mut self) {
+        if self.roles_busy || chat_context_pin(self).is_none() {
+            return;
+        }
+        self.roles_busy = self.dispatch(Action::SetChatSetting {
+            key: "agents.defaults.contextWindowTokens".into(),
+            value: Value::Null,
+            message: "Context window follows the model again.".into(),
+        });
     }
 
     pub fn show_providers(&mut self) {
@@ -5482,6 +6120,7 @@ impl State {
                 self.browser_watch_busy = false;
                 self.desk_busy = false;
                 self.onboard_busy = false;
+                self.roles_busy = false;
                 self.export_busy = false;
                 self.slash_busy = false;
                 self.templates_busy = false;
@@ -5968,11 +6607,22 @@ impl State {
                 config_path,
                 workspace,
                 settings,
+                context_window_tokens,
             } => {
                 self.about_config_path = Some(config_path);
                 self.about_workspace = Some(workspace);
                 self.settings_raw = settings;
+                self.context_window_tokens = context_window_tokens;
                 self.about_busy = false;
+            }
+            Update::Roles(everos) => {
+                self.everos_roles = Some(everos);
+                self.roles_busy = false;
+            }
+            Update::RoleSaved(message) => {
+                self.roles_status = Some(message);
+                self.roles_busy = false;
+                self.role_picker = None;
             }
             Update::UpgradeInfo(message) => {
                 self.upgrade_status = Some(message);
@@ -6915,6 +7565,8 @@ mod onboard_state_tests {
                 model_labels: BTreeMap::new(),
                 warning: String::new(),
                 total_models: 1,
+                image_api: false,
+                video_api: false,
             }],
             oauth_completed_attempts: BTreeMap::new(),
         });
@@ -7970,5 +8622,322 @@ mod parity_tests {
         assert_eq!((state.desk_palette_x, state.desk_palette_y), (8.0, 8.0));
         state.desk_move_palette([250.0, 74.0], 1000.0, 1000.0);
         assert_eq!((state.desk_palette_x, state.desk_palette_y), (712.0, 170.0));
+    }
+
+    #[test]
+    fn role_values_read_chat_title_media_and_everos_sections() {
+        let mut state = State::default();
+        state.models = Some(
+            serde_json::from_value(serde_json::json!({
+                "model": "claude-sonnet-4-5",
+                "provider": "anthropic",
+                "providers": []
+            }))
+            .unwrap(),
+        );
+        state.settings_raw = serde_json::from_value(serde_json::json!({
+            "sessionTitle": {"model": "claude-sonnet-4-5", "provider": "anthropic"},
+            "tools": {
+                "disabledTools": ["image_generate"],
+                "media": {"image": {"model": "gpt-image-1", "quality": "high", "provider": ""}}
+            }
+        }))
+        .unwrap();
+        state.everos_roles = Some(
+            serde_json::from_value(serde_json::json!({
+                "available": true,
+                "owned": true,
+                "sections": {
+                    "llm": {"model": "mem-model", "provider": "anthropic"},
+                    "embedding": {"model": "embed-model", "provider": "openrouter"},
+                    "rerank": {"model": "rerank-model", "provider": "openrouter", "follows_main": false}
+                },
+                "required": ["embedding"],
+                "supports": {"openrouter": ["rerank"]}
+            }))
+            .unwrap(),
+        );
+        let chat = role_value(&state, "chat").unwrap();
+        assert_eq!(chat.model, "claude-sonnet-4-5");
+        assert_eq!(chat.provider, "anthropic");
+        let title = role_value(&state, "title").unwrap();
+        assert_eq!(title.provider, "anthropic");
+        let image = role_value(&state, "image").unwrap();
+        assert_eq!(
+            (image.model.as_str(), image.provider.as_str()),
+            ("gpt-image-1", "openrouter")
+        );
+        assert!(role_value(&state, "video").is_none());
+        let mem = role_value(&state, "memllm").unwrap();
+        assert_eq!(
+            (mem.model.as_str(), mem.provider.as_str()),
+            ("mem-model", "anthropic")
+        );
+        assert!(role_value(&state, "multimodal").is_none());
+        assert!(!role_clearable(&state, "chat"));
+        assert!(role_clearable(&state, "title"));
+        assert!(!role_clearable(&state, "embedding"));
+        assert!(role_clearable(&state, "memllm"));
+        assert!(role_optional("image"));
+        assert!(!role_optional("chat"));
+    }
+
+    #[test]
+    fn role_providers_filter_by_media_and_rerank_support() {
+        let mut state = State::default();
+        state.models = Some(
+            serde_json::from_value(serde_json::json!({
+                "model": "m",
+                "provider": "anthropic",
+                "providers": [
+                    {"slug": "anthropic", "name": "Anthropic", "authenticated": true, "auth_type": "key"},
+                    {"slug": "openrouter", "name": "OpenRouter", "authenticated": true,
+                     "auth_type": "key", "image_api": true, "video_api": true},
+                    {"slug": "ollama", "name": "Ollama", "authenticated": true, "auth_type": "local"},
+                    {"slug": "deepseek", "name": "DeepSeek", "authenticated": false, "auth_type": "key"}
+                ]
+            }))
+            .unwrap(),
+        );
+        state.everos_roles = Some(
+            serde_json::from_value(serde_json::json!({
+                "available": true,
+                "owned": true,
+                "sections": {"rerank": {"model": "r", "provider": "openrouter"}},
+                "supports": {"openrouter": ["rerank"], "ollama": ["rerank"]}
+            }))
+            .unwrap(),
+        );
+        let image: Vec<&str> = role_providers(&state, "image")
+            .iter()
+            .map(|p| p.slug.as_str())
+            .collect();
+        assert_eq!(image, vec!["openrouter"]);
+        let video: Vec<&str> = role_providers(&state, "video")
+            .iter()
+            .map(|p| p.slug.as_str())
+            .collect();
+        assert_eq!(video, vec!["openrouter"]);
+        let speech: Vec<&str> = role_providers(&state, "speech")
+            .iter()
+            .map(|p| p.slug.as_str())
+            .collect();
+        assert_eq!(speech, vec!["openrouter"]);
+        let rerank: Vec<&str> = role_providers(&state, "rerank")
+            .iter()
+            .map(|p| p.slug.as_str())
+            .collect();
+        assert_eq!(rerank, vec!["openrouter"]);
+        let title: Vec<&str> = role_providers(&state, "title")
+            .iter()
+            .map(|p| p.slug.as_str())
+            .collect();
+        assert_eq!(title, vec!["anthropic", "openrouter", "ollama"]);
+        state
+            .everos_roles
+            .as_mut()
+            .unwrap()
+            .sections
+            .get_mut("rerank")
+            .unwrap()
+            .provider = "ollama".into();
+        let rerank: Vec<&str> = role_providers(&state, "rerank")
+            .iter()
+            .map(|p| p.slug.as_str())
+            .collect();
+        assert_eq!(rerank, vec!["openrouter", "ollama"]);
+        state.everos_roles.as_mut().unwrap().available = false;
+        assert!(role_providers(&state, "rerank").is_empty());
+        assert!(!role_everos_missing(&state, "rerank"));
+        state
+            .everos_roles
+            .as_mut()
+            .unwrap()
+            .sections
+            .get_mut("rerank")
+            .unwrap()
+            .model
+            .clear();
+        assert!(role_everos_missing(&state, "rerank"));
+    }
+
+    #[test]
+    fn role_offered_models_narrow_by_kind_and_pin_current() {
+        let provider: ProviderModels = serde_json::from_value(serde_json::json!({
+            "slug": "openrouter",
+            "name": "OpenRouter",
+            "configured_models": ["claude-sonnet", "bge-embed", "bge-rerank", "flux-image"],
+            "models": ["shortlist-chat"],
+            "model_labels": {
+                "claude-sonnet": {"kind": "text"},
+                "bge-embed": {"kind": "embedding"},
+                "bge-rerank": {"kind": "reranker"},
+                "flux-image": {"kind": "image"}
+            }
+        }))
+        .unwrap();
+        assert_eq!(
+            role_offered_models(&provider, "text", None),
+            vec!["claude-sonnet"]
+        );
+        assert_eq!(
+            role_offered_models(&provider, "embedding", None),
+            vec!["bge-embed"]
+        );
+        assert_eq!(
+            role_offered_models(&provider, "reranker", Some("custom-rerank")),
+            vec!["custom-rerank", "bge-rerank"]
+        );
+        assert_eq!(
+            role_offered_models(&provider, "reranker", Some("bge-rerank")),
+            vec!["bge-rerank"]
+        );
+        let empty: ProviderModels = serde_json::from_value(serde_json::json!({
+            "slug": "anthropic",
+            "name": "Anthropic",
+            "models": ["claude-short", "claude-haiku"],
+            "model_labels": {"claude-short": {"kind": "text"}, "claude-haiku": {"kind": "text"}}
+        }))
+        .unwrap();
+        assert_eq!(
+            role_offered_models(&empty, "text", None),
+            vec!["claude-short", "claude-haiku"]
+        );
+        assert!(role_offered_models(&empty, "embedding", None).is_empty());
+    }
+
+    #[test]
+    fn media_selection_keeps_quality_and_maps_openrouter_provider() {
+        let raw: Map<String, Value> = serde_json::from_value(serde_json::json!({
+            "tools": {
+                "disabledTools": ["video_generate"],
+                "media": {
+                    "image": {"model": "old", "quality": "high"},
+                    "speech": {"model": "old", "quality": "medium"}
+                }
+            }
+        }))
+        .unwrap();
+        let open: Value = media_selection(&raw, "image", "flux", Some("openrouter"));
+        assert_eq!(open["model"], "flux");
+        assert_eq!(open["quality"], "high");
+        assert_eq!(open["provider"], "");
+        let custom: Value = media_selection(&raw, "image", "flux", Some("custom"));
+        assert_eq!(custom["provider"], "custom");
+        let clear: Value = media_selection(&raw, "image", "", None);
+        assert_eq!(clear["model"], "");
+        assert!(clear.get("provider").is_none());
+        let speech: Value = media_selection(&raw, "speech", "tts", Some("openrouter"));
+        assert_eq!(speech["model"], "tts");
+        assert_eq!(speech["quality"], "medium");
+        assert!(speech.get("provider").is_none());
+        assert_eq!(disabled_tools(&raw), vec!["video_generate"]);
+    }
+
+    #[test]
+    fn chat_parameters_read_aliases_and_unbounded_caps() {
+        let mut state = State::default();
+        state.settings_raw = serde_json::from_value(serde_json::json!({
+            "agents": {
+                "defaults": {
+                    "reasoningEffort": "high",
+                    "max_tool_iterations": 40,
+                    "context_window_tokens": 32000
+                }
+            }
+        }))
+        .unwrap();
+        assert_eq!(chat_effort(&state), "high");
+        assert_eq!(chat_iter_cap(&state), (false, 40));
+        assert_eq!(chat_context_pin(&state), Some(32000));
+        state.settings_raw = serde_json::from_value(serde_json::json!({
+            "agents": {"defaults": {"maxToolIterations": 0}}
+        }))
+        .unwrap();
+        assert_eq!(chat_iter_cap(&state), (true, 40));
+        state.settings_raw = serde_json::from_value(serde_json::json!({
+            "agents": {"defaults": {"maxToolIterations": null}}
+        }))
+        .unwrap();
+        assert_eq!(chat_iter_cap(&state), (true, 40));
+        state.settings_raw = serde_json::from_value(serde_json::json!({
+            "agents": {"defaults": {"maxToolIterations": 120}}
+        }))
+        .unwrap();
+        assert_eq!(chat_iter_cap(&state), (false, 120));
+    }
+
+    #[test]
+    fn role_picker_dispatch_sets_media_and_clears_tool() {
+        let mut state = online_state();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.models = Some(
+            serde_json::from_value(serde_json::json!({
+                "model": "m",
+                "provider": "p",
+                "providers": []
+            }))
+            .unwrap(),
+        );
+        state.settings_raw = serde_json::from_value(serde_json::json!({
+            "tools": {
+                "disabledTools": ["image_generate", "video_generate"],
+                "media": {"image": {"model": "old", "quality": "low"}}
+            }
+        }))
+        .unwrap();
+        state.open_role_picker("image");
+        state.pick_role("flux", "openrouter", false);
+        assert!(state.roles_busy);
+        match actions.try_recv().unwrap() {
+            Action::SetRole {
+                role,
+                model,
+                provider,
+                kind,
+                typed,
+                media_value,
+                disabled_tools,
+            } => {
+                assert_eq!(role, "image");
+                assert_eq!(
+                    (model.as_str(), provider.as_str(), kind.as_str()),
+                    ("flux", "openrouter", "image")
+                );
+                assert!(!typed);
+                let value = media_value.unwrap();
+                assert_eq!(value["provider"], "");
+                assert_eq!(value["quality"], "low");
+                assert_eq!(disabled_tools.unwrap(), vec!["video_generate"]);
+            }
+            _ => panic!("expected SetRole"),
+        }
+        state.roles_busy = false;
+        state.role_picker = Some("image".into());
+        state.role_picker = None;
+        state.settings_raw = serde_json::from_value(serde_json::json!({
+            "tools": {
+                "disabledTools": ["video_generate"],
+                "media": {"image": {"model": "flux", "quality": "high"}}
+            }
+        }))
+        .unwrap();
+        state.clear_role("image");
+        match actions.try_recv().unwrap() {
+            Action::ClearRole {
+                role,
+                media_value,
+                disabled_tools,
+            } => {
+                assert_eq!(role, "image");
+                assert_eq!(media_value.unwrap()["model"], "");
+                assert_eq!(
+                    disabled_tools.unwrap(),
+                    vec!["video_generate", "image_generate"]
+                );
+            }
+            _ => panic!("expected ClearRole"),
+        }
     }
 }

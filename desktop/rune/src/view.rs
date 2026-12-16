@@ -9,8 +9,11 @@ use rune::{
 use rune_kit::{Kit, Markdown};
 
 use crate::app::{
-    Action, Connection, DeskChange, DeskPane, DeskPaneKind, Role, SettingsTab, State, SubagentOrb,
-    Theme, split_attachments,
+    Action, Connection, DeskChange, DeskPane, DeskPaneKind, Role, RoleValue, SettingsTab, State,
+    SubagentOrb, Theme, chat_context_pin, chat_effort, chat_iter_cap, role_clearable,
+    role_everos_missing, role_everos_section, role_follows_chat, role_kind, role_locked,
+    role_media_kind, role_name, role_offered_models, role_optional, role_provider_name,
+    role_providers, role_use, role_value, role_visible, split_attachments,
 };
 use crate::protocol::{
     Approval, BrowserRef, BrowserTab, BugReportItem, ChannelRow, ClarifyRequest, ConfirmRequest,
@@ -4124,7 +4127,322 @@ fn model_row(state: &State, provider: &ProviderModels, model: &str) -> El {
     item
 }
 
-fn settings(state: &State) -> El {
+fn role_badge(text: &str, dim: bool) -> El {
+    row()
+        .center_y()
+        .h(30.0)
+        .radius(15.0)
+        .px(12.0)
+        .gap(6.0)
+        .fill(color(if dim { BASE } else { WASH }))
+        .border_sides([1.0; 4], color(if dim { RULE } else { "#71542b" }))
+        .child(label(text, 12.5, 550.0, if dim { MUTED } else { TEXT }).truncate())
+}
+
+fn chat_summary(state: &State) -> String {
+    let effort = chat_effort(state);
+    let effort_text = if effort.is_empty() {
+        "Provider default".to_owned()
+    } else {
+        effort_label(&effort)
+    };
+    let (unbounded, iters) = chat_iter_cap(state);
+    let iters_text = if unbounded {
+        "No cap".to_owned()
+    } else {
+        format!("{iters} times")
+    };
+    let context_text = match chat_context_pin(state) {
+        Some(pin) => format!("{pin} tok"),
+        None => state
+            .context_window_tokens
+            .map(|window| format!("{window} tok"))
+            .unwrap_or_else(|| "Auto".into()),
+    };
+    format!("Effort: {effort_text} · Tool calls: {iters_text} · Context: {context_text}")
+}
+
+fn role_control(state: &State, role: &str, value: Option<&RoleValue>) -> El {
+    if let Some(lock) = role_locked(state, role) {
+        let text = match value {
+            Some(value) => format!(
+                "{} · {}",
+                value.model,
+                role_provider_name(state, &value.provider)
+            ),
+            None => "Not set".into(),
+        };
+        let reason = if lock == "env" {
+            "Set by exported EVEROS_* variables, which outrank anything saved here"
+        } else {
+            "This EverOS install is yours to manage, so Raven reads its config and does not write it"
+        };
+        return role_badge(&text, true).help(reason).label(format!(
+            "{} - {}",
+            role_name(role),
+            text
+        ));
+    }
+    if role_everos_missing(state, role) {
+        let note = state
+            .everos_roles
+            .as_ref()
+            .and_then(|roles| roles.note.clone())
+            .unwrap_or_default();
+        let mut badge = role_badge("The EverOS memory plugin isn't installed", true)
+            .label("The EverOS memory plugin isn't installed");
+        if !note.is_empty() {
+            badge = badge.help(note);
+        }
+        return badge;
+    }
+    let providers = role_providers(state, role);
+    if providers.is_empty() && value.is_none() {
+        let any_on = state.models.as_ref().is_some_and(|options| {
+            options
+                .providers
+                .iter()
+                .any(|provider| provider.authenticated)
+        });
+        let text = if !any_on {
+            "Connect a provider first"
+        } else if role_media_kind(role).is_some() {
+            "Connect OpenRouter"
+        } else if role_everos_section(role) == Some("rerank") {
+            "No connected vendor has a rerank API EverOS can call"
+        } else {
+            "Connect a provider first"
+        };
+        let role_owned = role.to_owned();
+        return button(
+            &format!("role-connect-{role}"),
+            text,
+            false,
+            !state.roles_busy,
+            move |s: &mut State| s.connect_role_provider(&role_owned),
+        )
+        .radius(15.0)
+        .h(30.0)
+        .px(12.0)
+        .label(text.to_owned());
+    }
+    let text = match value {
+        Some(value) => format!(
+            "{} · {}",
+            value.model,
+            role_provider_name(state, &value.provider)
+        ),
+        None if role_follows_chat(state, role) => "Follows the chat model".into(),
+        None => "Not set".into(),
+    };
+    let mut control = row().gap(6.0).center_y();
+    if role_clearable(state, role) {
+        let role_for_clear = role.to_owned();
+        control = control.child(
+            button(
+                &format!("role-clear-{role}"),
+                "×",
+                false,
+                !state.roles_busy,
+                move |s: &mut State| s.clear_role(&role_for_clear),
+            )
+            .w(28.0)
+            .h(28.0)
+            .px(0.0)
+            .label(format!("Clear the {} model", role_name(role))),
+        );
+    }
+    let role_for_pick = role.to_owned();
+    let picker = button(
+        &format!("role-pill-{role}"),
+        &text,
+        false,
+        !state.roles_busy,
+        move |s: &mut State| s.open_role_picker(&role_for_pick),
+    )
+    .radius(15.0)
+    .h(30.0)
+    .px(12.0)
+    .label(format!("Change the {} model - {text}", role_name(role)))
+    .help(text.clone());
+    control.child(picker)
+}
+
+fn chat_params(state: &State) -> El {
+    let effort = chat_effort(state);
+    let mut effort_row = row()
+        .w_full()
+        .center_y()
+        .gap(6.0)
+        .child(label("Reasoning effort", 12.5, 600.0, TEXT).w(150.0));
+    for (id, title) in [
+        ("", "Provider default"),
+        ("minimal", "Minimal"),
+        ("low", "Low"),
+        ("medium", "Medium"),
+        ("high", "High"),
+    ] {
+        let selected = effort == id;
+        let value = (!id.is_empty()).then(|| id.to_owned());
+        let key = if id.is_empty() { "default" } else { id };
+        effort_row = effort_row.child(button(
+            &format!("chat-effort-{key}"),
+            title,
+            selected,
+            !state.roles_busy,
+            move |s: &mut State| s.set_chat_effort(value.as_deref()),
+        ));
+    }
+    let (unbounded, iters) = chat_iter_cap(state);
+    let mut iter_row = row()
+        .w_full()
+        .center_y()
+        .gap(8.0)
+        .child(label("Tool iteration cap", 12.5, 600.0, TEXT).w(150.0));
+    if unbounded {
+        iter_row = iter_row
+            .child(label("No cap", 12.5, 550.0, MUTED))
+            .child(label(
+                "Edit maxToolIterations in config.json to set a cap",
+                11.5,
+                450.0,
+                MUTED,
+            ));
+    } else {
+        iter_row = iter_row
+            .child(button(
+                "chat-iters-dec",
+                "-",
+                false,
+                !state.roles_busy,
+                |s: &mut State| s.bump_chat_iterations(-1),
+            ))
+            .child(label(format!("{iters} times"), 12.5, 550.0, TEXT))
+            .child(button(
+                "chat-iters-inc",
+                "+",
+                false,
+                !state.roles_busy,
+                |s: &mut State| s.bump_chat_iterations(1),
+            ));
+    }
+    let pin = chat_context_pin(state);
+    let window = state.context_window_tokens;
+    let window_text = match pin {
+        Some(pin) => format!("Fixed at {pin} tok"),
+        None => match window {
+            Some(window) => format!("{window} tok"),
+            None => "Unknown for this model".into(),
+        },
+    };
+    let context_input = text_input(
+        &state.role_context_input,
+        TextStyle::new(12.5, 450.0).lh(18.0),
+    )
+    .key("chat-context-input")
+    .label("Fixed at")
+    .w(140.0)
+    .h(30.0)
+    .px(8.0)
+    .color(color(TEXT))
+    .placeholder("Fixed at", color(MUTED))
+    .disabled(state.roles_busy)
+    .on_edit(|s: &mut State| &mut s.role_context_input);
+    let mut context_row = row()
+        .w_full()
+        .center_y()
+        .gap(8.0)
+        .child(label("Context window", 12.5, 600.0, TEXT).w(150.0))
+        .child(label(window_text, 12.5, 550.0, MUTED))
+        .child(context_input)
+        .child(button(
+            "chat-context-pin",
+            "Fixed",
+            pin.is_some(),
+            !state.roles_busy,
+            State::pin_chat_context,
+        ));
+    if pin.is_some() {
+        context_row = context_row.child(button(
+            "chat-context-auto",
+            "Follow the model",
+            false,
+            !state.roles_busy,
+            State::clear_chat_context_pin,
+        ));
+    }
+    let mut panel = col()
+        .key("chat-params")
+        .w_full()
+        .padding(12.0)
+        .gap(10.0)
+        .radius(8.0)
+        .fill(color(BASE))
+        .border_sides([1.0; 4], color(RULE))
+        .child(effort_row)
+        .child(iter_row)
+        .child(context_row);
+    if let (Some(pin), Some(window)) = (pin, window)
+        && pin > window
+    {
+        panel = panel.child(label(
+            format!("Above this model's {window}"),
+            11.5,
+            500.0,
+            ERROR,
+        ));
+    }
+    panel
+}
+
+fn role_row(state: &State, role: &str) -> El {
+    let value = role_value(state, role);
+    let mut left = col().grow(1.0).min_w(0.0).gap(2.0).child(
+        row()
+            .center_y()
+            .gap(6.0)
+            .child(label(role_name(role), 14.0, 600.0, TEXT))
+            .child(if role_optional(role) {
+                label("Optional", 11.0, 500.0, MUTED)
+                    .px(6.0)
+                    .py(1.0)
+                    .radius(4.0)
+                    .fill(color(BASE))
+            } else {
+                el()
+            }),
+    );
+    left = left.child(label(role_use(role), 12.0, 450.0, MUTED).wrap_anywhere());
+    if role == "chat" {
+        let header = row().center_y().gap(8.0).child(button(
+            "chat-params-toggle",
+            "Parameters",
+            state.chat_params_open,
+            true,
+            State::toggle_chat_params,
+        ));
+        let header = if state.chat_params_open {
+            header
+        } else {
+            header.child(
+                label(chat_summary(state), 11.5, 450.0, MUTED)
+                    .grow(1.0)
+                    .truncate(),
+            )
+        };
+        left = left.child(header);
+    }
+    row()
+        .w_full()
+        .center_y()
+        .justify_between()
+        .gap(12.0)
+        .py(6.0)
+        .child(left)
+        .child(role_control(state, role, value.as_ref()))
+}
+
+fn roles_page(state: &State) -> El {
     let mut panel = col()
         .key("settings-page")
         .w_full()
@@ -4133,82 +4451,341 @@ fn settings(state: &State) -> El {
         .gap(14.0)
         .fill(color(BASE));
     panel = panel.child(settings_header(state));
+    panel = panel.child(
+        col()
+            .gap(4.0)
+            .child(label("Model", 15.0, 600.0, MUTED))
+            .child(label(
+                "Choose which model each job runs on. Unset optional roles fall back to the behavior noted beside them.",
+                12.5,
+                450.0,
+                MUTED,
+            )),
+    );
     if let Some(error) = &state.error {
         panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
     }
-    let Some(options) = &state.models else {
-        return panel.child(label("Model", 15.0, 600.0, MUTED)).child(label(
-            if state.model_busy {
-                "Loading models..."
-            } else {
-                "No model catalogue available."
-            },
-            14.0,
-            500.0,
-            MUTED,
-        ));
-    };
-    panel = panel.child(label("Model", 15.0, 600.0, MUTED)).child(label(
-        format!("Current: {} ({})", options.model, options.provider),
-        14.0,
-        600.0,
-        TEXT,
-    ));
+    if let Some(status) = &state.roles_status {
+        panel = panel.child(label(status, 12.5, 500.0, MUTED).wrap_anywhere());
+    }
+    if let Some(role) = state.role_picker.as_deref() {
+        panel = panel.child(role_picker(state, role));
+    }
     let mut list = col()
-        .key("settings-models")
+        .key("settings-roles")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .gap(12.0);
-    for provider in &options.providers {
+    let groups: [(&str, &[&str]); 3] = [
+        ("Conversation and naming", &["chat", "title"]),
+        (
+            "Long-term memory",
+            &["memllm", "embedding", "rerank", "multimodal"],
+        ),
+        ("Multimodal and media tools", &["image", "speech", "video"]),
+    ];
+    for (title, roles) in groups {
+        let visible: Vec<&str> = roles
+            .iter()
+            .copied()
+            .filter(|role| role_visible(state, role))
+            .collect();
+        if visible.is_empty() {
+            continue;
+        }
         let mut card = col()
             .w_full()
-            .padding(12.0)
+            .padding(14.0)
             .gap(4.0)
             .radius(9.0)
             .fill(color(PANEL))
             .border_sides([1.0; 4], color(RULE))
-            .child(
-                row()
-                    .w_full()
-                    .center_y()
-                    .gap(8.0)
-                    .child(label(provider.name.as_str(), 14.0, 600.0, TEXT))
-                    .child(label(provider.slug.as_str(), 12.0, 450.0, MUTED))
-                    .child(label(
-                        if provider.authenticated {
-                            "connected"
-                        } else {
-                            "no key"
-                        },
-                        12.0,
-                        500.0,
-                        if provider.authenticated { GREEN } else { ERROR },
-                    )),
-            );
-        for model in &provider.models {
-            card = card.child(model_row(state, provider, model));
-        }
-        if provider.total_models as usize > provider.models.len() {
-            card = card.child(
-                label(
-                    format!(
-                        "{} of {} models shown",
-                        provider.models.len(),
-                        provider.total_models
-                    ),
-                    11.5,
-                    450.0,
-                    MUTED,
-                )
-                .px(8.0)
-                .py(3.0),
-            );
+            .child(label(title, 12.5, 650.0, GOLD));
+        for role in visible {
+            card = card.child(role_row(state, role));
+            if role == "chat" && state.chat_params_open {
+                card = card.child(chat_params(state));
+            }
         }
         list = list.child(card);
     }
     panel.child(list)
+}
+
+fn role_model_row(
+    state: &State,
+    role: &str,
+    provider: &ProviderModels,
+    model: &str,
+    chosen: bool,
+) -> El {
+    let enabled = !state.roles_busy && !state.model_busy;
+    let slug = provider.slug.clone();
+    let name = model.to_owned();
+    let facts = provider.model_labels.get(model);
+    let title = facts
+        .map(|facts| facts.label.trim())
+        .filter(|label| !label.is_empty())
+        .unwrap_or(model);
+    let mut meta_parts = Vec::new();
+    if let Some(protocol) = provider
+        .protocols
+        .get(model)
+        .filter(|protocol| !protocol.is_empty())
+    {
+        meta_parts.push(protocol.clone());
+    }
+    if let Some(facts) = facts {
+        let fact_meta = model_meta(facts);
+        if !fact_meta.is_empty() {
+            meta_parts.push(fact_meta);
+        }
+    }
+    let meta = meta_parts.join(" · ");
+    let has_meta = !meta.is_empty();
+    let accessible = if has_meta {
+        format!("{title} - {meta}")
+    } else {
+        title.to_owned()
+    };
+    let mut text_col = col().grow(1.0).min_w(0.0).gap(1.0).child(
+        label(
+            title,
+            13.0,
+            if chosen { 600.0 } else { 450.0 },
+            if chosen { TEXT } else { MUTED },
+        )
+        .truncate()
+        .help(model),
+    );
+    if has_meta {
+        text_col = text_col.child(label(meta, 10.5, 450.0, MUTED).truncate());
+    }
+    let mut item = row()
+        .key(format!("role-model-{role}-{}-{model}", provider.slug))
+        .role("button")
+        .label(accessible)
+        .help(
+            facts
+                .and_then(|facts| facts.description.clone())
+                .unwrap_or_default(),
+        )
+        .focusable(enabled)
+        .disabled(!enabled)
+        .h(if has_meta { 42.0 } else { 30.0 })
+        .center_y()
+        .gap(8.0)
+        .px(8.0)
+        .w_full()
+        .radius(6.0)
+        .fill(if chosen {
+            color(WASH)
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover_fill(color(WASH))
+        .child(
+            el().size(6.0, 6.0)
+                .radius(3.0)
+                .fill(color(if chosen { GOLD } else { RULE })),
+        )
+        .child(text_col);
+    if enabled {
+        item = item.on_press(move |s: &mut State| s.pick_role(&name, &slug, false));
+    }
+    item
+}
+
+fn role_picker(state: &State, role: &str) -> El {
+    let search = text_input(&state.role_search, TextStyle::new(13.0, 450.0).lh(19.0))
+        .key("role-search")
+        .label(format!("Search {} models", role_name(role)))
+        .w_full()
+        .h(34.0)
+        .px(9.0)
+        .color(color(TEXT))
+        .placeholder(format!("Search {} models", role_name(role)), color(MUTED))
+        .on_edit(|s: &mut State| &mut s.role_search);
+    let mut panel = col()
+        .key("role-picker")
+        .w_full()
+        .padding(12.0)
+        .gap(8.0)
+        .radius(9.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color("#71542b"))
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .justify_between()
+                .child(label(
+                    format!("Change the {} model", role_name(role)),
+                    14.0,
+                    650.0,
+                    TEXT,
+                ))
+                .child(button(
+                    "role-picker-close",
+                    "Close",
+                    false,
+                    true,
+                    State::close_role_picker,
+                )),
+        )
+        .child(search);
+    let query = state.role_search.text.trim().to_lowercase();
+    let raw_query = state.role_search.text.trim().to_owned();
+    let kind = role_kind(role);
+    let current = role_value(state, role);
+    let providers = role_providers(state, role);
+    if providers.is_empty() {
+        let role_owned = role.to_owned();
+        panel = panel
+            .child(label(
+                "No connected provider can serve this role yet.",
+                12.5,
+                500.0,
+                MUTED,
+            ))
+            .child(button(
+                "role-picker-providers",
+                "Open Providers",
+                false,
+                true,
+                move |s: &mut State| s.connect_role_provider(&role_owned),
+            ));
+        return panel;
+    }
+    let mut list = col()
+        .key("role-model-list")
+        .w_full()
+        .max_h(280.0)
+        .scroll(ScrollSpec::default())
+        .gap(8.0);
+    let mut any = false;
+    let mut exact = false;
+    for provider in &providers {
+        let current_model = current
+            .as_ref()
+            .filter(|value| value.provider == provider.slug)
+            .map(|value| value.model.as_str());
+        let mut matches: Vec<String> = Vec::new();
+        for model in role_offered_models(provider, kind, current_model) {
+            if raw_query.is_empty() {
+                matches.push(model);
+                continue;
+            }
+            let provider_hit = provider.name.to_lowercase().contains(&query)
+                || provider.slug.to_lowercase().contains(&query);
+            let model_hit = model.to_lowercase().contains(&query);
+            let facts_hit = provider.model_labels.get(&model).is_some_and(|facts| {
+                facts.label.to_lowercase().contains(&query)
+                    || facts
+                        .description
+                        .as_deref()
+                        .unwrap_or("")
+                        .to_lowercase()
+                        .contains(&query)
+                    || facts.kind.to_lowercase().contains(&query)
+                    || facts
+                        .capabilities
+                        .iter()
+                        .any(|cap| cap.to_lowercase().contains(&query))
+            });
+            if provider_hit || model_hit || facts_hit {
+                if model.to_lowercase() == query
+                    || model
+                        .split('/')
+                        .next_back()
+                        .is_some_and(|short| short.eq_ignore_ascii_case(&raw_query))
+                {
+                    exact = true;
+                }
+                matches.push(model);
+            }
+        }
+        if matches.is_empty() && !raw_query.is_empty() {
+            continue;
+        }
+        any = true;
+        let mut group = col().w_full().gap(2.0).child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(6.0)
+                .child(provider_mark(&provider.name, &provider.slug, 16.0))
+                .child(label(
+                    format!("{} ({})", provider.name, provider.slug),
+                    10.5,
+                    600.0,
+                    MUTED,
+                )),
+        );
+        if matches.is_empty() {
+            group = group.child(label(
+                format!("No {} models added yet. Type an id above to use one.", kind),
+                12.0,
+                450.0,
+                MUTED,
+            ));
+        }
+        for model in matches {
+            let chosen = current.as_ref().is_some_and(|value| {
+                value.provider == provider.slug && value.model.eq_ignore_ascii_case(&model)
+            });
+            group = group.child(role_model_row(state, role, provider, &model, chosen));
+        }
+        list = list.child(group);
+    }
+    if any {
+        panel = panel.child(list);
+    } else if state.model_busy {
+        panel = panel.child(label("Loading models...", 12.0, 500.0, MUTED));
+    } else {
+        panel = panel.child(label("No matching models.", 12.0, 500.0, MUTED));
+    }
+    if !raw_query.is_empty() && !exact {
+        let target = current
+            .as_ref()
+            .and_then(|value| {
+                providers
+                    .iter()
+                    .find(|provider| provider.slug == value.provider)
+                    .copied()
+            })
+            .or_else(|| providers.first().copied());
+        if let Some(provider) = target {
+            let provider_name = provider.name.clone();
+            let slug = provider.slug.clone();
+            let model = raw_query.clone();
+            let use_label = format!("Use '{raw_query}' with {provider_name}");
+            panel = panel.child(
+                row()
+                    .key(format!("role-typed-{model}"))
+                    .role("button")
+                    .label(format!("Use model {model} with {provider_name}"))
+                    .focusable(!state.roles_busy)
+                    .disabled(state.roles_busy)
+                    .h(34.0)
+                    .center_y()
+                    .w_full()
+                    .px(10.0)
+                    .radius(7.0)
+                    .fill(color(WASH))
+                    .hover_fill(color("#3f3322"))
+                    .child(label(use_label, 12.5, 550.0, GOLD).truncate())
+                    .on_press(move |s: &mut State| s.pick_role(&model, &slug, true)),
+            );
+        }
+    }
+    panel
+}
+
+fn settings(state: &State) -> El {
+    roles_page(state)
 }
 
 fn provider_row(state: &State, provider: &ProviderModels) -> El {
