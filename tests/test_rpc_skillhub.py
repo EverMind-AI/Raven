@@ -157,6 +157,61 @@ async def test_search_flags_installed(workspace, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_search_flags_bundles_cached_by_use_skill(workspace, monkeypatch):
+    """The shelf's installed flag covers the bundle layout as well as the market one.
+
+    ``use_skill`` caches a bundle under ``<skills>/hub/<slug>@<version>`` and
+    stamps ``.install-meta.json`` inside the skill directory. Older stamps carry
+    only the slug; new ones carry the hub id and skill id too. Both must make
+    the matching search row read as installed without inventing a second copy.
+    """
+    wrapped = workspace / "hub" / "acme_tool@v0" / "wrapped-tool"
+    wrapped.mkdir(parents=True)
+    (wrapped / "SKILL.md").write_text("---\nname: wrapped-tool\n---\n# wrapped\n", encoding="utf-8")
+    (wrapped / hub.INSTALL_META).write_text(
+        json.dumps({"slug": "acme_tool", "version": "v0", "source": "hub"}),
+        encoding="utf-8",
+    )
+
+    flat = workspace / "hub" / "flat-slug@v1"
+    flat.mkdir(parents=True)
+    (flat / "SKILL.md").write_text("---\nname: flat-tool\n---\n# flat\n", encoding="utf-8")
+    (flat / hub.INSTALL_META).write_text(
+        json.dumps(
+            {
+                "slug": "flat-slug",
+                "hub_id": "uuid-flat",
+                "skill_id": "acme/flat",
+                "version": "v1",
+                "source": "hub",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    _stub_hub(
+        monkeypatch,
+        search={
+            "items": [
+                {**DETAIL, "id": "uuid-wrapped", "skill_id": "acme/wrapped", "name": "wrapped-tool", "slug": "acme_tool"},
+                {**DETAIL, "id": "uuid-flat", "skill_id": "acme/flat", "name": "flat-tool"},
+                {**DETAIL, "id": "uuid-other", "skill_id": "acme/other", "name": "other-tool"},
+            ],
+            "total": 3,
+        },
+    )
+
+    result = await skillhub.skillhub_search({"query": "tool"})
+    by_name = {item["name"]: item for item in result["items"]}
+
+    assert by_name["wrapped-tool"]["installed"] is True
+    assert by_name["wrapped-tool"]["installed_name"] == "wrapped-tool"
+    assert by_name["flat-tool"]["installed"] is True
+    assert by_name["flat-tool"]["installed_name"] == "flat-tool"
+    assert by_name["other-tool"]["installed"] is False
+
+
+@pytest.mark.asyncio
 async def test_remove_only_touches_hub_installs(workspace, monkeypatch):
     _stub_hub(monkeypatch, zip_bytes=_zip({"demo-skill/SKILL.md": "# demo"}))
     await skillhub.skillhub_install({"id": "uuid-1"})

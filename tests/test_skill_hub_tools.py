@@ -732,13 +732,21 @@ class TestUseSkillSafetyPolicy:
         skill_dir = tmp_path / "foo@v2"
         skill_dir.mkdir()
         client = _FakeClient(
-            get_result={"score_safety": 0.9, "slug": "foo", "version": "v2"},
+            get_result={
+                "id": "uuid-foo",
+                "skill_id": "acme/foo",
+                "score_safety": 0.9,
+                "slug": "foo",
+                "version": "v2",
+            },
             install_result={"slug": "foo", "version": "v2", "skill_md": "ok", "dir": str(skill_dir)},
         )
         out = await UseSkillTool(client=client).execute(skill_id="hub/foo")
         assert not out.startswith("Error")
         rec = json.loads((skill_dir / ".install-meta.json").read_text(encoding="utf-8"))
         assert rec["slug"] == "foo"
+        assert rec["hub_id"] == "uuid-foo"
+        assert rec["skill_id"] == "acme/foo"
         assert rec["version"] == "v2"
         assert rec["source"] == "hub"
         assert rec["trigger"] == "use_skill"

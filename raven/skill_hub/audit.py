@@ -100,6 +100,8 @@ def write_install_meta(
     trigger: str,
     source: str = "hub",
     score_safety: float | None = None,
+    hub_id: str = "",
+    skill_id: str = "",
 ) -> None:
     """Stamp ``.install-meta.json`` into the skill directory, once.
 
@@ -129,6 +131,10 @@ def write_install_meta(
         "installed_at": installed_at,
         "installed_at_source": installed_at_source,
     }
+    if hub_id:
+        record["hub_id"] = hub_id
+    if skill_id:
+        record["skill_id"] = skill_id
     try:
         path.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     except OSError:

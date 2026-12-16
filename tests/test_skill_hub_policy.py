@@ -270,9 +270,18 @@ class TestWriteInstallMeta:
         write_install_meta(None, slug="x", version="v1", trigger="use_skill")
 
     def test_writes_meta_into_skill_dir(self, tmp_path: Path) -> None:
-        write_install_meta(str(tmp_path), slug="foo", version="v2", trigger="auto_inject")
+        write_install_meta(
+            str(tmp_path),
+            slug="foo",
+            version="v2",
+            trigger="auto_inject",
+            hub_id="uuid-foo",
+            skill_id="acme/foo",
+        )
         record = json.loads((tmp_path / ".install-meta.json").read_text(encoding="utf-8"))
         assert record["slug"] == "foo"
+        assert record["hub_id"] == "uuid-foo"
+        assert record["skill_id"] == "acme/foo"
         assert record["version"] == "v2"
         assert record["source"] == "hub"
         assert record["trigger"] == "auto_inject"
