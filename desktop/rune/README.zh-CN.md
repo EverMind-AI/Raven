@@ -78,6 +78,8 @@ sh build.sh &&
 
 原生 Rune 界面已覆盖会话、输入框、Settings、Skills、Workspace、Browser、Desk、Tasks、DAG、Memory、Knowledge、Subagents 和 Import/Export 等主要页面；旧 WebKit 宿主只作为回退保留。
 
+界面图标与 React 版共用同一套图形（Hugeicons，另加页面自绘的用量、归档、服务商和智能体四个标记），侧栏、页头、设置导航与各页关闭按钮都使用它们。设置页改成左侧图标导航栏，按“偏好设置 / 能力 / 维护”三组排列，与页面版的分组一致。
+
 | 操作 | 宿主 | 预期结果 |
 | --- | --- | --- |
 | 打开侧栏已有会话 | 原生 | 用户消息和 Raven 回复按顺序载入。 |

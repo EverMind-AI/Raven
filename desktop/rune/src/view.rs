@@ -4,7 +4,8 @@ use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rune::{
-    Color, Cx, El, GrowthSpec, ScrollSpec, SurfaceFit, TextStyle, col, el, row, text, text_input,
+    Color, Cx, El, GrowthSpec, Icon, ScrollSpec, SurfaceFit, TextStyle, col, el, row, text,
+    text_input,
 };
 use rune_kit::{Kit, Markdown};
 
@@ -15,6 +16,7 @@ use crate::app::{
     role_media_kind, role_name, role_offered_models, role_optional, role_provider_name,
     role_providers, role_use, role_value, role_visible, split_attachments,
 };
+use crate::icons;
 use crate::protocol::{
     Approval, BrowserRef, BrowserTab, BugReportItem, ChannelRow, ClarifyRequest, ConfirmRequest,
     CredentialRequest, CronJob, DagRunRow, DagSnapshotNode, Decision, Deliverable, ExtAgentRow,
@@ -138,6 +140,113 @@ fn button(
     }
 }
 
+fn glyph(icon: &'static Icon, size: f32, ink: &str) -> El {
+    rune::icon(icon, size).color(color(ink))
+}
+
+/// A square button that carries only its mark: the name and the tooltip keep
+/// it usable without a caption.
+fn icon_button(
+    key: &str,
+    icon: &'static Icon,
+    title: &str,
+    primary: bool,
+    enabled: bool,
+    action: impl Fn(&mut State) + 'static,
+) -> El {
+    let title = crate::i18n::localize(title.to_owned());
+    let (bg, hover, ink) = match (primary, enabled) {
+        (true, true) => (GOLD, "#ffcc68", BASE),
+        (false, true) => (PANEL, "#332b21", TEXT),
+        _ => ("#24201b", "#24201b", "#8e8374"),
+    };
+    let control = row()
+        .key(key)
+        .role("button")
+        .label(title.as_str())
+        .focusable(enabled)
+        .disabled(!enabled)
+        .size(36.0, 36.0)
+        .center()
+        .radius(7.0)
+        .fill(color(bg))
+        .hover_fill(color(hover))
+        .press_fill(color(if primary { "#d9a43a" } else { "#332b21" }))
+        .press_scale(0.97)
+        .child(glyph(icon, 17.0, ink))
+        .help(title.clone());
+    if enabled {
+        control.on_press(action)
+    } else {
+        control
+    }
+}
+
+/// A rail nav row: the mark and the caption, sized for the narrow column.
+fn rail_nav_button(
+    key: &str,
+    icon: &'static Icon,
+    title: &str,
+    action: impl Fn(&mut State) + 'static,
+) -> El {
+    let title = crate::i18n::localize(title.to_owned());
+    let control = row()
+        .key(key)
+        .role("button")
+        .label(title.as_str())
+        .focusable(true)
+        .h(34.0)
+        .px(9.0)
+        .gap(6.0)
+        .center()
+        .radius(7.0)
+        .fill(color(PANEL))
+        .hover_fill(color("#332b21"))
+        .press_scale(0.97)
+        .child(glyph(icon, 14.0, TEXT))
+        .child(label(title, 12.5, 600.0, TEXT));
+    control.on_press(action)
+}
+/// A pill button that carries a mark before its caption.
+fn button_with_icon(
+    key: &str,
+    icon: &'static Icon,
+    title: &str,
+    primary: bool,
+    enabled: bool,
+    action: impl Fn(&mut State) + 'static,
+) -> El {
+    let title = crate::i18n::localize(title.to_owned());
+    let title = title.as_str();
+    let (bg, hover, ink) = match (primary, enabled) {
+        (true, true) => (GOLD, "#ffcc68", BASE),
+        (false, true) => (PANEL, "#332b21", TEXT),
+        _ => ("#24201b", "#24201b", "#8e8374"),
+    };
+    let control = row()
+        .key(key)
+        .role("button")
+        .label(title)
+        .focusable(enabled)
+        .disabled(!enabled)
+        .h(36.0)
+        .px(13.0)
+        .gap(7.0)
+        .center()
+        .radius(7.0)
+        .fill(color(bg))
+        .hover_fill(color(hover))
+        .press_fill(color(if primary { "#d9a43a" } else { "#332b21" }))
+        .press_scale(0.97)
+        .child(glyph(icon, 15.0, ink))
+        .child(label(title, 13.0, 600.0, ink));
+    if enabled {
+        control.on_press(action)
+    } else {
+        control
+    }
+}
+
 fn session_row(state: &State, entry: &Session) -> El {
     let selected = state
         .selected
@@ -229,8 +338,9 @@ fn rail(state: &State) -> El {
         .center_y()
         .justify_between()
         .child(label("Sessions", 13.0, 600.0, MUTED))
-        .child(button(
+        .child(button_with_icon(
             "refresh",
+            &icons::RELOAD,
             "Refresh",
             false,
             state.can_switch(),
@@ -387,15 +497,16 @@ fn rail(state: &State) -> El {
         .key("session-rail")
         .role("navigation")
         .label(crate::i18n::localize("Sessions".into()))
-        .w(234.0)
+        .w(246.0)
         .h_full()
         .padding(16.0)
         .gap(14.0)
         .fill(color(RAIL))
         .child(label("Raven", 26.0, 650.0, TEXT))
         .child(
-            button(
+            button_with_icon(
                 "new-session",
+                &icons::PLUS,
                 "New session",
                 true,
                 state.can_switch(),
@@ -436,13 +547,15 @@ fn rail(state: &State) -> El {
             row()
                 .w_full()
                 .gap(6.0)
-                .child(button("browser", "Browser", false, true, State::open_browser).grow(1.0))
                 .child(
-                    button(
+                    rail_nav_button("browser", &icons::BROWSER, "Browser", State::open_browser)
+                        .grow(1.0),
+                )
+                .child(
+                    rail_nav_button(
                         "trajectory",
+                        &icons::PIN,
                         "Trajectory",
-                        false,
-                        true,
                         State::open_trajectory,
                     )
                     .grow(1.0),
@@ -452,9 +565,23 @@ fn rail(state: &State) -> El {
             row()
                 .w_full()
                 .gap(6.0)
-                .child(button("agents", "Agents", false, true, State::open_extagents).grow(1.0))
                 .child(
-                    button("subagents", "Subagents", false, true, State::open_subagents).grow(1.0),
+                    rail_nav_button(
+                        "agents",
+                        &icons::AGENTS_GLYPH,
+                        "Agents",
+                        State::open_extagents,
+                    )
+                    .grow(1.0),
+                )
+                .child(
+                    rail_nav_button(
+                        "subagents",
+                        &icons::AGENTS,
+                        "Subagents",
+                        State::open_subagents,
+                    )
+                    .grow(1.0),
                 ),
         )
         .child(
@@ -462,27 +589,47 @@ fn rail(state: &State) -> El {
                 .w_full()
                 .gap(6.0)
                 .child(
-                    button("knowledge", "Knowledge", false, true, State::open_knowledge).grow(1.0),
+                    rail_nav_button(
+                        "knowledge",
+                        &icons::KNOWLEDGE,
+                        "Knowledge",
+                        State::open_knowledge,
+                    )
+                    .grow(1.0),
                 )
-                .child(button("memory", "Memory", false, true, State::open_memory).grow(1.0)),
+                .child(
+                    rail_nav_button("memory", &icons::MEMORY, "Memory", State::open_memory)
+                        .grow(1.0),
+                ),
         )
         .child(
             row()
                 .w_full()
                 .gap(6.0)
-                .child(button("dag", "DAG", false, true, State::open_dag).grow(1.0))
-                .child(button("tasks", "Tasks", false, true, State::open_tasks).grow(1.0)),
+                .child(rail_nav_button("dag", &icons::LAYERS, "DAG", State::open_dag).grow(1.0))
+                .child(
+                    rail_nav_button("tasks", &icons::TASKS, "Tasks", State::open_tasks).grow(1.0),
+                ),
         )
         .child(
             row()
                 .w_full()
                 .gap(6.0)
                 .child(
-                    button("workspace", "Workspace", false, true, State::open_workspace).grow(1.0),
+                    rail_nav_button(
+                        "workspace",
+                        &icons::FOLDER,
+                        "Workspace",
+                        State::open_workspace,
+                    )
+                    .grow(1.0),
                 )
-                .child(button("skills", "Skills", false, true, State::open_skills).grow(1.0)),
+                .child(
+                    rail_nav_button("skills", &icons::TOOLS, "Skills", State::open_skills)
+                        .grow(1.0),
+                ),
         )
-        .child(button("settings", "Settings", false, true, State::open_settings).w_full())
+        .child(rail_nav_button("settings", &icons::GEAR, "Settings", State::open_settings).w_full())
         .child(
             row()
                 .h(25.0)
@@ -2931,8 +3078,9 @@ fn export_page(state: &State) -> El {
                     .child(label("Export", 24.0, 650.0, TEXT))
                     .child(export_step_strip(state, &steps)),
             )
-            .child(button(
+            .child(icon_button(
                 "export-close",
+                &icons::CLOSE,
                 "Close",
                 false,
                 true,
@@ -3349,8 +3497,9 @@ fn onboard_page(state: &State) -> El {
                             .child(label("Web search", 13.0, 600.0, TEXT)),
                     ),
             )
-            .child(button(
+            .child(icon_button(
                 "onboard-close",
+                &icons::CLOSE,
                 "Close",
                 false,
                 true,
@@ -3927,17 +4076,7 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
         return skills_page(state);
     }
     if state.settings_open {
-        return match state.settings_tab {
-            SettingsTab::General => general_page(state),
-            SettingsTab::Usage => usage_page(state),
-            SettingsTab::Cron => cron_page(state),
-            SettingsTab::Archive => archive_page(state),
-            SettingsTab::Model => settings(state),
-            SettingsTab::Providers => providers_page(state),
-            SettingsTab::Connections => connections_page(state),
-            SettingsTab::ImportExport => import_export_page(state),
-            SettingsTab::About => about_page(state),
-        };
+        return settings_page(state);
     }
     let title = state.selected.as_ref().map_or("Sessions", Session::label);
     let mut header = row()
@@ -3959,8 +4098,9 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
         }
     };
     let mut header_actions = row().gap(8.0).child(
-        button(
+        button_with_icon(
             "desk-toggle",
+            &icons::DESK,
             &desk_title,
             state.desk_open,
             true,
@@ -3972,17 +4112,25 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
             "Open the desk for deliverables, tasks and changes"
         }),
     );
-    header_actions = header_actions.child(button(
+    header_actions = header_actions.child(button_with_icon(
         "open-export",
+        &icons::DOWNLOAD,
         "Export",
         false,
         state.selected.is_some(),
         State::open_export,
     ));
     if state.connection == Connection::Offline {
-        header_actions = header_actions.child(button("reconnect", "Reconnect", true, true, |s| {
-            s.dispatch(Action::Reconnect);
-        }));
+        header_actions = header_actions.child(button_with_icon(
+            "reconnect",
+            &icons::RELOAD,
+            "Reconnect",
+            true,
+            true,
+            |s| {
+                s.dispatch(Action::Reconnect);
+            },
+        ));
     }
     header = header.child(header_actions);
     let mut main = col()
@@ -4445,12 +4593,12 @@ fn role_row(state: &State, role: &str) -> El {
 fn roles_page(state: &State) -> El {
     let mut panel = col()
         .key("settings-page")
-        .w_full()
+        .grow(1.0)
+        .min_w(0.0)
         .h_full()
         .padding(28.0)
         .gap(14.0)
         .fill(color(BASE));
-    panel = panel.child(settings_header(state));
     panel = panel.child(
         col()
             .gap(4.0)
@@ -5422,12 +5570,12 @@ fn provider_detail(state: &State, provider: &ProviderModels) -> El {
 fn providers_page(state: &State) -> El {
     let mut panel = col()
         .key("settings-providers-page")
-        .w_full()
+        .grow(1.0)
+        .min_w(0.0)
         .h_full()
         .padding(28.0)
         .gap(14.0)
         .fill(color(BASE));
-    panel = panel.child(settings_header(state));
     if let Some(error) = &state.error {
         panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
     }
@@ -5483,98 +5631,181 @@ fn providers_page(state: &State) -> El {
     )
 }
 
-fn settings_header(state: &State) -> El {
-    let tab = state.settings_tab;
-    row()
+/// One settings section: the tab it opens, the row key, the label and the mark.
+struct SettingsSection {
+    tab: SettingsTab,
+    key: &'static str,
+    title: &'static str,
+    icon: &'static Icon,
+}
+
+const SETTINGS_PREFERENCES: [SettingsSection; 2] = [
+    SettingsSection {
+        tab: SettingsTab::General,
+        key: "settings-nav-general",
+        title: "General",
+        icon: &icons::SETTINGS,
+    },
+    SettingsSection {
+        tab: SettingsTab::Usage,
+        key: "settings-nav-usage",
+        title: "Usage",
+        icon: &icons::USAGE,
+    },
+];
+
+const SETTINGS_CAPABILITIES: [SettingsSection; 4] = [
+    SettingsSection {
+        tab: SettingsTab::Providers,
+        key: "settings-nav-providers",
+        title: "Providers",
+        icon: &icons::CUBE,
+    },
+    SettingsSection {
+        tab: SettingsTab::Model,
+        key: "settings-nav-models",
+        title: "Models",
+        icon: &icons::MODEL_SETTINGS,
+    },
+    SettingsSection {
+        tab: SettingsTab::Cron,
+        key: "settings-nav-cron",
+        title: "Cron",
+        icon: &icons::CLOCK,
+    },
+    SettingsSection {
+        tab: SettingsTab::Connections,
+        key: "settings-nav-connections",
+        title: "Connections",
+        icon: &icons::PLUG,
+    },
+];
+
+const SETTINGS_MAINTENANCE: [SettingsSection; 3] = [
+    SettingsSection {
+        tab: SettingsTab::Archive,
+        key: "settings-nav-archive",
+        title: "Archive",
+        icon: &icons::ARCHIVE,
+    },
+    SettingsSection {
+        tab: SettingsTab::ImportExport,
+        key: "settings-nav-import-export",
+        title: "Import/Export",
+        icon: &icons::EXCHANGE,
+    },
+    SettingsSection {
+        tab: SettingsTab::About,
+        key: "settings-nav-about",
+        title: "About",
+        icon: &icons::INFO,
+    },
+];
+
+fn settings_nav_row(state: &State, section: &SettingsSection) -> El {
+    let active = state.settings_tab == section.tab;
+    let title = crate::i18n::localize(section.title.to_owned());
+    let control = row()
+        .key(section.key)
+        .role("button")
+        .label(title.as_str())
+        .focusable(true)
         .w_full()
+        .h(34.0)
+        .px(9.0)
+        .gap(9.0)
         .center_y()
-        .justify_between()
-        .child(label("Settings", 24.0, 650.0, TEXT))
-        .child(
-            row()
-                .gap(8.0)
-                .child(button(
-                    "settings-general-tab",
-                    "General",
-                    tab == SettingsTab::General,
-                    true,
-                    State::show_general,
-                ))
-                .child(button(
-                    "settings-usage-tab",
-                    "Usage",
-                    tab == SettingsTab::Usage,
-                    true,
-                    State::show_usage,
-                ))
-                .child(button(
-                    "settings-cron-tab",
-                    "Cron",
-                    tab == SettingsTab::Cron,
-                    true,
-                    State::show_cron,
-                ))
-                .child(button(
-                    "settings-models-tab",
-                    "Models",
-                    tab == SettingsTab::Model,
-                    true,
-                    State::show_models,
-                ))
-                .child(button(
-                    "settings-providers-tab",
-                    "Providers",
-                    tab == SettingsTab::Providers,
-                    true,
-                    State::show_providers,
-                ))
-                .child(button(
-                    "settings-connections-tab",
-                    "Connections",
-                    tab == SettingsTab::Connections,
-                    true,
-                    State::show_connections,
-                ))
-                .child(button(
-                    "settings-archive-tab",
-                    "Archive",
-                    tab == SettingsTab::Archive,
-                    true,
-                    State::show_archive,
-                ))
-                .child(button(
-                    "settings-import-export-tab",
-                    "Import/Export",
-                    tab == SettingsTab::ImportExport,
-                    true,
-                    State::show_import_export,
-                ))
-                .child(button(
-                    "settings-about-tab",
-                    "About",
-                    tab == SettingsTab::About,
-                    true,
-                    State::show_about,
-                ))
-                .child(button(
-                    "settings-close",
-                    "Close",
-                    false,
-                    true,
-                    State::close_settings,
-                )),
+        .radius(7.0)
+        .fill(if active { color(WASH) } else { color(RAIL) })
+        .hover_fill(color(PANEL))
+        .child(glyph(section.icon, 16.0, if active { GOLD } else { MUTED }))
+        .child(label(
+            section.title,
+            13.0,
+            if active { 620.0 } else { 500.0 },
+            if active { GOLD } else { TEXT },
+        ));
+    let tab = section.tab;
+    control.on_press(move |s: &mut State| s.show_settings_tab(tab))
+}
+
+fn settings_nav_group(state: &State, title: &str, sections: &[SettingsSection]) -> El {
+    col()
+        .w_full()
+        .gap(2.0)
+        .child(label(title, 11.0, 600.0, MUTED).px(9.0))
+        .children(
+            sections
+                .iter()
+                .map(|section| settings_nav_row(state, section)),
         )
 }
 
+fn settings_nav(state: &State) -> El {
+    col()
+        .key("settings-nav")
+        .w(216.0)
+        .h_full()
+        .padding(20.0)
+        .gap(14.0)
+        .fill(color(RAIL))
+        .child(label("Settings", 22.0, 650.0, TEXT))
+        .child(settings_nav_group(
+            state,
+            "Preferences",
+            &SETTINGS_PREFERENCES,
+        ))
+        .child(settings_nav_group(
+            state,
+            "Capabilities",
+            &SETTINGS_CAPABILITIES,
+        ))
+        .child(settings_nav_group(
+            state,
+            "Maintenance",
+            &SETTINGS_MAINTENANCE,
+        ))
+        .child(el().w_full().grow(1.0))
+        .child(icon_button(
+            "settings-close",
+            &icons::CLOSE,
+            "Close",
+            false,
+            true,
+            State::close_settings,
+        ))
+}
+
+fn settings_page(state: &State) -> El {
+    let content = match state.settings_tab {
+        SettingsTab::General => general_page(state),
+        SettingsTab::Usage => usage_page(state),
+        SettingsTab::Cron => cron_page(state),
+        SettingsTab::Archive => archive_page(state),
+        SettingsTab::Model => settings(state),
+        SettingsTab::Providers => providers_page(state),
+        SettingsTab::Connections => connections_page(state),
+        SettingsTab::ImportExport => import_export_page(state),
+        SettingsTab::About => about_page(state),
+    };
+    row()
+        .key("settings-shell")
+        .w_full()
+        .h_full()
+        .fill(color(BASE))
+        .child(settings_nav(state))
+        .child(el().w(1.0).h_full().fill(color(RULE)))
+        .child(content)
+}
 fn general_page(state: &State) -> El {
     let mut panel = col()
         .key("settings-general-page")
-        .w_full()
+        .grow(1.0)
+        .min_w(0.0)
         .h_full()
         .padding(28.0)
         .gap(14.0)
         .fill(color(BASE));
-    panel = panel.child(settings_header(state));
     if let Some(error) = &state.error {
         panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
     }
@@ -5759,12 +5990,12 @@ fn usage_row(model: &UsageModel, priced: bool) -> El {
 fn usage_page(state: &State) -> El {
     let mut panel = col()
         .key("settings-usage-page")
-        .w_full()
+        .grow(1.0)
+        .min_w(0.0)
         .h_full()
         .padding(28.0)
         .gap(14.0)
         .fill(color(BASE));
-    panel = panel.child(settings_header(state));
     if let Some(error) = &state.error {
         panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
     }
@@ -6084,12 +6315,12 @@ fn cron_detail(state: &State, job: &CronJob) -> El {
 fn cron_page(state: &State) -> El {
     let mut panel = col()
         .key("settings-cron-page")
-        .w_full()
+        .grow(1.0)
+        .min_w(0.0)
         .h_full()
         .padding(28.0)
         .gap(14.0)
         .fill(color(BASE));
-    panel = panel.child(settings_header(state));
     if let Some(error) = &state.error {
         panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
     }
@@ -6142,12 +6373,12 @@ fn cron_page(state: &State) -> El {
 fn archive_page(state: &State) -> El {
     let mut panel = col()
         .key("settings-archive-page")
-        .w_full()
+        .grow(1.0)
+        .min_w(0.0)
         .h_full()
         .padding(28.0)
         .gap(14.0)
         .fill(color(BASE));
-    panel = panel.child(settings_header(state));
     if let Some(error) = &state.error {
         panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
     }
@@ -6319,12 +6550,12 @@ fn channel_state(row: &ChannelRow) -> String {
 fn connections_page(state: &State) -> El {
     let mut panel = col()
         .key("settings-connections-page")
-        .w_full()
+        .grow(1.0)
+        .min_w(0.0)
         .h_full()
         .padding(28.0)
         .gap(14.0)
         .fill(color(BASE));
-    panel = panel.child(settings_header(state));
     if let Some(error) = &state.error {
         panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
     }
@@ -6651,8 +6882,9 @@ fn browser_page(state: &State) -> El {
                         !state.browser_busy,
                         State::refresh_browser,
                     ))
-                    .child(button(
+                    .child(icon_button(
                         "browser-close-page",
+                        &icons::CLOSE,
                         "Close",
                         false,
                         true,
@@ -6994,12 +7226,12 @@ fn browser_page(state: &State) -> El {
 fn import_export_page(state: &State) -> El {
     let mut panel = col()
         .key("settings-import-export-page")
-        .w_full()
+        .grow(1.0)
+        .min_w(0.0)
         .h_full()
         .padding(28.0)
         .gap(14.0)
         .fill(color(BASE));
-    panel = panel.child(settings_header(state));
     if let Some(error) = &state.error {
         panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
     }
@@ -7344,12 +7576,12 @@ fn import_export_page(state: &State) -> El {
 fn about_page(state: &State) -> El {
     let mut panel = col()
         .key("settings-about-page")
-        .w_full()
+        .grow(1.0)
+        .min_w(0.0)
         .h_full()
         .padding(28.0)
         .gap(14.0)
         .fill(color(BASE));
-    panel = panel.child(settings_header(state));
     if let Some(error) = &state.error {
         panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
     }
@@ -7522,8 +7754,9 @@ fn skills_page(state: &State) -> El {
             .center_y()
             .justify_between()
             .child(label("Skills", 24.0, 650.0, TEXT))
-            .child(button(
+            .child(icon_button(
                 "skills-close",
+                &icons::CLOSE,
                 "Close",
                 false,
                 true,
@@ -7603,8 +7836,9 @@ fn workspace_page(state: &State) -> El {
             .center_y()
             .justify_between()
             .child(label("Workspace", 24.0, 650.0, TEXT))
-            .child(button(
+            .child(icon_button(
                 "workspace-close",
+                &icons::CLOSE,
                 "Close",
                 false,
                 true,
@@ -7827,8 +8061,9 @@ fn tasks_page(state: &State) -> El {
             .center_y()
             .justify_between()
             .child(label("Tasks", 24.0, 650.0, TEXT))
-            .child(button(
+            .child(icon_button(
                 "tasks-close",
+                &icons::CLOSE,
                 "Close",
                 false,
                 true,
@@ -8038,7 +8273,14 @@ fn dag_page(state: &State) -> El {
             .center_y()
             .justify_between()
             .child(label("DAG", 24.0, 650.0, TEXT))
-            .child(button("dag-close", "Close", false, true, State::close_dag)),
+            .child(icon_button(
+                "dag-close",
+                &icons::CLOSE,
+                "Close",
+                false,
+                true,
+                State::close_dag,
+            )),
     );
     if let Some(error) = &state.error {
         panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
@@ -8237,8 +8479,9 @@ fn memory_page(state: &State) -> El {
             .center_y()
             .justify_between()
             .child(label("Memory", 24.0, 650.0, TEXT))
-            .child(button(
+            .child(icon_button(
                 "memory-close",
+                &icons::CLOSE,
                 "Close",
                 false,
                 true,
@@ -8532,8 +8775,9 @@ fn knowledge_page(state: &State) -> El {
             .center_y()
             .justify_between()
             .child(label("Knowledge", 24.0, 650.0, TEXT))
-            .child(button(
+            .child(icon_button(
                 "knowledge-close",
+                &icons::CLOSE,
                 "Close",
                 false,
                 true,
@@ -8765,8 +9009,9 @@ fn subagents_page(state: &State) -> El {
             .center_y()
             .justify_between()
             .child(label("Subagents", 24.0, 650.0, TEXT))
-            .child(button(
+            .child(icon_button(
                 "subagents-close",
+                &icons::CLOSE,
                 "Close",
                 false,
                 true,
@@ -9017,8 +9262,9 @@ fn extagents_page(state: &State) -> El {
                         !state.extagents_busy,
                         State::refresh_extagents,
                     ))
-                    .child(button(
+                    .child(icon_button(
                         "extagents-close",
+                        &icons::CLOSE,
                         "Close",
                         false,
                         true,
@@ -9217,8 +9463,9 @@ fn trajectory_page(state: &State) -> El {
                         !state.trajectory_busy,
                         State::refresh_trajectory,
                     ))
-                    .child(button(
+                    .child(icon_button(
                         "trajectory-close",
+                        &icons::CLOSE,
                         "Close",
                         false,
                         true,

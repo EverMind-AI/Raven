@@ -9,6 +9,7 @@ pub mod gateway;
 #[cfg(target_arch = "wasm32")]
 pub mod gateway_web;
 pub mod i18n;
+pub mod icons;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod launch;
 #[cfg(target_os = "macos")]
