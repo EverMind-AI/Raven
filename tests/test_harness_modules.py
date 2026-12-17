@@ -839,3 +839,119 @@ def test_a_summary_never_takes_the_question_out_of_the_turn():
         for m in result.messages
     ), "the turn's question may not be summarized away"
     assert told_notices(result.messages) == {("mcp", "github"): _AUTH}, "the note the summary took away is told again"
+
+
+def _parallel_reads(count: int, *, tail_text: int = 0) -> list[dict[str, Any]]:
+    """One assistant step asking for ``count`` page renders at once, every result
+    a picture, followed by ``tail_text`` plain text results of the same step."""
+    ids = [f"call_{i}" for i in range(count + tail_text)]
+    step: list[dict[str, Any]] = [
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {"id": cid, "type": "function", "function": {"name": "read_file", "arguments": "{}"}} for cid in ids
+            ],
+        }
+    ]
+    for i, cid in enumerate(ids):
+        content: Any = (
+            [
+                {"type": "image_url", "image_url": {"url": f"data:image/png;base64,AAAA{i}"}},
+                {"type": "text", "text": f"page {i}"},
+            ]
+            if i < count
+            else "plain result " * 50
+        )
+        step.append({"role": "tool", "tool_call_id": cid, "name": "read_file", "content": content})
+    return step
+
+
+def _pruning_memory(provider: Any) -> DefaultMemory:
+    """The same Memory with the deterministic prune on."""
+    memory = _compacting_memory(provider)
+    memory._compaction = lambda: CompactionConfig(enabled=True, prune=True, preserve_recent_tokens=2_500)
+    return memory
+
+
+def _images_in(messages: list[dict[str, Any]]) -> int:
+    return sum(
+        1
+        for m in messages
+        if isinstance(m.get("content"), list)
+        for part in m["content"]
+        if isinstance(part, dict) and part.get("type") == "image_url"
+    )
+
+
+def test_a_proactive_prune_keeps_a_parallel_batch_the_model_has_not_read():
+    """Four page renders answered in one step are one exchange: pruning ahead of
+    the next call counts exchanges, not messages, so none is withdrawn unread."""
+    memory = _pruning_memory(_BriefProvider())
+    messages = [{"role": "user", "content": "render the deck"}, *_parallel_reads(4)]
+    state = WindowState(image_window=1, session_key="s1", last_context_used=17_000)
+
+    result = asyncio.run(memory.shrink(messages, pressure=WindowPressure.PROACTIVE, state=state, model="m"))
+
+    assert _images_in(result.messages) == 4
+
+
+def test_a_proactive_prune_keeps_one_picture_beside_its_text_results():
+    memory = _pruning_memory(_BriefProvider())
+    messages = [{"role": "user", "content": "render the deck"}, *_parallel_reads(1, tail_text=3)]
+    state = WindowState(image_window=1, session_key="s1", last_context_used=17_000)
+
+    result = asyncio.run(memory.shrink(messages, pressure=WindowPressure.PROACTIVE, state=state, model="m"))
+
+    assert _images_in(result.messages) == 1
+    assert not any(m.get("content") == shrink_module.ELIDED_TOOL_OUTPUT for m in result.messages)
+
+
+def test_a_proactive_summary_leaves_the_recent_batch_out_of_the_head():
+    """The head summary's boundary holds the same exchanges: a tail budget too
+    small for the batch must not cut inside it."""
+    provider = _BriefProvider()
+    memory = _pruning_memory(provider)
+    messages = [
+        {"role": "user", "content": "render the deck"},
+        {"role": "user", "content": "older work"},
+        {"role": "assistant", "content": "filler " * 4_400},
+        *_parallel_reads(4),
+    ]
+    state = WindowState(image_window=1, session_key="s1", last_context_used=60_000)
+
+    result = asyncio.run(memory.shrink(messages, pressure=WindowPressure.PROACTIVE, state=state, model="m"))
+
+    assert provider.calls == 1 and result.changed
+    assert _images_in(result.messages) == 4
+
+
+def test_a_proactive_summary_keeps_the_three_newest_exchanges_verbatim():
+    """A tail budget that holds one exchange still leaves three in the tail: the
+    head summary takes only what precedes the exchanges pruning protected."""
+    provider = _BriefProvider()
+    memory = _compacting_memory(provider)
+    steps: list[dict[str, Any]] = []
+    for n in range(3):
+        steps += [
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {"id": f"s{n}", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}
+                ],
+            },
+            {"role": "tool", "tool_call_id": f"s{n}", "name": "read_file", "content": f"step {n} " * 1_500},
+        ]
+    messages = [
+        {"role": "user", "content": "render the deck"},
+        {"role": "user", "content": "older work"},
+        {"role": "assistant", "content": "filler " * 4_400},
+        *steps,
+    ]
+    state = WindowState(image_window=1, session_key="s1", last_context_used=60_000)
+
+    result = asyncio.run(memory.shrink(messages, pressure=WindowPressure.PROACTIVE, state=state, model="m"))
+
+    assert provider.calls == 1 and result.changed
+    assert result.messages[-6:] == steps

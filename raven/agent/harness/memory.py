@@ -187,7 +187,7 @@ class DefaultMemory:
         raise ValueError(f"unknown window pressure {pressure!r}")
 
     async def _summarize_head(
-        self, messages: list[dict[str, Any]], model: str | None, cfg: Any
+        self, messages: list[dict[str, Any]], model: str | None, cfg: Any, keep_exchanges: int = 0
     ) -> tuple[list[dict[str, Any]], str]:
         chosen = model or self._model()
         ceiling = declared_max_output_tokens(self._wire_model(chosen), allow_fetch=False)
@@ -198,6 +198,7 @@ class DefaultMemory:
             window=self._window(),
             ceiling=ceiling or compaction.SUMMARY_MAX_TOKENS,
             cfg=cfg,
+            keep_exchanges=keep_exchanges,
         )
         if verdict == "changed":
             # The replaced head may be the only place a still-standing plugin
@@ -229,7 +230,7 @@ class DefaultMemory:
         changed = False
         projected = state.last_context_used
         if cfg.prune:
-            pruned, elided = shrink.emergency_shrink(messages)
+            pruned, elided = shrink.emergency_shrink(messages, keep_exchanges=shrink.PROACTIVE_KEEP_RECENT_EXCHANGES)
             if elided > 0:
                 # No server reading exists for the pruned list until the next
                 # response, so judge the summary tier by projecting the
@@ -254,7 +255,9 @@ class DefaultMemory:
             compaction.should_compact(projected, limit, reserved, cfg.trigger_ratio)
             and state.compress_retries < shrink.MAX_COMPRESS_RETRIES
         ):
-            summarized, verdict = await self._summarize_head(messages, model, cfg)
+            summarized, verdict = await self._summarize_head(
+                messages, model, cfg, keep_exchanges=shrink.PROACTIVE_KEEP_RECENT_EXCHANGES
+            )
             if verdict != "skipped":
                 state.compress_retries += 1
             if verdict == "failed":

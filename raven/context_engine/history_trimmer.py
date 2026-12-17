@@ -374,6 +374,15 @@ class HistoryTrimmer:
             index = _group_index(messages)
         return set(index.get(mid, (mid,)))
 
+    @staticmethod
+    def exchange_starts(messages: list[dict[str, Any]]) -> list[int]:
+        """Where each tool exchange begins, oldest first.
+
+        An exchange is one :meth:`tool_group`: the assistant that made the calls
+        and every result answering them, so a parallel batch is one exchange.
+        """
+        return sorted({min(group) for group in _group_index(messages).values()})
+
     @classmethod
     def _offenders(cls, messages: list[dict[str, Any]], ids: list[int], index: dict[int, frozenset[int]]) -> set[int]:
         """Selected ids whose tool pairing is broken *within the selection*:
