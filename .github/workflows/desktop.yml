@@ -114,3 +114,11 @@ jobs:
           cargo run --locked -- --scene demo --snap raven-rune-smoke.png --tree raven-rune-smoke.json
           test -s raven-rune-smoke.png
           test -s raven-rune-smoke.json
+
+      # The window itself, driven: the script taps the real controls and each
+      # checkpoint writes the element tree, so a page that stops opening, or a
+      # navigation row that goes missing, fails the job on the platform that
+      # would ship it.
+      - name: Run the scripted GUI smoke test
+        working-directory: desktop/rune
+        run: cargo test --locked --test smoke
