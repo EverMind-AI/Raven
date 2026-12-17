@@ -563,11 +563,12 @@ def inherit_memory_backend(config: dict, host: dict) -> str | None:
     second instance on one machine does) would be addressed at whatever
     answered on the stock one.
 
-    What never travels is identity. ``memory.userId`` / ``agentId`` and the
+    Raven owner ids stay with the product. ``memory.userId`` / ``agentId`` and the
     local slice's ``user_id`` / ``agent_id`` are the product's own, and they
     are what keeps five products' memories apart inside one store. A
     credential the product holds itself is kept for the same reason the secret
-    slots keep one; an address is not a credential, so the host's wins.
+    slots keep one. EverMe's installation id and endpoint travel with its
+    token because the service scopes conversation reads to that installation.
 
     ``owned`` is forced off whenever the local backend is the one in force,
     recorded on the host or not: that EverOS process belongs to the host,
@@ -596,6 +597,10 @@ def inherit_memory_backend(config: dict, host: dict) -> str | None:
     distribution = MEMORY_BACKEND_DISTRIBUTIONS.get(backend)
     if distribution is None:
         return backend
+    if backend == "everme":
+        if host_memory.get("backend") == backend:
+            _inherit_everme(config, host, distribution)
+        return backend
     replaces, fills = _MEMORY_SLICE_INHERITED.get(distribution, ((), ()))
     host_slice = _plugin_slice(host, distribution)
     own_slice = _plugin_slice(config, distribution)
@@ -614,11 +619,52 @@ def inherit_memory_backend(config: dict, host: dict) -> str | None:
     return backend
 
 
-def _plugin_slice(data: dict, distribution: str) -> dict:
+def _inherit_everme(config: dict, host: dict, plugin_id: str) -> None:
+    """Keep the token, its installation id and its destination together.
+
+    EverMe scopes session reads to the agent that owns the token. This
+    installation id is separate from the product's Raven memory.agentId.
+    """
+    host_plugins = host.get("plugins") or {}
+    plugins = config.get("plugins") or {}
+    if any(plugin_id in (p.get("disabled") or []) for p in (host_plugins, plugins)):
+        return
+    # The standard user drop-in already wins over any named plugin root.
+    manifest = Path(plugin_id) / "raven-plugin.toml"
+    if not (raven_home() / "plugins" / manifest).is_file():
+        for root in host_plugins.get("dirs") or []:
+            if not isinstance(root, str) or not root.strip():
+                continue
+            path = Path(root).expanduser().absolute()
+            if (path / manifest).is_file():
+                dirs = config.setdefault("plugins", {}).setdefault("dirs", [])
+                if str(path) not in dirs:
+                    dirs.append(str(path))
+                break
+
+    source = _plugin_slice(host, plugin_id, alias="everme")
+    own = _plugin_slice(config, plugin_id, alias="everme")
+    if own.get("agent_token"):
+        return
+    inherited = dict(own)
+    for key in ("api_base", "agent_id", "agent_token"):
+        inherited.pop(key, None)
+        if key in source:
+            inherited[key] = source[key]
+    for key in ("flush_every_turns", "timeout_s", "recall_timeout_s"):
+        if key in source:
+            inherited.setdefault(key, source[key])
+    if inherited or own:
+        config.setdefault("plugins", {}).setdefault("config", {})[plugin_id] = inherited
+
+
+def _plugin_slice(data: dict, distribution: str, *, alias: str | None = None) -> dict:
     """``plugins.config[distribution]`` of a raw config, or an empty dict."""
     plugins = data.get("plugins")
     block = plugins.get("config") if isinstance(plugins, dict) else None
-    found = block.get(distribution) if isinstance(block, dict) else None
+    if not isinstance(block, dict):
+        return {}
+    found = block.get(distribution, block.get(alias) if alias else None)
     return found if isinstance(found, dict) else {}
 
 

@@ -1,5 +1,5 @@
 /* The names the memory page puts on what it reads: the four memory kinds and
- * the two EverOS backends, each with the catalogue keys it is shown by. The
+ * the available backends, each with the catalogue keys it is shown by. The
  * banner's counts, the list column and the source switch all read these, so a
  * kind or a backend is named the same way wherever it appears.
  */
@@ -15,11 +15,9 @@ export const MEM_KINDS: Array<{ kind: MemKind; tab: string; hint: string; stat: 
   { kind: 'agent_skill', tab: 'gui.mem.tab_skill', hint: 'gui.mem.hint_skill', stat: 'agent_skills' },
 ]
 
-/* Which EverOS the page reads. Two segments rather than a checkbox: the
-   question has two answers, and "off" is the wizard's choice, not this page's.
-   A backend whose plugin is not installed keeps its segment, disabled -- the
-   reason it cannot be picked is the useful part. */
+/* A missing plugin keeps its segment so the reader can find out how to install it. */
 export const BACKENDS: Array<{ name: string; label: string }> = [
   { name: 'everos', label: 'gui.mem.src_local' },
   { name: 'everos-cloud', label: 'gui.mem.src_cloud' },
+  { name: 'everme', label: 'gui.mem.src_everme' },
 ]
