@@ -31,7 +31,7 @@ from loguru import logger
 #: which would then be the one piece of the document too long to embed whole.
 DESCRIPTION_BUDGET = 4000
 
-_LANGUAGE_NAMES = {"en": "English", "zh": "Chinese"}
+_LANGUAGE_NAMES = {"en": "English", "zh": "Chinese", "ru": "Russian"}
 
 
 class VisionError(RuntimeError):

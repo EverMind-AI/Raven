@@ -14,9 +14,9 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
-from raven.i18n import zh
+from raven.i18n import ru, zh
 
-_CATALOGS: dict[str, dict[str, str]] = {"zh": zh.MESSAGES}
+_CATALOGS: dict[str, dict[str, str]] = {"zh": zh.MESSAGES, "ru": ru.MESSAGES}
 _PROMPTS = Path(__file__).resolve().parent.parent / "templates" / "prompts"
 _language = "en"
 

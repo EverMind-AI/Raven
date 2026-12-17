@@ -112,17 +112,17 @@ export const coreCommands: SlashCommand[] = [
     // One switch for both front ends: the GUI reads the same key, and the
     // agent's reply language follows it through the system prompt.
     aliases: ['language'],
-    help: 'switch UI language [en|zh]',
+    help: 'switch UI language [en|zh|ru]',
     name: 'lang',
     run: (arg, ctx) => {
       const want = arg.trim().toLowerCase()
 
       if (!want) {
-        return ctx.transcript.sys(`language: ${getLocale()} (usage: /lang [en|zh])`)
+        return ctx.transcript.sys(`language: ${getLocale()} (usage: /lang [en|zh|ru])`)
       }
 
       if (!isLocale(want)) {
-        return ctx.transcript.sys('usage: /lang [en|zh]')
+        return ctx.transcript.sys('usage: /lang [en|zh|ru]')
       }
 
       ctx.gateway
@@ -131,7 +131,9 @@ export const coreCommands: SlashCommand[] = [
           ctx.guarded<ConfigSetResponse>(() => {
             setLocale(want)
             forceRedraw()
-            ctx.transcript.sys(want === 'zh' ? '界面语言已切换为中文' : 'language set to English')
+            ctx.transcript.sys(
+              want === 'zh' ? '界面语言已切换为中文' : want === 'ru' ? 'язык интерфейса переключён на русский' : 'language set to English'
+            )
           })
         )
         .catch(ctx.guardedErr)

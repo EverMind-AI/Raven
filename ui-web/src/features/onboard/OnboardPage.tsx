@@ -107,7 +107,16 @@ function SyncBody(): JSX.Element {
 const LANGS = [
   ['zh', 'gui.onb.lang_zh'],
   ['en', 'gui.onb.lang_en_name'],
+  ['ru', 'gui.onb.lang_ru'],
 ] as const
+
+/* What the trigger beside the menu says: the short spellings, because the
+   trigger sits in the wizard's header row. */
+const LANG_TRIGGER: Record<string, string> = {
+  zh: 'gui.onb.lang_zh',
+  en: 'gui.onb.lang_en',
+  ru: 'gui.onb.lang_ru',
+}
 
 /* The language as a small menu: the trigger names the current one, the list
    the two there are. Closes on a pick, a click elsewhere, or Escape. */
@@ -129,7 +138,7 @@ function LangPick({ cur }: { cur: string }): JSX.Element {
     <div className="ob-lang" ref={box}>
       <button type="button" className="ob-langbtn" aria-haspopup="menu" aria-expanded={open}
         aria-label={t('gui.onb.lang')} onClick={() => setOpen(!open)}>
-        {t(cur === 'zh' ? 'gui.onb.lang_zh' : 'gui.onb.lang_en')}
+        {t(LANG_TRIGGER[cur] ?? 'gui.onb.lang_en')}
         <svg className="ob-langch" viewBox="0 0 10 10" aria-hidden="true"><path d="M2.5 4l2.5 2.5L7.5 4" /></svg>
       </button>
       {open && (

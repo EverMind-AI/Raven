@@ -26,6 +26,7 @@ from loguru import logger
 from raven.agent import workdir
 from raven.config.agent_names import GENERIC_AGENT
 from raven.context_engine.runtime_context import RUNTIME_CONTEXT_TAG
+from raven.i18n import ru as ru_i18n
 from raven.i18n import zh_lexicon
 from raven.spine.message import SOURCE_NAME_RE
 from raven.utils.images import ImagePart, detect_image_mime, image_block
@@ -61,6 +62,21 @@ BOOTSTRAP_FILES = [
 ]
 
 
+# Per reply language: the name the prompt states, and the writing guidance that
+# rides beside it. English is absent on purpose -- it is the default, and a
+# directive for it would change prompts that carry none today.
+_REPLY_LANGUAGE: dict[str, tuple[str, str]] = {
+    "zh": (zh_lexicon.LANGUAGE_NAME, zh_lexicon.REPLY_WRITING_GUIDANCE),
+    "ru": (ru_i18n.LANGUAGE_NAME, ru_i18n.REPLY_WRITING_GUIDANCE),
+}
+
+
+def _reply_guidance() -> str:
+    from raven import i18n
+
+    return _REPLY_LANGUAGE.get(i18n.current_language(), ("", ""))[1]
+
+
 def reply_language() -> str:
     """The language this process answers in, by name, or empty for the default.
 
@@ -80,7 +96,7 @@ def reply_language() -> str:
     """
     from raven import i18n
 
-    return zh_lexicon.LANGUAGE_NAME if i18n.current_language() == "zh" else ""
+    return _REPLY_LANGUAGE.get(i18n.current_language(), ("", ""))[0]
 
 
 def dispatch_language_line(task: str) -> str:
@@ -114,7 +130,7 @@ def dispatch_language_line(task: str) -> str:
         f"{task}\n\n[raven] Write your answer in {name}. The conversation this "
         "task came from is in that language and your answer is read there, "
         "whatever language this instruction or the task above happens to be in.\n"
-        f"{zh_lexicon.REPLY_WRITING_GUIDANCE}"
+        f"{_reply_guidance()}"
     )
 
 
@@ -123,10 +139,7 @@ def _language_directive() -> str:
     name = reply_language()
     if not name:
         return ""
-    return (
-        f"\nAlways respond in {name}, unless the user explicitly writes in another language.\n"
-        f"{zh_lexicon.REPLY_WRITING_GUIDANCE}\n"
-    )
+    return f"\nAlways respond in {name}, unless the user explicitly writes in another language.\n{_reply_guidance()}\n"
 
 
 DISPATCH_TOOLS = ("spawn", "run_subagent_dag")

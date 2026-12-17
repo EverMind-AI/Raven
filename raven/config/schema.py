@@ -2891,8 +2891,8 @@ class Config(BaseSettings):
     acp: AcpConfig = Field(default_factory=AcpConfig)
     a2a: A2aConfig = Field(default_factory=A2aConfig)
     # UI language chosen during onboarding. Drives the wizard/CLI copy and the
-    # agent's reply language (injected into the system prompt). "en" | "zh".
-    language: Literal["en", "zh"] = "en"
+    # agent's reply language (injected into the system prompt). "en" | "zh" | "ru".
+    language: Literal["en", "zh", "ru"] = "en"
 
     @property
     def workspace_path(self) -> Path:

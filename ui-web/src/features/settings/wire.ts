@@ -24,6 +24,8 @@ import { setChipPainter } from '../model/source'
 import { checkVersion, savePermMode, setSettingsChrome } from './source'
 import { redraw as redrawSettings } from './store'
 
+import type { Lang } from '../../state/lang/store'
+
 /* The version check the rail-foot notice already does, on demand. No new
    backend: system.version carries the answer. */
 export async function checkUpdate(btn: HTMLButtonElement): Promise<void> {
@@ -70,7 +72,7 @@ export function install(): void {
     upgrade: askUpgrade,
     /* Not awaited: the pick repaints synchronously and the persist speaks for
        itself if it fails. */
-    setLang: (v: string) => { void langPick(v as 'en' | 'zh', { persist: true }) },
+    setLang: (v: string) => { void langPick(v as Lang, { persist: true }) },
   })
 
   /* The pick's write-back. In a conversation it reaches that conversation only
