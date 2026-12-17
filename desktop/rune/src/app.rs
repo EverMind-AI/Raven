@@ -3261,6 +3261,20 @@ impl State {
         self.settings_tab = SettingsTab::General;
     }
 
+    pub fn show_settings_tab(&mut self, tab: SettingsTab) {
+        match tab {
+            SettingsTab::General => self.show_general(),
+            SettingsTab::Usage => self.show_usage(),
+            SettingsTab::Cron => self.show_cron(),
+            SettingsTab::Archive => self.show_archive(),
+            SettingsTab::Model => self.show_models(),
+            SettingsTab::Providers => self.show_providers(),
+            SettingsTab::Connections => self.show_connections(),
+            SettingsTab::ImportExport => self.show_import_export(),
+            SettingsTab::About => self.show_about(),
+        }
+    }
+
     pub fn show_usage(&mut self) {
         self.settings_tab = SettingsTab::Usage;
         if self.usage.is_none() && !self.usage_busy {
