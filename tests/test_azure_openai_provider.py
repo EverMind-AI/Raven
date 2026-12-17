@@ -378,3 +378,15 @@ def test_cached_write_tokens_are_kept() -> None:
     assert "cache_creation_input_tokens" not in usage(prompt_tokens_details={})
     assert "cache_creation_input_tokens" not in usage(prompt_tokens_details={"cache_write_tokens": None})
     assert "cache_creation_input_tokens" not in usage(prompt_tokens_details={"cache_write_tokens": "100"})
+
+
+@pytest.mark.parametrize("deployment", ["gpt-6", "gpt-6.1-sol", "GPT-6.x", "gpt-10"])
+def test_later_gpt_generations_get_no_temperature(deployment: str) -> None:
+    payload = _gpt_payload(deployment, tools=False)
+    assert "temperature" not in payload
+
+
+@pytest.mark.parametrize("deployment", ["gpt-4o", "gpt-4.1", "my-gpt-4-deployment"])
+def test_gpt4_family_keeps_temperature(deployment: str) -> None:
+    payload = _gpt_payload(deployment, tools=False)
+    assert payload["temperature"] == 0.7
