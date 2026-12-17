@@ -20,6 +20,7 @@ import os
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -32,6 +33,25 @@ HERE = Path(__file__).resolve().parent
 
 def raven_home() -> Path:
     return Path(os.environ.get("RAVEN_HOME") or Path.home() / ".raven")
+
+
+def desktop_dir() -> Path:
+    """Where this shell keeps its own state: window geometry and the WebView2
+    profile whose localStorage survives a restart. Under the raven home so the
+    whole of a user's Raven state stays in one place."""
+    root = raven_home() / "desktop"
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def window_state_file() -> Path:
+    return desktop_dir() / "window.json"
+
+
+def webview_profile_dir() -> Path:
+    profile = desktop_dir() / "webview-profile"
+    profile.mkdir(parents=True, exist_ok=True)
+    return profile
 
 
 def scratch_root() -> Path:
@@ -124,6 +144,32 @@ def stop_gateway(cli: Path) -> None:
         pass
 
 
+_GEOM_LOCK = threading.Lock()
+
+
+def load_window_state() -> dict:
+    """The saved window geometry, or nothing on a first run (which means maximize)."""
+    import json
+
+    try:
+        raw = json.loads(window_state_file().read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            return raw
+    except Exception:  # noqa: BLE001 - a missing or torn file just means default
+        return {}
+    return {}
+
+
+def save_window_state(state: dict) -> None:
+    import json
+
+    with _GEOM_LOCK:
+        try:
+            window_state_file().write_text(json.dumps(state), encoding="utf-8")
+        except Exception:  # noqa: BLE001 - geometry is a nicety, never a failure
+            pass
+
+
 _MUTEX: list[object] = []
 
 
@@ -174,19 +220,87 @@ def message(text: str) -> None:
 def run_window(url: str, stop_on_close) -> None:
     import webview
 
+    saved = load_window_state()
+
+    # A first launch opens maximized; after that the remembered geometry wins.
+    # `maximized=True` keeps the OS default restored bounds for when the reader
+    # un-maximizes, and `width`/`height` are the fallback a non-maximized
+    # session restores into.
     window = webview.create_window(
         APP_NAME,
         url,
-        width=1440,
-        height=900,
+        width=int(saved.get("width") or 1440),
+        height=int(saved.get("height") or 900),
+        x=saved.get("x"),
+        y=saved.get("y"),
         min_size=(960, 640),
+        maximized=bool(saved.get("maximized", True)),
     )
-    start_kwargs: dict[str, object] = {}
+
+    # The geometry a non-maximized session is in; kept so a maximize -> close
+    # restores the window where it was, not at the maximized bounds.
+    geom = {
+        "maximized": bool(saved.get("maximized", True)),
+        "x": saved.get("x"),
+        "y": saved.get("y"),
+        "width": saved.get("width"),
+        "height": saved.get("height"),
+    }
+
+    def _read_geom():
+        try:
+            return {
+                "x": window.x,
+                "y": window.y,
+                "width": window.width,
+                "height": window.height,
+            }
+        except Exception:  # noqa: BLE001 - before shown there is nothing to read
+            return None
+
+    def _persist():
+        out = {"maximized": geom["maximized"]}
+        if not geom["maximized"]:
+            out.update(geom)
+        save_window_state(out)
+
+    def _on_resized():
+        if not geom["maximized"]:
+            geom.update(_read_geom() or {})
+            _persist()
+
+    def _on_moved():
+        geom["maximized"] = False
+        geom.update(_read_geom() or {})
+        _persist()
+
+    def _on_maximized():
+        geom["maximized"] = True
+        _persist()
+
+    def _on_restored():
+        geom["maximized"] = False
+        geom.update(_read_geom() or {})
+        _persist()
+
+    window.events.resized += _on_resized
+    window.events.moved += _on_moved
+    window.events.maximized += _on_maximized
+    window.events.restored += _on_restored
+
+    start_kwargs: dict[str, object] = {
+        # The page stores theme and other look settings in localStorage; in
+        # private mode (pywebview's default) that storage is discarded on every
+        # launch. A persistent profile under the raven home keeps them.
+        "private_mode": False,
+        "storage_path": str(webview_profile_dir()),
+    }
     icon = icon_path()
     if icon:
         start_kwargs["icon"] = icon
 
     webview.start(**start_kwargs)
+    _persist()
     stop_on_close()
 
 
