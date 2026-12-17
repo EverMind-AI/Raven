@@ -283,12 +283,22 @@ class AzureOpenAIProvider(LLMProvider):
 
             reasoning_content = message.get("reasoning_content") or None
 
+            content = message.get("content")
+            # A choice that names none never said how it ended; ``stop`` here
+            # made a cut reply read as a finished one.
+            finish_reason = choice.get("finish_reason") or "unknown"
+            # Chat Completions carries a model refusal in ``message.refusal``
+            # with ``content: null`` and ``finish_reason: "stop"``; surface it
+            # the same way the LiteLLM and Responses paths do.
+            refusal = message.get("refusal")
+            if isinstance(refusal, str) and refusal:
+                content = content or refusal
+                finish_reason = "refusal"
+
             return LLMResponse(
-                content=message.get("content"),
+                content=content,
                 tool_calls=tool_calls,
-                # A choice that names none never said how it ended; ``stop`` here
-                # made a cut reply read as a finished one.
-                finish_reason=choice.get("finish_reason") or "unknown",
+                finish_reason=finish_reason,
                 usage=usage,
                 reasoning_content=reasoning_content,
             )

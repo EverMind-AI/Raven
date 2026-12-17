@@ -378,3 +378,60 @@ def test_cached_write_tokens_are_kept() -> None:
     assert "cache_creation_input_tokens" not in usage(prompt_tokens_details={})
     assert "cache_creation_input_tokens" not in usage(prompt_tokens_details={"cache_write_tokens": None})
     assert "cache_creation_input_tokens" not in usage(prompt_tokens_details={"cache_write_tokens": "100"})
+
+
+def test_refusal_sets_content_and_finish_reason() -> None:
+    """Chat Completions returns a model refusal in ``message.refusal`` with
+    ``content: null`` and ``finish_reason: "stop"``; surface the refusal text
+    and mark ``finish_reason="refusal"`` like LiteLLM and Responses."""
+    provider = AzureOpenAIProvider(api_key="k", api_base="https://x.openai.azure.com")
+
+    for content in (None, ""):
+        response = provider._parse_response(
+            {
+                "choices": [
+                    {
+                        "message": {"content": content, "refusal": "I cannot assist with that."},
+                        "finish_reason": "stop",
+                    }
+                ]
+            }
+        )
+        assert response.content == "I cannot assist with that."
+        assert response.finish_reason == "refusal"
+
+
+def test_refusal_preserves_existing_content_and_marks_refusal() -> None:
+    provider = AzureOpenAIProvider(api_key="k", api_base="https://x.openai.azure.com")
+
+    response = provider._parse_response(
+        {
+            "choices": [
+                {
+                    "message": {"content": "Partial answer", "refusal": "Cannot continue."},
+                    "finish_reason": "stop",
+                }
+            ]
+        }
+    )
+
+    assert response.content == "Partial answer"
+    assert response.finish_reason == "refusal"
+
+
+def test_empty_or_non_string_refusal_is_ignored() -> None:
+    provider = AzureOpenAIProvider(api_key="k", api_base="https://x.openai.azure.com")
+
+    for refusal in (None, "", 123):
+        response = provider._parse_response(
+            {
+                "choices": [
+                    {
+                        "message": {"content": "hi", "refusal": refusal},
+                        "finish_reason": "stop",
+                    }
+                ]
+            }
+        )
+        assert response.content == "hi"
+        assert response.finish_reason == "stop"
