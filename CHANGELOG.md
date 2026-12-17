@@ -543,6 +543,11 @@ All notable changes to Raven are documented here.
 
 ### Fixed
 
+- `AzureOpenAIProvider._parse_response` now surfaces `message.refusal` as
+  `content` (when `content` is empty) and sets `finish_reason="refusal"`,
+  matching the LiteLLM and OpenAI Responses providers instead of returning
+  empty content with `finish_reason="stop"`.
+
 - A message containing U+2028, U+2029 or another Unicode line separator (common
   in pasted text) no longer splits its record when trajectory tools read
   `session.jsonl` and `spans.jsonl`: bug reports keep the message instead of
