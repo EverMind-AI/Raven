@@ -22,7 +22,7 @@ pub mod protocol;
 pub mod rpc;
 pub mod view;
 
-use rune::AppSpec;
+pub use rune::{App, AppSpec};
 
 use crate::app::State;
 
