@@ -1119,7 +1119,18 @@ class GatewayConfig(Base):
 
 
 WebSearchProvider = Literal[
-    "serper", "anysearch", "serpapi", "tavily", "exa", "brave", "firecrawl", "serply", "keenable", "deepseek", "sofya"
+    "serper",
+    "anysearch",
+    "serpapi",
+    "tavily",
+    "exa",
+    "brave",
+    "firecrawl",
+    "serply",
+    "keenable",
+    "deepseek",
+    "sofya",
+    "plusvibe",
 ]
 WebFetchProvider = Literal["jina", "anysearch", "tavily", "exa", "firecrawl", "keenable", "deepseek", "sofya"]
 
@@ -1138,6 +1149,7 @@ WEB_VENDOR_ENV_VARS: dict[str, str] = {
     "keenable": "KEENABLE_API_KEY",
     "deepseek": "DEEPSEEK_API_KEY",
     "sofya": "SOFYA_API_KEY",
+    "plusvibe": "PLUSVIBE_API_KEY",
 }
 
 
@@ -1173,6 +1185,7 @@ class WebProvidersConfig(Base):
     keenable: WebProviderKey = Field(default_factory=WebProviderKey)
     deepseek: WebProviderKey = Field(default_factory=WebProviderKey)
     sofya: WebProviderKey = Field(default_factory=WebProviderKey)
+    plusvibe: WebProviderKey = Field(default_factory=WebProviderKey)
 
     def key_for(self, vendor: str) -> str:
         """One vendor's configured key, or an empty string for an unknown vendor."""
@@ -1242,7 +1255,7 @@ class WebToolsConfig(Base):
 #: key already configured for chat pays for search and fetch too. The web slot
 #: stays optional: a key written there wins over the borrowed one, and an empty
 #: slot is the ordinary state rather than a revocation.
-WEB_VENDOR_BORROWED_KEYS: dict[str, str] = {"deepseek": "deepseek"}
+WEB_VENDOR_BORROWED_KEYS: dict[str, str] = {"deepseek": "deepseek", "plusvibe": "custom"}
 
 
 def web_vendor_llm_source(vendor: str) -> str:
@@ -1254,7 +1267,7 @@ def web_vendor_llm_source(vendor: str) -> str:
 #: borrowed from the model provider is issued for this host; a section pointed
 #: anywhere else (a relay, a corporate gateway) lends nothing to the web tool,
 #: whose endpoints are literals.
-WEB_VENDOR_WEB_HOSTS: dict[str, str] = {"deepseek": "api.deepseek.com"}
+WEB_VENDOR_WEB_HOSTS: dict[str, str] = {"deepseek": "api.deepseek.com", "plusvibe": "plusvibeapi.ru"}
 
 
 def is_web_vendor_address(vendor: str, api_base: str) -> bool:

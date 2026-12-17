@@ -276,6 +276,12 @@ _SEARCH_REQUESTS: dict[str, tuple[str, str, dict[str, Any], dict[str, str]]] = {
         {"json": {"query": "q1", "max_results": 4, "search_depth": "snippets"}},
         {"Authorization": "Bearer k"},
     ),
+    "plusvibe": (
+        "POST",
+        "https://plusvibeapi.ru/v1/search",
+        {"json": {"query": "q1", "max_results": 4, "mode": "turbo"}},
+        {"Authorization": "Bearer k"},
+    ),
 }
 
 
@@ -406,6 +412,7 @@ _SEARCH_PAYLOADS: dict[str, Any] = {
     "keenable": {"results": [{"title": "T1", "url": "https://a.example", "description": "", "snippet": "S1"}]},
     "deepseek": {"results": [{"title": "T1", "url": "https://a.example", "snippet": "SHORT", "summary": "S1"}]},
     "sofya": {"results": [{"title": "T1", "url": "https://a.example", "content": "S1", "description": "S1"}]},
+    "plusvibe": {"results": [{"title": "T1", "url": "https://a.example", "snippet": "S1", "pageText": "x" * 500}]},
 }
 
 
@@ -1239,7 +1246,7 @@ def test_the_settings_page_offers_exactly_the_schemas_vendors() -> None:
     assert search["vendors"] == list(get_args(WebSearchProvider))
     assert fetch["vendors"] == list(get_args(WebFetchProvider))
     # Not vacuous: the parse found real lists, so an empty one cannot pass.
-    assert len(search["vendors"]) == 11 and len(fetch["vendors"]) == 8
+    assert len(search["vendors"]) == 12 and len(fetch["vendors"]) == 8
     assert search["fallback"] == DEFAULT_SEARCH_PROVIDER
     assert fetch["fallback"] == DEFAULT_FETCH_PROVIDER
     assert search["path"] == "tools.web.search.provider"

@@ -100,6 +100,9 @@ SEARCH_PROVIDERS: dict[str, SearchProviderSpec] = {
         "deepseek", "DeepSeek", WEB_VENDOR_ENV_VARS["deepseek"], "https://platform.deepseek.com/api_keys"
     ),
     "sofya": SearchProviderSpec("sofya", "Sofya", WEB_VENDOR_ENV_VARS["sofya"], "https://sofya.co/dashboard"),
+    "plusvibe": SearchProviderSpec(
+        "plusvibe", "PlusVibe", WEB_VENDOR_ENV_VARS["plusvibe"], "https://plusvibeapi.ru/docs/api-reference"
+    ),
 }
 
 FETCH_PROVIDERS: dict[str, FetchProviderSpec] = {
@@ -581,6 +584,20 @@ class WebSearchTool(Tool):
                 },
                 timeout=10.0,
             )
+        if vendor == "plusvibe":
+            # The [OI]-compatible search endpoint; turbo is the fixed-price mode.
+            # It returns title/url/snippet rows, plus a pageText field the
+            # normaliser drops in favour of the shorter snippet.
+            return await client.post(
+                "https://plusvibeapi.ru/v1/search",
+                json={"query": query, "max_results": n, "mode": "turbo"},
+                headers={
+                    "Accept": "application/json",
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {key}",
+                },
+                timeout=10.0,
+            )
         return await client.post(
             "https://api.anysearch.com/v1/search",
             json={"query": query, "max_results": n},
@@ -673,6 +690,20 @@ class WebSearchTool(Tool):
                         "title": str(item.get("title") or ""),
                         "link": str(item.get("url") or ""),
                         "snippet": " ".join(str(item.get("description") or item.get("content") or "").split()),
+                    }
+                    for item in (data.get("results") or [])
+                    if isinstance(item, dict)
+                ]
+            }
+        if vendor == "plusvibe":
+            # turbo/base/pro return ``results`` rows of title/url/snippet, with a
+            # long pageText beside each snippet; the snippet is the render line.
+            return {
+                "organic": [
+                    {
+                        "title": str(item.get("title") or ""),
+                        "link": str(item.get("url") or ""),
+                        "snippet": " ".join(str(item.get("snippet") or "").split()),
                     }
                     for item in (data.get("results") or [])
                     if isinstance(item, dict)
