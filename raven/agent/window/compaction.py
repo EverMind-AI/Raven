@@ -209,6 +209,8 @@ def select_split(
     messages: list[dict],
     budget: int,
     estimate: Callable[[list[dict]], int],
+    *,
+    max_split: int | None = None,
 ) -> int | None:
     """Pick where the verbatim tail starts.
 
@@ -235,6 +237,8 @@ def select_split(
             break
         total += cost
         split = i
+    if max_split is not None and split > max_split:
+        split = max(protect_end, max_split)
     while protect_end < split < len(messages) and (
         messages[split].get("role") == "tool" or messages[split].get(WIRE_REPLAYED_MARK)
     ):

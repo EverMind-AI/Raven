@@ -32,6 +32,7 @@ from raven.agent.window.images import (
 from raven.agent.window.turn_log import STAND_IN_KEY
 from raven.config.raven import PRUNE_LINE_MAX_CHARS
 from raven.context_engine.history.markers import HISTORY_CHECKPOINT_KEY, HISTORY_PINNED_KEY
+from raven.context_engine.history_trimmer import _group_index
 from raven.providers.capabilities import image_placeholder_text
 from raven.utils.images import is_image_part
 from raven.utils.refs import REF_PATTERN
@@ -141,6 +142,60 @@ def emergency_shrink(messages: list[dict]) -> tuple[list[dict], int]:
     out = list(shrunk)
     changed, _ = window_images(out, SHRINK_KEEP_RECENT_IMAGES, reason="context", last_resort=True)
     return (out, changed) if changed else (shrunk, 0)
+
+
+def recent_tool_exchange_floor(messages: list[dict], keep: int = SHRINK_KEEP_RECENT_TOOL_RESULTS) -> int:
+    """Index where the newest ``keep`` tool exchanges start, grouped by parent assistant message."""
+    if keep <= 0:
+        return len(messages)
+    groups = _group_index(messages)
+    starts = sorted({min(group) for group in groups.values()})
+    return starts[-keep] if len(starts) > keep else (starts[0] if starts else len(messages))
+
+
+def proactive_shrink(messages: list[dict]) -> tuple[list[dict], int]:
+    """Proactively elide older tool outputs and images while protecting recent tool exchanges.
+
+    Unlike ``emergency_shrink``, protects the newest ``SHRINK_KEEP_RECENT_TOOL_RESULTS``
+    tool exchanges grouped by parent assistant message (including all parallel tool
+    results and their images), so parallel ``read_file`` images in the active window
+    are never discarded before the model sees them.
+    """
+    floor = recent_tool_exchange_floor(messages)
+    protected_images = sum(
+        1
+        for i in range(floor, len(messages))
+        if (messages[i].get("role") == "tool" or messages[i].get(ATTACHED_IMAGE_KEY))
+        and isinstance(messages[i].get("content"), list)
+        and any(is_image_part(p) for p in messages[i]["content"])
+    )
+    keep_images = max(SHRINK_KEEP_RECENT_IMAGES, protected_images)
+    out = list(messages)
+    elided, _ = window_images(out, keep_images, reason="context")
+    shrunk = out if elided else messages
+
+    placeholder = ELIDED_TOOL_OUTPUT
+    tool_idxs = [
+        i
+        for i in range(floor)
+        if shrunk[i].get("role") == "tool"
+        and not shrunk[i].get(HISTORY_PINNED_KEY)
+        and not _carries_ref(shrunk[i].get("content"))
+    ]
+    if tool_idxs:
+        elide = set(tool_idxs)
+        rebuilt = []
+        for i, m in enumerate(shrunk):
+            if i in elide and m.get("content") and m.get("content") != placeholder:
+                clean = dict(m)
+                clean["content"] = placeholder
+                clean[STAND_IN_KEY] = True
+                rebuilt.append(clean)
+                elided += 1
+            else:
+                rebuilt.append(m)
+        shrunk = rebuilt
+    return shrunk, elided
 
 
 def _carries_ref(content: Any) -> bool:
@@ -352,6 +407,7 @@ async def summarize_head(
     window: int,
     ceiling: int,
     cfg: Any,
+    max_split: int | None = None,
 ) -> tuple[list[dict], str]:
     """Replace the transcript head with one LLM-written handoff brief.
 
@@ -387,7 +443,7 @@ async def summarize_head(
     limit = window
     reserved = compaction.reserved_tokens(cfg.reserved_tokens, ceiling)
     budget = compaction.tail_budget(cfg.preserve_recent_tokens, limit, reserved)
-    split = compaction.select_split(messages, budget, estimate_prompt_tokens)
+    split = compaction.select_split(messages, budget, estimate_prompt_tokens, max_split=max_split)
     protect_end = compaction.protected_prefix_end(messages)
     if split is None or protect_end is None:
         return messages, "skipped"

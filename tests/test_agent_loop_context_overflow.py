@@ -837,6 +837,48 @@ async def test_summary_always_uses_the_session_model(workspace):
     assert provider.summary_models and all(m == "stub" for m in provider.summary_models)
 
 
+def test_proactive_shrink_protects_three_newest_tool_exchanges_and_parallel_images():
+    img_part = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+    msgs: list[dict] = [{"role": "system", "content": "sys"}, {"role": "user", "content": "q"}]
+    # Exchange 0 (old, should be elided)
+    msgs.append({"role": "assistant", "content": "", "tool_calls": [{"id": "old0"}]})
+    msgs.append({"role": "tool", "tool_call_id": "old0", "content": "old text output"})
+    # Exchange 1 (within newest 3, has 2 parallel image tool results -> both must be kept!)
+    msgs.append(
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"id": "p1"}, {"id": "p2"}],
+        }
+    )
+    msgs.append({"role": "tool", "tool_call_id": "p1", "content": [img_part]})
+    msgs.append({"role": "tool", "tool_call_id": "p2", "content": [img_part]})
+    # Exchange 2 & 3 (within newest 3)
+    msgs.append({"role": "assistant", "content": "", "tool_calls": [{"id": "r2"}]})
+    msgs.append({"role": "tool", "tool_call_id": "r2", "content": "recent 2"})
+    msgs.append({"role": "assistant", "content": "", "tool_calls": [{"id": "r3"}]})
+    msgs.append({"role": "tool", "tool_call_id": "r3", "content": "recent 3"})
+
+    shrunk, elided = shrink.proactive_shrink(msgs)
+    assert elided == 1
+    assert shrunk[3]["content"] == _PLACEHOLDER
+    # Both parallel image results in exchange 1 stay intact!
+    assert shrunk[5]["content"] == [img_part]
+    assert shrunk[6]["content"] == [img_part]
+    assert shrunk[8]["content"] == "recent 2"
+    assert shrunk[10]["content"] == "recent 3"
+
+
+def test_select_split_respects_max_split_for_recent_tool_exchanges():
+    msgs = _initial(seed_rounds=6)
+    floor = shrink.recent_tool_exchange_floor(msgs)
+    # With a tiny budget, unconstrained select_split would cut into the newest 3 exchanges.
+    unconstrained = compaction.select_split(msgs, budget=10, estimate=_char_estimate)
+    constrained = compaction.select_split(msgs, budget=10, estimate=_char_estimate, max_split=floor)
+    assert unconstrained is not None and unconstrained > floor
+    assert constrained == floor
+
+
 @pytest.fixture(autouse=True)
 def _fake_model_declares_every_level(monkeypatch):
     """The turn bounds the pick by the model's levels; the scripted model declares them all."""
