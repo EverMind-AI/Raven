@@ -18,11 +18,12 @@ use crate::app::{
 };
 use crate::icons;
 use crate::protocol::{
-    Approval, BrowserRef, BrowserTab, BugReportItem, ChannelRow, ClarifyRequest, ConfirmRequest,
-    CredentialRequest, CronJob, DagRunRow, DagSnapshotNode, Decision, Deliverable, ExtAgentRow,
-    ExtTool, KnowledgeBase, KnowledgeDocument, KnowledgeHit, McpServer, MemoryItem, ProviderModels,
-    SearchHit, Session, SkillInfo, SubagentCall, SubagentMessage, TaskBoardCard,
-    TrajectoryBlockDescriptor, TrajectoryEntry, TrajectoryTurn, UsageModel, UsageTotals,
+    AgentPluginRow, AgentPluginServer, Approval, BrowserRef, BrowserTab, BugReportItem, ChannelRow,
+    ClarifyRequest, ConfirmRequest, CredentialRequest, CronJob, DagRunRow, DagSnapshotNode,
+    Decision, Deliverable, ExtAgentRow, ExtTool, KnowledgeBase, KnowledgeDocument, KnowledgeHit,
+    McpServer, MemoryItem, ProviderModels, SearchHit, Session, SkillInfo, SubagentCall,
+    SubagentMessage, TaskBoardCard, TrajectoryBlockDescriptor, TrajectoryEntry, TrajectoryTurn,
+    UsageModel, UsageTotals,
 };
 
 const BASE: &str = "#1a1713";
@@ -7776,6 +7777,7 @@ fn skills_page(state: &State) -> El {
         SkillsTab::Skills => panel = panel.child(skills_list(state)),
         SkillsTab::Tools => panel = panel.child(tools_list(state)),
         SkillsTab::Mcp => panel = panel.child(mcp_list(state)),
+        SkillsTab::Plugins => panel = panel.child(plugins_list(state)),
     }
     if let Some(status) = &state.ext_status {
         panel = panel.child(label(status.as_str(), 12.5, 500.0, MUTED));
@@ -7811,6 +7813,13 @@ fn skills_tab_row(state: &State) -> El {
             state.skills_tab == SkillsTab::Mcp,
             true,
             |s: &mut State| s.set_skills_tab(SkillsTab::Mcp),
+        ))
+        .child(button(
+            "skills-tab-plugins",
+            "Plugins",
+            state.skills_tab == SkillsTab::Plugins,
+            true,
+            |s: &mut State| s.set_skills_tab(SkillsTab::Plugins),
         ))
 }
 
@@ -8042,6 +8051,165 @@ fn mcp_row(state: &State, server: &McpServer) -> El {
     }
     row()
         .key(&format!("mcp-{name}"))
+        .w_full()
+        .center_y()
+        .gap(10.0)
+        .px(12.0)
+        .py(9.0)
+        .radius(8.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .child(body)
+        .child(actions)
+}
+
+/// What a package's own state says about it: the word its row carries.
+fn package_chip(package: &AgentPluginRow) -> (&'static str, &str) {
+    if package.mcp.allowed != package.mcp.live {
+        return ("needs restart", GOLD);
+    }
+    if !package.problems.is_empty() || !package.mcp.problems.is_empty() {
+        return ("Has problems", ERROR);
+    }
+    if !package.skills.is_empty() && !package.skills_imported {
+        return ("Skills not imported", GOLD);
+    }
+    ("Ready", GREEN)
+}
+
+/// What one of a package's servers is doing.
+fn package_server_state(server: &AgentPluginServer) -> (&'static str, &str) {
+    match server.state.as_str() {
+        "connected" => ("connected", GREEN),
+        "connecting" => ("connecting", GOLD),
+        "error" | "auth_required" => ("failed", ERROR),
+        "off" => ("not started", MUTED),
+        _ => ("not connected yet", MUTED),
+    }
+}
+
+/// The command that imports a package's skills on the host.
+fn package_import_command(source: &str) -> String {
+    if source.contains(char::is_whitespace) {
+        format!("raven agent-plugins import \"{source}\"")
+    } else {
+        format!("raven agent-plugins import {source}")
+    }
+}
+
+fn plugins_list(state: &State) -> El {
+    let mut list = col()
+        .key("plugins-list")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .gap(6.0);
+    if state.ext_packages.is_empty() {
+        list = list.child(label(
+            if state.ext_packages_busy {
+                "Loading packages..."
+            } else {
+                "No Agent Plugin package found"
+            },
+            13.0,
+            500.0,
+            MUTED,
+        ));
+    }
+    for package in &state.ext_packages {
+        list = list.child(plugin_row(state, package));
+    }
+    if !state.ext_package_problems.is_empty() {
+        list = list.child(label(
+            "Paths that hold no usable package",
+            12.5,
+            600.0,
+            TEXT,
+        ));
+        for problem in &state.ext_package_problems {
+            list = list.child(
+                label(
+                    format!("{}: {}", problem.path, problem.reason),
+                    11.5,
+                    450.0,
+                    ERROR,
+                )
+                .wrap_anywhere(),
+            );
+        }
+    }
+    list
+}
+
+fn plugin_row(state: &State, package: &AgentPluginRow) -> El {
+    let name = package.name.clone();
+    let (chip, chip_ink) = package_chip(package);
+    let mut facts = row()
+        .gap(8.0)
+        .child(label(package.name.as_str(), 13.5, 600.0, TEXT));
+    if !package.version.is_empty() {
+        facts = facts.child(label(package.version.as_str(), 11.0, 450.0, MUTED));
+    }
+    facts = facts.child(label(chip, 11.0, 500.0, chip_ink));
+    let mut body = col().grow(1.0).min_w(0.0).gap(3.0).child(facts);
+    if !package.description.is_empty() {
+        body = body.child(label(package.description.as_str(), 12.0, 450.0, MUTED).wrap_anywhere());
+    }
+    let skills = if package.skills_imported {
+        format!("{} {}", package.skills.len(), crate::i18n::tr("imported"))
+    } else {
+        format!(
+            "{} {}",
+            package.skills.len(),
+            crate::i18n::tr("not imported")
+        )
+    };
+    body = body.child(label(
+        format!("{}: {}", crate::i18n::tr("Skills"), skills),
+        11.5,
+        450.0,
+        MUTED,
+    ));
+    for server in &package.mcp.servers {
+        let (word, ink) = package_server_state(server);
+        body = body.child(
+            row()
+                .gap(8.0)
+                .child(label(server.name.as_str(), 11.5, 450.0, TEXT))
+                .child(label(word, 11.0, 500.0, ink)),
+        );
+    }
+    if !package.skills.is_empty() && !package.skills_imported {
+        body = body.child(label(
+            "To use its skills, run this on the Raven host:",
+            11.5,
+            500.0,
+            GOLD,
+        ));
+        body = body.child(label(
+            package_import_command(&package.source),
+            11.5,
+            450.0,
+            TEXT,
+        ));
+    }
+    let mut actions = row().gap(8.0);
+    if !package.mcp.servers.is_empty() || package.mcp.allowed {
+        let switch_name = name.clone();
+        let allowed = package.mcp.allowed;
+        actions = actions.child(button(
+            &format!("plugin-mcp-{name}"),
+            "Start its MCP servers",
+            false,
+            !state.ext_packages_busy,
+            move |s: &mut State| s.set_package_mcp(&switch_name, !allowed),
+        ));
+    } else {
+        actions = actions.child(label(package.source.as_str(), 11.0, 450.0, MUTED));
+    }
+    row()
+        .key(&format!("plugin-{name}"))
         .w_full()
         .center_y()
         .gap(10.0)

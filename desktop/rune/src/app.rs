@@ -7,15 +7,15 @@ use serde_json::{Map, Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::protocol::{
-    Approval, BrowserConsoleLine, BrowserRef, BrowserState, BrowserTab, BugReportDecision,
-    BugReportItemResult, BugReportProbe, BugReportProblem, BugReportStatus, ChannelRow,
-    ClarifyRequest, ConfirmRequest, CredentialRequest, CronJob, DagDoneFile, DagRunRow,
-    DagRunSnapshot, DagStartedNode, Decision, Deliverable, EverosRoles, ExtAgentRow, ExtTool,
-    FsEntry, ImportScan, ImportStatus, KnowledgeBase, KnowledgeDocument, KnowledgeHit,
-    KnowledgeStatus, McpServer, MemoryItem, MemoryStats, ModelOptions, ProviderModels, SearchHit,
-    Session, SessionModeOption, SettingsUsage, SkillInfo, StoredMessage, SubagentCall,
-    SubagentContext, TaskBoards, TaskNode, TaskRow, TrajectoryDetail, TrajectoryEntry,
-    TrajectoryExportStatus, TrajectoryState, TrajectoryTurn, TurnEvent,
+    AgentPluginPathProblem, AgentPluginRow, Approval, BrowserConsoleLine, BrowserRef, BrowserState,
+    BrowserTab, BugReportDecision, BugReportItemResult, BugReportProbe, BugReportProblem,
+    BugReportStatus, ChannelRow, ClarifyRequest, ConfirmRequest, CredentialRequest, CronJob,
+    DagDoneFile, DagRunRow, DagRunSnapshot, DagStartedNode, Decision, Deliverable, EverosRoles,
+    ExtAgentRow, ExtTool, FsEntry, ImportScan, ImportStatus, KnowledgeBase, KnowledgeDocument,
+    KnowledgeHit, KnowledgeStatus, McpServer, MemoryItem, MemoryStats, ModelOptions,
+    ProviderModels, SearchHit, Session, SessionModeOption, SettingsUsage, SkillInfo, StoredMessage,
+    SubagentCall, SubagentContext, TaskBoards, TaskNode, TaskRow, TrajectoryDetail,
+    TrajectoryEntry, TrajectoryExportStatus, TrajectoryState, TrajectoryTurn, TurnEvent,
 };
 
 #[derive(Clone, Copy)]
@@ -1227,6 +1227,11 @@ pub enum Action {
     SignInMcp {
         name: String,
     },
+    LoadPackages,
+    SetPackageMcp {
+        name: String,
+        enabled: bool,
+    },
     LoadWorkspace {
         path: String,
     },
@@ -1592,6 +1597,10 @@ pub enum Update {
         name: String,
         url: Option<String>,
     },
+    Packages {
+        packages: Vec<AgentPluginRow>,
+        problems: Vec<AgentPluginPathProblem>,
+    },
     Workspace {
         root: String,
         path: String,
@@ -1806,6 +1815,7 @@ pub enum SkillsTab {
     Skills,
     Tools,
     Mcp,
+    Plugins,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1992,6 +2002,9 @@ pub struct State {
     pub ext_busy: bool,
     pub ext_status: Option<String>,
     pub ext_auth_urls: BTreeMap<String, String>,
+    pub ext_packages: Vec<AgentPluginRow>,
+    pub ext_package_problems: Vec<AgentPluginPathProblem>,
+    pub ext_packages_busy: bool,
     pub workspace_open: bool,
     pub workspace_root: Option<String>,
     pub workspace_path: String,
@@ -2282,6 +2295,9 @@ impl Default for State {
             ext_busy: false,
             ext_status: None,
             ext_auth_urls: BTreeMap::new(),
+            ext_packages: Vec::new(),
+            ext_package_problems: Vec::new(),
+            ext_packages_busy: false,
             workspace_open: false,
             workspace_root: None,
             workspace_path: String::new(),
@@ -3718,6 +3734,7 @@ impl State {
             self.load_skills();
         }
         self.load_ext();
+        self.load_packages();
     }
 
     pub fn close_skills(&mut self) {
@@ -3739,6 +3756,33 @@ impl State {
         if tab != SkillsTab::Skills && self.ext_tools.is_empty() && self.ext_mcp.is_empty() {
             self.load_ext();
         }
+        if tab == SkillsTab::Plugins {
+            self.load_packages();
+        }
+    }
+
+    /// The Agent Plugin packages the host can see.
+    fn load_packages(&mut self) {
+        if self.ext_packages_busy {
+            return;
+        }
+        self.ext_packages_busy = self.dispatch(Action::LoadPackages);
+    }
+
+    /// Allow or withhold the MCP servers of one package.
+    pub fn set_package_mcp(&mut self, name: &str, enabled: bool) {
+        if self.ext_packages_busy {
+            return;
+        }
+        self.ext_status = Some(if enabled {
+            format!("Starting the servers of {name}...")
+        } else {
+            format!("Stopping the servers of {name}...")
+        });
+        self.ext_packages_busy = self.dispatch(Action::SetPackageMcp {
+            name: name.to_owned(),
+            enabled,
+        });
     }
 
     /// The tools the loop offers, minus the ones the reader switched off.
@@ -6280,6 +6324,7 @@ impl State {
                 self.upgrade_busy = false;
                 self.skills_busy = false;
                 self.ext_busy = false;
+                self.ext_packages_busy = false;
                 self.workspace_busy = false;
                 self.boards_busy = false;
                 self.dag_busy = false;
@@ -6824,6 +6869,11 @@ impl State {
             Update::ExtStatus(message) => {
                 self.ext_status = Some(message);
                 self.ext_busy = false;
+            }
+            Update::Packages { packages, problems } => {
+                self.ext_packages = packages;
+                self.ext_package_problems = problems;
+                self.ext_packages_busy = false;
             }
             Update::McpAuth { name, url } => {
                 self.ext_busy = false;
