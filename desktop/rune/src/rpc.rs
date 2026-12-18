@@ -658,6 +658,12 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
         Ok(())
     }
 
+    async fn load_import_status(&mut self) -> Result<()> {
+        let status: ImportStatus = self.rpc.call("import.status", json!({})).await?;
+        (self.notify)(Update::ImportStatus { status });
+        Ok(())
+    }
+
     async fn load_import(&mut self) -> Result<()> {
         let scan: ImportScan = self.rpc.call("import.scan", json!({})).await?;
         let status: ImportStatus = self.rpc.call("import.status", json!({})).await?;
@@ -1520,6 +1526,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 self.load_channels().await?;
             }
             Action::LoadImport => self.load_import().await?,
+            Action::LoadImportStatus => self.load_import_status().await?,
             Action::RunImport { platforms, tier } => {
                 let reply: ImportRun = self
                     .rpc

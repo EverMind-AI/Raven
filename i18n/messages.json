@@ -15456,6 +15456,17 @@
     "{count} subagent calls": "{count} 次子智能体调用",
     "Tools: {tools}": "工具：{tools}",
     "{count} agents": "{count} 个智能体",
-    "{count} entries": "{count} 条记录"
+    "{count} entries": "{count} 条记录",
+    "Looking for data to sync": "正在查找可同步的数据",
+    "Syncing data": "正在同步数据",
+    "Sync paused": "同步已暂停",
+    "Memory import finished": "记忆导入完成",
+    "{n} did not make it": "{n} 条没成",
+    "Building your profile": "正在整理画像",
+    "Installing skills": "正在装技能",
+    "Stop sync": "停止同步",
+    "Dismiss": "关闭",
+    "Resume import": "继续导入",
+    "Retry what failed": "重试失败项"
   }
 }
