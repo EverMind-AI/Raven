@@ -231,6 +231,104 @@ fn start_of_run_id(id: &str) -> Option<i64> {
     Some((days * 86_400 + hour * 3_600 + minute * 60 + second) * 1_000 + micros / 1_000)
 }
 
+/// The one line that says what a tool call was about, taken from its arguments
+/// the way the page takes it: the file it touched, the pattern it looked for,
+/// the command it ran.
+pub fn tool_label(name: &str, arguments: &Map<String, Value>, display: Option<&str>) -> String {
+    if let Some(display) = display.map(str::trim).filter(|text| !text.is_empty()) {
+        return display.to_owned();
+    }
+    let text = |key: &str| {
+        arguments
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    match name {
+        "read_file" | "write_file" | "edit_file" => short_path(&text("path")),
+        "list_dir" => {
+            let path = text("path");
+            if path.is_empty() {
+                String::new()
+            } else {
+                format!("{}/", short_path(&path))
+            }
+        }
+        "grep" => {
+            let mut label = text("pattern");
+            let glob = text("glob");
+            if !glob.is_empty() {
+                label.push_str("  ");
+                label.push_str(&glob);
+            }
+            label
+        }
+        "find" => text("pattern"),
+        "exec" => {
+            let intent = text("intent");
+            if intent.is_empty() {
+                text("command")
+            } else {
+                intent
+            }
+        }
+        "web_search" | "tool_search" => {
+            let query = text("query");
+            if query.is_empty() {
+                String::new()
+            } else {
+                format!("\"{query}\"")
+            }
+        }
+        "web_fetch" => text("url")
+            .trim_start_matches("https://")
+            .trim_start_matches("http://")
+            .to_owned(),
+        "spawn" => {
+            let summary = text("task_summary");
+            if summary.is_empty() {
+                let label = text("label");
+                if label.is_empty() {
+                    text("prompt_template")
+                        .lines()
+                        .next()
+                        .unwrap_or_default()
+                        .to_owned()
+                } else {
+                    label
+                }
+            } else {
+                summary
+            }
+        }
+        "run_subagent_dag" => text("task_summary"),
+        "load_playbook" => text("name"),
+        "use_skill" | "read_skill" => text("skill_id"),
+        _ => arguments
+            .values()
+            .find_map(|value| {
+                value
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty())
+                    .map(str::to_owned)
+            })
+            .unwrap_or_default(),
+    }
+}
+
+/// A path as the transcript shows it: the last two segments, so the reader
+/// recognises the file without the whole absolute path.
+pub fn short_path(path: &str) -> String {
+    let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+    match parts.len() {
+        0 => path.to_owned(),
+        1 => parts[0].to_owned(),
+        _ => format!("{}/{}", parts[parts.len() - 2], parts[parts.len() - 1]),
+    }
+}
+
 /// The group a conversation stands in: the one the reader pinned, the one the
 /// scheduler ran, the package read back in, or the rest of the work.
 pub fn rail_group_of(session: &Session) -> &'static str {
@@ -1907,6 +2005,27 @@ pub struct Entry {
     pub id: u64,
     pub role: Role,
     pub text: String,
+    pub tool: Option<ToolCall>,
+}
+
+/// One tool call, as the transcript draws it: what it was called, what it was
+/// about, what it changed and whether it worked.
+pub struct ToolCall {
+    pub name: String,
+    pub label: String,
+    pub ok: bool,
+    pub truncated: bool,
+    pub changes: Vec<ToolChange>,
+    pub diff: String,
+    pub preview: String,
+}
+
+/// One file a tool call touched.
+pub struct ToolChange {
+    pub path: String,
+    pub kind: String,
+    pub added: u64,
+    pub removed: u64,
 }
 
 pub struct State {
@@ -1969,7 +2088,7 @@ pub struct State {
     pub confirm: Option<ConfirmRequest>,
     pub ask_busy: bool,
     pub ask_error: Option<String>,
-    pub tools: BTreeMap<String, String>,
+    pub tools: BTreeMap<String, ToolCall>,
     pub seen_deliverables: Vec<String>,
     pub error: Option<String>,
     pub running: bool,
@@ -7630,6 +7749,18 @@ impl State {
             id: self.revision,
             role,
             text,
+            tool: None,
+        });
+    }
+
+    fn add_tool(&mut self, call: ToolCall) {
+        self.revision += 1;
+        let text = call.preview.clone();
+        self.entries.push(Entry {
+            id: self.revision,
+            role: Role::Tool,
+            text,
+            tool: Some(call),
         });
     }
 
@@ -7710,22 +7841,52 @@ impl State {
                     self.add(Role::Raven, text);
                 }
             }
-            TurnEvent::Tool { tool_call_id, name } => {
+            TurnEvent::Tool {
+                tool_call_id,
+                name,
+                arguments,
+                display,
+            } => {
                 self.live = None;
-                self.tools.insert(tool_call_id, name);
+                let label = tool_label(&name, &arguments, display.as_deref());
+                self.tools.insert(
+                    tool_call_id,
+                    ToolCall {
+                        name,
+                        label,
+                        ok: true,
+                        truncated: false,
+                        changes: Vec::new(),
+                        diff: String::new(),
+                        preview: String::new(),
+                    },
+                );
             }
             TurnEvent::ToolDone {
                 tool_call_id,
+                result_preview,
+                truncated,
+                ok,
                 diff,
                 file_change,
                 file_removed,
                 file_written,
             } => {
-                let tool_name = self.tools.remove(&tool_call_id);
-                let mut summary: Vec<String> = Vec::new();
-                if let Some(name) = tool_name {
-                    summary.push(format!("tool: {name}"));
-                }
+                let mut call = self
+                    .tools
+                    .remove(&tool_call_id)
+                    .unwrap_or_else(|| ToolCall {
+                        name: String::new(),
+                        label: String::new(),
+                        ok: true,
+                        truncated: false,
+                        changes: Vec::new(),
+                        diff: String::new(),
+                        preview: String::new(),
+                    });
+                call.ok = ok;
+                call.truncated = truncated;
+                call.preview = result_preview;
                 if let Some(change) = file_change {
                     let (added, deleted) = match &change.before {
                         Some(before) => line_delta(before, &change.after),
@@ -7736,7 +7897,12 @@ impl State {
                     } else {
                         "write"
                     };
-                    summary.push(format!("{}  +{added} -{deleted}", change.path));
+                    call.changes.push(ToolChange {
+                        path: change.path.clone(),
+                        kind: kind.to_owned(),
+                        added,
+                        removed: deleted,
+                    });
                     self.record_change(&change.path, kind, added, deleted, diff.as_deref());
                 }
                 if let Some(removed) = file_removed {
@@ -7745,7 +7911,12 @@ impl State {
                             .before
                             .as_deref()
                             .map_or(0, |before| before.lines().count() as u64);
-                        summary.push(format!("{}  deleted (-{deleted})", item.path));
+                        call.changes.push(ToolChange {
+                            path: item.path.clone(),
+                            kind: "delete".into(),
+                            added: 0,
+                            removed: deleted,
+                        });
                         self.record_change(&item.path, "delete", 0, deleted, None);
                     }
                 }
@@ -7754,17 +7925,24 @@ impl State {
                         let kind = if item.created { "add" } else { "write" };
                         let added = item.added.unwrap_or(0);
                         let removed = item.removed.unwrap_or(0);
-                        summary.push(format!("{}  +{added} -{removed}", item.path));
+                        call.changes.push(ToolChange {
+                            path: item.path.clone(),
+                            kind: kind.to_owned(),
+                            added,
+                            removed,
+                        });
                         self.record_change(&item.path, kind, added, removed, item.diff.as_deref());
                     }
                 }
                 if let Some(diff) = diff.as_deref() {
-                    for line in diff.lines().take(12) {
-                        summary.push(line.to_owned());
-                    }
+                    call.diff = diff.to_owned();
                 }
-                if !summary.is_empty() {
-                    self.add(Role::Tool, summary.join("\n"));
+                if !call.name.is_empty()
+                    || !call.changes.is_empty()
+                    || !call.diff.is_empty()
+                    || !call.preview.is_empty()
+                {
+                    self.add_tool(call);
                 }
             }
             TurnEvent::Complete {
@@ -8685,6 +8863,86 @@ mod rail_state_tests {
 }
 
 #[cfg(test)]
+mod tool_row_tests {
+    use super::*;
+
+    fn args(value: Value) -> Map<String, Value> {
+        match value {
+            Value::Object(map) => map,
+            _ => Map::new(),
+        }
+    }
+
+    #[test]
+    fn a_tool_call_label_comes_from_its_arguments() {
+        assert_eq!(
+            tool_label("write_file", &args(json!({"path": "/tmp/notes.md"})), None),
+            "tmp/notes.md"
+        );
+        assert_eq!(
+            tool_label(
+                "grep",
+                &args(json!({"pattern": "TODO", "glob": "*.rs"})),
+                None
+            ),
+            "TODO  *.rs"
+        );
+        assert_eq!(
+            tool_label("exec", &args(json!({"command": "cargo test"})), None),
+            "cargo test"
+        );
+        assert_eq!(
+            tool_label(
+                "exec",
+                &args(json!({"intent": "run the tests", "command": "cargo test"})),
+                None
+            ),
+            "run the tests"
+        );
+        assert_eq!(
+            tool_label("web_search", &args(json!({"query": "raven rune"})), None),
+            "\"raven rune\""
+        );
+        assert_eq!(
+            tool_label(
+                "web_fetch",
+                &args(json!({"url": "https://example.com/a"})),
+                None
+            ),
+            "example.com/a"
+        );
+    }
+
+    #[test]
+    fn a_display_name_says_more_than_the_arguments_do() {
+        assert_eq!(
+            tool_label(
+                "write_file",
+                &args(json!({"path": "/tmp/notes.md"})),
+                Some("write the notes")
+            ),
+            "write the notes"
+        );
+    }
+
+    #[test]
+    fn a_tool_call_without_a_known_name_says_its_first_argument() {
+        assert_eq!(
+            tool_label("mystery", &args(json!({"target": "the config"})), None),
+            "the config"
+        );
+        assert_eq!(tool_label("mystery", &args(json!({})), None), "");
+    }
+
+    #[test]
+    fn a_short_path_keeps_the_last_two_segments() {
+        assert_eq!(short_path("/tmp/notes.md"), "tmp/notes.md");
+        assert_eq!(short_path("notes.md"), "notes.md");
+        assert_eq!(short_path(""), "");
+    }
+}
+
+#[cfg(test)]
 mod parity_tests {
     use super::*;
     use crate::protocol::{FileWritten, TurnEvent};
@@ -8750,9 +9008,15 @@ mod parity_tests {
         state.event(TurnEvent::Tool {
             tool_call_id: "call-1".into(),
             name: "write_file".into(),
+            arguments: serde_json::from_value(json!({"path": "/tmp/notes.md"}))
+                .expect("the arguments"),
+            display: None,
         });
         state.event(TurnEvent::ToolDone {
             tool_call_id: "call-1".into(),
+            result_preview: String::new(),
+            truncated: false,
+            ok: true,
             diff: Some("--- a/notes.md\n+++ b/notes.md\n+hello".into()),
             file_change: None,
             file_removed: None,
@@ -8766,9 +9030,13 @@ mod parity_tests {
         });
         let entry = state.entries.last().expect("tool card");
         assert!(entry.role == Role::Tool);
-        assert!(entry.text.contains("tool: write_file"));
-        assert!(entry.text.contains("/tmp/notes.md  +1 -0"));
-        assert!(entry.text.contains("+hello"));
+        let call = entry.tool.as_ref().expect("the tool call");
+        assert_eq!(call.name, "write_file");
+        assert_eq!(call.label, "tmp/notes.md");
+        assert_eq!(call.changes.len(), 1);
+        assert_eq!(call.changes[0].path, "/tmp/notes.md");
+        assert_eq!(call.changes[0].added, 1);
+        assert!(call.diff.contains("+hello"));
     }
 
     #[test]

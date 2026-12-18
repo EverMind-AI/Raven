@@ -1956,10 +1956,23 @@ pub enum TurnEvent {
     #[serde(rename = "token.delta")]
     Token { text: String, target: Option<Value> },
     #[serde(rename = "tool.start")]
-    Tool { tool_call_id: String, name: String },
+    Tool {
+        tool_call_id: String,
+        name: String,
+        #[serde(default)]
+        arguments: Map<String, Value>,
+        #[serde(default)]
+        display: Option<String>,
+    },
     #[serde(rename = "tool.complete")]
     ToolDone {
         tool_call_id: String,
+        #[serde(default)]
+        result_preview: String,
+        #[serde(default)]
+        truncated: bool,
+        #[serde(default = "default_true")]
+        ok: bool,
         #[serde(default)]
         diff: Option<String>,
         #[serde(default)]
