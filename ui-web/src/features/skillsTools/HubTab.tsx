@@ -17,7 +17,7 @@ import {
   SparklesIcon,
   StarIcon,
 } from '@hugeicons/core-free-icons'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef } from 'react'
 
 import { Icon } from '../../components/Icon'
 import { t } from '../../i18n/t'
@@ -61,7 +61,8 @@ const scopeLabel = (scope: HubScope): string =>
 
 /* A modal that works on a browser's own <dialog> and still closes where the
    element has no showModal (the offline test canvas): the attribute form is the
-   fallback, and Escape is then ours to hear. */
+   fallback. Either form takes Escape in the capture phase so the key closes this
+   dialog and never reaches the page's Escape order behind it. */
 function useDialog(open: boolean, onClose: () => void): React.RefObject<HTMLDialogElement | null> {
   const ref = useRef<HTMLDialogElement>(null)
   const closeRef = useRef(onClose)
@@ -78,9 +79,10 @@ function useDialog(open: boolean, onClose: () => void): React.RefObject<HTMLDial
       if (native) el.close()
       else el.removeAttribute('open')
     }
-    if (!open || native) return
+    if (!open) return
     const onKey = (e: KeyboardEvent): void => {
       if (e.key !== 'Escape') return
+      e.preventDefault()
       e.stopPropagation()
       closeRef.current()
     }
@@ -416,7 +418,6 @@ function Shelf(): JSX.Element {
 
 function InstallDialog(): JSX.Element {
   const s = store.get()
-  const [enable, setEnable] = useState(true)
   const item = s.hubItems.find((i) => i.id === s.hubInstallId)
     || (s.hubDetail && s.hubDetail.id === s.hubInstallId ? s.hubDetail : null)
   const open = Boolean(item)
@@ -513,14 +514,14 @@ function InstallDialog(): JSX.Element {
                   <button
                     type="button"
                     className="skillsTools-btn skillsTools-btn-sm"
-                    aria-expanded={s.pickerOpen}
+                    aria-expanded={s.pickerOpen && s.pickerOwner === 'install'}
                     aria-haspopup="dialog"
-                    onClick={() => store.togglePicker()}
+                    onClick={() => store.togglePicker('install')}
                   >
                     <Icon icon={Folder01Icon} size={13} />
                     <span>{t(dir ? 'gui.skillsTools.hub.project_change' : 'gui.skillsTools.hub.project_choose')}</span>
                   </button>
-                  <PickerPopover currentDir={s.projectDir} />
+                  <PickerPopover currentDir={s.projectDir} owner="install" />
                 </div>
                 {dir ? <span className="skillsTools-dlg-foot-note">{t('gui.skillsTools.hub.project_current', { dir })}</span> : null}
               </div>
@@ -561,7 +562,7 @@ function InstallDialog(): JSX.Element {
             <div className="skillsTools-switch-label">{t('gui.skillsTools.hub.enable_label')}</div>
             <div className="skillsTools-switch-sub">{t('gui.skillsTools.hub.enable_sub')}</div>
           </div>
-          <Switch on={enable} label={t('gui.skillsTools.hub.enable_label')} onChange={setEnable} />
+          <Switch on={s.hubEnable} label={t('gui.skillsTools.hub.enable_label')} onChange={store.setHubEnable} />
         </div>
       </div>
 
@@ -574,7 +575,7 @@ function InstallDialog(): JSX.Element {
           type="button"
           className="skillsTools-btn skillsTools-btn-primary"
           disabled={blocked || installing}
-          onClick={() => void store.installHubSkill(enable)}
+          onClick={() => void store.installHubSkill(s.hubEnable)}
         >
           {t('gui.skillsTools.hub.install_to', { scope: scopeLabel(scope) })}
         </button>

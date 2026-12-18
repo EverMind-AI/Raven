@@ -47,6 +47,8 @@ export interface RecentProjectFolder {
   current: boolean
 }
 
+export type PickerOwner = 'all' | 'install'
+
 export interface SkillsToolsState {
   tab: SkillsToolsTab
   snap: SettingsSnapshot
@@ -70,6 +72,9 @@ export interface SkillsToolsState {
      project section; the page then hides it rather than drawing that error. */
   projectUnsupported: boolean
   pickerOpen: boolean
+  /* Which mounted picker owns the open state: the All tabpanel and the hub
+     install dialog both keep one mounted. */
+  pickerOwner: PickerOwner | null
   pickerView: 'menu' | 'browse' | 'drives'
   pickerListing: DirListing | null
   pickerLoading: boolean
@@ -95,6 +100,7 @@ export interface SkillsToolsState {
   hubInstallId: string
   hubScope: HubScope
   hubOverwrite: boolean
+  hubEnable: boolean
 }
 
 const emptySnap = (): SettingsSnapshot => ({
@@ -135,6 +141,7 @@ const initial = (): SkillsToolsState => ({
   projectErr: '',
   projectUnsupported: false,
   pickerOpen: false,
+  pickerOwner: null,
   pickerView: 'menu',
   pickerListing: null,
   pickerLoading: false,
@@ -159,6 +166,7 @@ const initial = (): SkillsToolsState => ({
   hubInstallId: '',
   hubScope: 'global',
   hubOverwrite: false,
+  hubEnable: true,
 })
 
 const store = makeStore<SkillsToolsState>(initial())
@@ -332,7 +340,7 @@ export async function loadProjectSkills(dir: string): Promise<void> {
 export async function selectProjectDir(dir: string | null): Promise<void> {
   const clean = dir?.trim() || null
   writeStoredProjectDir(clean)
-  set({ pickerOpen: false, pickerView: 'menu', pickerErr: '' })
+  set({ pickerOpen: false, pickerOwner: null, pickerView: 'menu', pickerErr: '' })
   if (!clean) {
     projectEpoch += 1
     set({ projectDir: null, projectInfo: null, projectLoading: false, projectErr: '' })
@@ -349,27 +357,30 @@ export async function toggleProjectSkillsEnabled(on: boolean): Promise<void> {
   }
 }
 
-export function togglePicker(): void {
+export function togglePicker(owner: PickerOwner = 'all'): void {
   const cur = get()
-  if (cur.pickerOpen) {
-    set({ pickerOpen: false, pickerView: 'menu', pickerErr: '' })
+  if (cur.pickerOpen && cur.pickerOwner === owner) {
+    set({ pickerOpen: false, pickerOwner: null, pickerView: 'menu', pickerErr: '' })
   } else {
-    set({ pickerOpen: true, pickerView: 'menu', pickerErr: '' })
+    set({ pickerOpen: true, pickerOwner: owner, pickerView: 'menu', pickerErr: '' })
   }
 }
 
 export function closePicker(): void {
   if (!get().pickerOpen) return
-  set({ pickerOpen: false, pickerView: 'menu', pickerErr: '' })
+  set({ pickerOpen: false, pickerOwner: null, pickerView: 'menu', pickerErr: '' })
 }
 
-export async function browseProjectDir(path?: string): Promise<void> {
+export async function browseProjectDir(
+  path?: string,
+  owner: PickerOwner = get().pickerOwner ?? 'all',
+): Promise<void> {
   const listDirs = source().listDirs
   if (!listDirs) {
     set({ pickerErr: t('gui.skillsTools.skills.project_browse_unavailable') })
     return
   }
-  set({ pickerOpen: true, pickerView: 'browse', pickerLoading: true, pickerErr: '' })
+  set({ pickerOpen: true, pickerOwner: owner, pickerView: 'browse', pickerLoading: true, pickerErr: '' })
   try {
     const listing = await listDirs(path)
     set({ pickerListing: listing, pickerLoading: false, pickerAsked: get().pickerAsked + 1, pickerErr: '' })
@@ -381,7 +392,9 @@ export async function browseProjectDir(path?: string): Promise<void> {
   }
 }
 
-export async function chooseProjectFolder(): Promise<void> {
+export async function chooseProjectFolder(
+  owner: PickerOwner = get().pickerOwner ?? 'all',
+): Promise<void> {
   if (nativeFolderPick() && source().pickDir) {
     if (get().pickerPicking) return
     set({ pickerPicking: true, pickerErr: '' })
@@ -399,7 +412,7 @@ export async function chooseProjectFolder(): Promise<void> {
       set({ pickerPicking: false })
     }
   }
-  await browseProjectDir(get().projectDir || undefined)
+  await browseProjectDir(get().projectDir || undefined, owner)
 }
 
 export async function goProjectDir(typed: string): Promise<void> {
@@ -607,7 +620,7 @@ const errorText = (e: unknown): string =>
 export function setView(view: SkillsView): void {
   if (get().view === view) return
   closePicker()
-  set({ view, hubDetailId: '', hubDetail: null, hubInstallId: '', hubOverwrite: false })
+  set({ view, hubDetailId: '', hubDetail: null, hubInstallId: '', hubOverwrite: false, hubEnable: true })
   if (view !== 'hub') return
   void hubStatsLoad()
   if (!get().hubLoaded) void hubLoad()
@@ -708,6 +721,7 @@ export function closeHubDetail(): void {
 export function openHubInstall(id: string, scope?: HubScope): void {
   const cur = get()
   const wanted = scope ?? cur.hubScope
+  closePicker()
   set({
     hubInstallId: id,
     /* The detail itself stays: an install opened from the detail dialog has
@@ -715,6 +729,7 @@ export function openHubInstall(id: string, scope?: HubScope): void {
        was opened from. */
     hubDetailId: '',
     hubOverwrite: false,
+    hubEnable: true,
     /* Project stays the remembered choice only while a directory is chosen:
        without one the control is disabled, so a remembered Project would open
        a dialog whose own button cannot be pressed. */
@@ -724,7 +739,7 @@ export function openHubInstall(id: string, scope?: HubScope): void {
 
 export function closeHubInstall(): void {
   closePicker()
-  set({ hubInstallId: '', hubOverwrite: false })
+  set({ hubInstallId: '', hubOverwrite: false, hubEnable: true })
 }
 
 export function chooseHubScope(scope: HubScope): void {
@@ -733,6 +748,10 @@ export function chooseHubScope(scope: HubScope): void {
 
 export function setHubOverwrite(on: boolean): void {
   set({ hubOverwrite: on })
+}
+
+export function setHubEnable(on: boolean): void {
+  set({ hubEnable: on })
 }
 
 async function afterHubWrite(): Promise<void> {
@@ -799,15 +818,17 @@ export async function installHubSkill(enable = true): Promise<boolean> {
       ...(cur.hubScope === 'project' && cur.projectDir ? { projectDir: cur.projectDir } : {}),
       ...(cur.hubOverwrite ? { overwrite: true } : {}),
     })
-    set({ hubInstallId: '', hubOverwrite: false })
+    set({ hubInstallId: '', hubOverwrite: false, hubEnable: true })
     if (cur.hubScope === 'global') {
       clearHubInstalled(out.name, item.id)
       patchHubItem(item.id, { installed: true, installed_name: out.name })
     }
-    /* "Enable after install" is the operator blocklist: off leaves the skill
-       on disk and out of reach until the switch on its card is thrown. */
-    if (!enable) await source().blockSkill(out.name, true)
+    /* "Enable after install" sets the operator blocklist outright: off leaves
+       the skill on disk and out of reach until the switch on its card is
+       thrown, and on clears a name an earlier block left on the list. */
+    const block = source().blockSkill(out.name, !enable)
     toast(installedToast(out))
+    await block
     await afterHubWrite()
     return true
   } catch (e) {
