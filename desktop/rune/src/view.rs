@@ -1034,6 +1034,7 @@ fn entry_card(state: &State, entry: &Entry, live: bool, previous: Option<Moment>
                 kit.c.text_accent = color(GOLD);
                 kit.c.bg_base = color(BASE);
                 kit.c.layer_01 = color(PANEL);
+                let answer_id = entry.id;
                 col()
                     .w_full()
                     .gap(9.0)
@@ -1048,6 +1049,11 @@ fn entry_card(state: &State, entry: &Entry, live: bool, previous: Option<Moment>
                             .build(&kit),
                     )
                     .child(reply_foot(entry, copied, session.clone(), &now))
+                    .on_secondary_press(
+                        move |s: &mut State, point: rune::PointerPress, _tx: &mut rune::Tx| {
+                            s.open_ctx_menu(answer_id, point.x, point.y);
+                        },
+                    )
             }
         },
     )
@@ -2399,7 +2405,17 @@ fn notice_entry_card(entry: &crate::app::Entry) -> El {
     if !detail.trim().is_empty() {
         card = card.child(label(detail, 11.5, 450.0, MUTED).wrap_anywhere());
     }
-    col().w_full().gap(6.0).pr(24.0).child(card)
+    let id = entry.id;
+    col()
+        .w_full()
+        .gap(6.0)
+        .pr(24.0)
+        .child(card)
+        .on_secondary_press(
+            move |s: &mut State, point: rune::PointerPress, _tx: &mut rune::Tx| {
+                s.open_ctx_menu(id, point.x, point.y);
+            },
+        )
 }
 
 /// The chip over a turn the runtime opened: what opened it, and for a
@@ -5157,7 +5173,82 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
         }
         root = root.child(desk_panes(state));
     }
-    root
+    rune_kit::root(root, ctx_menu_layer(state, light))
+}
+
+/// The menu of a row that declares actions: the words it holds, and the
+/// conversation another one can start from an answer, the way the React
+/// transcript offers them on a right-click.
+fn ctx_menu_layer(state: &State, light: bool) -> Vec<El> {
+    let mut layer = Vec::new();
+    let Some(id) = state.ctx_menu else {
+        return layer;
+    };
+    let Some((x, y)) = state.ctx_menu_point else {
+        return layer;
+    };
+    let Some(entry) = state.entries.iter().find(|entry| entry.id == id) else {
+        return layer;
+    };
+    let (text, name, can_branch) = match entry.role {
+        Role::Raven => (entry.text.clone(), "Answer", true),
+        Role::Notice => (notice_copy_text(entry), "Notice", false),
+        _ => return layer,
+    };
+    let kit = Kit::neutral(!light);
+    let copy = rune_kit::MenuItem::new(crate::i18n::localize("Copy".into()))
+        .key("ctx-menu-copy")
+        .icon(&icons::COPY)
+        .on_select_tx(move |s: &mut State, tx: &mut rune::Tx| {
+            let text = text.clone();
+            tx.copy_then(
+                text,
+                move |s: &mut State, res: Result<(), rune::CopyError>, tx: &mut rune::Tx| {
+                    if res.is_ok() {
+                        s.copied = Some(id);
+                        s.copied_at = Some(s.clock_s);
+                        tx.wake_after_key(
+                            rune::WakeKey::new(1),
+                            std::time::Duration::from_millis(2100),
+                        );
+                    }
+                },
+            );
+            s.close_ctx_menu();
+        });
+    let mut menu = rune_kit::Menu::new("ctx-menu")
+        .label(crate::i18n::localize(name.into()))
+        .item(copy)
+        .open(true)
+        .at(x, y)
+        .on_close(|s: &mut State| s.close_ctx_menu());
+    if can_branch && state.selected.is_some() {
+        menu = menu.item(
+            rune_kit::MenuItem::new(crate::i18n::localize("Branch".into()))
+                .key("ctx-menu-branch")
+                .icon(&icons::BRANCH)
+                .on_select(|s: &mut State| {
+                    s.close_ctx_menu();
+                    s.branch_session();
+                }),
+        );
+    }
+    menu.build_overlay(&kit, &mut layer);
+    layer
+}
+
+/// The words a notice offers to copy: its line and the detail under it.
+fn notice_copy_text(entry: &Entry) -> String {
+    let detail = entry
+        .notice
+        .as_ref()
+        .map(|notice| notice.detail.as_str())
+        .unwrap_or_default();
+    if detail.trim().is_empty() {
+        entry.text.clone()
+    } else {
+        format!("{} · {}", entry.text, detail)
+    }
 }
 
 fn model_meta(label: &crate::protocol::ModelLabel) -> String {
