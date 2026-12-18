@@ -1609,9 +1609,95 @@ fn live_meter(state: &State) -> El {
         .child(line)
 }
 
+/// A tool call in the transcript: what it was called, what it was about,
+/// what it changed and whether it worked.
 fn tool_entry_card(entry: &crate::app::Entry) -> El {
+    let Some(call) = &entry.tool else {
+        return tool_text_card(&entry.text);
+    };
+    let mut body = col().w_full().gap(6.0);
+    let mut head = row().w_full().gap(8.0).center_y();
+    if !call.name.is_empty() {
+        head = head.child(label(call.name.as_str(), 12.5, 600.0, GOLD));
+    }
+    head = head.child(
+        label(call.label.as_str(), 12.0, 450.0, MUTED)
+            .grow(1.0)
+            .shrink()
+            .truncate(),
+    );
+    let added: u64 = call.changes.iter().map(|change| change.added).sum();
+    let removed: u64 = call.changes.iter().map(|change| change.removed).sum();
+    if added > 0 {
+        head = head.child(label(format!("+{added}"), 11.5, 600.0, GREEN));
+    }
+    if removed > 0 {
+        head = head.child(label(format!("-{removed}"), 11.5, 600.0, ERROR));
+    }
+    if !call.ok {
+        head = head.child(label("failed", 11.0, 600.0, ERROR));
+    }
+    body = body.child(head);
+    // The diff names the files it touches, so the file rows only stand in for
+    // a call that changed something without leaving a diff behind.
+    if call.diff.is_empty() {
+        for change in &call.changes {
+            let mut facts = row().w_full().gap(8.0).center_y();
+            facts = facts.child(
+                label(
+                    crate::app::short_path(&change.path).as_str(),
+                    11.5,
+                    450.0,
+                    MUTED,
+                )
+                .grow(1.0)
+                .shrink()
+                .truncate(),
+            );
+            if change.added > 0 {
+                facts = facts.child(label(format!("+{}", change.added), 11.5, 500.0, GREEN));
+            }
+            if change.removed > 0 {
+                facts = facts.child(label(format!("-{}", change.removed), 11.5, 500.0, ERROR));
+            }
+            body = body.child(facts);
+        }
+    }
+    if !call.diff.is_empty() {
+        body = body.child(diff_lines(&call.diff));
+    }
+    if !call.preview.is_empty() {
+        let mut preview: String = call
+            .preview
+            .lines()
+            .take(8)
+            .collect::<Vec<&str>>()
+            .join("\n");
+        if call.truncated {
+            preview.push('\u{2026}');
+        }
+        body = body.child(
+            label(preview.as_str(), 11.5, 450.0, MUTED)
+                .wrap_anywhere()
+                .selectable(true),
+        );
+    }
+    col().w_full().gap(6.0).pr(24.0).child(
+        col()
+            .w_full()
+            .max_w(670.0)
+            .padding(10.0)
+            .radius(8.0)
+            .fill(color(PANEL))
+            .border_sides([1.0; 4], color(RULE))
+            .child(body),
+    )
+}
+
+/// The lines of a unified diff, drawn the way a diff reads.
+fn diff_lines(diff: &str) -> El {
     let mut body = col().w_full().gap(1.0);
-    for line in entry.text.lines().take(30) {
+    for line in diff.lines().take(30) {
         let (ink, weight) = if line.starts_with('+') && !line.starts_with("+++") {
             (GREEN, 500.0)
         } else if line.starts_with('-') && !line.starts_with("---") {
@@ -1625,6 +1711,21 @@ fn tool_entry_card(entry: &crate::app::Entry) -> El {
             text(line.to_owned())
                 .font(TextStyle::new(11.5, weight).mono().lh(17.0))
                 .color(color(ink))
+                .wrap_anywhere()
+                .selectable(true),
+        );
+    }
+    body
+}
+
+/// A tool call the client has no structure for: its text as it came.
+fn tool_text_card(body_text: &str) -> El {
+    let mut body = col().w_full().gap(1.0);
+    for line in body_text.lines().take(30) {
+        body = body.child(
+            text(line.to_owned())
+                .font(TextStyle::new(11.5, 450.0).mono().lh(17.0))
+                .color(color(TEXT))
                 .wrap_anywhere()
                 .selectable(true),
         );
@@ -2038,7 +2139,7 @@ fn composer(state: &State) -> El {
     }
     let pending = state.attachments_pending();
     let note = if let Some(tool) = state.tools.values().next() {
-        crate::i18n::tr("Running {tool}").replace("{tool}", tool)
+        crate::i18n::tr("Running {tool}").replace("{tool}", &tool.name)
     } else if state.opening {
         crate::i18n::localize("Opening session".into())
     } else if state.stopping {
