@@ -2514,6 +2514,8 @@ pub struct State {
     pub onboard_config: Option<Map<String, Value>>,
     pub onboard_search_vendor: String,
     pub onboard_search_key: TextEdit,
+    /// Whether the onboarding page's language menu is open.
+    pub onboard_lang_open: bool,
     pub export_open: bool,
     pub export_flow: String,
     pub export_step: String,
@@ -2828,6 +2830,7 @@ impl Default for State {
             onboard_config: None,
             onboard_search_vendor: "serper".into(),
             onboard_search_key: TextEdit::new(""),
+            onboard_lang_open: false,
             export_open: false,
             export_flow: "export".into(),
             export_step: "turns".into(),
@@ -3845,17 +3848,12 @@ impl State {
     pub fn open_ctx_menu(&mut self, id: u64, x: f32, y: f32) {
         self.ctx_menu = Some(id);
         self.ctx_menu_point = Some((x, y));
-        self.revision += 1;
     }
 
     /// Close the row's menu.
     pub fn close_ctx_menu(&mut self) {
-        if self.ctx_menu.is_none() {
-            return;
-        }
         self.ctx_menu = None;
         self.ctx_menu_point = None;
-        self.revision += 1;
     }
 
     /// Open the work behind an answer, or fold it shut again.
@@ -5788,6 +5786,12 @@ impl State {
         self.onboard_open = false;
         self.onboard_busy = false;
         self.onboard_status = None;
+        self.onboard_lang_open = false;
+    }
+
+    /// Open or close the onboarding page's language menu.
+    pub fn toggle_onboard_lang(&mut self) {
+        self.onboard_lang_open = !self.onboard_lang_open;
     }
 
     pub fn onboard_model_done(&self) -> bool {
@@ -11264,6 +11268,19 @@ mod parity_tests {
     }
 
     #[test]
+    fn the_onboarding_language_menu_opens_and_closes_with_the_page() {
+        let mut state = online_state();
+        assert!(!state.onboard_lang_open);
+        state.toggle_onboard_lang();
+        assert!(state.onboard_lang_open);
+        state.toggle_onboard_lang();
+        assert!(!state.onboard_lang_open);
+        state.toggle_onboard_lang();
+        state.close_onboard();
+        assert!(!state.onboard_lang_open);
+    }
+
+    #[test]
     fn a_row_menu_opens_where_the_reader_pressed_and_closes_again() {
         let mut state = online_state();
         state.add(Role::Raven, "The answer.".into());
@@ -11272,12 +11289,10 @@ mod parity_tests {
         state.open_ctx_menu(id, 120.0, 240.0);
         assert_eq!(state.ctx_menu, Some(id));
         assert_eq!(state.ctx_menu_point, Some((120.0, 240.0)));
-        let revision = state.revision;
         state.close_ctx_menu();
         assert!(state.ctx_menu.is_none());
         assert!(state.ctx_menu_point.is_none());
-        assert_eq!(state.revision, revision + 1);
         state.close_ctx_menu();
-        assert_eq!(state.revision, revision + 1);
+        assert!(state.ctx_menu.is_none());
     }
 }
