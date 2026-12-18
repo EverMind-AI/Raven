@@ -651,11 +651,11 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
     # pricing routes for the same model, so the id is sent as written.
     ProviderSpec(
         name="worldrouter",
-        key_url="https://router.worldclaw.ai",
+        key_url="https://worldrouter.ai/dashboard/api-keys",
         keywords=("worldrouter",),
         env_key="OPENAI_API_KEY",
         display_name="WorldRouter",
-        homepage="https://router.worldclaw.ai",
+        homepage="https://worldrouter.ai/",
         via_driver="openai",
         is_gateway=True,
         detect_by_base_keyword="worldrouter.ai",
