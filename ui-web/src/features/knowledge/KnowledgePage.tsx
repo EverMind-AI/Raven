@@ -918,6 +918,7 @@ function DocPreview({ doc, aim }: { doc: KbDoc; aim: KnowledgeState['aim'] }): J
       key={aim ? `${aim.page}:${Math.round(aim.top)}:${aim.nth}` : 'whole'}
       className="knowledge-frame"
       src={store.previewUrl(doc, aim)}
+      title={doc.source}
       data-tip={doc.source}
     />
   )

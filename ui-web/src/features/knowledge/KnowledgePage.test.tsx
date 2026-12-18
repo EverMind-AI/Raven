@@ -799,7 +799,11 @@ describe('the knowledge page', () => {
 
     /* The list is gone: the widest thing on screen is the thing being read. */
     expect(docAt()).toBeUndefined()
-    expect(document.querySelector('.knowledge-frame')?.getAttribute('src')).toContain('document=d1')
+    const frame = document.querySelector('.knowledge-frame')!
+    expect(frame.getAttribute('src')).toContain('document=d1')
+    /* A frame is named by its title; data-tip only drives the hover pill. */
+    expect(frame.getAttribute('title')).toBe('handbook.pdf')
+    expect(frame.getAttribute('data-tip')).toBe('handbook.pdf')
     expect([...document.querySelectorAll('.knowledge-chunktx')].map((n) => n.textContent)).toEqual([
       'the first piece',
       'the second',
