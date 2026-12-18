@@ -279,7 +279,7 @@ describe('the dock', () => {
     act(() => { wd.draw() })
     expect(el('wdTag').hidden).toBe(false)
     expect(el('wdTag').textContent).toBe('thesis')
-    expect(el('wdTag').title).toBe('/w/thesis')
+    expect(el('wdTag').dataset.tip).toBe('/w/thesis')
   })
 
   /* The context ring is served with neither attribute, which is why the store

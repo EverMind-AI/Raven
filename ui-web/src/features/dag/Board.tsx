@@ -295,7 +295,7 @@ export function Board({ width, height, fitKey, label, owns, arrowsTaken, onBlank
         </button>
         {/* The percentage is the control that puts the whole graph back in view,
             not a note about what the page decided to do. */}
-        <button className="gzpct" onClick={fit} title={t('gui.dag.zoom_fit')}>
+        <button className="gzpct" onClick={fit} data-tip={t('gui.dag.zoom_fit')}>
           {Math.round(at.z * 100)}%
         </button>
         <button className="gzb" aria-label={t('gui.dag.zoom_in')} onClick={() => zoomBy(ZOOM_STEP)}>

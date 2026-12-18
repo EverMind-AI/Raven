@@ -320,7 +320,7 @@ describe('model roles', () => {
     data.everos = { ...data.everos, owned: false }
     install(data)
     await mount('model')
-    const shown = screen.getAllByTitle('gui.settings.roles.locked_foreign')
+    const shown = [...document.querySelectorAll<HTMLElement>('[data-tip="gui.settings.roles.locked_foreign"]')]
     expect(shown.length).toBe(4)
     for (const el of shown) {
       expect(el.tagName).not.toBe('BUTTON')
@@ -416,7 +416,7 @@ describe('model roles', () => {
     await mount('model')
     const row = screen.getByText('gui.settings.roles.embedding').closest('.settings-row')!
     expect(row.textContent).toContain('gui.settings.roles.everos_missing')
-    expect(row.querySelector('[title="install everos-memory"]')).not.toBeNull()
+    expect(row.querySelector('[data-tip="install everos-memory"]')).not.toBeNull()
     expect(screen.queryAllByText('gui.settings.roles.no_vendor_for_role')).toHaveLength(0)
   })
 

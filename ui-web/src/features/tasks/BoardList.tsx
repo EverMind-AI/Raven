@@ -106,7 +106,7 @@ function Chip({ linked, openTask }: { linked: LinkedRow; openTask: OpenTask }): 
   const label = <><span className="tkchipk">{link.kind}</span>{` · ${what}`}</>
   /* A Task `tasks.list` no longer holds -- a branched conversation, a removed
      run -- is still named, but there is no pane to open. */
-  if (!row) return <span className="tkchip" data-gone="1" title={`${link.kind} · ${what}`}>{label}</span>
+  if (!row) return <span className="tkchip" data-gone="1" data-tip={`${link.kind} · ${what}`}>{label}</span>
   return (
     <button type="button" className="tkchip" data-st={row.status} onClick={() => openTask(row)}>
       {label}
@@ -205,7 +205,7 @@ function Questions({ group, verbs }: { group: TaskGroup; verbs: ThreadVerbs }): 
               type="button"
               className="tkqignore"
               aria-label={label}
-              title={label}
+              data-tip={label}
               onClick={() => verbs.ignore(group, step, q)}
             >
               <Icon icon={Cancel01Icon} size={11} stroke={2} />
@@ -228,7 +228,7 @@ function AskButtons({ group, verbs }: { group: TaskGroup; verbs: ThreadVerbs }):
           className="tkaskbtn"
           data-kind="ignore"
           aria-label={ignoreLabel}
-          title={ignoreLabel}
+          data-tip={ignoreLabel}
           onClick={() => verbs.setStatus(group, 'idle')}
         >
           <Icon icon={Cancel01Icon} size={11} stroke={2} />

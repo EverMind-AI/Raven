@@ -23,7 +23,7 @@ div.extAgents-grid
       span.extAgents-tile.extAgents-tile-own
         span.agent-mark
           img
-      div.extAgents-nm
+      div.extAgents-nm[data-tip=gui.agent.hd_on_by {"by":"gui.agent.by_raven"}]
         span.extAgents-t
         span.extAgents-led
       div.extAgents-ctl
@@ -37,7 +37,7 @@ div.extAgents-grid
       span.extAgents-tile
         span.agent-mark
           img[data-agent=claude_code]
-      div.extAgents-nm
+      div.extAgents-nm[data-tip=gui.agent.hd_on_by {"by":"Anthropic"}]
         span.extAgents-t
         span.extAgents-led
       div.extAgents-ctl
@@ -54,7 +54,7 @@ div.extAgents-grid
       div.extAgents-nm
         span.extAgents-t
       div.extAgents-ctl
-        button.extAgents-cbtn
+        button.extAgents-cbtn[data-tip=gui.agent.connect]
           svg
             path
     div.extAgents-one
@@ -70,7 +70,7 @@ div.extAgents-grid
       div.extAgents-nm
         span.extAgents-t
       div.extAgents-ctl
-        button.extAgents-cbtn
+        button.extAgents-cbtn[data-tip=gui.agent.go_install]
           svg
             path
     div.extAgents-one

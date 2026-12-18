@@ -1006,7 +1006,7 @@ function StopButton({ row }: { row: TaskRow }): JSX.Element {
       className="tkhalt"
       disabled={busy}
       aria-label={said}
-      title={said}
+      data-tip={said}
       onClick={() => {
         /* Said the moment the request goes out, not once the reconciled row
            lands: the button greying out is not itself an answer to "did that
@@ -1103,7 +1103,7 @@ function TaskHead({ row, node, now, paneId, onBack }: {
       <PaneHead
         title={title}
         meta={(
-          <span className="tkmeta" data-st={tdotState(row.status)} title={facts}>
+          <span className="tkmeta" data-st={tdotState(row.status)} data-tip={facts}>
             <span className={'dot ' + dotOf(row.status)} />
             <span>{facts}</span>
           </span>

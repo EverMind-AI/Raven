@@ -78,7 +78,7 @@ export function ProviderSide(): JSX.Element {
               label: t(key),
               on: s.provFilt === id,
               fn: () => store.set({ provFilt: id }),
-            })))
+            })), b)
           }}
         >
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18l-7 8v6l-4-2v-4z" /></svg>

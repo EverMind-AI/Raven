@@ -62,7 +62,7 @@ describe('model picker', () => {
     draw({ providers: [{ id: 'minimax_oauth', name: 'MiniMax Global (OAuth)', models: ['MiniMax-M3'] }] })
     const row = document.querySelector<HTMLElement>('.model-picker-prov')!
     expect(row.querySelector('.model-picker-name')!.textContent).toBe('MiniMax Global (OAuth)')
-    expect(row.title).toBe('MiniMax Global (OAuth)')
+    expect(row.dataset.tip).toBe('MiniMax Global (OAuth)')
   })
 
   it('opens on the current provider, shows its models with names and windows, and marks the current one', () => {

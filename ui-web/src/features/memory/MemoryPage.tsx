@@ -78,7 +78,7 @@ function BackendSwitch({ s }: { s: store.MemoryState }): JSX.Element {
           className="memsrcbtn"
           aria-pressed={s.stats?.backend === b.name}
           disabled={s.backendBusy || !available.has(b.name)}
-          title={available.has(b.name) ? undefined : t('gui.mem.src_missing')}
+          data-tip={available.has(b.name) ? undefined : t('gui.mem.src_missing')}
           onClick={() => store.switchBackend(b.name)}
         >
           {t(b.label)}

@@ -16,7 +16,7 @@
  * watches the stage for the host swaps the session layer makes as the reader
  * moves between conversations.
  */
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 
 import { t } from '../../i18n/t'
 import { ago } from '../../lib/ago'
@@ -108,6 +108,7 @@ export function TurnNav(): JSX.Element | null {
   const [tip, setTip] = useState<{ id: number; y: number } | null>(null)
   const navRef = useRef<HTMLElement | null>(null)
   const listRef = useRef<HTMLDivElement | null>(null)
+  const tipRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     const stage = document.getElementById('stage')
@@ -166,6 +167,18 @@ export function TurnNav(): JSX.Element | null {
     list.scrollTop = Math.max(0, Math.min(centred, list.scrollHeight - list.clientHeight))
   }, [reading])
 
+  /* The card is centred on the mark it describes; near either end of the band
+     that would put half of it outside the nav, so it is clamped inside it. */
+  useLayoutEffect(() => {
+    const el = tipRef.current
+    const nav = navRef.current
+    if (!el || !nav || !tip) return
+    const h = el.offsetHeight
+    const band = nav.clientHeight
+    const centre = Math.max(h / 2, Math.min(tip.y, band - h / 2))
+    el.style.top = `${centre}px`
+  }, [tip])
+
   const turns = lane ? turnsOf(lane.segs) : []
   /* One turn is nowhere to go. */
   if (turns.length < 2) return null
@@ -200,7 +213,7 @@ export function TurnNav(): JSX.Element | null {
         })}
       </div>
       {said && tip ? (
-        <div className="transcript-navtip" style={{ top: tip.y }} aria-hidden="true">
+        <div ref={tipRef} className="transcript-navtip" style={{ top: tip.y }} aria-hidden="true">
           <span className="transcript-navwhen">{[label(shown), ago(said.at)].filter(Boolean).join(' · ')}</span>
           <span className="transcript-navsaid">{saidOf(said)}</span>
         </div>

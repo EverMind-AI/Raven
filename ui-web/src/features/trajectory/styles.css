@@ -905,7 +905,7 @@ html[data-traj] .trajectory-wf-head, html[data-traj] .trajectory-wf-stats, html[
 
 /* The hovered turn's breakdown: an inverted card -- the page's ink as its
    ground -- under the row, one line per kind of time, each with its key. */
-.trajectory-wf-tip { position: absolute; z-index: 5; width: 262px; padding: 10px 12px; border-radius: 10px;
+.trajectory-wf-tip { position: fixed; z-index: var(--z-tip); width: 262px; padding: 10px 12px; border-radius: 10px;
   background: var(--text); color: var(--paper); font: 400 12px/1.55 var(--sans); pointer-events: none;
   font-variant-numeric: tabular-nums;
   /* Under the row it describes, so it comes from that row: 4px back toward it

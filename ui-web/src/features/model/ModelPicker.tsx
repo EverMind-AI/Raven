@@ -165,7 +165,7 @@ function Row({ p, m, current, owner, account }: { p: Provider; m: string; curren
       className="row"
       role="radio"
       aria-checked={ticked ? 'true' : 'false'}
-      title={store.short(m)}
+      data-tip={store.short(m)}
       onClick={() => void store.choose(m, p.id)}
     >
       <span className="nm">{label(p, m)}</span>

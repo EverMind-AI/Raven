@@ -32,7 +32,7 @@ div.su-grid
         img
       div.su-nm
         span.su-t
-      button.su-cbtn
+      button.su-cbtn[data-tip=gui.conn.connect]
         svg
           path
     div.su-one
@@ -46,7 +46,7 @@ div.su-grid
           path
       div.su-nm
         span.su-t
-      button.su-cbtn
+      button.su-cbtn[data-tip=gui.conn.connect]
         svg
           path
     div.su-one
@@ -72,7 +72,7 @@ exports[`connections island > keeps its rendered shape, the picked channel 1`] =
     div.sugroup
       div.sufields
         div.sufield
-          label
+          label[data-tip=bot_token]
           input
   div.sufoot
     span.n

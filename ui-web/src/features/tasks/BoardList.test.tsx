@@ -325,7 +325,7 @@ describe('the task board', () => {
     expect(ignore.textContent).toBe('')
     expect(ignore.querySelector('svg')).not.toBeNull()
     expect(ignore.getAttribute('aria-label')).toBe(label)
-    expect(ignore.getAttribute('title')).toBe(label)
+    expect(ignore.getAttribute('data-tip')).toBe(label)
   })
 
   it('draws the whole-group Ignore as the same icon button', async () => {
@@ -336,7 +336,7 @@ describe('the task board', () => {
     expect(ignore.textContent).toBe('')
     expect(ignore.querySelector('svg')).not.toBeNull()
     expect(ignore.getAttribute('aria-label')).toBe('gui.tasks.board.ignore')
-    expect(ignore.getAttribute('title')).toBe('gui.tasks.board.ignore')
+    expect(ignore.getAttribute('data-tip')).toBe('gui.tasks.board.ignore')
   })
 
   it('an Ignore sets its one question aside, and the answer draft drops it too', async () => {

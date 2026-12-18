@@ -10,7 +10,7 @@ div.sess
   div.t
     span
   div.quick
-    button
+    button[data-tip=gui.sess.more]
       svg
         path
 div.grp
@@ -23,7 +23,7 @@ div.sess
   div.t
     span
   div.quick
-    button
+    button[data-tip=gui.sess.more]
       svg
         path
 div.grp
@@ -35,14 +35,14 @@ div.sess
   div.t
     span
   div.quick
-    button
+    button[data-tip=gui.sess.more]
       svg
         path
 div.sess
   div.t
     span
   div.quick
-    button
+    button[data-tip=gui.sess.more]
       svg
         path"
 `;

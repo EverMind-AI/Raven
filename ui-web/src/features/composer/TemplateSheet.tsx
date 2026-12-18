@@ -61,7 +61,7 @@ function Arrow({ d, label, onClick, disabled }: {
 
 function Card({ row, onOpen }: { row: TemplateRow; onOpen: (row: TemplateRow) => void }): JSX.Element {
   return (
-    <button className="cp-tpl-card" type="button" title={row.label} aria-label={row.label} onClick={() => onOpen(row)}>
+    <button className="cp-tpl-card" type="button" data-tip={row.label} aria-label={row.label} onClick={() => onOpen(row)}>
       <span className="cp-tpl-coverbox">
         {row.cover
           ? <img className="cp-tpl-cover" src={row.cover} alt="" />

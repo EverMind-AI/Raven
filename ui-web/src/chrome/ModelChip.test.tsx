@@ -76,7 +76,7 @@ describe('the model chip', () => {
     mount()
     const chip = document.getElementById('modelChip') as HTMLButtonElement
     expect(name()).toBe(t('gui.model.load_failed'))
-    expect(chip.title).toBe(t('gui.model.retry_load'))
+    expect(chip.dataset.tip).toBe(t('gui.model.retry_load'))
     expect(chip.disabled).toBe(false)
   })
 

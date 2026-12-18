@@ -325,7 +325,7 @@ describe('the tasks tab of a conversation with a board', () => {
     await act(async () => { tasksStore.onBoardUpdating({ session_key: 's1', updating: true }) })
     expect(btn.querySelector('.desk-star')).not.toBeNull()
     expect(btn.getAttribute('aria-busy')).toBe('true')
-    expect(btn.getAttribute('title')).toContain('gui.tasks.updating')
+    expect(btn.getAttribute('data-tip')).toContain('gui.tasks.updating')
 
     await act(async () => { tasksStore.onBoardUpdating({ session_key: 's1', updating: false }) })
     expect(btn.querySelector('.desk-star')).toBeNull()

@@ -166,7 +166,7 @@ describe('the page root', () => {
     expect(document.getElementById('setModal')!.getAttribute('aria-label')).toBe(null)
     expect(document.getElementById('setClose')!.dataset.tip).toBe(undefined)
     expect(document.getElementById('extAgentsPage')!.getAttribute('aria-label')).toBe(null)
-    expect(document.getElementById('wsGrip')!.getAttribute('title')).toBe(null)
+    expect(document.getElementById('wsGrip')!.getAttribute('data-tip')).toBe(null)
   })
 })
 
@@ -184,7 +184,7 @@ describe('the page root once a language is applied', () => {
     expect(document.getElementById('extAgentsPage')!.getAttribute('aria-label')).toBe(t('gui.page.agents'))
     expect(document.getElementById('railShow')!.dataset.tip).toBe(t('gui.expand_rail'))
     expect(document.getElementById('railShow')!.getAttribute('aria-label')).toBe(t('gui.expand_rail'))
-    expect(document.getElementById('wsGrip')!.getAttribute('title')).toBe(t('gui.resize_ws'))
+    expect(document.getElementById('wsGrip')!.getAttribute('data-tip')).toBe(t('gui.resize_ws'))
     expect(document.getElementById('detail')!.getAttribute('aria-label')).toBe(t('gui.cap_detail'))
     const settingsHeading = document.getElementById('setModal')!.getAttribute('aria-labelledby')!
     expect(document.getElementById(settingsHeading)!.textContent).toBe(t('gui.page.set'))

@@ -74,6 +74,9 @@ const ORDER: ReadonlyArray<readonly [string, string, string, unknown, string]> =
   ['document', 'focusin', 'bubble', tip.focus, 'the hover pill on a control taking focus (state/tooltip)'],
   ['document', 'focusout', 'bubble', tip.blur, 'the hover pill on a control leaving focus (state/tooltip)'],
   ['document', 'scroll', 'capture', tip.hide, 'the hover pill going down (state/tooltip)'],
+  ['document', 'scroll', 'capture', menu.onScroll, 'an open menu closing on a scroll (state/menu)'],
+  ['window', 'resize', 'bubble', tip.reflow, 'the hover pill re-placing (state/tooltip)'],
+  ['window', 'resize', 'bubble', menu.onResize, 'an open menu re-placing (state/menu)'],
   ['document', 'mousedown', 'bubble', shellWindow.onMouseDown, "the shell window's drag band"],
   ['document', 'dblclick', 'bubble', shellWindow.onDblClick, "the shell window's zoom"],
   ['document', 'selectionchange', 'bubble', selection.clamp, 'the selection clamp (state/selection)'],
@@ -149,7 +152,7 @@ describe('the page\'s page-level listeners', () => {
     expect(document.querySelector('.tipp')!.parentElement).toBe(document.body)
   })
 
-  /* Five, and where they are is the table's: a capture-phase listener runs
+  /* Six, and where they are is the table's: a capture-phase listener runs
      before the element the reader clicked ever sees the event, so which of
      them the page installs and in what order is the contract. */
   it('puts the capture-phase listeners where the table has them', () => {
@@ -158,6 +161,6 @@ describe('the page\'s page-level listeners', () => {
         .map(([target, type, phase], at) => (phase === 'capture' ? `${at + 1} ${target} ${type}` : null))
         .filter((row) => row !== null)
     expect(shape(record())).toEqual(shape(ORDER))
-    expect(shape(ORDER)).toHaveLength(5)
+    expect(shape(ORDER)).toHaveLength(6)
   })
 })
