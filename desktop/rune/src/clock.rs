@@ -1,0 +1,241 @@
+//! The reader's own clock, and the moments a transcript carries.
+//!
+//! A stored message names the moment it was written in the server's own
+//! wall clock, with no zone attached: `2026-10-30T09:28:33.706973`. A
+//! transcript reads that moment the way the web transcript reads it -- as a
+//! clock for today, a date and a clock for this year, and the full date for
+//! anything older.
+
+/// A moment on a wall clock: the parts a transcript shows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Moment {
+    pub year: i32,
+    pub month: u32,
+    pub day: u32,
+    pub hour: u32,
+    pub minute: u32,
+}
+
+impl Moment {
+    /// Whether this moment falls on the same day as another.
+    pub fn same_day(&self, other: &Moment) -> bool {
+        self.year == other.year && self.month == other.month && self.day == other.day
+    }
+
+    /// The same moment, some days earlier.
+    pub fn days_ago(self, days: i64) -> Moment {
+        let (year, month, day) =
+            civil_from_days(days_from_civil(self.year, self.month, self.day) - days);
+        Moment {
+            year,
+            month,
+            day,
+            hour: self.hour,
+            minute: self.minute,
+        }
+    }
+}
+
+/// The moment now, on the reader's own clock.
+pub fn now() -> Moment {
+    #[cfg(target_arch = "wasm32")]
+    {
+        browser_now()
+    }
+    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    {
+        system_now()
+    }
+    #[cfg(not(any(unix, target_arch = "wasm32")))]
+    {
+        utc_now()
+    }
+}
+
+/// Read a moment off an ISO-8601 timestamp.
+///
+/// The zone the stamp was written in is not carried, and the wall clock it
+/// names is read as it stands: the server writes the reader's own clock, so
+/// reading it straight is what keeps the two in step.
+pub fn parse(value: &str) -> Option<Moment> {
+    let value = value.trim();
+    let (date, rest) = value.split_once(['T', ' '])?;
+    let mut date_parts = date.split('-');
+    let year: i32 = date_parts.next()?.parse().ok()?;
+    let month: u32 = date_parts.next()?.parse().ok()?;
+    let day: u32 = date_parts.next()?.parse().ok()?;
+    if date_parts.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let mut time_parts = rest.split(':');
+    let hour: u32 = time_parts.next()?.parse().ok()?;
+    let minute: u32 = time_parts.next()?.parse().ok()?;
+    if hour > 23 || minute > 59 {
+        return None;
+    }
+    Some(Moment {
+        year,
+        month,
+        day,
+        hour,
+        minute,
+    })
+}
+
+/// When a moment reads: today needs only a clock, older needs the date.
+pub fn stamp(when: &Moment, now: &Moment) -> String {
+    let clock = format!("{:02}:{:02}", when.hour, when.minute);
+    if when.same_day(now) {
+        return clock;
+    }
+    let dated = format!("{:02}-{:02} {clock}", when.month, when.day);
+    if when.year == now.year {
+        dated
+    } else {
+        format!("{}-{}", when.year, dated)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn browser_now() -> Moment {
+    let date = js_sys::Date::new_0();
+    Moment {
+        year: date.get_full_year() as i32,
+        month: date.get_month() as u32 + 1,
+        day: date.get_date() as u32,
+        hour: date.get_hours() as u32,
+        minute: date.get_minutes() as u32,
+    }
+}
+
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+#[allow(unsafe_code)]
+fn system_now() -> Moment {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|since| since.as_secs() as libc::time_t)
+        .unwrap_or(0);
+    let mut broken: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe { libc::localtime_r(&seconds, &mut broken) };
+    Moment {
+        year: broken.tm_year as i32 + 1900,
+        month: broken.tm_mon as u32 + 1,
+        day: broken.tm_mday as u32,
+        hour: broken.tm_hour as u32,
+        minute: broken.tm_min as u32,
+    }
+}
+
+#[cfg(not(any(unix, target_arch = "wasm32")))]
+fn utc_now() -> Moment {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|since| since.as_secs() as i64)
+        .unwrap_or(0);
+    let days = seconds.div_euclid(86_400);
+    let rest = seconds.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    Moment {
+        year,
+        month,
+        day,
+        hour: (rest / 3_600) as u32,
+        minute: ((rest % 3_600) / 60) as u32,
+    }
+}
+
+/// The calendar date a count of days since the epoch falls on.
+fn civil_from_days(days: i64) -> (i32, u32, u32) {
+    let shifted = days + 719_468;
+    let era = if shifted >= 0 {
+        shifted
+    } else {
+        shifted - 146_096
+    } / 146_097;
+    let day_of_era = (shifted - era * 146_097) as u64;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let year = year_of_era as i64 + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_of_year = (5 * day_of_year + 2) / 153;
+    let day = (day_of_year - (153 * month_of_year + 2) / 5 + 1) as u32;
+    let month = if month_of_year < 10 {
+        month_of_year + 3
+    } else {
+        month_of_year - 9
+    } as u32;
+    (if month <= 2 { year + 1 } else { year } as i32, month, day)
+}
+
+/// The count of days since the epoch a calendar date falls on.
+fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {
+    let shifted = year as i64 - i64::from(month <= 2);
+    let era = if shifted >= 0 { shifted } else { shifted - 399 } / 400;
+    let year_of_era = (shifted - era * 400) as u64;
+    let month = month as u64;
+    let day_of_year =
+        (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day as u64 - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era as i64 - 719_468
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn moment(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> Moment {
+        Moment {
+            year,
+            month,
+            day,
+            hour,
+            minute,
+        }
+    }
+
+    #[test]
+    fn reads_a_stamp_the_server_wrote() {
+        let read = parse("2026-10-30T09:28:33.706973").expect("the stamp is there");
+        assert_eq!(read, moment(2026, 10, 30, 9, 28));
+        assert_eq!(
+            parse("2026-10-30 09:28").expect("the stamp is there"),
+            moment(2026, 10, 30, 9, 28)
+        );
+    }
+
+    #[test]
+    fn reads_nothing_from_a_stamp_it_cannot_place() {
+        assert!(parse("").is_none());
+        assert!(parse("yesterday").is_none());
+        assert!(parse("2026-10-30").is_none());
+        assert!(parse("2026-13-30T09:28").is_none());
+        assert!(parse("2026-10-30T25:28").is_none());
+    }
+
+    #[test]
+    fn today_needs_only_a_clock() {
+        let now = moment(2026, 10, 30, 18, 0);
+        assert_eq!(stamp(&moment(2026, 10, 30, 9, 28), &now), "09:28");
+    }
+
+    #[test]
+    fn days_ago_walks_the_calendar_back() {
+        let start = moment(2026, 3, 1, 9, 28);
+        assert_eq!(start.days_ago(1), moment(2026, 2, 28, 9, 28));
+        assert_eq!(start.days_ago(365), moment(2025, 3, 1, 9, 28));
+        assert_eq!(
+            moment(2026, 1, 1, 0, 0).days_ago(1),
+            moment(2025, 12, 31, 0, 0)
+        );
+    }
+
+    #[test]
+    fn older_needs_the_date() {
+        let now = moment(2026, 10, 30, 18, 0);
+        assert_eq!(stamp(&moment(2026, 10, 29, 9, 28), &now), "10-29 09:28");
+        assert_eq!(
+            stamp(&moment(2025, 10, 29, 9, 28), &now),
+            "2025-10-29 09:28"
+        );
+    }
+}

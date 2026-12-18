@@ -1876,6 +1876,10 @@ pub struct StoredMessage {
     pub origin: Option<String>,
     #[serde(default)]
     pub notice: Option<TranscriptNotice>,
+    /// When the message was written: the server's own wall clock, with no
+    /// zone attached.
+    #[serde(default)]
+    pub timestamp: Option<String>,
 }
 
 /// A note the runtime wrote on an assistant entry: the model reads the text
