@@ -1874,6 +1874,18 @@ pub struct StoredMessage {
     pub delegated: Option<DelegatedRun>,
     #[serde(default)]
     pub origin: Option<String>,
+    #[serde(default)]
+    pub notice: Option<TranscriptNotice>,
+}
+
+/// A note the runtime wrote on an assistant entry: the model reads the text
+/// under it, a reader must not.
+#[derive(Clone, Deserialize)]
+pub struct TranscriptNotice {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub detail: Option<String>,
 }
 
 /// Which delegated run re-entered the session at this entry: the same

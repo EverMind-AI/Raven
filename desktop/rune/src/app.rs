@@ -2027,6 +2027,7 @@ pub enum Role {
     Tool,
     Deliverable,
     Delivered,
+    Notice,
 }
 
 pub struct Entry {
@@ -2037,6 +2038,13 @@ pub struct Entry {
     pub delivery: Option<Delivery>,
     pub artifact: Option<Deliverable>,
     pub runtime: Option<RuntimeTurn>,
+    pub notice: Option<Notice>,
+}
+
+/// A note the runtime wrote in place of the model's answer.
+pub struct Notice {
+    pub kind: String,
+    pub detail: String,
 }
 
 /// A turn the runtime opened: what opened it and, for a schedule, the
@@ -2045,6 +2053,23 @@ pub struct RuntimeTurn {
     pub id: u64,
     pub origin: String,
     pub note: String,
+}
+
+/// What a runtime notice says to a reader: the decision it reports, in the
+/// words the React transcript uses for it.
+fn notice_text(kind: &str) -> &'static str {
+    match kind {
+        "action_blocked" => {
+            "A safety rule stopped this operation, so the turn ended here. Say the word and I will carry on with the parts that do not need it."
+        }
+        "llm_retry" => "The model did not answer; trying again.",
+        "organ_degraded" => "Part of the runtime is unavailable, so this answer comes without it.",
+        "question_unanswered" => {
+            "A question went unanswered, so the turn continued without an answer."
+        }
+        "silent_turn" => "Raven chose not to reply.",
+        _ => "Raven",
+    }
 }
 
 /// A scheduled reminder read down to the two halves a reader may see: the
@@ -8081,6 +8106,23 @@ impl State {
             delivery: None,
             artifact: None,
             runtime: None,
+            notice: None,
+        });
+    }
+
+    /// Add a note the runtime wrote in place of the model's answer.
+    fn add_notice(&mut self, notice: Notice) {
+        self.revision += 1;
+        let text = notice_text(&notice.kind).to_owned();
+        self.entries.push(Entry {
+            id: self.revision,
+            role: Role::Notice,
+            text,
+            tool: None,
+            delivery: None,
+            artifact: None,
+            runtime: None,
+            notice: Some(notice),
         });
     }
 
@@ -8100,6 +8142,7 @@ impl State {
                 origin,
                 note,
             }),
+            notice: None,
         });
     }
 
@@ -8128,6 +8171,7 @@ impl State {
             delivery: None,
             artifact: Some(file),
             runtime: None,
+            notice: None,
         });
     }
 
@@ -8144,6 +8188,7 @@ impl State {
             delivery: Some(delivery),
             artifact: None,
             runtime: None,
+            notice: None,
         });
     }
 
@@ -8185,6 +8230,13 @@ impl State {
                     }
                 }
                 "assistant" => {
+                    if let Some(notice) = message.notice {
+                        self.add_notice(Notice {
+                            kind: notice.kind,
+                            detail: notice.detail.unwrap_or_default(),
+                        });
+                        continue;
+                    }
                     if let Some(thought) = message.reasoning_content
                         && !thought.trim().is_empty()
                     {
@@ -8262,6 +8314,7 @@ impl State {
             delivery: None,
             artifact: None,
             runtime: None,
+            notice: None,
         });
     }
 
@@ -8636,6 +8689,10 @@ impl State {
             "Write the release digest.".into(),
             "every 5m".into(),
         );
+        self.add_notice(Notice {
+            kind: "action_blocked".into(),
+            detail: "The write was refused.".into(),
+        });
         self.composer = TextEdit::new("Show me the session test results.");
         self.skills = Some(vec![
             SkillInfo {
@@ -9456,6 +9513,7 @@ mod tool_row_tests {
             file_written: written,
             delegated: None,
             origin: None,
+            notice: None,
         }
     }
 
@@ -9614,6 +9672,7 @@ mod delegation_tests {
             file_removed: None,
             file_written: None,
             origin: None,
+            notice: None,
             delegated: Some(DelegatedRun {
                 kind: "spawn".to_owned(),
                 label: "Review the diff".to_owned(),
@@ -9678,7 +9737,7 @@ mod delegation_tests {
 #[cfg(test)]
 mod runtime_tests {
     use super::*;
-    use crate::protocol::StoredMessage;
+    use crate::protocol::{StoredMessage, TranscriptNotice};
 
     const REMINDER: &str = "[Scheduled Task] Timer finished.\n\nTask 'nightly digest' (every 5m) has been triggered.\n\nScheduled instruction: Write the digest.\n\nWhen you reply, mention when this was set.\nThe model may answer [SILENT].";
 
@@ -9692,6 +9751,40 @@ mod runtime_tests {
     #[test]
     fn text_that_is_not_a_reminder_reads_as_nothing() {
         assert!(cron_reminder("just a question").is_none());
+    }
+
+    #[test]
+    fn a_runtime_note_is_not_the_model_s_answer() {
+        let mut state = State::default();
+        let message = StoredMessage {
+            role: "assistant".to_owned(),
+            text: Some("The model was cut off here.".to_owned()),
+            reasoning_content: None,
+            tool_calls: None,
+            tool_call_id: None,
+            name: None,
+            diff: None,
+            file_removed: None,
+            file_written: None,
+            delegated: None,
+            origin: None,
+            notice: Some(TranscriptNotice {
+                kind: "action_blocked".to_owned(),
+                detail: Some("The write was refused.".to_owned()),
+            }),
+        };
+        state.restore_messages(vec![message]);
+        assert_eq!(state.entries.len(), 1);
+        assert!(matches!(state.entries[0].role, Role::Notice));
+        assert_eq!(state.entries[0].text, notice_text("action_blocked"));
+        assert_eq!(
+            state.entries[0]
+                .notice
+                .as_ref()
+                .expect("the note is there")
+                .detail,
+            "The write was refused."
+        );
     }
 
     #[test]
@@ -9709,6 +9802,7 @@ mod runtime_tests {
             file_written: None,
             delegated: None,
             origin: Some("cron".to_owned()),
+            notice: None,
         };
         state.restore_messages(vec![message]);
         assert_eq!(state.entries.len(), 1);
