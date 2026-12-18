@@ -1959,23 +1959,98 @@ fn tool_text_card(body_text: &str) -> El {
 }
 
 fn deliverable_entry_card(entry: &crate::app::Entry) -> El {
-    let mut lines = entry.text.lines();
-    let headline = lines.next().unwrap_or("");
-    let rest: Vec<&str> = lines.collect();
-    let mut card = col()
-        .w_full()
-        .max_w(670.0)
-        .padding(10.0)
-        .gap(4.0)
-        .radius(8.0)
-        .fill(color(PANEL))
-        .border_sides([1.0; 4], color("#71542b"))
-        .child(label("Deliverables", 11.0, 600.0, GOLD))
-        .child(label(headline, 12.5, 600.0, TEXT).wrap_anywhere());
-    for line in rest {
-        card = card.child(label(line, 11.5, 450.0, MUTED).wrap_anywhere());
+    let Some(file) = entry.artifact.clone() else {
+        let mut lines = entry.text.lines();
+        let headline = lines.next().unwrap_or("");
+        let rest: Vec<&str> = lines.collect();
+        let mut card = col()
+            .w_full()
+            .max_w(670.0)
+            .padding(10.0)
+            .gap(4.0)
+            .radius(8.0)
+            .fill(color(PANEL))
+            .border_sides([1.0; 4], color("#71542b"))
+            .child(label("Deliverables", 11.0, 600.0, GOLD))
+            .child(label(headline, 12.5, 600.0, TEXT).wrap_anywhere());
+        for line in rest {
+            card = card.child(label(line, 11.5, 450.0, MUTED).wrap_anywhere());
+        }
+        return col().w_full().gap(6.0).pr(24.0).child(card);
+    };
+    let title = file
+        .title
+        .as_deref()
+        .filter(|title| !title.trim().is_empty())
+        .unwrap_or(file.name.as_str());
+    let extension = file_extension(&file.name);
+    let mut mark = col()
+        .size(32.0, 38.0)
+        .radius(6.0)
+        .fill(color(file_mark_tone(&extension)))
+        .center();
+    let letters: String = extension.chars().take(4).collect::<String>().to_uppercase();
+    if !letters.is_empty() {
+        mark = mark.child(label(letters.as_str(), 9.0, 700.0, "#f5efe4"));
     }
-    col().w_full().gap(6.0).pr(24.0).child(card)
+    let mut caption = col()
+        .w_full()
+        .gap(3.0)
+        .child(label(title, 12.5, 600.0, TEXT).wrap_anywhere());
+    if let Some(description) = file
+        .description
+        .as_deref()
+        .filter(|description| !description.trim().is_empty())
+    {
+        caption = caption.child(label(description, 11.5, 450.0, MUTED).wrap_anywhere());
+    }
+    let size = crate::app::file_size_label(file.size);
+    caption = caption.child(label(size.as_str(), 11.0, 450.0, MUTED));
+    let id = entry.id;
+    let tile = row()
+        .key(format!("artifact-{id}"))
+        .role("button")
+        .label(title)
+        .focusable(true)
+        .w_full()
+        .gap(11.0)
+        .center_y()
+        .hover_fill(color(WASH))
+        .child(mark)
+        .child(caption)
+        .on_press(move |s: &mut State, _tx: &mut rune::Tx| {
+            s.open_deliverable_file(&file);
+        });
+    col().w_full().gap(6.0).pr(24.0).child(
+        col()
+            .w_full()
+            .max_w(670.0)
+            .padding(10.0)
+            .radius(8.0)
+            .fill(color(PANEL))
+            .border_sides([1.0; 4], color("#71542b"))
+            .child(tile),
+    )
+}
+
+/// A file's extension, the letters its mark carries.
+fn file_extension(name: &str) -> String {
+    let extension = name.rsplit('.').next().unwrap_or_default();
+    if extension == name {
+        return String::new();
+    }
+    extension.to_lowercase()
+}
+
+/// The colour a file's mark wears: the one its type carries, the way the React
+/// transcript tells a deck from a sheet.
+fn file_mark_tone(extension: &str) -> &'static str {
+    match extension {
+        "ppt" | "pptx" | "key" | "pdf" => "#c93f3f",
+        "html" | "htm" | "doc" | "docx" => "#497ce0",
+        "xls" | "xlsx" | "csv" => "#23904e",
+        _ => "#677692",
+    }
 }
 
 /// A delegated run's result, re-entering the conversation: who sent it, what

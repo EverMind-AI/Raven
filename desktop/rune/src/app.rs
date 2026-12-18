@@ -757,7 +757,7 @@ pub fn split_attachments(text: &str) -> (String, Vec<String>) {
     (text.to_owned(), Vec::new())
 }
 
-fn file_size_label(size: u64) -> String {
+pub fn file_size_label(size: u64) -> String {
     if size >= 1_048_576 {
         format!("{:.1} MB", size as f64 / 1_048_576.0)
     } else if size >= 1024 {
@@ -2035,6 +2035,7 @@ pub struct Entry {
     pub text: String,
     pub tool: Option<ToolCall>,
     pub delivery: Option<Delivery>,
+    pub artifact: Option<Deliverable>,
 }
 
 /// A delegated run's result, as the transcript draws it: who sent it, what it
@@ -5756,20 +5757,29 @@ impl State {
         else {
             return;
         };
+        self.open_deliverable_file(&file);
+    }
+
+    /// Open a delivered file in the desk, the way the React transcript opens a
+    /// file from the tiles under a reply.
+    pub fn open_deliverable_file(&mut self, file: &Deliverable) {
         if file.missing {
             self.desk_status = Some("This deliverable is missing on disk.".into());
             return;
         }
-        self.mark_deliverable_seen(path);
+        self.desk_open = true;
+        self.refresh_desk();
+        self.mark_deliverable_seen(&file.path);
         if self
             .desk_panes
             .iter()
-            .any(|pane| pane.kind == DeskPaneKind::File && pane.path == path)
+            .any(|pane| pane.kind == DeskPaneKind::File && pane.path == file.path)
         {
             return;
         }
         let title = file
             .title
+            .clone()
             .filter(|title| !title.trim().is_empty())
             .unwrap_or_else(|| file.name.clone());
         let id = self.desk_next_id;
@@ -5778,7 +5788,7 @@ impl State {
             id,
             kind: DeskPaneKind::File,
             title,
-            path: path.to_owned(),
+            path: file.path.clone(),
             body: String::new(),
             loading: true,
             added: 0,
@@ -5790,7 +5800,7 @@ impl State {
         }) != 0
             && self.dispatch(Action::LoadDeskFile {
                 pane_id: id,
-                path: path.to_owned(),
+                path: file.path.clone(),
             });
         if !dispatched && let Some(pane) = self.desk_panes.iter_mut().find(|pane| pane.id == id) {
             pane.loading = false;
@@ -7216,22 +7226,7 @@ impl State {
                         {
                             self.desk_unseen_deliverables.push(file.path.clone());
                         }
-                        let size = file_size_label(file.size);
-                        let title = file
-                            .title
-                            .as_deref()
-                            .filter(|title| !title.is_empty())
-                            .unwrap_or(file.name.as_str());
-                        let detail = file
-                            .description
-                            .as_deref()
-                            .filter(|detail| !detail.is_empty())
-                            .map(|detail| format!("\n{detail}"))
-                            .unwrap_or_default();
-                        self.add(
-                            Role::Deliverable,
-                            format!("{title} ({size}){detail}\n{}", file.path),
-                        );
+                        self.add_artifact(file.clone());
                     } else if !self
                         .desk_seen_deliverables
                         .iter()
@@ -8029,6 +8024,34 @@ impl State {
             text,
             tool: None,
             delivery: None,
+            artifact: None,
+        });
+    }
+
+    /// Add a delivered file to the transcript, the way the React transcript
+    /// draws the files a turn produced.
+    fn add_artifact(&mut self, file: Deliverable) {
+        self.revision += 1;
+        let size = file_size_label(file.size);
+        let title = file
+            .title
+            .as_deref()
+            .filter(|title| !title.is_empty())
+            .unwrap_or(file.name.as_str());
+        let detail = file
+            .description
+            .as_deref()
+            .filter(|detail| !detail.is_empty())
+            .map(|detail| format!("\n{detail}"))
+            .unwrap_or_default();
+        let text = format!("{title} ({size}){detail}\n{}", file.path);
+        self.entries.push(Entry {
+            id: self.revision,
+            role: Role::Deliverable,
+            text,
+            tool: None,
+            delivery: None,
+            artifact: Some(file),
         });
     }
 
@@ -8043,6 +8066,7 @@ impl State {
             text,
             tool: None,
             delivery: Some(delivery),
+            artifact: None,
         });
     }
 
@@ -8150,6 +8174,7 @@ impl State {
             text,
             tool: Some(call),
             delivery: None,
+            artifact: None,
         });
     }
 
@@ -8507,6 +8532,17 @@ impl State {
             status: "ok".into(),
             body: "The release notes read well.".into(),
             truncated: false,
+        });
+        self.add_artifact(Deliverable {
+            path: "/tmp/demo/release-notes.md".into(),
+            name: "release-notes.md".into(),
+            title: Some("Release notes".into()),
+            description: Some("The notes this release carries.".into()),
+            size: 1284,
+            media_type: "text/markdown".into(),
+            download_path: "/files/release-notes.md".into(),
+            created_at: "2026-12-17T06:00:00Z".into(),
+            missing: false,
         });
         self.composer = TextEdit::new("Show me the session test results.");
         self.skills = Some(vec![
