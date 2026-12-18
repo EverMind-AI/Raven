@@ -742,6 +742,63 @@ fn import_row_close(key: &str, title: &str, action: impl Fn(&mut State) + 'stati
         .on_press(action)
 }
 
+/// The folder a conversation runs in, said once beside its title: the engine
+/// cannot move a conversation once it has started, so the folder cannot change
+/// any more, but which folder it is stays worth knowing. A conversation
+/// without one says so, rather than leaving the reader to guess whether the
+/// tag failed to draw.
+fn workdir_tag(state: &State) -> Option<El> {
+    let session = state.selected.as_ref()?;
+    let dir = session.workdir.as_deref().unwrap_or("").trim();
+    let (name, title) = if dir.is_empty() {
+        (
+            crate::i18n::tr("Default folder"),
+            crate::i18n::tr("Work in the default folder"),
+        )
+    } else {
+        (workdir_base(dir).to_owned(), dir.to_owned())
+    };
+    let spoken = crate::i18n::fill("Workspace: {label}", &[("label", &name)]);
+    Some(
+        row()
+            .key("workdir-tag")
+            .label(spoken.as_str())
+            .gap(6.0)
+            .center_y()
+            .px(8.0)
+            .h(24.0)
+            .radius(6.0)
+            .fill(color(PANEL))
+            .border_sides([1.0; 4], color(RULE))
+            .child(glyph(&icons::FOLDER, 12.0, MUTED))
+            .child(label(name.as_str(), 11.0, 600.0, MUTED))
+            .help(title),
+    )
+}
+
+/// The last segment of a path, on either separator: the folder's own name.
+fn workdir_base(path: &str) -> &str {
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() {
+        return path;
+    }
+    trimmed
+        .rsplit(['/', '\\'])
+        .find(|part| !part.is_empty())
+        .unwrap_or(path)
+}
+#[cfg(test)]
+mod workdir_tests {
+    use super::workdir_base;
+
+    #[test]
+    fn a_path_is_named_by_its_last_segment() {
+        assert_eq!(workdir_base("/Users/liv/work"), "work");
+        assert_eq!(workdir_base("/Users/liv/work/"), "work");
+        assert_eq!(workdir_base("C:\\Users\\liv\\work"), "work");
+        assert_eq!(workdir_base("/"), "/");
+    }
+}
 fn rail(state: &State) -> El {
     let (status, dot) = match state.connection {
         Connection::Connecting => ("Connecting to Raven", GOLD),
@@ -5361,6 +5418,11 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
         return settings_page(state);
     }
     let title = state.selected.as_ref().map_or("Sessions", Session::label);
+    let mut heading = row().gap(10.0).center_y();
+    heading = heading.child(label(title, 16.0, 620.0, TEXT).shrink().truncate());
+    if let Some(tag) = workdir_tag(state) {
+        heading = heading.child(tag);
+    }
     let mut header = row()
         .w_full()
         .h(63.0)
@@ -5368,7 +5430,7 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
         .center_y()
         .justify_between()
         .border_sides([0.0, 0.0, 1.0, 0.0], color(RULE))
-        .child(label(title, 16.0, 620.0, TEXT).shrink().truncate());
+        .child(heading);
     let desk_title = if state.desk_open {
         "Hide desk".to_owned()
     } else {
