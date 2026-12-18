@@ -12,12 +12,12 @@ use crate::protocol::{
     BrowserTab, BugReportDecision, BugReportItemResult, BugReportProbe, BugReportProblem,
     BugReportStatus, ChannelRow, ClarifyRequest, ConfirmRequest, CredentialRequest, CronJob,
     DagDoneFile, DagRunRow, DagRunSnapshot, DagStartedNode, Decision, Deliverable, EverosRoles,
-    ExtAgentRow, ExtSkill, ExtTool, FsEntry, ImportScan, ImportStatus, KnowledgeBase,
-    KnowledgeDocument, KnowledgeHit, KnowledgeStatus, McpServer, MemoryItem, MemoryStats,
-    ModelOptions, ProviderModels, SearchHit, Session, SessionModeOption, SessionOrigin,
-    SettingsUsage, SkillDetail, SkillInfo, StoredMessage, SubagentCall, SubagentContext,
-    TaskBoards, TaskNode, TaskRow, TrajectoryDetail, TrajectoryEntry, TrajectoryExportStatus,
-    TrajectoryState, TrajectoryTurn, TurnEvent, WireToolCall,
+    ExtAgentRow, ExtSkill, ExtTool, FsEntry, ImportCurrent, ImportPhase, ImportScan, ImportStatus,
+    KnowledgeBase, KnowledgeDocument, KnowledgeHit, KnowledgeStatus, McpServer, MemoryItem,
+    MemoryStats, ModelOptions, ProviderModels, SearchHit, Session, SessionModeOption,
+    SessionOrigin, SettingsUsage, SkillDetail, SkillInfo, StoredMessage, SubagentCall,
+    SubagentContext, TaskBoards, TaskNode, TaskRow, TrajectoryDetail, TrajectoryEntry,
+    TrajectoryExportStatus, TrajectoryState, TrajectoryTurn, TurnEvent, WireToolCall,
 };
 
 #[derive(Clone, Copy)]
@@ -1549,6 +1549,7 @@ pub enum Action {
         job_id: String,
     },
     LoadImport,
+    LoadImportStatus,
     RunImport {
         platforms: Vec<String>,
         tier: String,
@@ -1829,6 +1830,9 @@ pub enum Update {
         scan: ImportScan,
         status: ImportStatus,
     },
+    ImportStatus {
+        status: ImportStatus,
+    },
     Browser {
         state: BrowserState,
         tabs: Option<Vec<BrowserTab>>,
@@ -2044,6 +2048,28 @@ pub enum Role {
     Delivered,
     Notice,
     Fold,
+}
+
+/// What the rail's import row says about a run.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ImportRowKind {
+    /// A run asked for and not yet answered: the stretch with no counts.
+    Scan,
+    Run,
+    /// A run in its post-import phases, past the counts.
+    Wrap,
+    Paused,
+    Done,
+}
+
+/// The row the rail draws above its foot while an import runs.
+pub struct ImportRow {
+    pub kind: ImportRowKind,
+    pub pct: u8,
+    pub failed: u64,
+    pub phase: Option<ImportPhase>,
+    pub source: Option<ImportCurrent>,
+    pub clickable: bool,
 }
 
 pub struct Entry {
@@ -2411,6 +2437,15 @@ pub struct State {
     pub import_tier: String,
     pub import_notice: Option<String>,
     pub import_busy: bool,
+    /// The run this client watched to its end, the one the reader dismissed,
+    /// and whether a run is on: the row the rail draws is drawn from these.
+    pub import_followed: String,
+    pub import_dismissed: String,
+    pub import_watching: bool,
+    pub import_poll_at: f64,
+    /// A run asked for and not yet answered: the stretch with no counts, and
+    /// the only one the row says "looking" about.
+    pub import_starting: bool,
     pub import_stopping: bool,
     pub channels: Option<Vec<ChannelRow>>,
     pub channels_gateway: bool,
@@ -2727,6 +2762,11 @@ impl Default for State {
             import_tier: "memory_files".into(),
             import_notice: None,
             import_busy: false,
+            import_followed: String::new(),
+            import_dismissed: String::new(),
+            import_watching: false,
+            import_poll_at: 0.0,
+            import_starting: false,
             import_stopping: false,
             channels: None,
             channels_gateway: false,
@@ -4430,6 +4470,7 @@ impl State {
             return;
         }
         self.import_notice = Some("Starting import...".into());
+        self.import_starting = true;
         self.import_busy = self.dispatch(Action::RunImport {
             platforms: self.import_selected.clone(),
             tier: self.import_tier.clone(),
@@ -4442,6 +4483,193 @@ impl State {
         }
         self.import_notice = Some("Stopping import...".into());
         self.import_stopping = self.dispatch(Action::StopImport);
+    }
+
+    /// Take in what the gateway says about the import: a run that was on and
+    /// is not any more is a run this client watched through.
+    fn take_import_status(&mut self, status: ImportStatus) {
+        let signature = Self::import_signature(&status);
+        let was_watching = self.import_watching;
+        self.import_watching = status.running;
+        if was_watching && !status.running {
+            self.import_followed = signature;
+        }
+        self.import_status = Some(status);
+    }
+
+    /// One run's identity: its request and its counts.
+    pub fn import_signature(status: &ImportStatus) -> String {
+        format!(
+            "{}|{}|{}|{}|{}|{}",
+            status.tier.clone().unwrap_or_default(),
+            status.platforms.join(","),
+            status.total,
+            status.submitted,
+            status.failed,
+            status
+                .phases
+                .as_ref()
+                .map(|phases| phases.status.clone())
+                .unwrap_or_default()
+        )
+    }
+
+    /// Whether the run on file can be asked for again: only when it says
+    /// exactly what was asked for.
+    pub fn import_resumable(status: &ImportStatus) -> bool {
+        status.tier.is_some() && !status.platforms.is_empty()
+    }
+
+    /// The row the rail draws above its foot, if there is one to draw: a run
+    /// that is on, one that stopped short, or one that finished with
+    /// failures. A settled run nobody here asked for is history, and history
+    /// does not greet the next reader as news.
+    pub fn import_row(&self) -> Option<ImportRow> {
+        let running = self
+            .import_status
+            .as_ref()
+            .is_some_and(|status| status.running);
+        if self.import_starting && !running {
+            return Some(ImportRow {
+                kind: ImportRowKind::Scan,
+                pct: 32,
+                failed: 0,
+                phase: None,
+                source: None,
+                clickable: false,
+            });
+        }
+        let status = self.import_status.as_ref()?;
+        let total = status.total;
+        let settled = status.submitted + status.failed;
+        let within = match status.current.as_ref() {
+            Some(current) if status.running && current.total > 0 => {
+                (current.sent as f64 / current.total as f64).min(1.0)
+            }
+            _ => 0.0,
+        };
+        let pct = if total > 0 {
+            let ceiling = if settled < total { 99.0 } else { 100.0 };
+            (((settled as f64 + within) / total as f64) * 100.0)
+                .round()
+                .min(ceiling) as u8
+        } else {
+            0
+        };
+        if status.running {
+            let phase = status.phase.clone();
+            let wrapped = phase.is_some();
+            let pct = match phase.as_ref() {
+                Some(phase) if phase.total > 0 => {
+                    (((phase.current as f64 / phase.total as f64) * 100.0).round()).min(100.0) as u8
+                }
+                _ => pct,
+            };
+            return Some(ImportRow {
+                kind: if wrapped {
+                    ImportRowKind::Wrap
+                } else {
+                    ImportRowKind::Run
+                },
+                pct,
+                failed: status.failed,
+                phase,
+                source: if wrapped {
+                    None
+                } else {
+                    status.current.clone()
+                },
+                clickable: false,
+            });
+        }
+        if total == 0 && status.phases.is_none() {
+            return None;
+        }
+        let resumable = Self::import_resumable(status);
+        if settled < total {
+            return self.import_row_settled(ImportRowKind::Paused, pct, status, resumable);
+        }
+        let unfinished = match status.phases.as_ref() {
+            None => resumable,
+            Some(phases) => phases.status == "pending" || phases.status == "cancelled",
+        };
+        if unfinished {
+            return self.import_row_settled(ImportRowKind::Paused, 100, status, resumable);
+        }
+        let failed = status.failed
+            + match status.phases.as_ref() {
+                Some(phases) if phases.status == "failed" => phases.errors.len() as u64,
+                _ => 0,
+            };
+        let retry = failed > 0 && resumable;
+        if self.import_dismissed == Self::import_signature(status) {
+            return None;
+        }
+        if !retry && self.import_followed != Self::import_signature(status) {
+            return None;
+        }
+        Some(ImportRow {
+            kind: ImportRowKind::Done,
+            pct: 100,
+            failed,
+            phase: None,
+            source: None,
+            clickable: retry,
+        })
+    }
+
+    /// A run that is not running: the row stays only while something can be
+    /// done about it, or while this client watched it through.
+    fn import_row_settled(
+        &self,
+        kind: ImportRowKind,
+        pct: u8,
+        status: &ImportStatus,
+        resumable: bool,
+    ) -> Option<ImportRow> {
+        if !resumable && self.import_followed != Self::import_signature(status) {
+            return None;
+        }
+        Some(ImportRow {
+            kind,
+            pct,
+            failed: status.failed,
+            phase: None,
+            source: None,
+            clickable: resumable,
+        })
+    }
+
+    /// Ask for the run on file again: the importer skips what already landed
+    /// and retries what failed, so this is both a resume and a retry.
+    pub fn resume_import(&mut self) {
+        let Some(status) = self.import_status.as_ref() else {
+            return;
+        };
+        if status.running || !Self::import_resumable(status) {
+            return;
+        }
+        let platforms = status.platforms.clone();
+        let tier = status.tier.clone().unwrap_or_default();
+        self.import_notice = Some("Starting import...".into());
+        self.import_starting = true;
+        self.import_busy = self.dispatch(Action::RunImport { platforms, tier });
+    }
+
+    /// Let the finished row go.
+    pub fn dismiss_import(&mut self) {
+        if let Some(status) = self.import_status.as_ref() {
+            self.import_dismissed = Self::import_signature(status);
+        }
+    }
+
+    /// Ask the gateway about the import while a run is on.
+    pub fn poll_import(&mut self, seconds: f64) -> bool {
+        if !self.import_watching || self.import_busy || seconds < self.import_poll_at {
+            return false;
+        }
+        self.import_poll_at = seconds + 3.0;
+        self.dispatch(Action::LoadImportStatus)
     }
 
     pub fn show_about(&mut self) {
@@ -7166,6 +7394,9 @@ impl State {
                     self.history_requested = true;
                     self.dispatch(Action::LoadHistory);
                 }
+                // A run the gateway started on its own, or one a CLI left
+                // running, is the rail's to report: the boot reads it once.
+                let _ = self.dispatch(Action::LoadImportStatus);
                 let _ = self.dispatch(Action::LoadGeneral);
             }
             Update::Offline(message) => {
@@ -7188,6 +7419,7 @@ impl State {
                 self.trajectory_export_busy = false;
                 self.import_busy = false;
                 self.import_stopping = false;
+                self.import_starting = false;
                 self.channels_busy = false;
                 self.version_busy = false;
                 self.about_busy = false;
@@ -7652,8 +7884,11 @@ impl State {
                         .collect();
                 }
                 self.import_scan = Some(scan);
-                self.import_status = Some(status);
+                self.take_import_status(status);
                 self.import_busy = false;
+            }
+            Update::ImportStatus { status } => {
+                self.take_import_status(status);
             }
             Update::ImportRun {
                 started,
@@ -7665,7 +7900,14 @@ impl State {
                 } else {
                     format!("Import did not start: {detail}")
                 });
+                self.import_starting = false;
                 self.import_busy = false;
+                if started {
+                    // A run that started is the run this client follows, and
+                    // its counts are one read away.
+                    self.import_watching = true;
+                    let _ = self.dispatch(Action::LoadImportStatus);
+                }
             }
             Update::Channels {
                 rows,
@@ -11294,5 +11536,151 @@ mod parity_tests {
         assert!(state.ctx_menu_point.is_none());
         state.close_ctx_menu();
         assert!(state.ctx_menu.is_none());
+    }
+}
+
+#[cfg(test)]
+mod import_row_tests {
+    use super::*;
+
+    /// The gateway's own answer, read the way the client reads it.
+    fn status(value: Value) -> ImportStatus {
+        serde_json::from_value(value).expect("the gateway's status parses")
+    }
+
+    fn finished(total: u64, submitted: u64, failed: u64) -> ImportStatus {
+        status(json!({
+            "running": false,
+            "total": total,
+            "submitted": submitted,
+            "failed": failed,
+            "tier": "memory_files",
+            "platforms": ["hermes"],
+            "phases": {"status": "done", "errors": []}
+        }))
+    }
+
+    #[test]
+    fn a_run_in_flight_names_the_source_it_is_on() {
+        let mut state = State::default();
+        state.import_status = Some(status(json!({
+            "running": true,
+            "total": 10,
+            "submitted": 4,
+            "failed": 0,
+            "current": {"platform": "hermes", "sent": 3, "total": 6}
+        })));
+        let row = state.import_row().expect("a run in flight has a row");
+        assert_eq!(row.kind, ImportRowKind::Run);
+        assert_eq!(row.pct, 45);
+        assert!(row.source.is_some());
+        assert!(!row.clickable);
+    }
+
+    #[test]
+    fn a_phase_in_flight_counts_the_phase_and_hides_the_source() {
+        let mut state = State::default();
+        state.import_status = Some(status(json!({
+            "running": true,
+            "total": 10,
+            "submitted": 10,
+            "failed": 0,
+            "phase": {"kind": "skills", "current": 3, "total": 6},
+            "current": {"platform": "hermes", "sent": 3, "total": 6}
+        })));
+        let row = state.import_row().expect("the phases have a row");
+        assert_eq!(row.kind, ImportRowKind::Wrap);
+        assert_eq!(row.pct, 50);
+        assert!(row.source.is_none());
+    }
+
+    #[test]
+    fn a_run_asked_for_and_not_answered_says_it_is_looking() {
+        let mut state = State::default();
+        state.import_starting = true;
+        let row = state
+            .import_row()
+            .expect("the stretch with no counts has a row");
+        assert_eq!(row.kind, ImportRowKind::Scan);
+        assert!(!row.clickable);
+    }
+
+    #[test]
+    fn a_run_that_stopped_short_can_be_asked_for_again() {
+        let mut state = State::default();
+        state.import_status = Some(status(json!({
+            "running": false,
+            "total": 10,
+            "submitted": 4,
+            "failed": 0,
+            "tier": "memory_files",
+            "platforms": ["hermes"]
+        })));
+        let row = state.import_row().expect("the work outstanding has a row");
+        assert_eq!(row.kind, ImportRowKind::Paused);
+        assert_eq!(row.pct, 40);
+        assert!(row.clickable);
+    }
+
+    #[test]
+    fn a_settled_run_nobody_here_asked_for_draws_no_row() {
+        let mut state = State::default();
+        state.import_status = Some(finished(10, 10, 0));
+        assert!(state.import_row().is_none());
+    }
+
+    #[test]
+    fn a_run_this_client_followed_keeps_its_row_until_it_is_dismissed() {
+        let mut state = State::default();
+        let run = finished(10, 10, 0);
+        let signature = State::import_signature(&run);
+        state.import_status = Some(run);
+        state.import_followed = signature.clone();
+        let row = state
+            .import_row()
+            .expect("the run this client followed has a row");
+        assert_eq!(row.kind, ImportRowKind::Done);
+        assert!(!row.clickable);
+        state.import_dismissed = signature;
+        assert!(state.import_row().is_none());
+    }
+
+    #[test]
+    fn a_finished_run_with_failures_can_be_asked_for_again() {
+        let mut state = State::default();
+        state.import_status = Some(finished(10, 8, 2));
+        let row = state.import_row().expect("the failures still have a row");
+        assert_eq!(row.kind, ImportRowKind::Done);
+        assert_eq!(row.failed, 2);
+        assert!(row.clickable);
+    }
+
+    #[test]
+    fn a_failed_phase_counts_its_errors_and_the_rest_does_not() {
+        let mut state = State::default();
+        state.import_status = Some(status(json!({
+            "running": false,
+            "total": 10,
+            "submitted": 10,
+            "failed": 0,
+            "tier": "memory_files",
+            "platforms": ["hermes"],
+            "phases": {"status": "failed", "errors": ["one", "two"]}
+        })));
+        let row = state.import_row().expect("the failed phases have a row");
+        assert_eq!(row.failed, 2);
+        assert!(row.clickable);
+
+        let mut state = State::default();
+        state.import_status = Some(status(json!({
+            "running": false,
+            "total": 10,
+            "submitted": 10,
+            "failed": 0,
+            "tier": "memory_files",
+            "platforms": ["hermes"],
+            "phases": {"status": "done", "errors": ["one"]}
+        })));
+        assert!(state.import_row().is_none());
     }
 }

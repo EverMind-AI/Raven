@@ -11,11 +11,11 @@ use rune_kit::{Kit, Markdown};
 
 use crate::app::{
     ASK_CLIP_LINES, Action, Connection, DATE_GAP_MINUTES, DeskChange, DeskPane, DeskPaneKind,
-    Entry, Role, RoleValue, SettingsTab, SkillsTab, State, SubagentOrb, Theme, ask_is_clipped,
-    chat_context_pin, chat_effort, chat_iter_cap, role_clearable, role_everos_missing,
-    role_everos_section, role_follows_chat, role_kind, role_locked, role_media_kind, role_name,
-    role_offered_models, role_optional, role_provider_name, role_providers, role_use, role_value,
-    role_visible, split_attachments,
+    Entry, ImportRowKind, Role, RoleValue, SettingsTab, SkillsTab, State, SubagentOrb, Theme,
+    ask_is_clipped, chat_context_pin, chat_effort, chat_iter_cap, role_clearable,
+    role_everos_missing, role_everos_section, role_follows_chat, role_kind, role_locked,
+    role_media_kind, role_name, role_offered_models, role_optional, role_provider_name,
+    role_providers, role_use, role_value, role_visible, split_attachments,
 };
 use crate::clock::Moment;
 use crate::icons;
@@ -620,6 +620,128 @@ fn hit_row(state: &State, hit: &SearchHit) -> Option<El> {
     )
 }
 
+/// The rail's import row: one line saying what the import is doing, the
+/// count on the right, a thin bar under it. The line is a status, not a
+/// report: which agent, how many items, which one failed is said elsewhere.
+fn import_row(state: &State) -> Option<El> {
+    let entry = state.import_row()?;
+    let running = matches!(entry.kind, ImportRowKind::Run | ImportRowKind::Wrap);
+    let name = match entry.kind {
+        ImportRowKind::Scan => crate::i18n::tr("Looking for data to sync"),
+        ImportRowKind::Run => crate::i18n::tr("Syncing data"),
+        ImportRowKind::Paused => crate::i18n::tr("Sync paused"),
+        ImportRowKind::Done => crate::i18n::tr("Memory import finished"),
+        ImportRowKind::Wrap => match entry.phase.as_ref().map(|phase| phase.kind.as_str()) {
+            Some("profile") => crate::i18n::tr("Building your profile"),
+            Some("skills") => crate::i18n::tr("Installing skills"),
+            _ => crate::i18n::tr("Syncing data"),
+        },
+    };
+    let count = match entry.kind {
+        ImportRowKind::Scan => String::new(),
+        ImportRowKind::Wrap => match entry.phase.as_ref() {
+            Some(phase) => format!("{}/{}", phase.current, phase.total),
+            None => format!("{}%", entry.pct),
+        },
+        ImportRowKind::Done => {
+            if entry.failed > 0 {
+                let failed = entry.failed.to_string();
+                crate::i18n::fill("{n} did not make it", &[("n", &failed)])
+            } else {
+                String::new()
+            }
+        }
+        _ => match entry.source.as_ref() {
+            Some(source) => format!("{}% · {}/{}", entry.pct, source.sent, source.total),
+            None => format!("{}%", entry.pct),
+        },
+    };
+    let action = match entry.kind {
+        ImportRowKind::Paused => crate::i18n::tr("Resume import"),
+        _ => crate::i18n::tr("Retry what failed"),
+    };
+    let ink = if entry.failed > 0 { ERROR } else { TEXT };
+    // A row that can be acted on is named by the action, the way a button is;
+    // a row that cannot is named by what it says.
+    let spoken = if entry.clickable {
+        action.clone()
+    } else if count.is_empty() {
+        name.clone()
+    } else {
+        format!("{} {}", name, count)
+    };
+    let mut main = row()
+        .key("import-row-main")
+        .role("button")
+        .label(spoken.as_str())
+        .focusable(entry.clickable)
+        .disabled(!entry.clickable)
+        .grow(1.0)
+        .gap(7.0)
+        .h(20.0)
+        .radius(5.0)
+        .hover_fill(color(WASH))
+        .child(el().size(6.0, 6.0).radius(3.0).fill(color(GOLD)))
+        .child(label(name.as_str(), 11.5, 600.0, ink));
+    if !count.is_empty() {
+        main = main.child(label(count.as_str(), 11.0, 500.0, MUTED));
+    }
+    let main = if entry.clickable {
+        main.on_press(State::resume_import).help(action)
+    } else {
+        main
+    };
+    let mut line = row().w_full().gap(6.0).center_y().child(main);
+    if running {
+        line = line.child(import_row_close(
+            "import-row-stop",
+            "Stop sync",
+            State::stop_import,
+        ));
+    } else if entry.kind == ImportRowKind::Done {
+        line = line.child(import_row_close(
+            "import-row-dismiss",
+            "Dismiss",
+            State::dismiss_import,
+        ));
+    }
+    let frac = (entry.pct as f32 / 100.0).clamp(0.0, 1.0);
+    Some(
+        col()
+            .key("import-row")
+            .role("status")
+            .w_full()
+            .gap(5.0)
+            .child(line)
+            .child(
+                col()
+                    .w_full()
+                    .h(3.0)
+                    .radius(2.0)
+                    .fill(color(RULE))
+                    .child(el().w_frac(frac).h_full().fill(color(GOLD))),
+            ),
+    )
+}
+
+/// The row's close mark: it stops a running import, or lets a finished one
+/// go.
+fn import_row_close(key: &str, title: &str, action: impl Fn(&mut State) + 'static) -> El {
+    let title = crate::i18n::localize(title.to_owned());
+    let title = title.as_str();
+    row()
+        .key(key)
+        .role("button")
+        .label(title)
+        .focusable(true)
+        .size(18.0, 18.0)
+        .center()
+        .radius(5.0)
+        .hover_fill(color(WASH))
+        .child(glyph(&icons::CLOSE, 11.0, MUTED))
+        .on_press(action)
+}
+
 fn rail(state: &State) -> El {
     let (status, dot) = match state.connection {
         Connection::Connecting => ("Connecting to Raven", GOLD),
@@ -787,7 +909,7 @@ fn rail(state: &State) -> El {
         );
     }
 
-    col()
+    let mut rail = col()
         .key("session-rail")
         .role("navigation")
         .label(crate::i18n::localize("Sessions".into()))
@@ -927,8 +1049,13 @@ fn rail(state: &State) -> El {
                     )
                     .grow(1.0),
                 ),
-        )
-        .child(rail_nav_button("settings", &icons::GEAR, "Settings", State::open_settings).w_full())
+        );
+    // The import outlives the page that started it, so the rail keeps it:
+    // a run in flight, and a run that stopped short of its own request.
+    if let Some(import) = import_row(state) {
+        rail = rail.child(import);
+    }
+    rail.child(rail_nav_button("settings", &icons::GEAR, "Settings", State::open_settings).w_full())
         .child(
             row()
                 .h(25.0)

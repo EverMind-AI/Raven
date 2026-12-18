@@ -717,6 +717,47 @@ pub struct ImportStatus {
     pub failed: u64,
     #[serde(default)]
     pub by_platform: std::collections::BTreeMap<String, ImportPlatformProgress>,
+    #[serde(default)]
+    pub phase: Option<ImportPhase>,
+    #[serde(default)]
+    pub current: Option<ImportCurrent>,
+    #[serde(default)]
+    pub phases: Option<ImportPhases>,
+    #[serde(default)]
+    pub tier: Option<String>,
+    #[serde(default)]
+    pub platforms: Vec<String>,
+}
+
+/// The phase a run is in while it writes what came back.
+#[derive(Clone, Default, Deserialize)]
+pub struct ImportPhase {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub current: u64,
+    #[serde(default)]
+    pub total: u64,
+}
+
+/// The source a pass is on, and how far into it the pass has come.
+#[derive(Clone, Default, Deserialize)]
+pub struct ImportCurrent {
+    #[serde(default)]
+    pub platform: String,
+    #[serde(default)]
+    pub sent: u64,
+    #[serde(default)]
+    pub total: u64,
+}
+
+/// The verdict on the phases behind a run.
+#[derive(Clone, Default, Deserialize)]
+pub struct ImportPhases {
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub errors: Vec<String>,
 }
 
 #[derive(Deserialize)]
