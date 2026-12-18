@@ -10,11 +10,12 @@ use rune::{
 use rune_kit::{Kit, Markdown};
 
 use crate::app::{
-    Action, Connection, DeskChange, DeskPane, DeskPaneKind, Entry, Role, RoleValue, SettingsTab,
-    SkillsTab, State, SubagentOrb, Theme, chat_context_pin, chat_effort, chat_iter_cap,
-    role_clearable, role_everos_missing, role_everos_section, role_follows_chat, role_kind,
-    role_locked, role_media_kind, role_name, role_offered_models, role_optional,
-    role_provider_name, role_providers, role_use, role_value, role_visible, split_attachments,
+    ASK_CLIP_LINES, Action, Connection, DeskChange, DeskPane, DeskPaneKind, Entry, Role, RoleValue,
+    SettingsTab, SkillsTab, State, SubagentOrb, Theme, ask_is_clipped, chat_context_pin,
+    chat_effort, chat_iter_cap, role_clearable, role_everos_missing, role_everos_section,
+    role_follows_chat, role_kind, role_locked, role_media_kind, role_name, role_offered_models,
+    role_optional, role_provider_name, role_providers, role_use, role_value, role_visible,
+    split_attachments,
 };
 use crate::icons;
 use crate::protocol::{
@@ -938,18 +939,40 @@ fn rail(state: &State) -> El {
 }
 
 fn message(state: &State, position: usize) -> El {
-    let entry = &state.entries[position];
-    let live = state.live == Some(position);
+    entry_card(
+        state,
+        &state.entries[position],
+        state.live == Some(position),
+    )
+}
+
+/// One row of the transcript. A row inside a fold is drawn by the same code
+/// as a row on its own.
+fn entry_card(state: &State, entry: &Entry, live: bool) -> El {
     let copied = state.copied == Some(entry.id);
     let session = state.selected.as_ref().map(|entry| entry.id.clone());
     let open = state.delivery_open.contains(&entry.id);
+    let clip = state.ask_clip_open.contains(&entry.id);
+    let folded = entry
+        .fold
+        .as_ref()
+        .map(|fold| (fold.open, fold.steps.len()))
+        .unwrap_or((false, 0));
     rune::memo(
         format!(
             "entry-{}-{}",
             entry.id,
             session.as_deref().unwrap_or_default()
         ),
-        (entry.text.len(), live, copied, session.as_deref(), open),
+        (
+            entry.text.len(),
+            live,
+            copied,
+            session.as_deref(),
+            open,
+            clip,
+            folded,
+        ),
         || {
             if entry.role == Role::User {
                 let mut column = col().w_full().items_end().gap(7.0);
@@ -958,16 +981,20 @@ fn message(state: &State, position: usize) -> El {
                     None => column = column.child(label("You", 12.0, 600.0, MUTED)),
                 }
                 if !entry.text.trim().is_empty() {
-                    column = column.child(
-                        col()
-                            .max_w(548.0)
-                            .ml(48.0)
-                            .padding(13.0)
-                            .radius(11.0)
-                            .fill(color(PANEL))
-                            .border_sides([1.0; 4], color(RULE))
-                            .child(user_content(&entry.text)),
-                    );
+                    let body = split_attachments(&entry.text).0;
+                    let clipped = ask_is_clipped(body.trim());
+                    let bubble = col()
+                        .max_w(548.0)
+                        .ml(48.0)
+                        .padding(13.0)
+                        .radius(11.0)
+                        .fill(color(PANEL))
+                        .border_sides([1.0; 4], color(RULE))
+                        .child(user_content(&entry.text, clipped && !clip));
+                    column = column.child(bubble);
+                    if clipped {
+                        column = column.child(ask_clip_button(entry.id, clip));
+                    }
                 }
                 column
             } else if entry.role == Role::Thinking {
@@ -980,6 +1007,8 @@ fn message(state: &State, position: usize) -> El {
                 delivered_entry_card(entry, open)
             } else if entry.role == Role::Notice {
                 notice_entry_card(entry)
+            } else if entry.role == Role::Fold {
+                fold_entry_card(state, entry)
             } else {
                 let mut kit = Kit::neutral(!light_mode());
                 kit.c.text_base = color(TEXT);
@@ -1004,6 +1033,42 @@ fn message(state: &State, position: usize) -> El {
             }
         },
     )
+}
+
+/// The row a turn's work folds behind: what the turn did, and the trail
+/// it left behind.
+fn fold_entry_card(state: &State, entry: &Entry) -> El {
+    let Some(fold) = entry.fold.as_ref() else {
+        return col();
+    };
+    let open = fold.open;
+    let id = entry.id;
+    let head = row()
+        .key(format!("fold-{id}"))
+        .role("button")
+        .label(crate::i18n::localize(
+            "Show the work behind this answer".into(),
+        ))
+        .focusable(true)
+        .h(22.0)
+        .px(7.0)
+        .gap(6.0)
+        .radius(6.0)
+        .hover_fill(color(WASH))
+        .child(glyph(&icons::CHEVRON_DOWN, 12.0, MUTED))
+        .child(label("Done", 12.0, 550.0, MUTED))
+        .on_press(move |s: &mut State, _tx: &mut rune::Tx| {
+            s.toggle_fold(id);
+        });
+    let mut card = col().w_full().gap(8.0).child(head);
+    if open {
+        let mut body = col().w_full().gap(9.0).pl(16.0);
+        for step in &fold.steps {
+            body = body.child(entry_card(state, step, false));
+        }
+        card = card.child(body);
+    }
+    card
 }
 
 /// The line under a reply: the buttons that copy it and branch the
@@ -1394,17 +1459,19 @@ fn credential_card(state: &State, request: &CredentialRequest) -> El {
     card
 }
 
-fn user_content(value: &str) -> El {
+fn user_content(value: &str, folded: bool) -> El {
     let (body, attachments) = split_attachments(value);
     let mut content = col().w_full().gap(6.0);
     if !body.trim().is_empty() {
-        content = content.child(
-            text(body.trim().to_owned())
-                .font(TextStyle::new(14.0, 450.0).lh(20.0))
-                .color(color(TEXT))
-                .wrap_anywhere()
-                .selectable(true),
-        );
+        let mut body_text = text(body.trim().to_owned())
+            .font(TextStyle::new(14.0, 450.0).lh(20.0))
+            .color(color(TEXT))
+            .wrap_anywhere()
+            .selectable(true);
+        if folded {
+            body_text = body_text.max_lines(ASK_CLIP_LINES);
+        }
+        content = content.child(body_text);
     }
     for path in attachments {
         let name = path
@@ -1433,6 +1500,30 @@ fn user_content(value: &str) -> El {
         );
     }
     content
+}
+
+/// The button under a long question: it opens the rest of it, or folds it
+/// back to what the transcript shows at once.
+fn ask_clip_button(id: u64, open: bool) -> El {
+    let text = if open {
+        "Collapse"
+    } else {
+        "Show full message"
+    };
+    row()
+        .key(format!("ask-clip-{id}"))
+        .role("button")
+        .label(text)
+        .focusable(true)
+        .h(22.0)
+        .px(7.0)
+        .gap(5.0)
+        .radius(6.0)
+        .hover_fill(color(WASH))
+        .child(label(text, 12.0, 550.0, MUTED))
+        .on_press(move |s: &mut State, _tx: &mut rune::Tx| {
+            s.toggle_ask_clip(id);
+        })
 }
 
 fn composer_slash_rows(text: &str) -> Vec<(&'static str, &'static str)> {

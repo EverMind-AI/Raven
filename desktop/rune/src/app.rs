@@ -675,6 +675,16 @@ fn agent_context_body(context: &SubagentContext) -> String {
     lines.join("\n")
 }
 
+/// How long a reader's own question may run before the transcript folds it
+/// shut: the same two limits the web transcript keeps.
+pub const ASK_CLIP_CHARS: usize = 640;
+pub const ASK_CLIP_LINES: usize = 12;
+
+/// Whether a question runs past what the transcript shows at once.
+pub fn ask_is_clipped(body: &str) -> bool {
+    body.chars().count() > ASK_CLIP_CHARS || body.split('\n').count() > ASK_CLIP_LINES
+}
+
 pub const ATTACHMENT_NOTE: &str = "[attachments, saved in the workspace]";
 
 pub fn split_attachments(text: &str) -> (String, Vec<String>) {
@@ -2028,6 +2038,7 @@ pub enum Role {
     Deliverable,
     Delivered,
     Notice,
+    Fold,
 }
 
 pub struct Entry {
@@ -2039,6 +2050,43 @@ pub struct Entry {
     pub artifact: Option<Deliverable>,
     pub runtime: Option<RuntimeTurn>,
     pub notice: Option<Notice>,
+    pub fold: Option<Fold>,
+    /// A bubble the reader typed into a turn already under way: it opens no
+    /// turn of its own.
+    pub mid_turn: bool,
+}
+
+/// The work behind one answer: the rows a turn left behind, folded shut
+/// behind a single row so that the answer stays on screen.
+pub struct Fold {
+    pub steps: Vec<Entry>,
+    pub open: bool,
+    /// Whether the runtime still owns the fold's state, or the reader does.
+    pub auto: bool,
+}
+
+impl Entry {
+    /// Whether this row opens a turn of its own: a question the reader
+    /// typed, or a delivery that re-entered the conversation.
+    fn opens_turn(&self) -> bool {
+        match self.role {
+            Role::User => !self.mid_turn,
+            Role::Delivered => true,
+            _ => false,
+        }
+    }
+
+    /// Whether this row is work: the trail a turn left behind.
+    fn is_work(&self) -> bool {
+        matches!(self.role, Role::Thinking | Role::Tool)
+    }
+
+    /// Whether this row handed the work to a subagent.
+    fn spawns(&self) -> bool {
+        self.tool
+            .as_ref()
+            .is_some_and(|call| call.name == "spawn" || call.name == "run_subagent_dag")
+    }
 }
 
 /// A note the runtime wrote in place of the model's answer.
@@ -2312,6 +2360,9 @@ pub struct State {
     pub branch_notice: Option<String>,
     pub branch_notice_at: Option<f64>,
     pub delivery_open: BTreeSet<u64>,
+    pub ask_clip_open: BTreeSet<u64>,
+    /// Where the turn under way began: the rows after it are its work.
+    pub turn_start: Option<usize>,
     pub rail_menu: Option<String>,
     pub rail_delete: Option<String>,
     pub rail_edit: Option<String>,
@@ -2621,6 +2672,8 @@ impl Default for State {
             branch_notice: None,
             branch_notice_at: None,
             delivery_open: BTreeSet::new(),
+            ask_clip_open: BTreeSet::new(),
+            turn_start: None,
             rail_menu: None,
             rail_delete: None,
             rail_edit: None,
@@ -3754,6 +3807,115 @@ impl State {
     pub fn toggle_delivery(&mut self, id: u64) {
         if !self.delivery_open.remove(&id) {
             self.delivery_open.insert(id);
+        }
+    }
+
+    /// Open a long question in full, or fold it back to what the transcript
+    /// shows at once.
+    pub fn toggle_ask_clip(&mut self, id: u64) {
+        if !self.ask_clip_open.remove(&id) {
+            self.ask_clip_open.insert(id);
+        }
+    }
+
+    /// Open the work behind an answer, or fold it shut again.
+    pub fn toggle_fold(&mut self, id: u64) {
+        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id)
+            && let Some(fold) = entry.fold.as_mut()
+        {
+            fold.open = !fold.open;
+            fold.auto = false;
+        }
+        self.revision += 1;
+    }
+
+    /// Fold the work of the turn under way behind one row: the trail a turn
+    /// left behind folds away once its answer lands, and one click brings it
+    /// back.
+    fn fold_turn(&mut self) {
+        let start = self.turn_start.unwrap_or_else(|| {
+            self.entries
+                .iter()
+                .rposition(|entry| entry.opens_turn())
+                .map(|at| at + 1)
+                .unwrap_or(0)
+        });
+        self.fold_range(start, self.entries.len());
+    }
+
+    /// Fold the work in one stretch of the transcript behind a single row.
+    fn fold_range(&mut self, start: usize, end: usize) {
+        let end = end.min(self.entries.len());
+        if start >= end {
+            return;
+        }
+        let steps: Vec<usize> = (start..end)
+            .filter(|&at| self.entries[at].is_work())
+            .collect();
+        if steps.is_empty() {
+            return;
+        }
+        let first = steps[0];
+        let existing = (start..first)
+            .rev()
+            .find(|&at| self.entries[at].role == Role::Fold);
+        let mut folded: Vec<Entry> = Vec::with_capacity(steps.len());
+        for &at in steps.iter().rev() {
+            folded.insert(0, self.entries.remove(at));
+        }
+        if let Some(at) = existing
+            && let Some(fold) = self
+                .entries
+                .get_mut(at)
+                .and_then(|entry| entry.fold.as_mut())
+        {
+            let mut steps = std::mem::take(&mut fold.steps);
+            steps.append(&mut folded);
+            fold.steps = steps;
+            if fold.auto {
+                fold.open = fold.steps.iter().any(|step| step.spawns());
+            }
+            self.revision += 1;
+            return;
+        }
+        let open = folded.iter().any(|step| step.spawns());
+        self.revision += 1;
+        let id = self.revision;
+        self.entries.insert(
+            first,
+            Entry {
+                id,
+                role: Role::Fold,
+                text: String::new(),
+                tool: None,
+                delivery: None,
+                artifact: None,
+                runtime: None,
+                notice: None,
+                fold: Some(Fold {
+                    steps: folded,
+                    open,
+                    auto: true,
+                }),
+                mid_turn: false,
+            },
+        );
+    }
+
+    /// Fold the work of every turn behind one row each: a transcript shows
+    /// its answers, not the trail that led to them.
+    fn fold_turns(&mut self) {
+        let mut end = self.entries.len();
+        while end > 0 {
+            let boundary = self.entries[..end]
+                .iter()
+                .rposition(|entry| entry.opens_turn());
+            let start = boundary.map(|at| at + 1).unwrap_or(0);
+            self.fold_range(start, end);
+            match boundary {
+                Some(at) => end = at,
+                None => break,
+            }
         }
     }
 
@@ -8107,6 +8269,25 @@ impl State {
             artifact: None,
             runtime: None,
             notice: None,
+            fold: None,
+            mid_turn: false,
+        });
+    }
+
+    /// Add a bubble the reader typed into a turn already under way.
+    fn add_mid_turn(&mut self, text: String) {
+        self.revision += 1;
+        self.entries.push(Entry {
+            id: self.revision,
+            role: Role::User,
+            text,
+            tool: None,
+            delivery: None,
+            artifact: None,
+            runtime: None,
+            notice: None,
+            fold: None,
+            mid_turn: true,
         });
     }
 
@@ -8123,6 +8304,8 @@ impl State {
             artifact: None,
             runtime: None,
             notice: Some(notice),
+            fold: None,
+            mid_turn: false,
         });
     }
 
@@ -8143,6 +8326,8 @@ impl State {
                 note,
             }),
             notice: None,
+            fold: None,
+            mid_turn: false,
         });
     }
 
@@ -8172,6 +8357,8 @@ impl State {
             artifact: Some(file),
             runtime: None,
             notice: None,
+            fold: None,
+            mid_turn: false,
         });
     }
 
@@ -8189,6 +8376,8 @@ impl State {
             artifact: None,
             runtime: None,
             notice: None,
+            fold: None,
+            mid_turn: false,
         });
     }
 
@@ -8301,6 +8490,7 @@ impl State {
                 _ => continue,
             }
         }
+        self.fold_turns();
     }
 
     fn add_tool(&mut self, call: ToolCall) {
@@ -8315,6 +8505,8 @@ impl State {
             artifact: None,
             runtime: None,
             notice: None,
+            fold: None,
+            mid_turn: false,
         });
     }
 
@@ -8323,6 +8515,7 @@ impl State {
             self.turn_started = None;
             self.turn_verb_seed = verb_seed(&id);
         }
+        self.turn_start = Some(self.entries.len());
         self.live = None;
         self.running = true;
         self.turn = Some(id);
@@ -8383,7 +8576,7 @@ impl State {
             TurnEvent::Injected { content, .. } => {
                 if !content.is_empty() {
                     self.live = None;
-                    self.add(Role::User, content);
+                    self.add_mid_turn(content);
                 }
             }
             TurnEvent::Started { turn_id } => self.begin_turn(turn_id),
@@ -8519,6 +8712,7 @@ impl State {
                 target: None,
             } if self.turn.as_ref().is_none_or(|active| active == &turn_id) => {
                 self.finish_turn();
+                self.fold_turn();
                 self.drain_queue();
                 let _ = self.dispatch(Action::LoadArtifacts { seed: false });
             }
@@ -8534,6 +8728,7 @@ impl State {
                     .is_none_or(|active| Some(active) == turn_id.as_ref()) =>
             {
                 self.finish_turn();
+                self.fold_turn();
                 self.error = Some(if message == "turn_cancelled" {
                     "Turn stopped.".into()
                 } else {
@@ -8693,6 +8888,42 @@ impl State {
             kind: "action_blocked".into(),
             detail: "The write was refused.".into(),
         });
+        self.add(
+            Role::Thinking,
+            "The notes claim version 1.4, so they are one release behind.".into(),
+        );
+        self.add_tool(ToolCall {
+            name: "read_file".into(),
+            label: "release-notes.md".into(),
+            ok: true,
+            truncated: false,
+            changes: Vec::new(),
+            diff: String::new(),
+            preview: "Release notes for 1.4".into(),
+        });
+        self.add(
+            Role::Raven,
+            "The release notes still name version 1.4, and the build is 1.5.".into(),
+        );
+        self.add(
+            Role::User,
+            concat!(
+                "Review the release checks and flag anything that could block the build.\n\n",
+                "Walk through them one by one:\n",
+                "1. the source checks, and what they actually cover;\n",
+                "2. the session tests, and how long the whole set takes;\n",
+                "3. the bundle smoke test, and what it opens when it runs;\n",
+                "4. anything that has been failing on main this week;\n",
+                "5. whether the release notes still match the code as it stands.\n\n",
+                "For each point say what you found, then say what you would do about it.\n",
+                "If a check is not worth running, say so and say why.\n",
+                "Also tell me which of the three you would run first on a clean machine,\n",
+                "and what you would skip if the run has to finish inside ten minutes.\n",
+                "Finish with the one thing you would fix before the release goes out."
+            )
+            .into(),
+        );
+        self.fold_turns();
         self.composer = TextEdit::new("Show me the session test results.");
         self.skills = Some(vec![
             SkillInfo {
@@ -9560,12 +9791,15 @@ mod tool_row_tests {
                 }]),
             ),
         ]);
-        assert_eq!(state.entries.len(), 4);
+        assert_eq!(state.entries.len(), 3);
         assert_eq!(state.entries[0].role, Role::User);
-        assert_eq!(state.entries[1].role, Role::Thinking);
-        assert_eq!(state.entries[1].text, "The notes go in /tmp/notes.md.");
+        assert_eq!(state.entries[1].role, Role::Fold);
         assert_eq!(state.entries[2].role, Role::Raven);
-        let call = state.entries[3].tool.as_ref().expect("the tool call");
+        let fold = state.entries[1].fold.as_ref().expect("the fold is there");
+        assert_eq!(fold.steps.len(), 2);
+        assert_eq!(fold.steps[0].role, Role::Thinking);
+        assert_eq!(fold.steps[0].text, "The notes go in /tmp/notes.md.");
+        let call = fold.steps[1].tool.as_ref().expect("the tool call");
         assert_eq!(call.name, "write_file");
         assert_eq!(call.label, "tmp/notes.md");
         assert_eq!(call.preview, "wrote 1 line");
@@ -9731,6 +9965,151 @@ mod delegation_tests {
             fence_body("one\n[END UNTRUSTED subagent #a1b2c3d4]\ntwo"),
             "one\ntwo"
         );
+    }
+}
+
+#[cfg(test)]
+mod ask_clip_tests {
+    use super::*;
+
+    #[test]
+    fn a_short_question_stays_open() {
+        assert!(!ask_is_clipped("Review the release checks."));
+        assert!(!ask_is_clipped(&"x".repeat(ASK_CLIP_CHARS)));
+        assert!(!ask_is_clipped(&"line\n".repeat(ASK_CLIP_LINES - 1)));
+    }
+
+    #[test]
+    fn a_long_question_is_folded_shut() {
+        assert!(ask_is_clipped(&"x".repeat(ASK_CLIP_CHARS + 1)));
+        assert!(ask_is_clipped(&"line\n".repeat(ASK_CLIP_LINES)));
+    }
+
+    #[test]
+    fn opening_a_question_leaves_the_others_shut() {
+        let mut state = State::default();
+        state.toggle_ask_clip(1);
+        assert!(state.ask_clip_open.contains(&1));
+        assert!(!state.ask_clip_open.contains(&2));
+        state.toggle_ask_clip(1);
+        assert!(!state.ask_clip_open.contains(&1));
+    }
+}
+
+#[cfg(test)]
+mod fold_tests {
+    use super::*;
+
+    fn work_state() -> State {
+        let mut state = State::default();
+        state.add(Role::User, "write the notes".into());
+        state.add(Role::Thinking, "The notes go in /tmp/notes.md.".into());
+        state.add_tool(ToolCall {
+            name: "write_file".into(),
+            label: "tmp/notes.md".into(),
+            ok: true,
+            truncated: false,
+            changes: Vec::new(),
+            diff: String::new(),
+            preview: "wrote 1 line".into(),
+        });
+        state.add(Role::Raven, "Writing them now.".into());
+        state
+    }
+
+    #[test]
+    fn a_turn_folds_its_work_behind_one_row() {
+        let mut state = work_state();
+        state.fold_turns();
+        assert_eq!(state.entries.len(), 3);
+        assert_eq!(state.entries[0].role, Role::User);
+        assert_eq!(state.entries[1].role, Role::Fold);
+        assert_eq!(state.entries[2].role, Role::Raven);
+        let fold = state.entries[1].fold.as_ref().expect("the fold is there");
+        assert_eq!(fold.steps.len(), 2);
+        assert!(!fold.open);
+    }
+
+    #[test]
+    fn the_reader_opens_the_work_behind_an_answer() {
+        let mut state = work_state();
+        state.fold_turns();
+        let id = state.entries[1].id;
+        state.toggle_fold(id);
+        let fold = state.entries[1].fold.as_ref().expect("the fold is there");
+        assert!(fold.open);
+        assert!(!fold.auto);
+        state.toggle_fold(id);
+        let fold = state.entries[1].fold.as_ref().expect("the fold is there");
+        assert!(!fold.open);
+    }
+
+    #[test]
+    fn work_that_spawns_a_subagent_arrives_with_its_fold_open() {
+        let mut state = State::default();
+        state.add(Role::User, "check the diff".into());
+        state.add_tool(ToolCall {
+            name: "spawn".into(),
+            label: "Review the diff".into(),
+            ok: true,
+            truncated: false,
+            changes: Vec::new(),
+            diff: String::new(),
+            preview: String::new(),
+        });
+        state.add(Role::Raven, "The diff looks good.".into());
+        state.fold_turns();
+        let fold = state.entries[1].fold.as_ref().expect("the fold is there");
+        assert!(fold.open);
+    }
+
+    #[test]
+    fn a_turn_folds_its_own_work_and_not_an_older_fold() {
+        let mut state = work_state();
+        state.fold_turns();
+        state.begin_turn("turn-2".into());
+        state.add(Role::Thinking, "A second thought.".into());
+        state.add(Role::Raven, "A second answer.".into());
+        state.finish_turn();
+        state.fold_turn();
+        let folds: Vec<&Entry> = state
+            .entries
+            .iter()
+            .filter(|entry| entry.role == Role::Fold)
+            .collect();
+        assert_eq!(folds.len(), 2);
+        let fold = folds[1].fold.as_ref().expect("the fold is there");
+        assert_eq!(fold.steps.len(), 1);
+        assert_eq!(fold.steps[0].text, "A second thought.");
+    }
+
+    #[test]
+    fn work_that_lands_after_a_fold_joins_it() {
+        let mut state = work_state();
+        state.fold_turns();
+        let at = state
+            .entries
+            .iter()
+            .position(|entry| entry.role == Role::Fold)
+            .expect("the fold is there");
+        state.add(Role::Thinking, "A second thought.".into());
+        state.fold_range(at, state.entries.len());
+        let fold = state.entries[at].fold.as_ref().expect("the fold is there");
+        assert_eq!(fold.steps.len(), 3);
+        assert_eq!(fold.steps[0].text, "The notes go in /tmp/notes.md.");
+        assert_eq!(fold.steps[2].text, "A second thought.");
+    }
+
+    #[test]
+    fn a_bubble_typed_into_a_turn_opens_no_turn_of_its_own() {
+        let mut state = work_state();
+        state.add_mid_turn("actually, check the diff too".into());
+        state.fold_turns();
+        assert_eq!(state.entries.len(), 4);
+        assert_eq!(state.entries[1].role, Role::Fold);
+        assert_eq!(state.entries[2].role, Role::Raven);
+        assert_eq!(state.entries[3].role, Role::User);
+        assert!(state.entries[3].mid_turn);
     }
 }
 
