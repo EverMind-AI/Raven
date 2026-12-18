@@ -19,9 +19,9 @@ use crate::protocol::{
     ModelOptions, ModelSaveKey, OauthLoginReply, PlugReply, Push, Sent, Session, SessionCleared,
     SessionCompressed, SessionDelete, SessionEffortReply, SessionExport, SessionList,
     SessionModeReply, SessionOpen, SessionSearch, SessionTitle, SettingsGet, SettingsSet,
-    SettingsUsage, SetupStatus, SkillList, SubagentContext, SubagentList, Subscription,
-    SystemUpgrade, SystemVersion, TaskBoards, TaskList, TrajectoryDetail, TrajectoryExportJob,
-    TrajectoryExportStatus, TrajectoryList, TrajectoryState, TrajectoryTurns,
+    SettingsUsage, SetupStatus, SkillDetail, SkillList, SubagentContext, SubagentList,
+    Subscription, SystemUpgrade, SystemVersion, TaskBoards, TaskList, TrajectoryDetail,
+    TrajectoryExportJob, TrajectoryExportStatus, TrajectoryList, TrajectoryState, TrajectoryTurns,
 };
 
 /// The tools the reader switched off, as the config holds them.
@@ -1612,6 +1612,13 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 self.load_ext().await?;
             }
             Action::LoadPackages => self.load_packages().await?,
+            Action::InspectSkill { name } => {
+                let reply: SkillDetail = self
+                    .rpc
+                    .call("skills.manage", json!({"action": "inspect", "query": name}))
+                    .await?;
+                (self.notify)(Update::SkillDetail(reply));
+            }
             Action::SetSkillBlocked { name, blocked } => {
                 let action = if blocked { "block" } else { "unblock" };
                 let _: Value = self
