@@ -2,9 +2,9 @@
 //!
 //! The run drives the real view headlessly through Rune's synthetic input
 //! script: it opens Settings, walks every section, then opens and closes each
-//! full screen page. Every checkpoint writes the element tree, so the test
-//! checks what a user would see at that point instead of only that the run
-//! finished.
+//! full screen page, and it walks the three tabs of the skills page. Every
+//! checkpoint writes the element tree, so the test checks what a user would
+//! see at that point instead of only that the run finished.
 
 use std::path::{Path, PathBuf};
 
@@ -13,7 +13,7 @@ use raven_rune::App;
 /// The checkpoints the script is checked at, and the keys each one must show.
 /// The times are the same ones the script uses, so the trees line up with the
 /// taps that precede them.
-const CHECKPOINTS: [(&str, &[&str]); 10] = [
+const CHECKPOINTS: [(&str, &[&str]); 13] = [
     (
         "0.30",
         &["settings-shell", "settings-nav", "settings-nav-general"],
@@ -22,11 +22,14 @@ const CHECKPOINTS: [(&str, &[&str]); 10] = [
     ("2.85", &["raven-window", "session-rail", "settings"]),
     ("3.10", &["browser-page", "browser-close-page"]),
     ("3.35", &["raven-window", "session-rail"]),
-    ("4.60", &["tasks-page", "tasks-close"]),
-    ("6.05", &["dag-page", "dag-close"]),
-    ("7.80", &["raven-window", "session-rail", "settings"]),
-    ("8.05", &["desk-palette", "desk-panes"]),
-    ("8.35", &["raven-window", "session-rail"]),
+    ("3.53", &["skills-page", "skills-tab-skills", "skills-list"]),
+    ("3.68", &["skills-page", "skills-tab-tools", "tools-list"]),
+    ("3.83", &["skills-page", "skills-tab-mcp", "mcp-list"]),
+    ("4.95", &["tasks-page", "tasks-close"]),
+    ("6.40", &["dag-page", "dag-close"]),
+    ("8.15", &["raven-window", "session-rail", "settings"]),
+    ("8.40", &["desk-palette", "desk-panes"]),
+    ("8.70", &["raven-window", "session-rail"]),
 ];
 
 fn script_path() -> PathBuf {

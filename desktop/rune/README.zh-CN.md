@@ -111,7 +111,7 @@ cargo run --locked -- --scene demo --snap /tmp/raven-rune.png --tree /tmp/raven-
 open /tmp/raven-rune.png
 ```
 
-交互冒烟测试直接驱动窗口：`scripts/smoke.json` 里的脚本点击真实控件（设置页及其全部分区，然后是每个整屏页面），每个检查点都会写出一棵元素树供断言。它不需要显示器，因此在 macOS、Linux 和 Windows 上都能以同样方式运行。
+交互冒烟测试直接驱动窗口：`scripts/smoke.json` 里的脚本点击真实控件（设置页及其全部分区，然后是每个整屏页面，最后是技能页的三个分页），每个检查点都会写出一棵元素树供断言。它不需要显示器，因此在 macOS、Linux 和 Windows 上都能以同样方式运行。
 
 ```sh
 cargo test --locked --test smoke
