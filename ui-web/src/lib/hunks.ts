@@ -71,7 +71,7 @@ export function applyEdit(body: string, oldText: string, newText: string, replac
   const count = oldText ? body.split(oldText).length - 1 : 0
   if (count === 0) return null
   if (replaceAll) return body.split(oldText).join(newText)
-  return count === 1 ? body.replace(oldText, newText) : null
+  return count === 1 ? body.replace(oldText, () => newText) : null
 }
 
 /* One hunk's rows, back into unified-diff lines: a `@@ ... @@` header per run
