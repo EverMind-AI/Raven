@@ -13,15 +13,30 @@ use crate::protocol::{
     BugReportStatus, Cancelled, ChannelsConfigure, ChannelsStatus, ConfigGet, ConfigSet,
     CronDeleted, CronEnabled, CronList, CronRun, DagGet, DagRunList, DeckTemplatePagesReply,
     DeckTemplatePickReply, DeckTemplatesListReply, DeliverablesList, EverosRoles, ExtAgentRows,
-    FsList, FsRead, FsUpload, ImportRun, ImportScan, ImportStatus, ImportStop, InputHistoryList,
-    KnowledgeBases, KnowledgeDocuments, KnowledgeSearch, KnowledgeStatus, MemoryList, MemoryStats,
-    ModelCheckKey, ModelDisconnect, ModelOptions, ModelSaveKey, OauthLoginReply, Push, Sent,
-    Session, SessionCleared, SessionCompressed, SessionDelete, SessionEffortReply, SessionExport,
-    SessionList, SessionModeReply, SessionOpen, SessionSearch, SessionTitle, SettingsGet,
-    SettingsSet, SettingsUsage, SetupStatus, SkillList, SubagentContext, SubagentList,
-    Subscription, SystemUpgrade, SystemVersion, TaskBoards, TaskList, TrajectoryDetail,
-    TrajectoryExportJob, TrajectoryExportStatus, TrajectoryList, TrajectoryState, TrajectoryTurns,
+    ExtList, FsList, FsRead, FsUpload, ImportRun, ImportScan, ImportStatus, ImportStop,
+    InputHistoryList, KnowledgeBases, KnowledgeDocuments, KnowledgeSearch, KnowledgeStatus,
+    MemoryList, MemoryStats, ModelCheckKey, ModelDisconnect, ModelOptions, ModelSaveKey,
+    OauthLoginReply, PlugReply, Push, Sent, Session, SessionCleared, SessionCompressed,
+    SessionDelete, SessionEffortReply, SessionExport, SessionList, SessionModeReply, SessionOpen,
+    SessionSearch, SessionTitle, SettingsGet, SettingsSet, SettingsUsage, SetupStatus, SkillList,
+    SubagentContext, SubagentList, Subscription, SystemUpgrade, SystemVersion, TaskBoards,
+    TaskList, TrajectoryDetail, TrajectoryExportJob, TrajectoryExportStatus, TrajectoryList,
+    TrajectoryState, TrajectoryTurns,
 };
+
+/// The tools the reader switched off, as the config holds them.
+fn disabled_tools(settings: &serde_json::Map<String, Value>) -> Vec<String> {
+    settings
+        .get("tools")
+        .and_then(|tools| tools.get("disabledTools"))
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|value| value.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
 
 #[derive(Debug)]
 pub enum Failure {
@@ -497,6 +512,26 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
     async fn load_skills(&mut self) -> Result<()> {
         let reply: SkillList = self.rpc.call("skill.list", json!({})).await?;
         (self.notify)(Update::Skills(reply.skills));
+        Ok(())
+    }
+
+    /// The extension surface: the tools the loop offers and the MCP servers it
+    /// talks to, with the tools the reader switched off read from the config.
+    async fn load_ext(&mut self) -> Result<()> {
+        let ext: ExtList = self.rpc.call("ext.list", json!({})).await?;
+        let disabled = match self
+            .rpc
+            .call::<SettingsGet>("settings.get", json!({}))
+            .await
+        {
+            Ok(reply) => disabled_tools(&reply.settings),
+            Err(_) => Vec::new(),
+        };
+        (self.notify)(Update::Ext {
+            tools: ext.tools,
+            mcp: ext.mcp,
+            disabled_tools: disabled,
+        });
         Ok(())
     }
 
@@ -1514,6 +1549,57 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 )));
             }
             Action::LoadSkills => self.load_skills().await?,
+            Action::LoadExt => self.load_ext().await?,
+            Action::ToggleTool {
+                name,
+                enabled,
+                disabled,
+            } => {
+                let _: Value = self
+                    .rpc
+                    .call(
+                        "settings.set",
+                        json!({"key": "tools.disabledTools", "value": disabled}),
+                    )
+                    .await?;
+                (self.notify)(Update::ExtStatus(if enabled {
+                    format!("Enabled {name}.")
+                } else {
+                    format!("Disabled {name}.")
+                }));
+                self.load_ext().await?;
+            }
+            Action::ToggleMcp { name, enabled } => {
+                let _: Value = self
+                    .rpc
+                    .call("plug.toggle", json!({"name": name, "enabled": enabled}))
+                    .await?;
+                (self.notify)(Update::ExtStatus(if enabled {
+                    format!("Enabled {name}.")
+                } else {
+                    format!("Disabled {name}.")
+                }));
+                self.load_ext().await?;
+            }
+            Action::RetryMcp { name } => {
+                let reply: PlugReply = self.rpc.call("plug.retry", json!({"name": name})).await?;
+                (self.notify)(Update::ExtStatus(format!("Retried {name}.")));
+                if let Some(url) = reply.mcp.and_then(|server| server.auth_url) {
+                    (self.notify)(Update::McpAuth {
+                        name,
+                        url: Some(url),
+                    });
+                }
+                self.load_ext().await?;
+            }
+            Action::SignInMcp { name } => {
+                let reply: PlugReply = self.rpc.call("plug.auth", json!({"name": name})).await?;
+                (self.notify)(Update::McpAuth {
+                    name,
+                    url: reply.mcp.and_then(|server| server.auth_url),
+                });
+                self.load_ext().await?;
+            }
             Action::PinSkill { name, pinned } => {
                 let method = if pinned { "skill.pin" } else { "skill.unpin" };
                 let _: Value = self.rpc.call(method, json!({"skill_name": name})).await?;

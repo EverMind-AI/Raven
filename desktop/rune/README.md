@@ -134,6 +134,6 @@ server.
 
 `cargo test --locked --test smoke` drives the window itself: the script in
 `scripts/smoke.json` taps the real controls (settings and each of its
-sections, then every full screen page), and each checkpoint writes the element
-tree the test checks. It needs no display, so it runs the same way on macOS,
-Linux and Windows.
+sections, then every full screen page, then the three tabs of the skills
+page), and each checkpoint writes the element tree the test checks. It needs
+no display, so it runs the same way on macOS, Linux and Windows.

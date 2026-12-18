@@ -10,12 +10,12 @@ use crate::protocol::{
     Approval, BrowserConsoleLine, BrowserRef, BrowserState, BrowserTab, BugReportDecision,
     BugReportItemResult, BugReportProbe, BugReportProblem, BugReportStatus, ChannelRow,
     ClarifyRequest, ConfirmRequest, CredentialRequest, CronJob, DagDoneFile, DagRunRow,
-    DagRunSnapshot, DagStartedNode, Decision, Deliverable, EverosRoles, ExtAgentRow, FsEntry,
-    ImportScan, ImportStatus, KnowledgeBase, KnowledgeDocument, KnowledgeHit, KnowledgeStatus,
-    MemoryItem, MemoryStats, ModelOptions, ProviderModels, SearchHit, Session, SessionModeOption,
-    SettingsUsage, SkillInfo, StoredMessage, SubagentCall, SubagentContext, TaskBoards, TaskNode,
-    TaskRow, TrajectoryDetail, TrajectoryEntry, TrajectoryExportStatus, TrajectoryState,
-    TrajectoryTurn, TurnEvent,
+    DagRunSnapshot, DagStartedNode, Decision, Deliverable, EverosRoles, ExtAgentRow, ExtTool,
+    FsEntry, ImportScan, ImportStatus, KnowledgeBase, KnowledgeDocument, KnowledgeHit,
+    KnowledgeStatus, McpServer, MemoryItem, MemoryStats, ModelOptions, ProviderModels, SearchHit,
+    Session, SessionModeOption, SettingsUsage, SkillInfo, StoredMessage, SubagentCall,
+    SubagentContext, TaskBoards, TaskNode, TaskRow, TrajectoryDetail, TrajectoryEntry,
+    TrajectoryExportStatus, TrajectoryState, TrajectoryTurn, TurnEvent,
 };
 
 #[derive(Clone, Copy)]
@@ -1211,6 +1211,22 @@ pub enum Action {
         name: String,
         pinned: bool,
     },
+    LoadExt,
+    ToggleTool {
+        name: String,
+        enabled: bool,
+        disabled: Vec<String>,
+    },
+    ToggleMcp {
+        name: String,
+        enabled: bool,
+    },
+    RetryMcp {
+        name: String,
+    },
+    SignInMcp {
+        name: String,
+    },
     LoadWorkspace {
         path: String,
     },
@@ -1566,6 +1582,16 @@ pub enum Update {
     UpgradeInfo(String),
     Skills(Vec<SkillInfo>),
     SkillsStatus(String),
+    Ext {
+        tools: Vec<ExtTool>,
+        mcp: Vec<McpServer>,
+        disabled_tools: Vec<String>,
+    },
+    ExtStatus(String),
+    McpAuth {
+        name: String,
+        url: Option<String>,
+    },
     Workspace {
         root: String,
         path: String,
@@ -1774,6 +1800,14 @@ pub enum Update {
     Failed(String),
 }
 
+/// The tabs of the skills and tools page.
+#[derive(Clone, Copy, PartialEq)]
+pub enum SkillsTab {
+    Skills,
+    Tools,
+    Mcp,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum SettingsTab {
     General,
@@ -1951,6 +1985,13 @@ pub struct State {
     pub skills: Option<Vec<SkillInfo>>,
     pub skills_busy: bool,
     pub skills_status: Option<String>,
+    pub skills_tab: SkillsTab,
+    pub ext_tools: Vec<ExtTool>,
+    pub ext_mcp: Vec<McpServer>,
+    pub ext_disabled_tools: Vec<String>,
+    pub ext_busy: bool,
+    pub ext_status: Option<String>,
+    pub ext_auth_urls: BTreeMap<String, String>,
     pub workspace_open: bool,
     pub workspace_root: Option<String>,
     pub workspace_path: String,
@@ -2234,6 +2275,13 @@ impl Default for State {
             skills: None,
             skills_busy: false,
             skills_status: None,
+            skills_tab: SkillsTab::Skills,
+            ext_tools: Vec::new(),
+            ext_mcp: Vec::new(),
+            ext_disabled_tools: Vec::new(),
+            ext_busy: false,
+            ext_status: None,
+            ext_auth_urls: BTreeMap::new(),
             workspace_open: false,
             workspace_root: None,
             workspace_path: String::new(),
@@ -3669,11 +3717,123 @@ impl State {
         if self.skills.is_none() && !self.skills_busy {
             self.load_skills();
         }
+        self.load_ext();
     }
 
     pub fn close_skills(&mut self) {
         self.skills_open = false;
         self.skills_busy = false;
+        self.ext_busy = false;
+        self.ext_auth_urls.clear();
+    }
+
+    fn load_ext(&mut self) {
+        if self.ext_busy {
+            return;
+        }
+        self.ext_busy = self.dispatch(Action::LoadExt);
+    }
+
+    pub fn set_skills_tab(&mut self, tab: SkillsTab) {
+        self.skills_tab = tab;
+        if tab != SkillsTab::Skills && self.ext_tools.is_empty() && self.ext_mcp.is_empty() {
+            self.load_ext();
+        }
+    }
+
+    /// The tools the loop offers, minus the ones the reader switched off.
+    /// A built-in tool carries a switch of its own, so its state comes from
+    /// the server rather than from the disabled list.
+    pub fn tool_enabled(&self, tool: &ExtTool) -> bool {
+        if tool.builtin.unwrap_or(false) {
+            return tool.enabled;
+        }
+        !self
+            .ext_disabled_tools
+            .iter()
+            .any(|name| name == &tool.name)
+    }
+
+    pub fn toggle_tool(&mut self, name: &str, enabled: bool) {
+        if self.ext_busy {
+            return;
+        }
+        let mut disabled = self.ext_disabled_tools.clone();
+        if enabled {
+            disabled.retain(|tool| tool != name);
+        } else if !disabled.iter().any(|tool| tool == name) {
+            disabled.push(name.to_owned());
+        }
+        self.ext_status = Some(if enabled {
+            format!("Enabling {name}...")
+        } else {
+            format!("Disabling {name}...")
+        });
+        self.ext_disabled_tools = disabled.clone();
+        self.ext_busy = self.dispatch(Action::ToggleTool {
+            name: name.to_owned(),
+            enabled,
+            disabled,
+        });
+    }
+
+    pub fn toggle_mcp(&mut self, name: &str, enabled: bool) {
+        if self.ext_busy {
+            return;
+        }
+        self.ext_status = Some(if enabled {
+            format!("Enabling {name}...")
+        } else {
+            format!("Disabling {name}...")
+        });
+        self.ext_busy = self.dispatch(Action::ToggleMcp {
+            name: name.to_owned(),
+            enabled,
+        });
+    }
+
+    pub fn retry_mcp(&mut self, name: &str) {
+        if self.ext_busy {
+            return;
+        }
+        self.ext_status = Some(format!("Retrying {name}..."));
+        self.ext_busy = self.dispatch(Action::RetryMcp {
+            name: name.to_owned(),
+        });
+    }
+
+    /// Open the sign-in page of a server that is waiting for one, or ask the
+    /// server for that page when it has not parked on one yet.
+    pub fn open_mcp_auth(&mut self, name: &str, tx: &mut Tx) {
+        let url = self.ext_auth_urls.get(name).cloned().or_else(|| {
+            self.ext_mcp
+                .iter()
+                .find(|server| server.name == name)
+                .and_then(|server| server.auth_url.clone())
+        });
+        let Some(url) = url else {
+            self.sign_in_mcp(name);
+            return;
+        };
+        self.ext_auth_urls.remove(name);
+        if let Err(error) = tx.open_url_then(&url, |s: &mut State, result, _| {
+            if let Err(error) = result {
+                s.ext_status = Some(format!("Could not open the sign-in page: {error}"));
+            }
+        }) {
+            self.ext_status = Some(format!("Could not open the sign-in page: {error}"));
+        }
+    }
+
+    /// Ask the server to start the sign-in of a server that needs one.
+    pub fn sign_in_mcp(&mut self, name: &str) {
+        if self.ext_busy {
+            return;
+        }
+        self.ext_status = Some(format!("Signing in {name}..."));
+        self.ext_busy = self.dispatch(Action::SignInMcp {
+            name: name.to_owned(),
+        });
     }
 
     fn load_skills(&mut self) {
@@ -6119,6 +6279,7 @@ impl State {
                 self.checking_update = false;
                 self.upgrade_busy = false;
                 self.skills_busy = false;
+                self.ext_busy = false;
                 self.workspace_busy = false;
                 self.boards_busy = false;
                 self.dag_busy = false;
@@ -6649,6 +6810,32 @@ impl State {
             Update::SkillsStatus(message) => {
                 self.skills_status = Some(message);
                 self.skills_busy = false;
+            }
+            Update::Ext {
+                tools,
+                mcp,
+                disabled_tools,
+            } => {
+                self.ext_tools = tools;
+                self.ext_mcp = mcp;
+                self.ext_disabled_tools = disabled_tools;
+                self.ext_busy = false;
+            }
+            Update::ExtStatus(message) => {
+                self.ext_status = Some(message);
+                self.ext_busy = false;
+            }
+            Update::McpAuth { name, url } => {
+                self.ext_busy = false;
+                match url {
+                    Some(url) => {
+                        self.ext_auth_urls.insert(name, url);
+                        self.ext_status = Some("The sign-in link is ready.".to_owned());
+                    }
+                    None => {
+                        self.ext_status = Some(format!("{name} returned no sign-in link."));
+                    }
+                }
             }
             Update::Workspace {
                 root,
@@ -8129,6 +8316,70 @@ mod meter_tests {
         state.finish_turn();
         assert!(!state.poll_clock(14.0));
         assert_eq!(state.turn_started, None);
+    }
+}
+
+#[cfg(test)]
+mod ext_state_tests {
+    use super::*;
+
+    #[test]
+    fn a_tool_is_off_when_the_config_says_so_and_a_built_in_carries_its_own_state() {
+        let mut state = State::default();
+        let tool = ExtTool {
+            name: "exec".into(),
+            description: String::new(),
+            enabled: true,
+            mcp_server: None,
+            needs: None,
+            builtin: None,
+        };
+        assert!(state.tool_enabled(&tool));
+        state.ext_disabled_tools = vec!["exec".into()];
+        assert!(!state.tool_enabled(&tool));
+
+        let built_in = ExtTool {
+            name: "tool_search".into(),
+            description: String::new(),
+            enabled: false,
+            mcp_server: None,
+            needs: None,
+            builtin: Some(true),
+        };
+        assert!(!state.tool_enabled(&built_in));
+        state.ext_disabled_tools = vec!["tool_search".into()];
+        assert!(!state.tool_enabled(&built_in));
+    }
+
+    #[test]
+    fn switching_a_tool_off_adds_it_to_the_disabled_list() {
+        let mut state = State::default();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.ext_disabled_tools = vec!["web_search".into()];
+        state.toggle_tool("exec", false);
+        let action = actions.try_recv().expect("the toggle is dispatched");
+        let Action::ToggleTool {
+            name,
+            enabled,
+            disabled,
+        } = action
+        else {
+            panic!("the action is a tool toggle");
+        };
+        assert_eq!(name, "exec");
+        assert!(!enabled);
+        assert!(disabled.contains(&"exec".to_string()));
+        assert!(disabled.contains(&"web_search".to_string()));
+
+        state.ext_busy = false;
+        state.toggle_tool("web_search", true);
+        let action = actions.try_recv().expect("the toggle is dispatched");
+        let Action::ToggleTool { disabled, .. } = action else {
+            panic!("the action is a tool toggle");
+        };
+        assert!(!disabled.contains(&"web_search".to_string()));
+        assert!(disabled.contains(&"exec".to_string()));
     }
 }
 
