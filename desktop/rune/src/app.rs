@@ -1,6 +1,6 @@
 //! Conversation state shared by Rune's view and the Gateway event handler.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rune::{Key, KeyEvent, Pixels, TextEdit, Tx};
 use serde_json::{Map, Value, json};
@@ -13,10 +13,10 @@ use crate::protocol::{
     DagDoneFile, DagRunRow, DagRunSnapshot, DagStartedNode, Decision, Deliverable, EverosRoles,
     ExtAgentRow, ExtSkill, ExtTool, FsEntry, ImportScan, ImportStatus, KnowledgeBase,
     KnowledgeDocument, KnowledgeHit, KnowledgeStatus, McpServer, MemoryItem, MemoryStats,
-    ModelOptions, ProviderModels, SearchHit, Session, SessionModeOption, SettingsUsage,
-    SkillDetail, SkillInfo, StoredMessage, SubagentCall, SubagentContext, TaskBoards, TaskNode,
-    TaskRow, TrajectoryDetail, TrajectoryEntry, TrajectoryExportStatus, TrajectoryState,
-    TrajectoryTurn, TurnEvent,
+    ModelOptions, ProviderModels, SearchHit, Session, SessionModeOption, SessionOrigin,
+    SettingsUsage, SkillDetail, SkillInfo, StoredMessage, SubagentCall, SubagentContext,
+    TaskBoards, TaskNode, TaskRow, TrajectoryDetail, TrajectoryEntry, TrajectoryExportStatus,
+    TrajectoryState, TrajectoryTurn, TurnEvent,
 };
 
 #[derive(Clone, Copy)]
@@ -229,6 +229,28 @@ fn start_of_run_id(id: &str) -> Option<i64> {
     let micros = num(15..21)?;
     let days = days_from_civil(year, month, day);
     Some((days * 86_400 + hour * 3_600 + minute * 60 + second) * 1_000 + micros / 1_000)
+}
+
+/// The group a conversation stands in: the one the reader pinned, the one the
+/// scheduler ran, the package read back in, or the rest of the work.
+pub fn rail_group_of(session: &Session) -> &'static str {
+    if session.pinned {
+        return "pinned";
+    }
+    match session.origin() {
+        SessionOrigin::Cron => "cron",
+        SessionOrigin::Imported => "imported",
+        SessionOrigin::Tui => "recent",
+    }
+}
+
+/// How many of a group's rows stand open before the rest fold behind one row.
+pub fn rail_group_cap(group: &str) -> usize {
+    match group {
+        "cron" => 3,
+        "recent" | "imported" => 15,
+        _ => 0,
+    }
 }
 
 pub fn orbs_of(rows: &[TaskRow], roster: &[ExtAgentRow]) -> Vec<SubagentOrb> {
@@ -1172,6 +1194,10 @@ pub enum Action {
         session: String,
         title: String,
     },
+    PinSession {
+        session: String,
+        pinned: bool,
+    },
     Delete {
         session: String,
     },
@@ -1560,6 +1586,10 @@ pub enum Update {
     Renamed {
         session: String,
         title: String,
+    },
+    Pinned {
+        session: String,
+        pinned: bool,
     },
     Deleted {
         session: String,
@@ -1952,6 +1982,8 @@ pub struct State {
     pub searched: bool,
     pub search_truncated: bool,
     pub renaming: Option<String>,
+    pub rail_folded: BTreeSet<String>,
+    pub rail_expanded: BTreeSet<String>,
     pub rename: TextEdit,
     pub confirm_delete: bool,
     pub settings_open: bool,
@@ -2249,6 +2281,8 @@ impl Default for State {
             searched: false,
             search_truncated: false,
             renaming: None,
+            rail_folded: BTreeSet::new(),
+            rail_expanded: BTreeSet::new(),
             rename: TextEdit::new(""),
             confirm_delete: false,
             settings_open: false,
@@ -3208,6 +3242,52 @@ impl State {
         self.renaming = None;
     }
 
+    /// Fold or unfold one of the rail's groups. A folded group keeps its
+    /// heading and hides the rows under it.
+    pub fn toggle_rail_group(&mut self, group: &str) {
+        if !self.rail_folded.remove(group) {
+            self.rail_folded.insert(group.to_owned());
+        }
+    }
+
+    pub fn rail_group_folded(&self, group: &str) -> bool {
+        self.rail_folded.contains(group)
+    }
+
+    /// Open or close a group whose tail of sessions stands behind one row.
+    pub fn toggle_rail_group_expanded(&mut self, group: &str) {
+        if !self.rail_expanded.remove(group) {
+            self.rail_expanded.insert(group.to_owned());
+        }
+    }
+
+    pub fn rail_group_expanded(&self, group: &str) -> bool {
+        self.rail_expanded.contains(group)
+    }
+
+    /// Record the pin the server answered with.
+    pub fn set_session_pinned(&mut self, session: &str, pinned: bool) {
+        if let Some(entry) = self.sessions.iter_mut().find(|entry| entry.id == session) {
+            entry.pinned = pinned;
+        }
+        if let Some(selected) = self.selected.as_mut().filter(|entry| entry.id == session) {
+            selected.pinned = pinned;
+        }
+    }
+
+    /// Pin or unpin one conversation. The flag lives with the session, so it
+    /// outlives the window and every client reading the same pool sees it.
+    pub fn toggle_session_pin(&mut self, id: &str) {
+        let Some(entry) = self.sessions.iter().find(|entry| entry.id == id) else {
+            return;
+        };
+        let pinned = !entry.pinned;
+        self.dispatch(Action::PinSession {
+            session: id.to_owned(),
+            pinned,
+        });
+    }
+
     pub fn ask_delete(&mut self) {
         self.confirm_delete = self.selected.is_some() && self.can_switch();
     }
@@ -3379,6 +3459,12 @@ impl State {
         self.usage_busy = self.dispatch(Action::LoadUsage {
             days: self.usage_days,
         });
+    }
+
+    /// The rail's scheduled-run group opens the same page the settings tab shows.
+    pub fn open_cron(&mut self) {
+        self.open_settings();
+        self.show_cron();
     }
 
     pub fn show_cron(&mut self) {
@@ -6435,6 +6521,9 @@ impl State {
                     self.renaming = None;
                 }
             }
+            Update::Pinned { session, pinned } => {
+                self.set_session_pinned(&session, pinned);
+            }
             Update::Deleted {
                 session,
                 still_on_disk,
@@ -7778,10 +7867,19 @@ impl State {
     pub fn demo(&mut self) {
         self.connection = Connection::Demo;
         let session = Session::new("demo:checks".into(), "Review the release checks");
+        let mut pinned = Session::new("demo:plan".into(), "Plan the next release");
+        pinned.pinned = true;
+        let mut cron = Session::new("cron:nightly".into(), "Nightly digest");
+        cron.source = "cron".into();
+        let mut imported = Session::new("imported:notes".into(), "Release notes pack");
+        imported.source = "imported".into();
         self.sessions = vec![
             session.clone(),
             Session::new("demo:docs".into(), "Outline the setup guide"),
             Session::new("demo:notes".into(), "Sort the project notes"),
+            pinned,
+            cron,
+            imported,
         ];
         self.selected = Some(session);
         self.add(
@@ -8508,6 +8606,81 @@ mod ext_state_tests {
         };
         assert!(!disabled.contains(&"web_search".to_string()));
         assert!(disabled.contains(&"exec".to_string()));
+    }
+}
+
+#[cfg(test)]
+mod rail_state_tests {
+    use super::*;
+
+    fn session(id: &str, source: &str, pinned: bool) -> Session {
+        let mut session = Session::new(id.to_owned(), id);
+        session.source = source.to_owned();
+        session.pinned = pinned;
+        session
+    }
+
+    #[test]
+    fn a_conversation_stands_in_the_group_it_came_from() {
+        assert_eq!(rail_group_of(&session("a", "tui", false)), "recent");
+        assert_eq!(rail_group_of(&session("b", "cron", false)), "cron");
+        assert_eq!(rail_group_of(&session("c", "imported", false)), "imported");
+        assert_eq!(rail_group_of(&session("d", "tui", true)), "pinned");
+        assert_eq!(rail_group_of(&session("e", "cron", true)), "pinned");
+    }
+
+    #[test]
+    fn a_session_reads_its_origin_from_the_channel_it_came_from() {
+        assert_eq!(session("a", "tui", false).origin(), SessionOrigin::Tui);
+        assert_eq!(session("b", "cron", false).origin(), SessionOrigin::Cron);
+        assert_eq!(
+            session("c", "imported", false).origin(),
+            SessionOrigin::Imported
+        );
+        assert_eq!(Session::new("d".into(), "d").origin(), SessionOrigin::Tui);
+    }
+
+    #[test]
+    fn a_group_keeps_its_rows_to_a_number() {
+        assert_eq!(rail_group_cap("cron"), 3);
+        assert_eq!(rail_group_cap("recent"), 15);
+        assert_eq!(rail_group_cap("imported"), 15);
+        assert_eq!(rail_group_cap("pinned"), 0);
+    }
+
+    #[test]
+    fn folding_a_group_keeps_its_heading_and_hides_its_rows() {
+        let mut state = State::default();
+        assert!(!state.rail_group_folded("recent"));
+        state.toggle_rail_group("recent");
+        assert!(state.rail_group_folded("recent"));
+        state.toggle_rail_group("recent");
+        assert!(!state.rail_group_folded("recent"));
+
+        assert!(!state.rail_group_expanded("recent"));
+        state.toggle_rail_group_expanded("recent");
+        assert!(state.rail_group_expanded("recent"));
+        state.toggle_rail_group_expanded("recent");
+        assert!(!state.rail_group_expanded("recent"));
+    }
+
+    #[test]
+    fn pinning_a_conversation_asks_the_server_and_records_the_answer() {
+        let mut state = State::default();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.sessions = vec![session("a", "tui", false)];
+        state.toggle_session_pin("a");
+        let action = actions.try_recv().expect("the pin is dispatched");
+        let Action::PinSession { session, pinned } = action else {
+            panic!("the action is a pin");
+        };
+        assert_eq!(session, "a");
+        assert!(pinned);
+
+        state.set_session_pinned("a", true);
+        assert!(state.sessions[0].pinned);
+        assert_eq!(rail_group_of(&state.sessions[0]), "pinned");
     }
 }
 
