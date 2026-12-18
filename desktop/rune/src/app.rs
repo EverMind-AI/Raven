@@ -2368,6 +2368,8 @@ pub struct State {
     pub branch_notice_at: Option<f64>,
     pub delivery_open: BTreeSet<u64>,
     pub ask_clip_open: BTreeSet<u64>,
+    /// The questions that show every file they carry.
+    pub ask_files_open: BTreeSet<u64>,
     /// Where the turn under way began: the rows after it are its work.
     pub turn_start: Option<usize>,
     pub rail_menu: Option<String>,
@@ -2680,6 +2682,7 @@ impl Default for State {
             branch_notice_at: None,
             delivery_open: BTreeSet::new(),
             ask_clip_open: BTreeSet::new(),
+            ask_files_open: BTreeSet::new(),
             turn_start: None,
             rail_menu: None,
             rail_delete: None,
@@ -3822,6 +3825,14 @@ impl State {
     pub fn toggle_ask_clip(&mut self, id: u64) {
         if !self.ask_clip_open.remove(&id) {
             self.ask_clip_open.insert(id);
+        }
+    }
+
+    /// Show every file a question carries, or fold them back to the first
+    /// few.
+    pub fn toggle_ask_files(&mut self, id: u64) {
+        if !self.ask_files_open.remove(&id) {
+            self.ask_files_open.insert(id);
         }
     }
 
@@ -6051,6 +6062,54 @@ impl State {
             && self.dispatch(Action::LoadDeskFile {
                 pane_id: id,
                 path: file.path.clone(),
+            });
+        if !dispatched && let Some(pane) = self.desk_panes.iter_mut().find(|pane| pane.id == id) {
+            pane.loading = false;
+            pane.body = "The gateway worker is unavailable.".into();
+        }
+    }
+
+    /// Open a file in the desk, the way the React transcript opens the file
+    /// an attachment names.
+    pub fn desk_open_path(&mut self, path: &str) {
+        let path = path.trim();
+        if path.is_empty() {
+            return;
+        }
+        self.desk_open = true;
+        self.refresh_desk();
+        if self
+            .desk_panes
+            .iter()
+            .any(|pane| pane.kind == DeskPaneKind::File && pane.path == path)
+        {
+            return;
+        }
+        let title = path
+            .rsplit(|ch| ch == '/' || ch == '\\')
+            .next()
+            .filter(|name| !name.is_empty())
+            .unwrap_or(path)
+            .to_owned();
+        let id = self.desk_next_id;
+        self.desk_next_id += 1;
+        let dispatched = self.desk_push(DeskPane {
+            id,
+            kind: DeskPaneKind::File,
+            title,
+            path: path.to_owned(),
+            body: String::new(),
+            loading: true,
+            added: 0,
+            deleted: 0,
+            x: 0.0,
+            y: 0.0,
+            w: 624.0,
+            h: 330.0,
+        }) != 0
+            && self.dispatch(Action::LoadDeskFile {
+                pane_id: id,
+                path: path.to_owned(),
             });
         if !dispatched && let Some(pane) = self.desk_panes.iter_mut().find(|pane| pane.id == id) {
             pane.loading = false;
@@ -8953,7 +9012,10 @@ impl State {
                 "If a check is not worth running, say so and say why.\n",
                 "Also tell me which of the three you would run first on a clean machine,\n",
                 "and what you would skip if the run has to finish inside ten minutes.\n",
-                "Finish with the one thing you would fix before the release goes out."
+                "Finish with the one thing you would fix before the release goes out.\n",
+                "[Attachment: release-notes.md (path: /tmp/demo/release-notes.md)]\n",
+                "[Attachment: session-report.md (path: /tmp/demo/session-report.md)]\n",
+                "[Attachment: check-list.md (path: /tmp/demo/check-list.md)]"
             )
             .into(),
         );
@@ -10146,6 +10208,40 @@ mod fold_tests {
         assert_eq!(state.entries[2].role, Role::Raven);
         assert_eq!(state.entries[3].role, Role::User);
         assert!(state.entries[3].mid_turn);
+    }
+}
+
+#[cfg(test)]
+mod desk_file_tests {
+    use super::*;
+
+    #[test]
+    fn a_file_a_question_carries_opens_in_the_desk() {
+        let mut state = State::default();
+        state.desk_open_path("/tmp/demo/release-notes.md");
+        assert!(state.desk_open);
+        let pane = state.desk_panes.first().expect("the pane is there");
+        assert!(pane.kind == DeskPaneKind::File);
+        assert_eq!(pane.path, "/tmp/demo/release-notes.md");
+        assert_eq!(pane.title, "release-notes.md");
+    }
+
+    #[test]
+    fn the_same_file_is_not_opened_twice() {
+        let mut state = State::default();
+        state.desk_open_path("/tmp/demo/release-notes.md");
+        state.desk_open_path("/tmp/demo/release-notes.md");
+        assert_eq!(state.desk_panes.len(), 1);
+    }
+
+    #[test]
+    fn the_files_a_question_carries_can_be_shown_one_by_one() {
+        let mut state = State::default();
+        assert!(!state.ask_files_open.contains(&7));
+        state.toggle_ask_files(7);
+        assert!(state.ask_files_open.contains(&7));
+        state.toggle_ask_files(7);
+        assert!(!state.ask_files_open.contains(&7));
     }
 }
 
