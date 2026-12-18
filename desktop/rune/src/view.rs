@@ -978,6 +978,8 @@ fn message(state: &State, position: usize) -> El {
                 deliverable_entry_card(entry)
             } else if entry.role == Role::Delivered {
                 delivered_entry_card(entry, open)
+            } else if entry.role == Role::Notice {
+                notice_entry_card(entry)
             } else {
                 let mut kit = Kit::neutral(!light_mode());
                 kit.c.text_base = color(TEXT);
@@ -2140,6 +2142,40 @@ fn delivered_entry_card(entry: &crate::app::Entry, open: bool) -> El {
         }
     }
     col().w_full().items_end().gap(7.0).child(card)
+}
+
+/// A note the runtime wrote in place of the model's answer: what it
+/// decided, and whatever it had to say about it.
+fn notice_entry_card(entry: &crate::app::Entry) -> El {
+    let detail = entry
+        .notice
+        .as_ref()
+        .map(|notice| notice.detail.as_str())
+        .unwrap_or_default();
+    let mut card = col()
+        .w_full()
+        .max_w(670.0)
+        .padding(10.0)
+        .gap(6.0)
+        .radius(8.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .child(
+            row()
+                .key(format!("notice-{}", entry.id))
+                .gap(8.0)
+                .center_y()
+                .child(glyph(&icons::INFO, 13.0, MUTED))
+                .child(
+                    label(entry.text.as_str(), 12.0, 500.0, MUTED)
+                        .grow(1.0)
+                        .wrap_anywhere(),
+                ),
+        );
+    if !detail.trim().is_empty() {
+        card = card.child(label(detail, 11.5, 450.0, MUTED).wrap_anywhere());
+    }
+    col().w_full().gap(6.0).pr(24.0).child(card)
 }
 
 /// The chip over a turn the runtime opened: what opened it, and for a
