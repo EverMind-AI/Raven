@@ -352,6 +352,17 @@ describe('blocking a project skill', () => {
   })
 })
 
+describe('project picker ownership', () => {
+  it('switches the open picker to the panel or dialog that asked for it', () => {
+    store.togglePicker('all')
+    expect(store.get()).toMatchObject({ pickerOpen: true, pickerOwner: 'all' })
+    store.togglePicker('install')
+    expect(store.get()).toMatchObject({ pickerOpen: true, pickerOwner: 'install' })
+    store.togglePicker('install')
+    expect(store.get()).toMatchObject({ pickerOpen: false, pickerOwner: null })
+  })
+})
+
 describe('the Skillhub shelf', () => {
   it('debounces a typed query into one search', async () => {
     vi.useFakeTimers()

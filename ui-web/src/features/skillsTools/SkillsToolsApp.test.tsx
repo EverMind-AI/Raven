@@ -2,11 +2,12 @@
 /* Component and modal interaction tests for the Skills & Tools module page. */
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { createElement } from 'react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { setTranslator } from '../../i18n/t'
 import * as confirm from '../../state/confirm'
 import * as detail from '../../state/detail'
+import { installEscapeOrder } from '../../state/globalListeners'
 import * as page from '../../state/page'
 import { PAGES } from '../../state/pages'
 import { resetSources, setSources } from '../../state/sources'
@@ -194,6 +195,10 @@ async function mountPage(tab: 'skills' | 'tools' | 'mcp' | 'plugins' = 'skills')
   render(createElement(ModelApp), { container: document.body.appendChild(document.createElement('div')) })
   await act(async () => { await store.open(tab) })
 }
+
+beforeAll(() => {
+  installEscapeOrder()
+})
 
 beforeEach(() => {
   toastCalls.length = 0
@@ -642,6 +647,128 @@ describe('SkillsToolsApp', () => {
     await waitFor(() => {
       expect(calls).toContainEqual(['hubRemove', { name: 'sql-style', scope: 'global' }])
       expect(calls).toContainEqual(['hubRemove', { name: 'sql-style', scope: 'project', projectDir: '/work/raven' }])
+    })
+  })
+
+  it('keeps only the install dialog picker mounted while the All tabpanel is hidden', async () => {
+    const { calls } = setup()
+    await mountPage('skills')
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.view.hub')) })
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.hub.install')) })
+
+    const dialog = openDialog()
+    const pickerBtn = dialog.querySelector<HTMLButtonElement>('.skillsTools-proj-picker > .skillsTools-btn')!
+    await act(async () => { fireEvent.click(pickerBtn) })
+
+    const pops = document.querySelectorAll('.skillsTools-proj-pop')
+    expect(pops).toHaveLength(1)
+    expect(pops[0]).toBe(dialog.querySelector('.skillsTools-proj-pop'))
+    expect(pickerBtn.getAttribute('aria-expanded')).toBe('true')
+
+    const choose = dialog.querySelector<HTMLButtonElement>('.skillsTools-proj-choose')!
+    await act(async () => { fireEvent.mouseDown(choose) })
+    expect(dialog.querySelector('.skillsTools-proj-pop')).toBeTruthy()
+    await act(async () => { fireEvent.click(choose) })
+
+    const useDir = dialog.querySelector<HTMLButtonElement>('.skillsTools-proj-bfoot .skillsTools-btn-primary')!
+    expect(useDir).toBeTruthy()
+    await act(async () => { fireEvent.click(useDir) })
+    expect(calls).toContainEqual(['projectSkills', '/work/raven'])
+    expect(store.get().pickerOpen).toBe(false)
+    expect(store.get().pickerOwner).toBeNull()
+  })
+
+  it('closes the install dialog on Escape without closing the page behind it', async () => {
+    expect(typeof HTMLDialogElement.prototype.showModal).toBe('function')
+    setup()
+    await mountPage('skills')
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.view.hub')) })
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.hub.install')) })
+
+    const dialog = openDialog()
+    expect(store.get().hubInstallId).toBe('sh-code-review')
+    await act(async () => { fireEvent.keyDown(dialog, { key: 'Escape' }) })
+
+    expect(store.get().hubInstallId).toBe('')
+    expect(page.get()).toBe('skillsToolsPage')
+    expect(document.getElementById('skillsToolsPage')!.dataset.open).toBe('true')
+    expect(document.querySelector('dialog[open]')).toBeNull()
+  })
+
+  it('closes the detail dialog on Escape without closing the page behind it', async () => {
+    setup()
+    await mountPage('skills')
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.view.hub')) })
+    await act(async () => { fireEvent.click(document.querySelector<HTMLButtonElement>('.skillsTools-hub-card .skillsTools-cname')!) })
+
+    const dialog = openDialog()
+    await act(async () => { fireEvent.keyDown(dialog, { key: 'Escape' }) })
+
+    expect(store.get().hubDetailId).toBe('')
+    expect(page.get()).toBe('skillsToolsPage')
+    expect(document.getElementById('skillsToolsPage')!.dataset.open).toBe('true')
+    expect(document.querySelector('dialog[open]')).toBeNull()
+  })
+
+  it('closes the install dialog picker on Escape before the dialog itself', async () => {
+    setup()
+    await mountPage('skills')
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.view.hub')) })
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.hub.install')) })
+
+    const dialog = openDialog()
+    await act(async () => { fireEvent.click(dialog.querySelector<HTMLButtonElement>('.skillsTools-proj-picker > .skillsTools-btn')!) })
+    expect(store.get().pickerOpen).toBe(true)
+
+    await act(async () => { fireEvent.keyDown(dialog.querySelector('.skillsTools-proj-pop')!, { key: 'Escape' }) })
+    expect(store.get().pickerOpen).toBe(false)
+    expect(store.get().hubInstallId).toBe('sh-code-review')
+    expect(page.get()).toBe('skillsToolsPage')
+  })
+
+  it('resets the enable choice whenever the install dialog opens again', async () => {
+    setup()
+    await mountPage('skills')
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.view.hub')) })
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.hub.install')) })
+
+    const enableSwitch = (): HTMLElement =>
+      within(openDialog()).getByRole('switch', { name: 'gui.skillsTools.hub.enable_label' })
+    expect(enableSwitch().getAttribute('aria-checked')).toBe('true')
+    await act(async () => { fireEvent.click(enableSwitch()) })
+    expect(enableSwitch().getAttribute('aria-checked')).toBe('false')
+    await act(async () => { fireEvent.click(openDialog().querySelector<HTMLButtonElement>('.skillsTools-dlg-foot .skillsTools-btn')!) })
+    expect(store.get().hubInstallId).toBe('')
+
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.hub.install')) })
+    expect(enableSwitch().getAttribute('aria-checked')).toBe('true')
+  })
+
+  it('unblocks a blocklisted name when enable after install is left on', async () => {
+    const { calls } = setup(snap({ raw: { skillForge: { blocklist: ['code-review'] } } }))
+    await mountPage('skills')
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.view.hub')) })
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.hub.install')) })
+    await act(async () => { fireEvent.click(openDialog().querySelector<HTMLButtonElement>('.skillsTools-dlg-foot .skillsTools-btn-primary')!) })
+
+    await waitFor(() => {
+      expect(calls).toContainEqual(['hubInstall', { id: 'sh-code-review', scope: 'global' }])
+      expect(calls).toContainEqual(['blockSkill', { name: 'code-review', blocked: false }])
+    })
+  })
+
+  it('blocks a hub skill when enable after install is switched off', async () => {
+    const { calls } = setup()
+    await mountPage('skills')
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.view.hub')) })
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.hub.install')) })
+    await act(async () => {
+      fireEvent.click(within(openDialog()).getByRole('switch', { name: 'gui.skillsTools.hub.enable_label' }))
+    })
+    await act(async () => { fireEvent.click(openDialog().querySelector<HTMLButtonElement>('.skillsTools-dlg-foot .skillsTools-btn-primary')!) })
+
+    await waitFor(() => {
+      expect(calls).toContainEqual(['blockSkill', { name: 'code-review', blocked: true }])
     })
   })
 })
