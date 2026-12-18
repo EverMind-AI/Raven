@@ -4,7 +4,7 @@
     { "t": 0.30, "type": "tap", "key": "session-menu-delete-demo:plan" },
     { "t": 0.40, "type": "tap", "key": "session-delete-cancel-demo:plan" },
     { "t": 0.50, "type": "tap", "key": "rail-group-pinned-fold" },
-    { "t": 0.65, "type": "tap", "key": "reply-copy-2" },
+    { "t": 0.65, "type": "tap", "key": "reply-copy-9" },
     { "t": 0.90, "type": "tap", "key": "settings" },
     { "t": 1.15, "type": "tap", "key": "settings-nav-general" },
     { "t": 1.40, "type": "tap", "key": "settings-nav-usage" },
