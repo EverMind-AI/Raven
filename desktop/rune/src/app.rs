@@ -13,9 +13,10 @@ use crate::protocol::{
     DagDoneFile, DagRunRow, DagRunSnapshot, DagStartedNode, Decision, Deliverable, EverosRoles,
     ExtAgentRow, ExtSkill, ExtTool, FsEntry, ImportScan, ImportStatus, KnowledgeBase,
     KnowledgeDocument, KnowledgeHit, KnowledgeStatus, McpServer, MemoryItem, MemoryStats,
-    ModelOptions, ProviderModels, SearchHit, Session, SessionModeOption, SettingsUsage, SkillInfo,
-    StoredMessage, SubagentCall, SubagentContext, TaskBoards, TaskNode, TaskRow, TrajectoryDetail,
-    TrajectoryEntry, TrajectoryExportStatus, TrajectoryState, TrajectoryTurn, TurnEvent,
+    ModelOptions, ProviderModels, SearchHit, Session, SessionModeOption, SettingsUsage,
+    SkillDetail, SkillInfo, StoredMessage, SubagentCall, SubagentContext, TaskBoards, TaskNode,
+    TaskRow, TrajectoryDetail, TrajectoryEntry, TrajectoryExportStatus, TrajectoryState,
+    TrajectoryTurn, TurnEvent,
 };
 
 #[derive(Clone, Copy)]
@@ -1236,6 +1237,9 @@ pub enum Action {
         name: String,
         blocked: bool,
     },
+    InspectSkill {
+        name: String,
+    },
     LoadWorkspace {
         path: String,
     },
@@ -1591,6 +1595,7 @@ pub enum Update {
     UpgradeInfo(String),
     Skills(Vec<SkillInfo>),
     SkillsStatus(String),
+    SkillDetail(SkillDetail),
     Ext {
         tools: Vec<ExtTool>,
         mcp: Vec<McpServer>,
@@ -2000,6 +2005,9 @@ pub struct State {
     pub skills: Option<Vec<SkillInfo>>,
     pub skills_busy: bool,
     pub skills_status: Option<String>,
+    pub skill_detail: Option<SkillDetail>,
+    pub skill_detail_open: bool,
+    pub skill_detail_busy: bool,
     pub skills_tab: SkillsTab,
     pub ext_tools: Vec<ExtTool>,
     pub ext_mcp: Vec<McpServer>,
@@ -2294,6 +2302,9 @@ impl Default for State {
             skills: None,
             skills_busy: false,
             skills_status: None,
+            skill_detail: None,
+            skill_detail_open: false,
+            skill_detail_busy: false,
             skills_tab: SkillsTab::Skills,
             ext_tools: Vec::new(),
             ext_mcp: Vec::new(),
@@ -3774,6 +3785,24 @@ impl State {
             return;
         }
         self.ext_packages_busy = self.dispatch(Action::LoadPackages);
+    }
+
+    /// Open the detail of a skill: its metadata and the body of its SKILL.md.
+    pub fn open_skill_detail(&mut self, name: &str) {
+        if self.skill_detail_busy {
+            return;
+        }
+        self.skill_detail_open = true;
+        self.skill_detail_busy = true;
+        self.skill_detail = None;
+        self.dispatch(Action::InspectSkill {
+            name: name.to_owned(),
+        });
+    }
+
+    pub fn close_skill_detail(&mut self) {
+        self.skill_detail_open = false;
+        self.skill_detail_busy = false;
     }
 
     /// Switch a skill off, or back on.
@@ -6348,6 +6377,7 @@ impl State {
                 self.skills_busy = false;
                 self.ext_busy = false;
                 self.ext_packages_busy = false;
+                self.skill_detail_busy = false;
                 self.workspace_busy = false;
                 self.boards_busy = false;
                 self.dag_busy = false;
@@ -6897,6 +6927,10 @@ impl State {
             Update::ExtStatus(message) => {
                 self.ext_status = Some(message);
                 self.ext_busy = false;
+            }
+            Update::SkillDetail(detail) => {
+                self.skill_detail = Some(detail);
+                self.skill_detail_busy = false;
             }
             Update::Packages { packages, problems } => {
                 self.ext_packages = packages;
@@ -7766,6 +7800,22 @@ impl State {
             .into(),
         );
         self.composer = TextEdit::new("Show me the session test results.");
+        self.skills = Some(vec![
+            SkillInfo {
+                name: "note-taking".into(),
+                source: "local".into(),
+                pinned: true,
+                description: "Keep structured notes in the workspace.".into(),
+                tags: Vec::new(),
+            },
+            SkillInfo {
+                name: "pdf-review".into(),
+                source: "local".into(),
+                pinned: false,
+                description: "Read a PDF and summarise what it says.".into(),
+                tags: Vec::new(),
+            },
+        ]);
     }
 }
 

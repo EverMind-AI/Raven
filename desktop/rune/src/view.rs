@@ -4078,6 +4078,9 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
     if state.workspace_open {
         return workspace_page(state);
     }
+    if state.skill_detail_open {
+        return skill_detail_page(state);
+    }
     if state.skills_open {
         return skills_page(state);
     }
@@ -7716,9 +7719,14 @@ fn skill_row(state: &State, skill: &SkillInfo) -> El {
     let pinned = skill.pinned;
     let facts = state.ext_skills.get(&name);
     let blocked = facts.is_some_and(|fact| fact.blocked);
+    let open_name = name.clone();
     let mut title = row()
         .gap(8.0)
-        .child(label(skill.name.as_str(), 13.5, 600.0, TEXT))
+        .child(
+            label(skill.name.as_str(), 13.5, 600.0, GOLD)
+                .key(&format!("skill-open-{name}"))
+                .on_press(move |s: &mut State| s.open_skill_detail(&open_name)),
+        )
         .child(label(skill.source.as_str(), 11.0, 450.0, MUTED));
     if facts.is_some_and(|fact| fact.hub) {
         title = title.child(label("Skill Hub", 11.0, 500.0, GOLD));
@@ -7772,6 +7780,95 @@ fn skill_row(state: &State, skill: &SkillInfo) -> El {
                     move |s: &mut State| s.toggle_skill(&pin_name, !pinned),
                 )),
         )
+}
+
+/// The detail of one skill: its metadata and the body of its SKILL.md.
+fn skill_detail_page(state: &State) -> El {
+    let mut panel = col()
+        .key("skill-detail-page")
+        .w_full()
+        .h_full()
+        .padding(28.0)
+        .gap(14.0)
+        .fill(color(BASE));
+    let info = state.skill_detail.as_ref().map(|detail| &detail.info);
+    let title = info.map(|info| info.name.clone()).unwrap_or_default();
+    panel = panel.child(
+        row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .child(label(
+                if title.is_empty() {
+                    "Skill"
+                } else {
+                    title.as_str()
+                },
+                24.0,
+                650.0,
+                TEXT,
+            ))
+            .child(icon_button(
+                "skill-detail-close",
+                &icons::CLOSE,
+                "Close",
+                false,
+                true,
+                State::close_skill_detail,
+            )),
+    );
+    if state.skill_detail_busy {
+        return panel.child(label("Loading skill...", 13.0, 500.0, MUTED));
+    }
+    if let Some(error) = &state.error {
+        panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
+    }
+    let Some(info) = info else {
+        return panel.child(label(
+            "This skill is not known to the host.",
+            13.0,
+            500.0,
+            MUTED,
+        ));
+    };
+    let mut facts = row().gap(8.0);
+    if !info.category.is_empty() {
+        facts = facts.child(label(info.category.as_str(), 11.0, 450.0, MUTED));
+    }
+    if info.hub {
+        facts = facts.child(label("Skill Hub", 11.0, 500.0, GOLD));
+    }
+    if info.always {
+        facts = facts.child(label("Injected every turn", 11.0, 500.0, MUTED));
+    }
+    panel = panel.child(facts);
+    if !info.description.is_empty() {
+        panel = panel.child(label(info.description.as_str(), 13.0, 500.0, TEXT).wrap_anywhere());
+    }
+    if !info.path.is_empty() {
+        panel = panel.child(label(info.path.as_str(), 11.5, 450.0, MUTED).wrap_anywhere());
+    }
+    let mut kit = Kit::neutral(!light_mode());
+    kit.c.text_base = color(TEXT);
+    kit.c.text_muted = color(MUTED);
+    kit.c.text_accent = color(GOLD);
+    kit.c.bg_base = color(BASE);
+    kit.c.layer_01 = color(PANEL);
+    panel.child(
+        col()
+            .key("skill-detail-body")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .scroll(ScrollSpec::default())
+            .child(
+                Markdown::new(&info.body)
+                    .key("skill-detail-markdown")
+                    .selectable(true)
+                    .wrap_code(true)
+                    .build(&kit),
+            ),
+    )
 }
 
 fn skills_page(state: &State) -> El {

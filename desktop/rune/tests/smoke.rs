@@ -13,7 +13,7 @@ use raven_rune::App;
 /// The checkpoints the script is checked at, and the keys each one must show.
 /// The times are the same ones the script uses, so the trees line up with the
 /// taps that precede them.
-const CHECKPOINTS: [(&str, &[&str]); 14] = [
+const CHECKPOINTS: [(&str, &[&str]); 16] = [
     (
         "0.30",
         &["settings-shell", "settings-nav", "settings-nav-general"],
@@ -22,18 +22,20 @@ const CHECKPOINTS: [(&str, &[&str]); 14] = [
     ("2.85", &["raven-window", "session-rail", "settings"]),
     ("3.10", &["browser-page", "browser-close-page"]),
     ("3.35", &["raven-window", "session-rail"]),
-    ("3.53", &["skills-page", "skills-tab-skills", "skills-list"]),
-    ("3.68", &["skills-page", "skills-tab-tools", "tools-list"]),
-    ("3.83", &["skills-page", "skills-tab-mcp", "mcp-list"]),
+    ("3.57", &["skills-page", "skills-tab-skills", "skills-list"]),
+    ("3.77", &["skill-detail-page", "skill-detail-close"]),
+    ("3.97", &["skills-page", "skills-close"]),
+    ("4.17", &["skills-page", "skills-tab-tools", "tools-list"]),
+    ("4.37", &["skills-page", "skills-tab-mcp", "mcp-list"]),
     (
-        "3.98",
+        "4.57",
         &["skills-page", "skills-tab-plugins", "plugins-list"],
     ),
-    ("5.10", &["tasks-page", "tasks-close"]),
-    ("6.55", &["dag-page", "dag-close"]),
-    ("8.30", &["raven-window", "session-rail", "settings"]),
-    ("8.55", &["desk-palette", "desk-panes"]),
-    ("8.85", &["raven-window", "session-rail"]),
+    ("5.72", &["tasks-page", "tasks-close"]),
+    ("7.22", &["dag-page", "dag-close"]),
+    ("8.97", &["raven-window", "session-rail", "settings"]),
+    ("9.22", &["desk-palette", "desk-panes"]),
+    ("9.47", &["raven-window", "session-rail"]),
 ];
 
 fn script_path() -> PathBuf {

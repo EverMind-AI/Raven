@@ -1449,6 +1449,32 @@ pub struct SkillList {
     pub skills: Vec<SkillInfo>,
 }
 
+/// One skill's metadata, as the inspector answers it: where it lives and the
+/// body of its SKILL.md.
+#[derive(Deserialize, Default)]
+pub struct SkillDetail {
+    #[serde(default)]
+    pub info: SkillDetailInfo,
+}
+
+#[derive(Deserialize, Default)]
+pub struct SkillDetailInfo {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub always: bool,
+    #[serde(default)]
+    pub hub: bool,
+}
+
 /// The extension surface: the tools the loop offers and the MCP servers it
 /// talks to, with the live connection state of each server.
 #[derive(Deserialize)]
@@ -2592,6 +2618,35 @@ mod ext_tests {
 
         assert_eq!(list.problems.len(), 1);
         assert_eq!(list.problems[0].path, "/home/user/agent-plugins/missing");
+    }
+
+    #[test]
+    fn parses_the_skill_detail() {
+        let detail: SkillDetail = serde_json::from_value(json!({
+            "info": {
+                "name": "note-taking",
+                "description": "Keep structured notes",
+                "category": "local",
+                "path": "/home/user/.raven/skills/note-taking",
+                "body": "# note-taking\n\nKeep structured notes\n",
+                "always": false,
+                "hub": false,
+                "files": []
+            }
+        }))
+        .expect("the skill detail parses");
+        assert_eq!(detail.info.name, "note-taking");
+        assert_eq!(detail.info.category, "local");
+        assert!(detail.info.body.starts_with("# note-taking"));
+        assert!(!detail.info.hub);
+    }
+
+    #[test]
+    fn an_empty_detail_still_parses() {
+        let detail: SkillDetail =
+            serde_json::from_value(json!({"info": {}})).expect("the skill detail parses");
+        assert!(detail.info.name.is_empty());
+        assert!(detail.info.body.is_empty());
     }
 
     #[test]
