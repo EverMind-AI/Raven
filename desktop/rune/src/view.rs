@@ -952,12 +952,13 @@ fn message(state: &State, position: usize) -> El {
         (entry.text.len(), live, copied, session.as_deref(), open),
         || {
             if entry.role == Role::User {
-                col()
-                    .w_full()
-                    .items_end()
-                    .gap(7.0)
-                    .child(label("You", 12.0, 600.0, MUTED))
-                    .child(
+                let mut column = col().w_full().items_end().gap(7.0);
+                match entry.runtime.as_ref() {
+                    Some(turn) => column = column.child(runtime_chip(turn)),
+                    None => column = column.child(label("You", 12.0, 600.0, MUTED)),
+                }
+                if !entry.text.trim().is_empty() {
+                    column = column.child(
                         col()
                             .max_w(548.0)
                             .ml(48.0)
@@ -966,7 +967,9 @@ fn message(state: &State, position: usize) -> El {
                             .fill(color(PANEL))
                             .border_sides([1.0; 4], color(RULE))
                             .child(user_content(&entry.text)),
-                    )
+                    );
+                }
+                column
             } else if entry.role == Role::Thinking {
                 thinking_entry_card(entry)
             } else if entry.role == Role::Tool {
@@ -2137,6 +2140,29 @@ fn delivered_entry_card(entry: &crate::app::Entry, open: bool) -> El {
         }
     }
     col().w_full().items_end().gap(7.0).child(card)
+}
+
+/// The chip over a turn the runtime opened: what opened it, and for a
+/// schedule the expression that fired it.
+fn runtime_chip(turn: &crate::app::RuntimeTurn) -> El {
+    let title = match turn.origin.as_str() {
+        "cron" => "Scheduled",
+        "heartbeat" => "Heartbeat",
+        "sentinel" => "Sentinel",
+        "subagent" => "Sub-agent report",
+        "dispatch" => "From Raven",
+        other => other,
+    };
+    let mut chip = row()
+        .key(format!("runtime-chip-{}", turn.id))
+        .gap(6.0)
+        .center_y()
+        .child(glyph(&icons::CLOCK, 12.0, GOLD))
+        .child(label(title, 11.5, 600.0, GOLD));
+    if !turn.note.trim().is_empty() {
+        chip = chip.child(label(turn.note.as_str(), 11.0, 450.0, MUTED));
+    }
+    chip
 }
 
 fn model_chip_label(state: &State) -> String {

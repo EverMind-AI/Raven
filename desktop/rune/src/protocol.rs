@@ -1872,6 +1872,8 @@ pub struct StoredMessage {
     pub file_written: Option<Vec<FileWritten>>,
     #[serde(default)]
     pub delegated: Option<DelegatedRun>,
+    #[serde(default)]
+    pub origin: Option<String>,
 }
 
 /// Which delegated run re-entered the session at this entry: the same
