@@ -1950,12 +1950,10 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
   bottom: calc(var(--lift, 96px) + 8px);
   max-block-size: min(9rem, 34%); overflow: auto; overflow-wrap: anywhere;
   border-radius: 8px; box-shadow: var(--elev-up);
+  align-items: flex-start; flex-direction: column; gap: 3px;
 }
 .chat:has(> #backpill:not([hidden])) > .chrome-memory-banner {
   bottom: calc(var(--lift, 96px) + 52px);
-}
-@media (max-width: 639px) {
-  .chrome-memory-banner { align-items: flex-start; flex-direction: column; gap: 3px; }
 }
 
 .flash { max-width: calc(var(--col) + 72px); margin: 0 auto; padding: 10px 36px 0;
