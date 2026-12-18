@@ -2119,6 +2119,7 @@ pub struct State {
     pub renaming: Option<String>,
     pub rail_folded: BTreeSet<String>,
     pub rail_expanded: BTreeSet<String>,
+    pub last_ask: Option<String>,
     pub copied: Option<u64>,
     pub copied_at: Option<f64>,
     pub rail_menu: Option<String>,
@@ -2424,6 +2425,7 @@ impl Default for State {
             renaming: None,
             rail_folded: BTreeSet::new(),
             rail_expanded: BTreeSet::new(),
+            last_ask: None,
             copied: None,
             copied_at: None,
             rail_menu: None,
@@ -2719,6 +2721,7 @@ impl State {
             return;
         };
         self.record_history(&typed);
+        self.last_ask = Some(typed.clone());
         self.reset_history_nav();
         self.composer_status = None;
         let media: Vec<String> = self
@@ -2831,6 +2834,34 @@ impl State {
         self.sending = true;
     }
 
+    /// The question the reader asked last: what a failed turn is asked again.
+    pub fn last_question(&self) -> Option<String> {
+        self.entries
+            .iter()
+            .rev()
+            .find(|entry| entry.role == Role::User)
+            .map(|entry| entry.text.clone())
+    }
+
+    /// Ask a failed turn again, the way the React transcript retries a note.
+    pub fn retry_turn(&mut self) {
+        let Some(session) = self.selected.as_ref().map(|entry| entry.id.clone()) else {
+            return;
+        };
+        let Some(text) = self.last_ask.clone().or_else(|| self.last_question()) else {
+            return;
+        };
+        if !self.can_switch() {
+            return;
+        }
+        self.sending = self.dispatch(Action::Send {
+            session,
+            text,
+            media: Vec::new(),
+            inject: false,
+        });
+    }
+
     pub fn toggle_model_picker(&mut self) {
         self.model_picker_open = !self.model_picker_open;
         if self.model_picker_open {
@@ -2909,6 +2940,7 @@ impl State {
             return;
         }
         self.record_history(&typed);
+        self.last_ask = Some(typed.clone());
         self.reset_history_nav();
         let Some(session) = self.selected.as_ref().map(|entry| entry.id.clone()) else {
             return;

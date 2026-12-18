@@ -2208,6 +2208,29 @@ fn queued_rows(state: &State) -> Option<El> {
     Some(list)
 }
 
+/// The button that asks a failed turn again.
+fn retry_button(state: &State) -> El {
+    let title = crate::i18n::localize("Retry".to_owned());
+    let enabled = state.can_switch();
+    let mut control = row()
+        .key("turn-retry")
+        .role("button")
+        .label(title.as_str())
+        .focusable(enabled)
+        .disabled(!enabled)
+        .h(24.0)
+        .px(8.0)
+        .gap(5.0)
+        .radius(6.0)
+        .hover_fill(color(WASH))
+        .child(glyph(&icons::RELOAD, 12.0, ERROR))
+        .child(label(title.as_str(), 11.5, 600.0, ERROR));
+    if enabled {
+        control = control.on_press(State::retry_turn);
+    }
+    control
+}
+
 fn composer(state: &State) -> El {
     let mut footer = col()
         .key("composer-area")
@@ -2217,7 +2240,15 @@ fn composer(state: &State) -> El {
         .py(16.0)
         .gap(9.0);
     if let Some(message) = &state.error {
-        footer = footer.child(label(message, 13.0, 500.0, ERROR).wrap_anywhere());
+        footer = footer.child(
+            row()
+                .key("turn-error")
+                .w_full()
+                .gap(10.0)
+                .center_y()
+                .child(label(message, 13.0, 500.0, ERROR).grow(1.0).wrap_anywhere())
+                .child(retry_button(state)),
+        );
     }
     let mut asks = col().w_full().gap(9.0);
     let mut has_asks = false;
