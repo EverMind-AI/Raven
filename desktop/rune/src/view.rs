@@ -956,6 +956,7 @@ fn entry_card(state: &State, entry: &Entry, live: bool, previous: Option<Moment>
     let session = state.selected.as_ref().map(|entry| entry.id.clone());
     let open = state.delivery_open.contains(&entry.id);
     let clip = state.ask_clip_open.contains(&entry.id);
+    let expanded = state.ask_files_open.contains(&entry.id);
     let folded = entry
         .fold
         .as_ref()
@@ -975,6 +976,7 @@ fn entry_card(state: &State, entry: &Entry, live: bool, previous: Option<Moment>
             session.as_deref(),
             open,
             clip,
+            expanded,
             folded,
             (now.year, now.month, now.day),
             previous.map(|when| (when.year, when.month, when.day, when.hour, when.minute)),
@@ -1005,7 +1007,7 @@ fn entry_card(state: &State, entry: &Entry, live: bool, previous: Option<Moment>
                         .radius(11.0)
                         .fill(color(PANEL))
                         .border_sides([1.0; 4], color(RULE))
-                        .child(user_content(&entry.text, clipped && !clip));
+                        .child(user_content(entry, clipped && !clip, expanded));
                     column = column.child(bubble);
                     if clipped {
                         column = column.child(ask_clip_button(entry.id, clip));
@@ -1530,9 +1532,18 @@ fn credential_card(state: &State, request: &CredentialRequest) -> El {
     card
 }
 
-fn user_content(value: &str, folded: bool) -> El {
-    let (body, attachments) = split_attachments(value);
+fn user_content(entry: &Entry, folded: bool, expanded: bool) -> El {
+    let (body, attachments) = split_attachments(&entry.text);
     let mut content = col().w_full().gap(6.0);
+    if !attachments.is_empty() {
+        if attachments.len() > 2 && !expanded {
+            content = content.child(ask_files_button(entry.id, attachments.len()));
+        } else {
+            for (index, path) in attachments.iter().enumerate() {
+                content = content.child(attachment_chip(entry.id, index, path));
+            }
+        }
+    }
     if !body.trim().is_empty() {
         let mut body_text = text(body.trim().to_owned())
             .font(TextStyle::new(14.0, 450.0).lh(20.0))
@@ -1544,33 +1555,62 @@ fn user_content(value: &str, folded: bool) -> El {
         }
         content = content.child(body_text);
     }
-    for path in attachments {
-        let name = path
-            .rsplit(|ch| ch == '/' || ch == '\\')
-            .next()
-            .filter(|name| !name.is_empty())
-            .unwrap_or(&path)
-            .to_owned();
-        content = content.child(
-            row()
-                .w_full()
-                .center_y()
-                .gap(6.0)
-                .px(8.0)
-                .py(4.0)
-                .radius(6.0)
-                .fill(color(WASH))
-                .border_sides([1.0; 4], color(RULE))
-                .child(label(name, 12.0, 600.0, TEXT).shrink().truncate())
-                .child(
-                    label(path.as_str(), 10.5, 450.0, MUTED)
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .truncate(),
-                ),
-        );
-    }
     content
+}
+
+/// The file a question carries: a button that opens it in the desk.
+fn attachment_chip(id: u64, index: usize, path: &str) -> El {
+    let name = path
+        .rsplit(|ch| ch == '/' || ch == '\\')
+        .next()
+        .filter(|name| !name.is_empty())
+        .unwrap_or(path)
+        .to_owned();
+    let target = path.to_owned();
+    row()
+        .key(format!("ask-file-{id}-{index}"))
+        .role("button")
+        .label(name.as_str())
+        .focusable(true)
+        .w_full()
+        .center_y()
+        .gap(6.0)
+        .px(8.0)
+        .py(4.0)
+        .radius(6.0)
+        .fill(color(WASH))
+        .border_sides([1.0; 4], color(RULE))
+        .hover_fill(color(PANEL))
+        .child(label(name.as_str(), 12.0, 600.0, TEXT).shrink().truncate())
+        .child(
+            label(path, 10.5, 450.0, MUTED)
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
+        )
+        .on_press(move |s: &mut State, _tx: &mut rune::Tx| {
+            s.desk_open_path(&target);
+        })
+}
+
+/// The button that shows every file a question carries.
+fn ask_files_button(id: u64, count: usize) -> El {
+    let text = format!("{count} {}", crate::i18n::tr("files"));
+    row()
+        .key(format!("ask-files-{id}"))
+        .role("button")
+        .label("Show every attachment")
+        .focusable(true)
+        .h(22.0)
+        .px(7.0)
+        .gap(5.0)
+        .radius(6.0)
+        .hover_fill(color(WASH))
+        .child(glyph(&icons::FOLDER, 12.0, MUTED))
+        .child(label(text.as_str(), 12.0, 550.0, MUTED))
+        .on_press(move |s: &mut State, _tx: &mut rune::Tx| {
+            s.toggle_ask_files(id);
+        })
 }
 
 /// The button under a long question: it opens the rest of it, or folds it
