@@ -310,7 +310,7 @@ fn session_row(state: &State, entry: &Session) -> El {
     let title: El = if editing {
         text_input(&state.rail_edit_text, TextStyle::new(13.0, 450.0))
             .key(format!("session-rename-{id}"))
-            .label("Session title")
+            .label(crate::i18n::localize("Session title".into()))
             .grow(1.0)
             .h(30.0)
             .px(8.0)
@@ -582,7 +582,7 @@ fn rail_group_more(group: &str, hidden: usize, expanded: bool) -> El {
     let title = if expanded {
         "Collapse".to_owned()
     } else {
-        format!("Show {hidden} more")
+        crate::i18n::fill("Show {hidden} more", &[("hidden", &hidden.to_string())])
     };
     let group = group.to_owned();
     caption_button(
@@ -713,12 +713,12 @@ fn rail(state: &State) -> El {
     if state.renaming.is_some() {
         let mut rename = text_input(&state.rename, TextStyle::new(12.5, 450.0))
             .key("session-rename")
-            .label("Session title")
+            .label(crate::i18n::localize("Session title".into()))
             .w_full()
             .h(32.0)
             .px(9.0)
             .color(color(TEXT))
-            .placeholder("Session title", color(MUTED))
+            .placeholder(crate::i18n::localize("Session title".into()), color(MUTED))
             .on_edit(|s: &mut State| &mut s.rename)
             .on_submit(|s: &mut State, _| s.commit_rename());
         if !state.can_switch() {
@@ -1113,7 +1113,7 @@ fn reply_foot(
             row()
                 .key(format!("reply-branch-{id}"))
                 .role("button")
-                .label("Branch")
+                .label(crate::i18n::localize("Branch".into()))
                 .focusable(true)
                 .h(22.0)
                 .px(7.0)
@@ -1182,7 +1182,7 @@ fn copy_button(id: u64, prefix: &str, text: String, copied: bool) -> El {
     row()
         .key(format!("{prefix}-{id}"))
         .role("button")
-        .label(title)
+        .label(crate::i18n::localize(title.into()))
         .focusable(true)
         .h(22.0)
         .px(7.0)
@@ -1398,7 +1398,13 @@ fn clarify_card(state: &State, request: &ClarifyRequest) -> El {
     }
     if request.total > 1 {
         card = card.child(label(
-            format!("Question {} of {}", request.index + 1, request.total),
+            crate::i18n::fill(
+                "Question {index} of {total}",
+                &[
+                    ("index", &(request.index + 1).to_string()),
+                    ("total", &request.total.to_string()),
+                ],
+            ),
             11.5,
             500.0,
             MUTED,
@@ -1428,7 +1434,7 @@ fn clarify_card(state: &State, request: &ClarifyRequest) -> El {
     }
     let mut answer = text_input(&state.clarify_answer, TextStyle::new(13.0, 450.0).lh(19.0))
         .key("clarify-answer")
-        .label("Answer")
+        .label(crate::i18n::localize("Answer".into()))
         .w_full()
         .h(34.0)
         .px(9.0)
@@ -1605,7 +1611,7 @@ fn ask_files_button(id: u64, count: usize) -> El {
     row()
         .key(format!("ask-files-{id}"))
         .role("button")
-        .label("Show every attachment")
+        .label(crate::i18n::localize("Show every attachment".into()))
         .focusable(true)
         .h(22.0)
         .px(7.0)
@@ -1630,7 +1636,7 @@ fn ask_clip_button(id: u64, open: bool) -> El {
     row()
         .key(format!("ask-clip-{id}"))
         .role("button")
-        .label(text)
+        .label(crate::i18n::localize(text.into()))
         .focusable(true)
         .h(22.0)
         .px(7.0)
@@ -1736,7 +1742,13 @@ fn templates_panel(state: &State) -> El {
                             State::template_page_prev,
                         ))
                         .child(label(
-                            format!("Page {} of {total}", index + 1),
+                            crate::i18n::fill(
+                                "Page {index} of {total}",
+                                &[
+                                    ("index", &(index + 1).to_string()),
+                                    ("total", &total.to_string()),
+                                ],
+                            ),
                             12.0,
                             500.0,
                             MUTED,
@@ -1952,9 +1964,12 @@ fn subagent_orbs(orbs: &[SubagentOrb]) -> Option<El> {
         .collect::<Vec<_>>()
         .join(", ");
     let accessible = if orbs.len() == 1 {
-        format!("1 subagent running: {names}")
+        crate::i18n::fill("1 subagent running: {names}", &[("names", &names)])
     } else {
-        format!("{} subagents running: {names}", orbs.len())
+        crate::i18n::fill(
+            "{count} subagents running: {names}",
+            &[("count", &orbs.len().to_string()), ("names", &names)],
+        )
     };
     let width = ORB_STEP * fit as f32 + if more > 0 { ORB_CHIP } else { ORB_OVERLAP };
     let mut stack = row()
@@ -2346,7 +2361,7 @@ fn delivered_entry_card(entry: &crate::app::Entry, open: bool) -> El {
             row()
                 .key(format!("delivery-toggle-{id}"))
                 .role("button")
-                .label(toggle)
+                .label(crate::i18n::localize(toggle.into()))
                 .focusable(true)
                 .h(22.0)
                 .px(7.0)
@@ -2629,7 +2644,7 @@ fn queued_rows(state: &State) -> Option<El> {
         if state.queue_edit_index == Some(index) {
             let editor = text_input(&state.queue_edit_text, TextStyle::new(12.5, 450.0).lh(18.0))
                 .key("queue-edit")
-                .label("Edit queued message")
+                .label(crate::i18n::localize("Edit queued message".into()))
                 .grow(1.0)
                 .min_w(0.0)
                 .h(32.0)
@@ -2954,7 +2969,10 @@ fn composer(state: &State) -> El {
             .h(34.0)
             .px(9.0)
             .color(color(TEXT))
-            .placeholder("File path on the gateway host", color(MUTED))
+            .placeholder(
+                crate::i18n::localize("File path on the gateway host".into()),
+                color(MUTED),
+            )
             .on_edit(|s: &mut State| &mut s.attach_input)
             .on_submit(|s: &mut State, _| s.add_attachment());
         if state.connection != Connection::Online {
@@ -3091,7 +3109,7 @@ fn composer(state: &State) -> El {
                                 true,
                                 State::pick_attachments,
                             )
-                            .help("Pick local files to attach"),
+                            .help(crate::i18n::localize("Pick local files to attach".into())),
                         )
                         .child(
                             button(
@@ -3101,7 +3119,9 @@ fn composer(state: &State) -> El {
                                 true,
                                 State::toggle_attach,
                             )
-                            .help("Attach a file already on the gateway host"),
+                            .help(crate::i18n::localize(
+                                "Attach a file already on the gateway host".into(),
+                            )),
                         )
                         .child(
                             button(
@@ -3111,7 +3131,7 @@ fn composer(state: &State) -> El {
                                 true,
                                 State::toggle_templates,
                             )
-                            .help("Choose a deck template"),
+                            .help(crate::i18n::localize("Choose a deck template".into())),
                         )
                         .child(
                             button(
@@ -3121,7 +3141,9 @@ fn composer(state: &State) -> El {
                                 true,
                                 State::toggle_model_picker,
                             )
-                            .help("Choose model, mode and reasoning effort"),
+                            .help(crate::i18n::localize(
+                                "Choose model, mode and reasoning effort".into(),
+                            )),
                         )
                         .child(label(note, 12.0, 500.0, MUTED).shrink().truncate()),
                 )
@@ -3198,7 +3220,12 @@ fn export_turn_row(state: &State, turn: &TrajectoryTurn) -> El {
         .radius(7.0)
         .fill(color(if selected { WASH } else { PANEL }))
         .border_sides([1.0; 4], color(if selected { GOLD } else { RULE }))
-        .child(label(format!("Turn {}", turn.number), 12.5, 600.0, TEXT))
+        .child(label(
+            crate::i18n::fill("Turn {number}", &[("number", &turn.number.to_string())]),
+            12.5,
+            600.0,
+            TEXT,
+        ))
         .child(label(turn.start.as_str(), 11.5, 450.0, MUTED))
         .child(
             col().grow(1.0).min_w(0.0).child(
@@ -3215,7 +3242,12 @@ fn export_turn_row(state: &State, turn: &TrajectoryTurn) -> El {
         line = line.child(label("in progress", 11.0, 500.0, GOLD));
     }
     if let Some(failure) = &turn.failure {
-        line = line.child(label(format!("failed: {failure}"), 11.0, 500.0, ERROR));
+        line = line.child(label(
+            crate::i18n::fill("failed: {failure}", &[("failure", &failure)]),
+            11.0,
+            500.0,
+            ERROR,
+        ));
     } else if let Some(stopped) = &turn.stopped_by {
         line = line.child(label(stopped.as_str(), 11.0, 500.0, MUTED));
     }
@@ -3235,7 +3267,10 @@ fn export_turn_row(state: &State, turn: &TrajectoryTurn) -> El {
         line = line
             .key(format!("export-turn-{}", turn.trace_id))
             .role("button")
-            .label(format!("Turn {}", turn.number))
+            .label(crate::i18n::fill(
+                "Turn {number}",
+                &[("number", &turn.number.to_string())],
+            ))
             .on_press(move |s: &mut State| s.export_toggle_turn(&trace));
     }
     line
@@ -3315,7 +3350,10 @@ fn export_turns_step(state: &State) -> El {
                 State::export_toggle_all,
             ))
             .child(label(
-                format!("{} selected", state.export_selected.len()),
+                crate::i18n::fill(
+                    "{count} selected",
+                    &[("count", &state.export_selected.len().to_string())],
+                ),
                 12.5,
                 600.0,
                 TEXT,
@@ -3340,12 +3378,12 @@ fn export_package_step(state: &State) -> El {
         TextStyle::new(13.0, 450.0).lh(19.0),
     )
     .key("export-file-name")
-    .label("File name")
+    .label(crate::i18n::localize("File name".into()))
     .w_full()
     .h(34.0)
     .px(9.0)
     .color(color(TEXT))
-    .placeholder("package.tar.gz", color(MUTED))
+    .placeholder(crate::i18n::localize("package.tar.gz".into()), color(MUTED))
     .on_edit(|s: &mut State| &mut s.export_file_name)
     .on_submit(|s: &mut State, _| s.export_start());
     if state.export_busy {
@@ -3373,7 +3411,12 @@ fn export_package_step(state: &State) -> El {
             .radius(8.0)
             .fill(color(PANEL))
             .border_sides([1.0; 4], color(RULE))
-            .child(label(format!("Job {job_id}"), 12.0, 500.0, MUTED));
+            .child(label(
+                crate::i18n::fill("Job {id}", &[("id", &job_id)]),
+                12.0,
+                500.0,
+                MUTED,
+            ));
         if let Some(status) = &state.export_job_status {
             card = card.child(
                 label(
@@ -3385,7 +3428,12 @@ fn export_package_step(state: &State) -> El {
                 .wrap_anywhere(),
             );
             if let Some(size) = status.size_bytes {
-                card = card.child(label(format!("{size} bytes"), 12.0, 450.0, MUTED));
+                card = card.child(label(
+                    crate::i18n::fill("{size} bytes", &[("size", &size.to_string())]),
+                    12.0,
+                    450.0,
+                    MUTED,
+                ));
             }
             if let Some(error) = &status.error {
                 card = card.child(label(error.as_str(), 12.0, 500.0, ERROR).wrap_anywhere());
@@ -3465,7 +3513,10 @@ fn export_problem_step(state: &State) -> El {
     .px(9.0)
     .py(6.0)
     .color(color(TEXT))
-    .placeholder("What went wrong?", color(MUTED))
+    .placeholder(
+        crate::i18n::localize("What went wrong?".into()),
+        color(MUTED),
+    )
     .on_edit(|s: &mut State| &mut s.export_description);
     if locked {
         description = description.disabled(true);
@@ -3521,39 +3572,51 @@ fn export_problem_step(state: &State) -> El {
     );
     let mut expected = text_input(&state.export_expected, TextStyle::new(13.0, 450.0).lh(19.0))
         .key("export-expected")
-        .label("Expected")
+        .label(crate::i18n::localize("Expected".into()))
         .w_full()
         .h(34.0)
         .px(9.0)
         .color(color(TEXT))
-        .placeholder("What did you expect?", color(MUTED))
+        .placeholder(
+            crate::i18n::localize("What did you expect?".into()),
+            color(MUTED),
+        )
         .on_edit(|s: &mut State| &mut s.export_expected);
     let mut actual = text_input(&state.export_actual, TextStyle::new(13.0, 450.0).lh(19.0))
         .key("export-actual")
-        .label("Actual")
+        .label(crate::i18n::localize("Actual".into()))
         .w_full()
         .h(34.0)
         .px(9.0)
         .color(color(TEXT))
-        .placeholder("What happened instead?", color(MUTED))
+        .placeholder(
+            crate::i18n::localize("What happened instead?".into()),
+            color(MUTED),
+        )
         .on_edit(|s: &mut State| &mut s.export_actual);
     let mut steps = text_input(&state.export_steps, TextStyle::new(13.0, 450.0).lh(19.0))
         .key("export-steps")
-        .label("Steps")
+        .label(crate::i18n::localize("Steps".into()))
         .w_full()
         .h(34.0)
         .px(9.0)
         .color(color(TEXT))
-        .placeholder("How can it be reproduced?", color(MUTED))
+        .placeholder(
+            crate::i18n::localize("How can it be reproduced?".into()),
+            color(MUTED),
+        )
         .on_edit(|s: &mut State| &mut s.export_steps);
     let mut reporter = text_input(&state.export_reporter, TextStyle::new(13.0, 450.0).lh(19.0))
         .key("export-reporter")
-        .label("Reporter")
+        .label(crate::i18n::localize("Reporter".into()))
         .w_full()
         .h(34.0)
         .px(9.0)
         .color(color(TEXT))
-        .placeholder("Who is reporting?", color(MUTED))
+        .placeholder(
+            crate::i18n::localize("Who is reporting?".into()),
+            color(MUTED),
+        )
         .on_edit(|s: &mut State| &mut s.export_reporter)
         .on_submit(|s: &mut State, _| s.report_start());
     if locked {
@@ -3590,7 +3653,7 @@ fn export_problem_step(state: &State) -> El {
     } else if let Some(probe) = &state.export_probe {
         if probe.reachable {
             body = body.child(label(
-                format!("Report receiver: {}", probe.target),
+                crate::i18n::fill("Report receiver: {target}", &[("target", &probe.target)]),
                 12.0,
                 450.0,
                 MUTED,
@@ -3665,7 +3728,7 @@ fn export_problem_step(state: &State) -> El {
                     .map(|error| error.message.clone())
                     .unwrap_or_else(|| "unknown error".into());
                 body = body.child(label(
-                    format!("Report failed: {message}"),
+                    crate::i18n::fill("Report failed: {message}", &[("message", &message)]),
                     12.5,
                     500.0,
                     ERROR,
@@ -3753,7 +3816,7 @@ fn export_report_item_detail(state: &State, item: &BugReportItem) -> El {
     if !item.masked_sample.is_empty() {
         detail = detail.child(
             label(
-                format!("Masked: {}", item.masked_sample),
+                crate::i18n::fill("Masked: {sample}", &[("sample", &item.masked_sample)]),
                 11.5,
                 450.0,
                 MUTED,
@@ -3764,7 +3827,10 @@ fn export_report_item_detail(state: &State, item: &BugReportItem) -> El {
     if let Some(context) = state.export_contexts.get(&item.id) {
         for group in &context.groups {
             detail = detail.child(label(
-                format!("{} | {} occurrences", group.label, group.count),
+                crate::i18n::fill(
+                    "{label} | {count} occurrences",
+                    &[("label", &group.label), ("count", &group.count.to_string())],
+                ),
                 11.5,
                 600.0,
                 MUTED,
@@ -3921,7 +3987,10 @@ fn export_upload_step(state: &State) -> El {
     let mut body = col().w_full().gap(10.0);
     if phase == "collecting" || phase == "deciding" {
         body = body.child(label(
-            format!("Report phase: {phase}. Use Refresh status."),
+            crate::i18n::fill(
+                "Report phase: {phase}. Use Refresh status.",
+                &[("phase", &phase)],
+            ),
             13.0,
             500.0,
             MUTED,
@@ -3948,13 +4017,26 @@ fn export_upload_step(state: &State) -> El {
             .fill(color(PANEL))
             .border_sides([1.0; 4], color(RULE));
         if let Some(id) = &report.bug_report_id {
-            card = card.child(label(format!("Report id: {id}"), 12.5, 600.0, TEXT));
+            card = card.child(label(
+                crate::i18n::fill("Report id: {id}", &[("id", &id)]),
+                12.5,
+                600.0,
+                TEXT,
+            ));
         }
         if let Some(size) = summary.size_bytes {
-            card = card.child(label(format!("Size: {size} bytes"), 12.0, 450.0, MUTED));
+            card = card.child(label(
+                crate::i18n::fill("Size: {size} bytes", &[("size", &size.to_string())]),
+                12.0,
+                450.0,
+                MUTED,
+            ));
         }
         card = card.child(label(
-            format!("Classification: {}", summary.classification),
+            crate::i18n::fill(
+                "Classification: {value}",
+                &[("value", &summary.classification)],
+            ),
             12.0,
             450.0,
             MUTED,
@@ -3973,7 +4055,7 @@ fn export_upload_step(state: &State) -> El {
         );
         if !summary.completeness.is_empty() {
             card = card.child(label(
-                format!("Completeness: {}", summary.completeness),
+                crate::i18n::fill("Completeness: {value}", &[("value", &summary.completeness)]),
                 12.0,
                 450.0,
                 MUTED,
@@ -4007,7 +4089,10 @@ fn export_upload_step(state: &State) -> El {
     {
         body = body.child(
             label(
-                format!("Uploaded. Receipt: {}", receipt.receipt_id),
+                crate::i18n::fill(
+                    "Uploaded. Receipt: {receipt}",
+                    &[("receipt", &receipt.receipt_id)],
+                ),
                 13.0,
                 600.0,
                 GREEN,
@@ -4026,7 +4111,7 @@ fn export_upload_step(state: &State) -> El {
     if let Some(error) = &report.error {
         body = body.child(
             label(
-                format!("Upload error: {}", error.message),
+                crate::i18n::fill("Upload error: {message}", &[("message", &error.message)]),
                 12.5,
                 500.0,
                 ERROR,
@@ -4037,8 +4122,15 @@ fn export_upload_step(state: &State) -> El {
     if let Some(dir) = &report.record_dir
         && phase != "uploaded"
     {
-        body =
-            body.child(label(format!("Kept locally at {dir}"), 12.0, 450.0, MUTED).wrap_anywhere());
+        body = body.child(
+            label(
+                crate::i18n::fill("Kept locally at {dir}", &[("dir", &dir)]),
+                12.0,
+                450.0,
+                MUTED,
+            )
+            .wrap_anywhere(),
+        );
     }
     let mut actions = row().w_full().gap(8.0).child(button(
         "report-upload-check",
@@ -4791,7 +4883,7 @@ fn desk_palette(state: &State) -> El {
                     .gap(6.0)
                     .hit()
                     .cursor(rune::Cursor::Grab)
-                    .help("Drag the desk")
+                    .help(crate::i18n::localize("Drag the desk".into()))
                     .child(label("Desk", 16.0, 650.0, TEXT))
                     .on_drag(|s: &mut State, d: &mut rune::Drag, _| {
                         if d.phase == rune::Phase::Down {
@@ -4948,7 +5040,7 @@ fn desk_pane_view(pane: &DeskPane, solo: bool) -> El {
         grip = grip
             .hit()
             .cursor(rune::Cursor::Grab)
-            .help("Drag to move the pane")
+            .help(crate::i18n::localize("Drag to move the pane".into()))
             .on_drag(move |s: &mut State, d: &mut rune::Drag, _| {
                 if d.phase == rune::Phase::Down {
                     d.set_data_rect(drag_start);
@@ -5033,7 +5125,7 @@ fn desk_pane_view(pane: &DeskPane, solo: bool) -> El {
             .center_y()
             .hit()
             .cursor(rune::Cursor::ResizeNwse)
-            .help("Drag to resize the pane")
+            .help(crate::i18n::localize("Drag to resize the pane".into()))
             .child(el().w(36.0).h(3.0).radius(1.5).fill(color(RULE)))
             .on_drag(move |s: &mut State, d: &mut rune::Drag, _| {
                 if d.phase == rune::Phase::Down {
@@ -5155,7 +5247,7 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
     } else {
         let unseen = state.desk_unseen_total();
         if unseen > 0 {
-            format!("Desk ({unseen})")
+            crate::i18n::fill("Desk ({unseen})", &[("unseen", &unseen.to_string())])
         } else {
             "Desk".to_owned()
         }
@@ -5312,11 +5404,20 @@ fn model_meta(label: &crate::protocol::ModelLabel) -> String {
     let mut parts = Vec::new();
     if let Some(window) = label.context_window {
         if window >= 1_000_000 {
-            parts.push(format!("{:.1}M context", window as f64 / 1_000_000.0));
+            parts.push(crate::i18n::fill(
+                "{value}M context",
+                &[("value", &format!("{:.1}", window as f64 / 1_000_000.0))],
+            ));
         } else if window >= 1_000 {
-            parts.push(format!("{}K context", window / 1_000));
+            parts.push(crate::i18n::fill(
+                "{value}K context",
+                &[("value", &(window / 1_000).to_string())],
+            ));
         } else {
-            parts.push(format!("{window} context"));
+            parts.push(crate::i18n::fill(
+                "{value} context",
+                &[("value", &window.to_string())],
+            ));
         }
     }
     if !label.capabilities.is_empty() {
@@ -5436,16 +5537,23 @@ fn chat_summary(state: &State) -> String {
     let iters_text = if unbounded {
         "No cap".to_owned()
     } else {
-        format!("{iters} times")
+        crate::i18n::fill("{count} times", &[("count", &iters.to_string())])
     };
     let context_text = match chat_context_pin(state) {
-        Some(pin) => format!("{pin} tok"),
+        Some(pin) => crate::i18n::fill("{value} tok", &[("value", &pin.to_string())]),
         None => state
             .context_window_tokens
-            .map(|window| format!("{window} tok"))
+            .map(|window| crate::i18n::fill("{value} tok", &[("value", &window.to_string())]))
             .unwrap_or_else(|| "Auto".into()),
     };
-    format!("Effort: {effort_text} · Tool calls: {iters_text} · Context: {context_text}")
+    crate::i18n::fill(
+        "Effort: {effort} · Tool calls: {iters} · Context: {context}",
+        &[
+            ("effort", &effort_text),
+            ("iters", &iters_text),
+            ("context", &context_text),
+        ],
+    )
 }
 
 fn role_control(state: &State, role: &str, value: Option<&RoleValue>) -> El {
@@ -5475,8 +5583,9 @@ fn role_control(state: &State, role: &str, value: Option<&RoleValue>) -> El {
             .as_ref()
             .and_then(|roles| roles.note.clone())
             .unwrap_or_default();
-        let mut badge = role_badge("The EverOS memory plugin isn't installed", true)
-            .label("The EverOS memory plugin isn't installed");
+        let mut badge = role_badge("The EverOS memory plugin isn't installed", true).label(
+            crate::i18n::localize("The EverOS memory plugin isn't installed".into()),
+        );
         if !note.is_empty() {
             badge = badge.help(note);
         }
@@ -5535,7 +5644,10 @@ fn role_control(state: &State, role: &str, value: Option<&RoleValue>) -> El {
             .w(28.0)
             .h(28.0)
             .px(0.0)
-            .label(format!("Clear the {} model", role_name(role))),
+            .label(crate::i18n::fill(
+                "Clear the {role} model",
+                &[("role", &role_name(role))],
+            )),
         );
     }
     let role_for_pick = role.to_owned();
@@ -5549,7 +5661,10 @@ fn role_control(state: &State, role: &str, value: Option<&RoleValue>) -> El {
     .radius(15.0)
     .h(30.0)
     .px(12.0)
-    .label(format!("Change the {} model - {text}", role_name(role)))
+    .label(crate::i18n::fill(
+        "Change the {role} model - {text}",
+        &[("role", &role_name(role)), ("text", &text)],
+    ))
     .help(text.clone());
     control.child(picker)
 }
@@ -5603,7 +5718,12 @@ fn chat_params(state: &State) -> El {
                 !state.roles_busy,
                 |s: &mut State| s.bump_chat_iterations(-1),
             ))
-            .child(label(format!("{iters} times"), 12.5, 550.0, TEXT))
+            .child(label(
+                crate::i18n::fill("{count} times", &[("count", &iters.to_string())]),
+                12.5,
+                550.0,
+                TEXT,
+            ))
             .child(button(
                 "chat-iters-inc",
                 "+",
@@ -5615,9 +5735,9 @@ fn chat_params(state: &State) -> El {
     let pin = chat_context_pin(state);
     let window = state.context_window_tokens;
     let window_text = match pin {
-        Some(pin) => format!("Fixed at {pin} tok"),
+        Some(pin) => crate::i18n::fill("Fixed at {value} tok", &[("value", &pin.to_string())]),
         None => match window {
-            Some(window) => format!("{window} tok"),
+            Some(window) => crate::i18n::fill("{value} tok", &[("value", &window.to_string())]),
             None => "Unknown for this model".into(),
         },
     };
@@ -5626,12 +5746,12 @@ fn chat_params(state: &State) -> El {
         TextStyle::new(12.5, 450.0).lh(18.0),
     )
     .key("chat-context-input")
-    .label("Fixed at")
+    .label(crate::i18n::localize("Fixed at".into()))
     .w(140.0)
     .h(30.0)
     .px(8.0)
     .color(color(TEXT))
-    .placeholder("Fixed at", color(MUTED))
+    .placeholder(crate::i18n::localize("Fixed at".into()), color(MUTED))
     .disabled(state.roles_busy)
     .on_edit(|s: &mut State| &mut s.role_context_input);
     let mut context_row = row()
@@ -5672,7 +5792,10 @@ fn chat_params(state: &State) -> El {
         && pin > window
     {
         panel = panel.child(label(
-            format!("Above this model's {window}"),
+            crate::i18n::fill(
+                "Above this model's {value}",
+                &[("value", &window.to_string())],
+            ),
             11.5,
             500.0,
             ERROR,
@@ -5887,12 +6010,18 @@ fn role_model_row(
 fn role_picker(state: &State, role: &str) -> El {
     let search = text_input(&state.role_search, TextStyle::new(13.0, 450.0).lh(19.0))
         .key("role-search")
-        .label(format!("Search {} models", role_name(role)))
+        .label(crate::i18n::fill(
+            "Search {role} models",
+            &[("role", &role_name(role))],
+        ))
         .w_full()
         .h(34.0)
         .px(9.0)
         .color(color(TEXT))
-        .placeholder(format!("Search {} models", role_name(role)), color(MUTED))
+        .placeholder(
+            crate::i18n::fill("Search {role} models", &[("role", &role_name(role))]),
+            color(MUTED),
+        )
         .on_edit(|s: &mut State| &mut s.role_search);
     let mut panel = col()
         .key("role-picker")
@@ -5908,7 +6037,7 @@ fn role_picker(state: &State, role: &str) -> El {
                 .center_y()
                 .justify_between()
                 .child(label(
-                    format!("Change the {} model", role_name(role)),
+                    crate::i18n::fill("Change the {role} model", &[("role", &role_name(role))]),
                     14.0,
                     650.0,
                     TEXT,
@@ -6012,7 +6141,10 @@ fn role_picker(state: &State, role: &str) -> El {
         );
         if matches.is_empty() {
             group = group.child(label(
-                format!("No {} models added yet. Type an id above to use one.", kind),
+                crate::i18n::fill(
+                    "No {kind} models added yet. Type an id above to use one.",
+                    &[("kind", &kind)],
+                ),
                 12.0,
                 450.0,
                 MUTED,
@@ -6047,12 +6179,18 @@ fn role_picker(state: &State, role: &str) -> El {
             let provider_name = provider.name.clone();
             let slug = provider.slug.clone();
             let model = raw_query.clone();
-            let use_label = format!("Use '{raw_query}' with {provider_name}");
+            let use_label = crate::i18n::fill(
+                "Use '{query}' with {provider}",
+                &[("query", &raw_query), ("provider", &provider_name)],
+            );
             panel = panel.child(
                 row()
                     .key(format!("role-typed-{model}"))
                     .role("button")
-                    .label(format!("Use model {model} with {provider_name}"))
+                    .label(crate::i18n::fill(
+                        "Use model {model} with {provider}",
+                        &[("model", &model), ("provider", &provider_name)],
+                    ))
                     .focusable(!state.roles_busy)
                     .disabled(state.roles_busy)
                     .h(34.0)
@@ -7270,7 +7408,7 @@ fn relative_time(ms: u64) -> String {
     }
     let seconds = (ms - now) / 1_000;
     if seconds < 60 {
-        format!("in {seconds}s")
+        crate::i18n::fill("in {value}s", &[("value", &seconds.to_string())])
     } else if seconds < 3_600 {
         format!("in {}m", seconds / 60)
     } else if seconds < 86_400 {
@@ -7289,7 +7427,10 @@ fn schedule_label(job: &CronJob) -> String {
                 format!("{} ({})", job.expr, job.tz)
             }
         }
-        "every" => format!("every {}s", job.every_ms.unwrap_or(0) / 1_000),
+        "every" => crate::i18n::fill(
+            "every {value}s",
+            &[("value", &(job.every_ms.unwrap_or(0) / 1_000).to_string())],
+        ),
         "at" => match job.at_ms {
             Some(ms) => format!("at {}", relative_time(ms)),
             None => "at -".into(),
@@ -7370,7 +7511,7 @@ fn cron_detail(state: &State, job: &CronJob) -> El {
     }
     if let Some(next) = job.next_run_at_ms {
         panel = panel.child(label(
-            format!("Next run {}", relative_time(next)),
+            crate::i18n::fill("Next run {value}", &[("value", &relative_time(next))]),
             12.0,
             450.0,
             MUTED,
@@ -7384,7 +7525,12 @@ fn cron_detail(state: &State, job: &CronJob) -> El {
         } else {
             MUTED
         };
-        panel = panel.child(label(format!("Last run: {status}"), 12.0, 500.0, ink));
+        panel = panel.child(label(
+            crate::i18n::fill("Last run: {value}", &[("value", &status)]),
+            12.0,
+            500.0,
+            ink,
+        ));
     }
     if let Some(error) = &job.last_error {
         panel = panel.child(label(error.as_str(), 12.0, 450.0, ERROR).wrap_anywhere());
@@ -7599,7 +7745,15 @@ fn archive_page(state: &State) -> El {
                 .radius(8.0)
                 .fill(color(PANEL))
                 .border_sides([1.0; 4], color(RULE))
-                .child(label(format!("Delete {id}?"), 12.0, 600.0, TEXT).wrap_anywhere())
+                .child(
+                    label(
+                        crate::i18n::fill("Delete {id}?", &[("id", &id)]),
+                        12.0,
+                        600.0,
+                        TEXT,
+                    )
+                    .wrap_anywhere(),
+                )
                 .child(
                     row()
                         .w_full()
@@ -7663,7 +7817,7 @@ fn channel_field_label(row: &ChannelRow, key: &str) -> String {
 
 fn channel_state(row: &ChannelRow) -> String {
     if let Some(error) = &row.error {
-        return format!("Field read failed: {error}");
+        return crate::i18n::fill("Field read failed: {error}", &[("error", &error)]);
     }
     if row.cannot_start && row.enabled {
         return row
@@ -7688,7 +7842,10 @@ fn channel_state(row: &ChannelRow) -> String {
             .iter()
             .map(|key| channel_field_label(row, key))
             .collect();
-        parts.push(format!("needs {}", labels.join(", ")));
+        parts.push(crate::i18n::fill(
+            "needs {labels}",
+            &[("labels", &labels.join(", "))],
+        ));
     }
     parts.join(" | ")
 }
@@ -7731,7 +7888,7 @@ fn connections_page(state: &State) -> El {
 
     if let Some((name, edits)) = &state.channel_form {
         panel = panel.child(label(
-            format!("Configure {}", channel_label(name)),
+            crate::i18n::fill("Configure {name}", &[("name", &channel_label(name))]),
             14.0,
             600.0,
             TEXT,
@@ -7749,7 +7906,7 @@ fn connections_page(state: &State) -> El {
                 .collect();
             panel = panel.child(
                 label(
-                    format!("Missing: {}", labels.join(", ")),
+                    crate::i18n::fill("Missing: {labels}", &[("labels", &labels.join(", "))]),
                     12.0,
                     500.0,
                     ERROR,
@@ -8123,7 +8280,7 @@ fn browser_page(state: &State) -> El {
                 started && browser.can_back.unwrap_or(false) && !state.browser_busy,
                 |s: &mut State| s.browser_nav("back"),
             )
-            .help("Go back"),
+            .help(crate::i18n::localize("Go back".into())),
         )
         .child(
             button(
@@ -8133,7 +8290,7 @@ fn browser_page(state: &State) -> El {
                 started && browser.can_forward.unwrap_or(false) && !state.browser_busy,
                 |s: &mut State| s.browser_nav("forward"),
             )
-            .help("Go forward"),
+            .help(crate::i18n::localize("Go forward".into())),
         )
         .child(
             button(
@@ -8143,7 +8300,7 @@ fn browser_page(state: &State) -> El {
                 started && !state.browser_busy,
                 |s: &mut State| s.browser_nav("reload"),
             )
-            .help("Reload the page"),
+            .help(crate::i18n::localize("Reload the page".into())),
         );
     if loading {
         controls = controls.child(
@@ -8154,12 +8311,12 @@ fn browser_page(state: &State) -> El {
                 !state.browser_busy,
                 |s: &mut State| s.browser_nav("stop"),
             )
-            .help("Stop loading"),
+            .help(crate::i18n::localize("Stop loading".into())),
         );
     }
     let mut address = text_input(&state.browser_url, TextStyle::new(13.0, 450.0).lh(19.0))
         .key("browser-url")
-        .label("Address")
+        .label(crate::i18n::localize("Address".into()))
         .grow(1.0)
         .min_w(0.0)
         .h(34.0)
@@ -8258,7 +8415,9 @@ fn browser_page(state: &State) -> El {
             .border_sides([1.0; 4], color(RULE))
             .focusable(true)
             .cursor(rune::Cursor::Pointer)
-            .help("Click, type and scroll in the page")
+            .help(crate::i18n::localize(
+                "Click, type and scroll in the page".into(),
+            ))
             .on_key(|s: &mut State, event: &rune::KeyEvent, tx: &mut rune::Tx| {
                 s.browser_key_event(event, tx)
             })
@@ -8422,8 +8581,15 @@ fn import_export_page(state: &State) -> El {
     if state.export_session_busy {
         export = export.child(label("Exporting session...", 12.5, 500.0, MUTED));
     } else if let Some(path) = &state.export_path {
-        export =
-            export.child(label(format!("Saved to {path}"), 12.5, 500.0, MUTED).wrap_anywhere());
+        export = export.child(
+            label(
+                crate::i18n::fill("Saved to {path}", &[("path", &path)]),
+                12.5,
+                500.0,
+                MUTED,
+            )
+            .wrap_anywhere(),
+        );
     } else if let Some(reason) = &state.export_reason {
         export = export.child(label(reason.as_str(), 12.5, 500.0, ERROR).wrap_anywhere());
     } else if state.selected.is_some() && state.entries.is_empty() {
@@ -8619,7 +8785,10 @@ fn import_export_page(state: &State) -> El {
             if !scan.ready {
                 import = import.child(
                     label(
-                        format!("Import is not ready: {}", scan.reason),
+                        crate::i18n::fill(
+                            "Import is not ready: {reason}",
+                            &[("reason", &scan.reason)],
+                        ),
                         12.5,
                         500.0,
                         ERROR,
@@ -8691,9 +8860,9 @@ fn import_export_page(state: &State) -> El {
         };
         import = import.child(label(
             if status.running {
-                format!("Import running: {summary}")
+                crate::i18n::fill("Import running: {summary}", &[("summary", &summary)])
             } else {
-                format!("Last import: {summary}")
+                crate::i18n::fill("Last import: {summary}", &[("summary", &summary)])
             },
             12.5,
             500.0,
@@ -8765,7 +8934,7 @@ fn about_page(state: &State) -> El {
                 if state.checking_update {
                     "Checking for updates...".to_owned()
                 } else if let Some(latest) = &state.latest_version {
-                    format!("v{latest} is available")
+                    crate::i18n::fill("v{version} is available", &[("version", &latest)])
                 } else {
                     "No newer release found".to_owned()
                 },
@@ -8789,7 +8958,7 @@ fn about_page(state: &State) -> El {
     if let Some(latest) = &state.latest_version {
         update = update.child(button(
             "about-upgrade",
-            &format!("Upgrade to v{latest}"),
+            &crate::i18n::fill("Upgrade to v{version}", &[("version", &latest)]),
             true,
             !state.upgrade_busy,
             State::ask_upgrade,
@@ -9163,7 +9332,12 @@ fn tool_row(state: &State, tool: &ExtTool) -> El {
         .child(facts)
         .child(label(tool.description.as_str(), 12.0, 450.0, MUTED).wrap_anywhere());
     if let Some(need) = &tool.needs {
-        body = body.child(label(format!("Needs {}", need.setting), 11.5, 500.0, GOLD));
+        body = body.child(label(
+            crate::i18n::fill("Needs {value}", &[("value", &need.setting)]),
+            11.5,
+            500.0,
+            GOLD,
+        ));
     }
     let entry = row()
         .key(&format!("tool-{name}"))
@@ -9711,7 +9885,13 @@ fn task_card(state: &State, card: &TaskBoardCard) -> El {
                 .center_y()
                 .justify_between()
                 .child(label(
-                    format!("{} events / {} sub-agents", card.events, card.sub_agents),
+                    crate::i18n::fill(
+                        "{events} events / {subagents} sub-agents",
+                        &[
+                            ("events", &card.events.to_string()),
+                            ("subagents", &card.sub_agents.to_string()),
+                        ],
+                    ),
                     11.0,
                     450.0,
                     MUTED,
@@ -9985,7 +10165,7 @@ fn dag_page(state: &State) -> El {
         ));
     };
     panel = panel.child(label(
-        format!("{} DAG runs", runs.len()),
+        crate::i18n::fill("{count} DAG runs", &[("count", &runs.len().to_string())]),
         12.0,
         500.0,
         MUTED,
@@ -10182,7 +10362,7 @@ fn memory_page(state: &State) -> El {
         );
         let mut meta = Vec::new();
         if let Some(backend) = &stats.backend {
-            meta.push(format!("Backend: {backend}"));
+            meta.push(crate::i18n::fill("Backend: {name}", &[("name", &backend)]));
         }
         if !stats.ok {
             meta.push("Memory store is not available.".to_string());
@@ -10205,12 +10385,15 @@ fn memory_page(state: &State) -> El {
     panel = panel.child(tabs);
     let mut search = text_input(&state.memory_query, TextStyle::new(12.5, 450.0))
         .key("memory-search")
-        .label("Search memories")
+        .label(crate::i18n::localize("Search memories".into()))
         .w_full()
         .h(32.0)
         .px(9.0)
         .color(color(TEXT))
-        .placeholder("Search memories", color(MUTED))
+        .placeholder(
+            crate::i18n::localize("Search memories".into()),
+            color(MUTED),
+        )
         .on_edit(|s: &mut State| &mut s.memory_query)
         .on_submit(|s: &mut State, _| s.search_memory());
     if state.memory_busy {
@@ -10280,7 +10463,12 @@ fn memory_page(state: &State) -> El {
                     MUTED,
                 ));
             if let Some(score) = item.score {
-                detail = detail.child(label(format!("Score: {score:.3}"), 11.0, 450.0, MUTED));
+                detail = detail.child(label(
+                    crate::i18n::fill("Score: {value}", &[("value", &format!("{score:.3}"))]),
+                    11.0,
+                    450.0,
+                    MUTED,
+                ));
             }
             if !item.summary.is_empty() {
                 detail =
@@ -10355,7 +10543,13 @@ fn knowledge_base_row(state: &State, base: &KnowledgeBase) -> El {
                     .truncate(),
                 )
                 .child(label(
-                    format!("{} docs / {} chunks", base.documents, base.chunks),
+                    crate::i18n::fill(
+                        "{docs} docs / {chunks} chunks",
+                        &[
+                            ("docs", &base.documents.to_string()),
+                            ("chunks", &base.chunks.to_string()),
+                        ],
+                    ),
                     10.5,
                     450.0,
                     MUTED,
@@ -10469,7 +10663,10 @@ fn knowledge_page(state: &State) -> El {
     if let Some(status) = &state.knowledge_status {
         panel = panel.child(label(
             if status.configured {
-                format!("Embedding: {} ({})", status.model, status.provider)
+                crate::i18n::fill(
+                    "Embedding: {model} ({provider})",
+                    &[("model", &status.model), ("provider", &status.provider)],
+                )
             } else {
                 "No embedding model configured.".to_string()
             },
@@ -10520,12 +10717,15 @@ fn knowledge_page(state: &State) -> El {
             }
             let mut search = text_input(&state.knowledge_query, TextStyle::new(12.5, 450.0))
                 .key("knowledge-search")
-                .label("Search this base")
+                .label(crate::i18n::localize("Search this base".into()))
                 .w_full()
                 .h(32.0)
                 .px(9.0)
                 .color(color(TEXT))
-                .placeholder("Search this base", color(MUTED))
+                .placeholder(
+                    crate::i18n::localize("Search this base".into()),
+                    color(MUTED),
+                )
                 .on_edit(|s: &mut State| &mut s.knowledge_query)
                 .on_submit(|s: &mut State, _| s.search_knowledge());
             if state.knowledge_busy {
@@ -10539,7 +10739,12 @@ fn knowledge_page(state: &State) -> El {
                 .scroll(ScrollSpec::default())
                 .gap(5.0);
             if let Some(hits) = &state.knowledge_hits {
-                content = content.child(label(format!("{} hits", hits.len()), 12.0, 500.0, MUTED));
+                content = content.child(label(
+                    crate::i18n::fill("{count} hits", &[("count", &hits.len().to_string())]),
+                    12.0,
+                    500.0,
+                    MUTED,
+                ));
                 if hits.is_empty() {
                     content = content.child(label("No hits.", 12.0, 450.0, MUTED));
                 }
@@ -10550,7 +10755,10 @@ fn knowledge_page(state: &State) -> El {
                 match &state.knowledge_docs {
                     Some(docs) => {
                         content = content.child(label(
-                            format!("{} documents", docs.len()),
+                            crate::i18n::fill(
+                                "{count} documents",
+                                &[("count", &docs.len().to_string())],
+                            ),
                             12.0,
                             500.0,
                             MUTED,
@@ -10642,7 +10850,13 @@ fn subagent_row(state: &State, call: &SubagentCall) -> El {
                 .gap(1.0)
                 .child(label(title, 12.5, 550.0, if selected { TEXT } else { MUTED }).truncate())
                 .child(label(
-                    format!("{} / {} messages", call.status, call.message_count),
+                    crate::i18n::fill(
+                        "{status} / {count} messages",
+                        &[
+                            ("status", &call.status),
+                            ("count", &call.message_count.to_string()),
+                        ],
+                    ),
                     10.5,
                     450.0,
                     MUTED,
@@ -10721,7 +10935,10 @@ fn subagents_page(state: &State) -> El {
         ));
     };
     panel = panel.child(label(
-        format!("{} subagent calls", calls.len()),
+        crate::i18n::fill(
+            "{count} subagent calls",
+            &[("count", &calls.len().to_string())],
+        ),
         12.0,
         500.0,
         MUTED,
@@ -10782,7 +10999,10 @@ fn subagents_page(state: &State) -> El {
             if !context.tool_calls.is_empty() {
                 detail = detail.child(
                     label(
-                        format!("Tools: {}", context.tool_calls.join(", ")),
+                        crate::i18n::fill(
+                            "Tools: {tools}",
+                            &[("tools", &context.tool_calls.join(", "))],
+                        ),
                         11.0,
                         450.0,
                         MUTED,
@@ -10969,7 +11189,7 @@ fn extagents_page(state: &State) -> El {
     let mut ordered = rows.clone();
     ordered.sort_by(|a, b| a.group.cmp(&b.group).then(a.name.cmp(&b.name)));
     panel = panel.child(label(
-        format!("{} agents", ordered.len()),
+        crate::i18n::fill("{count} agents", &[("count", &ordered.len().to_string())]),
         12.0,
         500.0,
         MUTED,
@@ -11201,7 +11421,7 @@ fn trajectory_page(state: &State) -> El {
         ));
     };
     panel = panel.child(label(
-        format!("{} entries", entries.len()),
+        crate::i18n::fill("{count} entries", &[("count", &entries.len().to_string())]),
         12.0,
         500.0,
         MUTED,

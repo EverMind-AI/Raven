@@ -49,6 +49,17 @@ pub fn constant(english: &'static str) -> String {
         .unwrap_or_else(|| english.to_owned())
 }
 
+/// A composed line: the catalogue holds the whole sentence with its
+/// placeholders, so the words around a number read in the reader's language
+/// too.
+pub fn fill(template: &str, args: &[(&str, &str)]) -> String {
+    let mut out = localize(template.to_owned());
+    for (name, value) in args {
+        out = out.replace(&format!("{{{name}}}"), value);
+    }
+    out
+}
+
 pub fn tr(english: &'static str) -> String {
     if !CHINESE.load(Ordering::Relaxed) {
         return english.to_owned();
@@ -61,6 +72,13 @@ pub fn tr(english: &'static str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_composed_line_fills_its_placeholders() {
+        let filled = super::fill("Turn {number}", &[("number", "3")]);
+        assert!(!filled.contains("{number}"));
+        assert!(filled.contains('3'));
+    }
+
     #[test]
     fn a_language_names_itself_the_same_way_in_every_language() {
         assert_ne!(super::constant("Chinese"), "Chinese");
