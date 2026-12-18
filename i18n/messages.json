@@ -14221,6 +14221,314 @@
       "en": "Get API key",
       "zh": "获取 API key"
     },
+    "gui.skillsTools.hub.already_other": {
+      "en": "Already installed in {other}; installing here adds a second copy to {scope}.",
+      "zh": "已经装在 {other}；装到这里会在 {scope} 再放一份。"
+    },
+    "gui.skillsTools.hub.cancel": {
+      "en": "Cancel",
+      "zh": "取消"
+    },
+    "gui.skillsTools.hub.categories": {
+      "en": "Categories",
+      "zh": "分类"
+    },
+    "gui.skillsTools.hub.categories_all": {
+      "en": "All",
+      "zh": "全部"
+    },
+    "gui.skillsTools.hub.close": {
+      "en": "Close",
+      "zh": "关闭"
+    },
+    "gui.skillsTools.hub.conflict": {
+      "en": "{scope} already has a skill with this name. Without overwrite this install is skipped.",
+      "zh": "{scope} 里已经有同名技能。不勾选覆盖会跳过本次安装。"
+    },
+    "gui.skillsTools.hub.detail_foot_installed": {
+      "en": "Installed in {scopes}",
+      "zh": "已安装在 {scopes}"
+    },
+    "gui.skillsTools.hub.detail_foot_new": {
+      "en": "Not installed on this machine yet",
+      "zh": "本机还没有安装"
+    },
+    "gui.skillsTools.hub.detail_title": {
+      "en": "Skill details",
+      "zh": "技能详情"
+    },
+    "gui.skillsTools.hub.empty_sub": {
+      "en": "Try another wording, or clear the category filter to see everything.",
+      "zh": "换个说法再搜，或者清掉分类筛选看全部。"
+    },
+    "gui.skillsTools.hub.empty_title": {
+      "en": "No matching skill in Skillhub",
+      "zh": "Skillhub 里没有匹配的技能"
+    },
+    "gui.skillsTools.hub.enable_label": {
+      "en": "Enable right after installing",
+      "zh": "安装后立即启用"
+    },
+    "gui.skillsTools.hub.enable_sub": {
+      "en": "Off leaves it installed but on the blocklist",
+      "zh": "关掉则装好但先留在屏蔽名单里"
+    },
+    "gui.skillsTools.hub.error_sub": {
+      "en": "Skills already installed locally are unaffected. Check the network and retry.",
+      "zh": "本地已安装的技能不受影响。检查网络后重试。"
+    },
+    "gui.skillsTools.hub.error_title": {
+      "en": "Cannot reach EverMind Skillhub",
+      "zh": "连不上 EverMind Skillhub"
+    },
+    "gui.skillsTools.hub.fact_installs": {
+      "en": "Installs",
+      "zh": "安装量"
+    },
+    "gui.skillsTools.hub.fact_local": {
+      "en": "On this machine",
+      "zh": "本机状态"
+    },
+    "gui.skillsTools.hub.fact_score": {
+      "en": "Quality score {score}",
+      "zh": "质量分 {score}"
+    },
+    "gui.skillsTools.hub.fact_score_label": {
+      "en": "Quality score",
+      "zh": "质量分"
+    },
+    "gui.skillsTools.hub.fact_stars": {
+      "en": "GitHub stars",
+      "zh": "GitHub star"
+    },
+    "gui.skillsTools.hub.fact_tokens": {
+      "en": "Body tokens",
+      "zh": "正文 token"
+    },
+    "gui.skillsTools.hub.files": {
+      "en": "Files",
+      "zh": "文件"
+    },
+    "gui.skillsTools.hub.foot_note": {
+      "en": "Files the suffix and size policy refuses are listed in the install result.",
+      "zh": "被后缀/大小策略拒绝的文件会列在安装结果里。"
+    },
+    "gui.skillsTools.hub.global_hint": {
+      "en": "Follows your account: every session and every project loads it.",
+      "zh": "跟着账号走，任何会话、任何项目都会加载。"
+    },
+    "gui.skillsTools.hub.install": {
+      "en": "Install",
+      "zh": "安装"
+    },
+    "gui.skillsTools.hub.install_ellipsis": {
+      "en": "Install...",
+      "zh": "安装…"
+    },
+    "gui.skillsTools.hub.install_location": {
+      "en": "Install to",
+      "zh": "安装位置"
+    },
+    "gui.skillsTools.hub.install_other": {
+      "en": "Also install to {scope}",
+      "zh": "再装到 {scope}"
+    },
+    "gui.skillsTools.hub.install_title": {
+      "en": "Install {name}",
+      "zh": "安装 {name}"
+    },
+    "gui.skillsTools.hub.install_to": {
+      "en": "Install to {scope}",
+      "zh": "安装到 {scope}"
+    },
+    "gui.skillsTools.hub.installed": {
+      "en": "Installed · {scopes}",
+      "zh": "已安装 · {scopes}"
+    },
+    "gui.skillsTools.hub.load_more": {
+      "en": "Load more",
+      "zh": "加载更多"
+    },
+    "gui.skillsTools.hub.loading": {
+      "en": "Loading",
+      "zh": "加载中"
+    },
+    "gui.skillsTools.hub.more": {
+      "en": "Showing 1-{shown} of {total}",
+      "zh": "显示 1–{shown} / 共 {total} 条"
+    },
+    "gui.skillsTools.hub.not_installed": {
+      "en": "Not installed",
+      "zh": "未安装"
+    },
+    "gui.skillsTools.hub.off": {
+      "en": "Off",
+      "zh": "已关闭"
+    },
+    "gui.skillsTools.hub.on": {
+      "en": "On",
+      "zh": "已开启"
+    },
+    "gui.skillsTools.hub.open_site": {
+      "en": "Open in Skillhub",
+      "zh": "在 Skillhub 打开"
+    },
+    "gui.skillsTools.hub.overwrite": {
+      "en": "Replace the same-named skill at the target",
+      "zh": "覆盖目标位置里同名的技能"
+    },
+    "gui.skillsTools.hub.project_change": {
+      "en": "Change directory",
+      "zh": "更换目录"
+    },
+    "gui.skillsTools.hub.project_choose": {
+      "en": "Choose directory",
+      "zh": "选择目录"
+    },
+    "gui.skillsTools.hub.project_current": {
+      "en": "Current: {dir}",
+      "zh": "当前：{dir}"
+    },
+    "gui.skillsTools.hub.project_hint": {
+      "en": "Only active inside the chosen project, and it can be committed with the repository.",
+      "zh": "只在所选项目内生效，可以随仓库提交给团队。"
+    },
+    "gui.skillsTools.hub.project_hint_none": {
+      "en": "Choose a project directory first, then install into its .agents/skills.",
+      "zh": "先选一个项目目录，再装进它的 .agents/skills。"
+    },
+    "gui.skillsTools.hub.project_none": {
+      "en": "No project directory chosen",
+      "zh": "尚未选择项目目录"
+    },
+    "gui.skillsTools.hub.project_path": {
+      "en": "{dir}/.agents/skills/{name}",
+      "zh": "{dir}/.agents/skills/{name}"
+    },
+    "gui.skillsTools.hub.refresh": {
+      "en": "Refresh",
+      "zh": "刷新"
+    },
+    "gui.skillsTools.hub.remove": {
+      "en": "Uninstall",
+      "zh": "卸载"
+    },
+    "gui.skillsTools.hub.remove_body_both": {
+      "en": "Removes both the Global and the Project copy from this machine.",
+      "zh": "会从本机移除 Global 和 Project 两处副本。"
+    },
+    "gui.skillsTools.hub.remove_body_one": {
+      "en": "Removes the {scope} copy from this machine.",
+      "zh": "会从本机移除 {scope} 副本。"
+    },
+    "gui.skillsTools.hub.reset": {
+      "en": "Clear filters",
+      "zh": "清空筛选"
+    },
+    "gui.skillsTools.hub.retry": {
+      "en": "Retry",
+      "zh": "重试"
+    },
+    "gui.skillsTools.hub.scope_global": {
+      "en": "Global",
+      "zh": "Global"
+    },
+    "gui.skillsTools.hub.scope_global_tag": {
+      "en": "Available to every project",
+      "zh": "所有项目可用"
+    },
+    "gui.skillsTools.hub.scope_project": {
+      "en": "Project",
+      "zh": "Project"
+    },
+    "gui.skillsTools.hub.search": {
+      "en": "Search Skillhub in one sentence...",
+      "zh": "用一句话搜 Skillhub…"
+    },
+    "gui.skillsTools.hub.sort": {
+      "en": "Sort",
+      "zh": "排序"
+    },
+    "gui.skillsTools.hub.sort_installs": {
+      "en": "Installs",
+      "zh": "安装量"
+    },
+    "gui.skillsTools.hub.sort_rank": {
+      "en": "Best match",
+      "zh": "综合排序"
+    },
+    "gui.skillsTools.hub.sort_score": {
+      "en": "Quality score",
+      "zh": "质量分"
+    },
+    "gui.skillsTools.hub.stat_searched": {
+      "en": "Searched so far",
+      "zh": "累计搜索过"
+    },
+    "gui.skillsTools.hub.stat_unit": {
+      "en": "skills",
+      "zh": "个技能"
+    },
+    "gui.skillsTools.hub.stat_used": {
+      "en": "Used so far",
+      "zh": "累计使用过"
+    },
+    "gui.skillsTools.hub.stats_aria": {
+      "en": "Skillhub totals",
+      "zh": "Skillhub 累计"
+    },
+    "gui.skillsTools.hub.sub": {
+      "en": "Browse and install locally",
+      "zh": "浏览并安装到本地"
+    },
+    "gui.skillsTools.hub.sub_robustness": {
+      "en": "Robustness",
+      "zh": "稳健性"
+    },
+    "gui.skillsTools.hub.sub_safety": {
+      "en": "Safety",
+      "zh": "安全性"
+    },
+    "gui.skillsTools.hub.sub_utility": {
+      "en": "Utility",
+      "zh": "实用性"
+    },
+    "gui.skillsTools.hub.subscores": {
+      "en": "Quality breakdown",
+      "zh": "质量分项"
+    },
+    "gui.skillsTools.hub.title": {
+      "en": "Skillhub",
+      "zh": "Skillhub"
+    },
+    "gui.skillsTools.hub.toast_installed": {
+      "en": "Installed to {scope}: {path}",
+      "zh": "已安装到 {scope}：{path}"
+    },
+    "gui.skillsTools.hub.toast_removed": {
+      "en": "Removed {name} from {scopes}",
+      "zh": "已从 {scopes} 移除 {name}"
+    },
+    "gui.skillsTools.hub.toast_replaced": {
+      "en": "replaced the existing copy",
+      "zh": "覆盖了原有的一份"
+    },
+    "gui.skillsTools.hub.toast_size": {
+      "en": "{size} on disk",
+      "zh": "占用 {size}"
+    },
+    "gui.skillsTools.hub.toast_skipped": {
+      "en": "{count} file(s) refused ({names})",
+      "zh": "{count} 个文件被拒（{names}）"
+    },
+    "gui.skillsTools.hub.unit_tokens": {
+      "en": "{tokens} tokens",
+      "zh": "{tokens} token"
+    },
+    "gui.skillsTools.hub.upgrade": {
+      "en": "{scope} already holds this skill; installing again upgrades it.",
+      "zh": "{scope} 里已经装过这个技能，再装一次就是升级。"
+    },
     "gui.skillsTools.key_ph": {
       "en": "Paste API key",
       "zh": "粘贴 API key"
@@ -14832,6 +15140,26 @@
     "gui.skillsTools.update": {
       "en": "Update",
       "zh": "更新"
+    },
+    "gui.skillsTools.view.all": {
+      "en": "All",
+      "zh": "All"
+    },
+    "gui.skillsTools.view.all_sub": {
+      "en": "Everything installed",
+      "zh": "全部已安装"
+    },
+    "gui.skillsTools.view.aria": {
+      "en": "Skills view",
+      "zh": "技能视图"
+    },
+    "gui.skillsTools.view.hub": {
+      "en": "Skillhub",
+      "zh": "Skillhub"
+    },
+    "gui.skillsTools.view.hub_sub": {
+      "en": "Market",
+      "zh": "市场"
     }
   }
 }

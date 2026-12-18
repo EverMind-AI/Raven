@@ -593,6 +593,40 @@ async def test_project_list_reports_a_block_written_with_another_spelling(
     assert await listed() is False
 
 
+async def test_project_list_reports_hub_provenance_from_the_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from raven.config import loader as config_loader
+    from raven.rpc.models import SkillsManageResult
+
+    cfg = tmp_path / "config.json"
+    cfg.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(config_loader, "get_config_path", lambda: cfg)
+
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    hub_dir = repo / ".agents" / "skills" / "hub-skill"
+    hub_dir.mkdir(parents=True)
+    (hub_dir / "SKILL.md").write_text("---\nname: hub-skill\n---\n", encoding="utf-8")
+    (hub_dir / ".skillhub.json").write_text(
+        json.dumps({"id": "hub-uuid", "skill_id": "acme/hub-skill", "name": "hub-skill"}),
+        encoding="utf-8",
+    )
+    hand_dir = repo / ".agents" / "skills" / "hand-skill"
+    hand_dir.mkdir(parents=True)
+    (hand_dir / "SKILL.md").write_text("---\nname: hand-skill\n---\n", encoding="utf-8")
+
+    listed = await skills_manage(
+        {"action": "project_list", "project_dir": str(repo)},
+        agent_loop_factory=lambda: None,
+    )
+    SkillsManageResult.model_validate(listed)
+    by_name = {row["name"]: row for row in listed["project_skills"]}
+
+    assert (by_name["hub-skill"]["hub"], by_name["hub-skill"]["hub_id"]) == (True, "hub-uuid")
+    assert (by_name["hand-skill"]["hub"], by_name["hand-skill"]["hub_id"]) == (False, "")
+
+
 async def test_block_without_a_name_is_a_typed_error() -> None:
     from raven.rpc.errors import ConfigValidationError
 

@@ -1932,6 +1932,7 @@ class WiringMixin:
                     auto_install=self._skill_auto_install,
                     held_hit=router_held_hit(skills_router),
                     project=project_skills,
+                    usage_root=self.workspace,
                     install_audit_path=(
                         self.workspace / "skills" / "hub" / "installs.jsonl"
                         if self._skill_hub_client is not None

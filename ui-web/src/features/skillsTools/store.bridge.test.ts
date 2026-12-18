@@ -39,6 +39,11 @@ function sourceOf(load: () => Promise<SettingsSnapshot>): SkillsToolsSource {
     authServer: async () => snap(),
     agentPlugins: async () => ({ packages: [], problems: [] }),
     setPackageMcp: async () => ({ packages: [], problems: [] }),
+    hubSearch: async () => ({ items: [], total: 0, page: 1, limit: 8, base_url: '' }),
+    hubDetail: async () => { throw new Error('no') },
+    hubStats: async () => ({ searched: 0, used: 0 }),
+    hubInstall: async () => { throw new Error('no') },
+    hubRemove: async () => { throw new Error('no') },
   }
 }
 

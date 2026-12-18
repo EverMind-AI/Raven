@@ -7,6 +7,7 @@ kinds into this surface's errors: a rejected request is a
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
@@ -18,6 +19,7 @@ from raven.rpc.models import (
     SkillhubInstallParams,
     SkillhubRemoveParams,
     SkillhubSearchParams,
+    SkillhubStatsParams,
 )
 from raven.skill_hub import hub
 from raven.skill_hub.hub import SkillHubRequestError, SkillHubUnavailableError
@@ -64,17 +66,30 @@ async def skillhub_install(params: dict, *, agent_loop_factory=None, if_absent: 
     """``if_absent`` is the plugin transaction's flag: see :func:`raven.skill_hub.hub.install`."""
     p = _parse(SkillhubInstallParams, params)
     with _translated():
-        return await hub.install(p.id, agent_loop_factory=agent_loop_factory, if_absent=if_absent)
+        return await hub.install(
+            p.id,
+            scope=p.scope,
+            project_dir=p.project_dir,
+            overwrite=p.overwrite,
+            agent_loop_factory=agent_loop_factory,
+            if_absent=if_absent,
+        )
 
 
 async def skillhub_remove(params: dict, *, agent_loop_factory=None) -> dict:
     p = _parse(SkillhubRemoveParams, params)
     with _translated():
-        return await hub.remove(p.name, agent_loop_factory=agent_loop_factory)
+        return await hub.remove(p.name, scope=p.scope, project_dir=p.project_dir, agent_loop_factory=agent_loop_factory)
+
+
+async def skillhub_stats(params: dict) -> dict:
+    _parse(SkillhubStatsParams, params)
+    with _translated():
+        return await asyncio.to_thread(hub.stats)
 
 
 def register_skillhub_methods(dispatcher: "Dispatcher", *, agent_loop_factory=None) -> None:
-    """Register the four ``skillhub.*`` handlers on a dispatcher instance."""
+    """Register the ``skillhub.*`` handlers on a dispatcher instance."""
 
     def bind(fn):
         async def _h(params: dict) -> dict:
@@ -86,6 +101,7 @@ def register_skillhub_methods(dispatcher: "Dispatcher", *, agent_loop_factory=No
     dispatcher.register("skillhub.detail", skillhub_detail)
     dispatcher.register("skillhub.install", bind(skillhub_install))
     dispatcher.register("skillhub.remove", bind(skillhub_remove))
+    dispatcher.register("skillhub.stats", skillhub_stats)
 
 
 __all__ = [
@@ -93,5 +109,6 @@ __all__ = [
     "skillhub_detail",
     "skillhub_install",
     "skillhub_remove",
+    "skillhub_stats",
     "register_skillhub_methods",
 ]

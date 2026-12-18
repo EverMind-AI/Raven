@@ -4166,10 +4166,21 @@ class SkillhubDetailParams(_Strict):
 
 class SkillhubInstallParams(_Strict):
     id: str
+    scope: Literal["global", "project"] = Field(
+        "global", description="Which pool the skill lands in: the workspace pool, or a project."
+    )
+    project_dir: str = Field("", description="Absolute project directory; required when scope is project.")
+    overwrite: bool = Field(False, description="Replace a same-named skill already at the target.")
 
 
 class SkillhubRemoveParams(_Strict):
     name: str = Field(..., description="Installed skill directory name.")
+    scope: Literal["global", "project"] = Field("global", description="Which pool the skill is removed from.")
+    project_dir: str = Field("", description="Absolute project directory; required when scope is project.")
+
+
+class SkillhubStatsParams(_Strict):
+    """No parameters: the counts are this machine's own."""
 
 
 # ---------------------------------------------------------------------------
@@ -4447,11 +4458,18 @@ class SkillhubInstallResult(_Strict):
     replaced: bool
     size_bytes: int
     install_count: int
+    scope: Literal["global", "project"] = Field(..., description="The pool the skill landed in.")
 
 
 class SkillhubRemoveResult(_Strict):
     removed: bool
     name: str
+    scope: Literal["global", "project"] = Field(..., description="The pool the skill was removed from.")
+
+
+class SkillhubStatsResult(_Strict):
+    searched: int = Field(..., description="Distinct hub skills this machine has seen in search results.")
+    used: int = Field(..., description="Distinct skills the agent has actually used.")
 
 
 # ---------------------------------------------------------------------------
@@ -7977,6 +7995,7 @@ METHOD_MODELS: dict[str, tuple[type[BaseModel], type[BaseModel]]] = {
     "skillhub.detail": (SkillhubDetailParams, SkillhubDetailResult),
     "skillhub.install": (SkillhubInstallParams, SkillhubInstallResult),
     "skillhub.remove": (SkillhubRemoveParams, SkillhubRemoveResult),
+    "skillhub.stats": (SkillhubStatsParams, SkillhubStatsResult),
     # session.*
     "session.list": (SessionListParams, SessionListResult),
     "session.search": (SessionSearchParams, SessionSearchResult),
@@ -8304,6 +8323,8 @@ __all__ = [
     "SkillhubRemoveResult",
     "SkillhubSearchParams",
     "SkillhubSearchResult",
+    "SkillhubStatsParams",
+    "SkillhubStatsResult",
     "SkillhubSubscores",
     "CronMissedEvent",
     "MediaEvent",
