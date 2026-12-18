@@ -1449,6 +1449,74 @@ pub struct SkillList {
     pub skills: Vec<SkillInfo>,
 }
 
+/// The extension surface: the tools the loop offers and the MCP servers it
+/// talks to, with the live connection state of each server.
+#[derive(Deserialize)]
+pub struct ExtList {
+    #[serde(default)]
+    pub tools: Vec<ExtTool>,
+    #[serde(default)]
+    pub mcp: Vec<McpServer>,
+}
+
+#[derive(Deserialize)]
+pub struct ExtTool {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub mcp_server: Option<String>,
+    #[serde(default)]
+    pub needs: Option<ToolNeed>,
+    #[serde(default)]
+    pub builtin: Option<bool>,
+}
+
+/// A tool that exists but is withheld for want of a setting.
+#[derive(Deserialize)]
+pub struct ToolNeed {
+    pub setting: String,
+    #[serde(default)]
+    pub env: Option<String>,
+}
+
+/// The reply of a plugin-hub call: the server it touched and the state it
+/// settled in.
+#[derive(Deserialize)]
+pub struct PlugReply {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub mcp: Option<McpServer>,
+}
+
+#[derive(Deserialize)]
+pub struct McpServer {
+    pub name: String,
+    #[serde(default)]
+    pub transport: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub connected: bool,
+    #[serde(default)]
+    pub tool_count: u64,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub auth_url: Option<String>,
+    #[serde(default)]
+    pub auth: Option<String>,
+    #[serde(default)]
+    pub credentialed: Option<bool>,
+}
+
 #[derive(Deserialize)]
 pub struct SystemVersion {
     #[serde(default)]
@@ -2361,5 +2429,56 @@ mod session_option_tests {
         assert_eq!(effort.effort.as_deref(), Some("high"));
         assert_eq!(effort.default_effort.as_deref(), Some("medium"));
         assert_eq!(effort.options, ["low", "medium", "high"]);
+    }
+}
+
+#[cfg(test)]
+mod ext_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_the_tool_and_server_rows() {
+        let ext: ExtList = serde_json::from_value(json!({
+            "skills": [{"name": "notes", "description": "takes notes"}],
+            "plugins": [{"id": "p1", "display_name": "Plugin"}],
+            "tools": [
+                {"name": "exec", "description": "runs a command", "enabled": true},
+                {"name": "web_search", "description": "searches", "enabled": true, "needs": {"setting": "search.api_key", "env": "SEARCH_KEY"}}
+            ],
+            "mcp": [
+                {"name": "files", "transport": "stdio", "state": "connected", "connected": true, "tool_count": 12, "enabled": true, "auth": "none", "credentialed": true},
+                {"name": "docs", "transport": "sse", "state": "auth_required", "connected": false, "tool_count": 0, "enabled": true, "auth_url": "https://example.test/auth", "error": "no credential"}
+            ]
+        }))
+        .expect("the extension list parses");
+
+        assert_eq!(ext.tools.len(), 2);
+        assert_eq!(ext.tools[0].name, "exec");
+        assert!(ext.tools[0].needs.is_none());
+        let need = ext.tools[1].needs.as_ref().expect("the tool wants a key");
+        assert_eq!(need.setting, "search.api_key");
+        assert_eq!(need.env.as_deref(), Some("SEARCH_KEY"));
+
+        assert_eq!(ext.mcp.len(), 2);
+        assert_eq!(ext.mcp[0].state, "connected");
+        assert_eq!(ext.mcp[0].tool_count, 12);
+        assert_eq!(
+            ext.mcp[1].auth_url.as_deref(),
+            Some("https://example.test/auth")
+        );
+        assert_eq!(ext.mcp[1].error.as_deref(), Some("no credential"));
+    }
+
+    #[test]
+    fn a_row_without_its_optional_fields_still_parses() {
+        let ext: ExtList = serde_json::from_value(json!({
+            "tools": [{"name": "exec", "description": "runs a command", "enabled": true}],
+            "mcp": [{"name": "files", "transport": "stdio", "state": "disconnected", "connected": false, "tool_count": 0, "enabled": false}]
+        }))
+        .expect("the extension list parses");
+        assert!(ext.tools[0].mcp_server.is_none());
+        assert!(ext.tools[0].builtin.is_none());
+        assert!(ext.mcp[0].auth_url.is_none());
     }
 }

@@ -10,19 +10,19 @@ use rune::{
 use rune_kit::{Kit, Markdown};
 
 use crate::app::{
-    Action, Connection, DeskChange, DeskPane, DeskPaneKind, Role, RoleValue, SettingsTab, State,
-    SubagentOrb, Theme, chat_context_pin, chat_effort, chat_iter_cap, role_clearable,
-    role_everos_missing, role_everos_section, role_follows_chat, role_kind, role_locked,
-    role_media_kind, role_name, role_offered_models, role_optional, role_provider_name,
-    role_providers, role_use, role_value, role_visible, split_attachments,
+    Action, Connection, DeskChange, DeskPane, DeskPaneKind, Role, RoleValue, SettingsTab,
+    SkillsTab, State, SubagentOrb, Theme, chat_context_pin, chat_effort, chat_iter_cap,
+    role_clearable, role_everos_missing, role_everos_section, role_follows_chat, role_kind,
+    role_locked, role_media_kind, role_name, role_offered_models, role_optional,
+    role_provider_name, role_providers, role_use, role_value, role_visible, split_attachments,
 };
 use crate::icons;
 use crate::protocol::{
     Approval, BrowserRef, BrowserTab, BugReportItem, ChannelRow, ClarifyRequest, ConfirmRequest,
     CredentialRequest, CronJob, DagRunRow, DagSnapshotNode, Decision, Deliverable, ExtAgentRow,
-    KnowledgeBase, KnowledgeDocument, KnowledgeHit, MemoryItem, ProviderModels, SearchHit, Session,
-    SkillInfo, SubagentCall, SubagentMessage, TaskBoardCard, TrajectoryBlockDescriptor,
-    TrajectoryEntry, TrajectoryTurn, UsageModel, UsageTotals,
+    ExtTool, KnowledgeBase, KnowledgeDocument, KnowledgeHit, McpServer, MemoryItem, ProviderModels,
+    SearchHit, Session, SkillInfo, SubagentCall, SubagentMessage, TaskBoardCard,
+    TrajectoryBlockDescriptor, TrajectoryEntry, TrajectoryTurn, UsageModel, UsageTotals,
 };
 
 const BASE: &str = "#1a1713";
@@ -625,8 +625,13 @@ fn rail(state: &State) -> El {
                     .grow(1.0),
                 )
                 .child(
-                    rail_nav_button("skills", &icons::TOOLS, "Skills", State::open_skills)
-                        .grow(1.0),
+                    rail_nav_button(
+                        "skills",
+                        &icons::TOOLS,
+                        "Skills & Tools",
+                        State::open_skills,
+                    )
+                    .grow(1.0),
                 ),
         )
         .child(rail_nav_button("settings", &icons::GEAR, "Settings", State::open_settings).w_full())
@@ -7753,7 +7758,7 @@ fn skills_page(state: &State) -> El {
             .w_full()
             .center_y()
             .justify_between()
-            .child(label("Skills", 24.0, 650.0, TEXT))
+            .child(label("Skills & Tools", 24.0, 650.0, TEXT))
             .child(icon_button(
                 "skills-close",
                 &icons::CLOSE,
@@ -7763,11 +7768,62 @@ fn skills_page(state: &State) -> El {
                 State::close_skills,
             )),
     );
+    panel = panel.child(skills_tab_row(state));
     if let Some(error) = &state.error {
         panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
     }
+    match state.skills_tab {
+        SkillsTab::Skills => panel = panel.child(skills_list(state)),
+        SkillsTab::Tools => panel = panel.child(tools_list(state)),
+        SkillsTab::Mcp => panel = panel.child(mcp_list(state)),
+    }
+    if let Some(status) = &state.ext_status {
+        panel = panel.child(label(status.as_str(), 12.5, 500.0, MUTED));
+    }
+    if let Some(status) = &state.skills_status {
+        panel = panel.child(label(status.as_str(), 12.5, 500.0, MUTED));
+    }
+    panel
+}
+
+fn skills_tab_row(state: &State) -> El {
+    row()
+        .key("skills-tabs")
+        .w_full()
+        .gap(8.0)
+        .child(button(
+            "skills-tab-skills",
+            "Skills",
+            state.skills_tab == SkillsTab::Skills,
+            true,
+            |s: &mut State| s.set_skills_tab(SkillsTab::Skills),
+        ))
+        .child(button(
+            "skills-tab-tools",
+            "Tools",
+            state.skills_tab == SkillsTab::Tools,
+            true,
+            |s: &mut State| s.set_skills_tab(SkillsTab::Tools),
+        ))
+        .child(button(
+            "skills-tab-mcp",
+            "MCP",
+            state.skills_tab == SkillsTab::Mcp,
+            true,
+            |s: &mut State| s.set_skills_tab(SkillsTab::Mcp),
+        ))
+}
+
+fn skills_list(state: &State) -> El {
+    let mut list = col()
+        .key("skills-list")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .gap(6.0);
     let Some(skills) = &state.skills else {
-        return panel.child(label(
+        return list.child(label(
             if state.skills_busy {
                 "Loading skills..."
             } else {
@@ -7778,32 +7834,225 @@ fn skills_page(state: &State) -> El {
             MUTED,
         ));
     };
-    panel = panel.child(label(
-        format!("{} skills", skills.len()),
-        12.0,
-        500.0,
-        MUTED,
-    ));
-    let mut list = col()
-        .key("skills-list")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .scroll(ScrollSpec::default())
-        .gap(6.0);
     if skills.is_empty() {
         list = list.child(label("No skills installed.", 13.0, 500.0, MUTED));
     }
     for skill in skills {
         list = list.child(skill_row(state, skill));
     }
-    panel = panel.child(list);
-    if let Some(status) = &state.skills_status {
-        panel = panel.child(label(status.as_str(), 12.5, 500.0, MUTED));
-    }
-    panel
+    list
 }
 
+fn tools_list(state: &State) -> El {
+    let mut list = col()
+        .key("tools-list")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .gap(6.0);
+    if state.ext_tools.is_empty() {
+        list = list.child(label(
+            if state.ext_busy {
+                "Loading tools..."
+            } else {
+                "No tools reported."
+            },
+            13.0,
+            500.0,
+            MUTED,
+        ));
+    }
+    for tool in &state.ext_tools {
+        list = list.child(tool_row(state, tool));
+    }
+    list
+}
+
+fn tool_row(state: &State, tool: &ExtTool) -> El {
+    let name = tool.name.clone();
+    let enabled = state.tool_enabled(tool);
+    let builtin = tool.builtin.unwrap_or(false);
+    let mut facts = row()
+        .gap(8.0)
+        .child(label(tool.name.as_str(), 13.5, 600.0, TEXT));
+    facts = facts.child(label(
+        if enabled { "enabled" } else { "disabled" },
+        11.0,
+        500.0,
+        if enabled { GREEN } else { MUTED },
+    ));
+    if let Some(server) = &tool.mcp_server {
+        facts = facts.child(label(server.as_str(), 11.0, 450.0, MUTED));
+    }
+    let mut body = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(3.0)
+        .child(facts)
+        .child(label(tool.description.as_str(), 12.0, 450.0, MUTED).wrap_anywhere());
+    if let Some(need) = &tool.needs {
+        body = body.child(label(format!("Needs {}", need.setting), 11.5, 500.0, GOLD));
+    }
+    let entry = row()
+        .key(&format!("tool-{name}"))
+        .w_full()
+        .center_y()
+        .gap(10.0)
+        .px(12.0)
+        .py(9.0)
+        .radius(8.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .child(body);
+    if builtin {
+        return entry.child(label(
+            "This tool is built in and cannot be switched here.",
+            11.5,
+            500.0,
+            MUTED,
+        ));
+    }
+    let toggle_name = name.clone();
+    entry.child(button(
+        &format!("tool-toggle-{name}"),
+        if enabled { "Disable" } else { "Enable" },
+        false,
+        !state.ext_busy,
+        move |s: &mut State| s.toggle_tool(&toggle_name, !enabled),
+    ))
+}
+
+fn mcp_list(state: &State) -> El {
+    let mut list = col()
+        .key("mcp-list")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .gap(6.0);
+    if state.ext_mcp.is_empty() {
+        list = list.child(label(
+            if state.ext_busy {
+                "Loading servers..."
+            } else {
+                "No MCP servers configured."
+            },
+            13.0,
+            500.0,
+            MUTED,
+        ));
+    }
+    for server in &state.ext_mcp {
+        list = list.child(mcp_row(state, server));
+    }
+    list
+}
+
+fn mcp_row(state: &State, server: &McpServer) -> El {
+    let name = server.name.clone();
+    let enabled = server.enabled;
+    let (word, ink) = if !enabled {
+        ("offline", MUTED)
+    } else if server.state == "connecting" {
+        ("connecting", GOLD)
+    } else if server.auth.as_deref().is_some_and(|auth| auth != "none")
+        && !server.credentialed.unwrap_or(false)
+    {
+        ("sign-in required", GOLD)
+    } else if server.state == "connected" {
+        ("connected", GREEN)
+    } else if server.state == "error" || server.state == "auth_required" {
+        ("failed", ERROR)
+    } else {
+        ("offline", MUTED)
+    };
+    let mut facts = row()
+        .gap(8.0)
+        .child(label(server.name.as_str(), 13.5, 600.0, TEXT))
+        .child(label(word, 11.0, 500.0, ink));
+    if !server.transport.is_empty() {
+        facts = facts.child(label(server.transport.as_str(), 11.0, 450.0, MUTED));
+    }
+    facts = facts.child(label(
+        format!("{} {}", server.tool_count, crate::i18n::tr("tools")),
+        11.0,
+        450.0,
+        MUTED,
+    ));
+    let mut body = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(3.0)
+        .child(facts)
+        .child(label(
+            if enabled { "enabled" } else { "disabled" },
+            11.5,
+            450.0,
+            MUTED,
+        ));
+    if enabled && word == "failed" {
+        if let Some(error) = &server.error {
+            body = body.child(label(error.as_str(), 11.5, 450.0, ERROR).wrap_anywhere());
+        }
+    }
+    let toggle_name = name.clone();
+    let retry_name = name.clone();
+    let mut actions = row()
+        .gap(8.0)
+        .child(button(
+            &format!("mcp-toggle-{name}"),
+            if enabled { "Disable" } else { "Enable" },
+            false,
+            !state.ext_busy,
+            move |s: &mut State| s.toggle_mcp(&toggle_name, !enabled),
+        ))
+        .child(button(
+            &format!("mcp-retry-{name}"),
+            "Retry",
+            false,
+            !state.ext_busy,
+            move |s: &mut State| s.retry_mcp(&retry_name),
+        ));
+    let known_link = server.auth_url.is_some() || state.ext_auth_urls.contains_key(&name);
+    let needs_credential = server.auth.as_deref().is_some_and(|auth| auth != "none")
+        && !server.credentialed.unwrap_or(false);
+    if known_link || needs_credential {
+        let auth_name = name.clone();
+        let title = if known_link {
+            "Open sign-in page"
+        } else {
+            "Sign in"
+        };
+        let sign_in = row()
+            .key(&format!("mcp-auth-{name}"))
+            .role("button")
+            .label(crate::i18n::localize(title.to_owned()))
+            .focusable(true)
+            .h(34.0)
+            .px(12.0)
+            .center()
+            .radius(7.0)
+            .fill(color(WASH))
+            .hover_fill(color("#3d2f1b"))
+            .child(label(title, 12.5, 600.0, GOLD));
+        actions = actions.child(sign_in.on_press(move |s: &mut State, tx: &mut rune::Tx| {
+            s.open_mcp_auth(&auth_name, tx);
+        }));
+    }
+    row()
+        .key(&format!("mcp-{name}"))
+        .w_full()
+        .center_y()
+        .gap(10.0)
+        .px(12.0)
+        .py(9.0)
+        .radius(8.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .child(body)
+        .child(actions)
+}
 fn join_path(dir: &str, name: &str) -> String {
     if dir.is_empty() {
         name.to_owned()
