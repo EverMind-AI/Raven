@@ -40,6 +40,15 @@ pub fn localize(text: String) -> String {
     table().get(&text).cloned().unwrap_or(text)
 }
 
+/// The catalogue's own word for a thing, whatever the reader's language
+/// is: a language names itself the same way in every language.
+pub fn constant(english: &'static str) -> String {
+    table()
+        .get(english)
+        .cloned()
+        .unwrap_or_else(|| english.to_owned())
+}
+
 pub fn tr(english: &'static str) -> String {
     if !CHINESE.load(Ordering::Relaxed) {
         return english.to_owned();
@@ -48,4 +57,13 @@ pub fn tr(english: &'static str) -> String {
         .get(english)
         .cloned()
         .unwrap_or_else(|| english.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_language_names_itself_the_same_way_in_every_language() {
+        assert_ne!(super::constant("Chinese"), "Chinese");
+        assert_eq!(super::constant("English"), "English");
+    }
 }

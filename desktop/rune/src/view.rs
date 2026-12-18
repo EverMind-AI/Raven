@@ -3459,7 +3459,7 @@ fn export_problem_step(state: &State) -> El {
         TextStyle::new(13.0, 450.0).lh(19.0),
     )
     .key("export-description")
-    .label("Description")
+    .label(crate::i18n::localize("Description".into()))
     .w_full()
     .min_h(64.0)
     .px(9.0)
@@ -4284,12 +4284,13 @@ fn onboard_model_step(state: &State) -> El {
             MUTED,
         ));
     };
-    body = body.child(label(
-        format!("Current: {} ({})", options.model, options.provider),
-        13.0,
-        600.0,
-        TEXT,
-    ));
+    let current = format!(
+        "{}: {} ({})",
+        crate::i18n::tr("Current"),
+        options.model,
+        options.provider
+    );
+    body = body.child(label(current.as_str(), 13.0, 600.0, TEXT));
     let mut providers = col()
         .w_full()
         .max_h(240.0)
@@ -4308,12 +4309,8 @@ fn onboard_model_step(state: &State) -> El {
             .find(|provider| &provider.slug == slug)
     {
         body = body.child(provider_detail(state, provider));
-        body = body.child(label(
-            format!("Models from {}", provider.name),
-            15.0,
-            600.0,
-            MUTED,
-        ));
+        let from = format!("{} {}", crate::i18n::tr("Models from"), provider.name);
+        body = body.child(label(from.as_str(), 15.0, 600.0, MUTED));
         let mut models = col()
             .w_full()
             .max_h(260.0)
@@ -4428,7 +4425,10 @@ fn onboard_search_step(state: &State) -> El {
         .h(34.0)
         .px(9.0)
         .color(color(TEXT))
-        .placeholder("Paste the vendor's API key", color(MUTED))
+        .placeholder(
+            crate::i18n::localize("Paste the vendor's API key".into()),
+            color(MUTED),
+        )
         .on_edit(|s: &mut State| &mut s.onboard_search_key)
         .on_submit(|s: &mut State, _| s.save_onboard_search_key());
         if state.onboard_busy {
@@ -4473,6 +4473,7 @@ fn onboard_search_step(state: &State) -> El {
 }
 
 fn onboard_page(state: &State) -> El {
+    let (lang_trigger, lang_layer) = onboard_lang(state);
     let mut panel = col()
         .key("onboard-page")
         .w_full()
@@ -4500,14 +4501,20 @@ fn onboard_page(state: &State) -> El {
                             .child(label("Web search", 13.0, 600.0, TEXT)),
                     ),
             )
-            .child(icon_button(
-                "onboard-close",
-                &icons::CLOSE,
-                "Close",
-                false,
-                true,
-                State::close_onboard,
-            )),
+            .child(
+                row()
+                    .center_y()
+                    .gap(8.0)
+                    .child(lang_trigger)
+                    .child(icon_button(
+                        "onboard-close",
+                        &icons::CLOSE,
+                        "Close",
+                        false,
+                        true,
+                        State::close_onboard,
+                    )),
+            ),
     );
     if let Some(error) = &state.error {
         panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
@@ -4567,7 +4574,57 @@ fn onboard_page(state: &State) -> El {
             State::finish_onboard,
         ))
     };
-    panel.child(footer)
+    rune_kit::root(panel.child(footer), lang_layer)
+}
+
+/// The onboarding page's language: the trigger names the language in use, the
+/// menu the two there are, the way the React onboarding page offers it.
+fn onboard_lang(state: &State) -> (El, Vec<El>) {
+    let kit = Kit::neutral(!light_mode());
+    let mut layer = Vec::new();
+    let title = if state.language == "zh" {
+        crate::i18n::constant("Chinese")
+    } else {
+        "EN".to_owned()
+    };
+    let trigger = row()
+        .key("onboard-lang-button")
+        .role("button")
+        .label(crate::i18n::localize("Language".into()))
+        .focusable(true)
+        .h(30.0)
+        .px(10.0)
+        .gap(6.0)
+        .radius(7.0)
+        .hover_fill(color(WASH))
+        .child(label(title.as_str(), 12.5, 600.0, TEXT))
+        .child(glyph(&icons::CHEVRON_DOWN, 11.0, MUTED))
+        .on_press(|s: &mut State| s.toggle_onboard_lang());
+    let menu = rune_kit::Menu::new("onboard-lang")
+        .label(crate::i18n::localize("Language".into()))
+        .item(
+            rune_kit::MenuItem::new(crate::i18n::constant("Chinese"))
+                .key("onboard-lang-zh")
+                .checked(state.language == "zh")
+                .on_select(|s: &mut State| {
+                    s.onboard_lang_open = false;
+                    s.set_language("zh");
+                }),
+        )
+        .item(
+            rune_kit::MenuItem::new(crate::i18n::constant("English"))
+                .key("onboard-lang-en")
+                .checked(state.language == "en")
+                .on_select(|s: &mut State| {
+                    s.onboard_lang_open = false;
+                    s.set_language("en");
+                }),
+        )
+        .trigger(trigger)
+        .open(state.onboard_lang_open)
+        .on_close(|s: &mut State| s.onboard_lang_open = false);
+    let trigger = menu.build(&kit, &mut layer);
+    (trigger, layer)
 }
 
 fn desk_diff_line(line: &str) -> El {
@@ -6072,13 +6129,16 @@ fn provider_detail(state: &State, provider: &ProviderModels) -> El {
         .h(34.0)
         .px(9.0)
         .color(color(TEXT))
-        .placeholder("API key (empty keeps the stored one)", color(MUTED))
+        .placeholder(
+            crate::i18n::localize("API key (empty keeps the stored one)".into()),
+            color(MUTED),
+        )
         .on_edit(|s: &mut State| &mut s.provider_key);
     let base_placeholder = provider
         .default_api_base
         .clone()
         .filter(|base| !base.is_empty())
-        .unwrap_or_else(|| "API base (optional)".into());
+        .unwrap_or_else(|| crate::i18n::localize("API base (optional)".into()));
     let mut base = text_input(&state.provider_base, TextStyle::new(13.0, 450.0))
         .key("provider-base")
         .label(crate::i18n::localize("API base".into()))
@@ -6211,12 +6271,8 @@ fn provider_detail(state: &State, provider: &ProviderModels) -> El {
                 .wrap_anywhere(),
             );
         } else {
-            panel = panel.child(label(
-                format!("Sign-in code: {}", oauth.code),
-                14.0,
-                650.0,
-                GOLD,
-            ));
+            let code = format!("{} {}", crate::i18n::tr("Sign-in code"), oauth.code);
+            panel = panel.child(label(code.as_str(), 14.0, 650.0, GOLD));
             panel = panel.child(
                 text(oauth.uri.as_str())
                     .color(color(GOLD))
@@ -6228,7 +6284,7 @@ fn provider_detail(state: &State, provider: &ProviderModels) -> El {
                 row()
                     .key("provider-oauth-open")
                     .role("button")
-                    .label("Open sign-in page")
+                    .label(crate::i18n::localize("Open sign-in page".into()))
                     .focusable(true)
                     .h(36.0)
                     .px(13.0)
@@ -6276,12 +6332,15 @@ fn provider_detail(state: &State, provider: &ProviderModels) -> El {
     }
     let mut model_input = text_input(&state.provider_model, TextStyle::new(13.0, 450.0).lh(19.0))
         .key("provider-model-input")
-        .label("Add model")
+        .label(crate::i18n::localize("Add model".into()))
         .w_full()
         .h(34.0)
         .px(9.0)
         .color(color(TEXT))
-        .placeholder("Model id, for example google/gemini-2.5-pro", color(MUTED))
+        .placeholder(
+            crate::i18n::localize("Model id, for example google/gemini-2.5-pro".into()),
+            color(MUTED),
+        )
         .on_edit(|s: &mut State| &mut s.provider_model)
         .on_submit(|s: &mut State, _| s.add_provider_model());
     if state.provider_busy {
@@ -6363,52 +6422,58 @@ fn provider_detail(state: &State, provider: &ProviderModels) -> El {
         TextStyle::new(12.5, 450.0).lh(18.0),
     )
     .key("provider-overlay-model")
-    .label("Overlay model")
+    .label(crate::i18n::localize("Overlay model".into()))
     .grow(1.0)
     .min_w(0.0)
     .h(32.0)
     .px(8.0)
     .color(color(TEXT))
-    .placeholder("Model id", color(MUTED))
+    .placeholder(crate::i18n::localize("Model id".into()), color(MUTED))
     .on_edit(|s: &mut State| &mut s.provider_overlay_model);
     let mut overlay_label = text_input(
         &state.provider_overlay_label,
         TextStyle::new(12.5, 450.0).lh(18.0),
     )
     .key("provider-overlay-label")
-    .label("Display label")
+    .label(crate::i18n::localize("Display label".into()))
     .grow(1.0)
     .min_w(0.0)
     .h(32.0)
     .px(8.0)
     .color(color(TEXT))
-    .placeholder("Display label", color(MUTED))
+    .placeholder(crate::i18n::localize("Display label".into()), color(MUTED))
     .on_edit(|s: &mut State| &mut s.provider_overlay_label);
     let mut overlay_description = text_input(
         &state.provider_overlay_description,
         TextStyle::new(12.5, 450.0).lh(18.0),
     )
     .key("provider-overlay-description")
-    .label("Description")
+    .label(crate::i18n::localize("Description".into()))
     .grow(1.0)
     .min_w(0.0)
     .h(32.0)
     .px(8.0)
     .color(color(TEXT))
-    .placeholder("One-line description", color(MUTED))
+    .placeholder(
+        crate::i18n::localize("One-line description".into()),
+        color(MUTED),
+    )
     .on_edit(|s: &mut State| &mut s.provider_overlay_description);
     let mut overlay_efforts = text_input(
         &state.provider_overlay_efforts,
         TextStyle::new(12.5, 450.0).lh(18.0),
     )
     .key("provider-overlay-efforts")
-    .label("Reasoning efforts")
+    .label(crate::i18n::localize("Reasoning efforts".into()))
     .grow(1.0)
     .min_w(0.0)
     .h(32.0)
     .px(8.0)
     .color(color(TEXT))
-    .placeholder("Reasoning efforts, comma separated", color(MUTED))
+    .placeholder(
+        crate::i18n::localize("Reasoning efforts, comma separated".into()),
+        color(MUTED),
+    )
     .on_edit(|s: &mut State| &mut s.provider_overlay_efforts);
     if state.provider_busy {
         overlay_model = overlay_model.disabled(true);
@@ -6506,26 +6571,26 @@ fn provider_detail(state: &State, provider: &ProviderModels) -> El {
         TextStyle::new(12.5, 450.0).lh(18.0),
     )
     .key("provider-header-name")
-    .label("Header name")
+    .label(crate::i18n::localize("Header name".into()))
     .grow(1.0)
     .min_w(0.0)
     .h(32.0)
     .px(8.0)
     .color(color(TEXT))
-    .placeholder("Header name", color(MUTED))
+    .placeholder(crate::i18n::localize("Header name".into()), color(MUTED))
     .on_edit(|s: &mut State| &mut s.provider_header_name);
     let mut header_value = text_input(
         &state.provider_header_value,
         TextStyle::new(12.5, 450.0).lh(18.0),
     )
     .key("provider-header-value")
-    .label("Header value")
+    .label(crate::i18n::localize("Header value".into()))
     .grow(1.0)
     .min_w(0.0)
     .h(32.0)
     .px(8.0)
     .color(color(TEXT))
-    .placeholder("Header value", color(MUTED))
+    .placeholder(crate::i18n::localize("Header value".into()), color(MUTED))
     .on_edit(|s: &mut State| &mut s.provider_header_value);
     if state.provider_busy {
         header_name = header_name.disabled(true);
@@ -6605,13 +6670,13 @@ fn provider_detail(state: &State, provider: &ProviderModels) -> El {
         TextStyle::new(12.5, 450.0).lh(18.0),
     )
     .key("provider-protocol-model")
-    .label("Protocol model")
+    .label(crate::i18n::localize("Protocol model".into()))
     .grow(1.0)
     .min_w(0.0)
     .h(32.0)
     .px(8.0)
     .color(color(TEXT))
-    .placeholder("Model id", color(MUTED))
+    .placeholder(crate::i18n::localize("Model id".into()), color(MUTED))
     .on_edit(|s: &mut State| &mut s.provider_protocol_model);
     if state.provider_busy {
         protocol_model = protocol_model.disabled(true);
