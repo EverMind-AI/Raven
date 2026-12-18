@@ -16,11 +16,12 @@ the launch directory -- the caller's working directory, which may itself be a
 checkout of this repository -- off ``sys.path``, so the adapter that answers is the
 installed one.
 
-Measured 2026-10-12 against Mirasim 0.0.465, which listed these nine as
-installed, beside ``echo``: a stub that answers with its prompt, which is not an
-agent to delegate to. The labels are the ones it reports -- 0.0.537's host lists
-the same nine under the same labels, plus OpenCode, which Raven already offers
-on its own -- so a row reads the way the agent does in Mira.
+The roster comes from Mira's own ``ui-cli clis`` command, the list the user
+configures in Mira, cached and refreshed in the background. A host reached only
+over a unix socket, which that command cannot be pointed at, is listed through
+the adapter instead, falling back to the agents earlier releases shipped. Mira's
+``echo`` row is a test stub that repeats its prompt, not an agent to delegate to,
+and is left out.
 """
 
 from __future__ import annotations
@@ -31,42 +32,112 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
+import subprocess
+import tempfile
+import threading
+import time
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
 from loguru import logger
 
 from raven.agent.subagent.vendored_agents import _resolved_python
+from raven.config.agent_names import MIRASIM_PRESET_PREFIX, is_mirasim_preset_name, mirasim_agent_id
 from raven.utils.commands import command_argv, resolve_subagent_command
 
-MIRASIM_AGENTS: dict[str, tuple[str, str, str]] = {
-    "mirasim_claude": ("claude", "Claude Code", "Anthropic's agentic coding tool"),
-    "mirasim_codex": ("codex", "Codex", "OpenAI's coding agent"),
-    "mirasim_kimi": ("kimi", "Kimi Code", "Moonshot AI's coding assistant"),
-    "mirasim_antigravity": ("antigravity", "Antigravity", "Google's agentic coding tool"),
-    "mirasim_qwen": ("qwen", "Qwen Code", "Alibaba's Qwen coding assistant"),
-    "mirasim_grok": ("grok", "Grok Build", "xAI's coding agent"),
-    "mirasim_dsh": ("dsh", "DSH", "DeepSeek Harness, a coding agent on DeepSeek models"),
-    "mirasim_pi": ("pi", "Pi", "A coding agent CLI with read, bash, edit and write tools"),
-    "mirasim_zcode": ("zcode", "ZCode CLI", "Z.ai's ZCode coding agent"),
-}
-"""Preset key -> (Mira agent id, Mira's label for it, what it is)."""
+PRESET_PREFIX = MIRASIM_PRESET_PREFIX
+CLIS_TIMEOUT_S = 60.0
+"""How long ``mirasim ui-cli clis`` may take for one refresh."""
+AGENTS_TTL_S = 300.0
+"""How long a read stands before the next roster read schedules a refresh."""
+AGENTS_RETRY_S = 30.0
+"""How long a failed read holds off the next attempt."""
 
-MIRASIM_SHIM_PRESETS = frozenset(MIRASIM_AGENTS)
+_TASKKILL_TIMEOUT_S = 5.0
+REFRESH_JOIN_TIMEOUT_S = CLIS_TIMEOUT_S + _TASKKILL_TIMEOUT_S + 5.0
+"""How long a caller waits for a refresh thread before serving the last snapshot."""
+
+
+@dataclass(frozen=True)
+class MiraAgent:
+    """One agent row as ``mirasim ui-cli clis`` reports it."""
+
+    id: str
+    label: str
+    installed: bool = False
+
+
+_NON_AGENT_IDS = frozenset({"echo"})
+"""Rows Mira includes that are test stubs rather than agents to delegate to: `echo` repeats its prompt."""
+
+
+MIRASIM_DESCRIPTIONS: dict[str, str] = {
+    "claude": "Anthropic's agentic coding tool",
+    "codex": "OpenAI's coding agent",
+    "kimi": "Moonshot AI's coding assistant",
+    "antigravity": "Google's agentic coding tool",
+    "qwen": "Alibaba's Qwen coding assistant",
+    "grok": "xAI's coding agent",
+    "dsh": "DeepSeek Harness, a coding agent on DeepSeek models",
+    "pi": "A coding agent CLI with read, bash, edit and write tools",
+    "zcode": "Z.ai's ZCode coding agent",
+    "minimax": "MiniMax's terminal coding agent",
+    "opencode": "The open source coding agent",
+}
+"""What a known Mira agent is, for the roster line; an unknown agent falls back to its label."""
+
+MIRASIM_FALLBACK_AGENTS: tuple[MiraAgent, ...] = (
+    MiraAgent("claude", "Claude Code", True),
+    MiraAgent("codex", "Codex", True),
+    MiraAgent("kimi", "Kimi Code", True),
+    MiraAgent("antigravity", "Antigravity", True),
+    MiraAgent("qwen", "Qwen Code", True),
+    MiraAgent("grok", "Grok Build", True),
+    MiraAgent("dsh", "DSH", True),
+    MiraAgent("pi", "Pi", True),
+    MiraAgent("zcode", "ZCode CLI", True),
+)
+"""The agents earlier releases shipped statically, kept for a unix-socket host whose roster cannot be read."""
+
+MIRASIM_LEGACY_NAMES: dict[str, str] = {
+    "mirasim_claude": "Claude Code-Mirasim",
+    "mirasim_codex": "Codex-Mirasim",
+    "mirasim_kimi": "Kimi Code-Mirasim",
+    "mirasim_antigravity": "Antigravity-Mirasim",
+    "mirasim_qwen": "Qwen Code-Mirasim",
+    "mirasim_grok": "Grok Build-Mirasim",
+    "mirasim_dsh": "DSH-Mirasim",
+    "mirasim_pi": "Pi-Mirasim",
+    "mirasim_zcode": "ZCode CLI-Mirasim",
+}
+"""Preset key -> the display name it shipped under before the Mira rename.
+
+Historical compatibility data for rows written by earlier releases, not the
+current agent list -- that list is discovered from Mira."""
 
 MIRASIM_EXECUTABLE = "mirasim"
 """Mira's CLI, as it is named on a PATH the owner put it on; the adapter never runs it (see :func:`presence`)."""
 MIRASIM_INSTALL_HINT = "the Mira app from https://mira.pro/download"
 
+_SNAPSHOT_LOCK = threading.Lock()
+_FETCH_LOCK = threading.Lock()
+_SNAPSHOT: tuple[MiraAgent, ...] | None = None
+_SNAPSHOT_AT = 0.0
+_ATTEMPT_AT = 0.0
+_REFRESH_THREAD: threading.Thread | None = None
 
-def _row(key: str, agent: str, label: str, what: str) -> dict[str, Any]:
+
+def _row(key: str, agent: str, label: str, what: str | None = None) -> dict[str, Any]:
+    description = f"{what}, run through Mira." if what else f"{label}, a coding agent run through Mira."
     return {
         "name": f"{label}-Mira",
         "preset": key,
         "kind": "acp",
-        "description": f"{what}, run through Mira.",
+        "description": description,
         "command": f"{{PYTHON}} -P -m raven.acp.mirasim --agent {agent}",
         # The first session waits on the host listing its agents, which it
         # answers progressively: measured at about two seconds, with the rows
@@ -88,12 +159,294 @@ def _row(key: str, agent: str, label: str, what: str) -> dict[str, Any]:
     }
 
 
-MIRASIM_PRESETS: dict[str, dict[str, Any]] = {
-    key: _row(key, agent, label, what) for key, (agent, label, what) in MIRASIM_AGENTS.items()
-}
-MIRASIM_LEGACY_NAMES = {key: f"{label}-Mirasim" for key, (_, label, _) in MIRASIM_AGENTS.items()}
+def _agent_key(agent: MiraAgent) -> str:
+    return f"{PRESET_PREFIX}{agent.id}"
+
+
+def _agent_row(agent: MiraAgent) -> dict[str, Any]:
+    return _row(_agent_key(agent), agent.id, agent.label, MIRASIM_DESCRIPTIONS.get(agent.id))
+
+
+def _parse_clis(output: str) -> tuple[MiraAgent, ...] | None:
+    try:
+        listed = json.loads(output)
+    except ValueError:
+        return None
+    if not isinstance(listed, list):
+        return None
+    agents: list[MiraAgent] = []
+    seen: set[str] = set()
+    for row in listed:
+        if not isinstance(row, dict):
+            continue
+        agent_id = row.get("id")
+        if not isinstance(agent_id, str) or not is_mirasim_preset_name(f"{PRESET_PREFIX}{agent_id}"):
+            continue
+        if agent_id in _NON_AGENT_IDS:
+            continue
+        if agent_id in seen:
+            continue
+        seen.add(agent_id)
+        label = row.get("label")
+        label = label.strip() if isinstance(label, str) and label.strip() else agent_id
+        agents.append(MiraAgent(agent_id, label, row.get("installed") is True))
+    return tuple(agents)
+
+
+def _mirasim_cli(env: Mapping[str, str], path: str | None) -> str | None:
+    if found := shutil.which(MIRASIM_EXECUTABLE, path=path or env.get("PATH")):
+        return found
+    home = mirasim_home(env)
+    if (found := launcher(home)) is not None:
+        return str(found)
+    return None
+
+
+def _cli_port(env: Mapping[str, str]) -> int | None:
+    named = env.get(HOST_ENV, "").strip()
+    if named:
+        if named.startswith("unix:"):
+            return None
+        _, _, port_text = named.rpartition(":")
+        if port_text.isdigit() and 0 < int(port_text) < 65536:
+            return int(port_text)
+        return None
+    for port in token_ports(env):
+        if _listening(port):
+            return port
+    return None
+
+
+def _kill_process_tree(proc: subprocess.Popen[bytes], *, windows: bool) -> None:
+    """End the CLI and any descendants that inherited its files."""
+    if windows:
+        if proc.poll() is None:
+            taskkill = shutil.which("taskkill")
+            if taskkill:
+                try:
+                    subprocess.run(
+                        [taskkill, "/T", "/F", "/PID", str(proc.pid)],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=_TASKKILL_TIMEOUT_S,
+                        check=False,
+                    )
+                except (OSError, subprocess.SubprocessError):
+                    pass
+        if proc.poll() is None:
+            with contextlib.suppress(OSError):
+                proc.kill()
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (AttributeError, OSError):
+        with contextlib.suppress(OSError):
+            proc.kill()
+
+
+def _run_cli(argv: list[str], env: Mapping[str, str]) -> tuple[int, str, str] | None:
+    """Run one roster read without pipes that a timed-out descendant can hold open."""
+    windows = os.name == "nt"
+    out = tempfile.TemporaryFile()
+    err = tempfile.TemporaryFile()
+    try:
+        kwargs: dict[str, Any] = {
+            "stdin": subprocess.DEVNULL,
+            "stdout": out,
+            "stderr": err,
+            "env": env,
+        }
+        if windows:
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(
+                subprocess, "CREATE_NO_WINDOW", 0
+            )
+        else:
+            kwargs["start_new_session"] = True
+        proc = subprocess.Popen(argv, **kwargs)
+        try:
+            returncode = proc.wait(timeout=CLIS_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            _kill_process_tree(proc, windows=windows)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=_TASKKILL_TIMEOUT_S)
+            logger.debug("Mira did not say which agents it has within {:.0f}s", CLIS_TIMEOUT_S)
+            return None
+        out.seek(0)
+        err.seek(0)
+        return returncode, out.read().decode("utf-8", "replace"), err.read().decode("utf-8", "replace")
+    finally:
+        for stream in (out, err):
+            with contextlib.suppress(OSError):
+                stream.close()
+
+
+def _uses_unix_socket(env: Mapping[str, str]) -> bool:
+    named = env.get(HOST_ENV, "").strip()
+    if named:
+        return named.startswith("unix:")
+    sock = remote_socket()
+    try:
+        return sock.is_socket() and _answers(sock)
+    except OSError:
+        return False
+
+
+def _fetch_agents_over_socket(env: Mapping[str, str]) -> tuple[MiraAgent, ...]:
+    try:
+        argv = command_argv(resolve_subagent_command(CLIS_QUERY, python=_resolved_python(), subagent_dir=""))
+        completed = _run_cli(argv, env)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        logger.debug("Mira was not asked which agents it has: {}", exc)
+        completed = None
+    if completed is not None:
+        returncode, stdout, stderr = completed
+        if returncode == 0:
+            agents = _parse_clis(stdout)
+            if agents is not None:
+                return agents
+            logger.debug("Mira did not say which agents it has: unreadable answer")
+        else:
+            logger.debug("Mira did not say which agents it has: {}", stderr.strip())
+    return MIRASIM_FALLBACK_AGENTS
+
+
+def _fetch_agents() -> tuple[MiraAgent, ...] | None:
+    from raven.agent.subagent.backends.env import login_shell_env
+
+    try:
+        login = login_shell_env()
+    except Exception as exc:  # noqa: BLE001 - an unreadable shell must not sink the roster
+        logger.debug("Mira was not asked which agents it has: {}", exc)
+        return None
+    env = dict(login)
+    path = env.get("PATH")
+    if _uses_unix_socket(env):
+        return _fetch_agents_over_socket(env)
+    if (port := _cli_port(env)) is None:
+        if _mirasim_cli(env, path) is None:
+            logger.debug("Mira was not asked which agents it has: mirasim is not installed")
+        else:
+            logger.debug("Mira was not asked which agents it has: no host is running")
+        return None
+    if (cli := _mirasim_cli(env, path)) is None:
+        logger.debug("Mira was not asked which agents it has: mirasim is not installed")
+        return None
+    argv = [cli, "ui-cli", "--port", str(port), "clis"]
+    try:
+        completed = _run_cli(argv, env)
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.debug("Mira was not asked which agents it has: {}", exc)
+        return None
+    if completed is None:
+        return None
+    returncode, stdout, stderr = completed
+    if returncode != 0:
+        logger.debug("Mira did not say which agents it has: {}", stderr.strip())
+        return None
+    agents = _parse_clis(stdout)
+    if agents is None:
+        logger.debug("Mira did not say which agents it has: unreadable answer")
+    return agents
+
+
+def _start_refresh_locked(*, force: bool = False) -> threading.Thread | None:
+    global _ATTEMPT_AT, _REFRESH_THREAD
+    thread = _REFRESH_THREAD
+    if thread is not None and thread.is_alive():
+        return thread
+    now = time.monotonic()
+    if not force and now - _ATTEMPT_AT < AGENTS_RETRY_S:
+        return None
+    _ATTEMPT_AT = now
+    thread = threading.Thread(target=_refresh_worker, name="mira-agents", daemon=True)
+    _REFRESH_THREAD = thread
+    thread.start()
+    return thread
+
+
+def _refresh_worker() -> None:
+    global _SNAPSHOT, _SNAPSHOT_AT
+    try:
+        if not _FETCH_LOCK.acquire(blocking=False):
+            return
+        try:
+            agents = _fetch_agents()
+        finally:
+            _FETCH_LOCK.release()
+        if agents is None:
+            return
+        with _SNAPSHOT_LOCK:
+            _SNAPSHOT = agents
+            _SNAPSHOT_AT = time.monotonic()
+    except Exception as exc:  # noqa: BLE001 - a background refresh must never escape its thread
+        logger.debug("Mira did not say which agents it has: {}", exc)
+
+
+def _settle_refresh(thread: threading.Thread, *, timed_out: bool) -> tuple[MiraAgent, ...]:
+    global _REFRESH_THREAD
+    if timed_out:
+        logger.warning("Mira roster refresh did not finish within {:.0f}s", REFRESH_JOIN_TIMEOUT_S)
+    with _SNAPSHOT_LOCK:
+        if timed_out and _REFRESH_THREAD is thread:
+            _REFRESH_THREAD = None
+        return _SNAPSHOT or ()
+
+
+def mira_agents() -> tuple[MiraAgent, ...]:
+    """The last roster Mira reported, starting a background refresh when it is stale."""
+    with _SNAPSHOT_LOCK:
+        now = time.monotonic()
+        snapshot = _SNAPSHOT
+        if snapshot is None or now - _SNAPSHOT_AT >= AGENTS_TTL_S:
+            _start_refresh_locked()
+        return snapshot or ()
+
+
+def refresh_agents(*, force: bool = False) -> tuple[MiraAgent, ...]:
+    """Read Mira's roster now, returning the snapshot whether or not the read succeeded."""
+    with _SNAPSHOT_LOCK:
+        now = time.monotonic()
+        snapshot = _SNAPSHOT
+        if not force and snapshot is not None and now - _SNAPSHOT_AT < AGENTS_TTL_S:
+            return snapshot
+        thread = _start_refresh_locked(force=force)
+        if thread is None:
+            return snapshot or ()
+    thread.join(timeout=REFRESH_JOIN_TIMEOUT_S)
+    return _settle_refresh(thread, timed_out=thread.is_alive())
+
+
+async def ensure_agents(*, force: bool = False) -> tuple[MiraAgent, ...]:
+    """Wait for a stale or missing roster without blocking the event loop."""
+    with _SNAPSHOT_LOCK:
+        now = time.monotonic()
+        snapshot = _SNAPSHOT
+        if not force and snapshot is not None and now - _SNAPSHOT_AT < AGENTS_TTL_S:
+            return snapshot
+        thread = _start_refresh_locked(force=force)
+        if thread is None:
+            return snapshot or ()
+    await asyncio.to_thread(thread.join, REFRESH_JOIN_TIMEOUT_S)
+    return _settle_refresh(thread, timed_out=thread.is_alive())
+
+
+def mirasim_rows() -> dict[str, dict[str, Any]]:
+    """The Mira presets as wire-shaped rows, keyed by ``mirasim_<agent-id>``."""
+    return {_agent_key(agent): _agent_row(agent) for agent in mira_agents()}
+
+
+def mirasim_row(preset: str) -> dict[str, Any] | None:
+    """One Mira preset row by key, or ``None`` when Mira does not list that agent."""
+    agent_id = mirasim_agent_id(preset)
+    if not agent_id:
+        return None
+    agent = next((agent for agent in mira_agents() if agent.id == agent_id), None)
+    return _agent_row(agent) if agent is not None else None
+
 
 INSTALLED_QUERY = "{PYTHON} -P -m raven.acp.mirasim --installed"
+CLIS_QUERY = "{PYTHON} -P -m raven.acp.mirasim --clis"
+"""The adapter's read of the host's agent rows, for a host `mirasim ui-cli` cannot be pointed at."""
 
 INSTALLED_NO_HOST_EXIT = 3
 """The exit status of ``--installed`` when no Mira host could be reached to ask."""
@@ -359,28 +712,39 @@ async def installed_agents(*, path: str | None) -> frozenset[str] | None:
 
 
 __all__ = [
+    "AGENTS_RETRY_S",
+    "AGENTS_TTL_S",
+    "CLIS_QUERY",
+    "CLIS_TIMEOUT_S",
     "DESKTOP_PORT",
     "HOST_ENV",
     "HOST_ENV_KEYS",
     "INSTALLED_QUERY",
     "LAUNCHER",
     "LAUNCHER_SUFFIXES",
-    "MIRASIM_AGENTS",
+    "MIRASIM_DESCRIPTIONS",
     "MIRASIM_EXECUTABLE",
+    "MIRASIM_FALLBACK_AGENTS",
     "MIRASIM_INSTALL_HINT",
     "MIRASIM_LEGACY_NAMES",
-    "MIRASIM_PRESETS",
-    "MIRASIM_SHIM_PRESETS",
+    "MiraAgent",
+    "PRESET_PREFIX",
     "REMOTE_SERVERS",
     "REMOTE_START",
+    "REFRESH_JOIN_TIMEOUT_S",
     "SERVE_PORT",
     "TOKEN_FILE",
+    "ensure_agents",
     "holds_legacy_name",
     "installed_agents",
     "launcher",
+    "mira_agents",
     "mirasim_home",
+    "mirasim_row",
+    "mirasim_rows",
     "port_token",
     "presence",
+    "refresh_agents",
     "remote_install",
     "remote_root",
     "remote_socket",

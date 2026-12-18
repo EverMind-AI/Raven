@@ -212,9 +212,9 @@ def test_the_legacy_name_table_is_the_historical_one() -> None:
 async def test_find_names_each_mira_preset_by_its_own_legacy_name(preset: str, legacy: str) -> None:
     """Every preset answers to its own pre-rename label, not to whichever row is matched first.
 
-    The expected names are pinned above instead of read from MIRASIM_AGENTS: the
-    adapter derives MIRASIM_LEGACY_NAMES from that mapping, so a query and an
-    expected name read from it would move together and a label swap would pass.
+    The expected names are pinned above instead of read from the adapter's legacy
+    map: a query and an expected name read from it would move together and a
+    label swap would pass.
     """
     row_name = f"{legacy.removesuffix('-Mirasim')}-Mira"
     found = await PluginTool().execute(action="find", query=legacy)

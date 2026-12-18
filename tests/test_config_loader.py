@@ -2651,10 +2651,9 @@ def test_a_row_pinning_a_gone_raven_interpreter_follows_this_install(tmp_path: P
     in the file too: Raven is running, so an interpreter that can launch its own
     adapter is at hand. The rest of the row is left as it was, and it is silent --
     there is nothing for its owner to decide."""
-    from raven.agent.subagent.presets import BUNDLED_SHIM_PRESETS
     from raven.utils.commands import command_argv
 
-    agent = sorted(BUNDLED_SHIM_PRESETS)[0]
+    agent = "mirasim_claude"
     p = tmp_path / "config.json"
     _write(p, {"subagents": {"agents": [_stale_shim_row(agent, model="own:opus")]}})
     _stamp_path(p).write_text(json.dumps({"version": CURRENT_CONFIG_VERSION}), encoding="utf-8")
@@ -2685,10 +2684,9 @@ def test_the_interpreter_is_refreshed_only_on_a_stock_adapter_command_under_its_
     interpreter, and a command that is not a string are all their owners'. A flag
     an owner added rides along rather than costing them the interpreter fix.
     Idempotent: a second pass finds the interpreter current and writes nothing."""
-    from raven.agent.subagent.presets import BUNDLED_SHIM_PRESETS
     from raven.config import loader
 
-    agent = sorted(BUNDLED_SHIM_PRESETS)[0]
+    agent = "mirasim_claude"
     shipped = _shipped_shim_command(agent)
     stale = _stale_shim_row(agent)["command"]
     kept = [
@@ -2740,13 +2738,11 @@ def test_a_row_naming_another_interpreter_that_still_exists_is_left_alone(tmp_pa
     the first install to read it after the move, and never again."""
     import sys
 
-    from raven.agent.subagent.presets import BUNDLED_SHIM_PRESETS
-
     other = tmp_path / "other-install" / "bin" / "python"
     other.parent.mkdir(parents=True)
     other.write_text("")
     other.chmod(0o755)
-    agent = sorted(BUNDLED_SHIM_PRESETS)[0]
+    agent = "mirasim_claude"
     command = _shipped_shim_command(agent).replace(sys.executable, str(other))
     assert command != _shipped_shim_command(agent), "the fixture must name another interpreter"
     p = tmp_path / "config.json"

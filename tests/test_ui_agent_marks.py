@@ -42,6 +42,10 @@ _ENTRY = re.compile(
     r"^\s{2}(\w+):\s*\{\s*file:\s*'([^']+)'(?:,\s*tone:\s*'(mono|hybrid)')?\s*\},?$",
     re.MULTILINE,
 )
+_MIRASIM_ENTRY = re.compile(
+    r"^\s{2}(?:'([^']+)'|(\w+)):\s*\{\s*file:\s*'([^']+)'(?:,\s*tone:\s*'(mono|hybrid)')?\s*\},?$",
+    re.MULTILINE,
+)
 _OWN_ENTRY = re.compile(r"^\s{2}'([^']+)':\s*\{\s*file:\s*'([^']+)'\s*\},?$", re.MULTILINE)
 _OWN = re.compile(r"^const OWN_MARK: \{ file: string \} = \{ file: '([^']+)' \}$", re.MULTILINE)
 _GROUP = re.compile(r"^const GROUP_MARK: \{ file: string \} = \{ file: '([^']+)' \}$", re.MULTILINE)
@@ -60,6 +64,18 @@ def _marks() -> dict[str, tuple[str, str | None]]:
     end = body.index("\n}", start)
     found = {key: (file, tone or None) for key, file, tone in _ENTRY.findall(body[start:end])}
     assert found, "the mark table did not parse -- has its shape changed?"
+    return found
+
+
+def _mirasim_marks() -> dict[str, tuple[str, str | None]]:
+    """The Mira family marks, keyed by Mira agent id rather than preset key."""
+    body = _TABLE.read_text(encoding="utf-8")
+    start = body.index("const MIRASIM_MARKS")
+    end = body.index("\n}", start)
+    found = {
+        quoted or bare: (file, tone or None) for quoted, bare, file, tone in _MIRASIM_ENTRY.findall(body[start:end])
+    }
+    assert found, "the Mira mark table did not parse -- has its shape changed?"
     return found
 
 
@@ -149,6 +165,11 @@ def test_every_mark_names_a_file_that_ships() -> None:
     assert not missing
 
 
+def test_every_mira_mark_names_a_file_that_ships() -> None:
+    missing = {key: file for key, (file, _) in _mirasim_marks().items() if not (_ASSETS / f"{file}.svg").is_file()}
+    assert not missing
+
+
 def test_every_discovered_agent_has_its_own_mark() -> None:
     assert set(_own_marks()) == _discovered_names()
 
@@ -166,6 +187,7 @@ def test_no_asset_is_orphaned() -> None:
     """
     named = (
         {f"{file}.svg" for file, _ in _marks().values()}
+        | {f"{file}.svg" for file, _ in _mirasim_marks().values()}
         | {f"{file}.svg" for file in _own_marks().values()}
         | {f"{_own_mark()}.svg"}
         | {f"{_group_mark()}.svg"}
@@ -180,6 +202,15 @@ def test_the_group_mark_ships() -> None:
 def test_the_tone_agrees_with_the_file() -> None:
     wrong = {
         key: (declared, _tone_of(file)) for key, (file, declared) in _marks().items() if declared != _tone_of(file)
+    }
+    assert not wrong
+
+
+def test_every_mira_mark_tone_agrees_with_its_file() -> None:
+    wrong = {
+        key: (declared, _tone_of(file))
+        for key, (file, declared) in _mirasim_marks().items()
+        if declared != _tone_of(file)
     }
     assert not wrong
 
