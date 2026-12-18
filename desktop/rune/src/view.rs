@@ -7714,6 +7714,29 @@ fn about_page(state: &State) -> El {
 fn skill_row(state: &State, skill: &SkillInfo) -> El {
     let name = skill.name.clone();
     let pinned = skill.pinned;
+    let facts = state.ext_skills.get(&name);
+    let blocked = facts.is_some_and(|fact| fact.blocked);
+    let mut title = row()
+        .gap(8.0)
+        .child(label(skill.name.as_str(), 13.5, 600.0, TEXT))
+        .child(label(skill.source.as_str(), 11.0, 450.0, MUTED));
+    if facts.is_some_and(|fact| fact.hub) {
+        title = title.child(label("Skill Hub", 11.0, 500.0, GOLD));
+    }
+    if facts.is_some_and(|fact| fact.always) {
+        title = title.child(label("Injected every turn", 11.0, 500.0, MUTED));
+    }
+    if pinned {
+        title = title.child(label("pinned", 11.0, 500.0, GOLD));
+    }
+    title = title.child(label(
+        if blocked { "Off" } else { "Active" },
+        11.0,
+        500.0,
+        if blocked { MUTED } else { GREEN },
+    ));
+    let block_name = name.clone();
+    let pin_name = name.clone();
     row()
         .w_full()
         .center_y()
@@ -7728,22 +7751,27 @@ fn skill_row(state: &State, skill: &SkillInfo) -> El {
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(3.0)
-                .child(
-                    row()
-                        .gap(8.0)
-                        .child(label(skill.name.as_str(), 13.5, 600.0, TEXT))
-                        .child(label(skill.source.as_str(), 11.0, 450.0, MUTED))
-                        .child(label(if pinned { "pinned" } else { "" }, 11.0, 500.0, GOLD)),
-                )
+                .child(title)
                 .child(label(skill.description.as_str(), 12.0, 450.0, MUTED).wrap_anywhere()),
         )
-        .child(button(
-            &format!("skill-{name}"),
-            if pinned { "Unpin" } else { "Pin" },
-            false,
-            !state.skills_busy,
-            move |s: &mut State| s.toggle_skill(&name, !pinned),
-        ))
+        .child(
+            row()
+                .gap(8.0)
+                .child(button(
+                    &format!("skill-block-{name}"),
+                    if blocked { "Unblock" } else { "Block" },
+                    false,
+                    !state.ext_busy,
+                    move |s: &mut State| s.set_skill_blocked(&block_name, !blocked),
+                ))
+                .child(button(
+                    &format!("skill-{name}"),
+                    if pinned { "Unpin" } else { "Pin" },
+                    false,
+                    !state.skills_busy,
+                    move |s: &mut State| s.toggle_skill(&pin_name, !pinned),
+                )),
+        )
 }
 
 fn skills_page(state: &State) -> El {

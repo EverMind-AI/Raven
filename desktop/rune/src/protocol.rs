@@ -1457,6 +1457,27 @@ pub struct ExtList {
     pub tools: Vec<ExtTool>,
     #[serde(default)]
     pub mcp: Vec<McpServer>,
+    #[serde(default)]
+    pub skills: Vec<ExtSkill>,
+}
+
+/// One skill as the runtime sees it: where it came from and whether the
+/// operator has switched it off.
+#[derive(Clone, Deserialize)]
+pub struct ExtSkill {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub always: bool,
+    #[serde(default)]
+    pub hub: bool,
+    #[serde(default)]
+    pub hub_id: String,
+    #[serde(default)]
+    pub blocked: bool,
 }
 
 #[derive(Deserialize)]
