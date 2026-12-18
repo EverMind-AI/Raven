@@ -1870,6 +1870,31 @@ pub struct StoredMessage {
     pub file_removed: Option<Vec<FileRemoval>>,
     #[serde(default)]
     pub file_written: Option<Vec<FileWritten>>,
+    #[serde(default)]
+    pub delegated: Option<DelegatedRun>,
+}
+
+/// Which delegated run re-entered the session at this entry: the same
+/// identity the live `subagent.delivered` event carries, so a replayed
+/// transcript and a live stream draw the same row from the same fields.
+#[derive(Clone, Deserialize)]
+pub struct DelegatedRun {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub agent: Option<String>,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub run_id: Option<String>,
+    #[serde(default)]
+    pub node_id: Option<String>,
+    #[serde(default)]
+    pub output: Option<String>,
+    #[serde(default)]
+    pub output_truncated: Option<bool>,
 }
 
 /// One stored tool call, as the transcript reads it: the call's id, its name
@@ -2036,6 +2061,26 @@ pub enum TurnEvent {
     },
     #[serde(rename = "session.titled")]
     Named { session_id: String, title: String },
+    #[serde(rename = "subagent.delivered")]
+    Delivered {
+        kind: String,
+        #[serde(default)]
+        label: String,
+        #[serde(default)]
+        agent: Option<String>,
+        #[serde(default)]
+        status: String,
+        #[serde(default)]
+        run_id: Option<String>,
+        #[serde(default)]
+        node_id: Option<String>,
+        #[serde(default)]
+        content: String,
+        #[serde(default)]
+        output: Option<String>,
+        #[serde(default)]
+        output_truncated: Option<bool>,
+    },
     #[serde(rename = "message.injected")]
     Injected {
         turn_id: String,
