@@ -8,20 +8,20 @@ use crate::app::{
     Action, AskKind, TemplateEntry, Update, role_everos_section, role_name, role_stated_tags,
 };
 use crate::protocol::{
-    ApprovalList, ApprovalResult, AskResult, BrowserFrameReply, BrowserReadReply, BrowserState,
-    BrowserTabsReply, BugReportItemResult, BugReportOk, BugReportProbe, BugReportStart,
-    BugReportStatus, Cancelled, ChannelsConfigure, ChannelsStatus, ConfigGet, ConfigSet,
-    CronDeleted, CronEnabled, CronList, CronRun, DagGet, DagRunList, DeckTemplatePagesReply,
-    DeckTemplatePickReply, DeckTemplatesListReply, DeliverablesList, EverosRoles, ExtAgentRows,
-    ExtList, FsList, FsRead, FsUpload, ImportRun, ImportScan, ImportStatus, ImportStop,
-    InputHistoryList, KnowledgeBases, KnowledgeDocuments, KnowledgeSearch, KnowledgeStatus,
-    MemoryList, MemoryStats, ModelCheckKey, ModelDisconnect, ModelOptions, ModelSaveKey,
-    OauthLoginReply, PlugReply, Push, Sent, Session, SessionCleared, SessionCompressed,
-    SessionDelete, SessionEffortReply, SessionExport, SessionList, SessionModeReply, SessionOpen,
-    SessionSearch, SessionTitle, SettingsGet, SettingsSet, SettingsUsage, SetupStatus, SkillList,
-    SubagentContext, SubagentList, Subscription, SystemUpgrade, SystemVersion, TaskBoards,
-    TaskList, TrajectoryDetail, TrajectoryExportJob, TrajectoryExportStatus, TrajectoryList,
-    TrajectoryState, TrajectoryTurns,
+    AgentPluginList, ApprovalList, ApprovalResult, AskResult, BrowserFrameReply, BrowserReadReply,
+    BrowserState, BrowserTabsReply, BugReportItemResult, BugReportOk, BugReportProbe,
+    BugReportStart, BugReportStatus, Cancelled, ChannelsConfigure, ChannelsStatus, ConfigGet,
+    ConfigSet, CronDeleted, CronEnabled, CronList, CronRun, DagGet, DagRunList,
+    DeckTemplatePagesReply, DeckTemplatePickReply, DeckTemplatesListReply, DeliverablesList,
+    EverosRoles, ExtAgentRows, ExtList, FsList, FsRead, FsUpload, ImportRun, ImportScan,
+    ImportStatus, ImportStop, InputHistoryList, KnowledgeBases, KnowledgeDocuments,
+    KnowledgeSearch, KnowledgeStatus, MemoryList, MemoryStats, ModelCheckKey, ModelDisconnect,
+    ModelOptions, ModelSaveKey, OauthLoginReply, PlugReply, Push, Sent, Session, SessionCleared,
+    SessionCompressed, SessionDelete, SessionEffortReply, SessionExport, SessionList,
+    SessionModeReply, SessionOpen, SessionSearch, SessionTitle, SettingsGet, SettingsSet,
+    SettingsUsage, SetupStatus, SkillList, SubagentContext, SubagentList, Subscription,
+    SystemUpgrade, SystemVersion, TaskBoards, TaskList, TrajectoryDetail, TrajectoryExportJob,
+    TrajectoryExportStatus, TrajectoryList, TrajectoryState, TrajectoryTurns,
 };
 
 /// The tools the reader switched off, as the config holds them.
@@ -512,6 +512,16 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
     async fn load_skills(&mut self) -> Result<()> {
         let reply: SkillList = self.rpc.call("skill.list", json!({})).await?;
         (self.notify)(Update::Skills(reply.skills));
+        Ok(())
+    }
+
+    /// The Agent Plugin packages the host can see.
+    async fn load_packages(&mut self) -> Result<()> {
+        let reply: AgentPluginList = self.rpc.call("agent_plugins.list", json!({})).await?;
+        (self.notify)(Update::Packages {
+            packages: reply.packages,
+            problems: reply.problems,
+        });
         Ok(())
     }
 
@@ -1599,6 +1609,17 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     url: reply.mcp.and_then(|server| server.auth_url),
                 });
                 self.load_ext().await?;
+            }
+            Action::LoadPackages => self.load_packages().await?,
+            Action::SetPackageMcp { name, enabled } => {
+                let _: Value = self
+                    .rpc
+                    .call(
+                        "agent_plugins.set_mcp",
+                        json!({"name": name, "enabled": enabled}),
+                    )
+                    .await?;
+                self.load_packages().await?;
             }
             Action::PinSkill { name, pinned } => {
                 let method = if pinned { "skill.pin" } else { "skill.unpin" };

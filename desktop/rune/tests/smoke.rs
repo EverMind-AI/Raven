@@ -13,7 +13,7 @@ use raven_rune::App;
 /// The checkpoints the script is checked at, and the keys each one must show.
 /// The times are the same ones the script uses, so the trees line up with the
 /// taps that precede them.
-const CHECKPOINTS: [(&str, &[&str]); 13] = [
+const CHECKPOINTS: [(&str, &[&str]); 14] = [
     (
         "0.30",
         &["settings-shell", "settings-nav", "settings-nav-general"],
@@ -25,11 +25,15 @@ const CHECKPOINTS: [(&str, &[&str]); 13] = [
     ("3.53", &["skills-page", "skills-tab-skills", "skills-list"]),
     ("3.68", &["skills-page", "skills-tab-tools", "tools-list"]),
     ("3.83", &["skills-page", "skills-tab-mcp", "mcp-list"]),
-    ("4.95", &["tasks-page", "tasks-close"]),
-    ("6.40", &["dag-page", "dag-close"]),
-    ("8.15", &["raven-window", "session-rail", "settings"]),
-    ("8.40", &["desk-palette", "desk-panes"]),
-    ("8.70", &["raven-window", "session-rail"]),
+    (
+        "3.98",
+        &["skills-page", "skills-tab-plugins", "plugins-list"],
+    ),
+    ("5.10", &["tasks-page", "tasks-close"]),
+    ("6.55", &["dag-page", "dag-close"]),
+    ("8.30", &["raven-window", "session-rail", "settings"]),
+    ("8.55", &["desk-palette", "desk-panes"]),
+    ("8.85", &["raven-window", "session-rail"]),
 ];
 
 fn script_path() -> PathBuf {

@@ -1482,6 +1482,66 @@ pub struct ToolNeed {
     pub env: Option<String>,
 }
 
+/// The Agent Plugin packages the host can see, and the configured paths
+/// that hold none.
+#[derive(Deserialize)]
+pub struct AgentPluginList {
+    #[serde(default)]
+    pub packages: Vec<AgentPluginRow>,
+    #[serde(default)]
+    pub problems: Vec<AgentPluginPathProblem>,
+}
+
+/// One installed package: the skills it brings and the MCP servers it runs.
+#[derive(Deserialize)]
+pub struct AgentPluginRow {
+    pub name: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub skills: Vec<String>,
+    #[serde(default)]
+    pub skills_imported: bool,
+    #[serde(default)]
+    pub problems: Vec<String>,
+    #[serde(default)]
+    pub mcp: AgentPluginMcp,
+}
+
+/// The MCP servers a package brings, and whether this host may start them.
+#[derive(Deserialize, Default)]
+pub struct AgentPluginMcp {
+    #[serde(default)]
+    pub servers: Vec<AgentPluginServer>,
+    #[serde(default)]
+    pub allowed: bool,
+    #[serde(default)]
+    pub live: bool,
+    #[serde(default)]
+    pub problems: Vec<String>,
+}
+
+#[derive(Deserialize)]
+pub struct AgentPluginServer {
+    pub name: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// A configured path that holds no usable package.
+#[derive(Deserialize)]
+pub struct AgentPluginPathProblem {
+    pub path: String,
+    #[serde(default)]
+    pub reason: String,
+}
+
 /// The reply of a plugin-hub call: the server it touched and the state it
 /// settled in.
 #[derive(Deserialize)]
@@ -2468,6 +2528,64 @@ mod ext_tests {
             Some("https://example.test/auth")
         );
         assert_eq!(ext.mcp[1].error.as_deref(), Some("no credential"));
+    }
+
+    #[test]
+    fn parses_the_agent_plugin_packages() {
+        let list: AgentPluginList = serde_json::from_value(json!({
+            "packages": [{
+                "name": "docs-kit",
+                "version": "1.0.0",
+                "description": "Helpers for writing documentation",
+                "source": "/home/user/agent-plugins/docs-kit",
+                "skills": ["write-docs", "check-links"],
+                "skills_imported": false,
+                "problems": [],
+                "mcp": {
+                    "servers": [
+                        {"name": "docs-kit__search", "state": "connected", "error": null},
+                        {"name": "docs-kit__lint", "state": "error", "error": "npx exited with status 1"}
+                    ],
+                    "allowed": true,
+                    "live": false,
+                    "problems": []
+                }
+            }],
+            "problems": [{"path": "/home/user/agent-plugins/missing", "reason": "no package here"}]
+        }))
+        .expect("the package list parses");
+
+        assert_eq!(list.packages.len(), 1);
+        let package = &list.packages[0];
+        assert_eq!(package.name, "docs-kit");
+        assert_eq!(package.skills.len(), 2);
+        assert!(!package.skills_imported);
+        assert!(package.mcp.allowed);
+        assert!(!package.mcp.live);
+        assert_eq!(package.mcp.servers.len(), 2);
+        assert_eq!(package.mcp.servers[1].state, "error");
+        assert_eq!(
+            package.mcp.servers[1].error.as_deref(),
+            Some("npx exited with status 1")
+        );
+
+        assert_eq!(list.problems.len(), 1);
+        assert_eq!(list.problems[0].path, "/home/user/agent-plugins/missing");
+    }
+
+    #[test]
+    fn a_package_without_its_optional_fields_still_parses() {
+        let list: AgentPluginList = serde_json::from_value(json!({
+            "packages": [{"name": "sql-tools"}]
+        }))
+        .expect("the package list parses");
+        let package = &list.packages[0];
+        assert_eq!(package.name, "sql-tools");
+        assert!(package.version.is_empty());
+        assert!(package.skills.is_empty());
+        assert!(package.mcp.servers.is_empty());
+        assert!(!package.mcp.allowed);
+        assert!(list.problems.is_empty());
     }
 
     #[test]
