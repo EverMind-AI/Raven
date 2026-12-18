@@ -111,6 +111,9 @@ pub struct TemplateEntry {
 /// How long a copied reply says so, in seconds.
 const COPIED_FLASH_SECONDS: f64 = 2.0;
 
+/// How long the branch notice stays on screen, in seconds.
+const BRANCH_NOTICE_SECONDS: f64 = 6.0;
+
 const LIVE_VERBS: [&str; 14] = [
     "Circling",
     "Scouting",
@@ -1308,6 +1311,9 @@ pub enum Action {
     ArchiveSession {
         session: String,
     },
+    BranchSession {
+        session: String,
+    },
     Delete {
         session: String,
     },
@@ -1703,6 +1709,11 @@ pub enum Update {
     },
     Archived {
         session: String,
+    },
+    Branched {
+        child: Option<String>,
+        title: Option<String>,
+        messages: u64,
     },
     Deleted {
         session: String,
@@ -2122,6 +2133,8 @@ pub struct State {
     pub last_ask: Option<String>,
     pub copied: Option<u64>,
     pub copied_at: Option<f64>,
+    pub branch_notice: Option<String>,
+    pub branch_notice_at: Option<f64>,
     pub rail_menu: Option<String>,
     pub rail_delete: Option<String>,
     pub rail_edit: Option<String>,
@@ -2428,6 +2441,8 @@ impl Default for State {
             last_ask: None,
             copied: None,
             copied_at: None,
+            branch_notice: None,
+            branch_notice_at: None,
             rail_menu: None,
             rail_delete: None,
             rail_edit: None,
@@ -3155,6 +3170,13 @@ impl State {
             self.copied_at = None;
             active = true;
         }
+        if let Some(at) = self.branch_notice_at {
+            active = true;
+            if seconds - at > BRANCH_NOTICE_SECONDS {
+                self.branch_notice = None;
+                self.branch_notice_at = None;
+            }
+        }
         if self.running {
             if self.turn_started.is_none() {
                 self.turn_started = Some(seconds);
@@ -3537,6 +3559,17 @@ impl State {
         self.dispatch(Action::ArchiveSession {
             session: id.to_owned(),
         });
+    }
+
+    /// Fork the open conversation into a new one, the way the React transcript
+    /// branches a reply.
+    pub fn branch_session(&mut self) {
+        let Some(session) = self.selected.as_ref().map(|entry| entry.id.clone()) else {
+            return;
+        };
+        self.branch_notice = None;
+        self.branch_notice_at = None;
+        self.dispatch(Action::BranchSession { session });
     }
 
     pub fn ask_delete(&mut self) {
@@ -6780,6 +6813,32 @@ impl State {
                 self.rail_menu = None;
                 self.rail_delete = None;
             }
+            Update::Branched {
+                child,
+                title,
+                messages,
+            } => match child {
+                Some(child) => {
+                    let name = title.unwrap_or(child);
+                    let count = if messages == 1 {
+                        "1 message".to_owned()
+                    } else {
+                        format!("{messages} messages")
+                    };
+                    self.branch_notice = Some(format!("{name} - {count}"));
+                    self.branch_notice_at = Some(self.clock_s);
+                    tx.wake_after_key(
+                        rune::WakeKey::new(1),
+                        std::time::Duration::from_millis(
+                            (BRANCH_NOTICE_SECONDS * 1000.0) as u64 + 100,
+                        ),
+                    );
+                    self.dispatch(Action::Refresh);
+                }
+                None => {
+                    self.error = Some("This conversation has nothing to branch from yet.".into());
+                }
+            },
             Update::Deleted {
                 session,
                 still_on_disk,
