@@ -2214,12 +2214,15 @@ fn deliverable_entry_card(entry: &crate::app::Entry) -> El {
     let size = crate::app::file_size_label(file.size);
     caption = caption.child(label(size.as_str(), 11.0, 450.0, MUTED));
     let id = entry.id;
+    let download_path = file.download_path.clone();
+    let download_name = file.name.clone();
     let tile = row()
         .key(format!("artifact-{id}"))
         .role("button")
         .label(title)
         .focusable(true)
-        .w_full()
+        .grow(1.0)
+        .min_w(0.0)
         .gap(11.0)
         .center_y()
         .hover_fill(color(WASH))
@@ -2228,6 +2231,24 @@ fn deliverable_entry_card(entry: &crate::app::Entry) -> El {
         .on_press(move |s: &mut State, _tx: &mut rune::Tx| {
             s.open_deliverable_file(&file);
         });
+    // The file the turn produced can be kept: the React transcript hands the
+    // reader a download beside the tile, and the native client saves a copy
+    // in the downloads folder.
+    let mut acts = row().gap(6.0);
+    if !download_path.is_empty() {
+        let path = download_path.clone();
+        let name = download_name.clone();
+        acts = acts.child(icon_button(
+            &format!("artifact-download-{id}"),
+            &icons::DOWNLOAD,
+            "Download",
+            false,
+            true,
+            move |s: &mut State| {
+                s.request_download(&path, &name);
+            },
+        ));
+    }
     col().w_full().gap(6.0).pr(24.0).child(
         col()
             .w_full()
@@ -2236,7 +2257,8 @@ fn deliverable_entry_card(entry: &crate::app::Entry) -> El {
             .radius(8.0)
             .fill(color(PANEL))
             .border_sides([1.0; 4], color("#71542b"))
-            .child(tile),
+            .gap(8.0)
+            .child(row().w_full().gap(8.0).center_y().child(tile).child(acts)),
     )
 }
 

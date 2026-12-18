@@ -10246,6 +10246,26 @@ mod desk_file_tests {
 }
 
 #[cfg(test)]
+mod deliverable_tests {
+    use super::*;
+
+    #[test]
+    fn a_delivered_file_can_be_downloaded() {
+        let mut state = State::default();
+        state.origin = "http://127.0.0.1:8080".into();
+        state.request_download("/files/release-notes.md", "release-notes.md");
+        let downloads = state.take_downloads();
+        assert_eq!(
+            downloads,
+            vec![(
+                "http://127.0.0.1:8080/files/release-notes.md".to_owned(),
+                "release-notes.md".to_owned()
+            )]
+        );
+    }
+}
+
+#[cfg(test)]
 mod timestamp_tests {
     use super::*;
 
