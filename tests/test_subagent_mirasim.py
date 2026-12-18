@@ -643,7 +643,7 @@ def test_clis_output_becomes_the_mira_roster() -> None:
             [
                 {"id": "claude", "label": "Claude Code", "installed": True},
                 {"id": "acp-raven-code", "label": "Raven-Code", "installed": False},
-                {"id": "echo"},
+                {"id": "echo", "label": "Echo", "installed": True},
                 {"id": "Bad Id", "label": "bad"},
                 {"id": "claude", "label": "Duplicate"},
                 "not-a-row",
@@ -653,10 +653,15 @@ def test_clis_output_becomes_the_mira_roster() -> None:
     assert rows == (
         mp.MiraAgent("claude", "Claude Code", True),
         mp.MiraAgent("acp-raven-code", "Raven-Code", False),
-        mp.MiraAgent("echo", "echo", False),
     )
     assert mp._parse_clis("not json") is None
     assert mp._parse_clis(json.dumps({"id": "claude"})) is None
+
+
+def test_the_echo_stub_mira_lists_is_not_a_delegable_agent() -> None:
+    from raven.agent.subagent import mirasim_presets as mp
+
+    assert mp._parse_clis(json.dumps([{"id": "echo", "label": "Echo", "installed": True}])) == ()
 
 
 def test_a_mira_agent_row_uses_the_hosts_label_and_known_description(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -724,6 +729,75 @@ def test_the_roster_reads_ui_cli_clis_from_the_running_host(monkeypatch: pytest.
     assert calls[0][1] == env
 
 
+def test_the_roster_reads_a_unix_socket_host_through_the_adapter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from raven.agent.subagent import mirasim_presets as mp
+    from raven.agent.subagent.backends import env as backends_env
+
+    env = {
+        "PATH": "/login/bin",
+        "MIRASIM_HOME": str(tmp_path / "mirasim"),
+        "RAVEN_MIRASIM_HOST": f"unix:{tmp_path / 'host.sock'}",
+    }
+    monkeypatch.setattr(backends_env, "login_shell_env", lambda: env)
+    monkeypatch.setattr(
+        mp, "_mirasim_cli", lambda env, path: (_ for _ in ()).throw(AssertionError("ui-cli cannot address a socket"))
+    )
+    calls: list[tuple[list[str], dict[str, str]]] = []
+
+    def fake_run(argv: list[str], env: dict[str, str]) -> tuple[int, str, str]:
+        calls.append((argv, env))
+        return 0, json.dumps([{"id": "claude", "label": "Claude Code", "installed": True}, {"id": "echo"}]), ""
+
+    monkeypatch.setattr(mp, "_run_cli", fake_run)
+    assert mp._fetch_agents() == (mp.MiraAgent("claude", "Claude Code", True),)
+    assert calls[0][0][-4:] == ["-P", "-m", "raven.acp.mirasim", "--clis"]
+    assert calls[0][1] == env
+
+
+def test_the_roster_falls_back_to_the_known_agents_when_the_socket_roster_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from raven.agent.subagent import mirasim_presets as mp
+    from raven.agent.subagent.backends import env as backends_env
+
+    env = {"PATH": "/login/bin", "RAVEN_MIRASIM_HOST": f"unix:{tmp_path / 'host.sock'}"}
+    monkeypatch.setattr(backends_env, "login_shell_env", lambda: env)
+    monkeypatch.setattr(mp, "_mirasim_cli", lambda env, path: None)
+    monkeypatch.setattr(mp, "_run_cli", lambda argv, env: (1, "", "no host"))
+    assert mp._fetch_agents() == mp.MIRASIM_FALLBACK_AGENTS
+    assert {"claude", "codex", "qwen", "zcode"} <= {agent.id for agent in mp.MIRASIM_FALLBACK_AGENTS}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a unix socket")
+def test_the_roster_reads_the_remote_host_socket_when_no_port_is_running(
+    nowhere: dict[str, Any], remote_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import socket
+
+    from raven.agent.subagent import mirasim_presets as mp
+    from raven.agent.subagent.backends import env as backends_env
+
+    sock_path = mp.remote_socket()
+    sock_path.parent.mkdir(parents=True)
+    env = nowhere["env"]
+    monkeypatch.setattr(backends_env, "login_shell_env", lambda: env)
+    monkeypatch.setattr(mp, "_mirasim_cli", lambda env, path: None)
+    calls: list[tuple[list[str], dict[str, str]]] = []
+
+    def fake_run(argv: list[str], env: dict[str, str]) -> tuple[int, str, str]:
+        calls.append((argv, env))
+        return 0, json.dumps([{"id": "qwen", "label": "Qwen Code", "installed": True}]), ""
+
+    monkeypatch.setattr(mp, "_run_cli", fake_run)
+    with socket.socket(socket.AF_UNIX) as server:
+        server.bind(str(sock_path))
+        server.listen(1)
+        assert mp._fetch_agents() == (mp.MiraAgent("qwen", "Qwen Code", True),)
+    assert calls and calls[0][0][-4:] == ["-P", "-m", "raven.acp.mirasim", "--clis"]
+
+
 def test_the_mirasim_cli_falls_back_to_the_launcher_under_miras_home(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -755,10 +829,12 @@ def test_the_ui_cli_port_comes_from_the_named_host_or_the_listening_token_file(
     assert mp._cli_port({"MIRASIM_HOME": str(tmp_path / "empty")}) is None
 
 
-def test_a_roster_read_that_cannot_reach_mira_returns_none(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_roster_read_that_cannot_reach_mira_returns_none(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from raven.agent.subagent import mirasim_presets as mp
     from raven.agent.subagent.backends import env as backends_env
 
+    monkeypatch.setattr(mp, "remote_root", lambda: tmp_path / "no-remote")
+    monkeypatch.setattr(mp, "mirasim_home", lambda env: tmp_path / "mirasim")
     monkeypatch.setattr(backends_env, "login_shell_env", lambda: {"PATH": "/login/bin"})
     monkeypatch.setattr(mp, "_mirasim_cli", lambda env, path: None)
     assert mp._fetch_agents() is None

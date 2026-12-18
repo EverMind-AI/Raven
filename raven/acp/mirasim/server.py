@@ -1735,7 +1735,8 @@ async def serve(
 
 
 NO_HOST_EXIT = 3
-"""``--installed``'s exit status when no host could be reached, apart from one that did not answer in time.
+"""The exit status of ``--installed`` and ``--clis`` when no host could be reached to ask,
+apart from one that did not answer in time.
 
 The caller (``INSTALLED_NO_HOST_EXIT`` in ``raven.agent.subagent.mirasim_presets``) reads it as no agent
 installed: every handshake would fail on the same missing host."""
@@ -1755,6 +1756,23 @@ async def _print_installed(locate: Callable[[], Located] = locate_hosts) -> int:
     finally:
         await host.close()
     print(json.dumps(installed_ids(rows)))
+    return 0
+
+
+async def _print_clis(locate: Callable[[], Located] = locate_hosts) -> int:
+    """``--clis``: the agent rows the running host lists, as JSON, and exit."""
+    host = HostConnection(on_frame=lambda frame: None, locate=locate)
+    try:
+        rows = await cli_rows(host)
+    except HostUnavailableError as exc:
+        print(f"Mira could not list its agents: {_said(exc)}", file=sys.stderr)
+        return NO_HOST_EXIT
+    except TimeoutError as exc:
+        print(f"Mira could not list its agents: {_said(exc)}", file=sys.stderr)
+        return 1
+    finally:
+        await host.close()
+    print(json.dumps(rows))
     return 0
 
 
@@ -1778,9 +1796,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--installed", action="store_true", help="print the agents Mira has installed, as a JSON list, and exit"
     )
+    parser.add_argument("--clis", action="store_true", help="print the agent rows Mira lists, as a JSON list, and exit")
     args = parser.parse_args(argv)
     if args.installed:
         return asyncio_runner.run(_print_installed())
+    if args.clis:
+        return asyncio_runner.run(_print_clis())
     if args.agent is None:
         parser.error("--agent is required")
     if not _AGENT_ID.match(args.agent):

@@ -17,8 +17,11 @@ checkout of this repository -- off ``sys.path``, so the adapter that answers is 
 installed one.
 
 The roster comes from Mira's own ``ui-cli clis`` command, the list the user
-configures in Mira, cached and refreshed in the background. Nothing here hard-codes
-which agents Mira supports: add or hide one in Mira and the next refresh follows.
+configures in Mira, cached and refreshed in the background. A host reached only
+over a unix socket, which that command cannot be pointed at, is listed through
+the adapter instead, falling back to the agents earlier releases shipped. Mira's
+``echo`` row is a test stub that repeats its prompt, not an agent to delegate to,
+and is left out.
 """
 
 from __future__ import annotations
@@ -68,6 +71,10 @@ class MiraAgent:
     installed: bool = False
 
 
+_NON_AGENT_IDS = frozenset({"echo"})
+"""Rows Mira includes that are test stubs rather than agents to delegate to: `echo` repeats its prompt."""
+
+
 MIRASIM_DESCRIPTIONS: dict[str, str] = {
     "claude": "Anthropic's agentic coding tool",
     "codex": "OpenAI's coding agent",
@@ -82,6 +89,19 @@ MIRASIM_DESCRIPTIONS: dict[str, str] = {
     "opencode": "The open source coding agent",
 }
 """What a known Mira agent is, for the roster line; an unknown agent falls back to its label."""
+
+MIRASIM_FALLBACK_AGENTS: tuple[MiraAgent, ...] = (
+    MiraAgent("claude", "Claude Code", True),
+    MiraAgent("codex", "Codex", True),
+    MiraAgent("kimi", "Kimi Code", True),
+    MiraAgent("antigravity", "Antigravity", True),
+    MiraAgent("qwen", "Qwen Code", True),
+    MiraAgent("grok", "Grok Build", True),
+    MiraAgent("dsh", "DSH", True),
+    MiraAgent("pi", "Pi", True),
+    MiraAgent("zcode", "ZCode CLI", True),
+)
+"""The agents earlier releases shipped statically, kept for a unix-socket host whose roster cannot be read."""
 
 MIRASIM_LEGACY_NAMES: dict[str, str] = {
     "mirasim_claude": "Claude Code-Mirasim",
@@ -161,6 +181,8 @@ def _parse_clis(output: str) -> tuple[MiraAgent, ...] | None:
             continue
         agent_id = row.get("id")
         if not isinstance(agent_id, str) or not is_mirasim_preset_name(f"{PRESET_PREFIX}{agent_id}"):
+            continue
+        if agent_id in _NON_AGENT_IDS:
             continue
         if agent_id in seen:
             continue
@@ -258,6 +280,36 @@ def _run_cli(argv: list[str], env: Mapping[str, str]) -> tuple[int, str, str] | 
                 stream.close()
 
 
+def _uses_unix_socket(env: Mapping[str, str]) -> bool:
+    named = env.get(HOST_ENV, "").strip()
+    if named:
+        return named.startswith("unix:")
+    sock = remote_socket()
+    try:
+        return sock.is_socket() and _answers(sock)
+    except OSError:
+        return False
+
+
+def _fetch_agents_over_socket(env: Mapping[str, str]) -> tuple[MiraAgent, ...]:
+    try:
+        argv = command_argv(resolve_subagent_command(CLIS_QUERY, python=_resolved_python(), subagent_dir=""))
+        completed = _run_cli(argv, env)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        logger.debug("Mira was not asked which agents it has: {}", exc)
+        completed = None
+    if completed is not None:
+        returncode, stdout, stderr = completed
+        if returncode == 0:
+            agents = _parse_clis(stdout)
+            if agents is not None:
+                return agents
+            logger.debug("Mira did not say which agents it has: unreadable answer")
+        else:
+            logger.debug("Mira did not say which agents it has: {}", stderr.strip())
+    return MIRASIM_FALLBACK_AGENTS
+
+
 def _fetch_agents() -> tuple[MiraAgent, ...] | None:
     from raven.agent.subagent.backends.env import login_shell_env
 
@@ -268,11 +320,16 @@ def _fetch_agents() -> tuple[MiraAgent, ...] | None:
         return None
     env = dict(login)
     path = env.get("PATH")
+    if _uses_unix_socket(env):
+        return _fetch_agents_over_socket(env)
+    if (port := _cli_port(env)) is None:
+        if _mirasim_cli(env, path) is None:
+            logger.debug("Mira was not asked which agents it has: mirasim is not installed")
+        else:
+            logger.debug("Mira was not asked which agents it has: no host is running")
+        return None
     if (cli := _mirasim_cli(env, path)) is None:
         logger.debug("Mira was not asked which agents it has: mirasim is not installed")
-        return None
-    if (port := _cli_port(env)) is None:
-        logger.debug("Mira was not asked which agents it has: no host is running")
         return None
     argv = [cli, "ui-cli", "--port", str(port), "clis"]
     try:
@@ -388,6 +445,8 @@ def mirasim_row(preset: str) -> dict[str, Any] | None:
 
 
 INSTALLED_QUERY = "{PYTHON} -P -m raven.acp.mirasim --installed"
+CLIS_QUERY = "{PYTHON} -P -m raven.acp.mirasim --clis"
+"""The adapter's read of the host's agent rows, for a host `mirasim ui-cli` cannot be pointed at."""
 
 INSTALLED_NO_HOST_EXIT = 3
 """The exit status of ``--installed`` when no Mira host could be reached to ask."""
@@ -655,6 +714,7 @@ async def installed_agents(*, path: str | None) -> frozenset[str] | None:
 __all__ = [
     "AGENTS_RETRY_S",
     "AGENTS_TTL_S",
+    "CLIS_QUERY",
     "CLIS_TIMEOUT_S",
     "DESKTOP_PORT",
     "HOST_ENV",
@@ -664,6 +724,7 @@ __all__ = [
     "LAUNCHER_SUFFIXES",
     "MIRASIM_DESCRIPTIONS",
     "MIRASIM_EXECUTABLE",
+    "MIRASIM_FALLBACK_AGENTS",
     "MIRASIM_INSTALL_HINT",
     "MIRASIM_LEGACY_NAMES",
     "MiraAgent",
