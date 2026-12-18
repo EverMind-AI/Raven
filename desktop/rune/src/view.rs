@@ -21,9 +21,9 @@ use crate::protocol::{
     AgentPluginRow, AgentPluginServer, Approval, BrowserRef, BrowserTab, BugReportItem, ChannelRow,
     ClarifyRequest, ConfirmRequest, CredentialRequest, CronJob, DagRunRow, DagSnapshotNode,
     Decision, Deliverable, ExtAgentRow, ExtTool, KnowledgeBase, KnowledgeDocument, KnowledgeHit,
-    McpServer, MemoryItem, ProviderModels, SearchHit, Session, SkillInfo, SubagentCall,
-    SubagentMessage, TaskBoardCard, TrajectoryBlockDescriptor, TrajectoryEntry, TrajectoryTurn,
-    UsageModel, UsageTotals,
+    McpServer, MemoryItem, ProviderModels, SearchHit, Session, SessionOrigin, SkillInfo,
+    SubagentCall, SubagentMessage, TaskBoardCard, TrajectoryBlockDescriptor, TrajectoryEntry,
+    TrajectoryTurn, UsageModel, UsageTotals,
 };
 
 const BASE: &str = "#1a1713";
@@ -134,6 +134,34 @@ fn button(
         .press_fill(color(if primary { "#d9a43a" } else { "#332b21" }))
         .press_scale(0.97)
         .child(label(title, 13.0, 600.0, ink));
+    if enabled {
+        control.on_press(action)
+    } else {
+        control
+    }
+}
+
+/// A caption-only button, for the small actions that sit inside a dense line.
+fn caption_button(
+    key: &str,
+    title: &str,
+    enabled: bool,
+    action: impl Fn(&mut State) + 'static,
+) -> El {
+    let title = crate::i18n::localize(title.to_owned());
+    let title = title.as_str();
+    let control = row()
+        .key(key)
+        .role("button")
+        .label(title)
+        .focusable(enabled)
+        .disabled(!enabled)
+        .h(20.0)
+        .px(6.0)
+        .center()
+        .radius(5.0)
+        .hover_fill(color("#332b21"))
+        .child(label(title, 10.5, 600.0, MUTED));
     if enabled {
         control.on_press(action)
     } else {
@@ -297,7 +325,150 @@ fn session_row(state: &State, entry: &Session) -> El {
         let entry = entry.clone();
         item = item.on_press(move |s: &mut State| s.open(Action::Open(entry.clone())));
     }
-    item
+    if entry.origin() == SessionOrigin::Imported {
+        return item;
+    }
+    let id = entry.id.clone();
+    let pinned = entry.pinned;
+    let title = crate::i18n::localize(if pinned { "Unpin" } else { "Pin" }.to_owned());
+    item.child(
+        row()
+            .key(format!("session-pin-{id}"))
+            .role("button")
+            .label(title.as_str())
+            .focusable(state.can_switch())
+            .disabled(!state.can_switch())
+            .size(24.0, 24.0)
+            .center()
+            .radius(6.0)
+            .hover_fill(color(WASH))
+            .child(glyph(&icons::PIN, 12.0, if pinned { GOLD } else { MUTED }))
+            .help(title.clone())
+            .on_press(move |s: &mut State| s.toggle_session_pin(&id)),
+    )
+}
+
+/// The rail's groups, in the order the page shows them: what the reader
+/// pinned, what the scheduler ran, what was worked on lately, and the
+/// packages read back in.
+fn rail_groups(state: &State) -> El {
+    let mut pinned = Vec::new();
+    let mut cron = Vec::new();
+    let mut recent = Vec::new();
+    let mut imported = Vec::new();
+    for entry in &state.sessions {
+        match crate::app::rail_group_of(entry) {
+            "pinned" => pinned.push(entry),
+            "cron" => cron.push(entry),
+            "imported" => imported.push(entry),
+            _ => recent.push(entry),
+        }
+    }
+    col()
+        .key("rail-groups")
+        .w_full()
+        .gap(10.0)
+        .child(rail_group(state, "pinned", "Pinned", &pinned, None))
+        .child(rail_group(
+            state,
+            "cron",
+            "From cron",
+            &cron,
+            Some(caption_button(
+                "rail-cron-manage",
+                "Manage",
+                true,
+                State::open_cron,
+            )),
+        ))
+        .child(rail_group(state, "recent", "Recent", &recent, None))
+        .child(rail_group(state, "imported", "Imported", &imported, None))
+}
+
+/// One group of the rail: a heading that folds the rows away, and the rows
+/// under it. A group that keeps its rows to a number folds the tail behind a
+/// single row.
+fn rail_group(
+    state: &State,
+    group: &str,
+    title: &str,
+    rows: &[&Session],
+    action: Option<El>,
+) -> El {
+    let mut block = col().key(format!("rail-group-{group}")).w_full().gap(3.0);
+    if rows.is_empty() {
+        if !matches!(group, "cron" | "recent") {
+            return block;
+        }
+        return block.child(rail_group_heading(state, group, title, action));
+    }
+    block = block.child(rail_group_heading(state, group, title, action));
+    if state.rail_group_folded(group) {
+        return block;
+    }
+    let expanded = state.rail_group_expanded(group);
+    let cap = crate::app::rail_group_cap(group);
+    let shown = if cap > 0 && !expanded {
+        &rows[..rows.len().min(cap)]
+    } else {
+        rows
+    };
+    for entry in shown {
+        block = block.child(session_row(state, entry));
+    }
+    if cap > 0 && rows.len() > cap {
+        block = block.child(rail_group_more(group, rows.len() - cap, expanded));
+    }
+    block
+}
+
+/// A group heading: the name, a caret that folds the rows away, and the one
+/// action the group carries.
+fn rail_group_heading(state: &State, group: &str, title: &str, action: Option<El>) -> El {
+    let folded = state.rail_group_folded(group);
+    let title = crate::i18n::localize(title.to_owned());
+    let caret = rune::icon(&icons::CHEVRON_DOWN, 12.0)
+        .color(color(MUTED))
+        .icon_rotation(if folded {
+            std::f32::consts::FRAC_PI_2
+        } else {
+            0.0
+        });
+    let mut heading = row()
+        .key(format!("rail-group-{group}-fold"))
+        .role("button")
+        .label(title.as_str())
+        .focusable(true)
+        .w_full()
+        .h(24.0)
+        .px(9.0)
+        .gap(5.0)
+        .center_y()
+        .radius(6.0)
+        .hover_fill(color(WASH))
+        .child(caret)
+        .child(label(title, 11.0, 700.0, MUTED));
+    if let Some(action) = action {
+        heading = heading.child(action);
+    }
+    let group = group.to_owned();
+    heading.on_press(move |s: &mut State| s.toggle_rail_group(&group))
+}
+
+/// The row that opens the tail of a group that keeps its rows to a number.
+fn rail_group_more(group: &str, hidden: usize, expanded: bool) -> El {
+    let title = if expanded {
+        "Collapse".to_owned()
+    } else {
+        format!("Show {hidden} more")
+    };
+    let group = group.to_owned();
+    caption_button(
+        &format!("rail-group-more-{group}"),
+        &title,
+        true,
+        move |s: &mut State| s.toggle_rail_group_expanded(&group),
+    )
 }
 
 fn hit_row(state: &State, hit: &SearchHit) -> Option<El> {
@@ -373,7 +544,7 @@ fn rail(state: &State) -> El {
         .scroll(ScrollSpec::default())
         .gap(4.0);
     if query.is_empty() {
-        list = list.children(state.sessions.iter().map(|entry| session_row(state, entry)));
+        list = list.child(rail_groups(state));
     } else {
         let hits: Vec<El> = state
             .hits

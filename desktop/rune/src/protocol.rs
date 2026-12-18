@@ -13,6 +13,28 @@ pub struct Session {
     pub preview: String,
     #[serde(default)]
     pub running: bool,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub updated_at: f64,
+    #[serde(default)]
+    pub message_count: u64,
+    #[serde(default)]
+    pub workdir: Option<String>,
+    #[serde(default)]
+    pub imported: Option<SessionImported>,
+}
+
+/// A package read back into the rail: it keeps the file it came from, and it
+/// cannot be pinned or archived the way a live conversation can.
+#[derive(Clone, Deserialize)]
+pub struct SessionImported {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub source_name: String,
 }
 
 impl Session {
@@ -22,6 +44,12 @@ impl Session {
             title: title.into(),
             preview: String::new(),
             running: false,
+            pinned: false,
+            source: String::new(),
+            updated_at: 0.0,
+            message_count: 0,
+            workdir: None,
+            imported: None,
         }
     }
 
@@ -34,6 +62,26 @@ impl Session {
             "New session"
         }
     }
+
+    /// The channel a conversation came from: a scheduled run, a package read
+    /// back in, or an ordinary one.
+    pub fn origin(&self) -> SessionOrigin {
+        if self.source == "cron" {
+            SessionOrigin::Cron
+        } else if self.source == "imported" || self.imported.is_some() {
+            SessionOrigin::Imported
+        } else {
+            SessionOrigin::Tui
+        }
+    }
+}
+
+/// Where a conversation in the rail came from.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SessionOrigin {
+    Tui,
+    Cron,
+    Imported,
 }
 
 #[derive(Deserialize)]
@@ -58,6 +106,16 @@ pub struct SessionSearch {
 #[derive(Deserialize)]
 pub struct SessionTitle {
     pub title: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct SessionPinned {
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub session_key: String,
+    #[serde(default)]
+    pub pending: bool,
 }
 
 #[derive(Deserialize)]

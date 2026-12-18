@@ -1,5 +1,6 @@
 {
   "events": [
+    { "t": 0.10, "type": "tap", "key": "rail-group-pinned-fold" },
     { "t": 0.20, "type": "tap", "key": "settings" },
     { "t": 0.45, "type": "tap", "key": "settings-nav-general" },
     { "t": 0.70, "type": "tap", "key": "settings-nav-usage" },

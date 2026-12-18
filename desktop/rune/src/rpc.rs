@@ -18,8 +18,8 @@ use crate::protocol::{
     KnowledgeSearch, KnowledgeStatus, MemoryList, MemoryStats, ModelCheckKey, ModelDisconnect,
     ModelOptions, ModelSaveKey, OauthLoginReply, PlugReply, Push, Sent, Session, SessionCleared,
     SessionCompressed, SessionDelete, SessionEffortReply, SessionExport, SessionList,
-    SessionModeReply, SessionOpen, SessionSearch, SessionTitle, SettingsGet, SettingsSet,
-    SettingsUsage, SetupStatus, SkillDetail, SkillList, SubagentContext, SubagentList,
+    SessionModeReply, SessionOpen, SessionPinned, SessionSearch, SessionTitle, SettingsGet,
+    SettingsSet, SettingsUsage, SetupStatus, SkillDetail, SkillList, SubagentContext, SubagentList,
     Subscription, SystemUpgrade, SystemVersion, TaskBoards, TaskList, TrajectoryDetail,
     TrajectoryExportJob, TrajectoryExportStatus, TrajectoryList, TrajectoryState, TrajectoryTurns,
 };
@@ -352,7 +352,13 @@ pub struct Client<'a, W, F> {
 
 impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
     async fn refresh(&mut self) -> Result<()> {
-        let list: SessionList = self.rpc.call("session.list", json!({"limit": 100})).await?;
+        let list: SessionList = self
+            .rpc
+            .call(
+                "session.list",
+                json!({"channels": ["tui", "cron", "imported"], "limit": 100}),
+            )
+            .await?;
         (self.notify)(Update::Sessions(list.sessions));
         Ok(())
     }
@@ -879,6 +885,19 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                         still_on_disk: true,
                     });
                 }
+            }
+            Action::PinSession { session, pinned } => {
+                let reply: SessionPinned = self
+                    .rpc
+                    .call(
+                        "session.pin",
+                        json!({"session_id": session, "pinned": pinned}),
+                    )
+                    .await?;
+                (self.notify)(Update::Pinned {
+                    session,
+                    pinned: reply.pinned,
+                });
             }
             Action::Search { query } => {
                 let reply: SessionSearch = self

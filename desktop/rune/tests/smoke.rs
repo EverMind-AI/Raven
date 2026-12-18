@@ -10,32 +10,56 @@ use std::path::{Path, PathBuf};
 
 use raven_rune::App;
 
-/// The checkpoints the script is checked at, and the keys each one must show.
-/// The times are the same ones the script uses, so the trees line up with the
-/// taps that precede them.
-const CHECKPOINTS: [(&str, &[&str]); 16] = [
+/// The checkpoints the script is checked at, the keys each one must show,
+/// and the keys it must not show. The times are the same ones the script
+/// uses, so the trees line up with the taps that precede them.
+const CHECKPOINTS: [(&str, &[&str], &[&str]); 17] = [
+    (
+        "0.25",
+        &[
+            "raven-window",
+            "session-rail",
+            "rail-groups",
+            "rail-group-pinned",
+            "rail-group-pinned-fold",
+            "rail-group-cron",
+            "rail-group-recent",
+            "rail-group-imported",
+        ],
+        &["session-demo:plan"],
+    ),
     (
         "0.30",
         &["settings-shell", "settings-nav", "settings-nav-general"],
+        &[],
     ),
-    ("2.55", &["settings-about-page"]),
-    ("2.85", &["raven-window", "session-rail", "settings"]),
-    ("3.10", &["browser-page", "browser-close-page"]),
-    ("3.35", &["raven-window", "session-rail"]),
-    ("3.57", &["skills-page", "skills-tab-skills", "skills-list"]),
-    ("3.77", &["skill-detail-page", "skill-detail-close"]),
-    ("3.97", &["skills-page", "skills-close"]),
-    ("4.17", &["skills-page", "skills-tab-tools", "tools-list"]),
-    ("4.37", &["skills-page", "skills-tab-mcp", "mcp-list"]),
+    ("2.55", &["settings-about-page"], &[]),
+    ("2.85", &["raven-window", "session-rail", "settings"], &[]),
+    ("3.10", &["browser-page", "browser-close-page"], &[]),
+    ("3.35", &["raven-window", "session-rail"], &[]),
+    (
+        "3.57",
+        &["skills-page", "skills-tab-skills", "skills-list"],
+        &[],
+    ),
+    ("3.77", &["skill-detail-page", "skill-detail-close"], &[]),
+    ("3.97", &["skills-page", "skills-close"], &[]),
+    (
+        "4.17",
+        &["skills-page", "skills-tab-tools", "tools-list"],
+        &[],
+    ),
+    ("4.37", &["skills-page", "skills-tab-mcp", "mcp-list"], &[]),
     (
         "4.57",
         &["skills-page", "skills-tab-plugins", "plugins-list"],
+        &[],
     ),
-    ("5.72", &["tasks-page", "tasks-close"]),
-    ("7.22", &["dag-page", "dag-close"]),
-    ("8.97", &["raven-window", "session-rail", "settings"]),
-    ("9.22", &["desk-palette", "desk-panes"]),
-    ("9.47", &["raven-window", "session-rail"]),
+    ("5.72", &["tasks-page", "tasks-close"], &[]),
+    ("7.22", &["dag-page", "dag-close"], &[]),
+    ("8.97", &["raven-window", "session-rail", "settings"], &[]),
+    ("9.22", &["desk-palette", "desk-panes"], &[]),
+    ("9.47", &["raven-window", "session-rail"], &[]),
 ];
 
 fn script_path() -> PathBuf {
@@ -72,7 +96,7 @@ fn the_scripted_run_opens_and_closes_every_surface() {
     assert!(script.exists(), "the smoke script is missing: {script:?}");
     let times = CHECKPOINTS
         .iter()
-        .map(|(time, _)| *time)
+        .map(|(time, _, _)| *time)
         .collect::<Vec<&str>>()
         .join(",");
     App::new(raven_rune::spec())
@@ -88,7 +112,7 @@ fn the_scripted_run_opens_and_closes_every_surface() {
         ])
         .try_run()
         .expect("the scripted smoke run must finish");
-    for (index, (time, expected)) in CHECKPOINTS.iter().enumerate() {
+    for (index, (time, expected, unexpected)) in CHECKPOINTS.iter().enumerate() {
         let path = dir.join(format!("tree.{index}.json"));
         let raw = std::fs::read_to_string(&path)
             .unwrap_or_else(|err| panic!("read the tree at {time}s: {err}"));
@@ -98,6 +122,12 @@ fn the_scripted_run_opens_and_closes_every_surface() {
             assert!(
                 keys.iter().any(|found| found == key),
                 "the tree at {time}s has no {key}: {keys:?}"
+            );
+        }
+        for key in *unexpected {
+            assert!(
+                !keys.iter().any(|found| found == key),
+                "the tree at {time}s still has {key}: {keys:?}"
             );
         }
     }
