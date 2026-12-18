@@ -169,6 +169,24 @@ fn caption_button(
     }
 }
 
+/// A menu item: a compact button, so a row of them fits inside the rail.
+fn menu_button(key: &str, title: &str, action: impl Fn(&mut State, &mut rune::Tx) + 'static) -> El {
+    let title = crate::i18n::localize(title.to_owned());
+    let title = title.as_str();
+    row()
+        .key(key)
+        .role("button")
+        .label(title)
+        .focusable(true)
+        .h(20.0)
+        .px(4.5)
+        .center()
+        .radius(5.0)
+        .hover_fill(color("#332b21"))
+        .child(label(title, 10.5, 600.0, MUTED))
+        .on_press(action)
+}
+
 fn glyph(icon: &'static Icon, size: f32, ink: &str) -> El {
     rune::icon(icon, size).color(color(ink))
 }
@@ -282,6 +300,32 @@ fn session_row(state: &State, entry: &Session) -> El {
         .as_ref()
         .is_some_and(|current| current.id == entry.id);
     let enabled = state.can_switch() && !selected;
+    let id = entry.id.clone();
+    let pinned = entry.pinned;
+    let editing = state.rail_edit.as_deref() == Some(id.as_str());
+    let menu_open = state.rail_menu.as_deref() == Some(id.as_str());
+    let deleting = state.rail_delete.as_deref() == Some(id.as_str());
+    let title: El = if editing {
+        text_input(&state.rail_edit_text, TextStyle::new(13.0, 450.0))
+            .key(format!("session-rename-{id}"))
+            .label("Session title")
+            .grow(1.0)
+            .h(30.0)
+            .px(8.0)
+            .color(color(TEXT))
+            .on_edit(|s: &mut State| &mut s.rail_edit_text)
+            .on_submit(|s: &mut State, _| s.commit_row_rename())
+    } else {
+        label(
+            entry.label(),
+            13.0,
+            if selected { 600.0 } else { 450.0 },
+            if selected { TEXT } else { MUTED },
+        )
+        .grow(1.0)
+        .shrink()
+        .truncate()
+    };
     let mut item = row()
         .key(format!("session-{}", entry.id))
         .role("button")
@@ -310,42 +354,118 @@ fn session_row(state: &State, entry: &Session) -> El {
                     RULE
                 })),
         )
-        .child(
-            label(
-                entry.label(),
-                13.0,
-                if selected { 600.0 } else { 450.0 },
-                if selected { TEXT } else { MUTED },
-            )
-            .grow(1.0)
-            .shrink()
-            .truncate(),
-        );
+        .child(title);
+    if pinned {
+        item = item.child(glyph(&icons::PIN, 11.0, GOLD));
+    }
     if enabled {
         let entry = entry.clone();
-        item = item.on_press(move |s: &mut State| s.open(Action::Open(entry.clone())));
+        item = item.on_press(move |s: &mut State| {
+            if s.rail_edit.as_deref() != Some(entry.id.as_str()) {
+                s.cancel_row_rename();
+            }
+            s.open(Action::Open(entry.clone()));
+        });
     }
-    if entry.origin() == SessionOrigin::Imported {
-        return item;
-    }
-    let id = entry.id.clone();
-    let pinned = entry.pinned;
-    let title = crate::i18n::localize(if pinned { "Unpin" } else { "Pin" }.to_owned());
-    item.child(
+    let menu_id = id.clone();
+    let more = crate::i18n::localize("More".to_owned());
+    item = item.child(
         row()
-            .key(format!("session-pin-{id}"))
+            .key(format!("session-menu-{id}"))
             .role("button")
-            .label(title.as_str())
-            .focusable(state.can_switch())
-            .disabled(!state.can_switch())
+            .label(more.as_str())
+            .focusable(true)
             .size(24.0, 24.0)
             .center()
             .radius(6.0)
             .hover_fill(color(WASH))
-            .child(glyph(&icons::PIN, 12.0, if pinned { GOLD } else { MUTED }))
-            .help(title.clone())
-            .on_press(move |s: &mut State| s.toggle_session_pin(&id)),
-    )
+            .child(glyph(&icons::MORE, 13.0, MUTED))
+            .on_press(move |s: &mut State| s.toggle_row_menu(&menu_id)),
+    );
+    let mut block = col()
+        .key(format!("session-block-{id}"))
+        .w_full()
+        .gap(4.0)
+        .child(item);
+    if menu_open {
+        block = block.child(session_row_menu(entry));
+    }
+    if deleting {
+        block = block.child(session_row_delete(entry));
+    }
+    block
+}
+
+/// A row's own menu: what the reader can do to that conversation.
+fn session_row_menu(entry: &Session) -> El {
+    let id = entry.id.clone();
+    let pinned = entry.pinned;
+    let imported = entry.origin() == SessionOrigin::Imported;
+    let rename_id = id.clone();
+    let pin_id = id.clone();
+    let archive_id = id.clone();
+    let delete_id = id.clone();
+    let mut menu = row()
+        .key(format!("session-menu-panel-{id}"))
+        .w_full()
+        .gap(5.0)
+        .padding(6.0)
+        .radius(7.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .child(menu_button(
+            &format!("session-menu-rename-{id}"),
+            "Rename",
+            move |s: &mut State, tx: &mut rune::Tx| {
+                s.begin_row_rename(&rename_id);
+                tx.focus(format!("session-rename-{rename_id}"), true);
+            },
+        ));
+    if !imported {
+        menu = menu
+            .child(menu_button(
+                &format!("session-menu-pin-{id}"),
+                if pinned { "Unpin" } else { "Pin" },
+                move |s: &mut State, _tx: &mut rune::Tx| s.toggle_session_pin(&pin_id),
+            ))
+            .child(menu_button(
+                &format!("session-menu-archive-{id}"),
+                "Archive",
+                move |s: &mut State, _tx: &mut rune::Tx| s.archive_session(&archive_id),
+            ));
+    }
+    menu.child(menu_button(
+        &format!("session-menu-delete-{id}"),
+        "Delete",
+        move |s: &mut State, _tx: &mut rune::Tx| s.ask_row_delete(&delete_id),
+    ))
+}
+
+/// The line that asks before a row's conversation is deleted.
+fn session_row_delete(entry: &Session) -> El {
+    let id = entry.id.clone();
+    let ask = crate::i18n::localize("Delete this session?".to_owned());
+    row()
+        .key(format!("session-delete-{id}"))
+        .w_full()
+        .gap(6.0)
+        .padding(7.0)
+        .radius(7.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .child(label(&ask, 11.5, 600.0, ERROR).grow(1.0))
+        .child(caption_button(
+            &format!("session-delete-cancel-{id}"),
+            "Cancel",
+            true,
+            move |s: &mut State| s.cancel_row_delete(),
+        ))
+        .child(caption_button(
+            &format!("session-delete-confirm-{id}"),
+            "Delete",
+            true,
+            move |s: &mut State| s.confirm_row_delete(),
+        ))
 }
 
 /// The rail's groups, in the order the page shows them: what the reader

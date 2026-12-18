@@ -1302,6 +1302,9 @@ pub enum Action {
         session: String,
         pinned: bool,
     },
+    ArchiveSession {
+        session: String,
+    },
     Delete {
         session: String,
     },
@@ -1694,6 +1697,9 @@ pub enum Update {
     Pinned {
         session: String,
         pinned: bool,
+    },
+    Archived {
+        session: String,
     },
     Deleted {
         session: String,
@@ -2110,6 +2116,10 @@ pub struct State {
     pub renaming: Option<String>,
     pub rail_folded: BTreeSet<String>,
     pub rail_expanded: BTreeSet<String>,
+    pub rail_menu: Option<String>,
+    pub rail_delete: Option<String>,
+    pub rail_edit: Option<String>,
+    pub rail_edit_text: TextEdit,
     pub rename: TextEdit,
     pub confirm_delete: bool,
     pub settings_open: bool,
@@ -2409,6 +2419,10 @@ impl Default for State {
             renaming: None,
             rail_folded: BTreeSet::new(),
             rail_expanded: BTreeSet::new(),
+            rail_menu: None,
+            rail_delete: None,
+            rail_edit: None,
+            rail_edit_text: TextEdit::new(""),
             rename: TextEdit::new(""),
             confirm_delete: false,
             settings_open: false,
@@ -3411,6 +3425,69 @@ impl State {
         self.dispatch(Action::PinSession {
             session: id.to_owned(),
             pinned,
+        });
+    }
+
+    /// Open or close a conversation's own menu in the rail.
+    pub fn toggle_row_menu(&mut self, id: &str) {
+        if self.rail_menu.as_deref() == Some(id) {
+            self.rail_menu = None;
+        } else {
+            self.rail_menu = Some(id.to_owned());
+        }
+        self.rail_delete = None;
+        self.rail_edit = None;
+    }
+
+    /// Put a row into its own rename editor.
+    pub fn begin_row_rename(&mut self, id: &str) {
+        let Some(entry) = self.sessions.iter().find(|entry| entry.id == id) else {
+            return;
+        };
+        self.rail_edit_text = TextEdit::new(entry.label());
+        self.rail_edit = Some(id.to_owned());
+        self.rail_menu = None;
+    }
+
+    pub fn commit_row_rename(&mut self) {
+        let Some(id) = self.rail_edit.clone() else {
+            return;
+        };
+        let title = self.rail_edit_text.text.trim().to_owned();
+        self.rail_edit = None;
+        if title.is_empty() {
+            return;
+        }
+        self.dispatch(Action::Rename { session: id, title });
+    }
+
+    pub fn cancel_row_rename(&mut self) {
+        self.rail_edit = None;
+    }
+
+    /// Ask before a row's conversation is deleted.
+    pub fn ask_row_delete(&mut self, id: &str) {
+        self.rail_delete = Some(id.to_owned());
+        self.rail_menu = None;
+    }
+
+    pub fn confirm_row_delete(&mut self) {
+        let Some(id) = self.rail_delete.take() else {
+            return;
+        };
+        self.dispatch(Action::Delete { session: id });
+    }
+
+    pub fn cancel_row_delete(&mut self) {
+        self.rail_delete = None;
+    }
+
+    /// Archive a conversation: it leaves the rail and can be brought back from
+    /// the archive.
+    pub fn archive_session(&mut self, id: &str) {
+        self.rail_menu = None;
+        self.dispatch(Action::ArchiveSession {
+            session: id.to_owned(),
         });
     }
 
@@ -6649,6 +6726,11 @@ impl State {
             }
             Update::Pinned { session, pinned } => {
                 self.set_session_pinned(&session, pinned);
+            }
+            Update::Archived { session } => {
+                self.sessions.retain(|entry| entry.id != session);
+                self.rail_menu = None;
+                self.rail_delete = None;
             }
             Update::Deleted {
                 session,

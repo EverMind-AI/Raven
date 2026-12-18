@@ -899,6 +899,16 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     pinned: reply.pinned,
                 });
             }
+            Action::ArchiveSession { session } => {
+                let _: Value = self
+                    .rpc
+                    .call(
+                        "session.archive",
+                        json!({"session_id": session, "archived": true}),
+                    )
+                    .await?;
+                (self.notify)(Update::Archived { session });
+            }
             Action::Search { query } => {
                 let reply: SessionSearch = self
                     .rpc

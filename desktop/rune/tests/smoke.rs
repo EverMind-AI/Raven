@@ -13,9 +13,37 @@ use raven_rune::App;
 /// The checkpoints the script is checked at, the keys each one must show,
 /// and the keys it must not show. The times are the same ones the script
 /// uses, so the trees line up with the taps that precede them.
-const CHECKPOINTS: [(&str, &[&str], &[&str]); 17] = [
+const CHECKPOINTS: [(&str, &[&str], &[&str]); 20] = [
     (
-        "0.25",
+        "0.22",
+        &[
+            "session-rail",
+            "rail-groups",
+            "session-demo:plan",
+            "session-menu-panel-demo:plan",
+            "session-menu-rename-demo:plan",
+            "session-menu-pin-demo:plan",
+            "session-menu-archive-demo:plan",
+            "session-menu-delete-demo:plan",
+        ],
+        &[],
+    ),
+    (
+        "0.42",
+        &[
+            "session-delete-demo:plan",
+            "session-delete-cancel-demo:plan",
+            "session-delete-confirm-demo:plan",
+        ],
+        &["session-menu-panel-demo:plan"],
+    ),
+    (
+        "0.52",
+        &["session-rail", "session-demo:plan"],
+        &["session-delete-demo:plan", "session-menu-panel-demo:plan"],
+    ),
+    (
+        "0.62",
         &[
             "raven-window",
             "session-rail",
@@ -29,37 +57,37 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 17] = [
         &["session-demo:plan"],
     ),
     (
-        "0.30",
+        "0.77",
         &["settings-shell", "settings-nav", "settings-nav-general"],
         &[],
     ),
-    ("2.55", &["settings-about-page"], &[]),
-    ("2.85", &["raven-window", "session-rail", "settings"], &[]),
-    ("3.10", &["browser-page", "browser-close-page"], &[]),
-    ("3.35", &["raven-window", "session-rail"], &[]),
+    ("3.00", &["settings-about-page"], &[]),
+    ("3.30", &["raven-window", "session-rail", "settings"], &[]),
+    ("3.55", &["browser-page", "browser-close-page"], &[]),
+    ("3.80", &["raven-window", "session-rail"], &[]),
     (
-        "3.57",
+        "4.02",
         &["skills-page", "skills-tab-skills", "skills-list"],
         &[],
     ),
-    ("3.77", &["skill-detail-page", "skill-detail-close"], &[]),
-    ("3.97", &["skills-page", "skills-close"], &[]),
+    ("4.22", &["skill-detail-page", "skill-detail-close"], &[]),
+    ("4.42", &["skills-page", "skills-close"], &[]),
     (
-        "4.17",
+        "4.62",
         &["skills-page", "skills-tab-tools", "tools-list"],
         &[],
     ),
-    ("4.37", &["skills-page", "skills-tab-mcp", "mcp-list"], &[]),
+    ("4.82", &["skills-page", "skills-tab-mcp", "mcp-list"], &[]),
     (
-        "4.57",
+        "5.02",
         &["skills-page", "skills-tab-plugins", "plugins-list"],
         &[],
     ),
-    ("5.72", &["tasks-page", "tasks-close"], &[]),
-    ("7.22", &["dag-page", "dag-close"], &[]),
-    ("8.97", &["raven-window", "session-rail", "settings"], &[]),
-    ("9.22", &["desk-palette", "desk-panes"], &[]),
-    ("9.47", &["raven-window", "session-rail"], &[]),
+    ("6.17", &["tasks-page", "tasks-close"], &[]),
+    ("7.67", &["dag-page", "dag-close"], &[]),
+    ("9.42", &["raven-window", "session-rail", "settings"], &[]),
+    ("9.67", &["desk-palette", "desk-panes"], &[]),
+    ("9.92", &["raven-window", "session-rail"], &[]),
 ];
 
 fn script_path() -> PathBuf {
