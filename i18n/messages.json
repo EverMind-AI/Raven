@@ -14917,6 +14917,12 @@
   "rune": {
     "New session": "新会话",
     "Sessions": "会话",
+    "Pinned": "已置顶",
+    "From cron": "定时任务",
+    "Recent": "最近",
+    "Imported": "已导入",
+    "Manage": "管理",
+    "Collapse": "收起",
     "Refresh": "刷新",
     "Rename": "重命名",
     "Delete": "删除",

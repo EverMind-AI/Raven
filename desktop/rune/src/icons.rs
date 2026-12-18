@@ -84,6 +84,12 @@ pub static DOWNLOAD: Icon = Icon {
     body: r#"<path d="M16.9504 12.1817C17.1981 12.814 16.5076 13.5726 15.1267 15.0899C13.6702 16.6902 12.9201 17.4904 12 17.5C11.0799 17.4904 10.3298 16.6902 8.87331 15.0899C7.49239 13.5726 6.80193 12.814 7.04964 12.1817C7.05868 12.1586 7.06851 12.1359 7.0791 12.1135C7.34928 11.542 8.24477 11.5029 10 11.5002V4.99998C10 4.53501 10 4.30253 10.0511 4.11179C10.1898 3.59414 10.5941 3.1898 11.1118 3.05111C11.3025 3 11.535 3 12 3C12.4649 3 12.6974 3 12.8882 3.05111C13.4058 3.1898 13.8102 3.59414 13.9489 4.11179C14 4.30253 14 4.53501 14 4.99998V11.5002C15.7552 11.5029 16.6507 11.542 16.9209 12.1135C16.9315 12.1359 16.9413 12.1586 16.9504 12.1817Z" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/><path d="M5.00006 21H19.0001" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/>"#,
 };
 
+pub static CHEVRON_DOWN: Icon = Icon {
+    name: "arrowdown01",
+    view: 24.0,
+    body: r#"<path d="M18 9.00005C18 9.00005 13.5811 15 12 15C10.4188 15 6 9 6 9" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/>"#,
+};
+
 pub static ARROW_RIGHT: Icon = Icon {
     name: "arrowright01",
     view: 24.0,
@@ -232,6 +238,7 @@ mod tests {
             ("reload", &RELOAD),
             ("download", &DOWNLOAD),
             ("arrow_right", &ARROW_RIGHT),
+            ("chevron_down", &CHEVRON_DOWN),
             ("sessions", &SESSIONS),
             ("memory", &MEMORY),
             ("tasks", &TASKS),
