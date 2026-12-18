@@ -6,6 +6,7 @@ use rune::{Key, KeyEvent, Pixels, TextEdit, Tx};
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
+use crate::clock::Moment;
 use crate::protocol::{
     AgentPluginPathProblem, AgentPluginRow, Approval, BrowserConsoleLine, BrowserRef, BrowserState,
     BrowserTab, BugReportDecision, BugReportItemResult, BugReportProbe, BugReportProblem,
@@ -2051,6 +2052,8 @@ pub struct Entry {
     pub runtime: Option<RuntimeTurn>,
     pub notice: Option<Notice>,
     pub fold: Option<Fold>,
+    /// When this row was written: the clock the reader reads it against.
+    pub when: Option<Moment>,
     /// A bubble the reader typed into a turn already under way: it opens no
     /// turn of its own.
     pub mid_turn: bool,
@@ -3897,6 +3900,7 @@ impl State {
                     open,
                     auto: true,
                 }),
+                when: None,
                 mid_turn: false,
             },
         );
@@ -8259,6 +8263,11 @@ impl State {
     }
 
     fn add(&mut self, role: Role, text: String) {
+        self.add_at(role, text, Some(crate::clock::now()));
+    }
+
+    /// Add a row with the moment it was written.
+    fn add_at(&mut self, role: Role, text: String, when: Option<Moment>) {
         self.revision += 1;
         self.entries.push(Entry {
             id: self.revision,
@@ -8270,6 +8279,7 @@ impl State {
             runtime: None,
             notice: None,
             fold: None,
+            when,
             mid_turn: false,
         });
     }
@@ -8287,6 +8297,7 @@ impl State {
             runtime: None,
             notice: None,
             fold: None,
+            when: Some(crate::clock::now()),
             mid_turn: true,
         });
     }
@@ -8305,13 +8316,20 @@ impl State {
             runtime: None,
             notice: Some(notice),
             fold: None,
+            when: None,
             mid_turn: false,
         });
     }
 
     /// Add a turn the runtime opened: what opened it, and what the reader may
     /// read of it.
-    fn add_runtime_turn(&mut self, origin: String, said: String, note: String) {
+    fn add_runtime_turn(
+        &mut self,
+        origin: String,
+        said: String,
+        note: String,
+        when: Option<Moment>,
+    ) {
         self.revision += 1;
         self.entries.push(Entry {
             id: self.revision,
@@ -8327,6 +8345,7 @@ impl State {
             }),
             notice: None,
             fold: None,
+            when,
             mid_turn: false,
         });
     }
@@ -8358,6 +8377,7 @@ impl State {
             runtime: None,
             notice: None,
             fold: None,
+            when: None,
             mid_turn: false,
         });
     }
@@ -8377,6 +8397,7 @@ impl State {
             runtime: None,
             notice: None,
             fold: None,
+            when: None,
             mid_turn: false,
         });
     }
@@ -8386,6 +8407,7 @@ impl State {
     fn restore_messages(&mut self, messages: Vec<StoredMessage>) {
         let mut calls: BTreeMap<String, WireToolCall> = BTreeMap::new();
         for message in messages {
+            let when = message.timestamp.as_deref().and_then(crate::clock::parse);
             match message.role.as_str() {
                 "user" => {
                     if let Some(origin) = message.origin {
@@ -8394,7 +8416,7 @@ impl State {
                             "cron" => cron_reminder(&body).unwrap_or_default(),
                             _ => (String::new(), String::new()),
                         };
-                        self.add_runtime_turn(origin, said, note);
+                        self.add_runtime_turn(origin, said, note, when);
                         continue;
                     }
                     if let Some(run) = message.delegated {
@@ -8415,7 +8437,7 @@ impl State {
                     if let Some(body) = message.text
                         && !body.trim().is_empty()
                     {
-                        self.add(Role::User, body);
+                        self.add_at(Role::User, body, when);
                     }
                 }
                 "assistant" => {
@@ -8429,12 +8451,12 @@ impl State {
                     if let Some(thought) = message.reasoning_content
                         && !thought.trim().is_empty()
                     {
-                        self.add(Role::Thinking, thought);
+                        self.add_at(Role::Thinking, thought, when);
                     }
                     if let Some(body) = message.text
                         && !body.trim().is_empty()
                     {
-                        self.add(Role::Raven, body);
+                        self.add_at(Role::Raven, body, when);
                     }
                     for call in message.tool_calls.unwrap_or_default() {
                         calls.insert(call.id.clone(), call);
@@ -8506,6 +8528,7 @@ impl State {
             runtime: None,
             notice: None,
             fold: None,
+            when: None,
             mid_turn: false,
         });
     }
@@ -8860,6 +8883,12 @@ impl State {
             )
             .into(),
         );
+        // The first turn happened days ago, so the transcript shows both forms
+        // a moment can take: a date for the older one, a clock for the rest.
+        let earlier = crate::clock::now().days_ago(3);
+        for entry in self.entries.iter_mut() {
+            entry.when = Some(earlier);
+        }
         self.add_delivery(Delivery {
             kind: "spawn".into(),
             label: "Check the release notes".into(),
@@ -8883,6 +8912,7 @@ impl State {
             "cron".into(),
             "Write the release digest.".into(),
             "every 5m".into(),
+            Some(crate::clock::now()),
         );
         self.add_notice(Notice {
             kind: "action_blocked".into(),
@@ -9745,6 +9775,7 @@ mod tool_row_tests {
             delegated: None,
             origin: None,
             notice: None,
+            timestamp: None,
         }
     }
 
@@ -9907,6 +9938,7 @@ mod delegation_tests {
             file_written: None,
             origin: None,
             notice: None,
+            timestamp: None,
             delegated: Some(DelegatedRun {
                 kind: "spawn".to_owned(),
                 label: "Review the diff".to_owned(),
@@ -10114,6 +10146,65 @@ mod fold_tests {
 }
 
 #[cfg(test)]
+mod timestamp_tests {
+    use super::*;
+
+    fn stamped(role: &str, text: &str, timestamp: Option<&str>) -> StoredMessage {
+        StoredMessage {
+            role: role.to_owned(),
+            text: Some(text.to_owned()),
+            reasoning_content: None,
+            tool_calls: None,
+            tool_call_id: None,
+            name: None,
+            diff: None,
+            file_removed: None,
+            file_written: None,
+            delegated: None,
+            origin: None,
+            notice: None,
+            timestamp: timestamp.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn a_restored_answer_keeps_the_moment_it_was_written() {
+        let mut state = State::default();
+        state.restore_messages(vec![stamped(
+            "assistant",
+            "The release checks pass.",
+            Some("2026-10-30T09:28:33.706973"),
+        )]);
+        let when = state.entries[0].when.expect("the moment is there");
+        assert_eq!(when.year, 2026);
+        assert_eq!(when.month, 10);
+        assert_eq!(when.day, 30);
+        assert_eq!(when.hour, 9);
+        assert_eq!(when.minute, 28);
+    }
+
+    #[test]
+    fn a_restored_question_keeps_its_moment_too() {
+        let mut state = State::default();
+        state.restore_messages(vec![stamped(
+            "user",
+            "how did the release go?",
+            Some("2026-10-30T09:20:00"),
+        )]);
+        let when = state.entries[0].when.expect("the moment is there");
+        assert_eq!(when.hour, 9);
+        assert_eq!(when.minute, 20);
+    }
+
+    #[test]
+    fn a_message_the_server_stamped_with_nothing_carries_no_moment() {
+        let mut state = State::default();
+        state.restore_messages(vec![stamped("assistant", "Done.", None)]);
+        assert!(state.entries[0].when.is_none());
+    }
+}
+
+#[cfg(test)]
 mod runtime_tests {
     use super::*;
     use crate::protocol::{StoredMessage, TranscriptNotice};
@@ -10151,6 +10242,7 @@ mod runtime_tests {
                 kind: "action_blocked".to_owned(),
                 detail: Some("The write was refused.".to_owned()),
             }),
+            timestamp: None,
         };
         state.restore_messages(vec![message]);
         assert_eq!(state.entries.len(), 1);
@@ -10182,6 +10274,7 @@ mod runtime_tests {
             delegated: None,
             origin: Some("cron".to_owned()),
             notice: None,
+            timestamp: None,
         };
         state.restore_messages(vec![message]);
         assert_eq!(state.entries.len(), 1);

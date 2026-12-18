@@ -62,6 +62,7 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 21] = [
             "conversation",
             "messages",
             "markdown-2",
+            "ask-copy-1",
             "reply-copy-2",
             "reply-branch-2",
             "reply-copy-9",
