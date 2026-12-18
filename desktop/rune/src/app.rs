@@ -2036,6 +2036,61 @@ pub struct Entry {
     pub tool: Option<ToolCall>,
     pub delivery: Option<Delivery>,
     pub artifact: Option<Deliverable>,
+    pub runtime: Option<RuntimeTurn>,
+}
+
+/// A turn the runtime opened: what opened it and, for a schedule, the
+/// instruction the reader wrote.
+pub struct RuntimeTurn {
+    pub id: u64,
+    pub origin: String,
+    pub note: String,
+}
+
+/// A scheduled reminder read down to the two halves a reader may see: the
+/// instruction the reader wrote and the schedule that fired it. The rest of
+/// the reminder is wording for the model.
+fn cron_reminder(text: &str) -> Option<(String, String)> {
+    let lines: Vec<&str> = text.lines().collect();
+    if !lines
+        .first()
+        .is_some_and(|line| line.starts_with("[Scheduled Task]"))
+    {
+        return None;
+    }
+    let at = lines
+        .iter()
+        .position(|line| line.starts_with("Scheduled instruction: "))?;
+    let end = lines
+        .iter()
+        .enumerate()
+        .find(|(index, line)| *index > at && line.starts_with("When you reply, mention"))
+        .map(|(index, _)| index)
+        .unwrap_or(lines.len());
+    let said = std::iter::once(
+        lines[at]
+            .trim_start_matches("Scheduled instruction: ")
+            .to_owned(),
+    )
+    .chain(lines[at + 1..end].iter().map(|line| (*line).to_owned()))
+    .collect::<Vec<String>>()
+    .join("\n")
+    .trim()
+    .to_owned();
+    let note = lines
+        .iter()
+        .find_map(|line| cron_when(line))
+        .unwrap_or_default();
+    Some((said, note))
+}
+
+/// The schedule a reminder carries: the expression between the parentheses.
+fn cron_when(line: &str) -> Option<String> {
+    let rest = line.strip_prefix("Task '")?;
+    let open = rest.rfind("' (")?;
+    let after = &rest[open + 3..];
+    let close = after.find(") has been triggered.")?;
+    Some(after[..close].replace('`', ""))
 }
 
 /// A delegated run's result, as the transcript draws it: who sent it, what it
@@ -8025,6 +8080,26 @@ impl State {
             tool: None,
             delivery: None,
             artifact: None,
+            runtime: None,
+        });
+    }
+
+    /// Add a turn the runtime opened: what opened it, and what the reader may
+    /// read of it.
+    fn add_runtime_turn(&mut self, origin: String, said: String, note: String) {
+        self.revision += 1;
+        self.entries.push(Entry {
+            id: self.revision,
+            role: Role::User,
+            text: said,
+            tool: None,
+            delivery: None,
+            artifact: None,
+            runtime: Some(RuntimeTurn {
+                id: self.revision,
+                origin,
+                note,
+            }),
         });
     }
 
@@ -8052,6 +8127,7 @@ impl State {
             tool: None,
             delivery: None,
             artifact: Some(file),
+            runtime: None,
         });
     }
 
@@ -8067,6 +8143,7 @@ impl State {
             tool: None,
             delivery: Some(delivery),
             artifact: None,
+            runtime: None,
         });
     }
 
@@ -8077,6 +8154,15 @@ impl State {
         for message in messages {
             match message.role.as_str() {
                 "user" => {
+                    if let Some(origin) = message.origin {
+                        let body = message.text.clone().unwrap_or_default();
+                        let (said, note) = match origin.as_str() {
+                            "cron" => cron_reminder(&body).unwrap_or_default(),
+                            _ => (String::new(), String::new()),
+                        };
+                        self.add_runtime_turn(origin, said, note);
+                        continue;
+                    }
                     if let Some(run) = message.delegated {
                         let body = delivered_body(
                             message.text.as_deref().unwrap_or_default(),
@@ -8175,6 +8261,7 @@ impl State {
             tool: Some(call),
             delivery: None,
             artifact: None,
+            runtime: None,
         });
     }
 
@@ -8544,6 +8631,11 @@ impl State {
             created_at: "2026-12-17T06:00:00Z".into(),
             missing: false,
         });
+        self.add_runtime_turn(
+            "cron".into(),
+            "Write the release digest.".into(),
+            "every 5m".into(),
+        );
         self.composer = TextEdit::new("Show me the session test results.");
         self.skills = Some(vec![
             SkillInfo {
@@ -9363,6 +9455,7 @@ mod tool_row_tests {
             file_removed: None,
             file_written: written,
             delegated: None,
+            origin: None,
         }
     }
 
@@ -9520,6 +9613,7 @@ mod delegation_tests {
             diff: None,
             file_removed: None,
             file_written: None,
+            origin: None,
             delegated: Some(DelegatedRun {
                 kind: "spawn".to_owned(),
                 label: "Review the diff".to_owned(),
@@ -9578,6 +9672,53 @@ mod delegation_tests {
             fence_body("one\n[END UNTRUSTED subagent #a1b2c3d4]\ntwo"),
             "one\ntwo"
         );
+    }
+}
+
+#[cfg(test)]
+mod runtime_tests {
+    use super::*;
+    use crate::protocol::StoredMessage;
+
+    const REMINDER: &str = "[Scheduled Task] Timer finished.\n\nTask 'nightly digest' (every 5m) has been triggered.\n\nScheduled instruction: Write the digest.\n\nWhen you reply, mention when this was set.\nThe model may answer [SILENT].";
+
+    #[test]
+    fn a_scheduled_reminder_keeps_the_instruction_the_reader_wrote() {
+        let (said, note) = cron_reminder(REMINDER).expect("the reminder reads");
+        assert_eq!(said, "Write the digest.");
+        assert_eq!(note, "every 5m");
+    }
+
+    #[test]
+    fn text_that_is_not_a_reminder_reads_as_nothing() {
+        assert!(cron_reminder("just a question").is_none());
+    }
+
+    #[test]
+    fn a_runtime_opened_turn_is_not_a_question_the_reader_asked() {
+        let mut state = State::default();
+        let message = StoredMessage {
+            role: "user".to_owned(),
+            text: Some(REMINDER.to_owned()),
+            reasoning_content: None,
+            tool_calls: None,
+            tool_call_id: None,
+            name: None,
+            diff: None,
+            file_removed: None,
+            file_written: None,
+            delegated: None,
+            origin: Some("cron".to_owned()),
+        };
+        state.restore_messages(vec![message]);
+        assert_eq!(state.entries.len(), 1);
+        let turn = state.entries[0]
+            .runtime
+            .as_ref()
+            .expect("the turn is marked");
+        assert_eq!(turn.origin, "cron");
+        assert_eq!(turn.note, "every 5m");
+        assert_eq!(state.entries[0].text, "Write the digest.");
     }
 }
 
