@@ -11,10 +11,10 @@ use crate::protocol::{
     BrowserTab, BugReportDecision, BugReportItemResult, BugReportProbe, BugReportProblem,
     BugReportStatus, ChannelRow, ClarifyRequest, ConfirmRequest, CredentialRequest, CronJob,
     DagDoneFile, DagRunRow, DagRunSnapshot, DagStartedNode, Decision, Deliverable, EverosRoles,
-    ExtAgentRow, ExtTool, FsEntry, ImportScan, ImportStatus, KnowledgeBase, KnowledgeDocument,
-    KnowledgeHit, KnowledgeStatus, McpServer, MemoryItem, MemoryStats, ModelOptions,
-    ProviderModels, SearchHit, Session, SessionModeOption, SettingsUsage, SkillInfo, StoredMessage,
-    SubagentCall, SubagentContext, TaskBoards, TaskNode, TaskRow, TrajectoryDetail,
+    ExtAgentRow, ExtSkill, ExtTool, FsEntry, ImportScan, ImportStatus, KnowledgeBase,
+    KnowledgeDocument, KnowledgeHit, KnowledgeStatus, McpServer, MemoryItem, MemoryStats,
+    ModelOptions, ProviderModels, SearchHit, Session, SessionModeOption, SettingsUsage, SkillInfo,
+    StoredMessage, SubagentCall, SubagentContext, TaskBoards, TaskNode, TaskRow, TrajectoryDetail,
     TrajectoryEntry, TrajectoryExportStatus, TrajectoryState, TrajectoryTurn, TurnEvent,
 };
 
@@ -1232,6 +1232,10 @@ pub enum Action {
         name: String,
         enabled: bool,
     },
+    SetSkillBlocked {
+        name: String,
+        blocked: bool,
+    },
     LoadWorkspace {
         path: String,
     },
@@ -1591,6 +1595,7 @@ pub enum Update {
         tools: Vec<ExtTool>,
         mcp: Vec<McpServer>,
         disabled_tools: Vec<String>,
+        skills: Vec<ExtSkill>,
     },
     ExtStatus(String),
     McpAuth {
@@ -2005,6 +2010,7 @@ pub struct State {
     pub ext_packages: Vec<AgentPluginRow>,
     pub ext_package_problems: Vec<AgentPluginPathProblem>,
     pub ext_packages_busy: bool,
+    pub ext_skills: BTreeMap<String, ExtSkill>,
     pub workspace_open: bool,
     pub workspace_root: Option<String>,
     pub workspace_path: String,
@@ -2298,6 +2304,7 @@ impl Default for State {
             ext_packages: Vec::new(),
             ext_package_problems: Vec::new(),
             ext_packages_busy: false,
+            ext_skills: BTreeMap::new(),
             workspace_open: false,
             workspace_root: None,
             workspace_path: String::new(),
@@ -3767,6 +3774,22 @@ impl State {
             return;
         }
         self.ext_packages_busy = self.dispatch(Action::LoadPackages);
+    }
+
+    /// Switch a skill off, or back on.
+    pub fn set_skill_blocked(&mut self, name: &str, blocked: bool) {
+        if self.ext_busy {
+            return;
+        }
+        self.ext_status = Some(if blocked {
+            format!("Blocking {name}...")
+        } else {
+            format!("Unblocking {name}...")
+        });
+        self.ext_busy = self.dispatch(Action::SetSkillBlocked {
+            name: name.to_owned(),
+            blocked,
+        });
     }
 
     /// Allow or withhold the MCP servers of one package.
@@ -6860,10 +6883,15 @@ impl State {
                 tools,
                 mcp,
                 disabled_tools,
+                skills,
             } => {
                 self.ext_tools = tools;
                 self.ext_mcp = mcp;
                 self.ext_disabled_tools = disabled_tools;
+                self.ext_skills = skills
+                    .into_iter()
+                    .map(|skill| (skill.name.clone(), skill))
+                    .collect();
                 self.ext_busy = false;
             }
             Update::ExtStatus(message) => {

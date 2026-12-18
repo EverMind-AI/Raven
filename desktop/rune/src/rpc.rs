@@ -541,6 +541,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             tools: ext.tools,
             mcp: ext.mcp,
             disabled_tools: disabled,
+            skills: ext.skills,
         });
         Ok(())
     }
@@ -1611,6 +1612,15 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 self.load_ext().await?;
             }
             Action::LoadPackages => self.load_packages().await?,
+            Action::SetSkillBlocked { name, blocked } => {
+                let action = if blocked { "block" } else { "unblock" };
+                let _: Value = self
+                    .rpc
+                    .call("skills.manage", json!({"action": action, "query": name}))
+                    .await?;
+                self.load_ext().await?;
+                self.load_skills().await?;
+            }
             Action::SetPackageMcp { name, enabled } => {
                 let _: Value = self
                     .rpc
