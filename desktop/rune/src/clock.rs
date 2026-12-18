@@ -22,6 +22,19 @@ impl Moment {
         self.year == other.year && self.month == other.month && self.day == other.day
     }
 
+    /// The days between two moments, counted on the calendar.
+    pub fn days_since(&self, earlier: &Moment) -> i64 {
+        days_from_civil(self.year, self.month, self.day)
+            - days_from_civil(earlier.year, earlier.month, earlier.day)
+    }
+
+    /// The minutes between two moments.
+    pub fn minutes_since(&self, earlier: &Moment) -> i64 {
+        self.days_since(earlier) * 24 * 60
+            + (self.hour as i64 - earlier.hour as i64) * 60
+            + (self.minute as i64 - earlier.minute as i64)
+    }
+
     /// The same moment, some days earlier.
     pub fn days_ago(self, days: i64) -> Moment {
         let (year, month, day) =
@@ -216,6 +229,19 @@ mod tests {
     fn today_needs_only_a_clock() {
         let now = moment(2026, 10, 30, 18, 0);
         assert_eq!(stamp(&moment(2026, 10, 30, 9, 28), &now), "09:28");
+    }
+
+    #[test]
+    fn the_gap_between_two_moments_is_counted() {
+        let first = moment(2026, 10, 30, 9, 20);
+        let second = moment(2026, 10, 30, 9, 50);
+        assert_eq!(second.minutes_since(&first), 30);
+        assert_eq!(
+            moment(2026, 11, 1, 9, 20).minutes_since(&first),
+            2 * 24 * 60
+        );
+        assert_eq!(second.days_since(&first), 0);
+        assert_eq!(moment(2026, 10, 31, 0, 0).days_since(&first), 1);
     }
 
     #[test]

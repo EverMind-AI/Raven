@@ -10,13 +10,14 @@ use rune::{
 use rune_kit::{Kit, Markdown};
 
 use crate::app::{
-    ASK_CLIP_LINES, Action, Connection, DeskChange, DeskPane, DeskPaneKind, Entry, Role, RoleValue,
-    SettingsTab, SkillsTab, State, SubagentOrb, Theme, ask_is_clipped, chat_context_pin,
-    chat_effort, chat_iter_cap, role_clearable, role_everos_missing, role_everos_section,
-    role_follows_chat, role_kind, role_locked, role_media_kind, role_name, role_offered_models,
-    role_optional, role_provider_name, role_providers, role_use, role_value, role_visible,
-    split_attachments,
+    ASK_CLIP_LINES, Action, Connection, DATE_GAP_MINUTES, DeskChange, DeskPane, DeskPaneKind,
+    Entry, Role, RoleValue, SettingsTab, SkillsTab, State, SubagentOrb, Theme, ask_is_clipped,
+    chat_context_pin, chat_effort, chat_iter_cap, role_clearable, role_everos_missing,
+    role_everos_section, role_follows_chat, role_kind, role_locked, role_media_kind, role_name,
+    role_offered_models, role_optional, role_provider_name, role_providers, role_use, role_value,
+    role_visible, split_attachments,
 };
+use crate::clock::Moment;
 use crate::icons;
 use crate::protocol::{
     AgentPluginRow, AgentPluginServer, Approval, BrowserRef, BrowserTab, BugReportItem, ChannelRow,
@@ -939,16 +940,18 @@ fn rail(state: &State) -> El {
 }
 
 fn message(state: &State, position: usize) -> El {
-    entry_card(
-        state,
-        &state.entries[position],
-        state.live == Some(position),
-    )
+    let entry = &state.entries[position];
+    let previous = state.entries[..position]
+        .iter()
+        .rev()
+        .find(|entry| entry.role == Role::User && entry.when.is_some())
+        .and_then(|entry| entry.when);
+    entry_card(state, entry, state.live == Some(position), previous)
 }
 
 /// One row of the transcript. A row inside a fold is drawn by the same code
 /// as a row on its own.
-fn entry_card(state: &State, entry: &Entry, live: bool) -> El {
+fn entry_card(state: &State, entry: &Entry, live: bool, previous: Option<Moment>) -> El {
     let copied = state.copied == Some(entry.id);
     let session = state.selected.as_ref().map(|entry| entry.id.clone());
     let open = state.delivery_open.contains(&entry.id);
@@ -974,10 +977,20 @@ fn entry_card(state: &State, entry: &Entry, live: bool) -> El {
             clip,
             folded,
             (now.year, now.month, now.day),
+            previous.map(|when| (when.year, when.month, when.day, when.hour, when.minute)),
         ),
         || {
             if entry.role == Role::User {
                 let mut column = col().w_full().items_end().gap(7.0);
+                if let Some(line) = date_line(entry.when, previous.as_ref(), &now) {
+                    column = column.child(
+                        col()
+                            .key(format!("date-{}", entry.id))
+                            .w_full()
+                            .items_center()
+                            .child(label(&line, 11.0, 450.0, MUTED)),
+                    );
+                }
                 match entry.runtime.as_ref() {
                     Some(turn) => column = column.child(runtime_chip(turn)),
                     None => column = column.child(label("You", 12.0, 600.0, MUTED)),
@@ -1067,7 +1080,7 @@ fn fold_entry_card(state: &State, entry: &Entry) -> El {
     if open {
         let mut body = col().w_full().gap(9.0).pl(16.0);
         for step in &fold.steps {
-            body = body.child(entry_card(state, step, false));
+            body = body.child(entry_card(state, step, false, None));
         }
         card = card.child(body);
     }
@@ -1115,6 +1128,26 @@ fn reply_foot(
         ));
     }
     acts
+}
+
+/// The line between two questions that are far apart: when the reader came
+/// back. The React transcript writes the day in words while it is still one of
+/// the last two, the date after that, and the clock either way.
+fn date_line(when: Option<Moment>, previous: Option<&Moment>, now: &Moment) -> Option<String> {
+    let when = when?;
+    let earlier = previous?;
+    if when.minutes_since(earlier) < DATE_GAP_MINUTES {
+        return None;
+    }
+    let clock = format!("{:02}:{:02}", when.hour, when.minute);
+    let days = now.days_since(&when);
+    if days == 0 {
+        Some(format!("{} {clock}", crate::i18n::tr("Today")))
+    } else if days == 1 {
+        Some(format!("{} {clock}", crate::i18n::tr("Yesterday")))
+    } else {
+        Some(crate::clock::stamp(&when, now))
+    }
 }
 
 /// The line under a question: when it was asked, and the button that copies
@@ -11046,7 +11079,17 @@ fn trajectory_page(state: &State) -> El {
 
 #[cfg(test)]
 mod composer_tests {
-    use super::{composer_slash_rows, orbs_that_fit};
+    use super::{Moment, composer_slash_rows, date_line, orbs_that_fit};
+
+    fn moment(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> Moment {
+        Moment {
+            year,
+            month,
+            day,
+            hour,
+            minute,
+        }
+    }
 
     #[test]
     fn slash_palette_matches_command_prefixes() {
@@ -11057,6 +11100,49 @@ mod composer_tests {
         assert!(composer_slash_rows("/compress focus").is_empty());
         assert!(composer_slash_rows("hello /clear").is_empty());
         assert!(composer_slash_rows("/zzz").is_empty());
+    }
+
+    #[test]
+    fn a_question_close_to_the_last_one_gets_no_date_line() {
+        let now = moment(2026, 10, 30, 18, 0);
+        let earlier = moment(2026, 10, 30, 17, 40);
+        assert!(date_line(Some(earlier), Some(&moment(2026, 10, 30, 17, 35)), &now).is_none());
+        assert!(date_line(Some(earlier), None, &now).is_none());
+        assert!(date_line(None, Some(&moment(2026, 10, 30, 9, 0)), &now).is_none());
+    }
+
+    #[test]
+    fn a_question_after_a_long_gap_says_when_the_reader_came_back() {
+        let now = moment(2026, 10, 30, 18, 0);
+        let earlier = moment(2026, 10, 30, 17, 40);
+        assert_eq!(
+            date_line(Some(earlier), Some(&moment(2026, 10, 30, 9, 0)), &now),
+            Some("Today 17:40".to_owned())
+        );
+        assert_eq!(
+            date_line(
+                Some(moment(2026, 10, 29, 17, 40)),
+                Some(&moment(2026, 10, 28, 9, 0)),
+                &now
+            ),
+            Some("Yesterday 17:40".to_owned())
+        );
+        assert_eq!(
+            date_line(
+                Some(moment(2026, 10, 20, 17, 40)),
+                Some(&moment(2026, 10, 19, 9, 0)),
+                &now
+            ),
+            Some("10-20 17:40".to_owned())
+        );
+        assert_eq!(
+            date_line(
+                Some(moment(2025, 10, 20, 17, 40)),
+                Some(&moment(2025, 10, 19, 9, 0)),
+                &now
+            ),
+            Some("2025-10-20 17:40".to_owned())
+        );
     }
 
     #[test]

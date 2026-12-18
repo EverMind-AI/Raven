@@ -681,6 +681,10 @@ fn agent_context_body(context: &SubagentContext) -> String {
 pub const ASK_CLIP_CHARS: usize = 640;
 pub const ASK_CLIP_LINES: usize = 12;
 
+/// How far apart two questions have to be before the transcript says when
+/// the reader came back: below this the exchange reads as one sitting.
+pub const DATE_GAP_MINUTES: i64 = 30;
+
 /// Whether a question runs past what the transcript shows at once.
 pub fn ask_is_clipped(body: &str) -> bool {
     body.chars().count() > ASK_CLIP_CHARS || body.split('\n').count() > ASK_CLIP_LINES
@@ -8912,7 +8916,7 @@ impl State {
             "cron".into(),
             "Write the release digest.".into(),
             "every 5m".into(),
-            Some(crate::clock::now()),
+            Some(earlier),
         );
         self.add_notice(Notice {
             kind: "action_blocked".into(),

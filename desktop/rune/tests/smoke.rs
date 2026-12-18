@@ -72,6 +72,7 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 21] = [
             "notice-6",
             "fold-11",
             "ask-clip-10",
+            "date-10",
         ],
         &[],
     ),
