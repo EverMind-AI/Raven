@@ -156,6 +156,18 @@ pub struct SessionDelete {
     pub still_on_disk: bool,
 }
 
+/// A forked conversation: the child session the server made, or nothing when
+/// the source conversation held no message to fork from.
+#[derive(Deserialize)]
+pub struct SessionBranch {
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub message_count: u64,
+}
+
 #[derive(Clone, Deserialize)]
 pub struct ProviderModels {
     pub slug: String,
