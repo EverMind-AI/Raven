@@ -942,13 +942,14 @@ fn message(state: &State, position: usize) -> El {
     let live = state.live == Some(position);
     let copied = state.copied == Some(entry.id);
     let session = state.selected.as_ref().map(|entry| entry.id.clone());
+    let open = state.delivery_open.contains(&entry.id);
     rune::memo(
         format!(
             "entry-{}-{}",
             entry.id,
             session.as_deref().unwrap_or_default()
         ),
-        (entry.text.len(), live, copied, session.as_deref()),
+        (entry.text.len(), live, copied, session.as_deref(), open),
         || {
             if entry.role == Role::User {
                 col()
@@ -972,6 +973,8 @@ fn message(state: &State, position: usize) -> El {
                 tool_entry_card(entry)
             } else if entry.role == Role::Deliverable {
                 deliverable_entry_card(entry)
+            } else if entry.role == Role::Delivered {
+                delivered_entry_card(entry, open)
             } else {
                 let mut kit = Kit::neutral(!light_mode());
                 kit.c.text_base = color(TEXT);
@@ -1973,6 +1976,92 @@ fn deliverable_entry_card(entry: &crate::app::Entry) -> El {
         card = card.child(label(line, 11.5, 450.0, MUTED).wrap_anywhere());
     }
     col().w_full().gap(6.0).pr(24.0).child(card)
+}
+
+/// A delegated run's result, re-entering the conversation: who sent it, what
+/// it was asked to do, how it went and what it said.
+fn delivered_entry_card(entry: &crate::app::Entry, open: bool) -> El {
+    let Some(delivery) = entry.delivery.as_ref() else {
+        return col()
+            .w_full()
+            .child(label(entry.text.as_str(), 12.0, 450.0, MUTED));
+    };
+    let (verdict, ink) = match delivery.status.as_str() {
+        "error" => ("Failed", ERROR),
+        "exception" => ("Waiting on a decision", GOLD),
+        "notice" => ("Still running", MUTED),
+        "cancelled" => ("Stopped", MUTED),
+        _ => ("Finished", GREEN),
+    };
+    let from = if delivery.kind == "dag" {
+        label("Task graph", 12.0, 600.0, GOLD)
+    } else if let Some(agent) = delivery.agent.as_deref().filter(|agent| !agent.is_empty()) {
+        row()
+            .gap(6.0)
+            .center_y()
+            .child(label("From", 12.0, 600.0, GOLD))
+            .child(label(agent, 12.0, 600.0, GOLD))
+    } else {
+        label("From a subagent", 12.0, 600.0, GOLD)
+    };
+    let mut card = col()
+        .w_full()
+        .max_w(548.0)
+        .ml(48.0)
+        .padding(12.0)
+        .gap(7.0)
+        .items_start()
+        .radius(11.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .child(
+            row()
+                .gap(7.0)
+                .center_y()
+                .child(glyph(&icons::AGENTS, 13.0, GOLD))
+                .child(from),
+        )
+        .child(label(delivery.label.as_str(), 13.0, 650.0, TEXT).wrap_anywhere())
+        .child(
+            row()
+                .gap(7.0)
+                .center_y()
+                .child(col().size(7.0, 7.0).radius(3.5).fill(color(ink)))
+                .child(label(verdict, 12.0, 550.0, ink)),
+        );
+    if !delivery.body.trim().is_empty() {
+        let id = entry.id;
+        let toggle = if open { "Collapse" } else { "What came back" };
+        card = card.child(
+            row()
+                .key(format!("delivery-toggle-{id}"))
+                .role("button")
+                .label(toggle)
+                .focusable(true)
+                .h(22.0)
+                .px(7.0)
+                .gap(5.0)
+                .radius(6.0)
+                .hover_fill(color(WASH))
+                .child(glyph(&icons::CHEVRON_DOWN, 12.0, MUTED))
+                .child(label(toggle, 11.0, 550.0, MUTED))
+                .on_press(move |s: &mut State, _tx: &mut rune::Tx| {
+                    s.toggle_delivery(id);
+                }),
+        );
+        if open {
+            card = card.child(label(delivery.body.as_str(), 12.0, 500.0, MUTED).wrap_anywhere());
+            if delivery.truncated {
+                card = card.child(label(
+                    "Showing the first 20,000 characters. Open the run to read the full output.",
+                    11.5,
+                    450.0,
+                    MUTED,
+                ));
+            }
+        }
+    }
+    col().w_full().items_end().gap(7.0).child(card)
 }
 
 fn model_chip_label(state: &State) -> String {
