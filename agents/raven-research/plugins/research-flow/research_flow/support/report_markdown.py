@@ -6,6 +6,10 @@ nothing wider, so the page needs no markdown library. Text it cannot classify st
 paragraph: the page then shows the characters the reply holds, never fewer.
 
 Raw HTML is not a construct here. A tag in the report is text, and the page escapes it.
+
+The same section reader serves the gate, the bold pass, the length measure and the
+page: one fence-aware scan of the headings, so no consumer counts a ``##`` inside a
+code block as a section.
 """
 
 from __future__ import annotations
@@ -13,6 +17,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from bisect import bisect_left, bisect_right
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 _FENCE_RE = re.compile(r"^ {0,3}(`{3,}+|~{3,}+)[ \t]*+([^\s`]*+)[^`]*$")
@@ -72,6 +77,53 @@ class Span:
     children: tuple[Span, ...] = field(default=())
 
 
+#: Reads one line as ``(level, label)``, or None when the line opens no heading.
+HeadingParser = Callable[[str], tuple[int, str] | None]
+
+
+@dataclass(frozen=True)
+class Heading:
+    """One markdown heading, as offsets into the text it was read from.
+
+    ``start`` is the line's first character, ``end`` the offset just past its last,
+    ``line`` its zero-based line number, and ``label`` what the heading's parser read.
+    """
+
+    start: int
+    end: int
+    level: int
+    label: str
+    line: int
+
+
+@dataclass(frozen=True)
+class Section:
+    """One heading's section: the heading and the text under it.
+
+    ``start`` is the offset just past the heading line and ``end`` the next heading's
+    line start, or the text's length for the last section.
+    """
+
+    heading: Heading
+    start: int
+    end: int
+
+
+@dataclass(frozen=True)
+class SourceLine:
+    """One line of the source text and where it stands.
+
+    ``start`` and ``end`` bound the line's characters, its line ending left out;
+    ``fenced`` says a fenced code block holds the line.
+    """
+
+    index: int
+    start: int
+    end: int
+    text: str
+    fenced: bool
+
+
 def parse_blocks(text: str) -> tuple[Block, ...]:
     """The blocks of ``text``, in order."""
     lines = text.replace("\r\n", "\n").replace("\r", "\n").expandtabs(4).split("\n")
@@ -107,21 +159,87 @@ def split_chunks(lines: list[str]) -> list[list[str]]:
 
 def section_starts(lines: list[str]) -> list[int]:
     """The index of each line that opens a ``#`` or ``##`` section, the lines of a fenced code block left out."""
-    starts: list[int] = []
-    closes: re.Pattern[str] | None = None
-    for index, line in enumerate(lines):
-        if closes is not None:
-            if closes.match(line):
-                closes = None
-        elif fence := _FENCE_RE.match(line):
-            closes = _fence_close(fence.group(1))
-        elif (heading := _HEADING_RE.match(line)) and len(heading.group(1)) <= 2:
-            starts.append(index)
-    return starts
+    return [section.heading.line for section in scan_sections("\n".join(lines)) if section.heading.level <= 2]
 
 
 def _fence_close(mark: str) -> re.Pattern[str]:
     return re.compile(r"^ {0,3}" + re.escape(mark[0]) + "{" + str(len(mark)) + r",}[ \t]*$")
+
+
+def source_lines(text: str) -> tuple[SourceLine, ...]:
+    """``text``'s lines with their offsets, the lines of a fenced code block marked.
+
+    A fence closes on a line of its own character and at least its own length; an
+    unclosed fence runs to the end of the text, as it does in :func:`parse_blocks`.
+    """
+    lines: list[SourceLine] = []
+    closes: re.Pattern[str] | None = None
+    at = 0
+    for index, raw in enumerate(text.splitlines(keepends=True)):
+        body = raw.rstrip("\r\n")
+        end = at + len(body)
+        if closes is not None:
+            fenced = True
+            if closes.match(body):
+                closes = None
+        elif fence := _FENCE_RE.match(body):
+            fenced = True
+            closes = _fence_close(fence.group(1))
+        else:
+            fenced = False
+        lines.append(SourceLine(index, at, end, body, fenced))
+        at += len(raw)
+    return tuple(lines)
+
+
+def fenced_spans(text: str) -> tuple[tuple[int, int], ...]:
+    """Where ``text``'s fenced code blocks stand, as ``(start, end)`` offsets.
+
+    A span opens at its fence's line and closes past the closing fence's last
+    character; an unclosed fence ends with the text.
+    """
+    spans: list[tuple[int, int]] = []
+    start: int | None = None
+    end: int | None = None
+    for line in source_lines(text):
+        if line.fenced:
+            if start is None:
+                start = line.start
+            end = line.end
+        elif start is not None and end is not None:
+            spans.append((start, end))
+            start = end = None
+    if start is not None and end is not None:
+        spans.append((start, end))
+    return tuple(spans)
+
+
+def _default_heading(line: str) -> tuple[int, str] | None:
+    match = _HEADING_RE.match(line)
+    return (len(match.group(1)), match.group(2).strip()) if match else None
+
+
+def scan_sections(text: str, heading: HeadingParser | None = None) -> tuple[Section, ...]:
+    """The heading sections of ``text``, fenced code blocks left out.
+
+    Every heading's ``level`` and ``label`` are read by ``heading``, which lets a
+    caller keep its own heading syntax; without it this module's markdown headings
+    are read. A section runs from the end of its heading line to the next heading's
+    line start, or to the end of the text.
+    """
+    read = heading or _default_heading
+    found: list[Heading] = []
+    for line in source_lines(text):
+        if line.fenced:
+            continue
+        hit = read(line.text)
+        if hit is not None:
+            level, label = hit
+            found.append(Heading(line.start, line.end, level, label, line.index))
+    if not found:
+        return ()
+    ends = [heading.start for heading in found[1:]] + [len(text)]
+    return tuple(Section(heading, heading.end, end) for heading, end in zip(found, ends))
 
 
 def _at(lines: list[str], index: int) -> str | None:
@@ -890,14 +1008,20 @@ def plain_units(blocks: tuple[Block, ...], cell_gap: str = " ") -> list[str]:
 
 __all__ = [
     "Block",
+    "Heading",
+    "Section",
+    "SourceLine",
     "Span",
+    "fenced_spans",
     "list_steps",
     "names_sources",
     "parse_blocks",
     "parse_inline",
     "part_numbered_lists",
     "plain_units",
+    "scan_sections",
     "section_starts",
+    "source_lines",
     "span_text",
     "split_chunks",
     "step_number",

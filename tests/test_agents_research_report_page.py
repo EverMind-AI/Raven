@@ -310,6 +310,11 @@ def test_the_closing_list_takes_the_reports_language_and_without_limits_their_se
     assert "Limitations" not in tidied and "## \u6765\u6e90" in tidied
 
 
+def test_a_heading_inside_a_nested_fence_is_not_a_closing_heading():
+    fenced = "> a\n\n## One\n````\n```\n## Sources\n## Limitations\n```\n````\n\n## Sources\n- https://a.example\n"
+    assert fixed_closing(fenced, "en", limits=False) == (fenced, {})
+
+
 def test_body_lines_that_each_end_in_a_link_are_not_a_source_list():
     report = (
         "> a\n\n## Findings\nRevenue rose, https://a.example/x\nMargins fell, https://b.example/y\n\n"
