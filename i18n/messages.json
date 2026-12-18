@@ -15467,6 +15467,9 @@
     "Stop sync": "停止同步",
     "Dismiss": "关闭",
     "Resume import": "继续导入",
-    "Retry what failed": "重试失败项"
+    "Retry what failed": "重试失败项",
+    "Default folder": "默认目录",
+    "Work in the default folder": "在默认目录中工作",
+    "Workspace: {label}": "工作区：{label}"
   }
 }
