@@ -68,6 +68,7 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 21] = [
             "reply-copy-9",
             "delivery-toggle-3",
             "artifact-4",
+            "artifact-download-4",
             "runtime-chip-5",
             "notice-6",
             "fold-11",
