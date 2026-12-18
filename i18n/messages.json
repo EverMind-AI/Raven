@@ -14897,6 +14897,8 @@
     "Skill Hub": "Skill Hub",
     "Block": "阻止",
     "Unblock": "解除阻止",
+    "Loading skill...": "正在加载技能…",
+    "This skill is not known to the host.": "宿主不知道这个技能。",
     "Local gateway connected": "本地网关已连接",
     "Gateway disconnected": "网关已断开",
     "Connecting...": "正在连接…",
