@@ -146,4 +146,9 @@ describe('applyEdit', () => {
     expect(applyEdit('a\nb\n', 'zzz', 'A', false)).toBeNull()
     expect(applyEdit('a\nb\n', '', 'A', true)).toBeNull()
   })
+
+  it('keeps dollar replacement patterns literal on a single replacement', () => {
+    expect(applyEdit('a\n', 'a', '$&x', false)).toBe('$&x\n')
+    expect(applyEdit('a\n', 'a', '$$', false)).toBe('$$\n')
+  })
 })
