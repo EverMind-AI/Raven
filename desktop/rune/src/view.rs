@@ -840,6 +840,8 @@ fn message(state: &State, position: usize) -> El {
                             .border_sides([1.0; 4], color(RULE))
                             .child(user_content(&entry.text)),
                     )
+            } else if entry.role == Role::Thinking {
+                thinking_entry_card(entry)
             } else if entry.role == Role::Tool {
                 tool_entry_card(entry)
             } else if entry.role == Role::Deliverable {
@@ -1607,6 +1609,26 @@ fn live_meter(state: &State) -> El {
         .w_full()
         .items_center()
         .child(line)
+}
+
+/// The assistant's thought, as the transcript shows it: a quiet card above the
+/// reply it belongs to.
+fn thinking_entry_card(entry: &crate::app::Entry) -> El {
+    col().w_full().gap(6.0).pr(24.0).child(
+        col()
+            .w_full()
+            .max_w(670.0)
+            .padding(10.0)
+            .radius(8.0)
+            .fill(color("#24201b"))
+            .border_sides([1.0; 4], color(RULE))
+            .child(label("Thinking", 11.0, 600.0, MUTED))
+            .child(
+                label(entry.text.as_str(), 12.0, 450.0, MUTED)
+                    .wrap_anywhere()
+                    .selectable(true),
+            ),
+    )
 }
 
 /// A tool call in the transcript: what it was called, what it was about,

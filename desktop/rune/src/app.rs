@@ -16,7 +16,7 @@ use crate::protocol::{
     ModelOptions, ProviderModels, SearchHit, Session, SessionModeOption, SessionOrigin,
     SettingsUsage, SkillDetail, SkillInfo, StoredMessage, SubagentCall, SubagentContext,
     TaskBoards, TaskNode, TaskRow, TrajectoryDetail, TrajectoryEntry, TrajectoryExportStatus,
-    TrajectoryState, TrajectoryTurn, TurnEvent,
+    TrajectoryState, TrajectoryTurn, TurnEvent, WireToolCall,
 };
 
 #[derive(Clone, Copy)]
@@ -316,6 +316,12 @@ pub fn tool_label(name: &str, arguments: &Map<String, Value>, display: Option<&s
             })
             .unwrap_or_default(),
     }
+}
+
+/// The arguments a stored tool call carries, read back from the JSON the
+/// gateway wrote them down as.
+pub fn parse_arguments(raw: &str) -> Map<String, Value> {
+    serde_json::from_str(raw).unwrap_or_default()
 }
 
 /// A path as the transcript shows it: the last two segments, so the reader
@@ -1993,10 +1999,11 @@ pub enum Connection {
     Demo,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Role {
     User,
     Raven,
+    Thinking,
     Tool,
     Deliverable,
 }
@@ -7474,18 +7481,7 @@ impl State {
                 self.model_busy = self.dispatch(Action::LoadModels);
                 self.session_options_busy = self.dispatch(Action::LoadSessionOptions);
                 let _ = self.dispatch(Action::LoadArtifacts { seed: true });
-                for message in messages {
-                    let role = match message.role.as_str() {
-                        "user" => Role::User,
-                        "assistant" => Role::Raven,
-                        _ => continue,
-                    };
-                    if let Some(body) = message.text
-                        && !body.trim().is_empty()
-                    {
-                        self.add(role, body);
-                    }
-                }
+                self.restore_messages(messages);
                 tx.scroll_to_bottom_instant("conversation");
                 if changed {
                     tx.focus("composer", false);
@@ -7563,18 +7559,7 @@ impl State {
                 self.approvals.clear();
                 self.live = None;
                 self.revision += 1;
-                for message in messages {
-                    let role = match message.role.as_str() {
-                        "user" => Role::User,
-                        "assistant" => Role::Raven,
-                        _ => continue,
-                    };
-                    if let Some(body) = message.text
-                        && !body.trim().is_empty()
-                    {
-                        self.add(role, body);
-                    }
-                }
+                self.restore_messages(messages);
                 tx.scroll_to_bottom_instant("conversation");
             }
             Update::ComposerStatus(message) => {
@@ -7753,6 +7738,86 @@ impl State {
         });
     }
 
+    /// Fill the transcript with a stored conversation: the thoughts it carries,
+    /// the tool calls it made and the messages themselves.
+    fn restore_messages(&mut self, messages: Vec<StoredMessage>) {
+        let mut calls: BTreeMap<String, WireToolCall> = BTreeMap::new();
+        for message in messages {
+            match message.role.as_str() {
+                "user" => {
+                    if let Some(body) = message.text
+                        && !body.trim().is_empty()
+                    {
+                        self.add(Role::User, body);
+                    }
+                }
+                "assistant" => {
+                    if let Some(thought) = message.reasoning_content
+                        && !thought.trim().is_empty()
+                    {
+                        self.add(Role::Thinking, thought);
+                    }
+                    if let Some(body) = message.text
+                        && !body.trim().is_empty()
+                    {
+                        self.add(Role::Raven, body);
+                    }
+                    for call in message.tool_calls.unwrap_or_default() {
+                        calls.insert(call.id.clone(), call);
+                    }
+                }
+                "tool" => {
+                    let call = message
+                        .tool_call_id
+                        .as_ref()
+                        .and_then(|id| calls.get(id))
+                        .cloned();
+                    let name = call
+                        .as_ref()
+                        .map(|call| call.name.clone())
+                        .or_else(|| message.name.clone())
+                        .unwrap_or_default();
+                    let arguments = call
+                        .as_ref()
+                        .map(|call| parse_arguments(&call.arguments))
+                        .unwrap_or_default();
+                    let mut entry = ToolCall {
+                        label: tool_label(&name, &arguments, None),
+                        name,
+                        ok: true,
+                        truncated: false,
+                        changes: Vec::new(),
+                        diff: message.diff.clone().unwrap_or_default(),
+                        preview: message.text.clone().unwrap_or_default(),
+                    };
+                    for removed in message.file_removed.unwrap_or_default() {
+                        let deleted = removed
+                            .before
+                            .as_deref()
+                            .map_or(0, |before| before.lines().count() as u64);
+                        entry.changes.push(ToolChange {
+                            path: removed.path.clone(),
+                            kind: "delete".into(),
+                            added: 0,
+                            removed: deleted,
+                        });
+                    }
+                    for written in message.file_written.unwrap_or_default() {
+                        let kind = if written.created { "add" } else { "write" };
+                        entry.changes.push(ToolChange {
+                            path: written.path.clone(),
+                            kind: kind.to_owned(),
+                            added: written.added.unwrap_or(0),
+                            removed: written.removed.unwrap_or(0),
+                        });
+                    }
+                    self.add_tool(entry);
+                }
+                _ => continue,
+            }
+        }
+    }
+
     fn add_tool(&mut self, call: ToolCall) {
         self.revision += 1;
         let text = call.preview.clone();
@@ -7839,6 +7904,21 @@ impl State {
                 } else {
                     self.live = Some(self.entries.len());
                     self.add(Role::Raven, text);
+                }
+            }
+            TurnEvent::Thinking { text } => {
+                let thinking = self
+                    .entries
+                    .last()
+                    .is_some_and(|entry| entry.role == Role::Thinking);
+                if thinking {
+                    if let Some(entry) = self.entries.last_mut() {
+                        entry.text.push_str(&text);
+                    }
+                    self.revision += 1;
+                } else {
+                    self.live = None;
+                    self.add(Role::Thinking, text);
                 }
             }
             TurnEvent::Tool {
@@ -8865,12 +8945,102 @@ mod rail_state_tests {
 #[cfg(test)]
 mod tool_row_tests {
     use super::*;
+    use crate::protocol::FileWritten;
 
     fn args(value: Value) -> Map<String, Value> {
         match value {
             Value::Object(map) => map,
             _ => Map::new(),
         }
+    }
+
+    fn stored(
+        role: &str,
+        text: Option<&str>,
+        reasoning: Option<&str>,
+        calls: Option<Vec<WireToolCall>>,
+        tool_call_id: Option<&str>,
+        diff: Option<&str>,
+        written: Option<Vec<FileWritten>>,
+    ) -> StoredMessage {
+        StoredMessage {
+            role: role.to_owned(),
+            text: text.map(str::to_owned),
+            reasoning_content: reasoning.map(str::to_owned),
+            tool_calls: calls,
+            tool_call_id: tool_call_id.map(str::to_owned),
+            name: None,
+            diff: diff.map(str::to_owned),
+            file_removed: None,
+            file_written: written,
+        }
+    }
+
+    #[test]
+    fn a_restored_conversation_keeps_its_thought_and_its_tool_call() {
+        let mut state = State::default();
+        let call = WireToolCall {
+            id: "call-1".into(),
+            name: "write_file".into(),
+            arguments: r#"{"path": "/tmp/notes.md"}"#.into(),
+        };
+        state.restore_messages(vec![
+            stored(
+                "user",
+                Some("write the notes"),
+                None,
+                None,
+                None,
+                None,
+                None,
+            ),
+            stored(
+                "assistant",
+                Some("Writing them now."),
+                Some("The notes go in /tmp/notes.md."),
+                Some(vec![call]),
+                None,
+                None,
+                None,
+            ),
+            stored(
+                "tool",
+                Some("wrote 1 line"),
+                None,
+                None,
+                Some("call-1"),
+                Some("@@ -0,0 +1 @@\n+hello"),
+                Some(vec![FileWritten {
+                    path: "/tmp/notes.md".into(),
+                    created: false,
+                    added: Some(1),
+                    removed: Some(0),
+                    diff: None,
+                }]),
+            ),
+        ]);
+        assert_eq!(state.entries.len(), 4);
+        assert_eq!(state.entries[0].role, Role::User);
+        assert_eq!(state.entries[1].role, Role::Thinking);
+        assert_eq!(state.entries[1].text, "The notes go in /tmp/notes.md.");
+        assert_eq!(state.entries[2].role, Role::Raven);
+        let call = state.entries[3].tool.as_ref().expect("the tool call");
+        assert_eq!(call.name, "write_file");
+        assert_eq!(call.label, "tmp/notes.md");
+        assert_eq!(call.preview, "wrote 1 line");
+        assert!(call.diff.contains("+hello"));
+        assert_eq!(call.changes.len(), 1);
+        assert_eq!(call.changes[0].added, 1);
+    }
+
+    #[test]
+    fn stored_arguments_come_back_from_the_json_the_gateway_wrote() {
+        let args = parse_arguments(r#"{"path": "/tmp/notes.md"}"#);
+        assert_eq!(
+            args.get("path").and_then(Value::as_str),
+            Some("/tmp/notes.md")
+        );
+        assert!(parse_arguments("not json").is_empty());
     }
 
     #[test]
