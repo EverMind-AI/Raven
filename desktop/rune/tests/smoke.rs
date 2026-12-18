@@ -58,7 +58,13 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 21] = [
     ),
     (
         "0.77",
-        &["conversation", "messages", "markdown-2", "reply-copy-2"],
+        &[
+            "conversation",
+            "messages",
+            "markdown-2",
+            "reply-copy-2",
+            "reply-branch-2",
+        ],
         &[],
     ),
     (

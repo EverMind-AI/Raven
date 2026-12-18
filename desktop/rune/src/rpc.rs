@@ -16,12 +16,13 @@ use crate::protocol::{
     EverosRoles, ExtAgentRows, ExtList, FsList, FsRead, FsUpload, ImportRun, ImportScan,
     ImportStatus, ImportStop, InputHistoryList, KnowledgeBases, KnowledgeDocuments,
     KnowledgeSearch, KnowledgeStatus, MemoryList, MemoryStats, ModelCheckKey, ModelDisconnect,
-    ModelOptions, ModelSaveKey, OauthLoginReply, PlugReply, Push, Sent, Session, SessionCleared,
-    SessionCompressed, SessionDelete, SessionEffortReply, SessionExport, SessionList,
-    SessionModeReply, SessionOpen, SessionPinned, SessionSearch, SessionTitle, SettingsGet,
-    SettingsSet, SettingsUsage, SetupStatus, SkillDetail, SkillList, SubagentContext, SubagentList,
-    Subscription, SystemUpgrade, SystemVersion, TaskBoards, TaskList, TrajectoryDetail,
-    TrajectoryExportJob, TrajectoryExportStatus, TrajectoryList, TrajectoryState, TrajectoryTurns,
+    ModelOptions, ModelSaveKey, OauthLoginReply, PlugReply, Push, Sent, Session, SessionBranch,
+    SessionCleared, SessionCompressed, SessionDelete, SessionEffortReply, SessionExport,
+    SessionList, SessionModeReply, SessionOpen, SessionPinned, SessionSearch, SessionTitle,
+    SettingsGet, SettingsSet, SettingsUsage, SetupStatus, SkillDetail, SkillList, SubagentContext,
+    SubagentList, Subscription, SystemUpgrade, SystemVersion, TaskBoards, TaskList,
+    TrajectoryDetail, TrajectoryExportJob, TrajectoryExportStatus, TrajectoryList, TrajectoryState,
+    TrajectoryTurns,
 };
 
 /// The tools the reader switched off, as the config holds them.
@@ -908,6 +909,17 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     )
                     .await?;
                 (self.notify)(Update::Archived { session });
+            }
+            Action::BranchSession { session } => {
+                let reply: SessionBranch = self
+                    .rpc
+                    .call("session.branch", json!({"session_id": session}))
+                    .await?;
+                (self.notify)(Update::Branched {
+                    child: reply.session_id,
+                    title: reply.title,
+                    messages: reply.message_count,
+                });
             }
             Action::Search { query } => {
                 let reply: SessionSearch = self

@@ -941,9 +941,14 @@ fn message(state: &State, position: usize) -> El {
     let entry = &state.entries[position];
     let live = state.live == Some(position);
     let copied = state.copied == Some(entry.id);
+    let session = state.selected.as_ref().map(|entry| entry.id.clone());
     rune::memo(
-        format!("entry-{}", entry.id),
-        (entry.text.len(), live, copied),
+        format!(
+            "entry-{}-{}",
+            entry.id,
+            session.as_deref().unwrap_or_default()
+        ),
+        (entry.text.len(), live, copied, session.as_deref()),
         || {
             if entry.role == Role::User {
                 col()
@@ -987,15 +992,16 @@ fn message(state: &State, position: usize) -> El {
                             .wrap_code(true)
                             .build(&kit),
                     )
-                    .child(reply_foot(entry, copied))
+                    .child(reply_foot(entry, copied, session.clone()))
             }
         },
     )
 }
 
-/// The line under a reply: the button that copies it, the way the React
-/// transcript copies an answer from its foot.
-fn reply_foot(entry: &Entry, copied: bool) -> El {
+/// The line under a reply: the buttons that copy it and branch the
+/// conversation from it, the way the React transcript copies an answer from
+/// its foot.
+fn reply_foot(entry: &Entry, copied: bool, session: Option<String>) -> El {
     let id = entry.id;
     let title = if copied { "Copied" } else { "Copy" };
     let ink = if copied { GREEN } else { MUTED };
@@ -1032,7 +1038,27 @@ fn reply_foot(entry: &Entry, copied: bool) -> El {
                 },
             );
         });
-    row().w_full().gap(8.0).child(button)
+    let mut acts = row().w_full().gap(8.0).child(button);
+    if session.is_some() {
+        acts = acts.child(
+            row()
+                .key(format!("reply-branch-{id}"))
+                .role("button")
+                .label("Branch")
+                .focusable(true)
+                .h(22.0)
+                .px(7.0)
+                .gap(5.0)
+                .radius(6.0)
+                .hover_fill(color(WASH))
+                .child(glyph(&icons::BRANCH, 12.0, MUTED))
+                .child(label("Branch", 11.0, 550.0, MUTED))
+                .on_press(|s: &mut State, _tx: &mut rune::Tx| {
+                    s.branch_session();
+                }),
+        );
+    }
+    acts
 }
 
 fn transcript(state: &State) -> El {
@@ -2239,6 +2265,22 @@ fn composer(state: &State) -> El {
         .px(34.0)
         .py(16.0)
         .gap(9.0);
+    if let Some(notice) = &state.branch_notice {
+        footer = footer.child(
+            row()
+                .key("branch-notice")
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(glyph(&icons::BRANCH, 12.0, GOLD))
+                .child(label("Branched", 12.0, 600.0, GOLD))
+                .child(
+                    label(notice.as_str(), 12.5, 500.0, MUTED)
+                        .grow(1.0)
+                        .wrap_anywhere(),
+                ),
+        );
+    }
     if let Some(message) = &state.error {
         footer = footer.child(
             row()
