@@ -958,6 +958,7 @@ fn entry_card(state: &State, entry: &Entry, live: bool) -> El {
         .as_ref()
         .map(|fold| (fold.open, fold.steps.len()))
         .unwrap_or((false, 0));
+    let now = crate::clock::now();
     rune::memo(
         format!(
             "entry-{}-{}",
@@ -972,6 +973,7 @@ fn entry_card(state: &State, entry: &Entry, live: bool) -> El {
             open,
             clip,
             folded,
+            (now.year, now.month, now.day),
         ),
         || {
             if entry.role == Role::User {
@@ -995,6 +997,7 @@ fn entry_card(state: &State, entry: &Entry, live: bool) -> El {
                     if clipped {
                         column = column.child(ask_clip_button(entry.id, clip));
                     }
+                    column = column.child(ask_foot(entry, copied, &now));
                 }
                 column
             } else if entry.role == Role::Thinking {
@@ -1029,7 +1032,7 @@ fn entry_card(state: &State, entry: &Entry, live: bool) -> El {
                             .wrap_code(true)
                             .build(&kit),
                     )
-                    .child(reply_foot(entry, copied, session.clone()))
+                    .child(reply_foot(entry, copied, session.clone(), &now))
             }
         },
     )
@@ -1072,15 +1075,71 @@ fn fold_entry_card(state: &State, entry: &Entry) -> El {
 }
 
 /// The line under a reply: the buttons that copy it and branch the
-/// conversation from it, the way the React transcript copies an answer from
-/// its foot.
-fn reply_foot(entry: &Entry, copied: bool, session: Option<String>) -> El {
+/// conversation from it, and the moment it landed, the way the React
+/// transcript carries all three under its foot.
+fn reply_foot(
+    entry: &Entry,
+    copied: bool,
+    session: Option<String>,
+    now: &crate::clock::Moment,
+) -> El {
     let id = entry.id;
+    let mut acts = row()
+        .gap(8.0)
+        .child(copy_button(id, "reply-copy", entry.text.clone(), copied));
+    if session.is_some() {
+        acts = acts.child(
+            row()
+                .key(format!("reply-branch-{id}"))
+                .role("button")
+                .label("Branch")
+                .focusable(true)
+                .h(22.0)
+                .px(7.0)
+                .gap(5.0)
+                .radius(6.0)
+                .hover_fill(color(WASH))
+                .child(glyph(&icons::BRANCH, 12.0, MUTED))
+                .child(label("Branch", 11.0, 550.0, MUTED))
+                .on_press(|s: &mut State, _tx: &mut rune::Tx| {
+                    s.branch_session();
+                }),
+        );
+    }
+    if let Some(when) = entry.when {
+        acts = acts.child(label(
+            crate::clock::stamp(&when, now).as_str(),
+            10.5,
+            450.0,
+            MUTED,
+        ));
+    }
+    acts
+}
+
+/// The line under a question: when it was asked, and the button that copies
+/// it, the way the React transcript carries them under the reader's own
+/// words.
+fn ask_foot(entry: &Entry, copied: bool, now: &crate::clock::Moment) -> El {
+    let body = split_attachments(&entry.text).0;
+    let mut foot = row().gap(8.0);
+    if let Some(when) = entry.when {
+        foot = foot.child(label(
+            crate::clock::stamp(&when, now).as_str(),
+            10.5,
+            450.0,
+            MUTED,
+        ));
+    }
+    foot.child(copy_button(entry.id, "ask-copy", body, copied))
+}
+
+/// The button that copies a row's words.
+fn copy_button(id: u64, prefix: &str, text: String, copied: bool) -> El {
     let title = if copied { "Copied" } else { "Copy" };
     let ink = if copied { GREEN } else { MUTED };
-    let text = entry.text.clone();
-    let button = row()
-        .key(format!("reply-copy-{id}"))
+    row()
+        .key(format!("{prefix}-{id}"))
         .role("button")
         .label(title)
         .focusable(true)
@@ -1110,28 +1169,7 @@ fn reply_foot(entry: &Entry, copied: bool, session: Option<String>) -> El {
                     }
                 },
             );
-        });
-    let mut acts = row().w_full().gap(8.0).child(button);
-    if session.is_some() {
-        acts = acts.child(
-            row()
-                .key(format!("reply-branch-{id}"))
-                .role("button")
-                .label("Branch")
-                .focusable(true)
-                .h(22.0)
-                .px(7.0)
-                .gap(5.0)
-                .radius(6.0)
-                .hover_fill(color(WASH))
-                .child(glyph(&icons::BRANCH, 12.0, MUTED))
-                .child(label("Branch", 11.0, 550.0, MUTED))
-                .on_press(|s: &mut State, _tx: &mut rune::Tx| {
-                    s.branch_session();
-                }),
-        );
-    }
-    acts
+        })
 }
 
 fn transcript(state: &State) -> El {

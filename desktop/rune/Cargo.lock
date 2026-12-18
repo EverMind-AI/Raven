@@ -2709,6 +2709,7 @@ dependencies = [
  "gloo-timers",
  "image",
  "js-sys",
+ "libc",
  "reqwest",
  "rune",
  "rune-kit",
