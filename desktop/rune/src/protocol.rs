@@ -1844,6 +1844,32 @@ pub struct SessionOpen {
 pub struct StoredMessage {
     pub role: String,
     pub text: Option<String>,
+    #[serde(default)]
+    pub reasoning_content: Option<String>,
+    #[serde(default)]
+    pub tool_calls: Option<Vec<WireToolCall>>,
+    #[serde(default)]
+    pub tool_call_id: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub diff: Option<String>,
+    #[serde(default)]
+    pub file_removed: Option<Vec<FileRemoval>>,
+    #[serde(default)]
+    pub file_written: Option<Vec<FileWritten>>,
+}
+
+/// One stored tool call, as the transcript reads it: the call's id, its name
+/// and its arguments as the gateway wrote them down.
+#[derive(Clone, Deserialize)]
+pub struct WireToolCall {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub arguments: String,
 }
 
 #[derive(Deserialize)]
@@ -1955,6 +1981,8 @@ pub enum TurnEvent {
     Started { turn_id: String },
     #[serde(rename = "token.delta")]
     Token { text: String, target: Option<Value> },
+    #[serde(rename = "thinking.delta")]
+    Thinking { text: String },
     #[serde(rename = "tool.start")]
     Tool {
         tool_call_id: String,
