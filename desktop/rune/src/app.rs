@@ -2370,6 +2370,9 @@ pub struct State {
     pub ask_clip_open: BTreeSet<u64>,
     /// The questions that show every file they carry.
     pub ask_files_open: BTreeSet<u64>,
+    /// The row whose menu is open, and where the reader pressed to open it.
+    pub ctx_menu: Option<u64>,
+    pub ctx_menu_point: Option<(f32, f32)>,
     /// Where the turn under way began: the rows after it are its work.
     pub turn_start: Option<usize>,
     pub rail_menu: Option<String>,
@@ -2683,6 +2686,8 @@ impl Default for State {
             delivery_open: BTreeSet::new(),
             ask_clip_open: BTreeSet::new(),
             ask_files_open: BTreeSet::new(),
+            ctx_menu: None,
+            ctx_menu_point: None,
             turn_start: None,
             rail_menu: None,
             rail_delete: None,
@@ -3834,6 +3839,23 @@ impl State {
         if !self.ask_files_open.remove(&id) {
             self.ask_files_open.insert(id);
         }
+    }
+
+    /// Open the menu of a row, at the point the reader pressed.
+    pub fn open_ctx_menu(&mut self, id: u64, x: f32, y: f32) {
+        self.ctx_menu = Some(id);
+        self.ctx_menu_point = Some((x, y));
+        self.revision += 1;
+    }
+
+    /// Close the row's menu.
+    pub fn close_ctx_menu(&mut self) {
+        if self.ctx_menu.is_none() {
+            return;
+        }
+        self.ctx_menu = None;
+        self.ctx_menu_point = None;
+        self.revision += 1;
     }
 
     /// Open the work behind an answer, or fold it shut again.
@@ -11239,5 +11261,23 @@ mod parity_tests {
             }
             _ => panic!("expected ClearRole"),
         }
+    }
+
+    #[test]
+    fn a_row_menu_opens_where_the_reader_pressed_and_closes_again() {
+        let mut state = online_state();
+        state.add(Role::Raven, "The answer.".into());
+        let id = state.entries.last().expect("the answer").id;
+        assert!(state.ctx_menu.is_none());
+        state.open_ctx_menu(id, 120.0, 240.0);
+        assert_eq!(state.ctx_menu, Some(id));
+        assert_eq!(state.ctx_menu_point, Some((120.0, 240.0)));
+        let revision = state.revision;
+        state.close_ctx_menu();
+        assert!(state.ctx_menu.is_none());
+        assert!(state.ctx_menu_point.is_none());
+        assert_eq!(state.revision, revision + 1);
+        state.close_ctx_menu();
+        assert_eq!(state.revision, revision + 1);
     }
 }
