@@ -108,6 +108,9 @@ pub struct TemplateEntry {
     pub cover: Option<(u32, u32, Vec<u8>)>,
 }
 
+/// How long a copied reply says so, in seconds.
+const COPIED_FLASH_SECONDS: f64 = 2.0;
+
 const LIVE_VERBS: [&str; 14] = [
     "Circling",
     "Scouting",
@@ -2116,6 +2119,8 @@ pub struct State {
     pub renaming: Option<String>,
     pub rail_folded: BTreeSet<String>,
     pub rail_expanded: BTreeSet<String>,
+    pub copied: Option<u64>,
+    pub copied_at: Option<f64>,
     pub rail_menu: Option<String>,
     pub rail_delete: Option<String>,
     pub rail_edit: Option<String>,
@@ -2419,6 +2424,8 @@ impl Default for State {
             renaming: None,
             rail_folded: BTreeSet::new(),
             rail_expanded: BTreeSet::new(),
+            copied: None,
+            copied_at: None,
             rail_menu: None,
             rail_delete: None,
             rail_edit: None,
@@ -3107,13 +3114,22 @@ impl State {
 
     pub fn poll_clock(&mut self, seconds: f64) -> bool {
         self.clock_s = seconds;
+        let mut active = false;
+        if self
+            .copied_at
+            .is_some_and(|at| seconds - at > COPIED_FLASH_SECONDS)
+        {
+            self.copied = None;
+            self.copied_at = None;
+            active = true;
+        }
         if self.running {
             if self.turn_started.is_none() {
                 self.turn_started = Some(seconds);
             }
             true
         } else {
-            false
+            active
         }
     }
 

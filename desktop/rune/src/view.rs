@@ -10,7 +10,7 @@ use rune::{
 use rune_kit::{Kit, Markdown};
 
 use crate::app::{
-    Action, Connection, DeskChange, DeskPane, DeskPaneKind, Role, RoleValue, SettingsTab,
+    Action, Connection, DeskChange, DeskPane, DeskPaneKind, Entry, Role, RoleValue, SettingsTab,
     SkillsTab, State, SubagentOrb, Theme, chat_context_pin, chat_effort, chat_iter_cap,
     role_clearable, role_everos_missing, role_everos_section, role_follows_chat, role_kind,
     role_locked, role_media_kind, role_name, role_offered_models, role_optional,
@@ -940,9 +940,10 @@ fn rail(state: &State) -> El {
 fn message(state: &State, position: usize) -> El {
     let entry = &state.entries[position];
     let live = state.live == Some(position);
+    let copied = state.copied == Some(entry.id);
     rune::memo(
         format!("entry-{}", entry.id),
-        (entry.text.len(), live),
+        (entry.text.len(), live, copied),
         || {
             if entry.role == Role::User {
                 col()
@@ -986,9 +987,52 @@ fn message(state: &State, position: usize) -> El {
                             .wrap_code(true)
                             .build(&kit),
                     )
+                    .child(reply_foot(entry, copied))
             }
         },
     )
+}
+
+/// The line under a reply: the button that copies it, the way the React
+/// transcript copies an answer from its foot.
+fn reply_foot(entry: &Entry, copied: bool) -> El {
+    let id = entry.id;
+    let title = if copied { "Copied" } else { "Copy" };
+    let ink = if copied { GREEN } else { MUTED };
+    let text = entry.text.clone();
+    let button = row()
+        .key(format!("reply-copy-{id}"))
+        .role("button")
+        .label(title)
+        .focusable(true)
+        .h(22.0)
+        .px(7.0)
+        .gap(5.0)
+        .radius(6.0)
+        .hover_fill(color(WASH))
+        .child(glyph(
+            if copied { &icons::TICK } else { &icons::COPY },
+            12.0,
+            ink,
+        ))
+        .child(label(title, 11.0, 550.0, ink))
+        .on_press(move |_s: &mut State, tx: &mut rune::Tx| {
+            let text = text.clone();
+            tx.copy_then(
+                text,
+                move |s: &mut State, res: Result<(), rune::CopyError>, tx: &mut rune::Tx| {
+                    if res.is_ok() {
+                        s.copied = Some(id);
+                        s.copied_at = Some(s.clock_s);
+                        tx.wake_after_key(
+                            rune::WakeKey::new(1),
+                            std::time::Duration::from_millis(2100),
+                        );
+                    }
+                },
+            );
+        });
+    row().w_full().gap(8.0).child(button)
 }
 
 fn transcript(state: &State) -> El {
