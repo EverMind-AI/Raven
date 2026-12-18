@@ -57,6 +57,7 @@ const ICONS: Record<string, string> = {
   openai_codex: 'codex',
   openrouter: 'openrouter',
   opper: 'opper',
+  worldrouter: 'worldrouter',
   paddleocr: 'paddleocr',
   perplexity: 'perplexity',
   poe: 'poe',
@@ -180,6 +181,7 @@ const TONES: Record<string, 'mono' | 'hybrid' | 'mono-white'> = {
   anthropic: 'hybrid',
   mineru: 'hybrid',
   opper: 'mono',
+  worldrouter: 'mono',
   vllm: 'mono',
 }
 
