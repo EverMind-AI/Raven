@@ -67,6 +67,7 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 21] = [
             "delivery-toggle-3",
             "artifact-4",
             "runtime-chip-5",
+            "notice-6",
         ],
         &[],
     ),
