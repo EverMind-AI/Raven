@@ -637,6 +637,10 @@ All notable changes to Raven are documented here.
   `Unsupported parameter` errors while keeping `max_output_tokens` for models
   outside the `gpt-5.6+` profile.
 
+- A Groq API key with trailing whitespace or a newline no longer makes voice
+  transcription fail with an illegal-header error, and a blank configured key
+  now falls back to `GROQ_API_KEY` (or returns the missing-key diagnosis).
+
 - A message containing U+2028, U+2029 or another Unicode line separator (common
   in pasted text) no longer splits its record when trajectory tools read
   `session.jsonl` and `spans.jsonl`: bug reports keep the message instead of
