@@ -5,8 +5,8 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use crate::app::{
-    Action, AskKind, Outcome, TemplateEntry, Update, role_everos_section, role_name,
-    role_stated_tags,
+    Action, AskKind, DEFAULT_PERMISSION, Outcome, PERMISSION_TIERS, TemplateEntry, Update,
+    role_everos_section, role_name, role_stated_tags,
 };
 use crate::protocol::{
     AgentPluginList, ApprovalList, ApprovalResult, AskResult, BrowserFrameReply, BrowserReadReply,
@@ -1810,6 +1810,50 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 let bases: KnowledgeBases =
                     self.rpc.call("knowledge.bases.list", json!({})).await?;
                 (self.notify)(Update::KnowledgeBases(bases.bases));
+            }
+            Action::LoadPermission => {
+                let current = self.current.as_ref().map(|session| session.id.clone());
+                let mut params = json!({"keys": ["permissions.mode"]});
+                if let Some(id) = &current {
+                    params["session_id"] = json!(id);
+                }
+                let reply: ConfigGet = self.rpc.call("config.get", params).await?;
+                let mode = reply
+                    .config
+                    .get("permissions.mode")
+                    .and_then(|value| value.as_str())
+                    .filter(|value| PERMISSION_TIERS.iter().any(|tier| tier.id == *value))
+                    .map(|value| value.to_owned())
+                    .unwrap_or_else(|| DEFAULT_PERMISSION.to_owned());
+                (self.notify)(Update::Permission { mode });
+            }
+            Action::ChoosePermission { mode } => {
+                let Some(id) = self.current.as_ref().map(|session| session.id.clone()) else {
+                    (self.notify)(Update::Failed(
+                        "Open a conversation before changing its permission mode.".into(),
+                    ));
+                    return Ok(());
+                };
+                let reply: ConfigSet = self
+                    .rpc
+                    .call(
+                        "config.set",
+                        json!({
+                            "key": "permissions.mode",
+                            "value": mode,
+                            "scope": "session",
+                            "session_id": id,
+                        }),
+                    )
+                    .await?;
+                if reply.applied {
+                    (self.notify)(Update::Permission { mode });
+                } else {
+                    (self.notify)(Update::Failed(
+                        "Could not save the permission mode; the engine keeps the previous one."
+                            .into(),
+                    ));
+                }
             }
             Action::SetKnowledge { session_id, bases } => {
                 let reply: SessionKnowledge = self

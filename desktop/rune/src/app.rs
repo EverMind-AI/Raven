@@ -1566,6 +1566,12 @@ pub enum Action {
         session_id: String,
         bases: Vec<String>,
     },
+    /// Read the permission tier the engine holds for this conversation.
+    LoadPermission,
+    /// Point the conversation at another permission tier.
+    ChoosePermission {
+        mode: String,
+    },
     RunImport {
         platforms: Vec<String>,
         tier: String,
@@ -1930,6 +1936,10 @@ pub enum Update {
     },
     ChannelStatus(Outcome),
     ChannelSaved(Outcome),
+    /// The permission tier the engine holds for this conversation.
+    Permission {
+        mode: String,
+    },
     Models(ModelOptions),
     ModelChosen {
         model: String,
@@ -2111,6 +2121,42 @@ pub enum Outcome {
     Done(String),
     Refused(String),
 }
+
+/// One permission tier: the mode's id, the name the chip shows, the sentence
+/// that explains it, and whether it is the one with no brakes.
+pub struct PermTier {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub sub: &'static str,
+    pub risk: bool,
+}
+
+/// The permission tiers, from the strictest to the one with no brakes: the
+/// order a reader should meet them in. The engine's gate reads the choice
+/// live from the config, so a pick holds from the next tool call.
+pub const PERMISSION_TIERS: [PermTier; 3] = [
+    PermTier {
+        id: "ask",
+        name: "Approve each step",
+        sub: "Reads run on their own, and everything else asks you first.",
+        risk: false,
+    },
+    PermTier {
+        id: "smart",
+        name: "Smart mode",
+        sub: "Routine actions run on their own, and risky ones ask you first.",
+        risk: false,
+    },
+    PermTier {
+        id: "full",
+        name: "Full access",
+        sub: "Never asks and can run dangerous operations. Deny rules still apply.",
+        risk: true,
+    },
+];
+
+/// The tier a conversation starts on: the engine's own default.
+pub const DEFAULT_PERMISSION: &str = "smart";
 
 pub struct Entry {
     pub id: u64,
@@ -2372,6 +2418,10 @@ pub struct State {
     /// The notices that are still up, and the counter that names them.
     pub notices: Vec<ActionNotice>,
     pub notice_id: u64,
+    /// The permission tier this conversation runs in.
+    pub permission: String,
+    pub permission_menu_open: bool,
+    pub permission_busy: bool,
     pub turn_started: Option<f64>,
     pub turn_verb_seed: u64,
     pub task_rows: Vec<TaskRow>,
@@ -2708,6 +2758,9 @@ impl Default for State {
             clock_s: 0.0,
             notices: Vec::new(),
             notice_id: 0,
+            permission: DEFAULT_PERMISSION.to_owned(),
+            permission_menu_open: false,
+            permission_busy: false,
             turn_started: None,
             turn_verb_seed: 0,
             task_rows: Vec::new(),
@@ -5323,6 +5376,42 @@ impl State {
         }
     }
 
+    /// The tier this conversation runs in, or the one the engine starts on
+    /// when it has not said otherwise.
+    pub fn permission_tier(&self) -> &'static PermTier {
+        PERMISSION_TIERS
+            .iter()
+            .find(|tier| tier.id == self.permission)
+            .unwrap_or(&PERMISSION_TIERS[1])
+    }
+
+    /// Open or close the menu of tiers. The tier in force is already known:
+    /// the engine reads it live and the chip says it, so the menu has
+    /// nothing to ask for.
+    pub fn toggle_permission_menu(&mut self) {
+        self.permission_menu_open = !self.permission_menu_open;
+    }
+
+    /// Choose a tier. The chip moves only once the gateway has taken the
+    /// choice: painting the new tier over a write that failed would show a
+    /// gate running something else from the one the reader picked.
+    pub fn choose_permission(&mut self, mode: &str) {
+        if !PERMISSION_TIERS.iter().any(|tier| tier.id == mode) {
+            return;
+        }
+        self.permission_menu_open = false;
+        self.permission_busy = self.dispatch(Action::ChoosePermission {
+            mode: mode.to_owned(),
+        });
+    }
+
+    /// The engine's answer about the tier: the chip moves to what it holds.
+    pub fn apply_permission(&mut self, mode: &str) {
+        self.permission = mode.to_owned();
+        self.permission_busy = false;
+        self.permission_menu_open = false;
+    }
+
     /// Tick a base, or untick it, and tell the gateway at once: there is no
     /// confirm here, and a menu shut by a click elsewhere would lose the pick.
     pub fn toggle_knowledge_base(&mut self, id: &str) {
@@ -7587,6 +7676,7 @@ impl State {
                 self.import_stopping = false;
                 self.import_starting = false;
                 self.channels_busy = false;
+                self.permission_busy = false;
                 self.version_busy = false;
                 self.about_busy = false;
                 self.checking_update = false;
@@ -8277,6 +8367,9 @@ impl State {
             Update::SessionKnowledge { bases } => {
                 self.knowledge_pick = bases;
             }
+            Update::Permission { mode } => {
+                self.apply_permission(&mode);
+            }
             Update::KnowledgeDocs(documents) => {
                 self.knowledge_docs = Some(documents);
                 self.knowledge_busy = false;
@@ -8518,6 +8611,7 @@ impl State {
                 let _ = self.dispatch(Action::LoadTasks { epoch });
                 self.model_busy = self.dispatch(Action::LoadModels);
                 self.session_options_busy = self.dispatch(Action::LoadSessionOptions);
+                self.permission_busy = self.dispatch(Action::LoadPermission);
                 let _ = self.dispatch(Action::LoadArtifacts { seed: true });
                 self.restore_messages(messages);
                 tx.scroll_to_bottom_instant("conversation");
@@ -11786,6 +11880,49 @@ mod notice_tests {
         assert!(state.channel_form.is_none());
         assert_eq!(state.notices.len(), 1);
         assert_eq!(state.notices[0].text, "Channel started.");
+    }
+}
+#[cfg(test)]
+mod permission_tests {
+    use super::*;
+
+    #[test]
+    fn a_conversation_starts_on_the_engine_default() {
+        let state = State::default();
+        assert_eq!(state.permission, DEFAULT_PERMISSION);
+        assert_eq!(state.permission_tier().id, "smart");
+    }
+
+    #[test]
+    fn a_tier_the_engine_does_not_name_falls_back_to_the_default() {
+        let mut state = State::default();
+        state.permission = "reckless".into();
+        assert_eq!(state.permission_tier().id, DEFAULT_PERMISSION);
+    }
+
+    #[test]
+    fn a_pick_asks_the_gateway_before_the_chip_moves() {
+        let mut state = State::default();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.choose_permission("full");
+        assert_eq!(state.permission, DEFAULT_PERMISSION);
+        assert!(state.permission_busy);
+        assert!(!state.permission_menu_open);
+        let action = actions.try_recv().expect("the pick is written through");
+        let Action::ChoosePermission { mode } = action else {
+            panic!("expected the permission to be chosen");
+        };
+        assert_eq!(mode, "full");
+    }
+
+    #[test]
+    fn the_engine_s_answer_moves_the_chip() {
+        let mut state = State::default();
+        state.apply_permission("full");
+        assert_eq!(state.permission, "full");
+        assert_eq!(state.permission_tier().id, "full");
+        assert!(!state.permission_busy);
     }
 }
 #[cfg(test)]
