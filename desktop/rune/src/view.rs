@@ -2922,6 +2922,72 @@ fn retry_button(state: &State) -> El {
     control
 }
 
+/// The bases a conversation may search: the reader's choice, and the only
+/// way material reaches the search tool, so a model cannot reach what nobody
+/// offered it.
+fn knowledge_menu(state: &State) -> El {
+    let mut panel = col()
+        .key("knowledge-menu")
+        .w_full()
+        .padding(10.0)
+        .gap(7.0)
+        .radius(9.0)
+        .fill(color(BASE))
+        .border_sides([1.0; 4], color(RULE));
+    let Some(bases) = state.knowledge_bases.as_ref() else {
+        return panel.child(label(
+            crate::i18n::tr("Reading the bases..."),
+            12.5,
+            500.0,
+            MUTED,
+        ));
+    };
+    if bases.is_empty() {
+        return panel.child(label(
+            crate::i18n::tr("No knowledge bases yet"),
+            12.5,
+            500.0,
+            MUTED,
+        ));
+    }
+    for base in bases {
+        let id = base.id.clone();
+        let picked = state.knowledge_pick.contains(&id);
+        let documents = base.documents.to_string();
+        panel = panel.child(
+            row()
+                .key(format!("knowledge-base-{id}"))
+                .role("menuitemcheckbox")
+                .checked(picked)
+                .label(base.name.as_str())
+                .focusable(true)
+                .w_full()
+                .gap(9.0)
+                .h(24.0)
+                .px(6.0)
+                .radius(5.0)
+                .hover_fill(color(WASH))
+                .child(if picked {
+                    glyph(&icons::TICK, 13.0, GOLD)
+                } else {
+                    el().size(13.0, 13.0)
+                })
+                .child(
+                    label(base.name.as_str(), 12.5, 600.0, TEXT)
+                        .grow(1.0)
+                        .truncate(),
+                )
+                .child(label(
+                    crate::i18n::fill("{n} documents", &[("n", &documents)]),
+                    11.5,
+                    500.0,
+                    MUTED,
+                ))
+                .on_press(move |s: &mut State| s.toggle_knowledge_base(&id)),
+        );
+    }
+    panel
+}
 fn composer(state: &State) -> El {
     let mut footer = col()
         .key("composer-area")
@@ -3142,6 +3208,9 @@ fn composer(state: &State) -> El {
     if state.model_picker_open {
         panel = panel.child(model_picker(state));
     }
+    if state.knowledge_menu_open {
+        panel = panel.child(knowledge_menu(state));
+    }
     if state.templates_open {
         panel = panel.child(templates_panel(state));
     }
@@ -3317,6 +3386,23 @@ fn composer(state: &State) -> El {
                             )
                             .help(crate::i18n::localize("Choose a deck template".into())),
                         )
+                        .child(
+                            button(
+                                "knowledge-toggle",
+                                "@",
+                                state.knowledge_menu_open,
+                                true,
+                                State::toggle_knowledge_menu,
+                            )
+                            .help(crate::i18n::localize(
+                                "Choose the knowledge bases this conversation may search".into(),
+                            )),
+                        )
+                        .child(if state.knowledge_pick.is_empty() {
+                            el().size(0.0, 0.0)
+                        } else {
+                            label(state.knowledge_pick.len().to_string(), 11.5, 600.0, GOLD)
+                        })
                         .child(
                             button(
                                 "model-chip",
