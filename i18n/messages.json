@@ -15503,7 +15503,8 @@
     "Takes effect from the next tool call.": "下一个工具调用起生效。",
     "Permission: {mode}": "权限：{mode}",
     "Could not save the permission mode; the engine keeps the previous one.": "权限模式没有保存成功，引擎仍是原来的模式。",
-    "Open a conversation before changing its permission mode.": "先打开一个会话，再修改它的权限模式。"
+    "Open a conversation before changing its permission mode.": "先打开一个会话，再修改它的权限模式。",
+    "Context {used}/{max} {pct}%": "上下文使用 {used}/{max} {pct}%"
 
   }
 }
