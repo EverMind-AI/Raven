@@ -11,9 +11,9 @@ import { SLASH_TEXT, UI_TEXT } from './messages.generated.js'
 
 export type { Locale }
 
-export const LOCALES: Locale[] = ['en', 'zh']
+export const LOCALES: Locale[] = ['en', 'zh', 'ru']
 
-export const isLocale = (value: unknown): value is Locale => value === 'en' || value === 'zh'
+export const isLocale = (value: unknown): value is Locale => LOCALES.includes(value as Locale)
 
 let current: Locale = 'en'
 

@@ -461,7 +461,7 @@ export const WEB_VENDOR: Record<string, WebVendorPick> = {
     path: 'tools.web.search.provider',
     vendors: [
       'serper', 'anysearch', 'serpapi', 'tavily', 'exa', 'brave', 'firecrawl', 'serply', 'keenable', 'deepseek',
-      'sofya',
+      'sofya', 'plusvibe',
     ],
     fallback: 'serper',
   },
@@ -484,6 +484,7 @@ export const WEB_VENDOR_LABEL: Record<string, string> = {
   keenable: 'Keenable',
   deepseek: 'DeepSeek',
   sofya: 'Sofya',
+  plusvibe: 'PlusVibe',
 }
 /* Where each vendor hands out keys. */
 export const WEB_VENDOR_URL: Record<string, string> = {
@@ -493,6 +494,7 @@ export const WEB_VENDOR_URL: Record<string, string> = {
   keenable: 'https://keenable.ai',
   deepseek: 'https://platform.deepseek.com/api_keys',
   sofya: 'https://sofya.co/dashboard',
+  plusvibe: 'https://plusvibeapi.ru/docs/api-reference',
 }
 /* Jina and Keenable read without a key; every other reader needs one. */
 export const FETCH_KEYLESS = new Set(['jina', 'keenable'])
@@ -541,15 +543,19 @@ export const keySet = (tool: string, vendor: string, raw: Record<string, unknown
 }
 
 /* Web vendors whose API runs on the same account as an LLM provider: an empty
-   vendor slot borrows providers.<vendor>.apiKey. Mirrors
-   WEB_VENDOR_BORROWED_KEYS in raven/config/schema.py; the vendor tests hold
-   the two lists equal. */
-export const BORROWED_VENDOR = new Set(['deepseek'])
+   vendor slot borrows the provider's apiKey. Mirrors WEB_VENDOR_BORROWED_KEYS
+   in raven/config/schema.py; the vendor tests hold the two lists equal. */
+export const BORROWED_VENDOR = new Set(['deepseek', 'plusvibe'])
+
+/* The LLM provider each borrowing vendor's key comes from, when it is not the
+   vendor's own section name. Mirrors web_vendor_llm_source; plusvibe's search
+   endpoint shares the account with the `custom` provider the chat runs on. */
+const BORROW_SOURCE: Record<string, string> = { deepseek: 'deepseek', plusvibe: 'custom' }
 
 /* The host each borrowing vendor's own web endpoints live on. A borrowed key
    is issued for this host; a section pointed elsewhere lends nothing to a tool
    whose endpoint is a literal. */
-const OWN_WEB_HOST: Record<string, string> = { deepseek: 'api.deepseek.com' }
+const OWN_WEB_HOST: Record<string, string> = { deepseek: 'api.deepseek.com', plusvibe: 'plusvibeapi.ru' }
 
 const asString = (value: unknown): string => (typeof value === 'string' ? value : '')
 
@@ -586,7 +592,7 @@ const resolvedConnection = (section: Record<string, unknown>): { base: string; k
 
 export const borrowedKey = (vendor: string, raw: Record<string, unknown>): string => {
   if (!BORROWED_VENDOR.has(vendor)) return ''
-  const section = dig(raw, `providers.${vendor}`)
+  const section = dig(raw, `providers.${BORROW_SOURCE[vendor] ?? vendor}`)
   if (!section || typeof section !== 'object' || Array.isArray(section)) return ''
   const { base, key } = resolvedConnection(section as Record<string, unknown>)
   return base && hostOf(base) !== OWN_WEB_HOST[vendor] ? '' : key

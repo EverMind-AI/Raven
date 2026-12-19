@@ -21,6 +21,16 @@ def test_every_english_template_is_english_and_has_its_chinese_twin(name: str) -
     assert zh.strip() and zh != en, name
 
 
+@pytest.mark.parametrize("name", sorted(p.stem for p in (TEMPLATES / "en").glob("*.md")))
+def test_every_template_has_its_russian_twin(name: str) -> None:
+    en = prompt_in("en", name)
+    ru = prompt_in("ru", name)
+    assert ru.strip() and ru != en, name
+    # The named template variables must survive the translation; an example
+    # payload is prose and is translated inside, as the Chinese twin does.
+    assert re.findall(r"\{\{[A-Za-z_][A-Za-z0-9_]*\}\}", en) == re.findall(r"\{\{[A-Za-z_][A-Za-z0-9_]*\}\}", ru), name
+
+
 def test_an_unknown_language_falls_back_to_english() -> None:
     assert prompt_in("fr", "sentinel_planner") == prompt_in("en", "sentinel_planner")
 

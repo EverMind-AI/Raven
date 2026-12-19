@@ -355,8 +355,12 @@ describe('the onboarding wizard with every step', () => {
     await click(trigger)
     expect(trigger.getAttribute('aria-expanded')).toBe('true')
     const opts = [...document.querySelectorAll<HTMLButtonElement>('.ob-langopt')]
-    expect(opts.map((o) => o.firstElementChild!.textContent)).toEqual(['gui.onb.lang_zh', 'gui.onb.lang_en_name'])
-    expect(opts.map((o) => o.getAttribute('aria-checked'))).toEqual(['false', 'true'])
+    expect(opts.map((o) => o.firstElementChild!.textContent)).toEqual([
+      'gui.onb.lang_zh',
+      'gui.onb.lang_en_name',
+      'gui.onb.lang_ru',
+    ])
+    expect(opts.map((o) => o.getAttribute('aria-checked'))).toEqual(['false', 'true', 'false'])
     await click(opts[1]!)
     expect(pick).not.toHaveBeenCalled()
     await click(trigger)

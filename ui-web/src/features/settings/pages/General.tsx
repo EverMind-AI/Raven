@@ -71,7 +71,7 @@ export function General(): JSX.Element {
     <div className="settings-genlist">
       <Setting title={t('gui.settings.general.language')} sub={t('gui.settings.general.language_sub')}>
         <Seg
-          opts={[['zh', t('gui.settings.general.lang_zh')], ['en', t('gui.settings.general.lang_en')]]}
+          opts={[['zh', t('gui.settings.general.lang_zh')], ['en', t('gui.settings.general.lang_en')], ['ru', t('gui.settings.general.lang_ru')]]}
           value={langCode}
           onPick={(v) => store.source().setLang(v)}
         />

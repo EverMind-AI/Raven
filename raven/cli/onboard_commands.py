@@ -204,7 +204,7 @@ def _config_language() -> str:
     """
     data = _load_raw_config()
     lang = data.get("language")
-    return lang if lang in ("en", "zh") else "en"
+    return lang if lang in ("en", "zh", "ru") else "en"
 
 
 def _pick_language() -> None:
@@ -233,10 +233,11 @@ def _pick_language() -> None:
     console.print()
 
     picked = questionary.select(
-        "Language / 语言",
+        "Language / 语言 / Язык",
         choices=[
             questionary.Choice("English", value="en"),
             questionary.Choice("中文(简体)", value="zh"),
+            questionary.Choice("Русский", value="ru"),
         ],
         default=i18n.current_language(),  # preselect the saved language on a re-run
         style=RAVEN_STYLE,

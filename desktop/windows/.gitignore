@@ -1,0 +1,6 @@
+# Build artifacts of the Windows desktop shell (see README.md).
+.build-venv/
+build/
+dist/
+icon-256.png
+icon.html
