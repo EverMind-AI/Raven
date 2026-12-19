@@ -111,6 +111,8 @@ pub struct TemplateEntry {
 
 /// How long a copied reply says so, in seconds.
 const COPIED_FLASH_SECONDS: f64 = 2.0;
+/// How long a notice stays up: long enough to read.
+const NOTICE_SECONDS: f64 = 2.6;
 
 /// How long the branch notice stays on screen, in seconds.
 const BRANCH_NOTICE_SECONDS: f64 = 6.0;
@@ -1757,7 +1759,7 @@ pub enum Update {
     },
     Usage(SettingsUsage),
     Cron(Vec<CronJob>),
-    CronStatus(String),
+    CronStatus(Outcome),
     Archive(Vec<Session>),
     ArchiveStatus(String),
     Version {
@@ -1926,8 +1928,8 @@ pub enum Update {
         rows: Vec<ChannelRow>,
         gateway_running: bool,
     },
-    ChannelStatus(String),
-    ChannelSaved(String),
+    ChannelStatus(Outcome),
+    ChannelSaved(Outcome),
     Models(ModelOptions),
     ModelChosen {
         model: String,
@@ -2091,6 +2093,23 @@ pub struct ImportRow {
     pub phase: Option<ImportPhase>,
     pub source: Option<ImportCurrent>,
     pub clickable: bool,
+}
+
+/// A notice that lives for a moment: what an action did, said once.
+pub struct ActionNotice {
+    pub id: u64,
+    pub text: String,
+    /// When it was raised, in the client's clock.
+    pub at: f64,
+}
+
+/// What an action's answer says: whether it happened, or whether it could
+/// not. A thing that happened is said once and gone; a thing that could not
+/// stays where the reader is looking, because they have to act on it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Done(String),
+    Refused(String),
 }
 
 pub struct Entry {
@@ -2350,6 +2369,9 @@ pub struct State {
     pub live: Option<usize>,
     pub revision: u64,
     pub clock_s: f64,
+    /// The notices that are still up, and the counter that names them.
+    pub notices: Vec<ActionNotice>,
+    pub notice_id: u64,
     pub turn_started: Option<f64>,
     pub turn_verb_seed: u64,
     pub task_rows: Vec<TaskRow>,
@@ -2684,6 +2706,8 @@ impl Default for State {
             live: None,
             revision: 0,
             clock_s: 0.0,
+            notices: Vec::new(),
+            notice_id: 0,
             turn_started: None,
             turn_verb_seed: 0,
             task_rows: Vec::new(),
@@ -3508,6 +3532,20 @@ impl State {
         }
     }
 
+    /// Say what an action did, for a moment: the notice is the answer to
+    /// something the reader just did, and it does not outlive it.
+    pub fn notify(&mut self, text: &str) {
+        self.notice_id += 1;
+        self.notices.push(ActionNotice {
+            id: self.notice_id,
+            text: text.to_owned(),
+            at: self.clock_s,
+        });
+        if self.notices.len() > 4 {
+            self.notices.remove(0);
+        }
+    }
+
     pub fn poll_clock(&mut self, seconds: f64) -> bool {
         self.clock_s = seconds;
         let mut active = false;
@@ -3517,6 +3555,12 @@ impl State {
         {
             self.copied = None;
             self.copied_at = None;
+            active = true;
+        }
+        let before = self.notices.len();
+        self.notices
+            .retain(|notice| seconds - notice.at <= NOTICE_SECONDS);
+        if before != self.notices.len() {
             active = true;
         }
         if let Some(at) = self.branch_notice_at {
@@ -4308,6 +4352,21 @@ impl State {
         self.cron_confirm = false;
     }
 
+    /// What the gateway said about a job: a thing that happened is said once
+    /// and gone; a thing that could not stays where the reader is looking,
+    /// because they have to act on it.
+    fn settle_cron(&mut self, outcome: Outcome) {
+        match outcome {
+            Outcome::Done(message) => {
+                self.cron_status = None;
+                self.notify(&message);
+            }
+            Outcome::Refused(message) => {
+                self.cron_status = Some(message);
+            }
+        }
+    }
+
     pub fn show_archive(&mut self) {
         self.settings_tab = SettingsTab::Archive;
         if self.archive.is_none() && !self.archive_busy {
@@ -4480,6 +4539,24 @@ impl State {
         let name = name.clone();
         self.channels_status = Some("Saving channel...".into());
         self.channels_busy = self.dispatch(Action::SaveChannel { name, fields });
+    }
+
+    /// What the gateway said about a channel: a thing that happened is said
+    /// once and gone; a thing that could not stays where the reader is
+    /// looking, and the sheet they wrote it in stays open so they can fix it.
+    fn settle_channel(&mut self, outcome: Outcome, from_form: bool) {
+        match outcome {
+            Outcome::Done(message) => {
+                if from_form {
+                    self.channel_form = None;
+                }
+                self.channels_status = None;
+                self.notify(&message);
+            }
+            Outcome::Refused(message) => {
+                self.channels_status = Some(message);
+            }
+        }
     }
 
     pub fn show_import_export(&mut self) {
@@ -7656,9 +7733,9 @@ impl State {
                 self.cron_busy = false;
                 self.cron_confirm = false;
             }
-            Update::CronStatus(message) => {
-                self.cron_status = Some(message);
+            Update::CronStatus(outcome) => {
                 self.cron_busy = false;
+                self.settle_cron(outcome);
             }
             Update::Archive(sessions) => {
                 self.archive = Some(sessions);
@@ -8014,14 +8091,13 @@ impl State {
                     self.channel_form = None;
                 }
             }
-            Update::ChannelStatus(message) => {
-                self.channels_status = Some(message);
+            Update::ChannelStatus(outcome) => {
                 self.channels_busy = false;
+                self.settle_channel(outcome, false);
             }
-            Update::ChannelSaved(message) => {
-                self.channel_form = None;
-                self.channels_status = Some(message);
+            Update::ChannelSaved(outcome) => {
                 self.channels_busy = false;
+                self.settle_channel(outcome, true);
             }
             Update::ImportStopped { stopped } => {
                 self.import_notice = Some(if stopped {
@@ -11636,6 +11712,82 @@ mod parity_tests {
     }
 }
 
+#[cfg(test)]
+mod notice_tests {
+    use super::*;
+
+    #[test]
+    fn a_notice_is_said_once_and_then_goes_away() {
+        let mut state = State::default();
+        state.notify("Job enabled.");
+        assert_eq!(state.notices.len(), 1);
+        assert_eq!(state.notices[0].text, "Job enabled.");
+        assert!(!state.poll_clock(1.0));
+        assert_eq!(state.notices.len(), 1);
+        assert!(state.poll_clock(NOTICE_SECONDS + 0.1));
+        assert!(state.notices.is_empty());
+    }
+
+    #[test]
+    fn the_oldest_notice_goes_when_too_many_are_up() {
+        let mut state = State::default();
+        for index in 0..5 {
+            state.notify(&format!("Notice {index}"));
+        }
+        assert_eq!(state.notices.len(), 4);
+        assert_eq!(state.notices[0].text, "Notice 1");
+    }
+
+    #[test]
+    fn a_job_that_happened_is_a_notice_and_leaves_the_line_free() {
+        let mut state = State::default();
+        state.cron_status = Some("Disabling job...".into());
+        state.settle_cron(Outcome::Done("Job disabled.".into()));
+        assert_eq!(state.notices.len(), 1);
+        assert_eq!(state.notices[0].text, "Job disabled.");
+        assert!(state.cron_status.is_none());
+    }
+
+    #[test]
+    fn a_job_the_gateway_refused_stays_where_the_reader_is_looking() {
+        let mut state = State::default();
+        state.cron_status = Some("Running job...".into());
+        state.settle_cron(Outcome::Refused(
+            "The gateway refused to run this job.".into(),
+        ));
+        assert!(state.notices.is_empty());
+        assert_eq!(
+            state.cron_status.as_deref(),
+            Some("The gateway refused to run this job.")
+        );
+    }
+
+    #[test]
+    fn a_channel_that_could_not_start_keeps_the_sheet_it_came_from() {
+        let mut state = State::default();
+        state.channel_form = Some(("slack".into(), Vec::new()));
+        state.settle_channel(
+            Outcome::Refused("The channel's dependency is not installed.".into()),
+            true,
+        );
+        assert!(state.channel_form.is_some());
+        assert_eq!(
+            state.channels_status.as_deref(),
+            Some("The channel's dependency is not installed.")
+        );
+        assert!(state.notices.is_empty());
+    }
+
+    #[test]
+    fn a_channel_that_started_closes_its_sheet_and_says_it_once() {
+        let mut state = State::default();
+        state.channel_form = Some(("slack".into(), Vec::new()));
+        state.settle_channel(Outcome::Done("Channel started.".into()), true);
+        assert!(state.channel_form.is_none());
+        assert_eq!(state.notices.len(), 1);
+        assert_eq!(state.notices[0].text, "Channel started.");
+    }
+}
 #[cfg(test)]
 mod workdir_tests {
     use super::*;
