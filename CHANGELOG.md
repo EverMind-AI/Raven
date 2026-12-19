@@ -543,6 +543,11 @@ All notable changes to Raven are documented here.
 
 ### Fixed
 
+- `OpenAIResponsesProvider` no longer sends `temperature` for OpenAI reasoning
+  models (`o1`, `o3`, `o4-mini`) and `gpt-5*` models, avoiding HTTP 400
+  `Unsupported parameter` errors while keeping `max_output_tokens` for models
+  outside the `gpt-5.6+` profile.
+
 - A message containing U+2028, U+2029 or another Unicode line separator (common
   in pasted text) no longer splits its record when trajectory tools read
   `session.jsonl` and `spans.jsonl`: bug reports keep the message instead of
