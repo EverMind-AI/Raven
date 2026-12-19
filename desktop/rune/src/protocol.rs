@@ -2074,6 +2074,17 @@ pub enum Push {
     Other,
 }
 
+/// What a turn measured: the context window it filled and the window it had.
+/// The window is 0 when the engine could not place it, which is the empty
+/// state rather than a borrowed number.
+#[derive(Deserialize, Default, Clone, Copy)]
+pub struct TurnUsage {
+    #[serde(default)]
+    pub context_used: u64,
+    #[serde(default)]
+    pub context_max: u64,
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "type", content = "payload")]
 pub enum TurnEvent {
@@ -2121,6 +2132,9 @@ pub enum TurnEvent {
     Complete {
         turn_id: String,
         target: Option<Value>,
+        /// What the turn measured: the window it filled and the window it had.
+        #[serde(default)]
+        usage: Option<TurnUsage>,
     },
     #[serde(rename = "error")]
     Error {
