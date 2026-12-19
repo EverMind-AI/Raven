@@ -627,6 +627,11 @@ All notable changes to Raven are documented here.
   braces inside JSON string values and stray `{` or `}` characters in
   surrounding prose no longer corrupt or drop the parsed judge score payload.
 
+- Weixin channel POST requests and CDN media download/upload fallback URLs now
+  strip trailing slashes from `base_url` and `cdn_base_url`, matching `_get`
+  and avoiding double-slash paths (`//ilink/bot/...`, `//download`, `//upload`)
+  when a configured base URL ends with `/`.
+
 - A message containing U+2028, U+2029 or another Unicode line separator (common
   in pasted text) no longer splits its record when trajectory tools read
   `session.jsonl` and `spans.jsonl`: bug reports keep the message instead of
