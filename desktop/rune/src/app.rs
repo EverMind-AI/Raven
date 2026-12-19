@@ -1550,6 +1550,15 @@ pub enum Action {
     },
     LoadImport,
     LoadImportStatus,
+    /// Read the bases a machine holds, for the menu that points a conversation
+    /// at one of them.
+    LoadKnowledgeBases,
+    /// Point the conversation at a set of bases: the reader's choice, and the
+    /// only way material reaches the search tool.
+    SetKnowledge {
+        session_id: String,
+        bases: Vec<String>,
+    },
     RunImport {
         platforms: Vec<String>,
         tier: String,
@@ -1809,6 +1818,11 @@ pub enum Update {
     },
     KnowledgeStatus(KnowledgeStatus),
     KnowledgeBases(Vec<KnowledgeBase>),
+    /// The bases a conversation may search, as the gateway answers after a
+    /// change: the selection replaces the one before it.
+    SessionKnowledge {
+        bases: Vec<String>,
+    },
     KnowledgeDocs(Vec<KnowledgeDocument>),
     KnowledgeHits(Vec<KnowledgeHit>),
     Subagents(Vec<SubagentCall>),
@@ -1934,6 +1948,8 @@ pub enum Update {
     Opened {
         session: Session,
         messages: Vec<StoredMessage>,
+        /// The bases the conversation may search, as it stands on disk.
+        knowledge: Vec<String>,
     },
     Sent {
         text: String,
@@ -2512,6 +2528,10 @@ pub struct State {
     pub knowledge_open: bool,
     pub knowledge_status: Option<KnowledgeStatus>,
     pub knowledge_bases: Option<Vec<KnowledgeBase>>,
+    /// The bases the conversation on screen may search, and whether the menu
+    /// that chooses them is open.
+    pub knowledge_pick: Vec<String>,
+    pub knowledge_menu_open: bool,
     pub knowledge_base: Option<String>,
     pub knowledge_docs: Option<Vec<KnowledgeDocument>>,
     pub knowledge_hits: Option<Vec<KnowledgeHit>>,
@@ -2833,6 +2853,8 @@ impl Default for State {
             knowledge_open: false,
             knowledge_status: None,
             knowledge_bases: None,
+            knowledge_pick: Vec::new(),
+            knowledge_menu_open: false,
             knowledge_base: None,
             knowledge_docs: None,
             knowledge_hits: None,
@@ -5175,6 +5197,35 @@ impl State {
         self.knowledge_busy = false;
     }
 
+    /// Open or close the menu that points the conversation at knowledge
+    /// bases. The list is read once and kept: a menu that asked again every
+    /// time it opened would spend a round trip to draw names that have not
+    /// changed.
+    pub fn toggle_knowledge_menu(&mut self) {
+        self.knowledge_menu_open = !self.knowledge_menu_open;
+        if self.knowledge_menu_open && self.knowledge_bases.is_none() {
+            let _ = self.dispatch(Action::LoadKnowledgeBases);
+        }
+    }
+
+    /// Tick a base, or untick it, and tell the gateway at once: there is no
+    /// confirm here, and a menu shut by a click elsewhere would lose the pick.
+    pub fn toggle_knowledge_base(&mut self, id: &str) {
+        let Some(session) = self.selected.as_ref().map(|entry| entry.id.clone()) else {
+            return;
+        };
+        let mut bases = self.knowledge_pick.clone();
+        if let Some(index) = bases.iter().position(|base| base == id) {
+            bases.remove(index);
+        } else {
+            bases.push(id.to_owned());
+        }
+        self.knowledge_pick = bases.clone();
+        let _ = self.dispatch(Action::SetKnowledge {
+            session_id: session,
+            bases,
+        });
+    }
     pub fn select_knowledge_base(&mut self, id: &str) {
         self.knowledge_base = Some(id.to_owned());
         self.knowledge_docs = None;
@@ -8109,6 +8160,9 @@ impl State {
                 self.knowledge_bases = Some(bases);
                 self.knowledge_busy = false;
             }
+            Update::SessionKnowledge { bases } => {
+                self.knowledge_pick = bases;
+            }
             Update::KnowledgeDocs(documents) => {
                 self.knowledge_docs = Some(documents);
                 self.knowledge_busy = false;
@@ -8270,9 +8324,14 @@ impl State {
                 self.effort_options = options;
                 self.session_options_busy = false;
             }
-            Update::Opened { session, messages } => {
+            Update::Opened {
+                session,
+                messages,
+                knowledge,
+            } => {
                 let previous = self.selected.as_ref().map(|entry| &entry.id);
                 let changed = previous != Some(&session.id);
+                self.knowledge_pick = knowledge;
                 if changed {
                     self.trajectory_export_job = None;
                     self.trajectory_export_status = None;
@@ -11539,6 +11598,39 @@ mod parity_tests {
     }
 }
 
+#[cfg(test)]
+mod knowledge_tests {
+    use super::*;
+
+    #[test]
+    fn ticking_a_base_points_the_conversation_at_it() {
+        let mut state = State::default();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.selected = Some(Session::new("tui:1".into(), "One"));
+        state.toggle_knowledge_base("kb-a");
+        assert_eq!(state.knowledge_pick, vec!["kb-a".to_owned()]);
+        let action = actions.try_recv().expect("the pick is written through");
+        let Action::SetKnowledge { session_id, bases } = action else {
+            panic!("expected the knowledge to be set");
+        };
+        assert_eq!(session_id, "tui:1");
+        assert_eq!(bases, vec!["kb-a".to_owned()]);
+
+        state.toggle_knowledge_base("kb-a");
+        assert!(state.knowledge_pick.is_empty());
+    }
+
+    #[test]
+    fn a_conversation_without_one_leaves_the_bases_alone() {
+        let mut state = State::default();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.toggle_knowledge_base("kb-a");
+        assert!(state.knowledge_pick.is_empty());
+        assert!(actions.try_recv().is_err());
+    }
+}
 #[cfg(test)]
 mod import_row_tests {
     use super::*;

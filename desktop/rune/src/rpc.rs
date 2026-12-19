@@ -18,11 +18,11 @@ use crate::protocol::{
     KnowledgeSearch, KnowledgeStatus, MemoryList, MemoryStats, ModelCheckKey, ModelDisconnect,
     ModelOptions, ModelSaveKey, OauthLoginReply, PlugReply, Push, Sent, Session, SessionBranch,
     SessionCleared, SessionCompressed, SessionDelete, SessionEffortReply, SessionExport,
-    SessionList, SessionModeReply, SessionOpen, SessionPinned, SessionSearch, SessionTitle,
-    SettingsGet, SettingsSet, SettingsUsage, SetupStatus, SkillDetail, SkillList, SubagentContext,
-    SubagentList, Subscription, SystemUpgrade, SystemVersion, TaskBoards, TaskList,
-    TrajectoryDetail, TrajectoryExportJob, TrajectoryExportStatus, TrajectoryList, TrajectoryState,
-    TrajectoryTurns,
+    SessionKnowledge, SessionList, SessionModeReply, SessionOpen, SessionPinned, SessionSearch,
+    SessionTitle, SettingsGet, SettingsSet, SettingsUsage, SetupStatus, SkillDetail, SkillList,
+    SubagentContext, SubagentList, Subscription, SystemUpgrade, SystemVersion, TaskBoards,
+    TaskList, TrajectoryDetail, TrajectoryExportJob, TrajectoryExportStatus, TrajectoryList,
+    TrajectoryState, TrajectoryTurns,
 };
 
 /// The tools the reader switched off, as the config holds them.
@@ -397,6 +397,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
         (self.notify)(Update::Opened {
             session: session.clone(),
             messages: view.messages,
+            knowledge: view.info.knowledge_bases.clone(),
         });
         match self
             .rpc
@@ -1783,6 +1784,23 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     items: reply.items,
                     total: reply.total,
                     note: reply.note,
+                });
+            }
+            Action::LoadKnowledgeBases => {
+                let bases: KnowledgeBases =
+                    self.rpc.call("knowledge.bases.list", json!({})).await?;
+                (self.notify)(Update::KnowledgeBases(bases.bases));
+            }
+            Action::SetKnowledge { session_id, bases } => {
+                let reply: SessionKnowledge = self
+                    .rpc
+                    .call(
+                        "session.set_knowledge",
+                        json!({"session_id": session_id, "knowledge_bases": bases}),
+                    )
+                    .await?;
+                (self.notify)(Update::SessionKnowledge {
+                    bases: reply.knowledge_bases,
                 });
             }
             Action::LoadKnowledge => {

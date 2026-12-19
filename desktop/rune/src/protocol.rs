@@ -1301,6 +1301,13 @@ pub struct KnowledgeBases {
     pub bases: Vec<KnowledgeBase>,
 }
 
+/// The bases a session may search, as the gateway answers after a change.
+#[derive(Deserialize)]
+pub struct SessionKnowledge {
+    #[serde(default)]
+    pub knowledge_bases: Vec<String>,
+}
+
 #[derive(Deserialize)]
 pub struct KnowledgeDocuments {
     #[serde(default)]
@@ -1882,6 +1889,10 @@ pub struct SessionInfo {
     #[serde(default)]
     pub running: bool,
     pub title: Option<String>,
+    /// The knowledge bases this session's turns may search: the reader's
+    /// choice, and the only way material reaches the search tool.
+    #[serde(default)]
+    pub knowledge_bases: Vec<String>,
 }
 
 #[derive(Deserialize)]
