@@ -1925,6 +1925,47 @@
           ]
         }
       ]
+    },
+    {
+      "id": "health-vietnam",
+      "version": "1.0.0",
+      "name": {
+        "zh": "Health Vietnam 临床指南与计算器",
+        "en": "Health Vietnam"
+      },
+      "summary": {
+        "zh": "越南及亚太双语循证临床指南、WHO 亚太标准医学计算器与医疗机构名录",
+        "en": "Bilingual clinical guides, WHO Asia-Pacific calculators, and Vietnam healthcare directory"
+      },
+      "description": {
+        "zh": "Health Vietnam 官方免费只读远程 MCP 服务（无需账号或 API key）：检索循证疾病百科与临床指南、运行 13 项 WHO 亚太标准医学与营养计算器，并查询双语医疗机构及健康主题名录。仅供参考，非医疗诊断；请勿发送可识别个人健康隐私（PHI）。",
+        "en": "Health Vietnam's official read-only remote MCP server (no account or API key required): search evidence-based medical guides, run 13 WHO Asia-Pacific clinical and nutrition calculators, and query healthcare directories. Informational only, not diagnostic; avoid sending identifiable PHI."
+      },
+      "category": "data",
+      "publisher": {
+        "name": "Health Vietnam",
+        "verified": false
+      },
+      "homepage": "https://github.com/healthvietnam/healthvietnam.com",
+      "risk_tier": 1,
+      "contributes": [
+        {
+          "kind": "mcp",
+          "connection": {
+            "type": "streamableHttp",
+            "url": "https://healthvietnam.com/mcp"
+          },
+          "auth": {
+            "mode": "none"
+          },
+          "tools_preview": [
+            "search_medical_guides",
+            "calculate_health_metric",
+            "get_clinical_methodology",
+            "search_medical_directory"
+          ]
+        }
+      ]
     }
   ]
 }
