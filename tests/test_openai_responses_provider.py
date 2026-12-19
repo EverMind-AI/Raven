@@ -676,3 +676,109 @@ async def test_finished_reasoning_items_supply_text_when_no_deltas_arrive(monkey
     response = await provider.chat(messages=[{"role": "user", "content": "hi"}])
 
     assert response.reasoning_content == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "model",
+    [
+        "o1",
+        "openai/o1-mini",
+        "o3",
+        "openai/o3-mini",
+        "o4-mini",
+        "gpt-5",
+        "GPT-5",
+        "openai/gpt-5-mini",
+        "openai/gpt-5.1",
+    ],
+)
+async def test_reasoning_and_gpt5_models_omit_temperature_on_the_wire(monkeypatch, model):
+    requests: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, text='data: {"type":"response.completed","response":{"status":"completed"}}\n\n')
+
+    monkeypatch.setattr(mod.httpx, "AsyncClient", partial(httpx.AsyncClient, transport=httpx.MockTransport(respond)))
+    provider = mod.OpenAIResponsesProvider(api_key="k", default_model=model)
+
+    deltas = [
+        d
+        async for d in provider.chat_stream(
+            messages=[{"role": "user", "content": "hi"}],
+            max_tokens=256,
+            temperature=0.7,
+        )
+    ]
+
+    assert deltas[-1].finish_reason == "stop"
+    (request,) = requests
+    body = json.loads(request.content)
+    assert "temperature" not in body
+    assert body["max_output_tokens"] == 256
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "model",
+    [
+        "gpt-4o",
+        "openai/gpt-4.1",
+        "deepseek/deepseek-flash",
+        "o1x",
+        "gpt-50",
+        "foo1",
+    ],
+)
+async def test_standard_models_keep_temperature_on_the_wire(monkeypatch, model):
+    requests: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, text='data: {"type":"response.completed","response":{"status":"completed"}}\n\n')
+
+    monkeypatch.setattr(mod.httpx, "AsyncClient", partial(httpx.AsyncClient, transport=httpx.MockTransport(respond)))
+    provider = mod.OpenAIResponsesProvider(api_key="k", default_model=model)
+
+    deltas = [
+        d
+        async for d in provider.chat_stream(
+            messages=[{"role": "user", "content": "hi"}],
+            max_tokens=256,
+            temperature=0.7,
+        )
+    ]
+
+    assert deltas[-1].finish_reason == "stop"
+    (request,) = requests
+    body = json.loads(request.content)
+    assert body["temperature"] == 0.7
+    assert body["max_output_tokens"] == 256
+
+
+@pytest.mark.asyncio
+async def test_gpt56_profile_still_omits_both_temperature_and_max_output_tokens(monkeypatch):
+    requests: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, text='data: {"type":"response.completed","response":{"status":"completed"}}\n\n')
+
+    monkeypatch.setattr(mod.httpx, "AsyncClient", partial(httpx.AsyncClient, transport=httpx.MockTransport(respond)))
+    provider = mod.OpenAIResponsesProvider(api_key="k", default_model="openai/gpt-5.6")
+
+    deltas = [
+        d
+        async for d in provider.chat_stream(
+            messages=[{"role": "user", "content": "hi"}],
+            max_tokens=256,
+            temperature=0.7,
+        )
+    ]
+
+    assert deltas[-1].finish_reason == "stop"
+    (request,) = requests
+    body = json.loads(request.content)
+    assert "temperature" not in body
+    assert "max_output_tokens" not in body
