@@ -4896,7 +4896,7 @@ fn onboard_search_step(state: &State) -> El {
     body
 }
 
-fn onboard_page(state: &State) -> El {
+fn onboard_page(state: &State) -> (El, Vec<El>) {
     let (lang_trigger, lang_layer) = onboard_lang(state);
     let mut panel = col()
         .key("onboard-page")
@@ -4998,7 +4998,7 @@ fn onboard_page(state: &State) -> El {
             State::finish_onboard,
         ))
     };
-    rune_kit::root(panel.child(footer), lang_layer)
+    (panel.child(footer), lang_layer)
 }
 
 /// The onboarding page's language: the trigger names the language in use, the
@@ -5523,48 +5523,48 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
         Theme::System => !cx.system_dark(),
     };
     LIGHT.store(light, Ordering::Relaxed);
-    if state.export_open {
-        return export_page(state);
-    }
-    if state.onboard_open {
-        return onboard_page(state);
-    }
-    if state.browser_open {
-        return browser_page(state);
-    }
-    if state.trajectory_open {
-        return trajectory_page(state);
-    }
-    if state.extagents_open {
-        return extagents_page(state);
-    }
-    if state.subagents_open {
-        return subagents_page(state);
-    }
-    if state.knowledge_open {
-        return knowledge_page(state);
-    }
-    if state.memory_open {
-        return memory_page(state);
-    }
-    if state.dag_open {
-        return dag_page(state);
-    }
-    if state.tasks_open {
-        return tasks_page(state);
-    }
-    if state.workspace_open {
-        return workspace_page(state);
-    }
-    if state.skill_detail_open {
-        return skill_detail_page(state);
-    }
-    if state.skills_open {
-        return skills_page(state);
-    }
-    if state.settings_open {
-        return settings_page(state);
-    }
+    let mut layer = notice_layer(state, light);
+    let page = if state.export_open {
+        export_page(state)
+    } else if state.onboard_open {
+        let (page, lang) = onboard_page(state);
+        layer.extend(lang);
+        page
+    } else if state.browser_open {
+        browser_page(state)
+    } else if state.trajectory_open {
+        trajectory_page(state)
+    } else if state.extagents_open {
+        extagents_page(state)
+    } else if state.subagents_open {
+        subagents_page(state)
+    } else if state.knowledge_open {
+        knowledge_page(state)
+    } else if state.memory_open {
+        memory_page(state)
+    } else if state.dag_open {
+        dag_page(state)
+    } else if state.tasks_open {
+        tasks_page(state)
+    } else if state.workspace_open {
+        workspace_page(state)
+    } else if state.skill_detail_open {
+        skill_detail_page(state)
+    } else if state.skills_open {
+        skills_page(state)
+    } else if state.settings_open {
+        settings_page(state)
+    } else {
+        // The answer's own menu hangs over the window it belongs to.
+        layer.extend(ctx_menu_layer(state, light));
+        main_window(state)
+    };
+    rune_kit::root(page, layer)
+}
+
+/// The window a conversation lives in: the rail, the transcript and the
+/// composer.
+fn main_window(state: &State) -> El {
     let title = state.selected.as_ref().map_or("Sessions", Session::label);
     let mut heading = row().gap(10.0).center_y();
     heading = heading.child(label(title, 16.0, 620.0, TEXT).shrink().truncate());
@@ -5659,7 +5659,29 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
         }
         root = root.child(desk_panes(state));
     }
-    rune_kit::root(root, ctx_menu_layer(state, light))
+    root
+}
+
+/// The notices: what an action did, said once, in the corner the reader
+/// is not writing in.
+fn notice_layer(state: &State, light: bool) -> Vec<El> {
+    let mut layer = Vec::new();
+    if state.notices.is_empty() {
+        return layer;
+    }
+    let kit = Kit::neutral(!light);
+    let mut region = rune_kit::ToastRegion::new();
+    for notice in &state.notices {
+        region = region.toast(
+            rune_kit::Toast::new(
+                format!("notice-{}", notice.id),
+                crate::i18n::localize(notice.text.clone()),
+            )
+            .build(&kit),
+        );
+    }
+    layer.push(region.build(&kit));
+    layer
 }
 
 /// The menu of a row that declares actions: the words it holds, and the
@@ -7936,7 +7958,9 @@ fn cron_detail(state: &State, job: &CronJob) -> El {
         );
     }
     if let Some(status) = &state.cron_status {
-        panel = panel.child(label(status.as_str(), 12.5, 500.0, MUTED).wrap_anywhere());
+        panel = panel.child(
+            label(&crate::i18n::localize(status.clone()), 12.5, 500.0, MUTED).wrap_anywhere(),
+        );
     }
     panel
 }
@@ -8337,7 +8361,9 @@ fn connections_page(state: &State) -> El {
         panel = panel.child(form);
     }
     if let Some(status) = &state.channels_status {
-        panel = panel.child(label(status.as_str(), 12.5, 500.0, MUTED).wrap_anywhere());
+        panel = panel.child(
+            label(&crate::i18n::localize(status.clone()), 12.5, 500.0, MUTED).wrap_anywhere(),
+        );
     }
 
     let Some(rows) = &state.channels else {
