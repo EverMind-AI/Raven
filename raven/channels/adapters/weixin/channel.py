@@ -246,7 +246,9 @@ class WeixinChannel(ChannelBase):
         assert self._client is not None
         payload = dict(body or {})
         payload.setdefault("base_info", p.BASE_INFO)
-        resp = await self._client.post(f"{self._base_url}/{endpoint}", json=payload, headers=self._headers(auth=auth))
+        resp = await self._client.post(
+            f"{self._base_url.rstrip('/')}/{endpoint}", json=payload, headers=self._headers(auth=auth)
+        )
         resp.raise_for_status()
         return resp.json()
 
@@ -791,7 +793,7 @@ class WeixinChannel(ChannelBase):
             if full_url:
                 candidates.append(("full_url", full_url))
             fallback = (
-                f"{self.config.cdn_base_url}/download?encrypted_query_param={quote(encrypt_param)}"
+                f"{self.config.cdn_base_url.rstrip('/')}/download?encrypted_query_param={quote(encrypt_param)}"
                 if encrypt_param
                 else ""
             )
@@ -956,7 +958,7 @@ class WeixinChannel(ChannelBase):
 
         encrypted = crypto.encrypt(raw, base64.b64encode(aes_key_raw).decode())
         cdn_url = upload_full_url or (
-            f"{self.config.cdn_base_url}/upload?encrypted_query_param={quote(upload_param)}&filekey={quote(file_key)}"
+            f"{self.config.cdn_base_url.rstrip('/')}/upload?encrypted_query_param={quote(upload_param)}&filekey={quote(file_key)}"
         )
         assert self._client is not None
         cdn_resp = await self._client.post(
