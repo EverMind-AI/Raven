@@ -172,6 +172,8 @@ const UNSENT = new Set([
   // machines.add: 1 -- a register the offline library refuses (every id it is
   // asked for with no fields is one) writes no row, and the row is the write's.
   'machines.add.row',
+  // The offline demo has no EverMe connection or session pages to continue.
+  'memory.stats.everme_status', 'memory.list.next_page',
   // memory.stats: 5 -- the offline demo has no engine behind it, so its note
   // is the whole answer, there is no source to switch to, no cloud key to ask
   // for, and no local server to probe or to start. The live handler names the
