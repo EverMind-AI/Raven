@@ -840,8 +840,11 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 let view = self.resume(&session.id).await?;
                 self.open(session, view, false).await?;
             }
-            Action::New => {
-                let view: SessionOpen = self.rpc.call("session.create", json!({})).await?;
+            Action::New { workdir } => {
+                let view: SessionOpen = self
+                    .rpc
+                    .call("session.create", json!({"workdir": workdir}))
+                    .await?;
                 let session = Session::new(view.session_id.clone(), "");
                 self.open(session, view, false).await?;
             }
