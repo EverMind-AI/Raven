@@ -1,0 +1,77 @@
+{
+  "agents": {
+    "defaults": {
+      "contextWindowTokens": 1050000,
+      "maxToolIterations": 200,
+      "llmCallTimeout": 1800,
+      "temperature": 0.7,
+      "compaction": {
+        "enabled": true
+      },
+      "taskBoard": {
+        "enabled": false
+      }
+    }
+  },
+  "tools": {
+    "restrictToWorkspace": false,
+    "sandbox": {
+      "backend": "none"
+    },
+    "exec": {
+      "timeout": 600,
+      "maxTimeout": 1200
+    },
+    "web": {
+      "search": {
+        "maxResults": 5
+      }
+    },
+    "disabledTools": [
+      "spawn",
+      "message",
+      "hub",
+      "deep_research",
+      "image_generate",
+      "image_search",
+      "text_to_speech",
+      "video_generate",
+      "understand_media",
+      "create_playbook",
+      "deliver_files",
+      "load_playbook",
+      "read_skill",
+      "use_skill",
+      "find_skill",
+      "plugin",
+      "raven_config",
+      "run_subagent_dag",
+      "cron",
+      "knowledge_search",
+      "machine_exec",
+      "browser_click",
+      "browser_navigate",
+      "browser_press",
+      "browser_screenshot",
+      "browser_scroll",
+      "browser_snapshot",
+      "browser_tabs",
+      "browser_type"
+    ]
+  },
+  "memory": {
+    "backend": "everos",
+    "userId": "raven-kimi",
+    "agentId": "raven-kimi",
+    "memoryTopK": 5
+  },
+  "plugins": {
+    "config": {
+      "everos-memory": {
+        "user_id": "raven-kimi",
+        "agent_id": "raven-kimi",
+        "timeout_s": 360
+      }
+    }
+  }
+}
