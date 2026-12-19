@@ -1314,7 +1314,12 @@ pub enum Action {
     },
     Refresh,
     Open(Session),
-    New,
+    /// Start a conversation, in the folder the reader picked: the engine
+    /// takes a working directory when the conversation is created, and never
+    /// again.
+    New {
+        workdir: Option<String>,
+    },
     Rename {
         session: String,
         title: String,
@@ -2397,6 +2402,8 @@ pub struct State {
     pub stopping: bool,
     pub turn: Option<String>,
     pub search: TextEdit,
+    /// Whether the menu that says where a new conversation runs is open.
+    pub new_session_menu_open: bool,
     pub hits: Vec<SearchHit>,
     pub searched: bool,
     pub search_truncated: bool,
@@ -2729,6 +2736,7 @@ impl Default for State {
             stopping: false,
             turn: None,
             search: TextEdit::new(""),
+            new_session_menu_open: false,
             hits: Vec::new(),
             searched: false,
             search_truncated: false,
@@ -3242,6 +3250,36 @@ impl State {
         false
     }
 
+    /// Open or close the menu that says where a new conversation runs.
+    pub fn toggle_new_session_menu(&mut self) {
+        self.new_session_menu_open = !self.new_session_menu_open;
+    }
+
+    /// Start a conversation in the folder the reader picked.
+    pub fn new_session_in(&mut self, workdir: Option<String>) {
+        self.new_session_menu_open = false;
+        self.open(Action::New { workdir });
+    }
+
+    /// The folders the rail's conversations were pinned to, latest first,
+    /// each once: the folders a reader has worked in are the folders they
+    /// will want again.
+    pub fn recent_workdirs(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for entry in &self.sessions {
+            let Some(dir) = entry.workdir.as_deref() else {
+                continue;
+            };
+            if dir.trim().is_empty() || out.iter().any(|seen| seen == dir) {
+                continue;
+            }
+            out.push(dir.to_owned());
+            if out.len() >= 5 {
+                break;
+            }
+        }
+        out
+    }
     pub fn open(&mut self, action: Action) {
         if self.can_switch() {
             self.opening = self.dispatch(action);
@@ -11598,6 +11636,40 @@ mod parity_tests {
     }
 }
 
+#[cfg(test)]
+mod workdir_tests {
+    use super::*;
+
+    fn session(id: &str, workdir: Option<&str>) -> Session {
+        Session {
+            id: id.into(),
+            title: "One".into(),
+            preview: String::new(),
+            running: false,
+            pinned: false,
+            source: "tui".into(),
+            updated_at: 0.0,
+            message_count: 0,
+            workdir: workdir.map(str::to_owned),
+            imported: None,
+        }
+    }
+
+    #[test]
+    fn the_folders_a_reader_worked_in_come_back_once_each() {
+        let mut state = State::default();
+        state.sessions = vec![
+            session("a", Some("/home/liv/work")),
+            session("b", None),
+            session("c", Some("/home/liv/work")),
+            session("d", Some("/home/liv/books")),
+        ];
+        assert_eq!(
+            state.recent_workdirs(),
+            vec!["/home/liv/work".to_owned(), "/home/liv/books".to_owned()]
+        );
+    }
+}
 #[cfg(test)]
 mod knowledge_tests {
     use super::*;

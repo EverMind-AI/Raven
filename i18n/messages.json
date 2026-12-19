@@ -15474,6 +15474,7 @@
     "Choose the knowledge bases this conversation may search": "选择本次会话可以搜索的知识库",
     "Reading the bases...": "正在读取知识库...",
     "No knowledge bases yet": "尚未创建知识库",
-    "{n} documents": "{n} 个文档"
+    "{n} documents": "{n} 个文档",
+    "Folder": "工作目录"
   }
 }

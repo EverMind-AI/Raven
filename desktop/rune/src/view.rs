@@ -799,6 +799,62 @@ mod workdir_tests {
         assert_eq!(workdir_base("/"), "/");
     }
 }
+/// Where a new conversation runs: the default, or a folder the reader has
+/// worked in before.
+fn new_session_menu(state: &State) -> El {
+    let mut menu = col()
+        .key("new-session-menu")
+        .w_full()
+        .padding(7.0)
+        .gap(4.0)
+        .radius(7.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .child(label("Folder", 10.5, 600.0, MUTED));
+    let default = crate::i18n::localize("Default folder".into());
+    let default = default.as_str();
+    let default_help = crate::i18n::localize("Work in the default folder".into());
+    menu = menu.child(
+        row()
+            .key("new-session-default")
+            .role("button")
+            .label(default)
+            .focusable(true)
+            .w_full()
+            .gap(6.0)
+            .h(20.0)
+            .px(4.5)
+            .radius(5.0)
+            .hover_fill(color("#332b21"))
+            .child(glyph(&icons::FOLDER, 11.0, MUTED))
+            .child(label(default, 10.5, 600.0, MUTED))
+            .on_press(|s: &mut State| s.new_session_in(None))
+            .help(default_help),
+    );
+    for dir in state.recent_workdirs() {
+        let name = workdir_base(&dir).to_owned();
+        let path = dir.clone();
+        let taken = path.clone();
+        menu = menu.child(
+            row()
+                .key(format!("new-session-workdir-{name}"))
+                .role("button")
+                .label(name.as_str())
+                .focusable(true)
+                .w_full()
+                .gap(6.0)
+                .h(20.0)
+                .px(4.5)
+                .radius(5.0)
+                .hover_fill(color("#332b21"))
+                .child(glyph(&icons::FOLDER, 11.0, MUTED))
+                .child(label(name.as_str(), 10.5, 600.0, MUTED))
+                .on_press(move |s: &mut State| s.new_session_in(Some(taken.clone())))
+                .help(path),
+        );
+    }
+    menu
+}
 fn rail(state: &State) -> El {
     let (status, dot) = match state.connection {
         Connection::Connecting => ("Connecting to Raven", GOLD),
@@ -983,10 +1039,16 @@ fn rail(state: &State) -> El {
                 "New session",
                 true,
                 state.can_switch(),
-                |s| s.open(Action::New),
+                State::toggle_new_session_menu,
             )
             .w_full(),
-        )
+        );
+    // The engine takes a working directory when the conversation is created
+    // and never again, so the folder is chosen before the conversation is.
+    if state.new_session_menu_open {
+        rail = rail.child(new_session_menu(state));
+    }
+    rail = rail
         .child(header)
         .child(
             row()
