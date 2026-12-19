@@ -15470,6 +15470,10 @@
     "Retry what failed": "重试失败项",
     "Default folder": "默认目录",
     "Work in the default folder": "在默认目录中工作",
-    "Workspace: {label}": "工作区：{label}"
+    "Workspace: {label}": "工作区：{label}",
+    "Choose the knowledge bases this conversation may search": "选择本次会话可以搜索的知识库",
+    "Reading the bases...": "正在读取知识库...",
+    "No knowledge bases yet": "尚未创建知识库",
+    "{n} documents": "{n} 个文档"
   }
 }
