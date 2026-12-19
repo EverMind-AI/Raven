@@ -2422,6 +2422,9 @@ pub struct State {
     pub permission: String,
     pub permission_menu_open: bool,
     pub permission_busy: bool,
+    /// The context window the last turn filled, and the window it had.
+    pub context_used: u64,
+    pub context_max: u64,
     pub turn_started: Option<f64>,
     pub turn_verb_seed: u64,
     pub task_rows: Vec<TaskRow>,
@@ -2761,6 +2764,8 @@ impl Default for State {
             permission: DEFAULT_PERMISSION.to_owned(),
             permission_menu_open: false,
             permission_busy: false,
+            context_used: 0,
+            context_max: 0,
             turn_started: None,
             turn_verb_seed: 0,
             task_rows: Vec::new(),
@@ -5383,6 +5388,17 @@ impl State {
             .iter()
             .find(|tier| tier.id == self.permission)
             .unwrap_or(&PERMISSION_TIERS[1])
+    }
+
+    /// How full the context window is, as a share of the window the model
+    /// has. Zero until a turn has measured one: a ring drawn from a guessed
+    /// denominator reads as measured, and it is not.
+    pub fn context_pct(&self) -> u32 {
+        if self.context_max == 0 {
+            return 0;
+        }
+        let pct = (100.0 * self.context_used as f64 / self.context_max as f64).round();
+        pct.clamp(0.0, 100.0) as u32
     }
 
     /// Open or close the menu of tiers. The tier in force is already known:
@@ -8540,6 +8556,8 @@ impl State {
                 let changed = previous != Some(&session.id);
                 self.knowledge_pick = knowledge;
                 if changed {
+                    self.context_used = 0;
+                    self.context_max = 0;
                     self.trajectory_export_job = None;
                     self.trajectory_export_status = None;
                     self.trajectory_export_notice = None;
@@ -9331,7 +9349,12 @@ impl State {
             TurnEvent::Complete {
                 turn_id,
                 target: None,
+                usage,
             } if self.turn.as_ref().is_none_or(|active| active == &turn_id) => {
+                if let Some(usage) = usage {
+                    self.context_used = usage.context_used;
+                    self.context_max = usage.context_max;
+                }
                 self.finish_turn();
                 self.fold_turn();
                 self.drain_queue();
@@ -10981,6 +11004,7 @@ mod parity_tests {
         state.event(TurnEvent::Complete {
             turn_id: "turn-1".into(),
             target: None,
+            usage: None,
         });
         assert!(state.queued_for(Some("s1")).is_empty());
         let mut sent = None;
@@ -11923,6 +11947,67 @@ mod permission_tests {
         assert_eq!(state.permission, "full");
         assert_eq!(state.permission_tier().id, "full");
         assert!(!state.permission_busy);
+    }
+}
+#[cfg(test)]
+mod context_tests {
+    use super::*;
+    use crate::protocol::TurnUsage;
+
+    #[test]
+    fn a_window_nobody_measured_is_no_share() {
+        let mut state = State::default();
+        assert_eq!(state.context_pct(), 0);
+        state.context_used = 100;
+        assert_eq!(state.context_pct(), 0);
+    }
+
+    #[test]
+    fn the_share_of_the_window_is_what_the_turn_filled() {
+        let mut state = State::default();
+        state.context_used = 30_000;
+        state.context_max = 200_000;
+        assert_eq!(state.context_pct(), 15);
+    }
+
+    #[test]
+    fn a_window_that_is_more_than_full_reads_as_full() {
+        let mut state = State::default();
+        state.context_used = 400_000;
+        state.context_max = 200_000;
+        assert_eq!(state.context_pct(), 100);
+    }
+
+    #[test]
+    fn a_conversation_leaves_the_window_of_the_last_one_behind() {
+        let mut state = State::default();
+        state.selected = Some(Session::new("session-a".into(), "A"));
+        state.context_used = 156_000;
+        state.context_max = 200_000;
+        state.apply(
+            Update::Opened {
+                session: Session::new("session-b".into(), "B"),
+                messages: Vec::new(),
+                knowledge: Vec::new(),
+            },
+            &mut Tx::default(),
+        );
+        assert_eq!(state.context_pct(), 0);
+    }
+
+    #[test]
+    fn a_turn_that_measured_a_window_leaves_it_behind() {
+        let mut state = State::default();
+        state.event(TurnEvent::Complete {
+            turn_id: "turn-1".into(),
+            target: None,
+            usage: Some(TurnUsage {
+                context_used: 1_756,
+                context_max: 200_000,
+            }),
+        });
+        assert_eq!(state.context_used, 1_756);
+        assert_eq!(state.context_max, 200_000);
     }
 }
 #[cfg(test)]

@@ -39,6 +39,13 @@ const WASH: &str = "#332819";
 const GREEN: &str = "#8fc482";
 const ERROR: &str = "#f2ad9d";
 
+/// The ring the web client draws: a 20-unit box, a circle of 7.6 units in
+/// it, and a stroke of 3.4. The fill runs from the top, clockwise, for the
+/// share the window is filled.
+const RING_CENTER: f64 = 10.0;
+const RING_RADIUS: f64 = 7.6;
+const RING_STROKE: f64 = 3.4;
+
 static LIGHT: AtomicBool = AtomicBool::new(false);
 
 fn light_mode() -> bool {
@@ -3135,9 +3142,207 @@ fn permission_chip(state: &State) -> El {
         .press_fill(color("#332b21"))
         .press_scale(0.97)
         .child(glyph(perm_icon(tier.id), 15.0, ink))
-        .child(label(name.as_str(), 13.0, 600.0, ink))
+        .child(label(name.as_str(), 13.0, 600.0, ink).truncate())
         .help(crate::i18n::tr(tier.sub))
         .on_press(State::toggle_permission_menu)
+}
+
+/// The chip that names the model. The name is cut when the bar is tight: a
+/// name that runs over its neighbours is worth less than a shorter one, and
+/// the model can be read in full from the picker.
+fn model_chip(state: &State) -> El {
+    let title = model_chip_label(state);
+    let open = state.model_picker_open;
+    let (bg, hover, ink) = if open {
+        (GOLD, "#ffcc68", BASE)
+    } else {
+        (PANEL, "#332b21", TEXT)
+    };
+    row()
+        .key("model-chip")
+        .role("button")
+        .label(title.as_str())
+        .focusable(true)
+        .h(36.0)
+        .px(13.0)
+        .center()
+        .radius(7.0)
+        .fill(color(bg))
+        .hover_fill(color(hover))
+        .press_fill(color(if open { "#d9a43a" } else { "#332b21" }))
+        .press_scale(0.97)
+        .shrink()
+        .child(label(title.as_str(), 13.0, 600.0, ink).truncate())
+        .help(crate::i18n::localize(
+            "Choose model, mode and reasoning effort".into(),
+        ))
+        .on_press(State::toggle_model_picker)
+}
+
+/// The colour the ring and its number take: quiet while the window has
+/// room, gold while it is filling, clay when it is nearly out.
+fn context_ink(pct: u32) -> &'static str {
+    if pct >= 90 {
+        ERROR
+    } else if pct >= 70 {
+        GOLD
+    } else {
+        MUTED
+    }
+}
+
+/// Three decimals is a thousandth of a unit on a 20-unit ring: finer than the
+/// ring can show, and coarse enough to read.
+fn round3(v: f64) -> f64 {
+    (v * 1000.0).round() / 1000.0
+}
+
+/// The point the fill stops at: the top of the circle, turned clockwise for
+/// the share the window is filled.
+fn ring_end(pct: u32) -> (f64, f64) {
+    let angle = (-90.0 + 360.0 * (pct as f64 / 100.0)).to_radians();
+    let x = RING_CENTER + RING_RADIUS * angle.cos();
+    let y = RING_CENTER + RING_RADIUS * angle.sin();
+    (round3(x), round3(y))
+}
+
+/// The ring's markup: the track, and the fill over it from the top, for
+/// the share the window is filled.
+///
+/// The fill is an arc of its own rather than a dashed circle: a rune icon is
+/// one colour, so the track is that colour dimmed, and a dash would have to
+/// place its gap against the circle's own start point, which is the
+/// renderer's business and not ours.
+fn context_ring_body(pct: u32) -> String {
+    let mut body = format!(
+        concat!(
+            "<svg viewBox=\"0 0 20 20\" fill=\"none\">",
+            "<circle cx=\"{cx}\" cy=\"{cx}\" r=\"{r}\" stroke=\"currentColor\" ",
+            "stroke-width=\"{w}\" opacity=\"0.25\"/>",
+        ),
+        cx = RING_CENTER,
+        r = RING_RADIUS,
+        w = RING_STROKE,
+    );
+    if pct >= 100 {
+        body.push_str(&format!(
+            concat!(
+                "<circle cx=\"{cx}\" cy=\"{cx}\" r=\"{r}\" stroke=\"currentColor\" ",
+                "stroke-width=\"{w}\"/>",
+            ),
+            cx = RING_CENTER,
+            r = RING_RADIUS,
+            w = RING_STROKE,
+        ));
+    } else if pct > 0 {
+        let (x, y) = ring_end(pct);
+        body.push_str(&format!(
+            concat!(
+                "<path d=\"M {cx} {sy} A {r} {r} 0 {large} 1 {x} {y}\" ",
+                "stroke=\"currentColor\" stroke-width=\"{w}\"/>",
+            ),
+            cx = RING_CENTER,
+            sy = round3(RING_CENTER - RING_RADIUS),
+            r = RING_RADIUS,
+            large = u8::from(pct > 50),
+            x = x,
+            y = y,
+            w = RING_STROKE,
+        ));
+    }
+    body.push_str("</svg>");
+    body
+}
+
+/// The ring, drawn once a window is known: one drawn from a guessed
+/// denominator would look measured, and it is not.
+fn context_ring(state: &State) -> Option<El> {
+    if state.context_max == 0 {
+        return None;
+    }
+    let pct = state.context_pct();
+    let body = context_ring_body(pct);
+    let icon = rune::Icon::from_restricted_svg(format!("context-{pct}"), &body).ok()?;
+    Some(rune::icon(icon, 14.0).color(color(context_ink(pct))))
+}
+
+/// A count of tokens, said the way the web client says one: 175.6k, 4.2k, 940.
+fn fmt_tokens(n: u64) -> String {
+    if n < 1000 {
+        return n.to_string();
+    }
+    let thousands = n as f64 / 1000.0;
+    if n >= 10000 {
+        format!("{}k", thousands.round() as i64)
+    } else {
+        format!("{:.1}k", thousands)
+    }
+}
+
+/// The window's fill, said twice: the ring draws it and the number beside
+/// the ring says it, because a ring alone reads as a loading spinner. The
+/// sentence the hover pill and the accessible name share is one string, so a
+/// mouse and a screen reader are told the same thing.
+fn context_chip(state: &State) -> Option<El> {
+    let ring = context_ring(state)?;
+    let pct = state.context_pct();
+    let used = fmt_tokens(state.context_used);
+    let max = fmt_tokens(state.context_max);
+    let tip = crate::i18n::fill(
+        "Context {used}/{max} {pct}%",
+        &[("used", &used), ("max", &max), ("pct", &pct.to_string())],
+    );
+    Some(
+        row()
+            .key("context-chip")
+            .label(tip.as_str())
+            .gap(5.0)
+            .center_y()
+            .child(ring)
+            .child(label(&format!("{pct}%"), 11.5, 600.0, context_ink(pct)))
+            .help(tip),
+    )
+}
+
+#[cfg(test)]
+mod ring_tests {
+    use super::{context_ink, context_ring_body, ring_end};
+
+    #[test]
+    fn the_fill_runs_from_the_top_of_the_ring() {
+        let body = context_ring_body(78);
+        assert!(body.contains(r#"d="M 10 2.4 A"#), "{body}");
+        assert!(body.contains("A 7.6 7.6 0 1 1"), "{body}");
+    }
+
+    #[test]
+    fn a_window_nobody_filled_has_no_arc() {
+        let body = context_ring_body(0);
+        assert!(!body.contains("<path"), "{body}");
+    }
+
+    #[test]
+    fn a_full_window_is_a_whole_ring() {
+        let body = context_ring_body(100);
+        assert!(!body.contains("<path"), "{body}");
+        assert_eq!(body.matches("<circle").count(), 2, "{body}");
+    }
+
+    #[test]
+    fn the_arc_stops_where_the_window_is_full() {
+        assert_eq!(ring_end(0), (10.0, 2.4));
+        assert_eq!(ring_end(25), (17.6, 10.0));
+        assert_eq!(ring_end(50), (10.0, 17.6));
+        assert_eq!(ring_end(75), (2.4, 10.0));
+    }
+
+    #[test]
+    fn the_ring_says_when_the_window_needs_thinking_about() {
+        assert_eq!(context_ink(69), super::MUTED);
+        assert_eq!(context_ink(70), super::GOLD);
+        assert_eq!(context_ink(89), super::GOLD);
+        assert_eq!(context_ink(90), super::ERROR);
+    }
 }
 
 /// The mark that names a tier: the shape on the chip is the shape the open
@@ -3568,20 +3773,14 @@ fn composer(state: &State) -> El {
                             label(state.knowledge_pick.len().to_string(), 11.5, 600.0, GOLD)
                         })
                         .child(permission_chip(state))
-                        .child(
-                            button(
-                                "model-chip",
-                                &model_chip_label(state),
-                                state.model_picker_open,
-                                true,
-                                State::toggle_model_picker,
-                            )
-                            .help(crate::i18n::localize(
-                                "Choose model, mode and reasoning effort".into(),
-                            )),
-                        )
-                        .child(label(note, 12.0, 500.0, MUTED).shrink().truncate()),
+                        .child(model_chip(state))
+                        .child(label(note, 12.0, 500.0, MUTED).shrink_by(4.0).truncate()),
                 )
+                .child(if let Some(chip) = context_chip(state) {
+                    chip
+                } else {
+                    el().size(0.0, 0.0)
+                })
                 .child(primary),
         );
     footer.child(panel)
