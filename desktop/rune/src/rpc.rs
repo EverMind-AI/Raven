@@ -5,7 +5,8 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use crate::app::{
-    Action, AskKind, TemplateEntry, Update, role_everos_section, role_name, role_stated_tags,
+    Action, AskKind, Outcome, TemplateEntry, Update, role_everos_section, role_name,
+    role_stated_tags,
 };
 use crate::protocol::{
     AgentPluginList, ApprovalList, ApprovalResult, AskResult, BrowserFrameReply, BrowserReadReply,
@@ -185,8 +186,19 @@ fn decode_binary_browser_frame(bytes: &[u8]) -> Option<BrowserFramePacket> {
     })
 }
 
-fn channel_outcome(reply: &ChannelsConfigure) -> String {
-    let base = match reply.outcome.as_deref() {
+/// What the gateway said about a channel, and whether the reader has to act
+/// on it. Switching a channel off is done the moment the config says so, and
+/// an answer nobody gave is the next-launch case rather than a refusal;
+/// anything else that did not start is a reason the reader has to see where
+/// they are.
+fn channel_outcome(reply: &ChannelsConfigure, enabling: bool) -> Outcome {
+    let outcome = reply.outcome.as_deref();
+    let refused = enabling
+        && !matches!(
+            outcome,
+            None | Some("started") | Some("already") | Some("unreachable")
+        );
+    let base = match outcome {
         Some("started") => "Channel started.".into(),
         Some("already") => "Channel was already running.".into(),
         Some("stopped") => "Channel stopped.".into(),
@@ -204,9 +216,14 @@ fn channel_outcome(reply: &ChannelsConfigure) -> String {
         None if reply.applied => "Saved.".into(),
         None => "The gateway did not apply the change.".into(),
     };
-    match reply.detail.as_deref() {
+    let text = match reply.detail.as_deref() {
         Some(detail) if !detail.is_empty() => format!("{base} {detail}"),
         _ => base,
+    };
+    if refused {
+        Outcome::Refused(text)
+    } else {
+        Outcome::Done(text)
     }
 }
 
@@ -984,28 +1001,28 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     .rpc
                     .call("cron.set_enabled", json!({"id": id, "enabled": enabled}))
                     .await?;
-                (self.notify)(Update::CronStatus(if reply.enabled {
+                (self.notify)(Update::CronStatus(Outcome::Done(if reply.enabled {
                     "Job enabled.".into()
                 } else {
                     "Job disabled.".into()
-                }));
+                })));
                 self.load_cron().await?;
             }
             Action::RunCron { id } => {
                 let reply: CronRun = self.rpc.call("cron.run_now", json!({"id": id})).await?;
                 (self.notify)(Update::CronStatus(if reply.ok {
-                    "Job started.".into()
+                    Outcome::Done("Job started.".into())
                 } else {
-                    "The gateway refused to run this job.".into()
+                    Outcome::Refused("The gateway refused to run this job.".into())
                 }));
                 self.load_cron().await?;
             }
             Action::DeleteCron { id } => {
                 let reply: CronDeleted = self.rpc.call("cron.delete", json!({"id": id})).await?;
                 (self.notify)(Update::CronStatus(if reply.deleted {
-                    "Job deleted.".into()
+                    Outcome::Done("Job deleted.".into())
                 } else {
-                    "The job was already gone.".into()
+                    Outcome::Refused("The job was already gone.".into())
                 }));
                 self.load_cron().await?;
             }
@@ -1511,7 +1528,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                         json!({"name": name, "fields": {}, "enabled": enabled}),
                     )
                     .await?;
-                (self.notify)(Update::ChannelStatus(channel_outcome(&reply)));
+                (self.notify)(Update::ChannelStatus(channel_outcome(&reply, enabled)));
                 self.load_channels().await?;
             }
             Action::SaveChannel { name, fields } => {
@@ -1526,7 +1543,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                         json!({"name": name, "fields": fields, "enabled": true}),
                     )
                     .await?;
-                (self.notify)(Update::ChannelSaved(channel_outcome(&reply)));
+                (self.notify)(Update::ChannelSaved(channel_outcome(&reply, true)));
                 self.load_channels().await?;
             }
             Action::LoadImport => self.load_import().await?,
