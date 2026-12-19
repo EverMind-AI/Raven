@@ -15492,7 +15492,18 @@
     "The channel configuration is invalid.": "这个渠道的配置无效。",
     "The gateway does not know this channel.": "网关不认识这个渠道。",
     "No channel manager is running in the gateway.": "网关里没有运行渠道管理器。",
-    "The gateway did not answer; the change applies on its next launch.": "网关没有应答；这个改动在它下次启动时生效。"
+    "The gateway did not answer; the change applies on its next launch.": "网关没有应答；这个改动在它下次启动时生效。",
+    "Approve each step": "逐项审批",
+    "Reads run on their own, and everything else asks you first.": "只读操作直接执行，其余步骤会先问你",
+    "Smart mode": "智能模式",
+    "Routine actions run on their own, and risky ones ask you first.": "常规操作直接执行，有风险的操作会先问你",
+    "Full access": "完全访问",
+    "Never asks and can run dangerous operations. Deny rules still apply.": "全程不询问，可能执行危险操作。禁止规则仍然生效",
+    "Permission": "权限",
+    "Takes effect from the next tool call.": "下一个工具调用起生效。",
+    "Permission: {mode}": "权限：{mode}",
+    "Could not save the permission mode; the engine keeps the previous one.": "权限模式没有保存成功，引擎仍是原来的模式。",
+    "Open a conversation before changing its permission mode.": "先打开一个会话，再修改它的权限模式。"
 
   }
 }

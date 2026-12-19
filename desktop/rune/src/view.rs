@@ -11,11 +11,11 @@ use rune_kit::{Kit, Markdown};
 
 use crate::app::{
     ASK_CLIP_LINES, Action, Connection, DATE_GAP_MINUTES, DeskChange, DeskPane, DeskPaneKind,
-    Entry, ImportRowKind, Role, RoleValue, SettingsTab, SkillsTab, State, SubagentOrb, Theme,
-    ask_is_clipped, chat_context_pin, chat_effort, chat_iter_cap, role_clearable,
-    role_everos_missing, role_everos_section, role_follows_chat, role_kind, role_locked,
-    role_media_kind, role_name, role_offered_models, role_optional, role_provider_name,
-    role_providers, role_use, role_value, role_visible, split_attachments,
+    Entry, ImportRowKind, PERMISSION_TIERS, Role, RoleValue, SettingsTab, SkillsTab, State,
+    SubagentOrb, Theme, ask_is_clipped, chat_context_pin, chat_effort, chat_iter_cap,
+    role_clearable, role_everos_missing, role_everos_section, role_follows_chat, role_kind,
+    role_locked, role_media_kind, role_name, role_offered_models, role_optional,
+    role_provider_name, role_providers, role_use, role_value, role_visible, split_attachments,
 };
 use crate::clock::Moment;
 use crate::icons;
@@ -3050,6 +3050,105 @@ fn knowledge_menu(state: &State) -> El {
     }
     panel
 }
+
+/// The tier a conversation runs in, and the menu of tiers the chip opens: the
+/// three, from the strictest to the one with no brakes, each with the
+/// sentence that explains it and a tick on the one in force.
+fn permission_menu(state: &State) -> El {
+    let mut panel = col()
+        .key("permission-menu")
+        .w_full()
+        .padding(10.0)
+        .gap(6.0)
+        .radius(9.0)
+        .fill(color(BASE))
+        .border_sides([1.0; 4], color(RULE))
+        .child(label(crate::i18n::tr("Permission"), 12.5, 600.0, MUTED));
+    for tier in PERMISSION_TIERS.iter() {
+        let id = tier.id.to_owned();
+        let picked = state.permission == tier.id;
+        let name = crate::i18n::tr(tier.name);
+        let sub = crate::i18n::tr(tier.sub);
+        let ink = if tier.risk { ERROR } else { TEXT };
+        panel = panel.child(
+            row()
+                .key(format!("permission-tier-{id}"))
+                .role("menuitemradio")
+                .checked(picked)
+                .label(name.as_str())
+                .described_by(format!("permission-sub-{id}"))
+                .focusable(true)
+                .w_full()
+                .gap(9.0)
+                .px(6.0)
+                .py(4.0)
+                .radius(5.0)
+                .hover_fill(color(WASH))
+                .child(glyph(perm_icon(tier.id), 13.0, ink))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(label(name.as_str(), 12.5, 600.0, TEXT))
+                        .child(
+                            label(sub.as_str(), 11.0, 450.0, MUTED)
+                                .key(format!("permission-sub-{id}"))
+                                .wrap_anywhere(),
+                        ),
+                )
+                .child(if picked {
+                    glyph(&icons::TICK, 13.0, GOLD)
+                } else {
+                    el().size(13.0, 13.0)
+                })
+                .on_press(move |s: &mut State| s.choose_permission(&id)),
+        );
+    }
+    panel.child(label(
+        crate::i18n::tr("Takes effect from the next tool call."),
+        11.0,
+        450.0,
+        MUTED,
+    ))
+}
+
+/// The chip that says which tier a conversation runs in. The name is on the
+/// chip, and the accessible name says what the name is about.
+fn permission_chip(state: &State) -> El {
+    let tier = state.permission_tier();
+    let name = crate::i18n::tr(tier.name);
+    let aria = crate::i18n::fill("Permission: {mode}", &[("mode", &name)]);
+    let ink = if tier.risk { ERROR } else { TEXT };
+    row()
+        .key("permission-chip")
+        .role("button")
+        .label(aria.as_str())
+        .focusable(true)
+        .h(36.0)
+        .px(13.0)
+        .gap(7.0)
+        .center()
+        .radius(7.0)
+        .fill(color(PANEL))
+        .hover_fill(color("#332b21"))
+        .press_fill(color("#332b21"))
+        .press_scale(0.97)
+        .child(glyph(perm_icon(tier.id), 15.0, ink))
+        .child(label(name.as_str(), 13.0, 600.0, ink))
+        .help(crate::i18n::tr(tier.sub))
+        .on_press(State::toggle_permission_menu)
+}
+
+/// The mark that names a tier: the shape on the chip is the shape the open
+/// list shows for the tier it names.
+fn perm_icon(id: &str) -> &'static rune::Icon {
+    match id {
+        "ask" => &icons::PERM_ASK,
+        "full" => &icons::PERM_FULL,
+        _ => &icons::PERM_SMART,
+    }
+}
 fn composer(state: &State) -> El {
     let mut footer = col()
         .key("composer-area")
@@ -3273,6 +3372,9 @@ fn composer(state: &State) -> El {
     if state.knowledge_menu_open {
         panel = panel.child(knowledge_menu(state));
     }
+    if state.permission_menu_open {
+        panel = panel.child(permission_menu(state));
+    }
     if state.templates_open {
         panel = panel.child(templates_panel(state));
     }
@@ -3465,6 +3567,7 @@ fn composer(state: &State) -> El {
                         } else {
                             label(state.knowledge_pick.len().to_string(), 11.5, 600.0, GOLD)
                         })
+                        .child(permission_chip(state))
                         .child(
                             button(
                                 "model-chip",
