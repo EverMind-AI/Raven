@@ -62,7 +62,7 @@ const TOP_LEVEL_TREES = [
 // scoped as one confined to ui-web/, and `*` says less than the truth about it.
 const ROOT_SURFACES = ["installer"];
 
-const PRODUCTS = ["raven-code", "raven-design", "raven-oncall", "raven-ppt", "raven-research"];
+const PRODUCTS = ["raven-code", "raven-design", "raven-kimi", "raven-oncall", "raven-ppt", "raven-research"];
 
 // The plugin distributions beside the host wheel: each is its own package
 // with its own version, so a change confined to one scopes by its wheel name.

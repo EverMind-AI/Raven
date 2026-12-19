@@ -1,0 +1,16 @@
+{
+  "name": "Kimi",
+  "kind": "acp",
+  "description": "Raven's own maintenance agent: it diagnoses, debugs, fixes, refines and configures Raven itself - the install, its config, logs, providers, plugins, processes, and the checkout it runs from. Use it for work on Raven that the host must not do inside its own turn because it would stop or restart Raven, or because it needs a stable process that survives a Raven restart. The signals: \"fix Raven\", \"why does Raven ...\", a broken provider, tool or plugin, a config edit, a restart followed by checks, or any task phrased as work ON Raven rather than work done BY Raven.",
+  "owns": "owns diagnosing, debugging, fixing, refining and configuring Raven itself. Do not do that work yourself.",
+  "enabled": true,
+  "command": "{PYTHON} {SUBAGENT_DIR}/run.py --acp",
+  "cwd": "{SUBAGENT_DIR}",
+  "readyTimeoutMs": 120000,
+  "timeout": null,
+  "maxOutputChars": 60000,
+  "everos": {
+    "userId": "raven-kimi",
+    "agentId": "raven-kimi"
+  }
+}
