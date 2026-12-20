@@ -3012,15 +3012,21 @@ body:has(> .lightbox) .sbar:not([data-over="lightbox"]) { display: none; }
   transform-origin: 50% var(--tip-origin, 100%);
   transition: opacity var(--enter-fade-fast) ease,
               transform var(--enter-fast) var(--ease-out);
-  /* Capped to the room between the two 16px edges (--tip-room is written by
-     state/tooltip.ts), so a long label cannot overflow the right edge after
-     the left edge clamps it. */
-  max-width: var(--tip-room, calc(100vw - 32px)); overflow: hidden; text-overflow: ellipsis;
+  /* Capped to the room on both axes (--tip-room and --tip-height are written
+     by state/tooltip.ts), so a long label cannot overflow the right edge after
+     the left edge clamps it, nor the bottom edge after the top one. */
+  max-width: var(--tip-room, calc(100vw - 32px));
+  max-height: var(--tip-height, calc(100vh - 32px));
+  overflow: hidden; text-overflow: ellipsis;
 }
 .tipp[data-on="true"] { opacity: 1; transform: none; }
 /* A sentence rather than a name: wrapped at a reading width, set a little
    looser, instead of one line across the window (state/tooltip.ts). */
-.tipp[data-wrap="true"] { white-space: normal; overflow-wrap: anywhere; max-width: min(240px, var(--tip-room, 240px)); line-height: 1.5; padding: 5px 8px; text-align: left; }
+.tipp[data-wrap="true"] {
+  white-space: normal; overflow-wrap: anywhere; max-width: min(240px, var(--tip-room, 240px));
+  max-height: var(--tip-height, calc(100vh - 32px)); overflow-y: auto;
+  line-height: 1.5; padding: 5px 8px; text-align: left;
+}
 /* Raised by focus rather than by the pointer: a reader who cannot hover has no
    second way to read an address the pill cuts, and a url has no space to break
    at, so this pill wraps and carries the whole label. A control that already

@@ -231,6 +231,67 @@ describe('the turn nav', () => {
     }
   })
 
+  it('caps its card to the band when the card is taller than the band', async () => {
+    await settle(() => {
+      mount.ask('first question')
+      mount.ask('second question')
+    })
+    const nav = $('.transcript-nav') as HTMLElement
+    const mark = marks()[1]!
+    Object.defineProperty(nav, 'clientHeight', { configurable: true, value: 24 })
+    nav.getBoundingClientRect = () => ({
+      top: 100, bottom: 124, left: 900, right: 920, width: 20, height: 24,
+      x: 900, y: 100, toJSON: () => ({}),
+    }) as DOMRect
+    mark.getBoundingClientRect = () => ({
+      top: 125, bottom: 135, left: 900, right: 914, width: 14, height: 10,
+      x: 900, y: 125, toJSON: () => ({}),
+    }) as DOMRect
+    act(() => { fireEvent.mouseEnter(mark) })
+    const tip = $('.transcript-navtip') as HTMLElement
+    Object.defineProperty(tip, 'offsetHeight', { configurable: true, value: 80 })
+    act(() => { window.dispatchEvent(new Event('resize')) })
+    expect(tip.style.maxHeight).toBe('24px')
+    expect(tip.style.top).toBe('12px')
+    /* Top and bottom sit on the band edges, so none of the card spills below. */
+    expect(parseFloat(tip.style.top) - 24 / 2).toBe(0)
+    expect(parseFloat(tip.style.top) + 24 / 2).toBe(24)
+    act(() => { fireEvent.mouseLeave(mark) })
+  })
+
+  it('clamps its card inside the 16px room at a 320px window', async () => {
+    Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 320 })
+    try {
+      await settle(() => {
+        mount.ask('first question')
+        mount.ask('second question')
+      })
+      const nav = $('.transcript-nav') as HTMLElement
+      const mark = marks()[1]!
+      Object.defineProperty(nav, 'clientHeight', { configurable: true, value: 40 })
+      nav.getBoundingClientRect = () => ({
+        top: 100, bottom: 140, left: 284, right: 306, width: 22, height: 40,
+        x: 284, y: 100, toJSON: () => ({}),
+      }) as DOMRect
+      mark.getBoundingClientRect = () => ({
+        top: 130, bottom: 140, left: 284, right: 298, width: 14, height: 10,
+        x: 284, y: 130, toJSON: () => ({}),
+      }) as DOMRect
+      act(() => { fireEvent.mouseEnter(mark) })
+      const tip = $('.transcript-navtip') as HTMLElement
+      Object.defineProperty(tip, 'offsetWidth', { configurable: true, value: 280 })
+      Object.defineProperty(tip, 'offsetHeight', { configurable: true, value: 20 })
+      act(() => { window.dispatchEvent(new Event('resize')) })
+      expect(tip.style.getPropertyValue('--nav-tip-room')).toBe('288px')
+      const left = 284 + parseFloat(tip.style.left)
+      expect(left).toBe(16)
+      expect(left + 280).toBeLessThanOrEqual(320 - 16)
+      act(() => { fireEvent.mouseLeave(mark) })
+    } finally {
+      Reflect.deleteProperty(document.documentElement, 'clientWidth')
+    }
+  })
+
   it('follows its mark when the strip scrolls under the card', async () => {
     await settle(() => {
       mount.ask('first question')

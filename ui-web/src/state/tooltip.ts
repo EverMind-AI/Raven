@@ -129,9 +129,13 @@ function place(): void {
      whole label (page.css `.tipp[data-focus]`). A pointer on the same control
      keeps the one-line pill. */
   pill.dataset.focus = el === focused && pointed !== el ? 'true' : 'false'
-  /* Capped to the room before measuring: a label wider than the room would be
-     clamped at the left edge and overflow the right one. */
-  pill.style.setProperty('--tip-room', `${Math.max(0, room.right - room.left)}px`)
+  /* Capped to the room on both axes before measuring: a label wider than the
+     room would be clamped at the left edge and overflow the right one, and one
+     taller than the room would overflow the bottom after the top clamp. */
+  const roomWidth = Math.max(0, room.right - room.left)
+  const roomHeight = Math.max(0, room.bottom - room.top)
+  pill.style.setProperty('--tip-room', `${roomWidth}px`)
+  pill.style.setProperty('--tip-height', `${roomHeight}px`)
   /* The pill still wears its entrance -- `scale(.97)` and a few pixels toward
      the control -- until `data-on` flips below, so a rect sampled now is the
      first frame rather than the box that settles, which lands a label a few
@@ -141,15 +145,16 @@ function place(): void {
   pill.style.setProperty('transition', 'none')
   pill.style.setProperty('transform', 'none')
   const tr = pill.getBoundingClientRect()
+  const height = Math.min(tr.height, roomHeight)
   const below = el.classList.contains('tipdn')
   /* Prefer the side the control asks for (above, or below for `.tipdn`), flip
      to the other when that side has no room in the room, and otherwise clamp
      inside it. */
-  const preferred = below ? r.bottom + 5 : r.top - tr.height - 5
-  const other = below ? r.top - tr.height - 5 : r.bottom + 5
-  const fits = (t: number): boolean => t >= room.top && t + tr.height <= room.bottom
+  const preferred = below ? r.bottom + 5 : r.top - height - 5
+  const other = below ? r.top - height - 5 : r.bottom + 5
+  const fits = (t: number): boolean => t >= room.top && t + height <= room.bottom
   let top = fits(preferred) ? preferred : fits(other) ? other : preferred
-  top = Math.max(room.top, Math.min(top, Math.max(room.top, room.bottom - tr.height)))
+  top = Math.max(room.top, Math.min(top, Math.max(room.top, room.bottom - height)))
   /* The pill comes from the side of the control it sits on, so the entrance
      has to know which side that ended up being -- the flip above can put a
      label under a control that asked for it over. A pill above its control

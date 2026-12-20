@@ -21,6 +21,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExter
 import { t } from '../../i18n/t'
 import { ago } from '../../lib/ago'
 import { HEADER_LEAD, headerBand } from '../../lib/dom'
+import { overlayRoom } from '../../state/room'
 import { endIndex, startIndex } from './laneWindow'
 import { reveal, shownLane } from './mount'
 import * as store from './store'
@@ -168,20 +169,29 @@ export function TurnNav(): JSX.Element | null {
   }, [reading])
 
   /* The card is centred on the mark it describes; near either end of the band
-     that would put half of it outside the nav, so it is clamped inside it. It
-     is placed again when the window resizes, the strip scrolls, or the band,
-     mark or card changes size, so a moving composer cannot leave it outside. */
+     that would put half of it outside the nav, so it is clamped inside it, and
+     capped to the band's height and the room's width so a long ask or a short
+     window cannot carry it out of either. It is placed again when the window
+     resizes, the strip scrolls, or the band, mark or card changes size, so a
+     moving composer cannot leave it outside. */
   useLayoutEffect(() => {
     if (!tip) return
     const place = (): void => {
       const el = tipRef.current
       const nav = navRef.current
       if (!el || !nav || !tip.mark.isConnected) return
-      const h = el.offsetHeight
-      const band = nav.clientHeight
+      const band = Math.max(0, nav.clientHeight)
+      const room = overlayRoom(nav)
+      el.style.setProperty('--nav-tip-room', `${Math.max(0, room.right - room.left)}px`)
+      el.style.maxHeight = `${band}px`
+      const w = el.offsetWidth
+      const h = Math.min(el.offsetHeight, band)
+      const navBox = nav.getBoundingClientRect()
       const r = tip.mark.getBoundingClientRect()
-      const centre = r.top + r.height / 2 - nav.getBoundingClientRect().top
-      el.style.top = `${Math.max(h / 2, Math.min(centre, band - h / 2))}px`
+      const centre = r.top + r.height / 2 - navBox.top
+      el.style.top = `${Math.max(h / 2, Math.min(centre, Math.max(h / 2, band - h / 2)))}px`
+      const left = Math.max(room.left, Math.min(navBox.left - 6 - w, Math.max(room.left, room.right - w)))
+      el.style.left = `${left - navBox.left}px`
     }
     place()
     const list = listRef.current

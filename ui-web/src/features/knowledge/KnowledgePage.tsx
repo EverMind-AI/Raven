@@ -996,8 +996,9 @@ function ChunkRow({ chunk, doc, full, picked, aimed }: {
         : t('gui.knowledge.chunk_pages', { a: chunk.page_number, b: chunk.page_end })
 
   /* A piece written before chunk ids existed has nothing to address it, so
-     every control that names one is off. It is still read, and the title says
-     why it cannot be touched rather than leaving a dead checkbox. */
+     every control that names one is off. It is still read, and the tooltip
+     and description say why it cannot be touched rather than leaving a dead
+     checkbox. */
   const addressable = !!chunk.chunk_id
 
   const marks = [chunk.enabled ? '' : 'knowledge-off', aimed ? 'knowledge-cur' : ''].filter(Boolean).join(' ')
