@@ -253,7 +253,9 @@ class ToolResultPruner:
         Counted in exchanges rather than in messages: one assistant turn can
         answer with four parallel calls, and protecting "the last three
         messages" there would leave most of that turn's output prunable while
-        the model is still reading it.
+        the model is still reading it. A tool result that pairs with no call
+        counts as an exchange of its own, so it still takes a slot in the kept
+        tail.
         """
         return recent_tool_exchange_floor(messages, self.cfg.keep_recent_pairs)
 

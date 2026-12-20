@@ -88,11 +88,56 @@ SHRINK_KEEP_RECENT_TOOL_EXCHANGES = 3
 # in the window.
 ELIDED_TOOL_OUTPUT = "[earlier tool output elided to fit the context window]"
 
-# Image-bearing messages kept intact when emergency-shrinking. Tighter than
-# the tool-result count because one image can cost 1568 tokens: the picture
-# the model is currently reasoning about is worth keeping, older ones are the
+# Image-bearing messages kept intact when shrinking. Emergency shrinking uses
+# this count directly; proactive shrinking keeps at least this many and raises
+# it to cover the pictures in its protected tool exchanges. Tighter than the
+# tool-result count because one image can cost 1568 tokens: the picture the
+# model is currently reasoning about is worth keeping, older ones are the
 # cheapest thing to give up.
 SHRINK_KEEP_RECENT_IMAGES = 1
+
+
+def _shrink_passes(
+    messages: list[dict],
+    *,
+    keep_images: int,
+    elide_tool_idxs: list[int],
+) -> tuple[list[dict], int]:
+    """Withdraw pictures past ``keep_images`` and elide ``elide_tool_idxs``.
+
+    Shared by ``emergency_shrink`` and ``proactive_shrink``, which differ only
+    in which tool rows they give up and how many image-bearing messages stay.
+    When neither pass frees anything, withdraws pictures from older messages,
+    the current question's included, as a last resort.
+    """
+    out = list(messages)
+    changed, _ = window_images(out, keep_images, reason="context")
+    shrunk = out if changed else messages
+
+    placeholder = ELIDED_TOOL_OUTPUT
+    if elide_tool_idxs:
+        elide = set(elide_tool_idxs)
+        rebuilt = []
+        for i, m in enumerate(shrunk):
+            if i in elide and m.get("content") and m.get("content") != placeholder:
+                clean = dict(m)
+                clean["content"] = placeholder
+                clean[STAND_IN_KEY] = True
+                rebuilt.append(clean)
+                changed += 1
+            else:
+                rebuilt.append(m)
+        shrunk = rebuilt
+    if changed:
+        return shrunk, changed
+    # Nothing a result picture or a tool body could give back. The pictures
+    # from earlier turns go last: a turn that is nothing but pasted screenshots
+    # overflows on them alone, and this path could reach them before the
+    # standing window narrowed the first pass to results. The current question's
+    # picture is not a candidate until this pass, which has nothing else to give.
+    out = list(shrunk)
+    last_resort, _ = window_images(out, keep_images, reason="context", last_resort=True)
+    return (out, last_resort) if last_resort else (shrunk, 0)
 
 
 def emergency_shrink(messages: list[dict]) -> tuple[list[dict], int]:
@@ -110,9 +155,6 @@ def emergency_shrink(messages: list[dict]) -> tuple[list[dict], int]:
     earlier turns. That last pass can take the current question's picture too,
     keeping only the newest ``SHRINK_KEEP_RECENT_IMAGES``.
     """
-    messages, elided = elide_older_images(messages)
-
-    placeholder = ELIDED_TOOL_OUTPUT
     # A pinned result is held whatever its age: the history strategy kept it
     # because a missing copy is silently wrong, and an elided one is missing.
     # So is a pruned body's record -- one short line carrying a ref: eliding it
@@ -124,29 +166,8 @@ def emergency_shrink(messages: list[dict]) -> tuple[list[dict], int]:
         for i, m in enumerate(messages)
         if m.get("role") == "tool" and not m.get(HISTORY_PINNED_KEY) and not _carries_ref(m.get("content"))
     ]
-    shrunk = messages
-    if len(tool_idxs) > SHRINK_KEEP_RECENT_TOOL_RESULTS:
-        elide = set(tool_idxs[:-SHRINK_KEEP_RECENT_TOOL_RESULTS])
-        shrunk = []
-        for i, m in enumerate(messages):
-            if i in elide and m.get("content") and m.get("content") != placeholder:
-                clean = dict(m)
-                clean["content"] = placeholder
-                clean[STAND_IN_KEY] = True
-                shrunk.append(clean)
-                elided += 1
-            else:
-                shrunk.append(m)
-    if elided:
-        return shrunk, elided
-    # Nothing a result picture or a tool body could give back. The pictures
-    # from earlier turns go last: a turn that is nothing but pasted screenshots
-    # overflows on them alone, and this path could reach them before the
-    # standing window narrowed the first pass to results. The current question's
-    # picture is not a candidate until this pass, which has nothing else to give.
-    out = list(shrunk)
-    changed, _ = window_images(out, SHRINK_KEEP_RECENT_IMAGES, reason="context", last_resort=True)
-    return (out, changed) if changed else (shrunk, 0)
+    elide = tool_idxs[:-SHRINK_KEEP_RECENT_TOOL_RESULTS] if len(tool_idxs) > SHRINK_KEEP_RECENT_TOOL_RESULTS else []
+    return _shrink_passes(messages, keep_images=SHRINK_KEEP_RECENT_IMAGES, elide_tool_idxs=elide)
 
 
 def recent_tool_exchange_floor(messages: list[dict], keep: int = SHRINK_KEEP_RECENT_TOOL_EXCHANGES) -> int:
@@ -173,36 +194,14 @@ def proactive_shrink(messages: list[dict]) -> tuple[list[dict], int]:
         and any(is_image_part(p) for p in messages[i]["content"])
     )
     keep_images = max(SHRINK_KEEP_RECENT_IMAGES, protected_images)
-    out = list(messages)
-    elided, _ = window_images(out, keep_images, reason="context")
-    shrunk = out if elided else messages
-
-    placeholder = ELIDED_TOOL_OUTPUT
     tool_idxs = [
         i
         for i in range(floor)
-        if shrunk[i].get("role") == "tool"
-        and not shrunk[i].get(HISTORY_PINNED_KEY)
-        and not _carries_ref(shrunk[i].get("content"))
+        if messages[i].get("role") == "tool"
+        and not messages[i].get(HISTORY_PINNED_KEY)
+        and not _carries_ref(messages[i].get("content"))
     ]
-    if tool_idxs:
-        elide = set(tool_idxs)
-        rebuilt = []
-        for i, m in enumerate(shrunk):
-            if i in elide and m.get("content") and m.get("content") != placeholder:
-                clean = dict(m)
-                clean["content"] = placeholder
-                clean[STAND_IN_KEY] = True
-                rebuilt.append(clean)
-                elided += 1
-            else:
-                rebuilt.append(m)
-        shrunk = rebuilt
-    if elided:
-        return shrunk, elided
-    out = list(shrunk)
-    changed, _ = window_images(out, keep_images, reason="context", last_resort=True)
-    return (out, changed) if changed else (shrunk, 0)
+    return _shrink_passes(messages, keep_images=keep_images, elide_tool_idxs=tool_idxs)
 
 
 def _carries_ref(content: Any) -> bool:

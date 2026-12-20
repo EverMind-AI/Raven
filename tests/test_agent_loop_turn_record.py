@@ -1022,6 +1022,54 @@ async def test_four_parallel_results_are_kept_before_their_first_call(workspace)
 
 
 @pytest.mark.asyncio
+async def test_an_unpaired_parallel_batch_files_the_elided_result_as_the_stand_in(workspace):
+    """Without usable call ids each result of a parallel batch is its own exchange.
+
+    Pairing reads a non-empty ``tool_call_id``, so four results answering one
+    assistant message under empty ids count as four exchanges: proactive shrink
+    protects the newest three and elides the oldest before its first call. The
+    record still holds the full body, so the session has to file the stand-in
+    that call sent rather than a preview no model read.
+    """
+    from raven.session.tool_output import TOOL_OUTPUT_PREFIX
+
+    provider = _ScriptProvider(
+        [
+            LLMResponse(
+                content="",
+                tool_calls=[ToolCallRequest(id="", name="sixty_k", arguments={}) for _ in range(4)],
+                finish_reason="tool_calls",
+                usage=dict(_HUGE_USAGE),
+            ),
+            LLMResponse(content="done", finish_reason="stop"),
+        ]
+    )
+    agent = _agent(workspace, provider)
+    agent.tools.register(_SixtyKTool())
+
+    await agent._process_message(_turn("go"), session_key=_KEY)
+
+    reads = _tool_rows(provider.main_calls[1])
+    assert len(reads) == 4
+    assert reads[0]["content"] == shrink.ELIDED_TOOL_OUTPUT, "the oldest result was elided before its first call"
+    assert all("Full output saved to:" in m["content"] for m in reads[1:]), "the newest three were sent as previews"
+
+    reloaded = _reloaded(agent)
+    filed = _tool_rows(reloaded)
+    assert len(filed) == 4
+    assert not any(TURN_LOG_KEY in m for m in reloaded)
+    sent = {m["content"] for call in provider.main_calls for m in _tool_rows(call)}
+    assert all(m["content"] in sent for m in filed), "every filed tool body is a body a call sent"
+    assert filed[0]["content"] == shrink.ELIDED_TOOL_OUTPUT, "the elided row is filed as the stand-in its call sent"
+    assert [m["content"] for m in filed[1:]] == [m["content"] for m in reads[1:]]
+
+    files = _managed(workspace)
+    assert files, "the kept results wrote their managed file"
+    assert all(any(str(f.resolve()) in m["content"] for m in filed) for f in files), "no managed file is orphaned"
+    assert all(f.name.startswith(TOOL_OUTPUT_PREFIX) for f in files)
+
+
+@pytest.mark.asyncio
 async def test_a_turn_cancelled_mid_call_files_the_preview_not_the_full_body(workspace):
     """A rescue has to project the record too, or a stop writes an orphan.
 
