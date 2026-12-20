@@ -168,7 +168,7 @@ export function InstanceRowView({ it, onOpen = store.openInstanceRow, compact = 
       {/* What it was asked, then what asked it. The handle is the fallback and
           not a second line: it is a slug the runtime minted, and a row wearing
           one is a row whose dispatch predates the summaries. */}
-      <span className="nm" data-tip={it.title || it.handle}>{it.title || it.nodeId || it.handle}</span>
+      <span className="nm" data-tip={it.title || it.handle} aria-description={it.title || it.handle}>{it.title || it.nodeId || it.handle}</span>
       {/* Only for a row that came out of a graph. A spawn has no source to name,
           and the run id it used to show here is a timestamp -- which is why the
           absence is drawn as nothing rather than as an id. */}
@@ -211,7 +211,7 @@ export function InstanceRowView({ it, onOpen = store.openInstanceRow, compact = 
       <AgentMark preset={preset} own={own} agent={it.agent} />
       <Mark status={instanceMark(it.status ?? undefined)} />
       <div className="bd">
-        <div className="nm" data-tip={it.title || it.handle}>{it.title || it.nodeId || it.handle}</div>
+        <div className="nm" data-tip={it.title || it.handle} aria-description={it.title || it.handle}>{it.title || it.nodeId || it.handle}</div>
         <div className="st">
           {it.status && state !== 'live' ? <span>{t('gui.ws.instance_' + state)}</span> : null}
           <span className="who">{it.agent}</span>

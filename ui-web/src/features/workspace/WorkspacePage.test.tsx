@@ -861,6 +861,16 @@ describe('workspace island', () => {
     expect(nm.getAttribute('aria-description')).toBe('src/app.py')
   })
 
+  it('keeps the full changed path as a description on the change row', async () => {
+    install(emptyWs({ changes: [change()] }))
+    await mount()
+    await screen.findByText('app.py')
+
+    const nm = document.querySelector('.chgp') as HTMLElement
+    expect(nm.dataset.tip).toBe('/repo/src/app.py')
+    expect(nm.getAttribute('aria-description')).toBe('/repo/src/app.py')
+  })
+
   it('renders a markdown file through the bundle renderer, not a shell verb', async () => {
     install(emptyWs({
       file: {
