@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { render } from '@testing-library/react'
+import { act, render } from '@testing-library/react'
 // @ts-expect-error Vitest provides Node built-ins without adding Node types to the browser bundle.
 import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -61,6 +61,31 @@ describe('a markdown document outline', () => {
     expect(host.querySelector('.workspace-md-menu')).toBeNull()
     restore()
     host.remove()
+  })
+
+  it('re-measures the outline menu direction when the window resizes', () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const restore = setWidth(640)
+    try {
+      render(<MarkdownDocument text={TEXT} menuSlot={host} />)
+      const details = host.querySelector<HTMLDetailsElement>('.workspace-md-menu')!
+      const pop = host.querySelector<HTMLElement>('.workspace-md-pop')!
+      details.getBoundingClientRect = () => new DOMRect(100, 350, 200, 28)
+      Object.defineProperties(pop, { offsetHeight: { value: 100 } })
+      Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 1000 })
+      Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 600 })
+      act(() => { details.open = true })
+      expect(pop.dataset.flip).toBe('')
+      Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 450 })
+      act(() => { window.dispatchEvent(new Event('resize')) })
+      expect(pop.dataset.flip).toBe('above')
+    } finally {
+      Reflect.deleteProperty(document.documentElement, 'clientWidth')
+      Reflect.deleteProperty(document.documentElement, 'clientHeight')
+      restore()
+      host.remove()
+    }
   })
 })
 

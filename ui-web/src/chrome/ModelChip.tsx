@@ -6,7 +6,7 @@
  * (features/model/store.ts), and features/model/chip.ts's `paint` is bumped by
  * every path that changes what the chip should say without changing the model
  * -- a provider refresh, a language pick -- so the label reads the provider
- * list as it stands. The full id stays on the title, because the row is 12px
+ * list as it stands. The full id stays on the tooltip, because the row is 12px
  * type with an icon in it and the reader who needs the exact string hovers.
  *
  * The display name is the registry's label where the provider carries one,
