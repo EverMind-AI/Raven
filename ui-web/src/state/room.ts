@@ -32,6 +32,21 @@ function child(el: HTMLElement, selector: string): HTMLElement | null {
   return null
 }
 
+/* The page regions the room is read from, looked up once per call. */
+interface Screen {
+  readonly chat: HTMLElement | null
+  readonly page: HTMLElement | null
+  readonly veil: HTMLElement | null
+}
+
+function screen(): Screen {
+  return {
+    chat: document.querySelector<HTMLElement>('.chat'),
+    page: document.querySelector<HTMLElement>('.page[data-open="true"]'),
+    veil: document.querySelector<HTMLElement>('.veil[data-open="true"]'),
+  }
+}
+
 /* A control that stands in the bar itself: its own overlay sits beside it, and
    the bar is not a bar to keep clear of. */
 function inBar(anchor: Anchor | null | undefined, selector: string): boolean {
@@ -41,20 +56,18 @@ function inBar(anchor: Anchor | null | undefined, selector: string): boolean {
 /* Which column the anchor belongs to: the chat (which has the header and the
    composer) or a module page (which has its own header). Anything else -- the
    rail, a body-level drawer -- keeps the window's own bounds. */
-function column(anchor: Anchor | null | undefined): 'chat' | 'page' | null {
+function column(anchor: Anchor | null | undefined, dom: Screen): 'chat' | 'page' | null {
   if (anchor instanceof Element) {
     if (anchor.closest('.veil')) return null
     if (anchor.closest('.page')) return 'page'
     if (anchor.closest('.chat')) return 'chat'
     return null
   }
-  if (!anchor) return null
-  if (document.querySelector('.veil[data-open="true"]')) return null
-  const page = document.querySelector<HTMLElement>('.page[data-open="true"]')
+  const { chat, page, veil } = dom
+  if (!anchor || veil) return null
   if (page) {
     return anchor.left >= page.getBoundingClientRect().left ? 'page' : null
   }
-  const chat = document.querySelector<HTMLElement>('.chat')
   if (!chat) return null
   const box = chat.getBoundingClientRect()
   return box.width > 0 && anchor.left >= box.left && anchor.right <= box.right + 1 ? 'chat' : null
@@ -69,9 +82,10 @@ export function visibleBounds(anchor?: Anchor | null): Box {
   const vh = document.documentElement.clientHeight || window.innerHeight
   let top = 0
   let bottom = vh
-  const col = column(anchor)
+  const dom = screen()
+  const col = column(anchor, dom)
   if (col === 'chat') {
-    const chat = document.querySelector<HTMLElement>('.chat')
+    const chat = dom.chat
     if (chat && shown(chat)) {
       const head = child(chat, '.top')
       if (head && shown(head) && !inBar(anchor, '.chat > .top')) top = Math.max(top, head.getBoundingClientRect().bottom)
@@ -83,7 +97,7 @@ export function visibleBounds(anchor?: Anchor | null): Box {
   } else if (col === 'page') {
     const page = anchor instanceof Element
       ? anchor.closest<HTMLElement>('.page')
-      : document.querySelector<HTMLElement>('.page[data-open="true"]')
+      : dom.page
     if (page) {
       const head = child(page, 'header')
       if (head && shown(head) && !inBar(anchor, '.page > header')) top = Math.max(top, head.getBoundingClientRect().bottom)
