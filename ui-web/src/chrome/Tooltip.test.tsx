@@ -51,6 +51,7 @@ function setup(): void {
   document.addEventListener('pointermove', move)
   document.addEventListener('focusin', focus)
   document.addEventListener('focusout', blur)
+  document.addEventListener('scroll', hide, true)
 }
 
 afterEach(() => {
@@ -58,11 +59,13 @@ afterEach(() => {
   document.removeEventListener('pointermove', move)
   document.removeEventListener('focusin', focus)
   document.removeEventListener('focusout', blur)
+  document.removeEventListener('scroll', hide, true)
   cleanup()
   resetTip()
   resetLayers()
   document.body.innerHTML = ''
   vi.unstubAllGlobals()
+  vi.useRealTimers()
 })
 
 /* The store reads event.target, which happy-dom only sets while an event is
@@ -608,11 +611,84 @@ describe('the hover pill', () => {
     expect(pill().style.getPropertyValue('--tip-height')).toBe('88px')
     expect(pill().style.top).toBe('16px')
     expect(parseFloat(pill().style.top) + 88).toBeLessThanOrEqual(120 - 16)
+    expect(pill().dataset.scroll).toBe('true')
+    expect(pill().tabIndex).toBe(0)
   })
 
   it('caps every pill style to the room height and scrolls a wrapped label', () => {
     const css = readFileSync('src/styles/page.css', 'utf8') as string
     expect(css).toContain('max-height: var(--tip-height, calc(100vh - 32px))')
     expect(css).toMatch(/\.tipp\[data-wrap="true"\]\s*\{[^}]*overflow-y:\s*auto/)
+    expect(css).toMatch(/\.tipp\[data-scroll="true"\]\[data-on="true"\]\s*\{[^}]*pointer-events:\s*auto/)
+    expect(css).toMatch(/\.tipp\[data-scroll="true"\]\[data-on="true"\]\s*\{[^}]*overflow-y:\s*auto/)
+    expect(css).toMatch(/\.tipp\[data-scroll="true"\]\[data-on="true"\]\s*\{[^}]*overscroll-behavior:\s*contain/)
+  })
+
+  it('lets the pointer cross the gap into a clipped wrapped label and scroll it', () => {
+    setup()
+    vi.useFakeTimers()
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 120 })
+    const btn = control('A raw error that runs far past a short window', { top: 10, left: 100 })
+    btn.setAttribute('data-tip-wrap', '')
+    const tip = pill()
+    box(tip, { top: 0, left: 0, height: 200, width: 140 })
+    point(btn)
+    expect(tip.dataset.scroll).toBe('true')
+    expect(tip.tabIndex).toBe(0)
+
+    const bare = document.createElement('div')
+    document.body.appendChild(bare)
+    point(bare)
+    point(tip)
+    vi.advanceTimersByTime(400)
+    expect(tip.dataset.on).toBe('true')
+
+    tip.dispatchEvent(new Event('scroll'))
+    expect(tip.dataset.on).toBe('true')
+
+    point(bare)
+    vi.advanceTimersByTime(400)
+    expect(tip.dataset.on).toBe('false')
+  })
+
+  it('keeps a focused clipped wrapped label up until focus leaves it', () => {
+    setup()
+    vi.useFakeTimers()
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 120 })
+    const btn = control('A raw error that runs far past a short window', { top: 10, left: 100 })
+    btn.setAttribute('data-tip-wrap', '')
+    const tip = pill()
+    box(tip, { top: 0, left: 0, height: 200, width: 140 })
+    point(btn)
+    point(tip)
+    tip.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+
+    const bare = document.createElement('div')
+    document.body.appendChild(bare)
+    point(bare)
+    vi.advanceTimersByTime(400)
+    expect(tip.dataset.on).toBe('true')
+
+    tip.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+    expect(tip.dataset.on).toBe('false')
+  })
+
+  it('hands keyboard focus on a clipped wrapped label to the pill and keeps it up', () => {
+    setup()
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 120 })
+    const btn = control('A raw error that runs far past a short window', { top: 10, left: 100 })
+    btn.setAttribute('data-tip-wrap', '')
+    const tip = pill()
+    box(tip, { top: 0, left: 0, height: 200, width: 140 })
+    btn.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    expect(tip.dataset.on).toBe('true')
+    expect(tip.tabIndex).toBe(0)
+
+    btn.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: tip }))
+    tip.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    expect(tip.dataset.on).toBe('true')
+
+    tip.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+    expect(tip.dataset.on).toBe('false')
   })
 })

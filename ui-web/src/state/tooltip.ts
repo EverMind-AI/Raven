@@ -46,10 +46,44 @@ let byPointer = true
    leave, so it stays. */
 let focusFromPointer = false
 let frame = 0
+let leaveTimer: ReturnType<typeof setTimeout> | null = null
 let pointerAt: { x: number; y: number } | null = null
 let anchored = false
 
 export const { get, set, subscribe } = store
+
+/* Whether an event belongs to the pill itself: a clipped wrapped label is a
+   scroll region, so pointer and scroll events that land on it belong to the
+   label rather than to the page underneath. */
+function inPill(target: EventTarget | null): boolean {
+  const host = get().host
+  return !!host && target instanceof Node && host.contains(target)
+}
+
+function clearLeave(): void {
+  if (leaveTimer === null) return
+  clearTimeout(leaveTimer)
+  leaveTimer = null
+}
+
+/* A clipped wrapped pill can be entered and scrolled, so leaving the control
+   waits briefly before dropping the pointer claim; entering the pill cancels
+   the wait and keeps the label up. */
+function interactivePill(): boolean {
+  const host = get().host
+  return !!host && host.dataset.scroll === 'true' && host.dataset.on === 'true'
+}
+
+function dropPointer(): void {
+  pointed = null
+  byPointer = true
+  if (!focused) { lower(); return }
+  if (frame) return
+  frame = requestAnimationFrame(() => {
+    frame = 0
+    place()
+  })
+}
 
 /* Synchronous, because the caller measures what it just wrote: the pill's own
    height decides whether the label goes above or below. */
@@ -131,7 +165,7 @@ function place(): void {
   /* Raised by focus rather than the pointer: a reader who cannot hover has no
      other way to read past the pill's edge, so this one may wrap and carry the
      whole label (page.css `.tipp[data-focus]`). A pointer on the same control
-     keeps the one-line pill. */
+     uses the pointer form, which wraps only when its content overflows. */
   pill.dataset.focus = el === focused && pointed !== el ? 'true' : 'false'
   /* Capped to the room on both axes before measuring: a label wider than the
      room would be clamped at the left edge and overflow the right one, and one
@@ -157,6 +191,12 @@ function place(): void {
     pill.dataset.wrap = 'true'
     tr = pill.getBoundingClientRect()
   }
+  /* A label taller than the room scrolls instead of being cut off; it also
+     takes the pointer and keyboard focus so its tail stays reachable. */
+  const clipped = tr.height > roomHeight + 0.5 || pill.scrollHeight > pill.clientHeight + 1
+  pill.dataset.scroll = clipped ? 'true' : 'false'
+  if (clipped) pill.tabIndex = 0
+  else pill.removeAttribute('tabindex')
   const height = Math.min(tr.height, roomHeight)
   const below = el.classList.contains('tipdn')
   /* A full-height seam or a full-width row is much larger than its label, so
@@ -203,22 +243,20 @@ function place(): void {
    had not changed. */
 function lower(): void {
   const pill = get().host
-  if (pill) pill.dataset.on = 'false'
+  if (!pill) return
+  pill.dataset.on = 'false'
+  pill.dataset.scroll = 'false'
+  pill.removeAttribute('tabindex')
 }
 
 /** The pointer's claim on the label ends -- it left the control, or the page
  * scrolled under it. A focused control keeps its label while it is on screen;
  * scroll re-places it on one frame, because a scroll can fire many events per
  * frame and each placement measures the pill. */
-export function hide(): void {
-  pointed = null
-  byPointer = true
-  if (!focused) { lower(); return }
-  if (frame) return
-  frame = requestAnimationFrame(() => {
-    frame = 0
-    place()
-  })
+export function hide(event?: Event): void {
+  if (event && inPill(event.target)) return
+  clearLeave()
+  dropPointer()
 }
 
 /** The window changed size: put a standing pill back where it belongs. */
@@ -243,8 +281,28 @@ function tipTarget(target: EventTarget | null): HTMLElement | null {
 export function follow(event: Event): void {
   const at = pointerPosition(event)
   if (at) pointerAt = at
+  if (inPill(event.target)) {
+    clearLeave()
+    return
+  }
   const next = tipTarget(event.target)
-  if (next === pointed && byPointer) return
+  if (next === pointed && byPointer) {
+    clearLeave()
+    return
+  }
+  clearLeave()
+  if (!next && pointed && byPointer && interactivePill()) {
+    leaveTimer = setTimeout(() => {
+      leaveTimer = null
+      if (!pointed) return
+      if (focusFromPointer) {
+        focused = null
+        focusFromPointer = false
+      }
+      dropPointer()
+    }, 200)
+    return
+  }
   pointed = next
   byPointer = true
   /* A focus the pointer raised leaves with the pointer: the control did not
@@ -257,6 +315,7 @@ export function follow(event: Event): void {
 /** The pointer moving within a control: a pointer-anchored pill follows it,
  * re-placed at most once per frame. */
 export function move(event: Event): void {
+  if (inPill(event.target)) return
   const at = pointerPosition(event)
   if (!at) return
   pointerAt = at
@@ -275,6 +334,16 @@ export function move(event: Event): void {
    where there is no label says nothing about the pointer's claim, which
    stands. */
 export function focus(event: Event): void {
+  if (inPill(event.target)) {
+    clearLeave()
+    if (!focused && pointed) {
+      focused = pointed
+      byPointer = false
+    }
+    focusFromPointer = false
+    place()
+    return
+  }
   const next = tipTarget(event.target)
   if (next === focused) return
   focused = next
@@ -287,7 +356,17 @@ export function focus(event: Event): void {
    one holding it; a pointer still resting there keeps its label. */
 export function blur(event: Event): void {
   const target = event.target as Element | null
-  if (!focused || !target || !focused.contains(target)) return
+  if (!target) return
+  const to = (event as FocusEvent).relatedTarget
+  if (inPill(target)) {
+    if (inPill(to)) return
+    focused = null
+    focusFromPointer = false
+    place()
+    return
+  }
+  if (!focused || !focused.contains(target)) return
+  if (inPill(to)) return
   focused = null
   focusFromPointer = false
   place()
@@ -311,6 +390,7 @@ export function watch(): void {
 /** Test seam only: the layer and the pointed-at control outlive a test. */
 export function _resetForTests(): void {
   if (frame) { cancelAnimationFrame(frame); frame = 0 }
+  clearLeave()
   pointed = null
   focused = null
   byPointer = true
