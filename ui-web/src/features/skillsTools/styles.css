@@ -446,7 +446,7 @@
 .skillsTools-proj-picker { position: relative; }
 .skillsTools-proj-pop {
   position: fixed; top: 0; left: 0; width: 320px; max-width: calc(100vw - 32px);
-  z-index: 30; border-radius: 13px; border: 1px solid var(--line); background: var(--paper);
+  z-index: var(--z-menu); border-radius: 13px; border: 1px solid var(--line); background: var(--paper);
   box-shadow: var(--elev-up); padding: 6px; display: flex; flex-direction: column; gap: 2px;
 }
 .skillsTools-proj-pop-kicker {
