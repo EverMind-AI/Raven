@@ -742,7 +742,9 @@ describe('the names', () => {
     const [named, bare] = rows('models')
     expect(named!.querySelector('.nm')!.textContent).toBe('Claude Opus 5')
     expect(named!.getAttribute('data-tip')).toBe('claude-opus-5')
+    expect(named!.getAttribute('aria-description')).toBe('claude-opus-5')
     expect(bare!.querySelector('.nm')!.textContent).toBe('claude-sonnet-5')
+    expect(bare!.getAttribute('aria-description')).toBe('claude-sonnet-5')
   })
 
   it('draws the capabilities and the window beside the name', () => {

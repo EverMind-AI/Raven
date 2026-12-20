@@ -77,7 +77,7 @@ function Parts({ title, tip, back, parent, meta, icon, titleRef, children }: Pan
               <span className="pane-head-sep" aria-hidden="true">{'\u203a'}</span>
             </>
           ) : null}
-          <b className="pane-head-title" data-tip={tip ?? title} ref={titleRef}>{title}</b>
+          <b className="pane-head-title" data-tip={tip ?? title} aria-description={tip && tip !== title ? tip : undefined} ref={titleRef}>{title}</b>
         </span>
         {meta ? <span className="pane-head-meta">{meta}</span> : null}
       </span>

@@ -2402,6 +2402,7 @@ describe('the model pill', () => {
     const holder = refresh.parentElement as HTMLElement
     expect(holder.className).toBe('tip-wrap')
     expect(holder.dataset.tip).toBe('gui.agent.model_refresh')
+    expect(refresh.getAttribute('aria-description')).toBe('gui.agent.model_refresh')
     expect(refresh.hasAttribute('data-tip')).toBe(false)
     expect(sheet()!.querySelector('.extAgents-head .extAgents-mrf')).toBeNull()
     await click(refresh)
@@ -2426,6 +2427,7 @@ describe('the model pill', () => {
     expect(holder.className).toBe('tip-wrap')
     expect(holder.hasAttribute('disabled')).toBe(false)
     expect(holder.dataset.tip).toBe('gui.agent.model_refresh')
+    expect(refresh.getAttribute('aria-description')).toBe('gui.agent.model_refresh')
     expect(refresh.hasAttribute('data-tip')).toBe(false)
   })
 
@@ -2448,6 +2450,8 @@ describe('the model pill', () => {
     expect(sheet()!.textContent).toContain(
       'gui.agent.model_refresh_failed ' + JSON.stringify({ detail: 'the Mira host is down' }),
     )
+    const refresh = sheet()!.querySelector<HTMLButtonElement>('.extAgents-mrf')!
+    expect(refresh.getAttribute('aria-description')).toBe('the Mira host is down')
     await click(pill())
     expect(picker()!.textContent).toContain('Anthropic')
   })
@@ -2516,6 +2520,8 @@ describe('the model pill', () => {
     const rungs = (): HTMLButtonElement[] => [...sheet()!.querySelectorAll<HTMLButtonElement>('.extAgents-rungs button')]
     expect(rungs().map((b) => b.textContent)).toEqual(['gui.agent.effort_default_short', 'Low', 'High', 'Max'])
     expect(rungs().map((b) => b.getAttribute('aria-pressed'))).toEqual(['false', 'false', 'true', 'false'])
+    expect(rungs().map((b) => b.getAttribute('aria-description')))
+      .toEqual(['gui.agent.effort_default', 'Low', 'High', 'Max'])
     const holder = rungs()[0]!.parentElement as HTMLElement
     expect(holder.className).toBe('tip-wrap')
     expect(holder.dataset.tip).toBe('gui.agent.effort_default')

@@ -439,6 +439,7 @@ function ModelPill({
         <TipWrap tip={t('gui.agent.model_refresh')}>
           <button
             aria-label={t('gui.agent.model_refresh')}
+            aria-description={t('gui.agent.model_refresh')}
             className="extAgents-mrf"
             disabled={refreshing || !!s.joining[row.name] || testing}
             onClick={() => void store.refreshMenus(row, { force: true })}
@@ -480,6 +481,7 @@ function ModelPill({
               <TipWrap key={r.value || '-'} tip={r.title}>
                 <button
                   aria-pressed={(row.effort || '') === r.value}
+                  aria-description={r.title}
                   disabled={busy}
                   onClick={() => {
                     if ((row.effort || '') === r.value) return
@@ -1085,6 +1087,7 @@ function PickRow({ row, s }: { row: ExtAgentRow; s: ExtAgentsState }): JSX.Eleme
   const busy = !!s.joining[row.name]
   const refreshing = s.menusBusy.includes(row.name)
   const refreshFailed = s.menusFailed[row.name] || ''
+  const refreshTip = refreshFailed || t('gui.agent.model_refresh')
   const missing = sectionOf(row) === 'missing'
   /* The same verdict the card carries, and for the same reason: the handshake
      already refused this agent for want of a credential, and the fix -- signing
@@ -1153,9 +1156,10 @@ function PickRow({ row, s }: { row: ExtAgentRow; s: ExtAgentsState }): JSX.Eleme
               </button>
             </span>
             {row.model_source === 'agent' ? (
-              <TipWrap tip={refreshFailed || t('gui.agent.model_refresh')} wrap={!!refreshFailed}>
+              <TipWrap tip={refreshTip} wrap={!!refreshFailed}>
                 <button
                   aria-label={t('gui.agent.model_refresh')}
+                  aria-description={refreshTip}
                   className="extAgents-mrf"
                   disabled={refreshing || busy}
                   onClick={() => void store.refreshMenus(row, { force: true })}
