@@ -270,3 +270,8 @@ def test_a_tilde_fence_and_a_table_after_a_paragraph_are_not_body():
     assert [fenced[a:b] for a, b in body_spans(fenced)] == [_LINE + "."]
     tabled = _report(_LINE + ".\n| a | b |\n|---|---|\n| **x** | y |")
     assert [tabled[a:b] for a, b in body_spans(tabled)] == [_LINE + "."]
+
+
+def test_an_unclosed_fence_holds_the_rest_of_the_body():
+    fenced = _report("```\n## Not a heading\n" + _LINE + " inside the code")
+    assert body_spans(fenced) == []
