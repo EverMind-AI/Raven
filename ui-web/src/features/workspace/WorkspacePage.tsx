@@ -145,7 +145,7 @@ function ChgRow({ c }: { c: WsChange }): JSX.Element {
         ref={ctxRef(() => chgItems(c))}
       >
         <i className={'chgc ' + c.kind} data-tip={t('gui.ws.chip.' + c.kind + '_t')}>{t('gui.ws.chip.' + c.kind)}</i>
-        <span className="chgp" data-tip={c.key}>
+        <span className="chgp" data-tip={c.key} aria-description={c.key}>
           {c.dir ? <span className="dir">{c.dir}</span> : null}
           {c.name}
         </span>

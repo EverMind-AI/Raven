@@ -1777,7 +1777,7 @@ const DeliveryTile = memo(function DeliveryTile({ row }: { row: DeliveryRow }): 
   const ready = state === 'ready'
   const open = (): void => wsOpenDelivery(row.path)
   return (
-    <div className={'atile' + (state === 'missing' ? ' missing' : '')} data-tip={row.path}>
+    <div className={'atile' + (state === 'missing' ? ' missing' : '')} data-tip={row.path} aria-description={row.path}>
       {picture}
       <span className="cap">
         <span className="nm">{row.title}</span>

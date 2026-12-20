@@ -2844,6 +2844,9 @@ describe("the turn's delivered files", () => {
     expect($('.deliveries')?.getAttribute('aria-label')).toBe('en:gui.arts.delivered')
     expect($('.deliveries .ahd')).toBeNull()
     expect($$('.atile .nm').map((n) => n.textContent)).toEqual(['report.md'])
+    const tile = $('.atile') as HTMLElement
+    expect(tile.getAttribute('data-tip')).toBe('/w/report.md')
+    expect(tile.getAttribute('aria-description')).toBe('/w/report.md')
     expect($('.changes')).toBeNull()
     const turn = $('.turn.ai') as HTMLElement
     /* Flat: the reply's card, the turn's files under it as a block of their

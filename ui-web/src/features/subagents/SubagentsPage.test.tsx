@@ -175,6 +175,7 @@ describe('subagents island, the list', () => {
     expect(screen.getByText('gui.ws.instance_done')).toBeTruthy()
     const row = document.querySelector('.salist .sarow') as HTMLElement
     expect(row.querySelector('.nm')?.getAttribute('data-tip')).toBe('research-a2a-726da8')
+    expect(row.querySelector('.nm')?.getAttribute('aria-description')).toBe('research-a2a-726da8')
     expect(row.getAttribute('role')).toBe('button')
     expect(row.querySelector('.dot.ok')).toBeTruthy()
     /* Both facts about this row, as tags rather than as two headings. */
@@ -2063,6 +2064,8 @@ describe('subagents island, what a desk row is called', () => {
     }))
 
     expect(el.querySelector('.nm')!.textContent).toBe('scan today’s ai news')
+    expect(el.querySelector('.nm')!.getAttribute('data-tip')).toBe('scan today’s ai news')
+    expect(el.querySelector('.nm')!.getAttribute('aria-description')).toBe('scan today’s ai news')
     expect(el.querySelector('.source')!.textContent).toBe('compile the daily ai digest')
   })
 
@@ -2091,6 +2094,8 @@ describe('subagents island, what a desk row is called', () => {
     const el = draw(inst({ handle: 'made-by-hand' }))
 
     expect(el.querySelector('.nm')!.textContent).toBe('made-by-hand')
+    expect(el.querySelector('.nm')!.getAttribute('data-tip')).toBe('made-by-hand')
+    expect(el.querySelector('.nm')!.getAttribute('aria-description')).toBe('made-by-hand')
     expect(el.querySelector('.source')).toBeNull()
   })
 })
