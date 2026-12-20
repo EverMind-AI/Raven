@@ -9,5 +9,21 @@
 import type { JSX, ReactNode } from 'react'
 
 export function TipWrap({ tip, children }: { tip?: string; children: ReactNode }): JSX.Element {
-  return <span className="tip-wrap" data-tip={tip}>{children}</span>
+  return (
+    <span
+      className="tip-wrap"
+      data-tip={tip}
+      /* A press that lands on this box came through a disabled child. It stops
+         here, as it did on the disabled control, rather than reaching a
+         clickable row behind the wrapper. */
+      onClick={(e) => {
+        if (e.target === e.currentTarget) e.stopPropagation()
+      }}
+      onDoubleClick={(e) => {
+        if (e.target === e.currentTarget) e.stopPropagation()
+      }}
+    >
+      {children}
+    </span>
+  )
 }

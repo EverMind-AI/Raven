@@ -1277,6 +1277,28 @@ describe('the knowledge page', () => {
     expect(store.get().aimed).toBe('')
   })
 
+  it('leaves the file alone when a disabled row control is pressed', async () => {
+    docs = [doc({ id: 'd1', source: 'handbook.pdf' })]
+    chunks = [chunk({ chunk_index: 0, chunk_id: '', regions: [{ page_number: 2, x0: 0, top: 10, x1: 10, bottom: 20 }] })]
+    await mount([base({ id: 'a' })])
+    await open()
+    await openDoc()
+
+    const tick = document.querySelector('.knowledge-chunkhd input') as HTMLInputElement
+    expect(tick.disabled).toBe(true)
+    await act(async () => {
+      fireEvent.click(tick.parentElement as HTMLElement)
+    })
+    expect(store.get().aimed).toBe('')
+
+    const toggle = document.querySelector('.knowledge-chunkon') as HTMLButtonElement
+    expect(toggle.disabled).toBe(true)
+    await act(async () => {
+      fireEvent.click(toggle.parentElement as HTMLElement)
+    })
+    expect(store.get().aimed).toBe('')
+  })
+
   it('shows a crop small, and the whole of it on hover', async () => {
     docs = [doc({ id: 'd1' })]
     chunks = [chunk({ chunk_index: 0, has_crop: true })]
@@ -1297,6 +1319,52 @@ describe('the knowledge page', () => {
       fireEvent.mouseLeave(document.querySelector('.knowledge-cropwrap') as HTMLElement)
     })
     expect(document.querySelector('.knowledge-cropbig')).toBeNull()
+  })
+
+  it('places the enlarged crop before its image loads, and re-places it on resize and error', async () => {
+    docs = [doc({ id: 'd1' })]
+    chunks = [chunk({ chunk_index: 0, has_crop: true })]
+    await mount([base({ id: 'a' })])
+    await open()
+    await openDoc()
+
+    Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 1000 })
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 800 })
+    const boxOf = (el: Element, top: number, left: number, width: number, height: number): void => {
+      el.getBoundingClientRect = (): DOMRect => ({
+        top, left, width, height, right: left + width, bottom: top + height, x: left, y: top,
+        toJSON: () => ({}),
+      }) as DOMRect
+    }
+
+    const wrap = document.querySelector('.knowledge-cropwrap') as HTMLElement
+    boxOf(wrap, 700, 500, 100, 60)
+    await act(async () => {
+      fireEvent.mouseEnter(wrap)
+    })
+    const big = document.querySelector('.knowledge-cropbig') as HTMLElement
+    expect(big.style.left).toBe('488px')
+    expect(big.style.top).toBe('700px')
+
+    boxOf(big, 0, 0, 200, 100)
+    await act(async () => {
+      big.querySelector('img')!.dispatchEvent(new Event('load'))
+    })
+    expect(big.style.left).toBe('288px')
+    expect(big.style.top).toBe('684px')
+
+    boxOf(big, 0, 0, 200, 120)
+    await act(async () => {
+      fireEvent.error(big.querySelector('img')!)
+    })
+    expect(big.style.top).toBe('664px')
+
+    boxOf(wrap, 700, 600, 100, 60)
+    await act(async () => {
+      window.dispatchEvent(new Event('resize'))
+    })
+    expect(big.style.left).toBe('388px')
+    expect(big.style.top).toBe('664px')
   })
   it('draws the file as its own pages, not as a frame', async () => {
     docs = [doc({ id: 'd1', source: 'handbook.pdf' })]

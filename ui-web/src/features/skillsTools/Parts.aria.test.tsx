@@ -14,6 +14,7 @@ import { PAGES } from '../../state/pages'
 import { resetSources, setSources } from '../../state/sources'
 import { pkgList, snap } from '../../test/settingsHarness'
 import { McpTab } from './McpTab'
+import { Switch } from './Parts'
 import { PluginsTab } from './PluginsTab'
 import { SkillsTab } from './SkillsTab'
 import * as store from './store'
@@ -144,5 +145,26 @@ describe('the row switches', () => {
 
     await act(async () => { fireEvent.click(card) })
     expect(store.get().modal?.kind).toBe('skill')
+  })
+})
+
+describe('the Switch tooltip', () => {
+  it('moves the hint to the enabled wrapper when the switch is disabled', () => {
+    const { container } = render(createElement(Switch, { on: false, label: 'solo', disabled: true, hint: 'scope', onChange: () => {} }))
+    const sw = container.querySelector('[role="switch"]') as HTMLButtonElement
+    const holder = sw.parentElement as HTMLElement
+    expect(holder.className).toBe('tip-wrap')
+    expect(holder.getAttribute('data-tip')).toBe('scope')
+    expect(sw.hasAttribute('data-tip')).toBe(false)
+    expect(sw.getAttribute('aria-label')).toBe('solo: scope')
+    expect(sw.disabled).toBe(true)
+  })
+
+  it('keeps the hint on an enabled switch', () => {
+    const { container } = render(createElement(Switch, { on: false, label: 'solo', hint: 'scope', onChange: () => {} }))
+    const sw = container.querySelector('[role="switch"]') as HTMLButtonElement
+    expect(sw.className).toBe('skillsTools-swi')
+    expect(sw.getAttribute('data-tip')).toBe('scope')
+    expect(sw.parentElement?.classList.contains('tip-wrap')).toBe(false)
   })
 })

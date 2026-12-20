@@ -120,6 +120,9 @@ function place(): void {
   /* A label that is a card rather than a pill: the cost chart's hover card,
      which says so with `data-tip-card`. */
   pill.dataset.card = el.hasAttribute('data-tip-card') ? 'true' : 'false'
+  /* A label that keeps its own line breaks, marked with `data-tip-lines`:
+     a title and the file it came from must not fold into one clipped line. */
+  pill.dataset.lines = el.hasAttribute('data-tip-lines') ? 'true' : 'false'
   /* Raised by focus rather than the pointer: a reader who cannot hover has no
      other way to read past the pill's edge, so this one may wrap and carry the
      whole label (page.css `.tipp[data-focus]`). A pointer on the same control

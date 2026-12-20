@@ -6,6 +6,8 @@
  * zeroes would clamp to the corner and prove nothing about the flip.
  */
 import { cleanup, render } from '@testing-library/react'
+// @ts-expect-error Vitest provides Node built-ins without adding Node types to the browser bundle.
+import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { _resetForTests as resetLayers } from '../state/portals'
@@ -473,5 +475,29 @@ describe('the hover pill', () => {
        title beside it carrying the whole address. */
     point(link)
     expect(pill().dataset.focus).toBe('false')
+  })
+
+  it('marks a label that keeps its own line breaks', () => {
+    setup()
+    const btn = control('a bug report\nbr-1.tar.gz', { top: 200, left: 100 })
+    btn.setAttribute('data-tip-lines', '')
+    box(pill(), { top: 0, left: 0, height: 24, width: 140 })
+    point(btn)
+    expect(pill().dataset.lines).toBe('true')
+    expect(pill().textContent).toBe('a bug report\nbr-1.tar.gz')
+  })
+
+  it('leaves a one-line label on one line', () => {
+    setup()
+    const btn = control('Expand workspace', { top: 200, left: 100 })
+    box(pill(), { top: 0, left: 0, height: 24, width: 140 })
+    point(btn)
+    expect(pill().dataset.lines).toBe('false')
+  })
+
+  it('styles only marked pills with pre-line breaks', () => {
+    const css = readFileSync('src/styles/page.css', 'utf8') as string
+    expect(css).toMatch(/\.tipp\[data-lines="true"\][^{]*\{[^}]*white-space:\s*pre-line/)
+    expect(css).toMatch(/\.tipp\s*\{[^}]*white-space:\s*nowrap/)
   })
 })

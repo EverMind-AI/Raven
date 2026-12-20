@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
-import { cleanup, render } from '@testing-library/react'
+import { cleanup, fireEvent, render } from '@testing-library/react'
 // @ts-expect-error Vitest provides Node built-ins without adding Node types to the browser bundle.
 import { readFileSync } from 'node:fs'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { TipWrap } from './TipWrap'
 
@@ -41,5 +41,33 @@ describe('the tooltip wrapper', () => {
   it('lets a disabled control pass the pointer to its wrapper', () => {
     const css = readFileSync('src/styles/page.css', 'utf8') as string
     expect(css).toMatch(/\.tip-wrap\s*>\s*:disabled\s*\{[^}]*pointer-events:\s*none/)
+  })
+
+  it('stops a press that lands on the wrapper for a disabled control', () => {
+    const row = vi.fn()
+    render(
+      <div onClick={row} onDoubleClick={row}>
+        <TipWrap tip="Pick a folder">
+          <button type="button" disabled>Use</button>
+        </TipWrap>
+      </div>,
+    )
+    const holder = document.querySelector('.tip-wrap') as HTMLElement
+    fireEvent.click(holder)
+    fireEvent.doubleClick(holder)
+    expect(row).not.toHaveBeenCalled()
+  })
+
+  it('lets a press on the enabled control reach the row behind it', () => {
+    const row = vi.fn()
+    render(
+      <div onClick={row}>
+        <TipWrap tip="Go">
+          <button type="button">Go</button>
+        </TipWrap>
+      </div>,
+    )
+    fireEvent.click(document.querySelector('button')!)
+    expect(row).toHaveBeenCalledTimes(1)
   })
 })
