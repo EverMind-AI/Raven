@@ -200,36 +200,34 @@
 }
 .workspace-md-menu summary::-webkit-details-marker { display: none; }
 .workspace-md-menu[data-tight] summary span { display: none; }
-/* The menu's width is its own, not the button's, and it is laid against the
-   header rather than the button: while the bar is narrow the slot around that
-   button sits 110px from the bar's end, so a 216px menu left-aligned from it
-   ran past the edge -- 75px at 375 and 11px at 450 -- and the column clipped
-   it. Anchored to the header's inline end it stays inside; max-width gives up
-   width in a header narrower than the menu rather than being cut. */
+/* The menu's width is its own, not the button's. It is portalled to the body
+   and positioned from its bar's rect against the room, so a pane's overflow
+   clip cannot cut it and the room's height caps it with internal scrolling.
+   The stylesheet keeps a viewport fallback for the frame before the placement
+   effect writes the exact room cap. */
 .workspace-md-pop {
-  position: absolute; z-index: 2;
-  inset-block-start: calc(100% + 6px); inset-inline-end: 0;
-  width: 216px; max-width: 100%;
-  max-height: min(58dvh, 460px); overflow: auto; padding: 10px;
+  position: fixed; z-index: calc(var(--z-veil) - 1);
+  width: 216px; max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 32px); overflow: auto; padding: 10px;
   border: 1px solid var(--line); border-radius: 12px;
   background: var(--paper);
   box-shadow: 0 8px 24px color-mix(in srgb, var(--text) 13%, transparent);
   transform-origin: 100% 0;
-}
-.workspace-md-pop[data-flip="above"] {
-  inset-block-start: auto; inset-block-end: calc(100% + 6px);
-  transform-origin: 100% 100%;
-}
-.workspace-md-menu[open] > .workspace-md-pop {
-  /* Transform the menu itself so it stays positioned against the header. */
   animation: fadein var(--enter-fade) ease,
              workspace-md-pop-in var(--enter-slow) var(--ease-bounce);
+}
+.workspace-md-pop[data-flip="above"] {
+  transform-origin: 100% 100%;
+  animation-name: fadein, workspace-md-pop-above-in;
 }
 @keyframes workspace-md-pop-in {
   from { transform: translateY(calc(-1 * var(--offset))) scale(var(--squash-across), var(--squash)); }
 }
+@keyframes workspace-md-pop-above-in {
+  from { transform: translateY(var(--offset)) scale(var(--squash-across), var(--squash)); }
+}
 @media (prefers-reduced-motion: reduce) {
-  .workspace-md-menu[open] > .workspace-md-pop { animation: none; }
+  .workspace-md-pop { animation: none; }
 }
 
 /* The outline column. */

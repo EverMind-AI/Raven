@@ -16,7 +16,7 @@
  */
 
 import { LeftToRightListBulletIcon } from '@hugeicons/core-free-icons'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
 import { Icon } from '../../components/Icon'
@@ -40,30 +40,45 @@ function scrollParent(node: HTMLElement): HTMLElement | null {
   return null
 }
 
-/* The box the absolute outline menu is laid against: the nearest positioned
-   ancestor of its <details> slot, which is the bar holding the slot -- the
-   slot itself is not its containing block (styles.css lays the list against
-   the bar's inline end). */
-function popAnchor(details: HTMLDetailsElement, pop: HTMLElement): DOMRect {
-  for (let node = pop.parentElement; node; node = node.parentElement) {
+/* The box the outline menu is laid against: the nearest positioned ancestor
+   of its <details> slot, which is the bar holding the slot. */
+function menuAnchor(details: HTMLDetailsElement): DOMRect {
+  for (let node = details.parentElement; node; node = node.parentElement) {
     const position = node.style.position || getComputedStyle(node).position
     if (position && position !== 'static') return node.getBoundingClientRect()
   }
   return details.getBoundingClientRect()
 }
 
-/* Near the bottom of the window the outline list opens upward instead of
-   downward; the list is measured against the room the page leaves. */
-function flipPop(details: HTMLDetailsElement): void {
-  const pop = details.querySelector<HTMLElement>('.workspace-md-pop')
-  if (!pop) return
-  if (!details.open) { delete pop.dataset.flip; return }
-  const r = popAnchor(details, pop)
+/* The list lives at the body rather than inside the bar, so a pane's overflow
+   clip cannot cut it and the room's height can cap it. It opens below the bar,
+   flips above when that side is short, and gives up height to the side it
+   opens on so every entry stays reachable inside the scroll box. */
+function placePop(details: HTMLDetailsElement, pop: HTMLElement): void {
+  const r = menuAnchor(details)
   const room = overlayRoom(details)
-  const height = pop.offsetHeight
+  const roomWidth = Math.max(0, room.right - room.left)
+  const roomHeight = Math.max(0, room.bottom - room.top)
+  pop.style.maxWidth = `${roomWidth}px`
+  pop.style.maxHeight = `${roomHeight}px`
+  const width = pop.offsetWidth || Math.min(216, roomWidth)
+  const natural = pop.offsetHeight || 0
   const below = r.bottom + 6
-  const above = r.top - 6 - height
-  pop.dataset.flip = below + height > room.bottom && above >= room.top ? 'above' : ''
+  const aboveEnd = r.top - 6
+  const spaceBelow = Math.max(0, room.bottom - below)
+  const spaceAbove = Math.max(0, aboveEnd - room.top)
+  const fitsBelow = natural <= spaceBelow
+  const fitsAbove = natural <= spaceAbove
+  const above = !fitsBelow && (fitsAbove || spaceAbove > spaceBelow)
+  const maxHeight = Math.max(0, above ? spaceAbove : spaceBelow)
+  pop.style.maxHeight = `${maxHeight}px`
+  const height = Math.min(pop.offsetHeight || natural, maxHeight)
+  const preferred = above ? aboveEnd - height : below
+  const top = Math.max(room.top, Math.min(preferred, Math.max(room.top, room.bottom - height)))
+  const left = Math.max(room.left, Math.min(r.right - width, Math.max(room.left, room.right - width)))
+  pop.dataset.flip = above ? 'above' : ''
+  pop.style.left = `${left}px`
+  pop.style.top = `${top}px`
 }
 
 export function MarkdownDocument({ text, menuSlot }: {
@@ -76,20 +91,64 @@ export function MarkdownDocument({ text, menuSlot }: {
   const frame = useRef<HTMLDivElement>(null)
   const article = useRef<HTMLElement>(null)
   const compact = useRef<HTMLDetailsElement>(null)
+  const popup = useRef<HTMLDivElement>(null)
   const [active, setActive] = useState('')
-
-  /* A window resize can move the room under an open outline menu; measure the
-     direction again rather than leaving the one chosen when it opened. */
-  useEffect(() => {
-    const onResize = (): void => {
-      const details = compact.current
-      if (details?.open) flipPop(details)
-    }
-    window.addEventListener('resize', onResize)
-    return () => window.removeEventListener('resize', onResize)
-  }, [])
+  const [menuOpen, setMenuOpen] = useState(false)
+  const menuId = `workspace-md-pop-${useId().replace(/[^\w-]/g, '')}`
   const [wide, setWide] = useState(false)
   const [tight, setTight] = useState(false)
+
+  useEffect(() => {
+    if (!menuSlot || wide || doc.headings.length === 0) setMenuOpen(false)
+  }, [menuSlot, wide, doc])
+
+  /* A window resize can move the room under an open outline menu; measure it
+     again rather than leaving the placement chosen when it opened. */
+  useLayoutEffect(() => {
+    if (!menuOpen || wide || !menuSlot) return
+    const details = compact.current
+    const pop = popup.current
+    if (!details || !pop) return
+    const place = (): void => placePop(details, pop)
+    place()
+    window.addEventListener('resize', place)
+    return () => window.removeEventListener('resize', place)
+  }, [menuOpen, doc, tight, menuSlot, wide])
+
+  useEffect(() => {
+    if (!menuOpen || wide || !menuSlot) return
+    const details = compact.current
+    if (!details) return
+    const close = (restoreFocus = false): void => {
+      if (restoreFocus) details.querySelector<HTMLElement>('summary')?.focus({ preventScroll: true })
+      details.open = false
+      setMenuOpen(false)
+    }
+    const onPointer = (event: PointerEvent): void => {
+      const target = event.target as Node | null
+      if (target && (details.contains(target) || popup.current?.contains(target))) return
+      close()
+    }
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      close(true)
+    }
+    const onScroll = (event: Event): void => {
+      const target = event.target as Node | null
+      if (target && popup.current?.contains(target)) return
+      close()
+    }
+    document.addEventListener('pointerdown', onPointer, true)
+    document.addEventListener('keydown', onKey, true)
+    document.addEventListener('scroll', onScroll, true)
+    return () => {
+      document.removeEventListener('pointerdown', onPointer, true)
+      document.removeEventListener('keydown', onKey, true)
+      document.removeEventListener('scroll', onScroll, true)
+    }
+  }, [menuOpen, wide, menuSlot])
 
   useEffect(() => {
     const root = frame.current
@@ -152,7 +211,10 @@ export function MarkdownDocument({ text, menuSlot }: {
     const target = document.getElementById(id)
     if (!target || !article.current?.contains(target)) return
     event.preventDefault()
-    if (compact.current) compact.current.open = false
+    if (compact.current) {
+      compact.current.open = false
+      setMenuOpen(false)
+    }
     target.scrollIntoView?.()
     target.focus({ preventScroll: true })
   }
@@ -203,14 +265,49 @@ export function MarkdownDocument({ text, menuSlot }: {
       />
       {menuSlot && !wide && doc.headings.length > 0
         ? createPortal(
-          <details className="workspace-md-menu" ref={compact} data-tight={tight ? '1' : undefined} onToggle={(event) => flipPop(event.currentTarget)}>
-            <summary>
+          <details
+            className="workspace-md-menu"
+            ref={compact}
+            data-tight={tight ? '1' : undefined}
+            onToggle={(event) => setMenuOpen(event.currentTarget.open)}
+          >
+            <summary
+              aria-controls={menuOpen ? menuId : undefined}
+              onKeyDown={(event) => {
+                if (!compact.current?.open) return
+                if (event.key !== 'ArrowDown' && !(event.key === 'Tab' && !event.shiftKey)) return
+                const first = popup.current?.querySelector<HTMLElement>('a')
+                if (!first) return
+                event.preventDefault()
+                first.focus()
+              }}
+            >
               <Icon icon={LeftToRightListBulletIcon} size={15} />
               <span>{outline}</span>
             </summary>
-            <div className="workspace-md-pop">{links('menu')}</div>
           </details>,
           menuSlot,
+        )
+        : null}
+      {menuSlot && !wide && doc.headings.length > 0 && menuOpen
+        ? createPortal(
+          <div
+            id={menuId}
+            ref={popup}
+            className="workspace-md-pop"
+            onKeyDown={(event) => {
+              if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+              const anchors = [...(popup.current?.querySelectorAll<HTMLElement>('a') ?? [])]
+              const at = anchors.indexOf(document.activeElement as HTMLElement)
+              if (at < 0) return
+              event.preventDefault()
+              const next = event.key === 'ArrowDown' ? Math.min(anchors.length - 1, at + 1) : Math.max(0, at - 1)
+              anchors[next]?.focus()
+            }}
+          >
+            {links('menu')}
+          </div>,
+          document.body,
         )
         : null}
     </div>

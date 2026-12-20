@@ -16,7 +16,7 @@ export function TipWrap({ tip, wrap = false, children }: {
   return (
     <span
       className="tip-wrap"
-      data-tip={tip}
+      data-tip={tip || undefined}
       data-tip-wrap={wrap ? '' : undefined}
       /* A press that lands on this box came through a disabled child. It stops
          here, as it did on the disabled control, rather than reaching a

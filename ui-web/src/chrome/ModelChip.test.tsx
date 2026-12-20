@@ -64,6 +64,7 @@ describe('the model chip', () => {
     expect(name()).toBe(t('gui.model.loading'))
     expect(chip.disabled).toBe(true)
     expect(chip.parentElement?.matches('span.tip-wrap')).toBe(true)
+    expect(chip.parentElement?.hasAttribute('data-tip')).toBe(false)
     expect(chip.getAttribute('aria-busy')).toBe('true')
     act(() => { store.setCurrent('deepseek/deepseek-chat', 'deepseek') })
     expect(name()).toBe('deepseek-chat')

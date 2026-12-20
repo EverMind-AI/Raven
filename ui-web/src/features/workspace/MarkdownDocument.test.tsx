@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
 // @ts-expect-error Vitest provides Node built-ins without adding Node types to the browser bundle.
 import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -21,6 +21,7 @@ const setWidth = (width: number): (() => void) => {
 }
 
 afterEach(() => {
+  cleanup()
   Reflect.deleteProperty(HTMLElement.prototype, 'clientWidth')
 })
 
@@ -70,12 +71,17 @@ describe('a markdown document outline', () => {
     try {
       render(<MarkdownDocument text={TEXT} menuSlot={host} />)
       const details = host.querySelector<HTMLDetailsElement>('.workspace-md-menu')!
-      const pop = host.querySelector<HTMLElement>('.workspace-md-pop')!
       details.getBoundingClientRect = () => new DOMRect(100, 350, 200, 28)
-      Object.defineProperties(pop, { offsetHeight: { value: 100 } })
       Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 1000 })
       Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 600 })
       act(() => { details.open = true })
+      const pop = document.querySelector<HTMLElement>('.workspace-md-pop')!
+      expect(pop.parentElement).toBe(document.body)
+      Object.defineProperties(pop, {
+        offsetWidth: { configurable: true, value: 216 },
+        offsetHeight: { configurable: true, value: 100 },
+      })
+      act(() => { window.dispatchEvent(new Event('resize')) })
       expect(pop.dataset.flip).toBe('')
       Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 450 })
       act(() => { window.dispatchEvent(new Event('resize')) })
@@ -97,13 +103,17 @@ describe('a markdown document outline', () => {
     try {
       render(<MarkdownDocument text={TEXT} menuSlot={host} />)
       const details = host.querySelector<HTMLDetailsElement>('.workspace-md-menu')!
-      const pop = host.querySelector<HTMLElement>('.workspace-md-pop')!
       host.getBoundingClientRect = () => new DOMRect(0, 250, 1000, 52)
       details.getBoundingClientRect = () => new DOMRect(900, 262, 80, 28)
-      Object.defineProperties(pop, { offsetHeight: { value: 80 } })
       Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 1000 })
       Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 400 })
       act(() => { details.open = true })
+      const pop = document.querySelector<HTMLElement>('.workspace-md-pop')!
+      Object.defineProperties(pop, {
+        offsetWidth: { configurable: true, value: 216 },
+        offsetHeight: { configurable: true, value: 80 },
+      })
+      act(() => { window.dispatchEvent(new Event('resize')) })
       /* The details' own box (bottom 290) would look like it fits below the
          room's 384px edge; the bar the list is positioned against ends at
          302, so the list would reach 388px and must open above. */
@@ -111,6 +121,138 @@ describe('a markdown document outline', () => {
     } finally {
       Reflect.deleteProperty(document.documentElement, 'clientWidth')
       Reflect.deleteProperty(document.documentElement, 'clientHeight')
+      restore()
+      host.remove()
+    }
+  })
+
+  it('portals the outline menu out of a clipped desk pane and caps it to the room', () => {
+    const pane = document.createElement('section')
+    pane.className = 'desk-pane'
+    pane.style.overflow = 'hidden'
+    const header = document.createElement('header')
+    const bar = document.createElement('div')
+    bar.className = 'pane-head'
+    bar.style.position = 'relative'
+    const host = document.createElement('span')
+    host.className = 'workspace-md-slot'
+    bar.appendChild(host)
+    header.appendChild(bar)
+    pane.appendChild(header)
+    document.body.appendChild(pane)
+    const restore = setWidth(640)
+    try {
+      render(<MarkdownDocument text={TEXT} menuSlot={host} />)
+      const details = host.querySelector<HTMLDetailsElement>('.workspace-md-menu')!
+      /* The bottom pane's header is near the window's foot. */
+      bar.getBoundingClientRect = () => new DOMRect(20, 420, 320, 48)
+      details.getBoundingClientRect = () => new DOMRect(240, 430, 80, 28)
+      Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 360 })
+      Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 500 })
+      act(() => { details.open = true })
+      const pop = document.querySelector<HTMLElement>('.workspace-md-pop')!
+      expect(pop.parentElement).toBe(document.body)
+      expect(pane.contains(pop)).toBe(false)
+      Object.defineProperties(pop, {
+        offsetWidth: { configurable: true, value: 216 },
+        offsetHeight: { configurable: true, value: 240 },
+      })
+      act(() => { window.dispatchEvent(new Event('resize')) })
+      /* Room: left 16, right 344, top 16, bottom 484. The bar ends at 468, so
+         the room below cannot hold the 240px list and it opens above. */
+      expect(pop.dataset.flip).toBe('above')
+      expect(pop.style.maxHeight).toBe('398px')
+      expect(pop.style.top).toBe('174px')
+      expect(pop.style.left).toBe('124px')
+    } finally {
+      Reflect.deleteProperty(document.documentElement, 'clientWidth')
+      Reflect.deleteProperty(document.documentElement, 'clientHeight')
+      restore()
+      pane.remove()
+    }
+  })
+
+  it('opens below a top workspace bar and caps the list to the room height', () => {
+    const host = document.createElement('div')
+    host.className = 'fbar'
+    host.style.position = 'relative'
+    document.body.appendChild(host)
+    const restore = setWidth(640)
+    try {
+      render(<MarkdownDocument text={TEXT} menuSlot={host} />)
+      const details = host.querySelector<HTMLDetailsElement>('.workspace-md-menu')!
+      host.getBoundingClientRect = () => new DOMRect(0, 80, 400, 36)
+      details.getBoundingClientRect = () => new DOMRect(300, 84, 80, 28)
+      Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 400 })
+      Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 300 })
+      act(() => { details.open = true })
+      const pop = document.querySelector<HTMLElement>('.workspace-md-pop')!
+      Object.defineProperties(pop, {
+        offsetWidth: { configurable: true, value: 216 },
+        offsetHeight: { configurable: true, value: 260 },
+      })
+      act(() => { window.dispatchEvent(new Event('resize')) })
+      /* Above the bar is the workspace header's room and never fits; below
+         has 162px, which the list fills and scrolls inside. */
+      expect(pop.dataset.flip).toBe('')
+      expect(pop.style.maxHeight).toBe('162px')
+      expect(pop.style.top).toBe('122px')
+      expect(pop.style.left).toBe('168px')
+    } finally {
+      Reflect.deleteProperty(document.documentElement, 'clientWidth')
+      Reflect.deleteProperty(document.documentElement, 'clientHeight')
+      restore()
+      host.remove()
+    }
+  })
+
+  it('closes the portal menu on an outside press or a page scroll, not on its own scroll', () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const restore = setWidth(640)
+    try {
+      render(<MarkdownDocument text={TEXT} menuSlot={host} />)
+      const details = host.querySelector<HTMLDetailsElement>('.workspace-md-menu')!
+      act(() => { details.open = true })
+      const pop = document.querySelector<HTMLElement>('.workspace-md-pop')!
+      act(() => { pop.dispatchEvent(new Event('scroll')) })
+      expect(details.open).toBe(true)
+      act(() => { document.dispatchEvent(new Event('scroll')) })
+      expect(details.open).toBe(false)
+      expect(document.querySelector('.workspace-md-pop')).toBeNull()
+
+      act(() => { details.open = true })
+      expect(document.querySelector('.workspace-md-pop')).not.toBeNull()
+      act(() => { fireEvent.pointerDown(document.body) })
+      expect(details.open).toBe(false)
+      expect(document.querySelector('.workspace-md-pop')).toBeNull()
+    } finally {
+      restore()
+      host.remove()
+    }
+  })
+
+  it('takes the keyboard into the portal menu and returns it on Escape', () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const restore = setWidth(640)
+    try {
+      render(<MarkdownDocument text={TEXT} menuSlot={host} />)
+      const details = host.querySelector<HTMLDetailsElement>('.workspace-md-menu')!
+      const summary = host.querySelector<HTMLElement>('summary')!
+      act(() => { details.open = true })
+      const pop = document.querySelector<HTMLElement>('.workspace-md-pop')!
+      const anchors = [...pop.querySelectorAll<HTMLElement>('a')]
+      summary.focus()
+      fireEvent.keyDown(summary, { key: 'ArrowDown' })
+      expect(document.activeElement).toBe(anchors[0])
+      fireEvent.keyDown(anchors[0]!, { key: 'ArrowDown' })
+      expect(document.activeElement).toBe(anchors[1])
+      fireEvent.keyDown(anchors[1]!, { key: 'Escape' })
+      expect(details.open).toBe(false)
+      expect(document.activeElement).toBe(summary)
+      expect(document.querySelector('.workspace-md-pop')).toBeNull()
+    } finally {
       restore()
       host.remove()
     }
@@ -134,19 +276,21 @@ describe('a markdown document outline, in the reader chrome', () => {
   it('opens a menu with a menu width rather than the button it hangs from', () => {
     const pop = rule('.workspace-md-pop')
     expect(pop).toMatch(/width: 216px/)
-    expect(pop).toMatch(/max-width: 100%/)
+    expect(pop).toMatch(/max-width: calc\(100vw - 32px\)/)
+    expect(pop).toMatch(/max-height: calc\(100vh - 32px\)/)
+    expect(pop).toMatch(/overflow: auto/)
     expect(pop).not.toMatch(/calc\(100% - 28px\)/)
   })
 
-  /* The slot around the button sits close to the bar's end at narrow widths,
-     so the menu is laid against the header instead: both edges of that box
-     are bounds it cannot leave. happy-dom has no layout, so the anchor is
-     pinned as written; the geometry is measured in the browser. */
-  it('lays the menu against the header, not the button slot', () => {
+  /* The list lives at the body and is placed from its bar's rect; happy-dom
+     has no layout, so the fixed layer is pinned as written and the geometry is
+     measured in the tests above. */
+  it('lays the menu as a fixed body layer instead of inside the slot', () => {
     const pop = rule('.workspace-md-pop')
-    expect(pop).toMatch(/inset-inline-end: 0/)
-    expect(pop).not.toMatch(/inset-inline-start: 0/)
-    expect(pop).toMatch(/inset-block-start: calc\(100% \+ 6px\)/)
+    expect(pop).toMatch(/position: fixed/)
+    expect(pop).toMatch(/z-index: calc\(var\(--z-veil\) - 1\)/)
+    expect(pop).not.toMatch(/inset-block-start/)
+    expect(pop).not.toMatch(/inset-inline-end/)
     expect(rule('.workspace-md-slot')).not.toMatch(/position: relative/)
   })
 

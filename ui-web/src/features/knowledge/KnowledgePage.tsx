@@ -934,7 +934,6 @@ function DocPreview({ doc, aim }: { doc: KbDoc; aim: KnowledgeState['aim'] }): J
       className="knowledge-frame"
       src={store.previewUrl(doc, aim)}
       title={doc.source}
-      data-tip={doc.source}
     />
   )
 }

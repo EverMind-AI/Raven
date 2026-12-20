@@ -838,9 +838,11 @@ describe('the knowledge page', () => {
     expect(docAt()).toBeUndefined()
     const frame = document.querySelector('.knowledge-frame')!
     expect(frame.getAttribute('src')).toContain('document=d1')
-    /* A frame is named by its title; data-tip only drives the hover pill. */
+    /* A frame is named by its title and leaves the hover pill off: pointer
+       events inside the frame never reach the page, so a shared pill would
+       stay stuck on it. */
     expect(frame.getAttribute('title')).toBe('handbook.pdf')
-    expect(frame.getAttribute('data-tip')).toBe('handbook.pdf')
+    expect(frame.hasAttribute('data-tip')).toBe(false)
     expect([...document.querySelectorAll('.knowledge-chunktx')].map((n) => n.textContent)).toEqual([
       'the first piece',
       'the second',
