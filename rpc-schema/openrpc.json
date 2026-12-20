@@ -5236,13 +5236,41 @@
     },
     {
       "name": "skillhub.install",
-      "summary": "Download a skill archive and unpack it into the workspace pool.",
+      "summary": "Download a skill archive and unpack it into the global or a project pool.",
       "params": [
         {
           "name": "id",
           "required": true,
           "schema": {
             "type": "string"
+          }
+        },
+        {
+          "name": "scope",
+          "required": false,
+          "schema": {
+            "type": "string",
+            "enum": [
+              "global",
+              "project"
+            ],
+            "description": "Which pool the skill lands in: the workspace pool, or a project."
+          }
+        },
+        {
+          "name": "project_dir",
+          "required": false,
+          "schema": {
+            "type": "string",
+            "description": "Absolute project directory; required when scope is project."
+          }
+        },
+        {
+          "name": "overwrite",
+          "required": false,
+          "schema": {
+            "type": "boolean",
+            "description": "Replace a same-named skill already at the target."
           }
         }
       ],
@@ -5278,6 +5306,14 @@
             },
             "install_count": {
               "type": "integer"
+            },
+            "scope": {
+              "type": "string",
+              "enum": [
+                "global",
+                "project"
+              ],
+              "description": "The pool the skill landed in."
             }
           },
           "required": [
@@ -5287,7 +5323,8 @@
             "skipped",
             "replaced",
             "size_bytes",
-            "install_count"
+            "install_count",
+            "scope"
           ],
           "type": "object"
         }
@@ -5295,7 +5332,7 @@
     },
     {
       "name": "skillhub.remove",
-      "summary": "Delete a hub-installed skill directory.",
+      "summary": "Delete a hub-installed skill directory from the global or a project pool.",
       "params": [
         {
           "name": "name",
@@ -5303,6 +5340,26 @@
           "schema": {
             "description": "Installed skill directory name.",
             "type": "string"
+          }
+        },
+        {
+          "name": "scope",
+          "required": false,
+          "schema": {
+            "type": "string",
+            "enum": [
+              "global",
+              "project"
+            ],
+            "description": "Which pool the skill is removed from."
+          }
+        },
+        {
+          "name": "project_dir",
+          "required": false,
+          "schema": {
+            "type": "string",
+            "description": "Absolute project directory; required when scope is project."
           }
         }
       ],
@@ -5316,11 +5373,46 @@
             },
             "name": {
               "type": "string"
+            },
+            "scope": {
+              "type": "string",
+              "enum": [
+                "global",
+                "project"
+              ],
+              "description": "The pool the skill was removed from."
             }
           },
           "required": [
             "removed",
-            "name"
+            "name",
+            "scope"
+          ],
+          "type": "object"
+        }
+      }
+    },
+    {
+      "name": "skillhub.stats",
+      "summary": "How many distinct hub skills this machine has searched and used.",
+      "params": [],
+      "result": {
+        "name": "SkillhubStatsResult",
+        "schema": {
+          "additionalProperties": false,
+          "properties": {
+            "searched": {
+              "type": "integer",
+              "description": "Distinct hub skills this machine has seen in search results."
+            },
+            "used": {
+              "type": "integer",
+              "description": "Distinct skills the agent has actually used."
+            }
+          },
+          "required": [
+            "searched",
+            "used"
           ],
           "type": "object"
         }

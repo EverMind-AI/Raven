@@ -3,7 +3,7 @@
 // Source of truth: rpc-schema/openrpc.json (OpenRPC 1.2.6).
 // Drift check: `npm run gen:check` (CI runs this; a stale file fails the build).
 //
-// 264 methods, 158 component schemas.
+// 265 methods, 158 component schemas.
 
 /* eslint-disable */
 /**
@@ -4809,6 +4809,18 @@ export interface SkillhubDetailResult {
 }
 export interface SkillhubInstallParams {
   id: string;
+  /**
+   * Which pool the skill lands in: the workspace pool, or a project.
+   */
+  scope?: 'global' | 'project';
+  /**
+   * Absolute project directory; required when scope is project.
+   */
+  project_dir?: string;
+  /**
+   * Replace a same-named skill already at the target.
+   */
+  overwrite?: boolean;
 }
 export interface SkillhubInstallResult {
   name: string;
@@ -4821,16 +4833,43 @@ export interface SkillhubInstallResult {
   replaced: boolean;
   size_bytes: number;
   install_count: number;
+  /**
+   * The pool the skill landed in.
+   */
+  scope: 'global' | 'project';
 }
 export interface SkillhubRemoveParams {
   /**
    * Installed skill directory name.
    */
   name: string;
+  /**
+   * Which pool the skill is removed from.
+   */
+  scope?: 'global' | 'project';
+  /**
+   * Absolute project directory; required when scope is project.
+   */
+  project_dir?: string;
 }
 export interface SkillhubRemoveResult {
   removed: boolean;
   name: string;
+  /**
+   * The pool the skill was removed from.
+   */
+  scope: 'global' | 'project';
+}
+export interface SkillhubStatsParams {}
+export interface SkillhubStatsResult {
+  /**
+   * Distinct hub skills this machine has seen in search results.
+   */
+  searched: number;
+  /**
+   * Distinct skills the agent has actually used.
+   */
+  used: number;
 }
 export interface SessionCloseParams {
   /**
@@ -7464,6 +7503,7 @@ export interface RpcMethods {
   'skillhub.detail': { params: SkillhubDetailParams; result: SkillhubDetailResult };
   'skillhub.install': { params: SkillhubInstallParams; result: SkillhubInstallResult };
   'skillhub.remove': { params: SkillhubRemoveParams; result: SkillhubRemoveResult };
+  'skillhub.stats': { params: SkillhubStatsParams; result: SkillhubStatsResult };
   'session.close': { params: SessionCloseParams; result: SessionCloseResult };
   'session.branch': { params: SessionBranchParams; result: SessionBranchResult };
   'session.compress': { params: SessionCompressParams; result: SessionCompressResult };
@@ -7838,6 +7878,7 @@ export const RPC_METHODS = [
   "skillhub.install",
   "skillhub.remove",
   "skillhub.search",
+  "skillhub.stats",
   "skills.manage",
   "skills.reload",
   "slash.exec",

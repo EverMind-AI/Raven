@@ -14,11 +14,18 @@ import { rows as sessionRows, sess } from '../../state/session/rows'
 import { ds } from '../../state/sources'
 import { makeStore } from '../../state/store'
 import { show as toast } from '../../state/toast'
+import { fmtBytes } from './hub'
 
+import type { HubCopies, HubSort } from './hub'
 import type {
   AgentPluginList,
   DetailTarget,
   DirListing,
+  HubDetail,
+  HubInstallResult,
+  HubItem,
+  HubScope,
+  HubStats,
   McpDetail,
   ProjectSkillsInfo,
   SettingsSnapshot,
@@ -26,6 +33,7 @@ import type {
   SkillScopeFilter,
   SkillsToolsSource,
   SkillsToolsTab,
+  SkillsView,
 } from './types'
 
 export const TABS: readonly SkillsToolsTab[] = ['skills', 'tools', 'mcp', 'plugins']
@@ -38,6 +46,8 @@ export interface RecentProjectFolder {
   name: string
   current: boolean
 }
+
+export type PickerOwner = 'all' | 'install'
 
 export interface SkillsToolsState {
   tab: SkillsToolsTab
@@ -62,12 +72,35 @@ export interface SkillsToolsState {
      project section; the page then hides it rather than drawing that error. */
   projectUnsupported: boolean
   pickerOpen: boolean
+  /* Which mounted picker owns the open state: the All tabpanel and the hub
+     install dialog both keep one mounted. */
+  pickerOwner: PickerOwner | null
   pickerView: 'menu' | 'browse' | 'drives'
   pickerListing: DirListing | null
   pickerLoading: boolean
   pickerPicking: boolean
   pickerAsked: number
   pickerErr: string
+  /* Which half of the Skills tab is showing: the installed list or the market. */
+  view: SkillsView
+  hubQ: string
+  hubCat: string
+  hubSort: HubSort
+  hubItems: HubItem[]
+  hubTotal: number
+  hubPage: number
+  hubBase: string
+  hubLoading: boolean
+  hubMore: boolean
+  hubLoaded: boolean
+  hubErr: string
+  hubStats: HubStats | null
+  hubDetailId: string
+  hubDetail: HubDetail | null
+  hubInstallId: string
+  hubScope: HubScope
+  hubOverwrite: boolean
+  hubEnable: boolean
 }
 
 const emptySnap = (): SettingsSnapshot => ({
@@ -108,12 +141,32 @@ const initial = (): SkillsToolsState => ({
   projectErr: '',
   projectUnsupported: false,
   pickerOpen: false,
+  pickerOwner: null,
   pickerView: 'menu',
   pickerListing: null,
   pickerLoading: false,
   pickerPicking: false,
   pickerAsked: 0,
   pickerErr: '',
+  view: 'all',
+  hubQ: '',
+  hubCat: '',
+  hubSort: 'rank',
+  hubItems: [],
+  hubTotal: 0,
+  hubPage: 1,
+  hubBase: '',
+  hubLoading: false,
+  hubMore: false,
+  hubLoaded: false,
+  hubErr: '',
+  hubStats: null,
+  hubDetailId: '',
+  hubDetail: null,
+  hubInstallId: '',
+  hubScope: 'global',
+  hubOverwrite: false,
+  hubEnable: true,
 })
 
 const store = makeStore<SkillsToolsState>(initial())
@@ -287,7 +340,7 @@ export async function loadProjectSkills(dir: string): Promise<void> {
 export async function selectProjectDir(dir: string | null): Promise<void> {
   const clean = dir?.trim() || null
   writeStoredProjectDir(clean)
-  set({ pickerOpen: false, pickerView: 'menu', pickerErr: '' })
+  set({ pickerOpen: false, pickerOwner: null, pickerView: 'menu', pickerErr: '' })
   if (!clean) {
     projectEpoch += 1
     set({ projectDir: null, projectInfo: null, projectLoading: false, projectErr: '' })
@@ -304,27 +357,30 @@ export async function toggleProjectSkillsEnabled(on: boolean): Promise<void> {
   }
 }
 
-export function togglePicker(): void {
+export function togglePicker(owner: PickerOwner = 'all'): void {
   const cur = get()
-  if (cur.pickerOpen) {
-    set({ pickerOpen: false, pickerView: 'menu', pickerErr: '' })
+  if (cur.pickerOpen && cur.pickerOwner === owner) {
+    set({ pickerOpen: false, pickerOwner: null, pickerView: 'menu', pickerErr: '' })
   } else {
-    set({ pickerOpen: true, pickerView: 'menu', pickerErr: '' })
+    set({ pickerOpen: true, pickerOwner: owner, pickerView: 'menu', pickerErr: '' })
   }
 }
 
 export function closePicker(): void {
   if (!get().pickerOpen) return
-  set({ pickerOpen: false, pickerView: 'menu', pickerErr: '' })
+  set({ pickerOpen: false, pickerOwner: null, pickerView: 'menu', pickerErr: '' })
 }
 
-export async function browseProjectDir(path?: string): Promise<void> {
+export async function browseProjectDir(
+  path?: string,
+  owner: PickerOwner = get().pickerOwner ?? 'all',
+): Promise<void> {
   const listDirs = source().listDirs
   if (!listDirs) {
     set({ pickerErr: t('gui.skillsTools.skills.project_browse_unavailable') })
     return
   }
-  set({ pickerOpen: true, pickerView: 'browse', pickerLoading: true, pickerErr: '' })
+  set({ pickerOpen: true, pickerOwner: owner, pickerView: 'browse', pickerLoading: true, pickerErr: '' })
   try {
     const listing = await listDirs(path)
     set({ pickerListing: listing, pickerLoading: false, pickerAsked: get().pickerAsked + 1, pickerErr: '' })
@@ -336,7 +392,9 @@ export async function browseProjectDir(path?: string): Promise<void> {
   }
 }
 
-export async function chooseProjectFolder(): Promise<void> {
+export async function chooseProjectFolder(
+  owner: PickerOwner = get().pickerOwner ?? 'all',
+): Promise<void> {
   if (nativeFolderPick() && source().pickDir) {
     if (get().pickerPicking) return
     set({ pickerPicking: true, pickerErr: '' })
@@ -354,7 +412,7 @@ export async function chooseProjectFolder(): Promise<void> {
       set({ pickerPicking: false })
     }
   }
-  await browseProjectDir(get().projectDir || undefined)
+  await browseProjectDir(get().projectDir || undefined, owner)
 }
 
 export async function goProjectDir(typed: string): Promise<void> {
@@ -541,9 +599,289 @@ export function pkgsLoad(): Promise<void> {
   return loading
 }
 
+
+
+/* ---------------------------------------------------------------------------
+ * The Skillhub market: the shelf, its detail, and installing from it
+ * ------------------------------------------------------------------------- */
+
+export const HUB_PAGE = 8
+export const HUB_QUERY_DELAY_MS = 280
+
+let hubEpoch = 0
+let hubTimer: ReturnType<typeof setTimeout> | null = null
+let hubDetailEpoch = 0
+
+const errorText = (e: unknown): string =>
+  (e as { data?: { detail?: string }; message?: string })?.data?.detail
+  || (e as Error)?.message
+  || String(e)
+
+export function setView(view: SkillsView): void {
+  if (get().view === view) return
+  closePicker()
+  set({ view, hubDetailId: '', hubDetail: null, hubInstallId: '', hubOverwrite: false, hubEnable: true })
+  if (view !== 'hub') return
+  void hubStatsLoad()
+  if (!get().hubLoaded) void hubLoad()
+}
+
+export async function hubLoad(more = false): Promise<void> {
+  const cur = get()
+  /* Only a second page waits: the rows already fetched are still on screen,
+     and asking for the same page twice would duplicate them. A fresh search
+     -- a new query, a new category, a retry -- supersedes the one in flight
+     instead, and the epoch below drops the answer it was owed. */
+  if (more && cur.hubLoading) return
+  const page = more ? cur.hubPage + 1 : 1
+  const epoch = ++hubEpoch
+  set({
+    hubLoading: true,
+    hubErr: '',
+    ...(more ? {} : { hubItems: [], hubPage: 1, hubMore: false }),
+  })
+  try {
+    const answer = await source().hubSearch({
+      query: cur.hubQ.trim(),
+      category: cur.hubCat,
+      page,
+      limit: HUB_PAGE,
+    })
+    if (epoch !== hubEpoch) return
+    const items = more ? [...get().hubItems, ...answer.items] : answer.items
+    const total = answer.total || items.length
+    set({
+      hubItems: items,
+      hubTotal: total,
+      hubPage: page,
+      hubBase: answer.base_url || '',
+      hubMore: items.length < total,
+      hubLoading: false,
+      hubLoaded: true,
+      hubErr: '',
+    })
+  } catch (e) {
+    if (epoch !== hubEpoch) return
+    set({ hubLoading: false, hubLoaded: true, hubErr: errorText(e) })
+  }
+}
+
+export function hubQuery(q: string): void {
+  set({ hubQ: q })
+  if (hubTimer) clearTimeout(hubTimer)
+  hubTimer = setTimeout(() => {
+    hubTimer = null
+    void hubLoad()
+  }, HUB_QUERY_DELAY_MS)
+}
+
+export function hubCategory(category: string): void {
+  set({ hubCat: category })
+  void hubLoad()
+}
+
+export function hubSortBy(sort: HubSort): void {
+  set({ hubSort: sort })
+}
+
+export function hubReset(): void {
+  if (hubTimer) clearTimeout(hubTimer)
+  hubTimer = null
+  set({ hubQ: '', hubCat: '' })
+  void hubLoad()
+}
+
+export async function hubStatsLoad(): Promise<void> {
+  try {
+    set({ hubStats: await source().hubStats() })
+  } catch {
+    /* The counts decorate the routing box; a gateway that cannot answer them
+       leaves the box without numbers rather than failing the shelf. */
+  }
+}
+
+export async function openHubDetail(id: string): Promise<void> {
+  const epoch = ++hubDetailEpoch
+  set({ hubDetailId: id, hubDetail: null })
+  try {
+    const info = await source().hubDetail(id)
+    if (epoch === hubDetailEpoch) set({ hubDetail: info })
+  } catch (e) {
+    if (epoch !== hubDetailEpoch) return
+    set({ hubDetailId: '', hubDetail: null })
+    toast(t('gui.op.load_failed', { detail: errorText(e) }))
+  }
+}
+
+export function closeHubDetail(): void {
+  hubDetailEpoch += 1
+  set({ hubDetailId: '', hubDetail: null })
+}
+
+export function openHubInstall(id: string, scope?: HubScope): void {
+  const cur = get()
+  const wanted = scope ?? cur.hubScope
+  closePicker()
+  set({
+    hubInstallId: id,
+    /* The detail itself stays: an install opened from the detail dialog has
+       no card row to read its fields from, so the dialog reads the entry it
+       was opened from. */
+    hubDetailId: '',
+    hubOverwrite: false,
+    hubEnable: true,
+    /* Project stays the remembered choice only while a directory is chosen:
+       without one the control is disabled, so a remembered Project would open
+       a dialog whose own button cannot be pressed. */
+    hubScope: wanted === 'project' && cur.projectDir ? 'project' : 'global',
+  })
+}
+
+export function closeHubInstall(): void {
+  closePicker()
+  set({ hubInstallId: '', hubOverwrite: false, hubEnable: true })
+}
+
+export function chooseHubScope(scope: HubScope): void {
+  set({ hubScope: scope, hubOverwrite: false })
+}
+
+export function setHubOverwrite(on: boolean): void {
+  set({ hubOverwrite: on })
+}
+
+export function setHubEnable(on: boolean): void {
+  set({ hubEnable: on })
+}
+
+async function afterHubWrite(): Promise<void> {
+  await refresh()
+  const dir = get().projectDir
+  if (dir) await loadProjectSkills(dir)
+  void hubStatsLoad()
+}
+
+function installedToast(out: HubInstallResult): string {
+  const scope = t(out.scope === 'project' ? 'gui.skillsTools.hub.scope_project' : 'gui.skillsTools.hub.scope_global')
+  const parts = [t('gui.skillsTools.hub.toast_installed', { scope, path: out.path })]
+  if (out.replaced) parts.push(t('gui.skillsTools.hub.toast_replaced'))
+  if (out.skipped.length) {
+    parts.push(t('gui.skillsTools.hub.toast_skipped', {
+      count: out.skipped.length,
+      names: out.skipped.slice(0, 3).join(', '),
+    }))
+  }
+  parts.push(t('gui.skillsTools.hub.toast_size', { size: fmtBytes(out.size_bytes) }))
+  return parts.join(' · ')
+}
+
+/* The row a card draws is one search answer, and a hub install or removal
+   changes whether this machine holds the entry. Rather than refetch the page
+   -- which would drop the rows already loaded -- the row is patched to what
+   the write just said. */
+function patchHubItem(id: string, patch: Partial<HubItem>): void {
+  const cur = get()
+  set({
+    hubItems: cur.hubItems.map((i) => (i.id === id ? { ...i, ...patch } : i)),
+    hubDetail: cur.hubDetail && cur.hubDetail.id === id ? { ...cur.hubDetail, ...patch } : cur.hubDetail,
+  })
+}
+
+/* One directory name can belong to another hub entry: installing over it moves
+   the directory here and removing it takes it off disk, so every other row
+   that named the same directory must stop reading as installed. */
+function clearHubInstalled(name: string, exceptId = ''): void {
+  if (!name) return
+  const cur = get()
+  const matches = (i: { id: string; name: string; installed_name: string }): boolean =>
+    i.id !== exceptId && (i.installed_name === name || i.name === name)
+  set({
+    hubItems: cur.hubItems.map((i) => (matches(i) ? { ...i, installed: false, installed_name: '' } : i)),
+    hubDetail: cur.hubDetail && matches(cur.hubDetail)
+      ? { ...cur.hubDetail, installed: false, installed_name: '' }
+      : cur.hubDetail,
+  })
+}
+
+export async function installHubSkill(enable = true): Promise<boolean> {
+  const cur = get()
+  const item = cur.hubItems.find((i) => i.id === cur.hubInstallId)
+    || (cur.hubDetail && cur.hubDetail.id === cur.hubInstallId ? cur.hubDetail : null)
+  if (!item) return false
+  if (cur.hubScope === 'project' && !cur.projectDir) return false
+  const key = `hub:install:${item.id}`
+  set({ busy: [...get().busy, key], err: '' })
+  try {
+    const out = await source().hubInstall({
+      id: item.id,
+      scope: cur.hubScope,
+      ...(cur.hubScope === 'project' && cur.projectDir ? { projectDir: cur.projectDir } : {}),
+      ...(cur.hubOverwrite ? { overwrite: true } : {}),
+    })
+    set({ hubInstallId: '', hubOverwrite: false, hubEnable: true })
+    if (cur.hubScope === 'global') {
+      clearHubInstalled(out.name, item.id)
+      patchHubItem(item.id, { installed: true, installed_name: out.name })
+    }
+    /* "Enable after install" sets the operator blocklist outright: off leaves
+       the skill on disk and out of reach until the switch on its card is
+       thrown, and on clears a name an earlier block left on the list. */
+    const block = source().blockSkill(out.name, !enable)
+    toast(installedToast(out))
+    await block
+    await afterHubWrite()
+    return true
+  } catch (e) {
+    if (!(e as { handled?: boolean }).handled) {
+      toast(t('gui.plug.op_failed', { err: errorText(e) }))
+    }
+    return false
+  } finally {
+    set({ busy: get().busy.filter((k) => k !== key) })
+  }
+}
+
+export async function removeHubSkill(item: HubItem, copies: HubCopies): Promise<boolean> {
+  const cur = get()
+  const key = `hub:remove:${item.id}`
+  const gone: string[] = []
+  set({ busy: [...get().busy, key], err: '' })
+  try {
+    if (copies.global) {
+      const removed = item.installed_name || item.name
+      await source().hubRemove({ name: removed, scope: 'global' })
+      patchHubItem(item.id, { installed: false, installed_name: '' })
+      clearHubInstalled(removed, item.id)
+      gone.push(t('gui.skillsTools.hub.scope_global'))
+    }
+    if (copies.project && cur.projectDir) {
+      await source().hubRemove({
+        name: copies.projectName || item.name,
+        scope: 'project',
+        projectDir: cur.projectDir,
+      })
+      gone.push(t('gui.skillsTools.hub.scope_project'))
+    }
+    toast(t('gui.skillsTools.hub.toast_removed', { name: item.name, scopes: gone.join(' + ') }))
+    await afterHubWrite()
+    return true
+  } catch (e) {
+    if (!(e as { handled?: boolean }).handled) {
+      toast(t('gui.plug.op_failed', { err: errorText(e) }))
+    }
+    return false
+  } finally {
+    set({ busy: get().busy.filter((k) => k !== key) })
+  }
+}
+
 export function _resetForTests(): void {
   if (refreshTimer) clearTimeout(refreshTimer)
   refreshTimer = null
+  if (hubTimer) clearTimeout(hubTimer)
+  hubTimer = null
+  hubEpoch += 1
+  hubDetailEpoch += 1
   loading = null
   pkgsLoading = null
   pkgsEpoch += 1

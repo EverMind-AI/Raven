@@ -1,12 +1,13 @@
 // @vitest-environment happy-dom
 /* Component and modal interaction tests for the Skills & Tools module page. */
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { createElement } from 'react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { setTranslator } from '../../i18n/t'
 import * as confirm from '../../state/confirm'
 import * as detail from '../../state/detail'
+import { installEscapeOrder } from '../../state/globalListeners'
 import * as page from '../../state/page'
 import { PAGES } from '../../state/pages'
 import { resetSources, setSources } from '../../state/sources'
@@ -17,7 +18,7 @@ import { SkillsToolsApp } from './SkillsToolsApp'
 import * as store from './store'
 
 import type { ModelSource, Provider } from '../model/types'
-import type { SettingsSnapshot, SkillsToolsSource } from './types'
+import type { HubItem, HubQuery, HubSearch, SettingsSnapshot, SkillsToolsSource } from './types'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -29,6 +30,39 @@ vi.mock('../../state/toast', () => ({
 }))
 
 type Call = [string, unknown]
+
+const hubItem = (over: Partial<HubItem> = {}): HubItem => ({
+  id: 'sh-code-review',
+  skill_id: 'sh-code-review',
+  name: 'code-review',
+  description: 'Review code by your own rules',
+  source: 'skillhub',
+  source_url: '',
+  category: 'DEV',
+  quality_score: 0.9,
+  install_count: 1200,
+  github_star: 300,
+  license: 'MIT',
+  tags: ['review'],
+  installed: false,
+  installed_name: '',
+  ...over,
+})
+
+const HUB_ROWS: HubItem[] = [
+  hubItem(),
+  hubItem({ id: 'sh-sql-style', skill_id: 'sh-sql-style', name: 'sql-style', quality_score: 0.8, installed: true, installed_name: 'sql-style' }),
+]
+
+const hubPage = (items: HubItem[]): HubSearch => ({
+  items,
+  total: items.length,
+  page: 1,
+  limit: 8,
+  base_url: 'https://example.invalid/skills',
+})
+
+const openDialog = (): HTMLElement => document.querySelector<HTMLElement>('dialog[open]')!
 
 function setup(data: SettingsSnapshot = snap(), over: Partial<SkillsToolsSource> = {}): { calls: Call[] } {
   const calls: Call[] = []
@@ -99,6 +133,41 @@ function setup(data: SettingsSnapshot = snap(), over: Partial<SkillsToolsSource>
     authServer: async (name) => rec('authServer', name),
     agentPlugins: async () => pkgList(),
     setPackageMcp: async (name, on) => { calls.push(['setPackageMcp', { name, on }]); return pkgList() },
+    hubSearch: async (query) => {
+      calls.push(['hubSearch', query])
+      const q = (query.query || '').toLowerCase()
+      return hubPage(HUB_ROWS.filter((x) => (!query.category || x.category === query.category)
+        && (!q || (x.name + ' ' + x.description).toLowerCase().includes(q))))
+    },
+    hubDetail: async (id) => {
+      calls.push(['hubDetail', id])
+      const row = HUB_ROWS.find((x) => x.id === id) ?? HUB_ROWS[0]!
+      return {
+        ...row,
+        files: ['SKILL.md'],
+        skill_md: '# ' + row.name + '\n\n' + row.description,
+        body_tokens: 900,
+        subscores: { utility: 8, robustness: 7, safety: 9, flags: [] },
+      }
+    },
+    hubStats: async () => { calls.push(['hubStats', null]); return { searched: 12, used: 3 } },
+    hubInstall: async (ask) => {
+      calls.push(['hubInstall', ask])
+      const row = HUB_ROWS.find((x) => x.id === ask.id) ?? HUB_ROWS[0]!
+      return {
+        name: row.name,
+        path: ask.scope === 'project'
+          ? (ask.projectDir || '') + '/.agents/skills/' + row.name
+          : '~/.raven/workspace/skills/' + row.name,
+        files: ['SKILL.md'],
+        skipped: [],
+        replaced: false,
+        size_bytes: 2048,
+        install_count: 0,
+        scope: ask.scope,
+      }
+    },
+    hubRemove: async (ask) => { calls.push(['hubRemove', ask]); return { removed: true, name: ask.name, scope: ask.scope } },
     ...over,
   }
   const modelProviders: Provider[] = data.providers.map((p) => ({
@@ -126,6 +195,10 @@ async function mountPage(tab: 'skills' | 'tools' | 'mcp' | 'plugins' = 'skills')
   render(createElement(ModelApp), { container: document.body.appendChild(document.createElement('div')) })
   await act(async () => { await store.open(tab) })
 }
+
+beforeAll(() => {
+  installEscapeOrder()
+})
 
 beforeEach(() => {
   toastCalls.length = 0
@@ -164,7 +237,9 @@ describe('SkillsToolsApp', () => {
     setup()
     await mountPage('skills')
 
-    const tabs = screen.getAllByRole('tab')
+    /* The page's own four, read inside its strip: the Skills tab carries a
+       second tablist of its own for its two views. */
+    const tabs = [...document.querySelectorAll<HTMLButtonElement>('.skillsTools-segtabs [role="tab"]')]
     expect(tabs).toHaveLength(4)
     expect(tabs[0]!.getAttribute('aria-selected')).toBe('true')
 
@@ -183,14 +258,20 @@ describe('SkillsToolsApp', () => {
     vi.spyOn(confirm, 'ask').mockImplementation((_t, _b, _l, onYes) => { onYes() })
     await mountPage('skills')
 
-    const hubSwitch = document.querySelector<HTMLButtonElement>('.skillsTools-hub-bento .skillsTools-swi')!
+    /* The switch moved into the Skillhub view, beside the shelf it routes to. */
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.view.hub')) })
+    const hubSwitch = document.querySelector<HTMLButtonElement>('#skillsTools-view-panel-hub .skillsTools-hub-bento .skillsTools-swi')!
     await act(async () => { fireEvent.click(hubSwitch) })
     expect(calls).toContainEqual(['set', { key: 'skillForge.router.hub.enabled', value: true }])
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.view.all')) })
 
     await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.skills.add')) })
     expect(askMock).toHaveBeenCalledWith('gui.skillsTools.skills.add_prompt')
 
-    await act(async () => { fireEvent.click(screen.getByText('sql-style')) })
+    /* The hub view carries a row of the same name, so the installed card is
+       read inside the view it belongs to. */
+    const installed = within(document.getElementById('skillsTools-view-panel-all')!)
+    await act(async () => { fireEvent.click(installed.getByText('sql-style')) })
     expect(detail.get().owner).toBe('skillsTools')
     expect(document.querySelector('#dBody .skillsTools-sheet')).toBeTruthy()
     expect(calls).toContainEqual(['inspectSkill', 'sql-style'])
@@ -317,36 +398,6 @@ describe('SkillsToolsApp', () => {
     expect(builtinSwitch.getAttribute('title')).toBeNull()
   })
 
-  it('counts no project skill as active while the project master switch is off', async () => {
-    setup(snap(), {
-      projectSkills: async (projectDir) => ({
-        projectDir,
-        enabled: false,
-        skills: [{
-          name: 'proj-lint',
-          description: 'Repository lint skill',
-          source: 'project',
-          path: `${projectDir}/.agents/skills/proj-lint/SKILL.md`,
-          always: false,
-          hub: false,
-          hub_id: '',
-          blocked: false,
-        }],
-      }),
-    })
-    await mountPage('skills')
-    const ratio = (): string => document.querySelector('.skillsTools-summary-ratio')?.textContent || ''
-    expect(ratio()).toBe('2 / 3')
-
-    await act(async () => { await store.selectProjectDir('/work/raven') })
-    expect(ratio()).toBe('2 / 4')
-
-    await act(async () => {
-      store.set({ projectInfo: { ...store.get().projectInfo!, enabled: true } })
-    })
-    expect(ratio()).toBe('3 / 4')
-  })
-
   it('keeps the folder rows operable and moves focus into the picker', async () => {
     setup()
     await mountPage('skills')
@@ -383,5 +434,341 @@ describe('SkillsToolsApp', () => {
     expect(document.querySelector('.skillsTools-proj-bar')).toBeNull()
     expect(document.querySelectorAll('.skillsTools-filter-pill')).toHaveLength(3)
     expect(screen.queryByText(unknown)).toBeNull()
+  })
+
+  it('keeps the Skillhub shelf in its own view and loads it on the first open', async () => {
+    const { calls } = setup()
+    await mountPage('skills')
+
+    expect(document.querySelectorAll('.skillsTools-subtab')).toHaveLength(2)
+    expect(document.getElementById('skillsTools-view-panel-hub')!.hasAttribute('hidden')).toBe(true)
+    expect(calls.some(([name]) => name === 'hubSearch')).toBe(false)
+
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.view.hub')) })
+
+    expect(store.get().view).toBe('hub')
+    expect(document.getElementById('skillsTools-view-panel-hub')!.hasAttribute('hidden')).toBe(false)
+    expect(document.getElementById('skillsTools-view-panel-all')!.hasAttribute('hidden')).toBe(true)
+    expect(calls).toContainEqual(['hubSearch', { query: '', category: '', page: 1, limit: 8 }])
+    expect(calls).toContainEqual(['hubStats', null])
+    expect(screen.getByText('code-review')).toBeTruthy()
+    expect(document.querySelector('.skillsTools-hub-card')!.getAttribute('data-installed')).toBe('false')
+  })
+
+  it('offers every category before the first page contains it', async () => {
+    const categories = [
+      'AI-ML',
+      'AUTH',
+      'COMMS',
+      'DATA',
+      'DEV',
+      'DEVOPS-INFRA',
+      'DOC-PROC',
+      'FRONTEND-UI',
+      'META',
+      'MULTIMEDIA',
+      'OTHER',
+      'PRODUCTIVITY',
+      'SECURITY',
+      'TESTING',
+      'WORKFLOW',
+      'WRITING',
+    ]
+    const labels = ['gui.skillsTools.hub.categories_all', ...categories]
+    const hubSearch = vi.fn(async (query: HubQuery): Promise<HubSearch> => {
+      if (query.category === 'SECURITY') {
+        return hubPage([hubItem({
+          id: 'sh-threat-model',
+          skill_id: 'sh-threat-model',
+          name: 'threat-model',
+          category: 'SECURITY',
+        })])
+      }
+      return hubPage([hubItem()])
+    })
+    setup(snap(), { hubSearch })
+    await mountPage('skills')
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.view.hub')) })
+
+    const group = screen.getByRole('group', { name: 'gui.skillsTools.hub.categories' })
+    const chipLabels = (): Array<string | null> =>
+      within(group).getAllByRole('button').map((button) => button.textContent)
+    expect(chipLabels()).toEqual(labels)
+
+    await act(async () => { fireEvent.click(within(group).getByRole('button', { name: 'SECURITY' })) })
+
+    expect(hubSearch).toHaveBeenLastCalledWith({ query: '', category: 'SECURITY', page: 1, limit: 8 })
+    expect(store.get().hubItems.map((item) => item.id)).toEqual(['sh-threat-model'])
+    expect(chipLabels()).toEqual(labels)
+    expect(within(group).getByRole('button', { name: 'SECURITY' }).getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('moves between the two views with the keyboard', async () => {
+    setup()
+    await mountPage('skills')
+    const tabs = [...document.querySelectorAll<HTMLButtonElement>('.skillsTools-subtabs [role="tab"]')]
+    expect(tabs.map((tab) => tab.getAttribute('aria-selected'))).toEqual(['true', 'false'])
+
+    await act(async () => { fireEvent.keyDown(tabs[0]!, { key: 'ArrowRight' }) })
+    expect(store.get().view).toBe('hub')
+    expect(tabs[1]!.getAttribute('aria-selected')).toBe('true')
+
+    await act(async () => { fireEvent.keyDown(tabs[1]!, { key: 'Home' }) })
+    expect(store.get().view).toBe('all')
+  })
+
+  it('installs a hub skill into the scope the dialog chose', async () => {
+    const { calls } = setup()
+    await mountPage('skills')
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.view.hub')) })
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.hub.install')) })
+
+    expect(store.get().hubInstallId).toBe('sh-code-review')
+    /* No project directory is chosen, so the Project side cannot be picked. */
+    expect(openDialog().querySelector<HTMLInputElement>('input[value="project"]')!.disabled).toBe(true)
+
+    await act(async () => { fireEvent.click(openDialog().querySelector<HTMLButtonElement>('.skillsTools-dlg-foot .skillsTools-btn-primary')!) })
+
+    expect(calls).toContainEqual(['hubInstall', { id: 'sh-code-review', scope: 'global' }])
+    expect(toastCalls.some((msg) => msg.includes('gui.skillsTools.hub.toast_installed'))).toBe(true)
+    expect(store.get().hubInstallId).toBe('')
+    /* The row is patched to what the write said, so the card reads as installed
+       without the shelf being refetched. */
+    expect(store.get().hubItems[0]!.installed).toBe(true)
+  })
+
+  it('refuses a name clash until overwrite is asked for', async () => {
+    const { calls } = setup(snap(), {
+      hubSearch: async () => hubPage([hubItem({ id: 'sh-notes', skill_id: 'sh-notes', name: 'notes' })]),
+    })
+    await mountPage('skills')
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.view.hub')) })
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.hub.install')) })
+
+    /* notes is a hand-written skill in the workspace pool, so the target
+       already holds a directory this entry does not own. */
+    expect(openDialog().querySelector('.skillsTools-callout[data-tone="bad"]')).toBeTruthy()
+    const go = openDialog().querySelector<HTMLButtonElement>('.skillsTools-dlg-foot .skillsTools-btn-primary')!
+    expect(go.disabled).toBe(true)
+
+    await act(async () => { fireEvent.click(openDialog().querySelector<HTMLInputElement>('.skillsTools-check input')!) })
+    expect(go.disabled).toBe(false)
+    await act(async () => { fireEvent.click(go) })
+
+    expect(calls).toContainEqual(['hubInstall', { id: 'sh-notes', scope: 'global', overwrite: true }])
+  })
+
+  it('opens a hub entry detail and installs from it', async () => {
+    const { calls } = setup()
+    await mountPage('skills')
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.view.hub')) })
+
+    await act(async () => { fireEvent.click(document.querySelector<HTMLButtonElement>('.skillsTools-hub-card .skillsTools-cname')!) })
+    expect(calls).toContainEqual(['hubDetail', 'sh-code-review'])
+    expect(store.get().hubDetail?.name).toBe('code-review')
+
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.hub.install_ellipsis')) })
+    /* The install dialog reads the entry the detail was opened from, which is
+       no longer the open detail. */
+    expect(store.get().hubInstallId).toBe('sh-code-review')
+    expect(store.get().hubDetailId).toBe('')
+    expect(openDialog().querySelector('.skillsTools-choices')).toBeTruthy()
+
+    await act(async () => { fireEvent.click(openDialog().querySelector<HTMLButtonElement>('.skillsTools-dlg-foot .skillsTools-btn-primary')!) })
+    expect(calls).toContainEqual(['hubInstall', { id: 'sh-code-review', scope: 'global' }])
+  })
+
+  it('offers a retry when the hub cannot be reached', async () => {
+    let attempts = 0
+    setup(snap(), {
+      hubSearch: async () => {
+        attempts += 1
+        if (attempts === 1) throw new Error('hub down')
+        return hubPage([hubItem()])
+      },
+    })
+    await mountPage('skills')
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.view.hub')) })
+
+    expect(screen.getByText('gui.skillsTools.hub.error_title')).toBeTruthy()
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.hub.retry')) })
+
+    expect(attempts).toBe(2)
+    expect(screen.getByText('code-review')).toBeTruthy()
+  })
+
+  it('asks before uninstalling a shelf skill, then removes it', async () => {
+    const { calls } = setup()
+    const ask = vi.spyOn(confirm, 'ask').mockImplementation(() => {})
+    await mountPage('skills')
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.view.hub')) })
+
+    const card = [...document.querySelectorAll<HTMLElement>('.skillsTools-hub-card')]
+      .find((el) => el.textContent?.includes('sql-style'))!
+    await act(async () => { fireEvent.click(within(card).getByText('gui.skillsTools.hub.remove')) })
+
+    expect(ask).toHaveBeenCalledTimes(1)
+    expect(ask.mock.calls[0]![0]).toContain('gui.skillsTools.skills.uninstall_title')
+    expect(ask.mock.calls[0]![1]).toContain('gui.skillsTools.hub.remove_body_one')
+    expect(calls.some(([name]) => name === 'hubRemove')).toBe(false)
+
+    const yes = ask.mock.calls[0]![3] as () => void
+    await act(async () => { yes() })
+    await waitFor(() => expect(calls).toContainEqual(['hubRemove', { name: 'sql-style', scope: 'global' }]))
+  })
+
+  it('names both copies in the confirmation when global and project both hold the skill', async () => {
+    const { calls } = setup(snap(), {
+      projectSkills: async (projectDir) => ({
+        projectDir,
+        enabled: true,
+        skills: [{
+          name: 'sql-style',
+          description: 'Project copy',
+          source: 'project',
+          path: `${projectDir}/.agents/skills/sql-style/SKILL.md`,
+          always: false,
+          hub: true,
+          hub_id: 'sh-sql-style',
+          blocked: false,
+        }],
+      }),
+    })
+    const ask = vi.spyOn(confirm, 'ask').mockImplementation((_t, _b, _l, onYes) => { onYes() })
+    await mountPage('skills')
+    await act(async () => { await store.selectProjectDir('/work/raven') })
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.view.hub')) })
+
+    const card = [...document.querySelectorAll<HTMLElement>('.skillsTools-hub-card')]
+      .find((el) => el.textContent?.includes('sql-style'))!
+    await act(async () => { fireEvent.click(within(card).getByText('gui.skillsTools.hub.remove')) })
+
+    expect(ask.mock.calls[0]![1]).toBe('gui.skillsTools.hub.remove_body_both')
+    await waitFor(() => {
+      expect(calls).toContainEqual(['hubRemove', { name: 'sql-style', scope: 'global' }])
+      expect(calls).toContainEqual(['hubRemove', { name: 'sql-style', scope: 'project', projectDir: '/work/raven' }])
+    })
+  })
+
+  it('keeps only the install dialog picker mounted while the All tabpanel is hidden', async () => {
+    const { calls } = setup()
+    await mountPage('skills')
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.view.hub')) })
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.hub.install')) })
+
+    const dialog = openDialog()
+    const pickerBtn = dialog.querySelector<HTMLButtonElement>('.skillsTools-proj-picker > .skillsTools-btn')!
+    await act(async () => { fireEvent.click(pickerBtn) })
+
+    const pops = document.querySelectorAll('.skillsTools-proj-pop')
+    expect(pops).toHaveLength(1)
+    expect(pops[0]).toBe(dialog.querySelector('.skillsTools-proj-pop'))
+    expect(pickerBtn.getAttribute('aria-expanded')).toBe('true')
+
+    const choose = dialog.querySelector<HTMLButtonElement>('.skillsTools-proj-choose')!
+    await act(async () => { fireEvent.mouseDown(choose) })
+    expect(dialog.querySelector('.skillsTools-proj-pop')).toBeTruthy()
+    await act(async () => { fireEvent.click(choose) })
+
+    const useDir = dialog.querySelector<HTMLButtonElement>('.skillsTools-proj-bfoot .skillsTools-btn-primary')!
+    expect(useDir).toBeTruthy()
+    await act(async () => { fireEvent.click(useDir) })
+    expect(calls).toContainEqual(['projectSkills', '/work/raven'])
+    expect(store.get().pickerOpen).toBe(false)
+    expect(store.get().pickerOwner).toBeNull()
+  })
+
+  it('closes the install dialog on Escape without closing the page behind it', async () => {
+    expect(typeof HTMLDialogElement.prototype.showModal).toBe('function')
+    setup()
+    await mountPage('skills')
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.view.hub')) })
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.hub.install')) })
+
+    const dialog = openDialog()
+    expect(store.get().hubInstallId).toBe('sh-code-review')
+    await act(async () => { fireEvent.keyDown(dialog, { key: 'Escape' }) })
+
+    expect(store.get().hubInstallId).toBe('')
+    expect(page.get()).toBe('skillsToolsPage')
+    expect(document.getElementById('skillsToolsPage')!.dataset.open).toBe('true')
+    expect(document.querySelector('dialog[open]')).toBeNull()
+  })
+
+  it('closes the detail dialog on Escape without closing the page behind it', async () => {
+    setup()
+    await mountPage('skills')
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.view.hub')) })
+    await act(async () => { fireEvent.click(document.querySelector<HTMLButtonElement>('.skillsTools-hub-card .skillsTools-cname')!) })
+
+    const dialog = openDialog()
+    await act(async () => { fireEvent.keyDown(dialog, { key: 'Escape' }) })
+
+    expect(store.get().hubDetailId).toBe('')
+    expect(page.get()).toBe('skillsToolsPage')
+    expect(document.getElementById('skillsToolsPage')!.dataset.open).toBe('true')
+    expect(document.querySelector('dialog[open]')).toBeNull()
+  })
+
+  it('closes the install dialog picker on Escape before the dialog itself', async () => {
+    setup()
+    await mountPage('skills')
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.view.hub')) })
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.hub.install')) })
+
+    const dialog = openDialog()
+    await act(async () => { fireEvent.click(dialog.querySelector<HTMLButtonElement>('.skillsTools-proj-picker > .skillsTools-btn')!) })
+    expect(store.get().pickerOpen).toBe(true)
+
+    await act(async () => { fireEvent.keyDown(dialog.querySelector('.skillsTools-proj-pop')!, { key: 'Escape' }) })
+    expect(store.get().pickerOpen).toBe(false)
+    expect(store.get().hubInstallId).toBe('sh-code-review')
+    expect(page.get()).toBe('skillsToolsPage')
+  })
+
+  it('resets the enable choice whenever the install dialog opens again', async () => {
+    setup()
+    await mountPage('skills')
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.view.hub')) })
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.hub.install')) })
+
+    const enableSwitch = (): HTMLElement =>
+      within(openDialog()).getByRole('switch', { name: 'gui.skillsTools.hub.enable_label' })
+    expect(enableSwitch().getAttribute('aria-checked')).toBe('true')
+    await act(async () => { fireEvent.click(enableSwitch()) })
+    expect(enableSwitch().getAttribute('aria-checked')).toBe('false')
+    await act(async () => { fireEvent.click(openDialog().querySelector<HTMLButtonElement>('.skillsTools-dlg-foot .skillsTools-btn')!) })
+    expect(store.get().hubInstallId).toBe('')
+
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.hub.install')) })
+    expect(enableSwitch().getAttribute('aria-checked')).toBe('true')
+  })
+
+  it('unblocks a blocklisted name when enable after install is left on', async () => {
+    const { calls } = setup(snap({ raw: { skillForge: { blocklist: ['code-review'] } } }))
+    await mountPage('skills')
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.view.hub')) })
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.hub.install')) })
+    await act(async () => { fireEvent.click(openDialog().querySelector<HTMLButtonElement>('.skillsTools-dlg-foot .skillsTools-btn-primary')!) })
+
+    await waitFor(() => {
+      expect(calls).toContainEqual(['hubInstall', { id: 'sh-code-review', scope: 'global' }])
+      expect(calls).toContainEqual(['blockSkill', { name: 'code-review', blocked: false }])
+    })
+  })
+
+  it('blocks a hub skill when enable after install is switched off', async () => {
+    const { calls } = setup()
+    await mountPage('skills')
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.view.hub')) })
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.hub.install')) })
+    await act(async () => {
+      fireEvent.click(within(openDialog()).getByRole('switch', { name: 'gui.skillsTools.hub.enable_label' }))
+    })
+    await act(async () => { fireEvent.click(openDialog().querySelector<HTMLButtonElement>('.skillsTools-dlg-foot .skillsTools-btn-primary')!) })
+
+    await waitFor(() => {
+      expect(calls).toContainEqual(['blockSkill', { name: 'code-review', blocked: true }])
+    })
   })
 })

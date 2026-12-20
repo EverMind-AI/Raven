@@ -18,6 +18,7 @@ import { t } from '../../i18n/t'
 import { IconTile, Pill, Switch } from './Parts'
 import * as store from './store'
 
+import type { PickerOwner } from './store'
 import type { DirListing } from './types'
 import type { JSX } from 'react'
 
@@ -157,12 +158,16 @@ function DrivesList({ roots, err }: {
   )
 }
 
-function PickerPopover({ currentDir }: { currentDir: string | null }): JSX.Element | null {
+export function PickerPopover({ currentDir, owner }: {
+  currentDir: string | null
+  owner: PickerOwner
+}): JSX.Element | null {
   const s = store.get()
   const popRef = useRef<HTMLDivElement>(null)
+  const owned = s.pickerOpen && s.pickerOwner === owner
 
   useEffect(() => {
-    if (!s.pickerOpen) return
+    if (!owned) return
     const onPointer = (e: MouseEvent): void => {
       const target = e.target as Node | null
       const root = popRef.current?.closest('.skillsTools-proj-picker') ?? popRef.current
@@ -177,12 +182,14 @@ function PickerPopover({ currentDir }: { currentDir: string | null }): JSX.Eleme
       }
     }
     document.addEventListener('mousedown', onPointer)
-    document.addEventListener('keydown', onKey, true)
+    /* Window capture so a picker opened inside a dialog answers Escape before
+       the dialog's own document capture handler closes it. */
+    window.addEventListener('keydown', onKey, true)
     return () => {
       document.removeEventListener('mousedown', onPointer)
-      document.removeEventListener('keydown', onKey, true)
+      window.removeEventListener('keydown', onKey, true)
     }
-  }, [s.pickerOpen])
+  }, [owned])
 
   /* A dialog the keyboard can open has to be where the keyboard goes: without
      this the focus stays on the button behind the popover and Escape closes
@@ -191,15 +198,15 @@ function PickerPopover({ currentDir }: { currentDir: string | null }): JSX.Eleme
      dependency because the browse view replaces the menu after the fetch, and
      the replaced markup took the focus with it. */
   useEffect(() => {
-    if (!s.pickerOpen) return
+    if (!owned) return
     const node = popRef.current
     if (!node) return
     if (node.contains(document.activeElement)) return
     const first = node.querySelector<HTMLElement>('button:not([disabled]), input')
     ;(first ?? node).focus()
-  }, [s.pickerOpen, s.pickerView, s.pickerListing])
+  }, [owned, s.pickerView, s.pickerListing])
 
-  if (!s.pickerOpen) return null
+  if (!owned) return null
   const recents = store.recentProjectFolders()
 
   return (
@@ -247,7 +254,7 @@ function PickerPopover({ currentDir }: { currentDir: string | null }): JSX.Eleme
             type="button"
             className="skillsTools-proj-prow skillsTools-proj-choose"
             disabled={s.pickerPicking}
-            onClick={() => void store.chooseProjectFolder()}
+            onClick={() => void store.chooseProjectFolder(owner)}
           >
             <Icon icon={Folder01Icon} size={14} />
             <span>{t(store.nativeFolderPick() ? 'gui.skillsTools.skills.project_browse' : 'gui.skillsTools.skills.dir_open_remote')}</span>
@@ -299,15 +306,15 @@ export function ProjectContextBar(): JSX.Element {
           <button
             type="button"
             className="skillsTools-btn"
-            aria-expanded={s.pickerOpen}
+            aria-expanded={s.pickerOpen && s.pickerOwner === 'all'}
             aria-haspopup="dialog"
-            onClick={() => store.togglePicker()}
+            onClick={() => store.togglePicker('all')}
           >
             <Icon icon={Folder01Icon} size={14} />
             <span>{t('gui.skillsTools.skills.project_change')}</span>
             <Icon icon={ArrowDown01Icon} size={13} />
           </button>
-          <PickerPopover currentDir={dir} />
+          <PickerPopover currentDir={dir} owner="all" />
         </div>
       </div>
     </div>
@@ -330,12 +337,12 @@ export function ProjectEmptyCard(): JSX.Element {
           type="button"
           className="skillsTools-btn skillsTools-btn-primary"
           disabled={s.pickerPicking}
-          onClick={() => void store.chooseProjectFolder()}
+          onClick={() => void store.chooseProjectFolder('all')}
         >
           <Icon icon={Folder01Icon} size={14} />
           <span>{t('gui.skillsTools.skills.project_choose')}</span>
         </button>
-        <PickerPopover currentDir={null} />
+        <PickerPopover currentDir={null} owner="all" />
       </div>
       {recents.length > 0 ? (
         <div className="skillsTools-proj-recents">
