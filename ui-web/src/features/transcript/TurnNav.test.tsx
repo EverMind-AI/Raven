@@ -231,6 +231,43 @@ describe('the turn nav', () => {
     }
   })
 
+  it('follows its mark when the strip scrolls under the card', async () => {
+    await settle(() => {
+      mount.ask('first question')
+      mount.ask('second question')
+    })
+    const nav = $('.transcript-nav') as HTMLElement
+    const list = $('.transcript-navlist') as HTMLElement
+    const mark = marks()[1]!
+    let markTop = 130
+    Object.defineProperty(nav, 'clientHeight', { configurable: true, get: () => 40 })
+    nav.getBoundingClientRect = () => ({
+      top: 100, bottom: 140, left: 900, right: 920, width: 20, height: 40,
+      x: 900, y: 100, toJSON: () => ({}),
+    }) as DOMRect
+    mark.getBoundingClientRect = () => ({
+      top: markTop, bottom: markTop + 10, left: 900, right: 914, width: 14, height: 10,
+      x: 900, y: markTop, toJSON: () => ({}),
+    }) as DOMRect
+    const listen = vi.spyOn(list, 'addEventListener')
+    const unlisten = vi.spyOn(list, 'removeEventListener')
+    act(() => { fireEvent.mouseEnter(mark) })
+    const tip = $('.transcript-navtip') as HTMLElement
+    Object.defineProperty(tip, 'offsetHeight', { configurable: true, value: 20 })
+    act(() => { window.dispatchEvent(new Event('resize')) })
+    expect(tip.style.top).toBe('30px')
+    expect(listen).toHaveBeenCalledWith('scroll', expect.any(Function), { passive: true })
+
+    /* The strip scrolled under the pointer: the mark's box moved, its size did
+       not, and no observer reports a position. */
+    markTop = 115
+    act(() => { list.dispatchEvent(new Event('scroll')) })
+    expect(tip.style.top).toBe('20px')
+
+    act(() => { fireEvent.mouseLeave(mark) })
+    expect(unlisten).toHaveBeenCalledWith('scroll', expect.any(Function))
+  })
+
   it('leaves the time off a turn whose entry carried no usable stamp', async () => {
     await settle(() => {
       mount.ask('restored without a stamp', '10-23 16:13')
