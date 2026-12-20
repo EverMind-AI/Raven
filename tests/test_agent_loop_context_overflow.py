@@ -550,8 +550,10 @@ async def test_a_summary_with_no_room_left_in_the_window_is_not_paid_for(workspa
     turn goes on with the transcript it had, which is what every verdict but
     ``changed`` does.
 
-    Pruning off, so the head reaches the summary at the size that has no room:
-    with it on, the prune shrinks the transcript first and there is room again.
+    Pruning off. The summary boundary keeps the newest three tool exchanges
+    for the verbatim tail, so the head that reaches the summary has to fill the
+    1,000-token window before that boundary: fourteen seeded exchanges do,
+    while four still fit and leave the request room to go out.
     """
     provider = _CompactionScriptProvider([_tool_step(1, usage=_HUGE_USAGE), _answer()])
     agent = _agent(workspace, provider, cfg=_cfg(prune=False), window=1_000)
@@ -559,7 +561,7 @@ async def test_a_summary_with_no_room_left_in_the_window_is_not_paid_for(workspa
     lines: list[str] = []
     sink = logger.add(lambda m: lines.append(str(m)), level="WARNING")
     try:
-        final, _used, _messages, _outcome = await agent._run_agent_loop(_initial(seed_rounds=6))
+        final, _used, _messages, _outcome = await agent._run_agent_loop(_initial(seed_rounds=16))
     finally:
         logger.remove(sink)
 
