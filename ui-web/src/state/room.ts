@@ -4,8 +4,9 @@
  * the bar pinned at the top (`.chat > .top`) and whatever is docked at the
  * bottom -- the composer and the sheets stacked over it, whose top the column
  * publishes as `--lift` (features/composer/store.ts). Inside a module page it
- * is less the page's own header. Modal layers cover the bars, so they place
- * themselves without asking here.
+ * is less the page's own header. Modal layers cover the bars, so a trigger
+ * inside a veil -- or a measured box while a veil is open -- stays on the
+ * window's own bounds.
  */
 
 export const OVERLAY_EDGE = 16
@@ -18,7 +19,7 @@ export interface Box {
 }
 
 /** A trigger as an element, or the rect the caller measured of it. */
-export type Anchor = Element | { readonly left: number; readonly right: number }
+export type Anchor = Element | Box
 
 function shown(el: Element | null): el is HTMLElement {
   return !!el && el.getClientRects().length > 0
@@ -42,15 +43,17 @@ function inBar(anchor: Anchor | null | undefined, selector: string): boolean {
    rail, a body-level drawer -- keeps the window's own bounds. */
 function column(anchor: Anchor | null | undefined): 'chat' | 'page' | null {
   if (anchor instanceof Element) {
+    if (anchor.closest('.veil')) return null
     if (anchor.closest('.page')) return 'page'
     if (anchor.closest('.chat')) return 'chat'
     return null
   }
+  if (!anchor) return null
+  if (document.querySelector('.veil[data-open="true"]')) return null
   const page = document.querySelector<HTMLElement>('.page[data-open="true"]')
   if (page) {
-    return anchor && anchor.left >= page.getBoundingClientRect().left ? 'page' : null
+    return anchor.left >= page.getBoundingClientRect().left ? 'page' : null
   }
-  if (!anchor) return null
   const chat = document.querySelector<HTMLElement>('.chat')
   if (!chat) return null
   const box = chat.getBoundingClientRect()

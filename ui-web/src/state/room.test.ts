@@ -71,4 +71,24 @@ describe('the overlay room', () => {
     box(rail, { top: 30, left: 10, width: 24, height: 24 })
     expect(overlayRoom(rail).top).toBe(OVERLAY_EDGE)
   })
+
+  it('keeps a settings-dialog trigger on the window bounds over the chat column', () => {
+    viewport(1000, 800)
+    document.body.innerHTML =
+      '<div class="chat"><div class="top"></div></div>' +
+      '<div class="veil setveil" data-open="true"><button id="inSet"></button></div>'
+    const chat = document.querySelector('.chat') as HTMLElement
+    const top = document.querySelector('.top') as HTMLElement
+    box(chat, { top: 0, left: 0, width: 1000, height: 800 })
+    box(top, { top: 0, left: 0, width: 1000, height: 52 })
+    chat.style.setProperty('--lift', '146px')
+    const inSet = document.getElementById('inSet') as HTMLElement
+    box(inSet, { top: 400, left: 300, width: 32, height: 32 })
+    const windowRoom = {
+      top: OVERLAY_EDGE, left: OVERLAY_EDGE, right: 1000 - OVERLAY_EDGE, bottom: 800 - OVERLAY_EDGE,
+    }
+    expect(overlayRoom(inSet)).toEqual(windowRoom)
+    /* A measured box while the veil is open belongs to the dialog too. */
+    expect(overlayRoom({ top: 400, left: 300, right: 332, bottom: 432 })).toEqual(windowRoom)
+  })
 })

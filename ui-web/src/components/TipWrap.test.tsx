@@ -1,5 +1,7 @@
 // @vitest-environment happy-dom
 import { cleanup, render } from '@testing-library/react'
+// @ts-expect-error Vitest provides Node built-ins without adding Node types to the browser bundle.
+import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { TipWrap } from './TipWrap'
@@ -34,5 +36,10 @@ describe('the tooltip wrapper', () => {
     )
     const holder = document.querySelector('button')!.parentElement as HTMLElement
     expect(holder.hasAttribute('data-tip')).toBe(false)
+  })
+
+  it('lets a disabled control pass the pointer to its wrapper', () => {
+    const css = readFileSync('src/styles/page.css', 'utf8') as string
+    expect(css).toMatch(/\.tip-wrap\s*>\s*:disabled\s*\{[^}]*pointer-events:\s*none/)
   })
 })

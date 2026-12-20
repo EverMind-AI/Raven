@@ -3033,8 +3033,10 @@ body:has(> .lightbox) .sbar:not([data-over="lightbox"]) { display: none; }
 }
 /* The enabled wrapper around a control that can be disabled (components/
    TipWrap.tsx): a box the size of the control so the hover pill has a pointer
-   target even when the control itself refuses events. */
+   target even when the control itself refuses events. A disabled child passes
+   the pointer through to the wrapper. */
 .tip-wrap { display: inline-grid; flex: none; min-width: 0; }
+.tip-wrap > :disabled { pointer-events: none; }
 
 /* The shared icon button: a quiet square that shows its verb on hover. */
 .icb {

@@ -42,7 +42,7 @@ function Row({
   count: number
   on: boolean
   onPick: () => void
-  onMenu?: (at: DOMRect) => void
+  onMenu?: (trigger: HTMLElement) => void
 }): JSX.Element {
   return (
     <div className={`knowledge-frow${on ? ' knowledge-cur' : ''}`}>
@@ -56,7 +56,7 @@ function Row({
           className="knowledge-fdots"
           aria-haspopup="menu"
           aria-label={t('gui.knowledge.more')}
-          onClick={(e) => onMenu(e.currentTarget.getBoundingClientRect())}
+          onClick={(e) => onMenu(e.currentTarget)}
         >
           &#8943;
         </button>
@@ -87,14 +87,15 @@ export function FolderTree({
   /* A folder's own menu. Rename is not here: the one thing a reader does to a
      folder from this panel is get rid of it, and its documents come back to
      Root rather than going with it. */
-  const raise = (target: KbFolder, at: DOMRect): void => {
+  const raise = (target: KbFolder, trigger: HTMLElement): void => {
+    const at = trigger.getBoundingClientRect()
     menu.show(at.left, at.bottom + 4, [
       {
         label: t('gui.knowledge.folder_delete'),
         bad: true,
         fn: () => void store.removeFolder(target),
       },
-    ], at)
+    ], { trigger, rect: at })
   }
 
   return (
@@ -128,7 +129,7 @@ export function FolderTree({
             count={row.documents}
             on={folder === row.id}
             onPick={() => store.setFolder(row.id)}
-            onMenu={(at) => raise(row, at)}
+            onMenu={(trigger) => raise(row, trigger)}
           />
         ))}
         {naming && (

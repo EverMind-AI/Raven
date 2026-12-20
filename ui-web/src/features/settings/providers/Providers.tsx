@@ -70,8 +70,10 @@ function VendorPick({ rows, value, onPick }: { rows: ProviderRow[]; value: strin
   const cur = rows.find((x) => x.id === value)
   const close = (): void => setAt(null)
   const open = (): void => {
-    const r = btn.current!.getBoundingClientRect()
-    const room = overlayRoom(r)
+    const trigger = btn.current
+    if (!trigger) return
+    const r = trigger.getBoundingClientRect()
+    const room = overlayRoom(trigger)
     const width = Math.min(Math.max(r.width, 240), Math.max(0, room.right - room.left))
     const left = Math.max(room.left, Math.min(r.left, room.right - width))
     const below = room.bottom - r.bottom - 4

@@ -22,6 +22,8 @@
 import { overlayRoom } from './room'
 import { makeStore } from './store'
 
+import type { Box } from './room'
+
 export interface MenuItem {
   label: string
   fn: () => void
@@ -37,6 +39,31 @@ export interface MenuState {
   readonly host: HTMLElement | null
   readonly items: readonly (MenuItem | '-')[]
   readonly trigger: HTMLElement | null
+}
+
+/** A menu anchored to a trigger element: its box is read now and re-read on
+ *  every resize, and its place in the page sets the room's column (or the
+ *  window, inside an open veil). `rect` is the box measured at the call, kept
+ *  while the trigger has no layout of its own. */
+export interface TriggerAnchor {
+  readonly trigger: Element
+  readonly rect?: Box
+}
+
+type MenuAnchor = Box | Element | TriggerAnchor
+
+const isTriggerAnchor = (anchor: MenuAnchor): anchor is TriggerAnchor =>
+  !(anchor instanceof Element) && 'trigger' in anchor
+
+function anchorBox(anchor: TriggerAnchor): Box | null {
+  const live = anchor.trigger.getBoundingClientRect()
+  if (live.width > 0 || live.height > 0) return live
+  return anchor.rect ?? (anchor.trigger.isConnected ? live : null)
+}
+
+function roomAnchor(anchor?: MenuAnchor): Element | Box | null {
+  if (!anchor) return null
+  return isTriggerAnchor(anchor) ? anchor.trigger : anchor
 }
 
 /* The menu's resting gap from the row it hangs off, and from the room's edge.
@@ -78,9 +105,9 @@ function settle(
   menu: HTMLElement,
   x: number,
   y: number,
-  anchor?: DOMRect | Element,
+  anchor?: MenuAnchor,
 ): { left: number; top: number; width: number; height: number } {
-  const room = overlayRoom(anchor)
+  const room = overlayRoom(roomAnchor(anchor))
   menu.style.maxWidth = `${Math.max(0, room.right - room.left)}px`
   menu.style.maxHeight = `${Math.max(0, room.bottom - room.top)}px`
   /* The entrance scales the menu, so the live rect is smaller than the box it
@@ -90,13 +117,16 @@ function settle(
   const height = menu.offsetHeight || menu.getBoundingClientRect().height
   let left = x
   let top = y
-  if (anchor && !(anchor instanceof Element)) {
-    const below = anchor.bottom + GAP
-    const above = anchor.top - GAP - height
+  const box = anchor === undefined ? null
+    : isTriggerAnchor(anchor) ? anchorBox(anchor)
+      : anchor instanceof Element ? null : anchor
+  if (box) {
+    const below = box.bottom + GAP
+    const above = box.top - GAP - height
     const fitsBelow = below + height <= room.bottom
     const fitsAbove = above >= room.top
     top = fitsBelow ? below : fitsAbove ? above : below
-    left = anchor.left
+    left = box.left
   }
   left = Math.max(room.left, Math.min(left, Math.max(room.left, room.right - width)))
   top = Math.max(room.top, Math.min(top, Math.max(room.top, room.bottom - height)))
@@ -128,9 +158,11 @@ function writeOrigin(
    below it, flips above when the below side has no room, and shifts into the
    room along the other axis. An Element names the surface a pointer menu was
    raised in: the menu stays at (x, y), and its room comes from that surface's
-   column so it clears the header and the dock. Without either the menu opens
-   at the point (x, y) within the window. */
-export function show(x: number, y: number, items: Array<MenuItem | '-'>, anchor?: DOMRect | Element): void {
+   column so it clears the header and the dock. A TriggerAnchor names the
+   trigger element beside its box, so the room comes from the element's own
+   column (or the window inside a veil) and the box is re-read on resize.
+   Without any the menu opens at the point (x, y) within the window. */
+export function show(x: number, y: number, items: Array<MenuItem | '-'>, anchor?: MenuAnchor): void {
   const menu = host()
   if (!menu) return
   close()
@@ -169,7 +201,7 @@ export function toggleAnchored(trigger: HTMLElement, items: Array<MenuItem | '-'
 
 function positionAnchored(menu: HTMLElement, trigger: HTMLElement, alignTo: HTMLElement): void {
   const anchor = trigger.getBoundingClientRect()
-  const room = overlayRoom(anchor)
+  const room = overlayRoom(trigger)
   menu.style.maxWidth = `${Math.max(0, room.right - room.left)}px`
   menu.style.maxHeight = `${Math.max(0, room.bottom - room.top)}px`
   const width = menu.offsetWidth

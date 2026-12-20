@@ -124,7 +124,8 @@ export function InstanceMode({ row }: { row: InstanceRow }): JSX.Element | null 
 
   const open = (event: MouseEvent<HTMLButtonElement>): void => {
     event.stopPropagation()
-    const at = event.currentTarget.getBoundingClientRect()
+    const trigger = event.currentTarget
+    const at = trigger.getBoundingClientRect()
     /* Auto first and always present: it is the state an instance starts in, and
        the only way back to it. Its row says where it currently lands, so the
        reader can see what they are choosing between rather than what it is
@@ -140,7 +141,7 @@ export function InstanceMode({ row }: { row: InstanceRow }): JSX.Element | null 
         fn: () => { void pick(m.id) },
       })
     })
-    menuAt(at.left, at.bottom + 6, rows, at)
+    menuAt(at.left, at.bottom + 6, rows, { trigger, rect: at })
   }
 
   return (

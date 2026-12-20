@@ -1353,6 +1353,46 @@ describe('a turn’s summary on hover', () => {
     expect(turnRow.hasAttribute('aria-describedby')).toBe(false)
   })
 
+  it('starts the tip at the track edge for each turn’s own fraction', async () => {
+    await draw([
+      E('a', 0, { operation_start: at2(0), operation_end: at2(10) }),
+      E('b', 30, { turn_span_id: 'T2', operation_start: at2(30), operation_end: at2(40) }),
+      E('c', 60, { turn_span_id: 'T3', operation_start: at2(60), operation_end: at2(70) }),
+    ])
+    const rowsEl = document.querySelector<HTMLElement>('.trajectory-wf-rows')!
+    Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 1200 })
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 800 })
+    rowsEl.getBoundingClientRect = () => ({
+      top: 300, bottom: 600, left: 60, right: 660, width: 600, height: 300,
+      x: 60, y: 300, toJSON: () => ({}),
+    }) as DOMRect
+    for (const row of document.querySelectorAll<HTMLElement>('.trajectory-wf-row')) {
+      const track = row.querySelector<HTMLElement>('.trajectory-wf-track')!
+      track.getBoundingClientRect = () => ({
+        top: 300, bottom: 330, left: 260, right: 660, width: 400, height: 30,
+        x: 260, y: 300, toJSON: () => ({}),
+      }) as DOMRect
+    }
+    try {
+      const turns = [...document.querySelectorAll<HTMLElement>('[data-row="turn"]')]
+      const lefts: number[] = []
+      for (const turnRow of turns) {
+        act(() => { fireEvent.pointerEnter(turnRow) })
+        const tip = document.querySelector<HTMLElement>('.trajectory-wf-tip')!
+        const seg = turnRow.querySelector<HTMLElement>('.trajectory-wf-seg')!
+        const frac = Math.min(0.72, Math.max(0, Number.parseFloat(seg.style.left) / 100))
+        expect(Number.parseFloat(tip.style.left)).toBeCloseTo(260 + 400 * frac, 3)
+        lefts.push(Number.parseFloat(tip.style.left))
+        act(() => { fireEvent.pointerLeave(turnRow) })
+      }
+      expect(lefts[0]).toBe(260)
+      expect(new Set(lefts).size).toBe(3)
+    } finally {
+      Reflect.deleteProperty(document.documentElement, 'clientWidth')
+      Reflect.deleteProperty(document.documentElement, 'clientHeight')
+    }
+  })
+
   it('follows its row when the list scrolls, the window resizes or its content changes height', async () => {
     await draw([
       E('llm', 0, { operation_start: at2(0), operation_end: at2(15) }),
@@ -1548,7 +1588,9 @@ describe('the replay', () => {
 
   it('leads the header’s tools, ahead of the window presets', async () => {
     await draw([ran('a', 0, 2)])
-    expect(document.querySelector('.trajectory-wf-tools')!.firstElementChild).toBe(button())
+    const holder = document.querySelector('.trajectory-wf-tools')!.firstElementChild as HTMLElement
+    expect(holder.className).toBe('tip-wrap')
+    expect(holder.firstElementChild).toBe(button())
     expect(button().textContent).toBe('gui.trajectory.replay.start')
     expect(button().disabled).toBe(false)
   })
@@ -1556,6 +1598,10 @@ describe('the replay', () => {
   it('has nothing to replay in a session with no steps', async () => {
     await draw([])
     expect(button().disabled).toBe(true)
+    const holder = button().parentElement as HTMLElement
+    expect(holder.className).toBe('tip-wrap')
+    expect(holder.dataset.tip).toBe('gui.trajectory.replay.hint {"seconds":15}')
+    expect(button().hasAttribute('data-tip')).toBe(false)
   })
 
   it('draws the session again from its first instant, each step from when it started', async () => {

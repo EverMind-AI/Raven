@@ -80,16 +80,17 @@ const TABS: ReadonlyArray<{ id: Tab; key: string }> = [
    first press raises the menu again with the row reworded; the second means
    it. A base takes its documents and its vectors with it and there is no undo
    behind it. */
-function raise(base: KbBase, at: DOMRect, confirming = false): void {
+function raise(base: KbBase, trigger: HTMLElement, confirming = false): void {
+  const at = trigger.getBoundingClientRect()
   menu.show(at.left, at.bottom + 4, [
     { label: t(base.pinned ? 'gui.knowledge.unpin' : 'gui.knowledge.pin'), fn: () => store.togglePin(base) },
     { label: t('gui.knowledge.settings'), fn: () => store.openSettings(base) },
     {
       label: t(confirming ? 'gui.knowledge.delete_sure' : 'gui.knowledge.delete'),
       bad: true,
-      fn: () => (confirming ? store.remove(base) : raise(base, at, true)),
+      fn: () => (confirming ? store.remove(base) : raise(base, trigger, true)),
     },
-  ], at)
+  ], { trigger, rect: at })
 }
 
 function Card({ base }: { base: KbBase }): JSX.Element {
@@ -121,7 +122,7 @@ function Card({ base }: { base: KbBase }): JSX.Element {
           aria-label={t('gui.knowledge.more')}
           onClick={(e) => {
             e.stopPropagation()
-            raise(base, e.currentTarget.getBoundingClientRect())
+            raise(base, e.currentTarget)
           }}
         >
           <DotsGlyph />
@@ -493,7 +494,8 @@ function Sheet({ base, busy, error }: { base: KbBase | null; busy: boolean; erro
    current one ticked, so switching is one press from inside the base rather
    than a trip back to the grid. */
 function Path({ base, bases }: { base: KbBase; bases: KbBase[] }): JSX.Element {
-  const switchTo = (at: DOMRect): void => {
+  const switchTo = (trigger: HTMLElement): void => {
+    const at = trigger.getBoundingClientRect()
     menu.show(
       at.left,
       at.bottom + 4,
@@ -502,7 +504,7 @@ function Path({ base, bases }: { base: KbBase; bases: KbBase[] }): JSX.Element {
         on: row.id === base.id,
         fn: () => store.openBase(row),
       })),
-      at,
+      { trigger, rect: at },
     )
   }
   return (
@@ -516,7 +518,7 @@ function Path({ base, bases }: { base: KbBase; bases: KbBase[] }): JSX.Element {
       <button
         className="knowledge-crumb knowledge-switch"
         aria-haspopup="menu"
-        onClick={(e) => switchTo(e.currentTarget.getBoundingClientRect())}
+        onClick={(e) => switchTo(e.currentTarget)}
       >
         {base.name}
         <span className="knowledge-caret" aria-hidden="true">
@@ -612,7 +614,8 @@ function FileGlyph({ doc }: { doc: KbDoc }): JSX.Element {
    rest of that menu -- move to a folder, batch manage, view a trace -- names
    things this tree does not have, and a menu row that cannot do what it says
    is worse than one that is not there. */
-function raiseDoc(doc: KbDoc, at: DOMRect, confirming = false): void {
+function raiseDoc(doc: KbDoc, trigger: HTMLElement, confirming = false): void {
+  const at = trigger.getBoundingClientRect()
   menu.show(at.left, at.bottom + 4, [
     { label: t('gui.knowledge.download'), fn: () => window.open(store.fileUrl(doc.id), '_blank', 'noopener') },
     { label: t('gui.knowledge.rebuild'), fn: () => void store.reindex(doc) },
@@ -621,9 +624,9 @@ function raiseDoc(doc: KbDoc, at: DOMRect, confirming = false): void {
     {
       label: t(confirming ? 'gui.knowledge.doc_delete_sure' : 'gui.knowledge.doc_delete'),
       bad: true,
-      fn: () => (confirming ? void store.removeDoc(doc) : raiseDoc(doc, at, true)),
+      fn: () => (confirming ? void store.removeDoc(doc) : raiseDoc(doc, trigger, true)),
     },
-  ], at)
+  ], { trigger, rect: at })
 }
 
 function DocDots({ doc }: { doc: KbDoc }): JSX.Element {
@@ -634,7 +637,7 @@ function DocDots({ doc }: { doc: KbDoc }): JSX.Element {
       aria-label={t('gui.knowledge.more')}
       onClick={(e) => {
         e.stopPropagation()
-        raiseDoc(doc, e.currentTarget.getBoundingClientRect())
+        raiseDoc(doc, e.currentTarget)
       }}
     >
       <DotsGlyph />
@@ -753,13 +756,14 @@ async function send(files: File[]): Promise<void> {
   }
 }
 
-function raiseAdd(at: DOMRect): void {
+function raiseAdd(trigger: HTMLElement): void {
+  const at = trigger.getBoundingClientRect()
   menu.show(at.left, at.bottom + 4, [
     { label: t('gui.knowledge.add_file'), fn: () => pick(false, (files) => void send(files)) },
     { label: t('gui.knowledge.add_folder'), fn: () => pick(true, (files) => void send(files)) },
     { label: t('gui.knowledge.add_url'), fn: () => store.openSheet({ kind: 'url' }) },
     { label: t('gui.knowledge.add_note'), fn: () => store.openSheet({ kind: 'note' }) },
-  ], at)
+  ], { trigger, rect: at })
 }
 
 /* Cards or rows, as the reader last chose. */
@@ -1046,7 +1050,7 @@ function ChunkRow({ chunk, doc, full, picked, aimed }: {
           aria-label={t('gui.knowledge.more')}
           onClick={(e) => {
             e.stopPropagation()
-            raiseChunk(chunk, e.currentTarget.getBoundingClientRect())
+            raiseChunk(chunk, e.currentTarget)
           }}
         >
           <DotsGlyph />
@@ -1116,7 +1120,8 @@ function Crop({ src, alt }: { src: string; alt: string }): JSX.Element {
 /* What a piece's dots raise. Rewriting it re-embeds it; deleting it takes it
    out of the index for good, which is why that one asks twice -- the same
    two-press shape the document and base menus use. */
-function raiseChunk(chunk: KbChunk, at: DOMRect, confirming = false): void {
+function raiseChunk(chunk: KbChunk, trigger: HTMLElement, confirming = false): void {
+  const at = trigger.getBoundingClientRect()
   menu.show(at.left, at.bottom + 4, [
     { label: t('gui.knowledge.chunk_edit'), fn: () => store.edit(chunk.chunk_id) },
     {
@@ -1127,9 +1132,9 @@ function raiseChunk(chunk: KbChunk, at: DOMRect, confirming = false): void {
     {
       label: t(confirming ? 'gui.knowledge.chunk_delete_sure' : 'gui.knowledge.chunk_delete'),
       bad: true,
-      fn: () => (confirming ? void store.deleteChunks([chunk.chunk_id]) : raiseChunk(chunk, at, true)),
+      fn: () => (confirming ? void store.deleteChunks([chunk.chunk_id]) : raiseChunk(chunk, trigger, true)),
     },
-  ], at)
+  ], { trigger, rect: at })
 }
 
 /* One piece's text, being written. The same editor for a rewrite and for a
@@ -1212,7 +1217,8 @@ function ChunkBar({ s }: { s: KnowledgeState }): JSX.Element {
     return () => window.clearTimeout(at)
   }, [term, s.chunkQuery])
 
-  const raiseFilter = (at: DOMRect): void => {
+  const raiseFilter = (trigger: HTMLElement): void => {
+    const at = trigger.getBoundingClientRect()
     const rowFor = (id: store.ChunkFilter, key: string) => ({
       label: t(key),
       on: s.chunkFilter === id,
@@ -1222,7 +1228,7 @@ function ChunkBar({ s }: { s: KnowledgeState }): JSX.Element {
       rowFor('all', 'gui.knowledge.chunk_any'),
       rowFor('on', 'gui.knowledge.chunk_on'),
       rowFor('off', 'gui.knowledge.chunk_off_only'),
-    ], at)
+    ], { trigger, rect: at })
   }
 
   return (
@@ -1290,7 +1296,7 @@ function ChunkBar({ s }: { s: KnowledgeState }): JSX.Element {
               aria-haspopup="menu"
               data-tip={t('gui.knowledge.chunk_filter')}
               aria-label={t('gui.knowledge.chunk_filter')}
-              onClick={(e) => raiseFilter(e.currentTarget.getBoundingClientRect())}
+              onClick={(e) => raiseFilter(e.currentTarget)}
             >
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
                 <path d="M4 7h16M7 12h10M10 17h4" strokeLinecap="round" />
@@ -1518,7 +1524,7 @@ function Documents({
             aria-haspopup="menu"
             aria-label={t('gui.knowledge.add')}
             data-tip={t('gui.knowledge.add')}
-            onClick={(e) => raiseAdd(e.currentTarget.getBoundingClientRect())}
+            onClick={(e) => raiseAdd(e.currentTarget)}
           >
             +
           </button>

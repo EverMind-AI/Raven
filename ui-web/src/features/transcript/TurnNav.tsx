@@ -105,7 +105,7 @@ export function TurnNav(): JSX.Element | null {
   const [reading, setReading] = useState(-1)
   /* Keyed by the question rather than its index, so a turn arriving while the
      card is up does not move the card onto another turn. */
-  const [tip, setTip] = useState<{ id: number; y: number } | null>(null)
+  const [tip, setTip] = useState<{ id: number; mark: HTMLElement } | null>(null)
   const navRef = useRef<HTMLElement | null>(null)
   const listRef = useRef<HTMLDivElement | null>(null)
   const tipRef = useRef<HTMLDivElement | null>(null)
@@ -168,24 +168,41 @@ export function TurnNav(): JSX.Element | null {
   }, [reading])
 
   /* The card is centred on the mark it describes; near either end of the band
-     that would put half of it outside the nav, so it is clamped inside it. */
+     that would put half of it outside the nav, so it is clamped inside it. It
+     is placed again when the window resizes or the band, mark or card changes
+     size, so a moving composer cannot leave it outside. */
   useLayoutEffect(() => {
-    const el = tipRef.current
-    const nav = navRef.current
-    if (!el || !nav || !tip) return
-    const h = el.offsetHeight
-    const band = nav.clientHeight
-    const centre = Math.max(h / 2, Math.min(tip.y, band - h / 2))
-    el.style.top = `${centre}px`
+    if (!tip) return
+    const place = (): void => {
+      const el = tipRef.current
+      const nav = navRef.current
+      if (!el || !nav || !tip.mark.isConnected) return
+      const h = el.offsetHeight
+      const band = nav.clientHeight
+      const r = tip.mark.getBoundingClientRect()
+      const centre = r.top + r.height / 2 - nav.getBoundingClientRect().top
+      el.style.top = `${Math.max(h / 2, Math.min(centre, band - h / 2))}px`
+    }
+    place()
+    window.addEventListener('resize', place)
+    let watcher: ResizeObserver | null = null
+    if (typeof ResizeObserver === 'function') {
+      watcher = new ResizeObserver(place)
+      watcher.observe(tip.mark)
+      if (navRef.current) watcher.observe(navRef.current)
+      if (tipRef.current) watcher.observe(tipRef.current)
+    }
+    return () => {
+      window.removeEventListener('resize', place)
+      watcher?.disconnect()
+    }
   }, [tip])
 
   const turns = lane ? turnsOf(lane.segs) : []
   /* One turn is nowhere to go. */
   if (turns.length < 2) return null
   const point = (seg: AskData, mark: HTMLElement): void => {
-    const nav = navRef.current
-    const r = mark.getBoundingClientRect()
-    setTip({ id: seg.id, y: nav ? r.top + r.height / 2 - nav.getBoundingClientRect().top : 0 })
+    setTip({ id: seg.id, mark })
   }
   const label = (i: number): string => t('gui.transcript.nav_turn', { n: i + 1 })
   const shown = tip ? turns.findIndex((seg) => seg.id === tip.id) : -1
@@ -213,7 +230,7 @@ export function TurnNav(): JSX.Element | null {
         })}
       </div>
       {said && tip ? (
-        <div ref={tipRef} className="transcript-navtip" style={{ top: tip.y }} aria-hidden="true">
+        <div ref={tipRef} className="transcript-navtip" aria-hidden="true">
           <span className="transcript-navwhen">{[label(shown), ago(said.at)].filter(Boolean).join(' · ')}</span>
           <span className="transcript-navsaid">{saidOf(said)}</span>
         </div>

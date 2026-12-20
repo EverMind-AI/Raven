@@ -73,12 +73,13 @@ export function ProviderSide(): JSX.Element {
           aria-label={t('gui.model.prov_filter_tip')}
           aria-expanded={false}
           onClick={(e) => {
-            const b = e.currentTarget.getBoundingClientRect()
+            const trigger = e.currentTarget
+            const b = trigger.getBoundingClientRect()
             menuAt(b.left, b.bottom + 6, FILTERS.map(([id, key]) => ({
               label: t(key),
               on: s.provFilt === id,
               fn: () => store.set({ provFilt: id }),
-            })), b)
+            })), { trigger, rect: b })
           }}
         >
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18l-7 8v6l-4-2v-4z" /></svg>

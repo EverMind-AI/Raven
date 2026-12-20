@@ -168,6 +168,69 @@ describe('the turn nav', () => {
     expect($('.transcript-navsaid')?.textContent).toBe('now push it')
   })
 
+  it('keeps its card inside the band when a resize or a band change moves the mark', async () => {
+    await settle(() => {
+      mount.ask('first question')
+      mount.ask('second question')
+    })
+    const nav = $('.transcript-nav') as HTMLElement
+    const mark = marks()[1]!
+    let navTop = 100
+    let band = 40
+    let markTop = 130
+    Object.defineProperty(nav, 'clientHeight', { configurable: true, get: () => band })
+    nav.getBoundingClientRect = () => ({
+      top: navTop, bottom: navTop + band, left: 900, right: 920, width: 20, height: band,
+      x: 900, y: navTop, toJSON: () => ({}),
+    }) as DOMRect
+    mark.getBoundingClientRect = () => ({
+      top: markTop, bottom: markTop + 10, left: 900, right: 914, width: 14, height: 10,
+      x: 900, y: markTop, toJSON: () => ({}),
+    }) as DOMRect
+    const observers: Array<{ fire: () => void }> = []
+    vi.stubGlobal('ResizeObserver', class {
+      private readonly entry: { fire: () => void }
+      constructor(callback: () => void) {
+        const entry = { fire: () => callback() }
+        this.entry = entry
+        observers.push(entry)
+      }
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {
+        const at = observers.indexOf(this.entry)
+        if (at >= 0) observers.splice(at, 1)
+      }
+    })
+    try {
+      act(() => { fireEvent.mouseEnter(mark) })
+      const tip = $('.transcript-navtip') as HTMLElement
+      expect(tip).not.toBeNull()
+      Object.defineProperty(tip, 'offsetHeight', { configurable: true, value: 20 })
+      act(() => { window.dispatchEvent(new Event('resize')) })
+      expect(tip.style.top).toBe('30px')
+
+      /* The window resize moved the mark up: clamped to half the card's height. */
+      markTop = 105
+      act(() => { window.dispatchEvent(new Event('resize')) })
+      expect(tip.style.top).toBe('10px')
+
+      /* A shorter band from the composer moving up is reported by its observer. */
+      band = 24
+      navTop = 120
+      markTop = 150
+      act(() => { for (const observer of [...observers]) observer.fire() })
+      expect(tip.style.top).toBe('14px')
+      expect(observers.length).toBeGreaterThan(0)
+
+      act(() => { fireEvent.mouseLeave(mark) })
+      expect($('.transcript-navtip')).toBeNull()
+      expect(observers).toHaveLength(0)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('leaves the time off a turn whose entry carried no usable stamp', async () => {
     await settle(() => {
       mount.ask('restored without a stamp', '10-23 16:13')
