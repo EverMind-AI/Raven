@@ -125,6 +125,7 @@ describe('the overlay room', () => {
     box(inBody, { top: 200, left: 600, width: 32, height: 32 })
     expect(overlayRoom(inBody).top).toBe(54 + OVERLAY_EDGE)
     expect(overlayRoom({ top: 200, left: 600, right: 632, bottom: 232 }).top).toBe(54 + OVERLAY_EDGE)
+    expect(overlayRoom({ top: 200, left: 100, right: 132, bottom: 232 }).top).toBe(52 + OVERLAY_EDGE)
     const inTop = document.createElement('button')
     wsTop.appendChild(inTop)
     box(inTop, { top: 10, left: 580, width: 24, height: 24 })
