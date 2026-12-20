@@ -1039,7 +1039,12 @@ function ChunkRow({ chunk, doc, full, picked, aimed }: {
         {/* On or off, as one press. It is the commonest thing done to a piece
             and the only one that is reversible without retyping it, which is
             why it sits on the row rather than behind the menu. */}
-        <TipWrap tip={t(chunk.enabled ? 'gui.knowledge.chunk_disable' : 'gui.knowledge.chunk_enable')}>
+        <TipWrap
+          tip={addressable
+            ? t(chunk.enabled ? 'gui.knowledge.chunk_disable' : 'gui.knowledge.chunk_enable')
+            : t('gui.knowledge.chunk_noid')}
+          wrap={!addressable}
+        >
           <button
             className="knowledge-chunkon"
             role="switch"

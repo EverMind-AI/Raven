@@ -202,6 +202,7 @@ export function installGlobalListeners(): void {
      the one the pill is about. */
   tip.mount()
   document.addEventListener('pointerover', tip.follow)
+  document.addEventListener('pointermove', tip.move)
   document.addEventListener('focusin', tip.focus)
   document.addEventListener('focusout', tip.blur)
   tip.watch()
