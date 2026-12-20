@@ -325,7 +325,7 @@ def test_a_renamed_closing_heading_keeps_crlf():
 def test_a_source_list_before_the_limits_is_moved_when_a_line_holds_a_special_separator():
     report = (
         "> a\n\n## One\nb\u2028still one line [x](https://a.example/1)\n\n"
-        "## References\n- [A](https://a.example/1)\n\n## Limitations\nc\n"
+        "## References\n- [A](https://a.example/1)\n- [B](https://b.example/2)\n\n## Limitations\nc\n"
     )
     closed, counts = close_with_sources(report)
     assert counts == {"sources_moved": 1}
