@@ -890,6 +890,26 @@ def test_proactive_shrink_protects_three_newest_tool_exchanges_and_parallel_imag
     assert shrunk[10]["content"] == "recent 3"
 
 
+def test_proactive_shrink_withdraws_the_question_image_as_a_last_resort():
+    img_part = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+    question = [{"type": "text", "text": "describe this"}, img_part]
+    msgs: list[dict] = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": question},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "c0"}]},
+        {"role": "tool", "tool_call_id": "c0", "content": [img_part]},
+    ]
+
+    shrunk, elided = shrink.proactive_shrink(msgs)
+    assert elided == 1
+    assert not any(part.get("type") == "image_url" for part in shrunk[1]["content"])
+    assert "to fit the context window" in shrunk[1]["content"][-1]["text"]
+    assert shrunk[3]["content"] == [img_part], "the protected tool result keeps its picture"
+    assert msgs[1]["content"] == question, "the caller's list is left untouched"
+    again, elided_again = shrink.proactive_shrink(shrunk)
+    assert elided_again == 0 and again is shrunk
+
+
 def test_select_split_respects_max_split_for_recent_tool_exchanges():
     msgs = _initial(seed_rounds=6)
     floor = shrink.recent_tool_exchange_floor(msgs)

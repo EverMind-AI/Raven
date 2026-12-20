@@ -160,7 +160,9 @@ def proactive_shrink(messages: list[dict]) -> tuple[list[dict], int]:
     Unlike ``emergency_shrink``, protects the newest ``SHRINK_KEEP_RECENT_TOOL_EXCHANGES``
     tool exchanges grouped by parent assistant message (including all parallel tool
     results and their images), so parallel ``read_file`` images in the active window
-    are never discarded before the model sees them.
+    are never discarded before the model sees them. When neither pass frees anything,
+    withdraws pictures from older messages including the current question, keeping
+    the newest ``keep_images`` image-bearing messages as ``emergency_shrink`` does.
     """
     floor = recent_tool_exchange_floor(messages)
     protected_images = sum(
@@ -196,7 +198,11 @@ def proactive_shrink(messages: list[dict]) -> tuple[list[dict], int]:
             else:
                 rebuilt.append(m)
         shrunk = rebuilt
-    return shrunk, elided
+    if elided:
+        return shrunk, elided
+    out = list(shrunk)
+    changed, _ = window_images(out, keep_images, reason="context", last_resort=True)
+    return (out, changed) if changed else (shrunk, 0)
 
 
 def _carries_ref(content: Any) -> bool:

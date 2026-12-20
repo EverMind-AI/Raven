@@ -17,9 +17,9 @@ carries the pure pieces of the proactive half, read only when
   ``tail_budget``.
 
 The MemoryConsolidator operates at turn boundaries and never runs inside a
-turn; this module, ``shrink.emergency_shrink`` and the standing image window
-(``shrink.window_images``, which retires pictures the model has already looked at
-before every call) are the only in-turn mechanisms.
+turn; this module, ``shrink.emergency_shrink``, ``shrink.proactive_shrink`` and
+the standing image window (``shrink.window_images``, which retires pictures the
+model has already looked at before every call) are the only in-turn mechanisms.
 """
 
 from __future__ import annotations
@@ -223,7 +223,10 @@ def select_split(
     it; the same rule ``shrink_prefix`` applies to a summary request. The tail
     also never opens after the turn's question envelope: the summary may not
     take the words the turn is answering, nor the block a notice the summary
-    removed is said again on. Returns ``None`` when the remaining head is too
+    removed is said again on. Keyword-only ``max_split`` caps the split at that
+    index, clamped to ``protect_end``, before the back-ups and the
+    question-envelope clamp; the ``split - protect_end < 2`` check still applies
+    to the resulting split. Returns ``None`` when the remaining head is too
     small to be worth a summary call.
     """
     protect_end = protected_prefix_end(messages)
