@@ -187,14 +187,28 @@ def _no_window_artifacts(messages: list[dict[str, Any]]) -> None:
 def _seed_history(agent: AgentLoop) -> None:
     session = agent.sessions.get_or_create(_KEY)
     session.record({"role": "user", "content": "the earlier question"})
-    session.record(
-        {
-            "role": "assistant",
-            "content": "",
-            "tool_calls": [{"id": "s0", "type": "function", "function": {"name": "no_such_tool", "arguments": "{}"}}],
-        }
-    )
-    session.record({"role": "tool", "tool_call_id": "s0", "name": "no_such_tool", "content": "earlier evidence " * 60})
+    for index in range(2):
+        session.record(
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": f"s{index}",
+                        "type": "function",
+                        "function": {"name": "no_such_tool", "arguments": "{}"},
+                    }
+                ],
+            }
+        )
+        session.record(
+            {
+                "role": "tool",
+                "tool_call_id": f"s{index}",
+                "name": "no_such_tool",
+                "content": "earlier evidence " * 60,
+            }
+        )
     session.record({"role": "assistant", "content": "the earlier answer"})
     agent.sessions.save(session)
 
@@ -205,6 +219,8 @@ async def test_a_head_summary_on_the_first_turn_is_not_filed(workspace):
         [
             _tool_step(1, _HUGE_USAGE, _BIG_ASSISTANT),
             _tool_step(2, _HUGE_USAGE, _BIG_ASSISTANT),
+            _tool_step(3, _HUGE_USAGE, _BIG_ASSISTANT),
+            _tool_step(4, _HUGE_USAGE, _BIG_ASSISTANT),
             LLMResponse(content="final answer", finish_reason="stop"),
         ]
     )
@@ -216,8 +232,19 @@ async def test_a_head_summary_on_the_first_turn_is_not_filed(workspace):
     assert any(t.startswith(compaction.SUMMARY_MARKER) for t in _texts(provider.main_calls[-1]))
     filed = _reloaded(agent)
     _no_window_artifacts(filed)
-    assert [m["role"] for m in filed] == ["user", "assistant", "tool", "assistant", "tool", "assistant"]
-    assert [m.get("tool_call_id") for m in filed if m["role"] == "tool"] == ["c1", "c2"]
+    assert [m["role"] for m in filed] == [
+        "user",
+        "assistant",
+        "tool",
+        "assistant",
+        "tool",
+        "assistant",
+        "tool",
+        "assistant",
+        "tool",
+        "assistant",
+    ]
+    assert [m.get("tool_call_id") for m in filed if m["role"] == "tool"] == ["c1", "c2", "c3", "c4"]
     assert filed[0]["content"] == "the task statement"
     assert filed[-1]["content"] == "final answer"
 
@@ -241,7 +268,7 @@ async def test_a_summary_over_earlier_turns_leaves_the_session_whole(workspace):
     _no_window_artifacts(filed)
     assert filed[0]["content"] == "the earlier question"
     follow_up = _texts(filed).index("the follow-up")
-    assert follow_up == 4
+    assert follow_up == 6
     assert [m["role"] for m in filed[follow_up:]] == ["user", "assistant", "tool", "assistant", "tool", "assistant"]
 
 
@@ -271,7 +298,8 @@ async def test_a_turn_cancelled_after_a_summary_keeps_what_came_after_it(workspa
         [
             _tool_step(1, _HUGE_USAGE, _BIG_ASSISTANT),
             _tool_step(2, _HUGE_USAGE, _BIG_ASSISTANT),
-            _tool_step(3),
+            _tool_step(3, _HUGE_USAGE, _BIG_ASSISTANT),
+            _tool_step(4, _HUGE_USAGE, _BIG_ASSISTANT),
             asyncio.CancelledError(),
         ]
     )
@@ -283,7 +311,7 @@ async def test_a_turn_cancelled_after_a_summary_keeps_what_came_after_it(workspa
     assert provider.summary_calls >= 1
     filed = _reloaded(agent)
     _no_window_artifacts(filed)
-    assert [m.get("tool_call_id") for m in filed if m["role"] == "tool"] == ["c1", "c2", "c3"]
+    assert [m.get("tool_call_id") for m in filed if m["role"] == "tool"] == ["c1", "c2", "c3", "c4"]
     assert filed[-1].get("turn_ended", {}).get("status") == "cancelled"
 
 
@@ -944,14 +972,14 @@ def _four_big_step() -> LLMResponse:
 
 
 @pytest.mark.asyncio
-async def test_a_body_shrunk_before_its_first_call_is_filed_as_the_stand_in(workspace):
-    """A fresh result the proactive pass elides is filed as the stand-in it was sent as.
+async def test_four_parallel_results_are_kept_before_their_first_call(workspace):
+    """A parallel batch is one exchange, so proactive compaction keeps all four.
 
     Four over-budget results arrive in one step. The next iteration's proactive
-    pass keeps the newest three and replaces the oldest with the placeholder
-    before any call projects it. The record still holds the full body, so filing
-    its preview would store bytes no call read and name a managed file no call
-    used; the session has to keep the stand-in that call sent instead.
+    pass protects the newest three tool exchanges grouped by parent assistant
+    message, so the whole batch is kept, each result is sent as its preview,
+    and the session files the previews each call carried with all four managed
+    files still referenced.
     """
     from raven.session.tool_output import TOOL_OUTPUT_PREFIX
 
@@ -969,25 +997,26 @@ async def test_a_body_shrunk_before_its_first_call_is_filed_as_the_stand_in(work
 
     reads = _tool_rows(provider.main_calls[1])
     assert [m["tool_call_id"] for m in reads] == ["c0", "c1", "c2", "c3"]
-    assert reads[0]["content"] == shrink.ELIDED_TOOL_OUTPUT, "the first result was elided before its first call"
-    assert all("Full output saved to:" in m["content"] for m in reads[1:]), "the kept rows were sent as previews"
+    assert not any(m["content"] == shrink.ELIDED_TOOL_OUTPUT for m in reads), (
+        "no result was elided before its first call"
+    )
+    assert all("Full output saved to:" in m["content"] for m in reads), "the whole batch was sent as previews"
 
     reloaded = _reloaded(agent)
     filed = _tool_rows(reloaded)
     assert [m["tool_call_id"] for m in filed] == ["c0", "c1", "c2", "c3"]
     assert not any(TURN_LOG_KEY in m for m in reloaded)
     assert HistoryTrimmer.structural_errors(reloaded) == []
-    assert filed[0]["content"] == shrink.ELIDED_TOOL_OUTPUT, "the elided row is filed as the stand-in its call sent"
     sent = {m["content"] for call in provider.main_calls for m in _tool_rows(call)}
     assert all(m["content"] in sent for m in filed), "every filed tool body is a body a call sent"
-    assert [m["content"] for m in filed[1:]] == [m["content"] for m in reads[1:]]
+    assert [m["content"] for m in filed] == [m["content"] for m in reads], "the filed previews are what the call sent"
 
     files = _managed(workspace)
-    assert len(files) == 3, "the elided row writes no managed file"
+    assert len(files) == 4, "every kept result wrote its managed file"
     assert all(any(str(f.resolve()) in m["content"] for m in filed) for f in files), "no managed file is orphaned"
     assert all(f.name.startswith(TOOL_OUTPUT_PREFIX) for f in files)
 
-    # The next turn replays the bytes the last call sent, the stand-in included.
+    # The next turn replays the bytes the last call sent.
     await agent._process_message(_turn("again"), session_key=_KEY)
     assert [m["content"] for m in _tool_rows(provider.main_calls[2])] == [m["content"] for m in filed]
 

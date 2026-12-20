@@ -52,7 +52,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Sequence
 
 from raven.config.raven import PRUNE_LINE_MAX_CHARS
-from raven.context_engine.history_trimmer import _group_index, _tool_parents
+from raven.context_engine.history_trimmer import _tool_parents, recent_tool_exchange_floor
 from raven.context_engine.runtime_context import WIRE_CONTENT_FIELD
 from raven.session.refs import session_ref
 from raven.utils.refs import SourceRef
@@ -255,12 +255,7 @@ class ToolResultPruner:
         messages" there would leave most of that turn's output prunable while
         the model is still reading it.
         """
-        keep = self.cfg.keep_recent_pairs
-        if keep <= 0:
-            return len(messages)
-        groups = _group_index(messages)
-        starts = sorted({min(group) for group in groups.values()})
-        return starts[-keep] if len(starts) > keep else (starts[0] if starts else len(messages))
+        return recent_tool_exchange_floor(messages, self.cfg.keep_recent_pairs)
 
     def _targets(self, messages: list[dict[str, Any]], floor: int, protected: frozenset[int]) -> frozenset[int]:
         """Tool results eligible to be replaced."""

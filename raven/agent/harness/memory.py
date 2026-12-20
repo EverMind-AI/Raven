@@ -264,7 +264,7 @@ class DefaultMemory:
                 messages,
                 model,
                 cfg,
-                max_split=shrink.recent_tool_exchange_floor(messages) if cfg.prune else None,
+                max_split=shrink.recent_tool_exchange_floor(messages),
             )
             if verdict != "skipped":
                 state.compress_retries += 1

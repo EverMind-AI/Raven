@@ -32,7 +32,7 @@ from raven.agent.window.images import (
 from raven.agent.window.turn_log import STAND_IN_KEY
 from raven.config.raven import PRUNE_LINE_MAX_CHARS
 from raven.context_engine.history.markers import HISTORY_CHECKPOINT_KEY, HISTORY_PINNED_KEY
-from raven.context_engine.history_trimmer import _group_index
+from raven.context_engine.history_trimmer import recent_tool_exchange_floor as _shared_tool_exchange_floor
 from raven.providers.capabilities import image_placeholder_text
 from raven.utils.images import is_image_part
 from raven.utils.refs import REF_PATTERN
@@ -74,9 +74,14 @@ MAX_IMAGE_STRIP_RETRIES = 2
 # was made against stays beside the render that came back from it.
 IMAGE_WINDOW_RECENT_MESSAGES = 2
 
-# Most recent tool results kept intact when emergency-shrinking; older ones
-# are elided (their bodies are the bulk of mid-turn context growth).
+# Most recent tool results kept intact by emergency shrinking; older ones are
+# elided (their bodies are the bulk of mid-turn context growth).
 SHRINK_KEEP_RECENT_TOOL_RESULTS = 3
+
+# Most recent tool exchanges protected by proactive compaction and head
+# summaries, counted by parent assistant message so one parallel batch counts
+# once.
+SHRINK_KEEP_RECENT_TOOL_EXCHANGES = 3
 
 # What an elided tool body becomes. The copy is marked a stand-in, so the turn's
 # record keeps the body itself (see ``turn_log``) and this text only ever lives
@@ -144,19 +149,15 @@ def emergency_shrink(messages: list[dict]) -> tuple[list[dict], int]:
     return (out, changed) if changed else (shrunk, 0)
 
 
-def recent_tool_exchange_floor(messages: list[dict], keep: int = SHRINK_KEEP_RECENT_TOOL_RESULTS) -> int:
+def recent_tool_exchange_floor(messages: list[dict], keep: int = SHRINK_KEEP_RECENT_TOOL_EXCHANGES) -> int:
     """Index where the newest ``keep`` tool exchanges start, grouped by parent assistant message."""
-    if keep <= 0:
-        return len(messages)
-    groups = _group_index(messages)
-    starts = sorted({min(group) for group in groups.values()})
-    return starts[-keep] if len(starts) > keep else (starts[0] if starts else len(messages))
+    return _shared_tool_exchange_floor(messages, keep)
 
 
 def proactive_shrink(messages: list[dict]) -> tuple[list[dict], int]:
     """Proactively elide older tool outputs and images while protecting recent tool exchanges.
 
-    Unlike ``emergency_shrink``, protects the newest ``SHRINK_KEEP_RECENT_TOOL_RESULTS``
+    Unlike ``emergency_shrink``, protects the newest ``SHRINK_KEEP_RECENT_TOOL_EXCHANGES``
     tool exchanges grouped by parent assistant message (including all parallel tool
     results and their images), so parallel ``read_file`` images in the active window
     are never discarded before the model sees them.

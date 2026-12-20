@@ -657,6 +657,25 @@ async def test_prune_false_goes_straight_to_summary(workspace):
 
 
 @pytest.mark.asyncio
+async def test_a_summary_keeps_recent_tool_exchanges_when_pruning_is_off(workspace):
+    """The head-summary boundary holds even without deterministic pruning.
+
+    Two seeded exchanges plus the turn's own exchange are all within the
+    protected newest three, so the summary is skipped rather than cutting into
+    work the model has not read yet.
+    """
+    provider = _CompactionScriptProvider([_tool_step(1, usage=_HUGE_USAGE, content=_BIG_ASSISTANT), _answer()])
+    agent = _agent(workspace, provider, cfg=_cfg(prune=False))
+
+    final, _used, _messages, _outcome = await agent._run_agent_loop(_initial(seed_rounds=2))
+
+    assert final == "answer after compaction"
+    assert provider.summary_calls == []
+    assert not any(str(m.get("content", "")).startswith(compaction.SUMMARY_MARKER) for m in provider.main_calls[-1])
+    assert any("seed evidence 0" in str(m.get("content", "")) for m in provider.main_calls[-1])
+
+
+@pytest.mark.asyncio
 async def test_summary_calls_share_the_overflow_retry_budget(workspace):
     """A turn that stays over the trigger pays at most _MAX_COMPRESS_RETRIES
     summary calls, however many iterations keep crossing the line."""
@@ -664,7 +683,7 @@ async def test_summary_calls_share_the_overflow_retry_budget(workspace):
     provider = _CompactionScriptProvider([*steps, _answer()])
     agent = _agent(workspace, provider, cfg=_cfg(prune=False))
 
-    final, _used, _messages, _outcome = await agent._run_agent_loop(_initial())
+    final, _used, _messages, _outcome = await agent._run_agent_loop(_initial(seed_rounds=6))
 
     assert final == "answer after compaction"
     assert len(provider.summary_calls) == shrink.MAX_COMPRESS_RETRIES
@@ -679,7 +698,7 @@ async def test_failed_proactive_summary_degrades_to_uncompacted_turn(workspace):
     provider = _CompactionScriptProvider([*steps, _answer("done anyway")], fail_summary=True)
     agent = _agent(workspace, provider, cfg=_cfg(prune=False))
 
-    final, _used, _messages, _outcome = await agent._run_agent_loop(_initial())
+    final, _used, _messages, _outcome = await agent._run_agent_loop(_initial(seed_rounds=6))
 
     assert final == "done anyway"
     assert len(provider.summary_calls) == shrink.MAX_COMPRESS_RETRIES

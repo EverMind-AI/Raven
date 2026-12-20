@@ -175,6 +175,28 @@ def _group_index(messages: list[dict[str, Any]]) -> dict[int, frozenset[int]]:
     return {mid: group for group in map(frozenset, members.values()) for mid in group}
 
 
+def recent_tool_exchange_floor(messages: list[dict[str, Any]], keep: int) -> int:
+    """Index where the newest ``keep`` tool exchanges start.
+
+    An exchange is one assistant call batch and every result answering it, so
+    a parallel batch counts once. A tool result that pairs with no call is
+    treated as an exchange of its own, so it still takes its slot in ``keep``
+    instead of disappearing from the count.
+    """
+    if keep <= 0:
+        return len(messages)
+    groups = _group_index(messages)
+    starts = {min(group) for group in groups.values()}
+    paired = set(groups)
+    starts.update(
+        index for index, message in enumerate(messages) if message.get("role") == "tool" and index not in paired
+    )
+    ordered = sorted(starts)
+    if len(ordered) > keep:
+        return ordered[-keep]
+    return ordered[0] if ordered else len(messages)
+
+
 @dataclass
 class TrimOutcome:
     """Result of a :meth:`HistoryTrimmer.trim` call."""

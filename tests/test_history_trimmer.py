@@ -650,6 +650,25 @@ def test_the_group_index_keeps_one_copy_of_each_group():
     assert len({id(group) for group in index.values()}) == 1
 
 
+def test_recent_tool_exchange_floor_counts_unpaired_results_as_exchanges():
+    from raven.context_engine import history_trimmer as module
+
+    messages = [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "a"}, {"id": "b"}]},
+        {"role": "tool", "tool_call_id": "a", "content": "1"},
+        {"role": "tool", "tool_call_id": "b", "content": "2"},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "c"}]},
+        {"role": "tool", "tool_call_id": "c", "content": "3"},
+        {"role": "tool", "tool_call_id": "orphan", "content": "4"},
+        {"role": "tool", "tool_call_id": "orphan2", "content": "5"},
+    ]
+
+    assert module.recent_tool_exchange_floor(messages, 3) == 4
+    assert module.recent_tool_exchange_floor(messages, 4) == 1
+    assert module.recent_tool_exchange_floor(messages, 0) == len(messages)
+
+
 # --------------------------------------------------------------------------
 # A replayed row rides its parent
 # --------------------------------------------------------------------------
