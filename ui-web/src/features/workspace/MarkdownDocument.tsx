@@ -40,13 +40,25 @@ function scrollParent(node: HTMLElement): HTMLElement | null {
   return null
 }
 
+/* The box the absolute outline menu is laid against: the nearest positioned
+   ancestor of its <details> slot, which is the bar holding the slot -- the
+   slot itself is not its containing block (styles.css lays the list against
+   the bar's inline end). */
+function popAnchor(details: HTMLDetailsElement, pop: HTMLElement): DOMRect {
+  for (let node = pop.parentElement; node; node = node.parentElement) {
+    const position = node.style.position || getComputedStyle(node).position
+    if (position && position !== 'static') return node.getBoundingClientRect()
+  }
+  return details.getBoundingClientRect()
+}
+
 /* Near the bottom of the window the outline list opens upward instead of
    downward; the list is measured against the room the page leaves. */
 function flipPop(details: HTMLDetailsElement): void {
   const pop = details.querySelector<HTMLElement>('.workspace-md-pop')
   if (!pop) return
   if (!details.open) { delete pop.dataset.flip; return }
-  const r = details.getBoundingClientRect()
+  const r = popAnchor(details, pop)
   const room = overlayRoom(details)
   const height = pop.offsetHeight
   const below = r.bottom + 6

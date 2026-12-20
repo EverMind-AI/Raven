@@ -141,6 +141,19 @@ describe('the hover pill', () => {
     expect(pill().style.left).toBe('16px')
   })
 
+  it('caps a long label to the room between the two edges', () => {
+    setup()
+    Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 300 })
+    const btn = control('A label wider than the room', { top: 200, left: 280 })
+    box(pill(), { top: 0, left: 0, height: 24, width: 268 })
+    point(btn)
+    expect(pill().style.getPropertyValue('--tip-room')).toBe('268px')
+    expect(pill().style.left).toBe('16px')
+    /* 16px from the left edge plus the room's 268px ends 16px before the
+       window's right edge, not at it. */
+    expect(parseFloat(pill().style.left) + 268).toBe(300 - 16)
+  })
+
   it('shows the label of a disabled control through its enabled wrapper', () => {
     setup()
     const holder = document.createElement('span')
@@ -499,5 +512,12 @@ describe('the hover pill', () => {
     const css = readFileSync('src/styles/page.css', 'utf8') as string
     expect(css).toMatch(/\.tipp\[data-lines="true"\][^{]*\{[^}]*white-space:\s*pre-line/)
     expect(css).toMatch(/\.tipp\s*\{[^}]*white-space:\s*nowrap/)
+  })
+
+  it('caps every pill style to the room width', () => {
+    const css = readFileSync('src/styles/page.css', 'utf8') as string
+    expect(css).toContain('max-width: var(--tip-room, calc(100vw - 32px))')
+    expect(css).toContain('max-width: min(240px, var(--tip-room, 240px))')
+    expect(css).toContain('max-width: min(360px, var(--tip-room, calc(100vw - 32px)))')
   })
 })

@@ -87,6 +87,34 @@ describe('a markdown document outline', () => {
       host.remove()
     }
   })
+
+  it('flips the outline menu against its positioned bar, not the slot inside it', () => {
+    const host = document.createElement('header')
+    host.className = 'workspace-preview-head'
+    host.style.position = 'relative'
+    document.body.appendChild(host)
+    const restore = setWidth(640)
+    try {
+      render(<MarkdownDocument text={TEXT} menuSlot={host} />)
+      const details = host.querySelector<HTMLDetailsElement>('.workspace-md-menu')!
+      const pop = host.querySelector<HTMLElement>('.workspace-md-pop')!
+      host.getBoundingClientRect = () => new DOMRect(0, 250, 1000, 52)
+      details.getBoundingClientRect = () => new DOMRect(900, 262, 80, 28)
+      Object.defineProperties(pop, { offsetHeight: { value: 80 } })
+      Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 1000 })
+      Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 400 })
+      act(() => { details.open = true })
+      /* The details' own box (bottom 290) would look like it fits below the
+         room's 384px edge; the bar the list is positioned against ends at
+         302, so the list would reach 388px and must open above. */
+      expect(pop.dataset.flip).toBe('above')
+    } finally {
+      Reflect.deleteProperty(document.documentElement, 'clientWidth')
+      Reflect.deleteProperty(document.documentElement, 'clientHeight')
+      restore()
+      host.remove()
+    }
+  })
 })
 
 /* happy-dom has no layout, so the rules that make the fold-away button and its
