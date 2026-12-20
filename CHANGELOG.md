@@ -543,6 +543,10 @@ All notable changes to Raven are documented here.
 
 ### Fixed
 
+- A streamed turn of a `kind: openai` sub-agent no longer fails with
+  `LineTooLong` when one `data:` line is longer than 512 KiB, as a deep-research
+  step that carries a whole fetched page can be.
+
 - A message containing U+2028, U+2029 or another Unicode line separator (common
   in pasted text) no longer splits its record when trajectory tools read
   `session.jsonl` and `spans.jsonl`: bug reports keep the message instead of
