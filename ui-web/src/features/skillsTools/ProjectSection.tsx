@@ -12,6 +12,7 @@ import {
   Tick01Icon,
 } from '@hugeicons/core-free-icons'
 import { useEffect, useLayoutEffect, useRef } from 'react'
+import { createPortal } from 'react-dom'
 
 import { Icon } from '../../components/Icon'
 import { TipWrap } from '../../components/TipWrap'
@@ -22,7 +23,7 @@ import * as store from './store'
 
 import type { PickerOwner } from './store'
 import type { DirListing } from './types'
-import type { JSX } from 'react'
+import type { JSX, RefObject } from 'react'
 
 function showEnd(el: HTMLInputElement | null): void {
   if (el) el.scrollLeft = el.scrollWidth
@@ -166,27 +167,27 @@ function DrivesList({ roots, err }: {
   )
 }
 
-export function PickerPopover({ currentDir, owner }: {
+export function PickerPopover({ currentDir, owner, trigger }: {
   currentDir: string | null
   owner: PickerOwner
+  trigger: RefObject<HTMLButtonElement | null>
 }): JSX.Element | null {
   const s = store.get()
   const popRef = useRef<HTMLDivElement>(null)
   const owned = s.pickerOpen && s.pickerOwner === owner
 
-  /* Fixed and measured: the popover used to be absolute inside the page's
-     scroller, which clipped it at the page's edge and left it below the fold
-     on a short window. It hangs below its trigger when the room allows and
-     flips above otherwise, capped to the space on the side it opens on and
-     clamped inside the room. */
+  /* Fixed, measured and rendered out of the page: the tab panel around the
+     trigger plays an entrance transform, which would make that panel the
+     containing block for a fixed child and clip the popover. A modal dialog
+     takes the popover instead, because the body behind it is inert. It hangs
+     below its trigger when the room allows and flips above otherwise, capped
+     to the space on the side it opens on and clamped inside the room. */
   useLayoutEffect(() => {
     const el = popRef.current
-    if (!el) return
-    const host = el.parentElement
-    const trigger = host?.querySelector<HTMLElement>(':scope > button') ?? host
-    if (!trigger) return
-    const r = trigger.getBoundingClientRect()
-    const room = overlayRoom(trigger)
+    const anchor = trigger.current
+    if (!el || !anchor) return
+    const r = anchor.getBoundingClientRect()
+    const room = overlayRoom(anchor)
     const width = Math.min(320, Math.max(0, room.right - room.left))
     el.style.overflowY = 'auto'
     el.style.width = `${width}px`
@@ -204,21 +205,19 @@ export function PickerPopover({ currentDir, owner }: {
     const top = up ? aboveEnd - Math.min(height, spaceAbove) : below
     const left = Math.max(room.left, Math.min(r.right - width, Math.max(room.left, room.right - width)))
     el.style.position = 'fixed'
-    el.style.transform = 'none'
     el.style.top = `${top}px`
     el.style.left = `${left}px`
     el.style.right = 'auto'
     el.style.bottom = 'auto'
-  }, [s.pickerOpen, s.pickerView, s.pickerListing, s.pickerLoading, s.pickerErr, s.pickerAsked])
+  }, [s.pickerOpen, s.pickerView, s.pickerListing, s.pickerLoading, s.pickerErr, s.pickerAsked, trigger])
 
   useEffect(() => {
     if (!owned) return
     const onPointer = (e: MouseEvent): void => {
       const target = e.target as Node | null
-      const root = popRef.current?.closest('.skillsTools-proj-picker') ?? popRef.current
-      if (root && target && !root.contains(target)) {
-        store.closePicker()
-      }
+      if (!target) return
+      const inside = !!popRef.current?.contains(target) || !!trigger.current?.contains(target)
+      if (!inside) store.closePicker()
     }
     const onKey = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') {
@@ -245,8 +244,7 @@ export function PickerPopover({ currentDir, owner }: {
       document.removeEventListener('scroll', onScroll, true)
       window.removeEventListener('resize', onResize)
     }
-  }, [owned])
-
+  }, [owned, trigger])
   /* A dialog the keyboard can open has to be where the keyboard goes: without
      this the focus stays on the button behind the popover and Escape closes
      something the reader never entered. The first control inside takes focus;
@@ -265,7 +263,7 @@ export function PickerPopover({ currentDir, owner }: {
   if (!owned) return null
   const recents = store.recentProjectFolders()
 
-  return (
+  return createPortal(
     <div
       ref={popRef}
       className="skillsTools-proj-pop"
@@ -318,12 +316,14 @@ export function PickerPopover({ currentDir, owner }: {
           {s.pickerErr ? <div className="skillsTools-proj-berr" role="alert">{s.pickerErr}</div> : null}
         </>
       )}
-    </div>
+    </div>,
+    trigger.current?.closest('dialog[open]') ?? document.body,
   )
 }
 
 export function ProjectContextBar(): JSX.Element {
   const s = store.get()
+  const trigger = useRef<HTMLButtonElement>(null)
   const dir = s.projectDir || ''
   const name = store.folderBaseName(dir)
   const isCurrent = dir === store.activeSessionWorkdir()
@@ -360,6 +360,7 @@ export function ProjectContextBar(): JSX.Element {
         </div>
         <div className="skillsTools-proj-picker">
           <button
+            ref={trigger}
             type="button"
             className="skillsTools-btn"
             aria-expanded={s.pickerOpen && s.pickerOwner === 'all'}
@@ -370,7 +371,7 @@ export function ProjectContextBar(): JSX.Element {
             <span>{t('gui.skillsTools.skills.project_change')}</span>
             <Icon icon={ArrowDown01Icon} size={13} />
           </button>
-          <PickerPopover currentDir={dir} owner="all" />
+          <PickerPopover currentDir={dir} owner="all" trigger={trigger} />
         </div>
       </div>
     </div>
@@ -379,6 +380,7 @@ export function ProjectContextBar(): JSX.Element {
 
 export function ProjectEmptyCard(): JSX.Element {
   const s = store.get()
+  const trigger = useRef<HTMLButtonElement>(null)
   const recents = store.recentProjectFolders()
 
   return (
@@ -390,6 +392,7 @@ export function ProjectEmptyCard(): JSX.Element {
       <div className="skillsTools-proj-empty-s">{t('gui.skillsTools.skills.project_empty_desc')}</div>
       <div className="skillsTools-proj-picker skillsTools-proj-empty-act">
         <button
+          ref={trigger}
           type="button"
           className="skillsTools-btn skillsTools-btn-primary"
           disabled={s.pickerPicking}
@@ -398,7 +401,7 @@ export function ProjectEmptyCard(): JSX.Element {
           <Icon icon={Folder01Icon} size={14} />
           <span>{t('gui.skillsTools.skills.project_choose')}</span>
         </button>
-        <PickerPopover currentDir={null} owner="all" />
+        <PickerPopover currentDir={null} owner="all" trigger={trigger} />
       </div>
       {recents.length > 0 ? (
         <div className="skillsTools-proj-recents">

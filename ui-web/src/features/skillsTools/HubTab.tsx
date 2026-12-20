@@ -420,6 +420,7 @@ function Shelf(): JSX.Element {
 
 function InstallDialog(): JSX.Element {
   const s = store.get()
+  const trigger = useRef<HTMLButtonElement>(null)
   const item = s.hubItems.find((i) => i.id === s.hubInstallId)
     || (s.hubDetail && s.hubDetail.id === s.hubInstallId ? s.hubDetail : null)
   const open = Boolean(item)
@@ -514,6 +515,7 @@ function InstallDialog(): JSX.Element {
               <div className="skillsTools-choice-proj">
                 <div className="skillsTools-proj-picker">
                   <button
+                    ref={trigger}
                     type="button"
                     className="skillsTools-btn skillsTools-btn-sm"
                     aria-expanded={s.pickerOpen && s.pickerOwner === 'install'}
@@ -523,7 +525,7 @@ function InstallDialog(): JSX.Element {
                     <Icon icon={Folder01Icon} size={13} />
                     <span>{t(dir ? 'gui.skillsTools.hub.project_change' : 'gui.skillsTools.hub.project_choose')}</span>
                   </button>
-                  <PickerPopover currentDir={s.projectDir} owner="install" />
+                  <PickerPopover currentDir={s.projectDir} owner="install" trigger={trigger} />
                 </div>
                 {dir ? <span className="skillsTools-dlg-foot-note">{t('gui.skillsTools.hub.project_current', { dir })}</span> : null}
               </div>
