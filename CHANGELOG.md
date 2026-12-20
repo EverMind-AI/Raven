@@ -545,9 +545,10 @@ All notable changes to Raven are documented here.
 
 - Proactive compaction no longer replaces parallel `read_file` images with
   placeholders before the model has seen them. Both the prune and the head
-  summary now keep the newest three tool exchanges whole, and a parallel batch
-  counts as one exchange. Recovery from an actual context overflow or an image
-  refusal is unchanged.
+  summary now keep the newest configured tool exchanges whole
+  (`context.history.compacting.prune.keepRecentPairs`, default 3), and a
+  parallel batch counts as one exchange. Recovery from an actual context
+  overflow or an image refusal is unchanged.
 
 - A CLI sub-agent's reply that contains U+2028, U+2029 or U+0085 is read correctly.
   The `claude_stream_json`, `codex_jsonl` and `opencode_json` transcripts were

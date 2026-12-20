@@ -72,6 +72,7 @@ class DefaultMemory:
         compaction: Callable[[], Any],
         headroom: Callable[[], Any] | None = None,
         context_model: Callable[[], str | None] | None = None,
+        keep_recent_exchanges: Callable[[], int] | None = None,
     ) -> None:
         self._engine = engine
         self._headroom = headroom
@@ -82,6 +83,7 @@ class DefaultMemory:
         self._tool_definitions = tool_definitions
         self._system_prompt = system_prompt
         self._context_model = context_model
+        self._keep_recent_exchanges = keep_recent_exchanges
 
     @property
     def owns_compaction(self) -> bool:
@@ -207,6 +209,11 @@ class DefaultMemory:
             summarized = retell_notices(messages, summarized)
         return summarized, verdict
 
+    def _proactive_keep_exchanges(self) -> int:
+        if self._keep_recent_exchanges is None:
+            return shrink.PROACTIVE_KEEP_RECENT_EXCHANGES
+        return max(0, int(self._keep_recent_exchanges()))
+
     async def _compact_ahead(
         self, messages: list[dict[str, Any]], state: WindowState, model: str | None
     ) -> ShrinkResult:
@@ -229,8 +236,9 @@ class DefaultMemory:
             return ShrinkResult(messages, False)
         changed = False
         projected = state.last_context_used
+        keep_exchanges = self._proactive_keep_exchanges()
         if cfg.prune:
-            pruned, elided = shrink.emergency_shrink(messages, keep_exchanges=shrink.PROACTIVE_KEEP_RECENT_EXCHANGES)
+            pruned, elided = shrink.emergency_shrink(messages, keep_exchanges=keep_exchanges)
             if elided > 0:
                 # No server reading exists for the pruned list until the next
                 # response, so judge the summary tier by projecting the
@@ -255,9 +263,7 @@ class DefaultMemory:
             compaction.should_compact(projected, limit, reserved, cfg.trigger_ratio)
             and state.compress_retries < shrink.MAX_COMPRESS_RETRIES
         ):
-            summarized, verdict = await self._summarize_head(
-                messages, model, cfg, keep_exchanges=shrink.PROACTIVE_KEEP_RECENT_EXCHANGES
-            )
+            summarized, verdict = await self._summarize_head(messages, model, cfg, keep_exchanges=keep_exchanges)
             if verdict != "skipped":
                 state.compress_retries += 1
             if verdict == "failed":

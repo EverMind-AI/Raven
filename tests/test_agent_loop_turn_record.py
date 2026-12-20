@@ -78,7 +78,9 @@ def workspace():
         yield Path(td)
 
 
-def _agent(workspace: Path, provider: LLMProvider, *, compact: bool = True, hooks: Any = None) -> AgentLoop:
+def _agent(
+    workspace: Path, provider: LLMProvider, *, compact: bool = True, hooks: Any = None, context_config: Any = None
+) -> AgentLoop:
     cfg = CompactionConfig(enabled=True, reserved_tokens=199_100, preserve_recent_tokens=300) if compact else None
     return AgentLoop(
         provider=provider,
@@ -93,6 +95,7 @@ def _agent(workspace: Path, provider: LLMProvider, *, compact: bool = True, hook
             context_window_tokens=200_000,
             compaction_config=cfg,
             runtime_config=RuntimeConfig(checkpoint=CheckpointConfig(policy="never")),
+            context_config=context_config,
         ),
     )
 
@@ -1008,6 +1011,65 @@ async def test_a_parallel_batch_reaches_its_first_call_whole(workspace):
 
     files = _managed(workspace)
     assert len(files) == 4
+    assert all(any(str(f.resolve()) in m["content"] for m in filed) for f in files), "no managed file is orphaned"
+    assert all(f.name.startswith(TOOL_OUTPUT_PREFIX) for f in files)
+
+    await agent._process_message(_turn("again"), session_key=_KEY)
+    assert [m["content"] for m in _tool_rows(provider.main_calls[2])] == [m["content"] for m in filed]
+
+
+@pytest.mark.asyncio
+async def test_a_body_elided_before_its_first_call_is_filed_as_the_stand_in(workspace):
+    """A fresh result the proactive pass elides is filed as the stand-in it was sent as.
+
+    With keepRecentPairs set to 0 the proactive pass keeps no exchange whole, so
+    four over-budget results in one step leave the oldest elided before any call
+    projects it. The record still holds the full body, so filing its preview
+    would store bytes no call read and name a managed file no call used; the
+    session has to keep the stand-in that call sent instead.
+    """
+    from raven.agent.window.turn_log import STAND_IN_KEY
+    from raven.config.raven import (
+        ContextCompactionConfig,
+        ContextConfig,
+        ContextHistoryConfig,
+        ContextPruneConfig,
+    )
+    from raven.session.tool_output import TOOL_OUTPUT_PREFIX
+
+    context = ContextConfig(
+        history=ContextHistoryConfig(compacting=ContextCompactionConfig(prune=ContextPruneConfig(keep_recent_pairs=0)))
+    )
+    provider = _ScriptProvider(
+        [
+            _four_big_step(),
+            LLMResponse(content="done", finish_reason="stop"),
+            LLMResponse(content="again", finish_reason="stop"),
+        ]
+    )
+    agent = _agent(workspace, provider, context_config=context)
+    agent.tools.register(_SixtyKTool())
+
+    await agent._process_message(_turn("go"), session_key=_KEY)
+
+    reads = _tool_rows(provider.main_calls[1])
+    assert [m["tool_call_id"] for m in reads] == ["c0", "c1", "c2", "c3"]
+    assert reads[0]["content"] == shrink.ELIDED_TOOL_OUTPUT, "the first result was elided before its first call"
+    assert all("Full output saved to:" in m["content"] for m in reads[1:]), "the kept rows were sent as previews"
+
+    reloaded = _reloaded(agent)
+    filed = _tool_rows(reloaded)
+    assert [m["tool_call_id"] for m in filed] == ["c0", "c1", "c2", "c3"]
+    assert not any(TURN_LOG_KEY in m for m in reloaded)
+    assert not any(STAND_IN_KEY in m for m in reloaded)
+    assert HistoryTrimmer.structural_errors(reloaded) == []
+    assert filed[0]["content"] == shrink.ELIDED_TOOL_OUTPUT, "the elided row is filed as the stand-in its call sent"
+    assert [m["content"] for m in filed[1:]] == [m["content"] for m in reads[1:]]
+    sent = {m["content"] for call in provider.main_calls for m in _tool_rows(call)}
+    assert all(m["content"] in sent for m in filed), "every filed tool body is a body a call sent"
+
+    files = _managed(workspace)
+    assert len(files) == 3, "the elided row writes no managed file"
     assert all(any(str(f.resolve()) in m["content"] for m in filed) for f in files), "no managed file is orphaned"
     assert all(f.name.startswith(TOOL_OUTPUT_PREFIX) for f in files)
 

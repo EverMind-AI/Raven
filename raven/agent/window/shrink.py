@@ -90,10 +90,11 @@ ELIDED_TOOL_OUTPUT = "[earlier tool output elided to fit the context window]"
 SHRINK_KEEP_RECENT_IMAGES = 1
 
 # Tool exchanges (one assistant message and all of its parallel results) the
-# proactive pass leaves whole. The model has not read the newest results yet, and
-# the per-message counts above would split one parallel batch. Counted over the
-# whole list, earlier turns' exchanges included, like the history pruner's
-# ``keepRecentPairs``, whose default it shares.
+# proactive pass leaves whole when no configured value is wired. The model has
+# not read the newest results yet, and the per-message counts above would split
+# one parallel batch. Counted over the whole list, earlier turns' exchanges
+# included, like the history pruner's ``keepRecentPairs``, whose default it
+# shares.
 PROACTIVE_KEEP_RECENT_EXCHANGES = 3
 
 

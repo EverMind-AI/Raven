@@ -516,7 +516,7 @@ class _BriefProvider:
         return SimpleNamespace(content=self.brief, finish_reason="stop")
 
 
-def _compacting_memory(provider: Any) -> DefaultMemory:
+def _compacting_memory(provider: Any, *, keep_recent_exchanges: Any = None) -> DefaultMemory:
     """A Memory over the real shrink moves, sized so a stub summary is worth
     paying for: the window sits well above the head, and the tail budget holds
     the question alone, so the split lands inside the older exchange."""
@@ -528,6 +528,7 @@ def _compacting_memory(provider: Any) -> DefaultMemory:
         tool_definitions=lambda: [],
         system_prompt=lambda skills: "S",
         compaction=lambda: CompactionConfig(enabled=True, prune=False, preserve_recent_tokens=2_500),
+        keep_recent_exchanges=keep_recent_exchanges,
     )
 
 
@@ -867,9 +868,9 @@ def _parallel_reads(count: int, *, tail_text: int = 0) -> list[dict[str, Any]]:
     return step
 
 
-def _pruning_memory(provider: Any) -> DefaultMemory:
+def _pruning_memory(provider: Any, *, keep_recent_exchanges: Any = None) -> DefaultMemory:
     """The same Memory with the deterministic prune on."""
-    memory = _compacting_memory(provider)
+    memory = _compacting_memory(provider, keep_recent_exchanges=keep_recent_exchanges)
     memory._compaction = lambda: CompactionConfig(enabled=True, prune=True, preserve_recent_tokens=2_500)
     return memory
 
@@ -955,3 +956,55 @@ def test_a_proactive_summary_keeps_the_three_newest_exchanges_verbatim():
 
     assert provider.calls == 1 and result.changed
     assert result.messages[-6:] == steps
+
+
+def _tool_steps(count: int) -> list[dict[str, Any]]:
+    steps: list[dict[str, Any]] = []
+    for n in range(count):
+        steps += [
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {"id": f"s{n}", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}
+                ],
+            },
+            {"role": "tool", "tool_call_id": f"s{n}", "name": "read_file", "content": f"step {n} " * 1_500},
+        ]
+    return steps
+
+
+def test_a_configured_keep_recent_pairs_bounds_the_proactive_prune():
+    memory = _pruning_memory(_BriefProvider(), keep_recent_exchanges=lambda: 1)
+    messages = [{"role": "user", "content": "render the deck"}, *_tool_steps(5)]
+    state = WindowState(image_window=1, session_key="s1", last_context_used=17_000)
+
+    result = asyncio.run(memory.shrink(messages, pressure=WindowPressure.PROACTIVE, state=state, model="m"))
+
+    rows = [m for m in result.messages if m.get("role") == "tool"]
+    assert [m["content"] == shrink_module.ELIDED_TOOL_OUTPUT for m in rows] == [
+        True,
+        False,
+        False,
+        False,
+        False,
+    ]
+
+
+def test_a_configured_keep_recent_pairs_bounds_the_proactive_summary():
+    provider = _BriefProvider()
+    memory = _compacting_memory(provider, keep_recent_exchanges=lambda: 1)
+    steps = _tool_steps(3)
+    messages = [
+        {"role": "user", "content": "render the deck"},
+        {"role": "user", "content": "older work"},
+        {"role": "assistant", "content": "filler " * 4_400},
+        *steps,
+    ]
+    state = WindowState(image_window=1, session_key="s1", last_context_used=60_000)
+
+    result = asyncio.run(memory.shrink(messages, pressure=WindowPressure.PROACTIVE, state=state, model="m"))
+
+    assert provider.calls == 1 and result.changed
+    assert result.messages[-2:] == steps[-2:]
+    assert not any(m in result.messages for m in steps[:-2])

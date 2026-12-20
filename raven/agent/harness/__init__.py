@@ -45,6 +45,7 @@ def default_harness_modules(
     compaction: Callable[[], Any],
     headroom: Callable[[], Any] | None = None,
     context_model: Callable[[], str | None] | None = None,
+    keep_recent_exchanges: Callable[[], int] | None = None,
 ) -> HarnessModules:
     """Assemble the default four around this generation's own organs.
 
@@ -63,6 +64,7 @@ def default_harness_modules(
         compaction=compaction,
         headroom=headroom,
         context_model=context_model,
+        keep_recent_exchanges=keep_recent_exchanges,
     )
     return HarnessModules(
         memory=bind_memory(memory),
