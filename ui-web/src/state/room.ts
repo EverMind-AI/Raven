@@ -58,7 +58,7 @@ function inBar(anchor: Anchor | null | undefined, selector: string): boolean {
    rail, a body-level drawer -- keeps the window's own bounds. */
 function column(anchor: Anchor | null | undefined, dom: Screen): 'chat' | 'page' | null {
   if (anchor instanceof Element) {
-    if (anchor.closest('.veil')) return null
+    if (dom.veil || anchor.closest('.veil')) return null
     if (anchor.closest('.page')) return 'page'
     if (anchor.closest('.chat')) return 'chat'
     return null
