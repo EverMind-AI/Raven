@@ -788,6 +788,17 @@ describe('a task\'s own files, in the diff tab and not on the shelf', () => {
       .toEqual(['gui.ws.task_changes'])
   })
 
+  it('describes a diff row path on the row button, where focus lands', async () => {
+    taskRows = [taskWithFile('t1', { path: '/w/out.md', op: 'add', add: 5, del: 0 })]
+    await diffTab()
+
+    const row = document.querySelector('.desk-diff-row') as HTMLElement
+    expect(row.dataset.tip).toBe('/w/out.md')
+    expect(row.hasAttribute('data-tip-wrap')).toBe(true)
+    expect(row.getAttribute('aria-description')).toBe('/w/out.md')
+    expect(row.querySelector('.desk-name')?.hasAttribute('data-tip')).toBe(false)
+  })
+
   it('leaves the shelf saying nothing was handed over when only a task wrote', async () => {
     taskRows = [taskWithFile('t1', { path: '/w/out.md', op: 'write', add: 5, del: 0 })]
     await shelf()

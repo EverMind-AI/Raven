@@ -89,7 +89,7 @@ export function FolderTree({
      Root rather than going with it. */
   const raise = (target: KbFolder, trigger: HTMLElement): void => {
     const at = trigger.getBoundingClientRect()
-    menu.show(at.left, at.bottom + 4, [
+    menu.show(at.left, at.bottom + menu.MENU_GAP, [
       {
         label: t('gui.knowledge.folder_delete'),
         bad: true,
