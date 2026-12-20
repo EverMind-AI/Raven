@@ -19,7 +19,9 @@ export interface Box {
   readonly left: number
 }
 
-/** A trigger as an element, or the rect the caller measured of it. */
+/** A trigger as an element, or the rect the caller measured of it. Only an
+ *  Element anchor identifies the control that raised the overlay, so only it
+ *  is exempt from a bar it stands in; a Box anchor gets its column's full room. */
 export type Anchor = Element | Box
 
 function shown(el: Element | null): el is HTMLElement {
@@ -52,7 +54,8 @@ function screen(): Screen {
 }
 
 /* A control that stands in the bar itself: its own overlay sits beside it, and
-   the bar is not a bar to keep clear of. */
+   the bar is not a bar to keep clear of. Only an Element anchor names that
+   control; a Box anchor is a measured rect, so the bar still applies to it. */
 function inBar(anchor: Anchor | null | undefined, selector: string): boolean {
   return anchor instanceof Element && !!anchor.closest(selector)
 }
@@ -84,7 +87,9 @@ function column(anchor: Anchor | null | undefined, dom: Screen): 'chat' | 'page'
 }
 
 /** What the reader can actually see of the page: the window less the bars that
- * stay on screen. No inset, so a visibility check can use it as it stands. */
+ * stay on screen. No inset, so a visibility check can use it as it stands.
+ * Only an Element anchor is exempt from the bar it stands in; a Box anchor
+ * always keeps the bar insets. */
 export function visibleBounds(anchor?: Anchor | null): Box {
   /* clientWidth excludes the scrollbar, which is what an overlay has to stay
      inside; happy-dom reports 0 for it, and falls back to the window there. */

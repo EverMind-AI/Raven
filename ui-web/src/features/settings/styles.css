@@ -822,7 +822,7 @@ figcaption {color:var(--faint); font-size:13px; margin-top:14px; text-align:cent
 /* ---- Add model: a catalogue that hangs off its button ---------------------
    The prototype's `apop` family, prefixed. Positioned in JS against the button
    (AddModelPop.tsx) because its height follows the room, not the list. */
-/* At the body, so above the settings veil (--z-veil 40) like the picker. */
+/* At the body, so above the settings veil (--z-veil 40). */
 .settings-apop {position:fixed; z-index:47; width:min(470px, calc(100vw - 32px)); display:flex; flex-direction:column; background:var(--paper); border:1px solid var(--line); border-radius:12px; box-shadow:var(--elev-up); overflow:hidden;
   /* Mounted on open under the button that raised it, so it comes up from that
      edge: the squash runs along the vertical axis and the origin is the top

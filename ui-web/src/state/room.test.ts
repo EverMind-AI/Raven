@@ -60,6 +60,37 @@ describe('the overlay room', () => {
     expect(overlayRoom(inDock).bottom).toBe(800 - OVERLAY_EDGE)
   })
 
+  it('keeps a Box anchor clear of the chat header and dock even inside them', () => {
+    viewport(1000, 800)
+    document.body.innerHTML = '<div class="chat"><div class="top"></div><div class="dock"></div></div>'
+    const chat = document.querySelector('.chat') as HTMLElement
+    const top = document.querySelector('.top') as HTMLElement
+    const dock = document.querySelector('.dock') as HTMLElement
+    box(chat, { top: 0, left: 0, width: 1000, height: 800 })
+    box(top, { top: 0, left: 0, width: 1000, height: 52 })
+    box(dock, { top: 650, left: 0, width: 1000, height: 150 })
+    chat.style.setProperty('--lift', '150px')
+    expect(overlayRoom({ top: 10, left: 10, right: 34, bottom: 34 }).top).toBe(52 + OVERLAY_EDGE)
+    expect(overlayRoom({ top: 700, left: 300, right: 324, bottom: 724 }).bottom).toBe(800 - 150 - OVERLAY_EDGE)
+  })
+
+  it('keeps a Box anchor clear of the page and workspace headers even inside them', () => {
+    viewport(1000, 800)
+    document.body.innerHTML = '<div class="page" data-open="true"><header></header></div>'
+    const page = document.querySelector('.page') as HTMLElement
+    const head = page.querySelector('header') as HTMLElement
+    box(page, { top: 0, left: 0, width: 1000, height: 800 })
+    box(head, { top: 0, left: 0, width: 1000, height: 60 })
+    expect(overlayRoom({ top: 10, left: 300, right: 332, bottom: 42 }).top).toBe(60 + OVERLAY_EDGE)
+
+    document.body.innerHTML = '<div class="split"><div class="ws"><div class="ws-top"></div></div></div>'
+    const ws = document.querySelector('.ws') as HTMLElement
+    const wsTop = document.querySelector('.ws-top') as HTMLElement
+    box(ws, { top: 0, left: 560, width: 440, height: 800 })
+    box(wsTop, { top: 0, left: 560, width: 440, height: 54 })
+    expect(overlayRoom({ top: 10, left: 580, right: 612, bottom: 42 }).top).toBe(54 + OVERLAY_EDGE)
+  })
+
   it('keeps a rail control on the window bounds rather than the chat column', () => {
     viewport(1000, 800)
     document.body.innerHTML = '<div class="chat"><div class="top"></div></div><div class="rail"></div>'

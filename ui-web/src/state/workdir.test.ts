@@ -150,6 +150,21 @@ describe('the workspace a draft picks', () => {
     expect(tag().className).toBe('chrome-wd-tag chrome-wd-default')
   })
 
+  it('keeps the folder path or default sentence as the tag description', () => {
+    act(() => wd.draw())
+    expect(tag().hidden).toBe(true)
+    expect(tag().hasAttribute('aria-description')).toBe(false)
+
+    rail([row('s1', '/w/thesis'), row('s2', null)])
+    setCurrent('s1')
+    act(() => wd.draw())
+    expect(tag().getAttribute('aria-description')).toBe('/w/thesis')
+
+    setCurrent('s2')
+    act(() => wd.draw())
+    expect(tag().getAttribute('aria-description')).toBe('gui.wd.none_h')
+  })
+
   it('opens off the at menu with the default ticked, a rule, the recent folders once each, and the browse row', () => {
     rail([row('a', '/w/alpha'), row('b', null), row('c', '/w/alpha'), row('d', '/w/beta')])
     openFolders()
