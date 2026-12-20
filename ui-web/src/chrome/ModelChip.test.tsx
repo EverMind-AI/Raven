@@ -78,6 +78,7 @@ describe('the model chip', () => {
     const chip = document.getElementById('modelChip') as HTMLButtonElement
     expect(name()).toBe(t('gui.model.load_failed'))
     expect(chip.closest('[data-tip]')?.getAttribute('data-tip')).toBe(t('gui.model.retry_load'))
+    expect(chip.getAttribute('aria-description')).toBe(t('gui.model.retry_load'))
     expect(chip.disabled).toBe(false)
   })
 
@@ -156,6 +157,18 @@ describe('the model chip', () => {
 })
 
 describe('the model chip, to a screen reader', () => {
+  it('describes the chip with the full model id behind its label', () => {
+    install([{
+      id: 'openrouter', name: 'OpenRouter', on: true,
+      models: ['openrouter/my-model'], configured: ['openrouter/my-model'],
+      labels: { 'openrouter/my-model': { label: 'My Model', kind: 'text' } },
+    }])
+    store.setCurrent('my-model')
+    mount()
+    const chip = document.getElementById('modelChip')!
+    expect(chip.getAttribute('aria-description')).toBe('my-model')
+  })
+
   it('says whether the picker it opens is up', () => {
     install([{ id: 'openrouter', name: 'OpenRouter', on: true, models: ['my-model'], configured: ['my-model'] }])
     store.setCurrent('my-model')

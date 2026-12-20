@@ -72,12 +72,14 @@ export function ModelChip(): JSX.Element {
     : status === 'error' ? t('gui.model.load_failed')
       : status === 'empty' ? t('gui.model.choose')
         : at?.provider.labels?.[at.id]?.label || model.short(current)
+  const tip = status === 'error' ? t('gui.model.retry_load') : current
   return (
-    <TipWrap tip={status === 'error' ? t('gui.model.retry_load') : current}>
+    <TipWrap tip={tip}>
       <button
         ref={me}
         className="chip model"
         id="modelChip"
+        aria-description={tip || undefined}
         disabled={status === 'loading'}
         aria-busy={status === 'loading'}
         aria-haspopup="true"

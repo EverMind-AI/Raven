@@ -64,6 +64,7 @@ function Row({ row }: { row: wd.WdRow }): JSX.Element {
       role="radio"
       aria-checked={row.ticked ? 'true' : 'false'}
       data-tip={row.path ?? undefined}
+      aria-description={row.path ?? undefined}
       onClick={() => wd.pick(row.path)}
     >
       <span className="nm">{row.name}</span>

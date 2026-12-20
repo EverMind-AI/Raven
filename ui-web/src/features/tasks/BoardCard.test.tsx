@@ -180,6 +180,7 @@ describe('the board card', () => {
       expect(document.querySelector('.tkrunl2')?.textContent).toContain('\u2192 bug, docs, question')
       for (const part of document.querySelectorAll('.tkrunsel, .tkrunselrest')) {
         expect(part.getAttribute('data-tip')).toBe('\u2192 bug, docs, question')
+        expect(part.getAttribute('aria-description')).toBe('\u2192 bug, docs, question')
       }
     })
 

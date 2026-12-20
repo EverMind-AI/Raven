@@ -132,6 +132,7 @@ function Row({ s, cur, busy }: { s: SessRow; cur: string | null; busy: boolean }
       role="button"
       tabIndex={0}
       aria-current={s.id === cur}
+      aria-description={imported ? s.sourceName || undefined : undefined}
       data-tip={imported ? `${plainTitle(s.title)}\n${s.sourceName ?? ''}` : undefined}
       data-tip-lines={imported ? '' : undefined}
       onClick={go}

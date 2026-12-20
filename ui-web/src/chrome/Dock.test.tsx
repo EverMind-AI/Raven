@@ -282,6 +282,22 @@ describe('the dock', () => {
     expect(el('wdTag').dataset.tip).toBe('/w/thesis')
   })
 
+  it('keeps the folder path as a description on a recent folder row', () => {
+    setSources({
+      rail: {
+        snapshot: () => ({ rows: [{ id: 's1', title: 's1', workdir: '/w/thesis', persisted: true }], cur: null, busy: false }),
+        replace: () => {},
+        open: () => {},
+      },
+    })
+    render()
+    act(() => { wd.open() })
+    const recent = [...el('wdPop').querySelectorAll<HTMLButtonElement>('.prow')]
+      .find((row) => row.querySelector('.nm')?.textContent === 'thesis')!
+    expect(recent.dataset.tip).toBe('/w/thesis')
+    expect(recent.getAttribute('aria-description')).toBe('/w/thesis')
+  })
+
   /* The context ring is served with neither attribute, which is why the store
      carries them as nullable: a data-tip at boot would move what the region
      goldens record. */
