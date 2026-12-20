@@ -117,6 +117,19 @@ describe('the dock lift', () => {
     expect(lift()).toBe('0px')
     expect(restLift()).toBe('0px')
   })
+
+  it('lifts nothing when the trajectory view leaves only an empty sheet rack', () => {
+    const dock = document.querySelector('.dock') as HTMLElement
+    box(dock, 578, 0)
+    box(document.querySelector('.dockstrip')!, 0, 0)
+    box(document.querySelector('.sheets')!, 0, 0)
+    box(document.querySelector('.dock-in')!, 0, 0)
+    dockLift()
+    expect(lift()).toBe('0px')
+    expect(restLift()).toBe('0px')
+    expect(dockLiftValue()).toBe('0px')
+    expect(document.documentElement.style.getPropertyValue('--lift')).toBe('0px')
+  })
 })
 
 /* The resting lift is the same distance with the field at its resting height:

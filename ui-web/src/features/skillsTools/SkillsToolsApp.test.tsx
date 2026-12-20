@@ -389,6 +389,67 @@ describe('SkillsToolsApp', () => {
     }
   })
 
+  it('caps the project picker to the space on the side it opens on', async () => {
+    setup()
+    await mountPage('skills')
+    const saved = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight')
+    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', { configurable: true, get: () => 320 })
+    Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 1000 })
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 400 })
+    try {
+      const trigger = document.querySelector<HTMLButtonElement>('.skillsTools-proj-empty-act > button')!
+      trigger.getBoundingClientRect = () => new DOMRect(100, 300, 120, 30)
+      await act(async () => { fireEvent.click(trigger) })
+      const pop = document.querySelector<HTMLElement>('.skillsTools-proj-pop')!
+      /* The trigger ends at 330 inside the 16px..384px room, leaving 48px
+         below and 278px above; the taller list flips above and is capped to
+         that 278px. */
+      expect(pop.style.top).toBe('16px')
+      expect(pop.style.maxHeight).toBe('278px')
+    } finally {
+      if (saved) Object.defineProperty(HTMLElement.prototype, 'offsetHeight', saved)
+      else Reflect.deleteProperty(HTMLElement.prototype, 'offsetHeight')
+      Reflect.deleteProperty(document.documentElement, 'clientWidth')
+      Reflect.deleteProperty(document.documentElement, 'clientHeight')
+    }
+  })
+
+  it('re-measures the project picker when a loading or error row changes its height', async () => {
+    setup()
+    await mountPage('skills')
+    let height = 140
+    const saved = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight')
+    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', { configurable: true, get: () => height })
+    Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 1000 })
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 400 })
+    try {
+      const trigger = document.querySelector<HTMLButtonElement>('.skillsTools-proj-empty-act > button')!
+      trigger.getBoundingClientRect = () => new DOMRect(100, 200, 120, 30)
+      await act(async () => { fireEvent.click(trigger) })
+      const pop = document.querySelector<HTMLElement>('.skillsTools-proj-pop')!
+      /* The trigger ends at 230; 148px below and 178px above it inside the
+         room. A 140px list fits below. */
+      expect(pop.style.top).toBe('236px')
+      expect(pop.style.maxHeight).toBe('148px')
+      height = 300
+      await act(async () => { store.set({ pickerLoading: true }) })
+      expect(pop.style.top).toBe('16px')
+      expect(pop.style.maxHeight).toBe('178px')
+      await act(async () => { store.set({ pickerLoading: false }) })
+      expect(pop.style.top).toBe('16px')
+      expect(pop.style.maxHeight).toBe('178px')
+      height = 120
+      await act(async () => { store.set({ pickerErr: 'gui.skillsTools.skills.dir_blocked' }) })
+      expect(pop.style.top).toBe('236px')
+      expect(pop.style.maxHeight).toBe('148px')
+    } finally {
+      if (saved) Object.defineProperty(HTMLElement.prototype, 'offsetHeight', saved)
+      else Reflect.deleteProperty(HTMLElement.prototype, 'offsetHeight')
+      Reflect.deleteProperty(document.documentElement, 'clientWidth')
+      Reflect.deleteProperty(document.documentElement, 'clientHeight')
+    }
+  })
+
   it('hides the project section when the gateway does not know project_list', async () => {
     const unknown = 'unknown skills action: project_list'
     setup(snap(), {

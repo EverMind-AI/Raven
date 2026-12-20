@@ -436,6 +436,7 @@ export function dockLift(): void {
      those parks the pill a finger's width above the composer for no reason. */
   let top = dock.getBoundingClientRect().bottom
   let dockTop = top
+  let drawn = false
   /* Scoped to the dock on purpose: a clarify sheet lives in the transcript, so
      a global match would anchor the pill to wherever that sheet has scrolled.
      The card itself is included: its border and padding are visual height too,
@@ -453,10 +454,18 @@ export function dockLift(): void {
        is still a box. Counting it reserved its height at the tail while it was
        shut, and the slash palette parked 39px of empty transcript above the card. */
     if (r.height > 0 && getComputedStyle(n).visibility !== 'hidden') {
+      drawn = true
       top = Math.min(top, r.top)
       if (!n.classList.contains('pop')) dockTop = Math.min(dockTop, r.top)
     }
   })
+  /* Every docked child hidden (the trajectory view leaves only an empty sheet
+     rack) draws no box at all; the dock's own zero-height box still sits one
+     gutter above the column's bottom, which is not something to lift over. */
+  if (!drawn) {
+    publishLift(chat, 0, 0, 0)
+    return
+  }
   const bottom = chat.getBoundingClientRect().bottom
   const lift = bottom - top
   const liftDock = bottom - dockTop

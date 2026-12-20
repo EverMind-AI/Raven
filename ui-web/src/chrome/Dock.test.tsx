@@ -339,14 +339,19 @@ describe('the dock', () => {
      still the other writer's, and that trap is what says the buttons are this
      tree's (src/chrome/PlusMenu.tsx, src/chrome/AtMenu.tsx,
      src/chrome/WorkdirChip.tsx, src/chrome/PermChip.tsx,
-     src/chrome/ModelChip.tsx). */
+     src/chrome/ModelChip.tsx). The model chip's enabled tip wrapper takes a
+     click of its own too (src/components/TipWrap.tsx), to stop a press that
+     came through the disabled chip from reaching a row behind. */
   it('takes the chips, and leaves the send button to the module that owns it', () => {
     render()
     expect(el('go').onclick).toBe(null)
     const OWN = ['plusBtn', 'atBtn', 'permChip', 'ctxChip', 'modelChip']
     for (const id of OWN) expect(typeof el(id).onclick, id).toBe('function')
+    const tipWrap = el('modelChip').parentElement
+    expect(tipWrap?.matches('span.tip-wrap'), 'model chip tip wrapper').toBe(true)
+    expect(typeof tipWrap?.onclick, 'tip-wrap').toBe('function')
     for (const node of dock().querySelectorAll('*')) {
-      if (OWN.includes(node.id)) continue
+      if (OWN.includes(node.id) || node.matches('span.tip-wrap')) continue
       expect((node as HTMLElement).onclick, node.id || node.className).toBe(null)
     }
     /* And the one the composer does bind, once it has: the id it reaches for is

@@ -128,6 +128,9 @@ function place(): void {
      whole label (page.css `.tipp[data-focus]`). A pointer on the same control
      keeps the one-line pill. */
   pill.dataset.focus = el === focused && pointed !== el ? 'true' : 'false'
+  /* Capped to the room before measuring: a label wider than the room would be
+     clamped at the left edge and overflow the right one. */
+  pill.style.setProperty('--tip-room', `${Math.max(0, room.right - room.left)}px`)
   /* The pill still wears its entrance -- `scale(.97)` and a few pixels toward
      the control -- until `data-on` flips below, so a rect sampled now is the
      first frame rather than the box that settles, which lands a label a few

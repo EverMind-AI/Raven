@@ -168,7 +168,8 @@ function PickerPopover({ currentDir }: { currentDir: string | null }): JSX.Eleme
   /* Fixed and measured: the popover used to be absolute inside the page's
      scroller, which clipped it at the page's edge and left it below the fold
      on a short window. It hangs below its trigger when the room allows and
-     flips above otherwise, clamped inside the room. */
+     flips above otherwise, capped to the space on the side it opens on and
+     clamped inside the room. */
   useLayoutEffect(() => {
     const el = popRef.current
     if (!el) return
@@ -177,16 +178,21 @@ function PickerPopover({ currentDir }: { currentDir: string | null }): JSX.Eleme
     if (!trigger) return
     const r = trigger.getBoundingClientRect()
     const room = overlayRoom(trigger)
-    const maxHeight = Math.max(0, room.bottom - room.top)
-    el.style.maxHeight = `${maxHeight}px`
-    el.style.overflowY = 'auto'
     const width = Math.min(320, Math.max(0, room.right - room.left))
+    el.style.overflowY = 'auto'
     el.style.width = `${width}px`
+    el.style.maxHeight = `${Math.max(0, room.bottom - room.top)}px`
     const height = el.offsetHeight
-    const below = r.bottom + 6
-    const above = r.top - 6 - height
-    const fitsBelow = below + height <= room.bottom
-    const top = fitsBelow ? below : above >= room.top ? above : Math.max(room.top, Math.min(below, room.bottom - height))
+    const gap = 6
+    const below = Math.min(room.bottom, Math.max(room.top, r.bottom + gap))
+    const aboveEnd = Math.max(room.top, Math.min(room.bottom, r.top - gap))
+    const spaceBelow = Math.max(0, room.bottom - below)
+    const spaceAbove = Math.max(0, aboveEnd - room.top)
+    const fitsBelow = height <= spaceBelow
+    const up = !fitsBelow && (height <= spaceAbove || spaceAbove > spaceBelow)
+    const maxHeight = Math.max(0, up ? spaceAbove : spaceBelow)
+    el.style.maxHeight = `${maxHeight}px`
+    const top = up ? aboveEnd - Math.min(height, spaceAbove) : below
     const left = Math.max(room.left, Math.min(r.right - width, Math.max(room.left, room.right - width)))
     el.style.position = 'fixed'
     el.style.transform = 'none'
@@ -194,7 +200,7 @@ function PickerPopover({ currentDir }: { currentDir: string | null }): JSX.Eleme
     el.style.left = `${left}px`
     el.style.right = 'auto'
     el.style.bottom = 'auto'
-  }, [s.pickerOpen, s.pickerView, s.pickerListing])
+  }, [s.pickerOpen, s.pickerView, s.pickerListing, s.pickerLoading, s.pickerErr, s.pickerAsked])
 
   useEffect(() => {
     if (!s.pickerOpen) return
