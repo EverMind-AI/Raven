@@ -23,6 +23,7 @@ from raven.agent.harness.capability import DefaultCapability
 from raven.agent.harness.memory import DefaultMemory
 from raven.agent.harness.memory import bind as bind_memory
 from raven.agent.harness.planning import DefaultPlanning
+from raven.agent.window import compaction
 from raven.agent.window import shrink as shrink_module
 from raven.config.schema import CompactionConfig
 from raven.context_engine.runtime_context import (
@@ -984,9 +985,9 @@ def test_a_configured_keep_recent_pairs_bounds_the_proactive_prune():
     rows = [m for m in result.messages if m.get("role") == "tool"]
     assert [m["content"] == shrink_module.ELIDED_TOOL_OUTPUT for m in rows] == [
         True,
-        False,
-        False,
-        False,
+        True,
+        True,
+        True,
         False,
     ]
 
@@ -1008,3 +1009,38 @@ def test_a_configured_keep_recent_pairs_bounds_the_proactive_summary():
     assert provider.calls == 1 and result.changed
     assert result.messages[-2:] == steps[-2:]
     assert not any(m in result.messages for m in steps[:-2])
+
+
+def test_a_proactive_summary_falls_back_when_an_old_exchange_leaves_no_head():
+    """An old exchange near the task statement plus the current one fill fewer
+    than the kept exchanges: capping the split at the oldest exchange would
+    leave no head to summarize, so the split falls back to the token budget
+    while the current exchange stays whole in the tail."""
+    provider = _BriefProvider()
+    memory = _compacting_memory(provider)
+    old = _tool_steps(1)
+    current = [
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [{"id": "now", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}],
+        },
+        {"role": "tool", "tool_call_id": "now", "name": "read_file", "content": "now result " * 1_000},
+    ]
+    question = _question()
+    messages = [
+        {"role": "user", "content": "render the deck"},
+        *old,
+        {"role": "user", "content": "later plain-text work"},
+        {"role": "assistant", "content": "filler " * 4_400},
+        question,
+        *current,
+    ]
+    state = WindowState(image_window=1, session_key="s1", last_context_used=60_000)
+
+    result = asyncio.run(memory.shrink(messages, pressure=WindowPressure.PROACTIVE, state=state, model="m"))
+
+    assert provider.calls == 1 and result.changed
+    assert result.messages[-3:] == [question, *current]
+    assert any(str(m.get("content", "")).startswith(compaction.SUMMARY_MARKER) for m in result.messages)
+    assert not any(m in result.messages for m in old)

@@ -114,17 +114,20 @@ def emergency_shrink(messages: list[dict], *, keep_exchanges: int = 0) -> tuple[
     keeping only the newest ``SHRINK_KEEP_RECENT_IMAGES``.
 
     ``keep_exchanges`` leaves the newest that many tool exchanges untouched
-    (see ``HistoryTrimmer.exchange_floor``); only what precedes them is shrunk, by the
-    passes above on their own, so the head keeps its newest picture even when
-    the protected tail already carries some.
+    (see ``HistoryTrimmer.exchange_floor``); only what precedes them is shrunk,
+    with no legacy per-message retention, so every eligible tool body before
+    the boundary is elided and the pass keeps no more exchanges than configured.
     """
     floor = HistoryTrimmer.exchange_floor(messages, keep_exchanges)
     if floor < len(messages):
-        # The head alone takes the unprotected passes below.
-        head, elided = emergency_shrink(messages[:floor])
+        head, elided = _shrink(messages[:floor], keep_recent_tool_results=0)
         if not elided:
             return messages, 0
         return head + messages[floor:], elided
+    return _shrink(messages, keep_recent_tool_results=SHRINK_KEEP_RECENT_TOOL_RESULTS)
+
+
+def _shrink(messages: list[dict], *, keep_recent_tool_results: int) -> tuple[list[dict], int]:
     messages, elided = elide_older_images(messages)
 
     placeholder = ELIDED_TOOL_OUTPUT
@@ -140,8 +143,8 @@ def emergency_shrink(messages: list[dict], *, keep_exchanges: int = 0) -> tuple[
         if m.get("role") == "tool" and not m.get(HISTORY_PINNED_KEY) and not _carries_ref(m.get("content"))
     ]
     shrunk = messages
-    if len(tool_idxs) > SHRINK_KEEP_RECENT_TOOL_RESULTS:
-        elide = set(tool_idxs[:-SHRINK_KEEP_RECENT_TOOL_RESULTS])
+    if len(tool_idxs) > keep_recent_tool_results:
+        elide = set(tool_idxs[: len(tool_idxs) - keep_recent_tool_results])
         shrunk = []
         for i, m in enumerate(messages):
             if i in elide and m.get("content") and m.get("content") != placeholder:
@@ -380,10 +383,14 @@ async def summarize_head(
     The system prefix and the first user message never enter the summary,
     and a recent tail (``preserve_recent_tokens`` budget) stays verbatim so
     the model keeps its most recent working state; ``keep_exchanges`` holds
-    the newest that many tool exchanges in it whatever the budget says. The
-    summary runs on the turn's own provider and model: a pinned summary model
-    would outlive a model switch and then route every summary to a retired
-    endpoint.
+    the newest that many tool exchanges in it whatever the budget says. When
+    that boundary leaves fewer than two rows of head to summarize (an early
+    exchange with fewer than ``keep_exchanges`` exchanges in the conversation),
+    the split falls back to the token budget instead of skipping every summary;
+    the budget split still never cuts inside an exchange, so recent results
+    stay whole in the tail. The summary runs on the turn's own provider and
+    model: a pinned summary model would outlive a model switch and then route
+    every summary to a retired endpoint.
 
     It does not run at the turn's own reasoning effort. That was the shape
     first written -- a model call of the turn like any other -- and the
@@ -411,10 +418,14 @@ async def summarize_head(
     limit = window
     reserved = compaction.reserved_tokens(cfg.reserved_tokens, ceiling)
     budget = compaction.tail_budget(cfg.preserve_recent_tokens, limit, reserved)
+    protect_end = compaction.protected_prefix_end(messages)
+    if protect_end is None:
+        return messages, "skipped"
     floor = HistoryTrimmer.exchange_floor(messages, keep_exchanges)
     split = compaction.select_split(messages, budget, estimate_prompt_tokens, protect_from=floor)
-    protect_end = compaction.protected_prefix_end(messages)
-    if split is None or protect_end is None:
+    if split is None and floor < len(messages) and floor - protect_end < 2:
+        split = compaction.select_split(messages, budget, estimate_prompt_tokens)
+    if split is None:
         return messages, "skipped"
     transcript = compaction.render_transcript(messages[protect_end:split])
     request = [

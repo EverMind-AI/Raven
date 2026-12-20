@@ -857,8 +857,8 @@ def _exchange(n: int, *results: dict) -> list[dict]:
 
 def test_emergency_shrink_keeps_the_newest_exchanges_whole() -> None:
     """Counted in exchanges: the newest three -- one of them a parallel batch of
-    four pictures -- stay whole, and only the step before them is shrunk, by the
-    usual per-message counts."""
+    four pictures -- stay whole, and every eligible body before them is elided
+    with no per-message retention."""
     oldest = _exchange(0, *({"role": "tool", "content": f"old body {i} " * 50} for i in range(5)))
     newest = [
         *_exchange(1, {"role": "tool", "content": "step one " * 50}),
@@ -869,10 +869,23 @@ def test_emergency_shrink_keeps_the_newest_exchanges_whole() -> None:
 
     out, elided = shrink.emergency_shrink(messages, keep_exchanges=3)
 
-    assert elided == 2
-    assert [m["content"] for m in out[2:4]] == [shrink.ELIDED_TOOL_OUTPUT] * 2
-    assert out[4:7] == messages[4:7]
+    assert elided == 5
+    assert [m["content"] for m in out[2:7]] == [shrink.ELIDED_TOOL_OUTPUT] * 5
     assert out[7:] == newest
+
+
+def test_emergency_shrink_elides_every_exchange_before_the_kept_boundary() -> None:
+    """Five single-result exchanges with three kept: the two oldest are elided,
+    not only the first, so the kept count matches the configured boundary."""
+    steps = [_exchange(n, {"role": "tool", "content": f"step {n} " * 50}) for n in range(5)]
+    messages = [{"role": "user", "content": "render the deck"}, *[m for step in steps for m in step]]
+
+    out, elided = shrink.emergency_shrink(messages, keep_exchanges=3)
+
+    assert elided == 2
+    tool_contents = [m["content"] for m in out if m.get("role") == "tool"]
+    assert tool_contents[:2] == [shrink.ELIDED_TOOL_OUTPUT] * 2
+    assert tool_contents[2:] == [f"step {n} " * 50 for n in (2, 3, 4)]
 
 
 def test_emergency_shrink_without_kept_exchanges_still_elides_inside_the_newest_batch() -> None:
