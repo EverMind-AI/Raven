@@ -42,11 +42,12 @@ interface Screen {
 }
 
 function screen(): Screen {
+  const columns = [...document.querySelectorAll<HTMLElement>('.chat, .ws')]
   return {
-    chat: document.querySelector<HTMLElement>('.chat'),
+    chat: columns.find((el) => el.matches('.chat')) ?? null,
     page: document.querySelector<HTMLElement>('.page[data-open="true"]'),
     veil: document.querySelector<HTMLElement>('.veil[data-open="true"]'),
-    ws: document.querySelector<HTMLElement>('.ws'),
+    ws: columns.find((el) => el.matches('.ws')) ?? null,
   }
 }
 
