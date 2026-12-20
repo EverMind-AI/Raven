@@ -1,0 +1,13 @@
+/* A hover label around a control that can be disabled.
+ *
+ * Browsers may drop pointer events aimed at disabled form controls, so the
+ * shared hover pill ([data-tip]) has nothing to follow there. The label sits
+ * on this enabled wrapper instead, which covers the control and takes the
+ * pointer in its place. The control keeps its own classes, roles and
+ * accessible name.
+ */
+import type { JSX, ReactNode } from 'react'
+
+export function TipWrap({ tip, children }: { tip?: string; children: ReactNode }): JSX.Element {
+  return <span className="tip-wrap" data-tip={tip}>{children}</span>
+}

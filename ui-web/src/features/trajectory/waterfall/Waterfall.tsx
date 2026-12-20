@@ -303,26 +303,45 @@ const TIP_ID = 'trajectory-wf-tip'
 
 /* The hovered turn's breakdown, portalled to the body: inside the scroller it
    was clipped at the scroll port's bottom and ran past the window at the right.
-   Fixed to the window, it sits under its row and is clamped inside the room. */
+   Fixed to the window, it sits under its row and is clamped inside the room,
+   and it follows the row when the list scrolls, the window resizes or its own
+   content changes height. */
 function WfTip({ at, frac, children }: { at: number; frac: number; children: ReactNode }): JSX.Element {
   const ref = useRef<HTMLDivElement | null>(null)
   useLayoutEffect(() => {
     const el = ref.current
     if (!el) return
-    const rows = document.querySelector<HTMLElement>('.trajectory-wf-rows')
-    const room = overlayRoom(rows ?? el)
-    const w = el.offsetWidth
-    const h = el.offsetHeight
-    let left = room.left
-    let top = room.top
-    if (rows) {
-      const r = rows.getBoundingClientRect()
-      const gutter = Number.parseFloat(getComputedStyle(rows).getPropertyValue('--wf-gutter')) || 0
-      left = r.left + gutter + (r.width - gutter) * frac
-      top = r.top + (at + 1) * ROW_HEIGHT + 4
+    const place = (): void => {
+      const rows = document.querySelector<HTMLElement>('.trajectory-wf-rows')
+      const room = overlayRoom(rows ?? el)
+      const w = el.offsetWidth
+      const h = el.offsetHeight
+      let left = room.left
+      let top = room.top
+      if (rows) {
+        const r = rows.getBoundingClientRect()
+        const gutter = Number.parseFloat(getComputedStyle(rows).getPropertyValue('--wf-gutter')) || 0
+        left = r.left + gutter + (r.width - gutter) * frac
+        top = r.top + (at + 1) * ROW_HEIGHT + 4
+      }
+      el.style.left = `${Math.max(room.left, Math.min(left, Math.max(room.left, room.right - w)))}px`
+      el.style.top = `${Math.max(room.top, Math.min(top, Math.max(room.top, room.bottom - h)))}px`
     }
-    el.style.left = `${Math.max(room.left, Math.min(left, Math.max(room.left, room.right - w)))}px`
-    el.style.top = `${Math.max(room.top, Math.min(top, Math.max(room.top, room.bottom - h)))}px`
+    place()
+    document.addEventListener('scroll', place, true)
+    window.addEventListener('resize', place)
+    let watcher: ResizeObserver | null = null
+    if (typeof ResizeObserver === 'function') {
+      watcher = new ResizeObserver(place)
+      watcher.observe(el)
+      const rows = document.querySelector<HTMLElement>('.trajectory-wf-rows')
+      if (rows) watcher.observe(rows)
+    }
+    return () => {
+      document.removeEventListener('scroll', place, true)
+      window.removeEventListener('resize', place)
+      watcher?.disconnect()
+    }
   }, [at, frac])
   return createPortal(
     <div ref={ref} id={TIP_ID} className="trajectory-wf-tip" role="tooltip">{children}</div>,

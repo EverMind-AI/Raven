@@ -25,7 +25,14 @@ describe('the preview window boot', () => {
     await vi.waitFor(() => {
       expect(document.querySelector('.cbcp')).not.toBeNull()
     })
-    document.querySelector<HTMLElement>('.cbcp')!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    const copy = document.querySelector<HTMLElement>('.cbcp')!
+    expect(copy.hasAttribute('data-tip')).toBe(true)
+    expect(copy.hasAttribute('title')).toBe(false)
+    expect(document.querySelector('.tipp')).not.toBeNull()
+    const before = copy.dataset.tip
+    copy.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     expect(write).toHaveBeenCalledWith('const a = 1')
+    expect(copy.dataset.tip).not.toBe(before)
+    expect(copy.getAttribute('aria-label')).toBe(copy.dataset.tip)
   })
 })

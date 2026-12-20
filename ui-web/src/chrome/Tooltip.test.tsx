@@ -139,6 +139,24 @@ describe('the hover pill', () => {
     expect(pill().style.left).toBe('16px')
   })
 
+  it('shows the label of a disabled control through its enabled wrapper', () => {
+    setup()
+    const holder = document.createElement('span')
+    holder.className = 'tip-wrap'
+    holder.dataset.tip = 'Pick a folder'
+    const btn = document.createElement('button')
+    btn.disabled = true
+    holder.appendChild(btn)
+    document.body.appendChild(holder)
+    box(holder, { top: 200, left: 100 })
+    box(pill(), { top: 0, left: 0, height: 24, width: 140 })
+    point(holder)
+    expect(pill().textContent).toBe('Pick a folder')
+    expect(pill().dataset.on).toBe('true')
+    point(btn)
+    expect(pill().dataset.on).toBe('true')
+  })
+
   it('marks the label as a card when the control asks for one', () => {
     setup()
     const btn = control('2026-11-05 · $0.01', { top: 200, left: 100 })

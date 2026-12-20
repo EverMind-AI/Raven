@@ -19,6 +19,7 @@
 
 import { useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 
+import { TipWrap } from '../components/TipWrap'
 import { composing } from '../features/composer/store'
 import { t } from '../i18n/t'
 import * as lang from '../state/lang'
@@ -109,10 +110,12 @@ function Browser({ at, loading, err, asked }: { at: DirListing; loading: boolean
           onClick={() => void wd.browse(at.home)}>
           <Glyph d={HOME} />
         </button>
-        <button className="chrome-wd-nav" data-tip={t('gui.wd.up')} aria-label={t('gui.wd.up')}
-          disabled={!at.parent} onClick={() => { if (at.parent) void wd.browse(at.parent) }}>
-          <Glyph d={UP} />
-        </button>
+        <TipWrap tip={t('gui.wd.up')}>
+          <button className="chrome-wd-nav" aria-label={t('gui.wd.up')}
+            disabled={!at.parent} onClick={() => { if (at.parent) void wd.browse(at.parent) }}>
+            <Glyph d={UP} />
+          </button>
+        </TipWrap>
         {roots.length
           ? (
             <button className="chrome-wd-nav chrome-wd-drives" data-tip={t('gui.wd.drives')}
@@ -165,14 +168,15 @@ function Browser({ at, loading, err, asked }: { at: DirListing; loading: boolean
       </div>
       <div className="chrome-wd-foot">
         <button className="chrome-wd-btn" onClick={() => wd.back()}>{t('gui.wd.back')}</button>
-        <button
-          className="chrome-wd-btn chrome-wd-use"
-          disabled={!at.ok || loading}
-          data-tip={at.ok ? at.path : t('gui.wd.blocked')}
-          onClick={() => void wd.useHere(field.current?.value)}
-        >
-          {t('gui.wd.use')}
-        </button>
+        <TipWrap tip={at.ok ? at.path : t('gui.wd.blocked')}>
+          <button
+            className="chrome-wd-btn chrome-wd-use"
+            disabled={!at.ok || loading}
+            onClick={() => void wd.useHere(field.current?.value)}
+          >
+            {t('gui.wd.use')}
+          </button>
+        </TipWrap>
       </div>
     </>
   )

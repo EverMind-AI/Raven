@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 
+import { TipWrap } from '../../components/TipWrap'
 import { t } from '../../i18n/t'
 import { copy } from '../../lib/clipboard'
 import { language } from '../../lib/platform'
@@ -162,33 +163,36 @@ function BBar({ s, strip }: { s: BrowserState; strip: boolean }): JSX.Element {
   return (
     <div className="bbar">
       <div className="nav">
-        <button
-          className="ghost-ic bk"
-          data-tip={t('gui.br.back')}
-          aria-label={t('gui.br.back')}
-          disabled={!s.started || !s.canBack}
-          onClick={() => void store.go('back')}
-        >
-          <Ico d={ICO.up} />
-        </button>
-        <button
-          className="ghost-ic fw"
-          data-tip={t('gui.br.forward')}
-          aria-label={t('gui.br.forward')}
-          disabled={!s.started || !s.canFwd}
-          onClick={() => void store.go('forward')}
-        >
-          <Ico d={ICO.up} style={{ transform: 'rotate(180deg)' }} />
-        </button>
-        <button
-          className="ghost-ic brl"
-          data-tip={t(s.loading ? 'gui.br.stop' : 'gui.br.reload')}
-          aria-label={t(s.loading ? 'gui.br.stop' : 'gui.br.reload')}
-          disabled={!s.started}
-          onClick={() => void store.go(s.loading ? 'stop' : 'reload')}
-        >
-          <Ico d={s.loading ? ICO.cross : ICO.reload} />
-        </button>
+        <TipWrap tip={t('gui.br.back')}>
+          <button
+            className="ghost-ic bk"
+            aria-label={t('gui.br.back')}
+            disabled={!s.started || !s.canBack}
+            onClick={() => void store.go('back')}
+          >
+            <Ico d={ICO.up} />
+          </button>
+        </TipWrap>
+        <TipWrap tip={t('gui.br.forward')}>
+          <button
+            className="ghost-ic fw"
+            aria-label={t('gui.br.forward')}
+            disabled={!s.started || !s.canFwd}
+            onClick={() => void store.go('forward')}
+          >
+            <Ico d={ICO.up} style={{ transform: 'rotate(180deg)' }} />
+          </button>
+        </TipWrap>
+        <TipWrap tip={t(s.loading ? 'gui.br.stop' : 'gui.br.reload')}>
+          <button
+            className="ghost-ic brl"
+            aria-label={t(s.loading ? 'gui.br.stop' : 'gui.br.reload')}
+            disabled={!s.started}
+            onClick={() => void store.go(s.loading ? 'stop' : 'reload')}
+          >
+            <Ico d={s.loading ? ICO.cross : ICO.reload} />
+          </button>
+        </TipWrap>
       </div>
       <span className="burl">
         <Sec url={s.url} />

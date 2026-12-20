@@ -1,6 +1,7 @@
 import { useMemo, useState, useSyncExternalStore } from 'react'
 
 import { PageBar } from '../../components/PageBar'
+import { TipWrap } from '../../components/TipWrap'
 import {
   TwoPane, TwoPaneFind, TwoPaneHead, TwoPaneList, TwoPaneNoHit, TwoPaneNone, TwoPaneRow, TwoPaneWait,
 } from '../../components/TwoPane'
@@ -69,17 +70,17 @@ function BackendSwitch({ s }: { s: store.MemoryState }): JSX.Element {
   return (
     <div className="memsrc" role="group" aria-label={t('gui.mem.src')}>
       {BACKENDS.map((b) => (
-        <button
-          key={b.name}
-          type="button"
-          className="memsrcbtn"
-          aria-pressed={s.stats?.backend === b.name}
-          disabled={s.backendBusy || !available.has(b.name)}
-          data-tip={available.has(b.name) ? undefined : t(b.name === 'everme' ? 'gui.mem.everme_install' : 'gui.mem.src_missing')}
-          onClick={() => store.switchBackend(b.name)}
-        >
-          {t(b.label)}
-        </button>
+        <TipWrap key={b.name} tip={available.has(b.name) ? undefined : t(b.name === 'everme' ? 'gui.mem.everme_install' : 'gui.mem.src_missing')}>
+          <button
+            type="button"
+            className="memsrcbtn"
+            aria-pressed={s.stats?.backend === b.name}
+            disabled={s.backendBusy || !available.has(b.name)}
+            onClick={() => store.switchBackend(b.name)}
+          >
+            {t(b.label)}
+          </button>
+        </TipWrap>
       ))}
     </div>
   )

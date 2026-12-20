@@ -1352,6 +1352,74 @@ describe('a turn’s summary on hover', () => {
     expect(document.querySelector('.trajectory-wf-tip')).toBeNull()
     expect(turnRow.hasAttribute('aria-describedby')).toBe(false)
   })
+
+  it('follows its row when the list scrolls, the window resizes or its content changes height', async () => {
+    await draw([
+      E('llm', 0, { operation_start: at2(0), operation_end: at2(15) }),
+      E('end', 49, { kind: 'turn.output', span_name: 'session.turn', slot: 'turn.output', operation_start: at2(50), operation_end: at2(50) }),
+    ])
+    const turnRow = document.querySelector<HTMLElement>('[data-row="turn"]')!
+    const rowsEl = document.querySelector<HTMLElement>('.trajectory-wf-rows')!
+    const scroller = document.querySelector<HTMLElement>('.trajectory-wf-scroll')!
+    let rowTop = 300
+    rowsEl.getBoundingClientRect = () => ({
+      top: rowTop, bottom: rowTop + 300, left: 60, right: 660, width: 600, height: 300,
+      x: 60, y: rowTop, toJSON: () => ({}),
+    }) as DOMRect
+    for (const [prop, value] of [['clientWidth', 1200], ['clientHeight', 800]] as const) {
+      Object.defineProperty(document.documentElement, prop, { configurable: true, value })
+    }
+    const observers: Array<{ fire: () => void }> = []
+    vi.stubGlobal('ResizeObserver', class {
+      private readonly entry: { fire: () => void }
+      constructor(callback: () => void) {
+        const entry = { fire: () => callback() }
+        this.entry = entry
+        observers.push(entry)
+      }
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {
+        const at = observers.indexOf(this.entry)
+        if (at >= 0) observers.splice(at, 1)
+      }
+    })
+    try {
+      act(() => { fireEvent.pointerEnter(turnRow) })
+      const tip = document.querySelector<HTMLElement>('.trajectory-wf-tip')!
+      Object.defineProperty(tip, 'offsetWidth', { configurable: true, value: 262 })
+      Object.defineProperty(tip, 'offsetHeight', { configurable: true, value: 100 })
+
+      rowTop = 300
+      act(() => { scroller.dispatchEvent(new Event('scroll')) })
+      expect(tip.style.top).toBe('364px')
+
+      /* Scrolling moves the rows under the fixed tip. */
+      rowTop = 100
+      act(() => { scroller.dispatchEvent(new Event('scroll')) })
+      expect(tip.style.top).toBe('164px')
+
+      /* A shorter window caps the tip above the room's bottom edge. */
+      rowTop = 700
+      Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 600 })
+      act(() => { window.dispatchEvent(new Event('resize')) })
+      expect(tip.style.top).toBe('484px')
+
+      /* Content growing taller re-places it too. */
+      rowTop = 200
+      Object.defineProperty(tip, 'offsetHeight', { configurable: true, value: 80 })
+      act(() => { for (const observer of [...observers]) observer.fire() })
+      expect(tip.style.top).toBe('264px')
+
+      act(() => { fireEvent.pointerLeave(turnRow) })
+      expect(document.querySelector('.trajectory-wf-tip')).toBeNull()
+      expect(observers).toHaveLength(0)
+    } finally {
+      vi.unstubAllGlobals()
+      Reflect.deleteProperty(document.documentElement, 'clientWidth')
+      Reflect.deleteProperty(document.documentElement, 'clientHeight')
+    }
+  })
 })
 
 describe('the activity strip', () => {

@@ -577,7 +577,7 @@ function blocks(src: string, doc?: DocContext): string[] {
         o.push(`<p>${inl(/^https?:/.test(only) ? only : '`' + only + '`')}</p>`)
         continue
       }
-      const cp = `<button class="cbcp" type="button" title="${esc(t('gui.code.copy'))}"`
+      const cp = `<button class="cbcp" type="button" data-tip="${esc(t('gui.code.copy'))}"`
         + ` aria-label="${esc(t('gui.code.copy'))}">${ICON_CP}</button>`
       /* Coloured when the fence names a language the highlighter reads, and
          the text as it was otherwise: the spans carry the same characters, so

@@ -63,6 +63,7 @@ describe('the model chip', () => {
     const chip = document.getElementById('modelChip') as HTMLButtonElement
     expect(name()).toBe(t('gui.model.loading'))
     expect(chip.disabled).toBe(true)
+    expect(chip.parentElement?.matches('span.tip-wrap')).toBe(true)
     expect(chip.getAttribute('aria-busy')).toBe('true')
     act(() => { store.setCurrent('deepseek/deepseek-chat', 'deepseek') })
     expect(name()).toBe('deepseek-chat')
@@ -76,7 +77,7 @@ describe('the model chip', () => {
     mount()
     const chip = document.getElementById('modelChip') as HTMLButtonElement
     expect(name()).toBe(t('gui.model.load_failed'))
-    expect(chip.dataset.tip).toBe(t('gui.model.retry_load'))
+    expect(chip.closest('[data-tip]')?.getAttribute('data-tip')).toBe(t('gui.model.retry_load'))
     expect(chip.disabled).toBe(false)
   })
 
