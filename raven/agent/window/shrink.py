@@ -98,22 +98,6 @@ SHRINK_KEEP_RECENT_IMAGES = 1
 PROACTIVE_KEEP_RECENT_EXCHANGES = 3
 
 
-def recent_exchanges_floor(messages: list[dict], *, keep: int) -> int:
-    """Index where the newest ``keep`` tool exchanges begin.
-
-    An exchange is an assistant message with every result answering its calls,
-    so a parallel batch counts once. With ``keep`` or fewer exchanges, everything
-    from the first one on is protected; with none, or ``keep`` not positive, the
-    floor is ``len(messages)`` and nothing is.
-    """
-    starts = HistoryTrimmer.exchange_starts(messages) if keep > 0 else []
-    if not starts:
-        return len(messages)
-    if len(starts) <= keep:
-        return starts[0]
-    return starts[-keep]
-
-
 def emergency_shrink(messages: list[dict], *, keep_exchanges: int = 0) -> tuple[list[dict], int]:
     """Elide the bodies of older tool-result messages to fit a tighter window.
 
@@ -130,11 +114,11 @@ def emergency_shrink(messages: list[dict], *, keep_exchanges: int = 0) -> tuple[
     keeping only the newest ``SHRINK_KEEP_RECENT_IMAGES``.
 
     ``keep_exchanges`` leaves the newest that many tool exchanges untouched
-    (see ``recent_exchanges_floor``); only what precedes them is shrunk, by the
+    (see ``HistoryTrimmer.exchange_floor``); only what precedes them is shrunk, by the
     passes above on their own, so the head keeps its newest picture even when
     the protected tail already carries some.
     """
-    floor = recent_exchanges_floor(messages, keep=keep_exchanges)
+    floor = HistoryTrimmer.exchange_floor(messages, keep_exchanges)
     if floor < len(messages):
         # The head alone takes the unprotected passes below.
         head, elided = emergency_shrink(messages[:floor])
@@ -427,7 +411,7 @@ async def summarize_head(
     limit = window
     reserved = compaction.reserved_tokens(cfg.reserved_tokens, ceiling)
     budget = compaction.tail_budget(cfg.preserve_recent_tokens, limit, reserved)
-    floor = recent_exchanges_floor(messages, keep=keep_exchanges)
+    floor = HistoryTrimmer.exchange_floor(messages, keep_exchanges)
     split = compaction.select_split(messages, budget, estimate_prompt_tokens, protect_from=floor)
     protect_end = compaction.protected_prefix_end(messages)
     if split is None or protect_end is None:
