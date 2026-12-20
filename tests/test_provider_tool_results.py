@@ -7,9 +7,9 @@ from copy import deepcopy
 import httpx
 import pytest
 
-from raven.contracts.llm_provider import INTERRUPTED_TOOL_RESULT
 from raven.providers.anthropic_messages_provider import convert_messages
 from raven.providers.tool_calls import convert_context_for_model
+from raven.utils.messages import INTERRUPTED_TOOL_RESULT
 
 
 def assistant(*ids):
@@ -77,6 +77,36 @@ def test_responses_aliases_keep_distinct_item_ids():
     assert request[0]["tool_calls"][0]["id"] == first + "|fc_one"
     assert request[0]["tool_calls"][1]["id"] == second + "|fc_two"
     assert request[1:] == [tool(first, "first"), tool(second, "second"), tool("standalone", "unique fragment result")]
+
+
+def test_mixed_stored_ids_resolve_a_bare_alias_after_the_bare_call_is_consumed():
+    history = [
+        assistant("call_1", "call_1|fc_two"),
+        tool("call_1", "first"),
+        tool("call_1", "second"),
+        tool("call_1", "duplicate"),
+    ]
+    request = convert_context_for_model(history, split_responses_ids=True)
+    first, second = (call["id"].partition("|")[0] for call in request[0]["tool_calls"])
+    assert first != second
+    assert request[0]["tool_calls"][0]["id"] == first
+    assert request[0]["tool_calls"][1]["id"] == second + "|fc_two"
+    assert request[1:] == [tool(first, "first"), tool(second, "second")]
+
+
+def test_bare_results_claim_ambiguous_pending_calls_in_order():
+    history = [
+        assistant("call_1|fc_one", "call_1|fc_two"),
+        tool("call_1", "first"),
+        tool("call_1", "second"),
+        tool("call_1", "duplicate"),
+    ]
+    request = convert_context_for_model(history, split_responses_ids=True)
+    first, second = (call["id"].partition("|")[0] for call in request[0]["tool_calls"])
+    assert first != second
+    assert request[0]["tool_calls"][0]["id"] == first + "|fc_one"
+    assert request[0]["tool_calls"][1]["id"] == second + "|fc_two"
+    assert request[1:] == [tool(first, "first"), tool(second, "second")]
 
 
 @pytest.mark.parametrize("bare_first", [False, True])

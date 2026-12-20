@@ -21,13 +21,13 @@ from typing import Any
 from loguru import logger
 
 from raven.contracts.context import SessionRevision
-from raven.contracts.llm_provider import INTERRUPTED_TOOL_RESULT
 from raven.session import history_window
 from raven.session.search import forget_cached_transcript
 from raven.session.title import TITLE_STORAGE_MAX, collapse_to_line
 from raven.session.transcript import parse_transcript_record, transcript_records
 from raven.session.turn_shape import TakeBack, TakeBackStep
 from raven.utils.atomic_io import atomic_replace, locked_append, write_transaction
+from raven.utils.messages import INTERRUPTED_TOOL_RESULT
 from raven.utils.paths import ensure_dir, safe_filename, safe_path_segment
 
 # Channel for subagent transcripts. Defined here, not in the subagent package,

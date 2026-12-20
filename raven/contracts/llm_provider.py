@@ -13,8 +13,6 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any
 
-INTERRUPTED_TOOL_RESULT = "[interrupted] this call never returned"
-
 
 @dataclass(frozen=True)
 class ErrorClassification:

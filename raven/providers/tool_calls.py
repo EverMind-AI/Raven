@@ -9,7 +9,8 @@ from collections import defaultdict, deque
 from collections.abc import Callable
 from typing import Any
 
-from raven.contracts.llm_provider import INTERRUPTED_TOOL_RESULT, ToolCallRequest
+from raven.contracts.llm_provider import ToolCallRequest
+from raven.utils.messages import INTERRUPTED_TOOL_RESULT
 
 
 def _safe_call_id(value: str) -> str:
@@ -48,20 +49,18 @@ def convert_context_for_model(
     matched_ids: dict[str, str] = {}
     next_occurrence: dict[str, int] = {}
     pending: dict[str, deque[str]] = {}
-    pending_refs: dict[str, set[str]] = {}
+    pending_refs: dict[str, list[str]] = {}
     converted = []
     for message in messages:
         if message.get("role") == "tool":
             stored_id = message.get("tool_call_id")
             raw = str(stored_id or "")
             key = raw
-            if raw not in pending and raw in pending_refs:
-                refs = pending_refs[raw]
-                if len(refs) > 1:
-                    refs = {ref for ref in refs if pending[ref]}
-                if len(refs) != 1:
+            if not pending.get(raw) and raw in pending_refs:
+                refs = [ref for ref in pending_refs[raw] if pending[ref]]
+                if not refs:
                     continue
-                key = next(iter(refs))
+                key = refs[0]
             if pending.get(key):
                 call_id = pending[key].popleft()
                 matched_ids[key] = call_id
@@ -85,7 +84,7 @@ def convert_context_for_model(
 
         # A bare ID from an earlier batch can be an alias for a new call.
         pending = defaultdict(deque)
-        pending_refs = defaultdict(set)
+        pending_refs = defaultdict(list)
         matched_ids.clear()
         converted_calls = []
         for call in calls:
@@ -106,9 +105,13 @@ def convert_context_for_model(
             used_ids.add(call_id)
             pending[raw].append(call_id)
             if sep:
-                pending_refs[call_ref].add(raw)
+                refs = pending_refs[call_ref]
+                if raw not in refs:
+                    refs.append(raw)
             if base_id != raw:
-                pending_refs[base_id].add(raw)
+                refs = pending_refs[base_id]
+                if raw not in refs:
+                    refs.append(raw)
             request_id = f"{call_id}{sep}{item_id}" if split_responses_ids and item_id else call_id
             converted_calls.append({**call, "id": request_id})
         converted.append({**message, "tool_calls": converted_calls})
