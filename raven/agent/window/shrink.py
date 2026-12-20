@@ -348,8 +348,9 @@ def window_images(
     left to give. The current question's picture is then a candidate too,
     because a text answer beats a failed turn; ``keep`` still protects the
     newest ``keep`` image-bearing messages, and at zero every picture goes.
-    ``protected`` indices are spared by that pass: the other pictures go
-    first, so a newer unprotected picture cannot displace a protected one.
+    With a positive ``keep``, a non-empty ``protected`` set replaces that
+    newest-``keep`` selection: every picture outside ``protected`` is
+    withdrawn, so a newer unprotected picture cannot displace a protected one.
 
     Returns ``(messages_changed, pictures_withdrawn)``; ``(0, 0)`` means
     nothing had to go.
@@ -430,6 +431,11 @@ async def summarize_head(
     what is left of the window once the request is built, so raising the
     budget can neither turn a summary into a request a small model refuses
     nor into one that asks for more than the window has left.
+
+    Keyword-only ``max_split`` caps where the verbatim tail may start,
+    clamped to the protected prefix end before the back-ups and the
+    question-envelope clamp; it is how the newest tool exchanges stay out of
+    the summary.
 
     Returns ``(messages, verdict)`` with verdict one of ``"changed"``
     (head replaced), ``"failed"`` (a summary call was paid for and freed
