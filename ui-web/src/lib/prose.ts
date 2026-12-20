@@ -455,12 +455,11 @@ function makeInline(doc?: DocContext): Inline {
            already say it -- "[#1504](https://.../pull/1504)" shows the number,
            and the pill is where the address is read before committing to the
            click. A label that IS the address needs no pill: it is already
-           staring at the reader. No data-tip-wrap: the pointer's pill is one
-           line, and the title carries the whole address to the browser's own
-           tooltip when the pill's clamp cuts it. The focus form has no hover
-           to reveal the rest, so a pill raised by focus alone wraps and
-           carries the whole address instead (page.css `.tipp[data-focus]`). */
-        const tip = tx && tx !== u ? ` data-tip="${u}" title="${u}"` : ''
+           staring at the reader. No data-tip-wrap: the pointer's pill wraps a
+           long address by itself once its content overflows the room, and a
+           focus-raised pill wraps the whole label, so no native title rides
+           beside data-tip -- it would pop a second tooltip over the pill. */
+        const tip = tx && tx !== u ? ` data-tip="${u}"` : ''
         return keep(`<a href="${u}"${tip} target="_blank" rel="noreferrer noopener">${tx || u}</a>`)
       }
       /* A `#fragment` is the document pointing inside itself: it is kept as an

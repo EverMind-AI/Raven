@@ -81,7 +81,7 @@ describe('prose renderer, typed values', () => {
   it('keeps the bare-url pass out of an href it just built', () => {
     wire()
     expect(md('[x](https://example.com/a) done')).toBe(
-      '<p><a href="https://example.com/a" data-tip="https://example.com/a" title="https://example.com/a" target="_blank" rel="noreferrer noopener">x</a> done</p>',
+      '<p><a href="https://example.com/a" data-tip="https://example.com/a" target="_blank" rel="noreferrer noopener">x</a> done</p>',
     )
   })
 
@@ -90,17 +90,15 @@ describe('prose renderer, typed values', () => {
     /* A numbered reference shows "#1504" on screen; the pill is where the
        address is read. The shared pill (state/tooltip.ts) is driven by
        data-tip, so that attribute is the whole contract here. */
-    expect(md('[#1504](https://github.com/EverMind-AI/Raven/pull/1504)'))
-      .toContain('data-tip="https://github.com/EverMind-AI/Raven/pull/1504"')
-    /* The pill clamps a long address to one line; the title carries the whole
-       address to the browser's own tooltip, so the tail stays reachable. */
-    expect(md('[#1504](https://github.com/EverMind-AI/Raven/pull/1504)'))
-      .toContain('title="https://github.com/EverMind-AI/Raven/pull/1504"')
-    /* The pointer's pill stays one line; the keyboard gets the whole address
-       from the pill's own focus marker, not from a wrap variant on the
-       control. */
-    expect(md('[#1504](https://github.com/EverMind-AI/Raven/pull/1504)'))
-      .not.toContain('data-tip-wrap')
+    const out = md('[#1504](https://github.com/EverMind-AI/Raven/pull/1504)')
+    expect(out).toContain('data-tip="https://github.com/EverMind-AI/Raven/pull/1504"')
+    /* The pill wraps an address that overflows the room and a focus-raised
+       pill carries the whole label, so the link keeps no native title: a
+       browser tooltip would pop a second one over the shared pill. */
+    expect(out).not.toContain('title=')
+    /* The pill decides wrapping from the measured room, so the link does not
+       ask for the fixed-width sentence form. */
+    expect(out).not.toContain('data-tip-wrap')
     /* A bare url, and a label that already is the address, say it in the
        open: a pill repeating the visible text would only cover it. */
     expect(md('see https://example.com/x')).not.toContain('data-tip=')

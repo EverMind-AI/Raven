@@ -11,6 +11,8 @@
  * a language pick writes the keyed attributes no golden can hold, and that a
  * re-render does not undo the flags another store writes.
  */
+// @ts-expect-error Vitest provides Node built-ins without adding Node types to the browser bundle.
+import { readFileSync } from 'node:fs'
 import { act } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
@@ -99,6 +101,12 @@ describe('the page root', () => {
     ]) {
       expect(document.querySelectorAll(`#${id}`), id).toHaveLength(1)
     }
+  })
+
+  it('keeps toasts on the window inset while a veil is open', () => {
+    const css = readFileSync('src/styles/page.css', 'utf8') as string
+    expect(css).toMatch(/\.toasts\s*\{[^}]*bottom:\s*calc\(var\(--lift, 0px\) \+ 16px\)/)
+    expect(css).toMatch(/body:has\(\.veil\[data-open="true"\]\) \.toasts\s*\{\s*bottom:\s*16px;\s*\}/)
   })
 
   /* Shared ground: the detail-drawer openers append their own host under

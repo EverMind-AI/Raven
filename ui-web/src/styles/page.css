@@ -3027,10 +3027,17 @@ body:has(> .lightbox) .sbar:not([data-over="lightbox"]) { display: none; }
   max-height: var(--tip-height, calc(100vh - 32px)); overflow-y: auto;
   line-height: 1.5; padding: 5px 8px; text-align: left;
 }
+/* A label taller than the room is clipped, so it becomes a scroll region
+   while raised: it takes the pointer for wheel, touch and drag and keeps the
+   page from scrolling under it (state/tooltip.ts ignores its own scrolls and
+   lingers across the gap from the control). */
+.tipp[data-scroll="true"][data-on="true"] {
+  pointer-events: auto; overflow-y: auto; overscroll-behavior: contain;
+}
 /* Raised by focus rather than by the pointer: a reader who cannot hover has no
-   second way to read an address the pill cuts, and a url has no space to break
-   at, so this pill wraps and carries the whole label. A control that already
-   asks for a sentence keeps its own reading width (state/tooltip.ts). */
+   second way to read past the pill's edge, and a url has no space to break at,
+   so this pill wraps and carries the whole label. A control that already asks
+   for a sentence keeps its own reading width (state/tooltip.ts). */
 .tipp[data-focus="true"]:not([data-wrap="true"]) {
   white-space: normal; overflow-wrap: anywhere; text-align: left;
   max-width: min(360px, var(--tip-room, calc(100vw - 32px)));
@@ -7195,10 +7202,13 @@ button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
    the top of what is docked (composer, sheets), and features/composer/store.ts
    publishes the same number on the root because this host stands at the body,
    outside .chat. A module page covers the column and has no bar, so its
-   notices keep the plain window inset above the phone tab bar and safe area. */
+   notices keep the plain window inset above the phone tab bar and safe area;
+   an open veil covers both the dock and the tab bar, so it keeps the plain
+   window inset. */
 .toasts { position: fixed; bottom: calc(max(var(--lift, 0px), var(--tabbar-total) + var(--safe-bottom)) + 16px); left: 50%; transform: translateX(-50%);
   z-index: var(--z-toast); display: grid; gap: 8px; justify-items: center; pointer-events: none; }
 body:has(.app[data-page="on"]) .toasts { bottom: calc(16px + var(--tabbar-total) + var(--safe-bottom)); }
+body:has(.veil[data-open="true"]) .toasts { bottom: 16px; }
 .toast {
   pointer-events: auto; display: flex; align-items: center; gap: 12px;
   background: var(--raised); border: 1px solid var(--line); border-radius: 9px;
