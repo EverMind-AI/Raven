@@ -910,6 +910,32 @@ def test_proactive_shrink_withdraws_the_question_image_as_a_last_resort():
     assert elided_again == 0 and again is shrunk
 
 
+def test_proactive_shrink_keeps_protected_exchange_images_older_than_the_question():
+    img_part = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+    question = [{"type": "text", "text": "describe this"}, img_part]
+    msgs: list[dict] = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "earlier question"},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "prev"}]},
+        {"role": "tool", "tool_call_id": "prev", "content": [img_part]},
+        {"role": "assistant", "content": "earlier answer"},
+        {"role": "user", "content": question},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "cur"}]},
+        {"role": "tool", "tool_call_id": "cur", "content": [img_part]},
+    ]
+
+    shrunk, elided = shrink.proactive_shrink(msgs)
+    assert elided == 1
+    assert not any(part.get("type") == "image_url" for part in shrunk[5]["content"]), (
+        "the question picture goes on the last resort"
+    )
+    assert shrunk[3]["content"] == [img_part], "the prior protected exchange keeps its picture"
+    assert shrunk[7]["content"] == [img_part], "the current protected exchange keeps its picture"
+    assert msgs[5]["content"] == question, "the caller's list is left untouched"
+    again, elided_again = shrink.proactive_shrink(shrunk)
+    assert elided_again == 0 and again is shrunk
+
+
 def test_select_split_respects_max_split_for_recent_tool_exchanges():
     msgs = _initial(seed_rounds=6)
     floor = shrink.recent_tool_exchange_floor(msgs)

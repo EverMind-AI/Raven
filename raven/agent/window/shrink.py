@@ -102,13 +102,15 @@ def _shrink_passes(
     *,
     keep_images: int,
     elide_tool_idxs: list[int],
+    protected_images: set[int] | None = None,
 ) -> tuple[list[dict], int]:
     """Withdraw pictures past ``keep_images`` and elide ``elide_tool_idxs``.
 
     Shared by ``emergency_shrink`` and ``proactive_shrink``, which differ only
     in which tool rows they give up and how many image-bearing messages stay.
     When neither pass frees anything, withdraws pictures from older messages,
-    the current question's included, as a last resort.
+    the current question's included, as a last resort; ``protected_images``
+    marks the protected tail messages that last resort must leave intact.
     """
     out = list(messages)
     changed, _ = window_images(out, keep_images, reason="context")
@@ -136,7 +138,7 @@ def _shrink_passes(
     # standing window narrowed the first pass to results. The current question's
     # picture is not a candidate until this pass, which has nothing else to give.
     out = list(shrunk)
-    last_resort, _ = window_images(out, keep_images, reason="context", last_resort=True)
+    last_resort, _ = window_images(out, keep_images, reason="context", last_resort=True, protected=protected_images)
     return (out, last_resort) if last_resort else (shrunk, 0)
 
 
@@ -182,18 +184,18 @@ def proactive_shrink(messages: list[dict]) -> tuple[list[dict], int]:
     tool exchanges grouped by parent assistant message (including all parallel tool
     results and their images), so parallel ``read_file`` images in the active window
     are never discarded before the model sees them. When neither pass frees anything,
-    withdraws pictures from older messages including the current question, keeping
-    the newest ``keep_images`` image-bearing messages as ``emergency_shrink`` does.
+    withdraws the remaining unprotected pictures including the current question, while
+    the protected tail keeps its pictures.
     """
     floor = recent_tool_exchange_floor(messages)
-    protected_images = sum(
-        1
+    protected_image_idxs = {
+        i
         for i in range(floor, len(messages))
         if (messages[i].get("role") == "tool" or messages[i].get(ATTACHED_IMAGE_KEY))
         and isinstance(messages[i].get("content"), list)
         and any(is_image_part(p) for p in messages[i]["content"])
-    )
-    keep_images = max(SHRINK_KEEP_RECENT_IMAGES, protected_images)
+    }
+    keep_images = max(SHRINK_KEEP_RECENT_IMAGES, len(protected_image_idxs))
     tool_idxs = [
         i
         for i in range(floor)
@@ -201,7 +203,12 @@ def proactive_shrink(messages: list[dict]) -> tuple[list[dict], int]:
         and not messages[i].get(HISTORY_PINNED_KEY)
         and not _carries_ref(messages[i].get("content"))
     ]
-    return _shrink_passes(messages, keep_images=keep_images, elide_tool_idxs=tool_idxs)
+    return _shrink_passes(
+        messages,
+        keep_images=keep_images,
+        elide_tool_idxs=tool_idxs,
+        protected_images=protected_image_idxs,
+    )
 
 
 def _carries_ref(content: Any) -> bool:
@@ -297,6 +304,7 @@ def window_images(
     budget: int | None = None,
     reason: str = "superseded",
     last_resort: bool = False,
+    protected: set[int] | None = None,
 ) -> tuple[int, int]:
     """Withdraw the pictures the request should no longer carry, in place.
 
@@ -340,6 +348,8 @@ def window_images(
     left to give. The current question's picture is then a candidate too,
     because a text answer beats a failed turn; ``keep`` still protects the
     newest ``keep`` image-bearing messages, and at zero every picture goes.
+    ``protected`` indices are spared by that pass: the other pictures go
+    first, so a newer unprotected picture cannot displace a protected one.
 
     Returns ``(messages_changed, pictures_withdrawn)``; ``(0, 0)`` means
     nothing had to go.
@@ -372,7 +382,10 @@ def window_images(
     # withdraw the newest pictures instead of the oldest.
     keep = max(0, keep)
     if last_resort:
-        stale = bearing[:-keep] if keep else bearing
+        if protected and keep:
+            stale = [i for i in bearing if i not in protected]
+        else:
+            stale = bearing[:-keep] if keep else bearing
     else:
         stale = (tools[:-keep] if keep else tools) + user_pictures
     pictures = 0
@@ -384,25 +397,6 @@ def window_images(
             keep=keep,
         )
     return len(stale), pictures
-
-
-def elide_older_images(messages: list[dict]) -> tuple[list[dict], int]:
-    """Drop pictures from all but the most recent image-bearing message, for the
-    overflow path.
-
-    Run before the tool-text pass because an image is by far the densest
-    thing in the window -- one costs up to 1568 tokens, which is more than
-    most tool outputs -- so dropping a stale picture buys more room than
-    eliding several text results, and costs less of what the model still
-    needs. The standing window (``IMAGE_WINDOW_RECENT_MESSAGES``) has
-    usually already done this; the tighter count here is for the turn whose
-    window was not enough.
-
-    A new list, like the rest of the overflow path: the caller rebinds.
-    """
-    out = list(messages)
-    changed, _ = window_images(out, SHRINK_KEEP_RECENT_IMAGES, reason="context")
-    return (out, changed) if changed else (messages, 0)
 
 
 async def summarize_head(

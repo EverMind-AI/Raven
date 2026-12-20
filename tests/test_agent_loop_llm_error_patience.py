@@ -912,13 +912,13 @@ def test_the_overflow_path_uses_the_same_notes() -> None:
     """``shrink.emergency_shrink`` keeps its tighter count and its copy-and-return contract,
     and the picture it drops gets the same kind of note, with the overflow as the reason."""
     messages = _with_pictures()
-    out, elided = shrink.elide_older_images(messages)
+    out, elided = shrink.emergency_shrink(messages)
 
     assert elided == 2 and out is not messages
     assert [_pictures_in(m) for m in messages] == [0, 2, 0, 1, 0, 2], "the input is left alone"
     assert [_pictures_in(m) for m in out] == [0, 0, 0, 0, 0, 2]
     assert "elided to fit the context window" in out[3]["content"][0]["text"]
-    assert shrink.elide_older_images(out) == (out, 0)
+    assert shrink.emergency_shrink(out) == (out, 0)
 
 
 def test_the_overflow_path_sheds_earlier_pictures_and_keeps_the_current_question() -> None:
