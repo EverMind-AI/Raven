@@ -169,8 +169,8 @@ export function TurnNav(): JSX.Element | null {
 
   /* The card is centred on the mark it describes; near either end of the band
      that would put half of it outside the nav, so it is clamped inside it. It
-     is placed again when the window resizes or the band, mark or card changes
-     size, so a moving composer cannot leave it outside. */
+     is placed again when the window resizes, the strip scrolls, or the band,
+     mark or card changes size, so a moving composer cannot leave it outside. */
   useLayoutEffect(() => {
     if (!tip) return
     const place = (): void => {
@@ -184,6 +184,8 @@ export function TurnNav(): JSX.Element | null {
       el.style.top = `${Math.max(h / 2, Math.min(centre, band - h / 2))}px`
     }
     place()
+    const list = listRef.current
+    list?.addEventListener('scroll', place, { passive: true })
     window.addEventListener('resize', place)
     let watcher: ResizeObserver | null = null
     if (typeof ResizeObserver === 'function') {
@@ -193,6 +195,7 @@ export function TurnNav(): JSX.Element | null {
       if (tipRef.current) watcher.observe(tipRef.current)
     }
     return () => {
+      list?.removeEventListener('scroll', place)
       window.removeEventListener('resize', place)
       watcher?.disconnect()
     }
