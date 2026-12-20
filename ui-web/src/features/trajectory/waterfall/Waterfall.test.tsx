@@ -1461,6 +1461,32 @@ describe('a turn’s summary on hover', () => {
       Reflect.deleteProperty(document.documentElement, 'clientHeight')
     }
   })
+
+  it('stays inside a narrow and short room', async () => {
+    await draw([
+      E('llm', 0, { operation_start: at2(0), operation_end: at2(15) }),
+      E('end', 49, { kind: 'turn.output', span_name: 'session.turn', slot: 'turn.output', operation_start: at2(50), operation_end: at2(50) }),
+    ])
+    const turnRow = document.querySelector<HTMLElement>('[data-row="turn"]')!
+    Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 280 })
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 200 })
+    try {
+      act(() => { fireEvent.pointerEnter(turnRow) })
+      const tip = document.querySelector<HTMLElement>('.trajectory-wf-tip')!
+      Object.defineProperty(tip, 'offsetWidth', { configurable: true, value: 262 })
+      Object.defineProperty(tip, 'offsetHeight', { configurable: true, value: 220 })
+      act(() => { window.dispatchEvent(new Event('resize')) })
+      /* Room: 248px wide and 168px tall inside the 16px edges. */
+      expect(tip.style.maxWidth).toBe('248px')
+      expect(tip.style.maxHeight).toBe('168px')
+      expect(Number.parseFloat(tip.style.left)).toBe(16)
+      expect(Number.parseFloat(tip.style.top)).toBe(16)
+      act(() => { fireEvent.pointerLeave(turnRow) })
+    } finally {
+      Reflect.deleteProperty(document.documentElement, 'clientWidth')
+      Reflect.deleteProperty(document.documentElement, 'clientHeight')
+    }
+  })
 })
 
 describe('the activity strip', () => {

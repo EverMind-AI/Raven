@@ -315,8 +315,12 @@ function WfTip({ at, frac, children }: { at: number; frac: number; children: Rea
     const place = (): void => {
       const rows = document.querySelector<HTMLElement>('.trajectory-wf-rows')
       const room = overlayRoom(rows ?? el)
-      const w = el.offsetWidth
-      const h = el.offsetHeight
+      const roomWidth = Math.max(0, room.right - room.left)
+      const roomHeight = Math.max(0, room.bottom - room.top)
+      el.style.maxWidth = `${roomWidth}px`
+      el.style.maxHeight = `${roomHeight}px`
+      const w = Math.min(el.offsetWidth, roomWidth)
+      const h = Math.min(el.offsetHeight, roomHeight)
       let left = room.left
       let top = room.top
       if (rows) {

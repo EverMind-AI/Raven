@@ -183,7 +183,7 @@ div.app
                       path
                     span#permName
                   div#permPop.pop[data-open=false]
-                span.tip-wrap[data-tip=]
+                span.tip-wrap
                   button#modelChip.chip.model
                     span.chrome-model-logo-slot
                     span#modelName
