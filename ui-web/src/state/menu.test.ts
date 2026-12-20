@@ -9,6 +9,12 @@ import { close, onPointerDown, onResize, onScroll, show, showAnchored } from './
    mounted once, as the page mounts it once, and finds its host per menu. */
 mountPageRoot()
 
+function box(el: HTMLElement, r: { top: number; left: number; width: number; height: number }): void {
+  const rect = { ...r, right: r.left + r.width, bottom: r.top + r.height, x: r.left, y: r.top, toJSON: () => ({}) }
+  el.getBoundingClientRect = () => rect as DOMRect
+  el.getClientRects = () => [rect as unknown as DOMRect] as unknown as DOMRectList
+}
+
 afterEach(() => {
   document.body.innerHTML = ''
   vi.restoreAllMocks()
@@ -194,5 +200,82 @@ describe('the menu writer', () => {
     Object.defineProperty(window, 'innerHeight', { configurable: true, value: 240 })
     onResize()
     expect(menu.style.top).toBe('142px')
+  })
+
+  it('keeps a menu anchored in the chat header from being pushed below it', () => {
+    document.body.innerHTML =
+      '<div id="menu"></div><div class="chat"><div class="top"><button id="more"></button></div></div>'
+    const menu = document.getElementById('menu')!
+    const chat = document.querySelector('.chat') as HTMLElement
+    const top = document.querySelector('.top') as HTMLElement
+    const trigger = document.getElementById('more') as HTMLElement
+    box(chat, { top: 0, left: 0, width: 1000, height: 800 })
+    box(top, { top: 0, left: 0, width: 1000, height: 52 })
+    box(trigger, { top: 12, left: 900, width: 28, height: 28 })
+    Object.defineProperties(menu, { offsetWidth: { value: 80 }, offsetHeight: { value: 50 } })
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1000 })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 800 })
+    showAnchored(trigger, [{ label: 'Export', fn: () => {} }])
+    expect(menu.style.left).toBe('848px')
+    expect(menu.style.top).toBe('48px')
+  })
+
+  it('keeps a menu anchored in the dock from being flipped above by the lift', () => {
+    document.body.innerHTML =
+      '<div id="menu"></div><div class="chat"><div class="top"></div>' +
+      '<div class="dock"><button id="inDock"></button></div></div>'
+    const menu = document.getElementById('menu')!
+    const chat = document.querySelector('.chat') as HTMLElement
+    const top = document.querySelector('.top') as HTMLElement
+    const dock = document.querySelector('.dock') as HTMLElement
+    const trigger = document.getElementById('inDock') as HTMLElement
+    box(chat, { top: 0, left: 0, width: 1000, height: 800 })
+    box(top, { top: 0, left: 0, width: 1000, height: 52 })
+    box(dock, { top: 550, left: 0, width: 1000, height: 250 })
+    chat.style.setProperty('--lift', '150px')
+    box(trigger, { top: 560, left: 900, width: 28, height: 28 })
+    Object.defineProperties(menu, { offsetWidth: { value: 80 }, offsetHeight: { value: 80 } })
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1000 })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 800 })
+    showAnchored(trigger, [{ label: 'Action', fn: () => {} }])
+    expect(menu.style.top).toBe('596px')
+  })
+
+  it('re-reads an anchored trigger when the window resizes', () => {
+    document.body.innerHTML = '<div id="menu"></div><button id="trigger">More</button>'
+    const menu = document.getElementById('menu')!
+    const trigger = document.getElementById('trigger') as HTMLElement
+    let rect = new DOMRect(100, 200, 30, 20)
+    trigger.getBoundingClientRect = () => rect
+    Object.defineProperties(menu, { offsetWidth: { value: 80 }, offsetHeight: { value: 50 } })
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 400 })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 300 })
+    show(rect.left, rect.bottom + 6, [{ label: 'Pick', fn: () => {} }], { trigger, rect })
+    expect(menu.style.left).toBe('100px')
+    expect(menu.style.top).toBe('228px')
+    rect = new DOMRect(150, 100, 30, 20)
+    onResize()
+    expect(menu.style.left).toBe('150px')
+    expect(menu.style.top).toBe('128px')
+  })
+
+  it('anchors a menu raised inside an open veil to the window, not the chat behind it', () => {
+    document.body.innerHTML =
+      '<div id="menu"></div><div class="chat"><div class="top"></div></div>' +
+      '<div class="veil setveil" data-open="true"><button id="filter"></button></div>'
+    const menu = document.getElementById('menu')!
+    const chat = document.querySelector('.chat') as HTMLElement
+    const top = document.querySelector('.top') as HTMLElement
+    const trigger = document.getElementById('filter') as HTMLElement
+    box(chat, { top: 0, left: 0, width: 1000, height: 800 })
+    box(top, { top: 0, left: 0, width: 1000, height: 52 })
+    chat.style.setProperty('--lift', '146px')
+    const rect = new DOMRect(300, 400, 32, 32)
+    trigger.getBoundingClientRect = () => rect
+    Object.defineProperties(menu, { offsetWidth: { value: 120 }, offsetHeight: { value: 300 } })
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1000 })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 800 })
+    show(rect.left, rect.bottom + 6, [{ label: 'All', fn: () => {} }], { trigger, rect })
+    expect(menu.style.top).toBe('440px')
   })
 })

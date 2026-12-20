@@ -164,7 +164,8 @@ export function InstanceModel({ row }: { row: InstanceRow }): JSX.Element | null
 
   const open = (event: MouseEvent<HTMLButtonElement>): void => {
     event.stopPropagation()
-    const at = event.currentTarget.getBoundingClientRect()
+    const trigger = event.currentTarget
+    const at = trigger.getBoundingClientRect()
     /* The agent's own first and always present: it is the state an instance
        starts in and the only way back to it. */
     const rows: Array<{ label: string; fn: () => void } | '-'> = [{
@@ -185,7 +186,7 @@ export function InstanceModel({ row }: { row: InstanceRow }): JSX.Element | null
         fn: () => { void pick(m.value) },
       })
     })
-    menuAt(at.left, at.bottom + 6, rows, at)
+    menuAt(at.left, at.bottom + 6, rows, { trigger, rect: at })
   }
 
   return (

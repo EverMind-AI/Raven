@@ -176,7 +176,7 @@ function PickerPopover({ currentDir }: { currentDir: string | null }): JSX.Eleme
     const trigger = host?.querySelector<HTMLElement>(':scope > button') ?? host
     if (!trigger) return
     const r = trigger.getBoundingClientRect()
-    const room = overlayRoom(r)
+    const room = overlayRoom(trigger)
     const maxHeight = Math.max(0, room.bottom - room.top)
     el.style.maxHeight = `${maxHeight}px`
     el.style.overflowY = 'auto'

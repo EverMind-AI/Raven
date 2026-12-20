@@ -2395,8 +2395,12 @@ describe('the model pill', () => {
 
     /* The re-read sits on the row of the list it re-reads, beside the pill,
        not in the head beside the drawer's close control. */
-    const refresh = sheet()!.querySelector('.extAgents-grp .extAgents-fld .extAgents-mrf')
+    const refresh = sheet()!.querySelector<HTMLButtonElement>('.extAgents-grp .extAgents-fld .extAgents-mrf')!
     expect(refresh).toBeTruthy()
+    const holder = refresh.parentElement as HTMLElement
+    expect(holder.className).toBe('tip-wrap')
+    expect(holder.dataset.tip).toBe('gui.agent.model_refresh')
+    expect(refresh.hasAttribute('data-tip')).toBe(false)
     expect(sheet()!.querySelector('.extAgents-head .extAgents-mrf')).toBeNull()
     await click(refresh)
     await act(async () => {})
@@ -2404,6 +2408,23 @@ describe('the model pill', () => {
     expect(calls).toEqual([true])
     await click(pill())
     expect(picker()!.textContent).toContain('Own key')
+  })
+
+  it('keeps the re-read label on the wrapper while the button is disabled', async () => {
+    install([row({ model_source: 'agent', model_choices: choices })], {
+      refreshMenus: () => new Promise<never>(() => {}),
+    })
+    await mount()
+    await openSheet('claude_code')
+    await click(sheet()!.querySelector('.extAgents-mrf'))
+
+    const refresh = sheet()!.querySelector<HTMLButtonElement>('.extAgents-mrf')!
+    const holder = refresh.parentElement as HTMLElement
+    expect(refresh.disabled).toBe(true)
+    expect(holder.className).toBe('tip-wrap')
+    expect(holder.hasAttribute('disabled')).toBe(false)
+    expect(holder.dataset.tip).toBe('gui.agent.model_refresh')
+    expect(refresh.hasAttribute('data-tip')).toBe(false)
   })
 
   it('keeps the recorded menu when the re-read fails, and says why', async () => {
@@ -2493,7 +2514,10 @@ describe('the model pill', () => {
     const rungs = (): HTMLButtonElement[] => [...sheet()!.querySelectorAll<HTMLButtonElement>('.extAgents-rungs button')]
     expect(rungs().map((b) => b.textContent)).toEqual(['gui.agent.effort_default_short', 'Low', 'High', 'Max'])
     expect(rungs().map((b) => b.getAttribute('aria-pressed'))).toEqual(['false', 'false', 'true', 'false'])
-    expect(rungs()[0]!.dataset.tip).toBe('gui.agent.effort_default')
+    const holder = rungs()[0]!.parentElement as HTMLElement
+    expect(holder.className).toBe('tip-wrap')
+    expect(holder.dataset.tip).toBe('gui.agent.effort_default')
+    expect(rungs()[0]!.hasAttribute('data-tip')).toBe(false)
     /* The rung already on is no write. */
     await click(rungs()[2])
     await click(rungs()[3])

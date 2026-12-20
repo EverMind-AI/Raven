@@ -16,6 +16,7 @@ import { createPortal } from 'react-dom'
 
 import { AgentMark, agentMarkPath } from '../../../components/AgentMark'
 import { Icon } from '../../../components/Icon'
+import { TipWrap } from '../../../components/TipWrap'
 import { t } from '../../../i18n/t'
 import { formatDuration, widestDurations } from '../../../lib/duration'
 import * as lang from '../../../state/lang'
@@ -320,8 +321,10 @@ function WfTip({ at, frac, children }: { at: number; frac: number; children: Rea
       let top = room.top
       if (rows) {
         const r = rows.getBoundingClientRect()
-        const gutter = Number.parseFloat(getComputedStyle(rows).getPropertyValue('--wf-gutter')) || 0
-        left = r.left + gutter + (r.width - gutter) * frac
+        const track = rows.querySelector<HTMLElement>(`#${rowId(at)} .trajectory-wf-track`)
+        const lane = track?.getBoundingClientRect()
+        const from = lane && lane.width > 0 ? lane : r
+        left = from.left + from.width * frac
         top = r.top + (at + 1) * ROW_HEIGHT + 4
       }
       el.style.left = `${Math.max(room.left, Math.min(left, Math.max(room.left, room.right - w)))}px`
@@ -1394,14 +1397,15 @@ export function Waterfall(): JSX.Element {
           )
         })}
         <div className="trajectory-wf-tools">
-          <button type="button" className="trajectory-wf-tool trajectory-wf-replay" data-playing={replay === null ? undefined : ''}
-            disabled={replay === null && !(axis.end > axis.start)} onClick={toggleReplay}
-            data-tip={replay === null ? t('gui.trajectory.replay.hint', { seconds: REPLAY_MS / 1000 })
-              : replay.pressed === null ? t('gui.trajectory.replay.catching_up', { rate: replayReadout(replay) }) : undefined}>
-            <Icon icon={replay === null ? PlayIcon : StopIcon} size={13} />
-            {replay === null ? t('gui.trajectory.replay.start') : t('gui.trajectory.replay.stop')}
-            {replay === null ? null : <span className="trajectory-wf-readout">{replayReadout(replay)}</span>}
-          </button>
+          <TipWrap tip={replay === null ? t('gui.trajectory.replay.hint', { seconds: REPLAY_MS / 1000 })
+            : replay.pressed === null ? t('gui.trajectory.replay.catching_up', { rate: replayReadout(replay) }) : undefined}>
+            <button type="button" className="trajectory-wf-tool trajectory-wf-replay" data-playing={replay === null ? undefined : ''}
+              disabled={replay === null && !(axis.end > axis.start)} onClick={toggleReplay}>
+              <Icon icon={replay === null ? PlayIcon : StopIcon} size={13} />
+              {replay === null ? t('gui.trajectory.replay.start') : t('gui.trajectory.replay.stop')}
+              {replay === null ? null : <span className="trajectory-wf-readout">{replayReadout(replay)}</span>}
+            </button>
+          </TipWrap>
           <div className="trajectory-wf-zoom" role="group" aria-label={t('gui.trajectory.zoom.label')}>
             {PRESETS.map(([name, length]) => (
               <button key={name} type="button" aria-pressed={activePreset === name} onClick={() => choosePreset(length)}>

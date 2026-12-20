@@ -151,6 +151,16 @@ describe('transcript island, history', () => {
     expect($('.turn.me .achip')).toBeNull()
   })
 
+  it('labels a sent picture with the shared pill, not a native title', () => {
+    attachmentCache.set('uploads/shot.png', 'data:image/png;base64,eA==')
+    act(() => {
+      mount.history([{ role: 'user', text: `look\n\n${ATT_NOTE}\n- uploads/shot.png` }])
+    })
+    const shot = $<HTMLImageElement>('.turn.me .shot')!
+    expect(shot.getAttribute('data-tip')).toBe('en:gui.img.open {"name":"shot.png"}')
+    expect(shot.hasAttribute('title')).toBe(false)
+  })
+
   /* A drag carries an <img> by its src, and the cached copy's src is the upload's
      own data URL: dropped on the composer, it named no file. */
   it('carries the file, not the cached bytes, when a sent picture is dragged', () => {

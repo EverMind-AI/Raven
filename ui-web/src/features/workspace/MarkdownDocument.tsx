@@ -47,7 +47,7 @@ function flipPop(details: HTMLDetailsElement): void {
   if (!pop) return
   if (!details.open) { delete pop.dataset.flip; return }
   const r = details.getBoundingClientRect()
-  const room = overlayRoom(r)
+  const room = overlayRoom(details)
   const height = pop.offsetHeight
   const below = r.bottom + 6
   const above = r.top - 6 - height

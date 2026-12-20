@@ -6,6 +6,7 @@ import { AgentMark, MIRASIM_GROUP } from '../../components/AgentMark'
 import { HubHead } from '../../components/HubHead'
 import { KeyInput } from '../../components/KeyInput'
 import { ModelPicker } from '../../components/ModelPicker'
+import { TipWrap } from '../../components/TipWrap'
 import { t } from '../../i18n/t'
 import { ago } from '../../lib/ago'
 import * as lang from '../../state/lang'
@@ -435,16 +436,17 @@ function ModelPill({
           the model should be able to read it again without opening the picker
           first. Only for a row whose model is the agent's own menu. */}
       {row.model_source === 'agent' ? (
-        <button
-          aria-label={t('gui.agent.model_refresh')}
-          className="extAgents-mrf"
-          disabled={refreshing || !!s.joining[row.name] || testing}
-          onClick={() => void store.refreshMenus(row, { force: true })}
-          data-tip={t('gui.agent.model_refresh')}
-          type="button"
-        >
-          {refreshing ? <Spin /> : <RefreshGlyph />}
-        </button>
+        <TipWrap tip={t('gui.agent.model_refresh')}>
+          <button
+            aria-label={t('gui.agent.model_refresh')}
+            className="extAgents-mrf"
+            disabled={refreshing || !!s.joining[row.name] || testing}
+            onClick={() => void store.refreshMenus(row, { force: true })}
+            type="button"
+          >
+            {refreshing ? <Spin /> : <RefreshGlyph />}
+          </button>
+        </TipWrap>
       ) : null}
       {refreshFailed ? <div className="extAgents-mnote">{t('gui.agent.model_refresh_failed', { detail: refreshFailed })}</div> : null}
       </div>
@@ -475,20 +477,20 @@ function ModelPill({
           <span className="extAgents-k">{t('gui.agent.effort_label')}</span>
           <div aria-label={t('gui.agent.effort_label')} className="extAgents-seg extAgents-rungs" role="group">
             {rungs.map((r) => (
-              <button
-                aria-pressed={(row.effort || '') === r.value}
-                disabled={busy}
-                key={r.value || '-'}
-                onClick={() => {
-                  if ((row.effort || '') === r.value) return
-                  if (r.value) void store.setEffort(row, r.value)
-                  else void store.clearEffort(row)
-                }}
-                data-tip={r.title}
-                type="button"
-              >
-                {r.label}
-              </button>
+              <TipWrap key={r.value || '-'} tip={r.title}>
+                <button
+                  aria-pressed={(row.effort || '') === r.value}
+                  disabled={busy}
+                  onClick={() => {
+                    if ((row.effort || '') === r.value) return
+                    if (r.value) void store.setEffort(row, r.value)
+                    else void store.clearEffort(row)
+                  }}
+                  type="button"
+                >
+                  {r.label}
+                </button>
+              </TipWrap>
             ))}
           </div>
         </div>
@@ -1145,16 +1147,17 @@ function PickRow({ row, s }: { row: ExtAgentRow; s: ExtAgentsState }): JSX.Eleme
               </button>
             </span>
             {row.model_source === 'agent' ? (
-              <button
-                aria-label={t('gui.agent.model_refresh')}
-                className="extAgents-mrf"
-                disabled={refreshing || busy}
-                onClick={() => void store.refreshMenus(row, { force: true })}
-                data-tip={refreshFailed || t('gui.agent.model_refresh')}
-                type="button"
-              >
-                {refreshing ? <Spin /> : <RefreshGlyph />}
-              </button>
+              <TipWrap tip={refreshFailed || t('gui.agent.model_refresh')}>
+                <button
+                  aria-label={t('gui.agent.model_refresh')}
+                  className="extAgents-mrf"
+                  disabled={refreshing || busy}
+                  onClick={() => void store.refreshMenus(row, { force: true })}
+                  type="button"
+                >
+                  {refreshing ? <Spin /> : <RefreshGlyph />}
+                </button>
+              </TipWrap>
             ) : null}
           </span>
         </div>}

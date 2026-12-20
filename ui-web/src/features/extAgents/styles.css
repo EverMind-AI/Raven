@@ -504,6 +504,7 @@
    put its warm ground and its frame back. */
 .extAgents-seg.extAgents-rungs { flex: 1; min-width: 0; height: 34px; background: color-mix(in srgb, var(--text) 5%, var(--ink)); border-color: transparent; }
 .extAgents-rungs button { flex: 1; min-width: 0; padding: 0 6px; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; }
+.extAgents-rungs > .tip-wrap { flex: 1; min-width: 0; display: flex; }
 @media (hover: hover) {
   .extAgents-rungs button:hover:not(:disabled) { color: var(--text); }
 }

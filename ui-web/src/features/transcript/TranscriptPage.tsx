@@ -1138,7 +1138,8 @@ function AskShot({ path, live, size, square }: MediaImage & { live: boolean; squ
         setState('ready')
       }}
       onDragStart={(e) => e.dataTransfer.setData('text/uri-list', new URL(fileURL(String(path)), location.href).href)}
-      {...(live ? { title: t('gui.img.open', { name }), onClick: (e: React.MouseEvent) => lightbox.open(src, name, { x: e.clientX, y: e.clientY }) } : {})}
+      data-tip={live ? t('gui.img.open', { name }) : undefined}
+      onClick={live ? (e: React.MouseEvent) => lightbox.open(src, name, { x: e.clientX, y: e.clientY }) : undefined}
     />
   )
   return (

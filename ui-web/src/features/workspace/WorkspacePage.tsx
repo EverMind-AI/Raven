@@ -158,8 +158,9 @@ function ChgRow({ c }: { c: WsChange }): JSX.Element {
           aria-label={t('gui.ws.actions')}
           onClick={(e) => {
             e.stopPropagation()
-            const r = e.currentTarget.getBoundingClientRect()
-            menuAt(r.left, r.bottom + 6, chgItems(c), r)
+            const trigger = e.currentTarget
+            const r = trigger.getBoundingClientRect()
+            menuAt(r.left, r.bottom + 6, chgItems(c), { trigger, rect: r })
           }}
         >
           {'⋯'}
@@ -323,7 +324,8 @@ function BinNote({ f, title, detail }: { f: WsFile; title?: string; detail?: str
     )
   }
   const pick = (e: ReactPointerEvent<HTMLButtonElement>): void => {
-    const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
+    const trigger = e.currentTarget
+    const r = trigger.getBoundingClientRect()
     const names = OPEN_WITH[hostPlatform()] || []
     const items: Array<MenuItem | '-'> = names.map((name) => ({
       label: name === chosen ? `${name} \u00b7 ${t('gui.ws.open_with_now')}` : name,
@@ -336,7 +338,7 @@ function BinNote({ f, title, detail }: { f: WsFile; title?: string; detail?: str
       label: t('gui.ws.open_with_default'),
       fn: () => { setAppFor(f.path, null); hand(null) },
     })
-    menuAt(r.left, r.bottom + 6, items, r)
+    menuAt(r.left, r.bottom + 6, items, { trigger, rect: r })
   }
   return (
     <div className="workspace-bin">
