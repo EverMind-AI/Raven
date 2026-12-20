@@ -25,6 +25,7 @@ function box(el: Element, top: number, height: number): void {
 
 const lift = (): string => (document.querySelector('.chat') as HTMLElement).style.getPropertyValue('--lift')
 const restLift = (): string => (document.querySelector('.chat') as HTMLElement).style.getPropertyValue('--lift-rest')
+const dockLiftValue = (): string => (document.querySelector('.chat') as HTMLElement).style.getPropertyValue('--lift-dock')
 
 beforeEach(() => {
   document.body.innerHTML =
@@ -93,6 +94,19 @@ describe('the dock lift', () => {
     pop.style.visibility = 'visible'
     dockLift()
     expect(lift()).toBe('200px')
+  })
+
+  it('publishes the docked chrome alone for popovers, without the open popover itself', () => {
+    box(document.querySelector('.dockstrip')!, 0, 0)
+    box(document.querySelector('.sheets')!, 0, 0)
+    const pop = document.createElement('div')
+    pop.className = 'pop slash'
+    pop.style.visibility = 'visible'
+    document.querySelector('.dock-in')!.appendChild(pop)
+    box(pop, 400, 60)
+    dockLift()
+    expect(lift()).toBe('200px')
+    expect(dockLiftValue()).toBe('100px')
   })
 
   it('lifts nothing when the dock is not drawn, as on an imported session', () => {

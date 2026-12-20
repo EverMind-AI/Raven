@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useSyncExternalStore } from 'react'
 
 import { PageBar } from '../../components/PageBar'
+import { TipWrap } from '../../components/TipWrap'
 import { t } from '../../i18n/t'
 import { assetStamp } from '../../lib/assetStamp'
 import { md } from '../../lib/prose'
@@ -1001,15 +1002,16 @@ function ChunkRow({ chunk, doc, full, picked, aimed }: {
         {/* Every control on this line stops the click: the row itself takes
             the preview to this piece, and ticking one is not asking to be
             taken anywhere. */}
-        <input
-          type="checkbox"
-          checked={picked}
-          disabled={!addressable}
-          data-tip={addressable ? undefined : t('gui.knowledge.chunk_noid')}
-          aria-label={t('gui.knowledge.chunk_picked', { n: chunk.chunk_index + 1 })}
-          onClick={(e) => e.stopPropagation()}
-          onChange={() => store.pick(chunk)}
-        />
+        <TipWrap tip={addressable ? undefined : t('gui.knowledge.chunk_noid')}>
+          <input
+            type="checkbox"
+            checked={picked}
+            disabled={!addressable}
+            aria-label={t('gui.knowledge.chunk_picked', { n: chunk.chunk_index + 1 })}
+            onClick={(e) => e.stopPropagation()}
+            onChange={() => store.pick(chunk)}
+          />
+        </TipWrap>
         <span className="knowledge-chunkix">#{chunk.chunk_index + 1}</span>
         {chunk.layout_type && <span className="knowledge-chunkty">{chunk.layout_type}</span>}
         {pages && <span className="knowledge-chunkpg">{pages}</span>}
@@ -1022,20 +1024,21 @@ function ChunkRow({ chunk, doc, full, picked, aimed }: {
         {/* On or off, as one press. It is the commonest thing done to a piece
             and the only one that is reversible without retyping it, which is
             why it sits on the row rather than behind the menu. */}
-        <button
-          className="knowledge-chunkon"
-          role="switch"
-          aria-checked={chunk.enabled}
-          disabled={!addressable}
-          data-tip={t(chunk.enabled ? 'gui.knowledge.chunk_disable' : 'gui.knowledge.chunk_enable')}
-          aria-label={t(chunk.enabled ? 'gui.knowledge.chunk_disable' : 'gui.knowledge.chunk_enable')}
-          onClick={(e) => {
-            e.stopPropagation()
-            void store.switchChunks([chunk.chunk_id], !chunk.enabled)
-          }}
-        >
-          <span className="knowledge-knob" />
-        </button>
+        <TipWrap tip={t(chunk.enabled ? 'gui.knowledge.chunk_disable' : 'gui.knowledge.chunk_enable')}>
+          <button
+            className="knowledge-chunkon"
+            role="switch"
+            aria-checked={chunk.enabled}
+            disabled={!addressable}
+            aria-label={t(chunk.enabled ? 'gui.knowledge.chunk_disable' : 'gui.knowledge.chunk_enable')}
+            onClick={(e) => {
+              e.stopPropagation()
+              void store.switchChunks([chunk.chunk_id], !chunk.enabled)
+            }}
+          >
+            <span className="knowledge-knob" />
+          </button>
+        </TipWrap>
         <button
           className="knowledge-dots"
           aria-haspopup="menu"

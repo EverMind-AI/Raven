@@ -1029,8 +1029,12 @@ describe('the knowledge page', () => {
 
     const ticks = [...document.querySelectorAll('.knowledge-chunkhd input')] as HTMLInputElement[]
     expect(ticks.map((box) => box.disabled)).toEqual([false, true])
+    expect(ticks[1]!.closest('[data-tip]')?.getAttribute('data-tip')).toBe('gui.knowledge.chunk_noid')
+    expect(ticks[1]!.hasAttribute('data-tip')).toBe(false)
     const toggles = [...document.querySelectorAll('.knowledge-chunkon')] as HTMLButtonElement[]
     expect(toggles.map((box) => box.disabled)).toEqual([false, true])
+    expect(toggles[1]!.closest('[data-tip]')?.getAttribute('data-tip')).toBe('gui.knowledge.chunk_disable')
+    expect(toggles[1]!.hasAttribute('data-tip')).toBe(false)
 
     await act(async () => {
       ;(document.querySelector('.knowledge-chunkall input') as HTMLInputElement).click()

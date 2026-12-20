@@ -9,15 +9,18 @@ exports[`browser island, embedded shape (the rpc source) > keeps its rendered sh
   button.btab-new[data-tip=gui.br.tab_new]
 div.bbar
   div.nav
-    button.ghost-ic.bk[data-tip=gui.br.back]
-      svg
-        path
-    button.ghost-ic.fw[data-tip=gui.br.forward]
-      svg
-        path
-    button.ghost-ic.brl[data-tip=gui.br.reload]
-      svg
-        path
+    span.tip-wrap[data-tip=gui.br.back]
+      button.ghost-ic.bk
+        svg
+          path
+    span.tip-wrap[data-tip=gui.br.forward]
+      button.ghost-ic.fw
+        svg
+          path
+    span.tip-wrap[data-tip=gui.br.reload]
+      button.ghost-ic.brl
+        svg
+          path
   span.burl
     span.sec.ok
       svg

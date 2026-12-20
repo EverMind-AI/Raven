@@ -700,6 +700,12 @@ describe('the anchored popovers', () => {
     }
   })
 
+  it('caps a popover to the room above the docked chrome, not a fixed lift', () => {
+    const css = readFileSync('src/styles/page.css', 'utf8') as string
+    const pop = /^\.pop \{([\s\S]*?)^\}/m.exec(css)?.[1] ?? ''
+    expect(pop).toContain('max-height: calc(100dvh - var(--topbar-h, 52px) - var(--lift-dock, 96px) - 24px)')
+  })
+
   /* A press on the chip has to toggle once. React's delegated click and an
      imperative .onclick both firing would toggle twice and leave the popover shut
      -- which is what the chrome's own `$('#permChip').onclick` did until this

@@ -23,6 +23,7 @@ import { useRef, useSyncExternalStore } from 'react'
 
 import { Icon } from '../components/Icon'
 import { ProviderIcon } from '../components/ProviderMark'
+import { TipWrap } from '../components/TipWrap'
 import { paint } from '../features/model/chip'
 import { openModelsForMissingProvider, retryFailedLoad } from '../features/model/source'
 import * as model from '../features/model/store'
@@ -72,26 +73,27 @@ export function ModelChip(): JSX.Element {
       : status === 'empty' ? t('gui.model.choose')
         : at?.provider.labels?.[at.id]?.label || model.short(current)
   return (
-    <button
-      ref={me}
-      className="chip model"
-      id="modelChip"
-      data-tip={status === 'error' ? t('gui.model.retry_load') : current}
-      disabled={status === 'loading'}
-      aria-busy={status === 'loading'}
-      aria-haspopup="true"
-      aria-expanded={model.openedFrom(me.current) ? 'true' : 'false'}
-      onClick={() => {
-        if (retryFailedLoad()) return
-        if (openModelsForMissingProvider()) return
-        if (model.openedFrom(me.current)) model.close()
-        else model.open(null)
-      }}
-    >
-      {at ? <ProviderIcon id={at.provider.id} name={at.provider.name} />
-        : <span className="chrome-model-logo-slot" aria-hidden="true" />}
-      <span id="modelName">{label}</span>
-      <span className="chrome-model-caret"><Icon icon={ArrowDown01Icon} size={12} /></span>
-    </button>
+    <TipWrap tip={status === 'error' ? t('gui.model.retry_load') : current}>
+      <button
+        ref={me}
+        className="chip model"
+        id="modelChip"
+        disabled={status === 'loading'}
+        aria-busy={status === 'loading'}
+        aria-haspopup="true"
+        aria-expanded={model.openedFrom(me.current) ? 'true' : 'false'}
+        onClick={() => {
+          if (retryFailedLoad()) return
+          if (openModelsForMissingProvider()) return
+          if (model.openedFrom(me.current)) model.close()
+          else model.open(null)
+        }}
+      >
+        {at ? <ProviderIcon id={at.provider.id} name={at.provider.name} />
+          : <span className="chrome-model-logo-slot" aria-hidden="true" />}
+        <span id="modelName">{label}</span>
+        <span className="chrome-model-caret"><Icon icon={ArrowDown01Icon} size={12} /></span>
+      </button>
+    </TipWrap>
   )
 }

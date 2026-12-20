@@ -618,7 +618,8 @@ describe('memory island', () => {
       await mount()
       const cloud = screen.getByText('gui.mem.src_cloud') as HTMLButtonElement
       expect(cloud.disabled).toBe(true)
-      expect(cloud.dataset.tip).toBe('gui.mem.src_missing')
+      expect(cloud.closest('[data-tip]')?.getAttribute('data-tip')).toBe('gui.mem.src_missing')
+      expect(cloud.hasAttribute('data-tip')).toBe(false)
     })
 
     it('keeps the switch reachable while the selected backend has nothing to read', async () => {

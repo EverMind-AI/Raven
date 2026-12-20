@@ -341,7 +341,8 @@ describe('the workspace a draft picks', () => {
     expect(asked.at(-1)).toBe('/srv/raven-home')
     const use = (): HTMLButtonElement => pop().querySelector<HTMLButtonElement>('.chrome-wd-use')!
     expect(use().disabled).toBe(true)
-    expect(use().dataset.tip).toBe('gui.wd.blocked')
+    expect(use().closest('[data-tip]')?.getAttribute('data-tip')).toBe('gui.wd.blocked')
+    expect(use().hasAttribute('data-tip')).toBe(false)
     expect(byName('projects').classList.contains('chrome-wd-off')).toBe(false)
     expect(byName('workspace').classList.contains('chrome-wd-off')).toBe(true)
     act(() => byName('projects').click())

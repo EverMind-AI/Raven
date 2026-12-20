@@ -14,6 +14,7 @@ import {
 import { useEffect, useLayoutEffect, useRef } from 'react'
 
 import { Icon } from '../../components/Icon'
+import { TipWrap } from '../../components/TipWrap'
 import { t } from '../../i18n/t'
 import { overlayRoom } from '../../state/room'
 import { IconTile, Pill, Switch } from './Parts'
@@ -46,16 +47,17 @@ function FolderBrowser({ at, loading, err, asked }: {
         >
           <Icon icon={Home01Icon} size={14} />
         </button>
-        <button
-          type="button"
-          className="skillsTools-proj-navbtn"
-          data-tip={t('gui.skillsTools.skills.dir_up')}
-          aria-label={t('gui.skillsTools.skills.dir_up')}
-          disabled={!at.parent}
-          onClick={() => { if (at.parent) void store.browseProjectDir(at.parent) }}
-        >
-          <Icon icon={ArrowUp01Icon} size={14} />
-        </button>
+        <TipWrap tip={t('gui.skillsTools.skills.dir_up')}>
+          <button
+            type="button"
+            className="skillsTools-proj-navbtn"
+            aria-label={t('gui.skillsTools.skills.dir_up')}
+            disabled={!at.parent}
+            onClick={() => { if (at.parent) void store.browseProjectDir(at.parent) }}
+          >
+            <Icon icon={ArrowUp01Icon} size={14} />
+          </button>
+        </TipWrap>
         {roots.length ? (
           <button
             type="button"
@@ -111,15 +113,16 @@ function FolderBrowser({ at, loading, err, asked }: {
         <button type="button" className="skillsTools-btn skillsTools-btn-ghost" onClick={() => store.pickerBack()}>
           {t('gui.skillsTools.skills.dir_back')}
         </button>
-        <button
-          type="button"
-          className="skillsTools-btn skillsTools-btn-primary"
-          disabled={!at.ok || loading}
-          data-tip={at.ok ? at.path : t('gui.skillsTools.skills.dir_blocked')}
-          onClick={() => void store.useBrowsedProjectDir(field.current?.value)}
-        >
-          {t('gui.skillsTools.skills.dir_use')}
-        </button>
+        <TipWrap tip={at.ok ? at.path : t('gui.skillsTools.skills.dir_blocked')}>
+          <button
+            type="button"
+            className="skillsTools-btn skillsTools-btn-primary"
+            disabled={!at.ok || loading}
+            onClick={() => void store.useBrowsedProjectDir(field.current?.value)}
+          >
+            {t('gui.skillsTools.skills.dir_use')}
+          </button>
+        </TipWrap>
       </div>
     </div>
   )

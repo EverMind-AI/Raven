@@ -185,12 +185,13 @@ div.app[data-rail=on]
                       path
                     span#permName
                   div#permPop.pop[data-open=false]
-                button#modelChip.chip.model[data-tip]
-                  span.chrome-model-logo-slot
-                  span#modelName
-                  span.chrome-model-caret
-                    svg
-                      path
+                span.tip-wrap[data-tip]
+                  button#modelChip.chip.model
+                    span.chrome-model-logo-slot
+                    span#modelName
+                    span.chrome-model-caret
+                      svg
+                        path
                 span.chrome-anch
                   button#ctxChip.chip.ctx
                     svg.ring

@@ -80,11 +80,11 @@ function copyCodeBlock(event: MouseEvent): void {
   if (!pre) return
   if (navigator.clipboard) navigator.clipboard.writeText(pre.textContent ?? '')
   button.classList.add('ok')
-  button.title = t('gui.code.copied')
+  button.dataset.tip = t('gui.code.copied')
   button.setAttribute('aria-label', t('gui.code.copied'))
   setTimeout(() => {
     button.classList.remove('ok')
-    button.title = t('gui.code.copy')
+    button.dataset.tip = t('gui.code.copy')
     button.setAttribute('aria-label', t('gui.code.copy'))
   }, 1500)
 }

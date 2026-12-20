@@ -142,8 +142,10 @@ describe('prose renderer, blocks', () => {
     const bare = md('```\nnpm test\n```')
     expect(bare.startsWith('<div class="cblk"><pre>npm test</pre>')).toBe(true)
     expect(bare).not.toContain('cblang')
-    /* The copy button is the whole point of the card. */
-    expect(bare).toContain('<button class="cbcp" type="button" title="gui.code.copy"')
+    /* The copy button is the whole point of the card, and its label rides the
+       shared hover pill rather than a native title. */
+    expect(bare).toContain('<button class="cbcp" type="button" data-tip="gui.code.copy" aria-label="gui.code.copy"')
+    expect(bare).not.toContain('title=')
   })
 
   it('renders a fence holding one value as that value, not as a card', () => {

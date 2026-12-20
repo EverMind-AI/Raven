@@ -3,6 +3,7 @@ import { useSyncExternalStore } from 'react'
 
 import { AgentMark, isOwnAgent } from '../../components/AgentMark'
 import { SendGlyph } from '../../components/Ico'
+import { TipWrap } from '../../components/TipWrap'
 import { t } from '../../i18n/t'
 import { agentKindLabel } from '../../lib/agentKind'
 import * as lang from '../../state/lang'
@@ -321,15 +322,16 @@ export function AgentList({ s, onOpen, compact = false }: {
                   not by the reader: pressing this starts the conversation and
                   puts the instance in it. */}
               {store.addressable(registered) && canStart && (
-                <button
-                  className="agent-new"
-                  data-tip={t('gui.ws.instance_new_hint', { name })}
-                  aria-label={t('gui.ws.instance_new_hint', { name })}
-                  disabled={!!s.starting}
-                  onClick={() => { void store.startInstance(name, onOpen) }}
-                >
-                  {s.starting === name ? <span className="wkg" aria-hidden="true"><i /><i /><i /></span> : <IcoPlus />}
-                </button>
+                <TipWrap tip={t('gui.ws.instance_new_hint', { name })}>
+                  <button
+                    className="agent-new"
+                    aria-label={t('gui.ws.instance_new_hint', { name })}
+                    disabled={!!s.starting}
+                    onClick={() => { void store.startInstance(name, onOpen) }}
+                  >
+                    {s.starting === name ? <span className="wkg" aria-hidden="true"><i /><i /><i /></span> : <IcoPlus />}
+                  </button>
+                </TipWrap>
               )}
             </div>
             {s.startFail?.agent === name && (

@@ -125,8 +125,6 @@
   --rail-quiet:  #797166;
   --rail-hover:  rgba(181, 121, 28, .06);
   --rail-on:     rgba(255, 255, 253, .95);
-  --rail-tip:    #2b2620;
-  --rail-tip-ink: #fdfbf5;
   /* The settings dialog's nav, and the composer card and its bar (Figma: Raven
      / ChatComposer, SendButton). */
   --snav-bg:        #fafafa;
@@ -550,8 +548,6 @@
     --rail-quiet:  #8f8578;
     --rail-hover:  rgba(255, 225, 180, .05);
     --rail-on:     rgba(255, 235, 200, .08);
-    --rail-tip:    #1a1a1a;
-    --rail-tip-ink: #ffffff;
     --snav-bg:        #262626;
     --settings-nav-on:  #333333;
     --settings-nav-ico: #999999;
@@ -678,7 +674,7 @@
   --traj-hover: rgba(255, 255, 255, .05);
   --traj-rule: rgba(255, 255, 255, .10); --traj-solid: #1c1c1c;
   --rail-ink: #e6dccb; --rail-ink-on: #fbf5ea; --rail-quiet: #8f8578;
-  --rail-hover: rgba(255, 225, 180, .05); --rail-on: rgba(255, 235, 200, .08); --rail-tip: #1a1a1a; --rail-tip-ink: #ffffff;
+  --rail-hover: rgba(255, 225, 180, .05); --rail-on: rgba(255, 235, 200, .08);
   --snav-bg: #262626; --settings-nav-on: #333333; --settings-nav-ico: #999999;
   --composer-bg: rgba(32, 32, 32, .85); --composer-line: #333333; --composer-sh: rgba(0, 0, 0, .45);
   --composer-ink: #f1e9da; --composer-ph: #8e8578; --composer-hover: #2e2e2e; --att-bg: #303030;
@@ -729,7 +725,7 @@
     linear-gradient(180deg, #f6f5f0 0%, #f1f0ea 100%);
   --selected: #ece5d6; --text-3: #8a8275; --ph: #bdb5a6; --black: #2b2620;
   --rail-ink: #3b342a; --rail-ink-on: #2b2620; --rail-quiet: #797166;
-  --rail-hover: rgba(181, 121, 28, .06); --rail-on: rgba(255, 255, 253, .95); --rail-tip: #2b2620; --rail-tip-ink: #fdfbf5;
+  --rail-hover: rgba(181, 121, 28, .06); --rail-on: rgba(255, 255, 253, .95);
   --snav-bg: #fafafa; --settings-nav-on: #f0f0f0; --settings-nav-ico: #666666;
   /* The settings dialog, same as the base block's: an explicit light theme
      has to carry its own copy, because this block outranks the media query's
@@ -3035,6 +3031,10 @@ body:has(> .lightbox) .sbar:not([data-over="lightbox"]) { display: none; }
   background: var(--paper); color: var(--text); border: 1px solid var(--line);
   border-radius: 9px; padding: 6px 10px; font-size: 12px; box-shadow: var(--elev-up);
 }
+/* The enabled wrapper around a control that can be disabled (components/
+   TipWrap.tsx): a box the size of the control so the hover pill has a pointer
+   target even when the control itself refuses events. */
+.tip-wrap { display: inline-grid; flex: none; min-width: 0; }
 
 /* The shared icon button: a quiet square that shows its verb on hover. */
 .icb {
@@ -3776,7 +3776,8 @@ textarea:focus, textarea:focus-visible,
 }
 .chrome-seg > .chrome-anch { position: static; flex: none; align-items: stretch; }
 .chrome-seg > .chrome-anch > .chip { flex-shrink: 0; }
-.chrome-seg > .chip.model { flex: 0 1 auto; min-width: 0; }
+.chrome-seg > .tip-wrap { display: flex; flex: 0 1 auto; min-width: 0; align-items: stretch; }
+.chrome-seg > .tip-wrap > .chip.model { flex: 0 1 auto; min-width: 0; }
 .chrome-seg > .chrome-anch:has(> #permChip)::after,
 .chrome-seg > .chrome-anch:has(> .chip.ctx:not([hidden]))::before {
   content: ''; flex: none; align-self: center; width: 1px; height: 14px; background: var(--composer-line);
@@ -3798,7 +3799,7 @@ textarea:focus, textarea:focus-visible,
 }
 .under .chrome-seg > .chrome-anch:first-child > .chip { border-radius: 999px 0 0 999px; }
 .under .chrome-seg > .chrome-anch:last-child > .chip,
-.under .chrome-seg:not(:has(.chip.ctx:not([hidden]))) > .chip.model { border-radius: 0 999px 999px 0; }
+.under .chrome-seg:not(:has(.chip.ctx:not([hidden]))) > .tip-wrap > .chip.model { border-radius: 0 999px 999px 0; }
 /* The permission is its glyph here; the name is the chip's hover pill and its
    accessible name (src/chrome/PermChip.tsx). `.risk` still paints the glyph. */
 .under .chrome-seg #permChip { padding: 0 9px 0 11px; }
@@ -3884,11 +3885,11 @@ textarea:focus, textarea:focus-visible,
 }
 @container dock (max-width: 320px) {
   .under #ctxChip, .under .chrome-seg > .chrome-anch:has(> .chip.ctx)::before { display: none; }
-  .under .chrome-seg > .chip.model { border-radius: 0 999px 999px 0; }
+  .under .chrome-seg > .tip-wrap > .chip.model { border-radius: 0 999px 999px 0; }
 }
 @container dock (max-width: 280px) {
   .under .chrome-anch:has(#permChip) { display: none; }
-  .under .chrome-seg > .chip.model { border-radius: 999px; }
+  .under .chrome-seg > .tip-wrap > .chip.model { border-radius: 999px; }
 }
 
 /* capability popover above the composer */
@@ -4067,10 +4068,13 @@ textarea:focus, textarea:focus-visible,
 
 .pop {
   position: absolute; bottom: calc(100% + 8px); right: 0; width: 296px; z-index: var(--z-pop);
-  /* Capped to the room above the composer and scrolled inside: the popovers
+  /* Capped to the room above the docked bar and scrolled inside: the popovers
      open upward with no measuring, so the stylesheet is what keeps a long list
-     below the header bar and inside the window. */
-  max-width: calc(100vw - 32px); max-height: calc(100dvh - var(--topbar-h, 52px) - 96px); overflow-y: auto;
+     below the header bar and inside the window. --lift-dock is the docked
+     chrome alone (the sheets and the card, never an open popover -- --lift
+     counts those too, and an open one would feed its own cap); 24px is the 8px
+     gap above the dock plus the room's 16px edge. */
+  max-width: calc(100vw - 32px); max-height: calc(100dvh - var(--topbar-h, 52px) - var(--lift-dock, 96px) - 24px); overflow-y: auto;
   border-radius: 11px; padding: 6px;
   /* These open upward from the chip below them, so the squash runs along the
      vertical axis and the box grows from its own bottom edge, which is the
@@ -7837,6 +7841,8 @@ body:has(.chat[data-readonly]) .desk-palette[data-anchored="true"]::before { rig
 .pane-imodel { max-width: 168px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent-headrow { display: flex; align-items: center; min-width: 0; }
 .agent-headrow .agent-head { flex: 1; min-width: 0; }
+.agent-headrow > .tip-wrap { margin-right: 5px; }
+.agent-headrow > .tip-wrap > .agent-new { margin-right: 0; }
 /* Standing, not revealed on hover: this is the only way to start a conversation
    with an agent nothing has been delegated to, and a reader who does not know it
    is there will not hover looking for it. Faint until wanted, like the row
