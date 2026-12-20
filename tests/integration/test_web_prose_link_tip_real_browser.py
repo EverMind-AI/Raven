@@ -149,7 +149,7 @@ def test_the_focus_pill_wraps_the_whole_url(new_page: Callable[[int, int], Page]
     assert m["text"] == URL
     assert m["whiteSpace"] == "normal", m
     assert m["overflowWrap"] == "anywhere", m
-    assert m["width"] == pytest.approx(min(360.0, m["viewport"] - 16), abs=0.5), m
+    assert m["width"] == pytest.approx(min(360.0, m["viewport"] - 32), abs=0.5), m
     assert m["lines"] >= 2, m
     assert m["scrollWidth"] <= m["clientWidth"], m
     assert m["scrollHeight"] <= m["clientHeight"], m
@@ -159,7 +159,8 @@ def test_the_focus_pill_wraps_the_whole_url(new_page: Callable[[int, int], Page]
 def test_the_focus_pill_wraps_inside_a_narrow_window(new_page: Callable[[int, int], Page]) -> None:
     page = new_page(320, 480)
     m = _measure(page, focus=True)
-    assert m["width"] == pytest.approx(min(360.0, m["viewport"] - 16), abs=0.5), m
+    # The pill keeps a 16px room edge on both sides, so its cap is viewport - 32.
+    assert m["width"] == pytest.approx(min(360.0, m["viewport"] - 32), abs=0.5), m
     assert m["lines"] >= 2, m
     assert m["scrollWidth"] <= m["clientWidth"], m
     assert m["scrollHeight"] <= m["clientHeight"], m
