@@ -3025,6 +3025,11 @@ body:has(> .lightbox) .sbar:not([data-over="lightbox"]) { display: none; }
   white-space: normal; overflow-wrap: anywhere; text-align: left;
   max-width: min(360px, calc(100vw - 16px));
 }
+/* A label that carries its own line breaks, kept as written: a title and the
+   file it came from. Only controls asking with data-tip-lines; every other
+   pill stays on one line. */
+.tipp[data-lines="true"],
+.tipp[data-focus="true"][data-lines="true"] { white-space: pre-line; }
 /* A label that is a card rather than a pill: the cost chart's hover card
    wants the page's own paper and a hairline edge, not the pill's ink. */
 .tipp[data-card="true"] {

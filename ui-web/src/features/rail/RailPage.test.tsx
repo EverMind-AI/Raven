@@ -461,7 +461,10 @@ describe('rail island', () => {
     /* An ordinary row keeps its whole menu. */
     expect(rowItems(host, 'GTM research').map((x) => (x === '-' ? '-' : x.label))).toContain('gui.sess.archive')
     expect(imported.getAttribute('data-tip')).toBe('a bug report\nbr-1.tar.gz')
-    expect(rowByTitle(host, 'GTM research').getAttribute('data-tip')).toBeNull()
+    expect(imported.hasAttribute('data-tip-lines')).toBe(true)
+    const ordinary = rowByTitle(host, 'GTM research')
+    expect(ordinary.getAttribute('data-tip')).toBeNull()
+    expect(ordinary.hasAttribute('data-tip-lines')).toBe(false)
   })
 
   it('renames an imported row on the row itself, from its menu, without opening it', () => {

@@ -133,6 +133,7 @@ function Row({ s, cur, busy }: { s: SessRow; cur: string | null; busy: boolean }
       tabIndex={0}
       aria-current={s.id === cur}
       data-tip={imported ? `${plainTitle(s.title)}\n${s.sourceName ?? ''}` : undefined}
+      data-tip-lines={imported ? '' : undefined}
       onClick={go}
       onDoubleClick={beginEdit}
       onKeyDown={event => {

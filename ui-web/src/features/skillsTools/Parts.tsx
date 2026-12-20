@@ -11,6 +11,7 @@ import {
 import { useEffect, useState } from 'react'
 
 import { Icon } from '../../components/Icon'
+import { TipWrap } from '../../components/TipWrap'
 import { t } from '../../i18n/t'
 import { copy } from '../../lib/clipboard'
 import { show as toast } from '../../state/toast'
@@ -29,14 +30,14 @@ export function Switch({ on, onChange, label, disabled, stop, hint }: {
      section may write a setting every section reads. */
   hint?: string
 }): JSX.Element {
-  return (
+  const control = (
     <button
       type="button"
       className="skillsTools-swi"
       role="switch"
       aria-checked={on}
       aria-label={hint ? `${label}: ${hint}` : label}
-      data-tip={hint}
+      data-tip={disabled ? undefined : hint}
       disabled={disabled}
       onClick={(e) => {
         if (stop) e.stopPropagation()
@@ -44,6 +45,9 @@ export function Switch({ on, onChange, label, disabled, stop, hint }: {
       }}
     />
   )
+  /* A disabled control is passed over by the pointer, so a hint on it lives
+     on the enabled TipWrap around it; the button keeps its own name and role. */
+  return disabled && hint ? <TipWrap tip={hint}>{control}</TipWrap> : control
 }
 
 export function FixedSwitch({ on, label }: { on: boolean; label: string }): JSX.Element {

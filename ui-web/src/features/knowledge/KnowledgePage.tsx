@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useSyncExternalStore } from 'react'
 
 import { PageBar } from '../../components/PageBar'
@@ -1080,37 +1080,48 @@ function ChunkRow({ chunk, doc, full, picked, aimed }: {
    are the viewport's, which is what `getBoundingClientRect` hands back. */
 function Crop({ src, alt }: { src: string; alt: string }): JSX.Element {
   const [box, setBox] = useState<DOMRect | null>(null)
+  const wrap = useRef<HTMLSpanElement>(null)
   const big = useRef<HTMLSpanElement>(null)
 
   const raise = (e: React.MouseEvent<HTMLElement>): void => {
     setBox(e.currentTarget.getBoundingClientRect())
   }
   /* The big picture's own size is known only once it has loaded, so it is
-     placed after that: beside the thumbnail when the room allows, otherwise
-     clamped inside the room. */
-  const place = (): void => {
+     placed then: beside the thumbnail when the room allows, otherwise clamped
+     inside the room. It is placed as soon as the copy opens too, so a slow or
+     failed image never leaves the fixed box at its static position. */
+  const place = useCallback((): void => {
     const el = big.current
-    if (!el || !box) return
+    const anchor = wrap.current?.getBoundingClientRect() ?? box
+    if (!el || !anchor) return
     const r = el.getBoundingClientRect()
-    const room = overlayRoom(box)
-    const besideLeft = box.left - r.width - 12
-    const besideRight = box.right + 12
+    const room = overlayRoom(anchor)
+    const besideLeft = anchor.left - r.width - 12
+    const besideRight = anchor.right + 12
     const left = besideLeft >= room.left
       ? besideLeft
       : besideRight + r.width <= room.right
         ? besideRight
-        : Math.max(room.left, Math.min(box.left, room.right - r.width))
-    const top = Math.max(room.top, Math.min(box.top, room.bottom - r.height))
+        : Math.max(room.left, Math.min(anchor.left, room.right - r.width))
+    const top = Math.max(room.top, Math.min(anchor.top, room.bottom - r.height))
     el.style.left = `${left}px`
     el.style.top = `${top}px`
-  }
+  }, [box])
+
+  useLayoutEffect(() => {
+    if (!box) return
+    place()
+    const again = (): void => place()
+    window.addEventListener('resize', again)
+    return () => window.removeEventListener('resize', again)
+  }, [box, place])
 
   return (
-    <span className="knowledge-cropwrap" onMouseEnter={raise} onMouseLeave={() => setBox(null)}>
+    <span ref={wrap} className="knowledge-cropwrap" onMouseEnter={raise} onMouseLeave={() => setBox(null)}>
       <img className="knowledge-crop" loading="lazy" src={src} alt={alt} />
       {box && (
         <span ref={big} className="knowledge-cropbig">
-          <img src={src} alt={alt} onLoad={place} />
+          <img src={src} alt={alt} onLoad={place} onError={place} />
         </span>
       )}
     </span>
