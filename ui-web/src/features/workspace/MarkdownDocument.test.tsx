@@ -292,6 +292,65 @@ describe('a markdown document outline', () => {
       host.remove()
     }
   })
+
+  it('leaves the menu open when an unrelated control loses focus', async () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const restore = setWidth(640)
+    try {
+      render(<MarkdownDocument text={TEXT} menuSlot={host} />)
+      const details = host.querySelector<HTMLDetailsElement>('.workspace-md-menu')!
+      act(() => { details.open = true })
+      expect(document.querySelector('.workspace-md-pop')).not.toBeNull()
+      const outside = document.createElement('input')
+      document.body.appendChild(outside)
+      act(() => {
+        outside.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: document.body }))
+      })
+      await act(async () => { await Promise.resolve() })
+      act(() => {
+        outside.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+      })
+      await act(async () => { await Promise.resolve() })
+      expect(details.open).toBe(true)
+      expect(document.querySelector('.workspace-md-pop')).not.toBeNull()
+      outside.remove()
+    } finally {
+      restore()
+      host.remove()
+    }
+  })
+
+  it('keeps the menu open when the pointer presses blank space inside it', async () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const restore = setWidth(640)
+    try {
+      render(<MarkdownDocument text={TEXT} menuSlot={host} />)
+      const details = host.querySelector<HTMLDetailsElement>('.workspace-md-menu')!
+      act(() => { details.open = true })
+      const pop = document.querySelector<HTMLElement>('.workspace-md-pop')!
+      const anchor = pop.querySelector<HTMLElement>('a')!
+      let seen = 0
+      pop.addEventListener('focusout', () => { seen += 1 })
+      anchor.focus()
+      expect(document.activeElement).toBe(anchor)
+      act(() => { fireEvent.pointerDown(pop) })
+      act(() => { anchor.blur() })
+      if (!seen) {
+        act(() => {
+          anchor.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: null }))
+        })
+      }
+      await act(async () => { await Promise.resolve() })
+      expect(document.activeElement).toBe(document.body)
+      expect(details.open).toBe(true)
+      expect(document.querySelector('.workspace-md-pop')).not.toBeNull()
+    } finally {
+      restore()
+      host.remove()
+    }
+  })
 })
 
 /* happy-dom has no layout, so the rules that make the fold-away button and its

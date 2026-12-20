@@ -46,6 +46,8 @@ let byPointer = true
    leave, so it stays. */
 let focusFromPointer = false
 let frame = 0
+let pointerAt: { x: number; y: number } | null = null
+let anchored = false
 
 export const { get, set, subscribe } = store
 
@@ -102,6 +104,7 @@ function shown(): HTMLElement | null {
 }
 
 function place(): void {
+  anchored = false
   const el = shown()
   if (!el) { lower(); return }
   const text = el.dataset.tip
@@ -117,7 +120,8 @@ function place(): void {
   /* A label that is a sentence wraps to a fixed width instead of running the
      window's; the control says so with `data-tip-wrap`. Before the measure
      below, since wrapping is what decides the pill's height. */
-  pill.dataset.wrap = el.hasAttribute('data-tip-wrap') ? 'true' : 'false'
+  let wrap = el.hasAttribute('data-tip-wrap')
+  pill.dataset.wrap = wrap ? 'true' : 'false'
   /* A label that is a card rather than a pill: the cost chart's hover card,
      which says so with `data-tip-card`. */
   pill.dataset.card = el.hasAttribute('data-tip-card') ? 'true' : 'false'
@@ -144,14 +148,32 @@ function place(): void {
      the reflow after they go back is what lets the entrance run from there. */
   pill.style.setProperty('transition', 'none')
   pill.style.setProperty('transform', 'none')
-  const tr = pill.getBoundingClientRect()
+  let tr = pill.getBoundingClientRect()
+  /* A long path, url or model id cut by the room's width would end in an
+     ellipsis with no other way to read it on a pointer hover; wrap it once
+     the measured content overflows the pill. */
+  if (!wrap && pill.scrollWidth > tr.width + 1) {
+    wrap = true
+    pill.dataset.wrap = 'true'
+    tr = pill.getBoundingClientRect()
+  }
   const height = Math.min(tr.height, roomHeight)
   const below = el.classList.contains('tipdn')
+  /* A full-height seam or a full-width row is much larger than its label, so
+     centring on that box would pin the pill to the window edge instead of the
+     pointer; it follows the pointer while the pointer is on it. */
+  anchored = pointed === el && pointerAt !== null && (
+    (r.width > tr.width + 32 && r.width > tr.width * 1.15)
+    || (r.height > tr.height + 24 && r.height > tr.height * 1.15)
+  )
+  const at = anchored && pointerAt
+    ? { top: pointerAt.y, bottom: pointerAt.y, left: pointerAt.x, right: pointerAt.x, width: 0, height: 0 }
+    : r
   /* Prefer the side the control asks for (above, or below for `.tipdn`), flip
      to the other when that side has no room in the room, and otherwise clamp
      inside it. */
-  const preferred = below ? r.bottom + 5 : r.top - height - 5
-  const other = below ? r.top - height - 5 : r.bottom + 5
+  const preferred = below ? at.bottom + 5 : at.top - height - 5
+  const other = below ? at.top - height - 5 : at.bottom + 5
   const fits = (t: number): boolean => t >= room.top && t + height <= room.bottom
   let top = fits(preferred) ? preferred : fits(other) ? other : preferred
   top = Math.max(room.top, Math.min(top, Math.max(room.top, room.bottom - height)))
@@ -161,10 +183,10 @@ function place(): void {
      starts lower and grows from its own bottom edge; one below starts higher
      and grows from its top. Written before the transition comes back, so the
      offset is part of the frame the entrance starts from. */
-  const under = top >= r.bottom
+  const under = top >= at.bottom
   pill.style.setProperty('--tip-offset', under ? '-4px' : '4px')
   pill.style.setProperty('--tip-origin', under ? '0%' : '100%')
-  pill.style.left = `${Math.max(room.left, Math.min(r.left + r.width / 2 - tr.width / 2, Math.max(room.left, room.right - tr.width)))}px`
+  pill.style.left = `${Math.max(room.left, Math.min(at.left + at.width / 2 - tr.width / 2, Math.max(room.left, room.right - tr.width)))}px`
   pill.style.top = `${top}px`
   pill.style.removeProperty('transform')
   pill.style.removeProperty('transition')
@@ -204,6 +226,13 @@ export function reflow(): void {
   if (pointed || focused) place()
 }
 
+function pointerPosition(event: Event): { x: number; y: number } | null {
+  const pointer = event as PointerEvent
+  if (typeof pointer.clientX !== 'number' || typeof pointer.clientY !== 'number') return null
+  if (!Number.isFinite(pointer.clientX) || !Number.isFinite(pointer.clientY)) return null
+  return { x: pointer.clientX, y: pointer.clientY }
+}
+
 function tipTarget(target: EventTarget | null): HTMLElement | null {
   const el = target as Element | null
   return el?.closest ? el.closest<HTMLElement>('[data-tip]') : null
@@ -212,6 +241,8 @@ function tipTarget(target: EventTarget | null): HTMLElement | null {
 /** The pointer entering anything: the pill follows whatever declares a label,
  * and lets go of the label it left. */
 export function follow(event: Event): void {
+  const at = pointerPosition(event)
+  if (at) pointerAt = at
   const next = tipTarget(event.target)
   if (next === pointed && byPointer) return
   pointed = next
@@ -221,6 +252,20 @@ export function follow(event: Event): void {
      over whatever the pointer moved to. */
   if (focusFromPointer && next !== focused) { focused = null; focusFromPointer = false }
   place()
+}
+
+/** The pointer moving within a control: a pointer-anchored pill follows it,
+ * re-placed at most once per frame. */
+export function move(event: Event): void {
+  const at = pointerPosition(event)
+  if (!at) return
+  pointerAt = at
+  if (!anchored || !pointed) return
+  if (frame) return
+  frame = requestAnimationFrame(() => {
+    frame = 0
+    place()
+  })
 }
 
 /* Focus reaches the same control through focusin/focusout, which bubble to the
@@ -270,5 +315,7 @@ export function _resetForTests(): void {
   focused = null
   byPointer = true
   focusFromPointer = false
+  pointerAt = null
+  anchored = false
   store._resetForTests()
 }

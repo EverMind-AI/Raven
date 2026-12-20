@@ -11,7 +11,7 @@ import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { _resetForTests as resetLayers } from '../state/portals'
-import { _resetForTests as resetTip, blur, focus, follow, hide, mount, watch } from '../state/tooltip'
+import { _resetForTests as resetTip, blur, focus, follow, hide, mount, move, watch } from '../state/tooltip'
 import { Tooltip } from './Tooltip'
 
 const pill = (): HTMLElement => document.querySelector('.tipp') as HTMLElement
@@ -48,12 +48,14 @@ function setup(): void {
   render(<Tooltip />)
   mount()
   document.addEventListener('pointerover', follow)
+  document.addEventListener('pointermove', move)
   document.addEventListener('focusin', focus)
   document.addEventListener('focusout', blur)
 }
 
 afterEach(() => {
   document.removeEventListener('pointerover', follow)
+  document.removeEventListener('pointermove', move)
   document.removeEventListener('focusin', focus)
   document.removeEventListener('focusout', blur)
   cleanup()
@@ -152,6 +154,70 @@ describe('the hover pill', () => {
     /* 16px from the left edge plus the room's 268px ends 16px before the
        window's right edge, not at it. */
     expect(parseFloat(pill().style.left) + 268).toBe(300 - 16)
+  })
+
+  it('wraps a pointer label whose measured content overflows the room', () => {
+    setup()
+    Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 320 })
+    const btn = control('/very/long/workspace/path/that/overflows/the/narrow/room/file.py', { top: 200, left: 100 })
+    const tip = pill()
+    Object.defineProperty(tip, 'scrollWidth', { configurable: true, get: () => 520 })
+    tip.getBoundingClientRect = (): DOMRect => {
+      const wrapped = tip.dataset.wrap === 'true'
+      const height = wrapped ? 48 : 24
+      const width = wrapped ? 240 : 288
+      return { top: 0, left: 0, height, width, bottom: height, right: width, x: 0, y: 0, toJSON: () => ({}) } as DOMRect
+    }
+    point(btn)
+    expect(tip.dataset.wrap).toBe('true')
+    expect(tip.style.getPropertyValue('--tip-room')).toBe('288px')
+    expect(tip.style.top).toBe('147px')
+  })
+
+  it('anchors a full-height grip label to the pointer instead of the window top', () => {
+    setup()
+    const grip = document.createElement('div')
+    grip.className = 'grip'
+    grip.dataset.tip = 'Resize rail'
+    document.body.appendChild(grip)
+    box(grip, { top: 0, left: 200, height: 800, width: 6 })
+    box(pill(), { top: 0, left: 0, height: 24, width: 120 })
+    grip.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, clientX: 203, clientY: 400 }))
+    expect(pill().dataset.on).toBe('true')
+    expect(pill().style.top).toBe('371px')
+    expect(pill().style.left).toBe('143px')
+    const frames: FrameRequestCallback[] = []
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback): number => {
+      frames.push(cb)
+      return frames.length
+    })
+    grip.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: 205, clientY: 500 }))
+    expect(frames).toHaveLength(1)
+    frames[0]!(0)
+    expect(pill().style.top).toBe('471px')
+    expect(pill().style.left).toBe('145px')
+  })
+
+  it('anchors a full-width row label to the pointer across the row', () => {
+    setup()
+    const row = document.createElement('button')
+    row.className = 'urow'
+    row.dataset.tip = 'https://example.com/docs'
+    document.body.appendChild(row)
+    box(row, { top: 300, left: 40, height: 28, width: 900 })
+    box(pill(), { top: 0, left: 0, height: 24, width: 180 })
+    row.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, clientX: 720, clientY: 314 }))
+    expect(pill().style.left).toBe('630px')
+    expect(pill().style.top).toBe('285px')
+  })
+
+  it('keeps a compact control centred on its own box under the pointer', () => {
+    setup()
+    const btn = control('Expand workspace', { top: 200, left: 100 })
+    box(pill(), { top: 0, left: 0, height: 24, width: 140 })
+    btn.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, clientX: 150, clientY: 214 }))
+    expect(pill().style.left).toBe('60px')
+    expect(pill().style.top).toBe('171px')
   })
 
   it('shows the label of a disabled control through its enabled wrapper', () => {

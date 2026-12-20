@@ -1075,7 +1075,10 @@ describe('the knowledge page', () => {
     expect(ticks[1]!.getAttribute('aria-description')).toBe(t('gui.knowledge.chunk_noid'))
     const toggles = [...document.querySelectorAll('.knowledge-chunkon')] as HTMLButtonElement[]
     expect(toggles.map((box) => box.disabled)).toEqual([false, true])
-    expect(toggles[1]!.closest('[data-tip]')?.getAttribute('data-tip')).toBe(t('gui.knowledge.chunk_disable'))
+    expect(toggles[0]!.closest('[data-tip]')?.getAttribute('data-tip')).toBe(t('gui.knowledge.chunk_disable'))
+    expect(toggles[0]!.closest('[data-tip]')!.hasAttribute('data-tip-wrap')).toBe(false)
+    expect(toggles[1]!.closest('[data-tip]')?.getAttribute('data-tip')).toBe(t('gui.knowledge.chunk_noid'))
+    expect(toggles[1]!.closest('[data-tip]')!.hasAttribute('data-tip-wrap')).toBe(true)
     expect(toggles[1]!.hasAttribute('data-tip')).toBe(false)
     expect(toggles[1]!.getAttribute('aria-description')).toBe(t('gui.knowledge.chunk_noid'))
 

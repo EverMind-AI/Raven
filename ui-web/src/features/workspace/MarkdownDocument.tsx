@@ -124,8 +124,10 @@ export function MarkdownDocument({ text, menuSlot }: {
       details.open = false
       setMenuOpen(false)
     }
+    let pressed: Node | null = null
     const onPointer = (event: PointerEvent): void => {
       const target = event.target as Node | null
+      pressed = target
       if (target && (details.contains(target) || popup.current?.contains(target))) return
       close()
     }
@@ -141,10 +143,15 @@ export function MarkdownDocument({ text, menuSlot }: {
       close()
     }
     const onFocusOut = (event: FocusEvent): void => {
+      const source = event.target as Node | null
+      if (!source || (!details.contains(source) && !popup.current?.contains(source))) return
       const next = event.relatedTarget as Node | null
-      if (next && (details.contains(next) || popup.current?.contains(next))) return
+      if (next && (details.contains(next) || popup.current?.contains(next))) { pressed = null; return }
       if (next) { close(); return }
       queueMicrotask(() => {
+        const pressedInside = pressed !== null && (details.contains(pressed) || !!popup.current?.contains(pressed))
+        pressed = null
+        if (pressedInside) return
         const active = document.activeElement
         if (active && (details.contains(active) || popup.current?.contains(active))) return
         if (details.open) close()
