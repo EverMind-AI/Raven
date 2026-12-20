@@ -28,6 +28,7 @@ _ITEM_RE = re.compile(r"^( {0,3})([-*+]|\d{1,9}[.)])([ \t]+|$)")
 _DELIMITER_RE = re.compile(r"^ {0,3}\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$")
 _MAX_BLOCK_DEPTH = 64
 _CELL_SPLIT_RE = re.compile(r"(?<!\\)\|")
+_LINE_BREAK_RE = re.compile(r"\r\n|\r|\n")
 
 
 # A heading that names a list of sources: the fixed English and Chinese words, and the
@@ -175,9 +176,12 @@ def source_lines(text: str) -> tuple[SourceLine, ...]:
     lines: list[SourceLine] = []
     closes: re.Pattern[str] | None = None
     at = 0
-    for index, raw in enumerate(text.splitlines(keepends=True)):
-        body = raw.rstrip("\r\n")
-        end = at + len(body)
+    index = 0
+    while at < len(text):
+        newline = _LINE_BREAK_RE.search(text, at)
+        end = newline.start() if newline is not None else len(text)
+        raw_end = newline.end() if newline is not None else len(text)
+        body = text[at:end]
         if closes is not None:
             fenced = True
             if closes.match(body):
@@ -188,7 +192,8 @@ def source_lines(text: str) -> tuple[SourceLine, ...]:
         else:
             fenced = False
         lines.append(SourceLine(index, at, end, body, fenced))
-        at += len(raw)
+        index += 1
+        at = raw_end
     return tuple(lines)
 
 

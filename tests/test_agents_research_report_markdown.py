@@ -348,3 +348,31 @@ def test_fenced_spans_cover_a_nested_block_whole():
 def test_section_starts_skips_a_fenced_heading():
     lines = ["## A", "```", "## not one", "```", "## B"]
     assert section_starts(lines) == [0, 4]
+
+
+@pytest.mark.parametrize("separator", ["\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"])
+def test_source_lines_splits_only_on_line_breaks(separator):
+    text = f"intro{separator}## Not a heading\n\n## Yes\ntail{separator}still one line\n"
+    lines = source_lines(text)
+    assert [line.index for line in lines] == [0, 1, 2, 3]
+    assert [line.text for line in lines] == [
+        f"intro{separator}## Not a heading",
+        "",
+        "## Yes",
+        f"tail{separator}still one line",
+    ]
+    assert [text[line.start : line.end] for line in lines] == [line.text for line in lines]
+    assert [section.heading.label for section in scan_sections(text)] == ["Yes"]
+
+
+def test_source_lines_splits_on_lone_carriage_returns():
+    text = "## One\rbody\r## Two\r"
+    lines = source_lines(text)
+    assert [line.text for line in lines] == ["## One", "body", "## Two"]
+    assert [text[line.start : line.end] for line in lines] == ["## One", "body", "## Two"]
+    assert [section.heading.label for section in scan_sections(text)] == ["One", "Two"]
+
+
+def test_section_starts_numbers_lines_as_split_on_lf():
+    lines = ["intro\u2028## not a heading", "", "## A", "body\vmore"]
+    assert section_starts(lines) == [2]

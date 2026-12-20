@@ -913,6 +913,12 @@ def test_a_heading_inside_a_fence_is_not_a_section_of_the_length():
     assert [name for name, _, _ in c["sections"]] == ["One", "Two"]
 
 
+def test_a_special_separator_does_not_split_a_line_of_the_length():
+    text = "## One\nbody\vmore\n## Two\nend\n"
+    c = measure_report(text)
+    assert c["sections"] == [("One", 0, 3), ("Two", 0, 2)]
+
+
 def test_the_url_count_is_every_distinct_address_in_the_report():
     """A link-check table that lists every cited URL has exactly this many rows."""
     text = (
@@ -1094,6 +1100,14 @@ def test_a_heading_inside_a_nested_fence_is_not_a_heading():
     from research_flow.gates.report_length import headings
 
     assert headings("## A\n````\n```\n## not one\n```\n````\n### B\n") == ["## A", "### B"]
+
+
+@pytest.mark.parametrize("indent", ["    ", "\t"])
+def test_a_heading_inside_an_indented_fence_is_not_a_heading(indent):
+    from research_flow.gates.report_length import headings
+
+    text = f"## A\n{indent}```\n{indent}## not one\n{indent}```\n### B\n"
+    assert headings(text) == ["## A", "### B"]
 
 
 @pytest.mark.asyncio

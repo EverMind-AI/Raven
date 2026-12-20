@@ -193,9 +193,10 @@ def measure_report(text: str) -> dict[str, Any]:
     counts: dict[str, Any] = {"prose_cjk": 0, "prose_words": 0, "table_cjk": 0, "table_words": 0}
     sections: list[list[Any]] = [["(opening)", 0, 0]]
     heads = {section.heading.line: section.heading.label for section in scan_sections(text, _section_heading)}
-    for index, raw in enumerate(text.splitlines()):
-        if index in heads:
-            sections.append([heads[index], 0, 0])
+    for source_line in source_lines(text):
+        raw = source_line.text
+        if source_line.index in heads:
+            sections.append([heads[source_line.index], 0, 0])
         line = _BARE_URL_RE.sub("", _LINK_TARGET_RE.sub("]", raw))
         cjk = len(_CJK_RE.findall(line))
         words = len(_WORD_RE.findall(_CJK_RE.sub(" ", line)))

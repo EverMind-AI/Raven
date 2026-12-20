@@ -57,9 +57,8 @@ def headings(text: str) -> list[str]:
     """The markdown heading lines of ``text``, in order, fenced code left out."""
     found: list[str] = []
     for line in source_lines(text):
-        heading = line.text.strip()
-        if not line.fenced and _HEADING_RE.fullmatch(heading):
-            found.append(heading)
+        if not line.fenced and _HEADING_RE.fullmatch(line.text):
+            found.append(line.text.strip())
     return found
 
 
