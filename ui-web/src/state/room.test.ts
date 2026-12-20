@@ -91,4 +91,20 @@ describe('the overlay room', () => {
     /* A measured box while the veil is open belongs to the dialog too. */
     expect(overlayRoom({ top: 400, left: 300, right: 332, bottom: 432 })).toEqual(windowRoom)
   })
+
+  it('keeps a module-page control on the window bounds while a veil is open', () => {
+    viewport(1000, 800)
+    document.body.innerHTML =
+      '<div class="page" data-open="true"><header></header><button id="pageBtn"></button></div>' +
+      '<div class="veil" data-open="true"></div>'
+    const page = document.querySelector('.page') as HTMLElement
+    const head = page.querySelector('header') as HTMLElement
+    const pageBtn = document.getElementById('pageBtn') as HTMLElement
+    box(page, { top: 0, left: 0, width: 1000, height: 800 })
+    box(head, { top: 0, left: 0, width: 1000, height: 60 })
+    box(pageBtn, { top: 400, left: 300, width: 32, height: 32 })
+    expect(overlayRoom(pageBtn)).toEqual({
+      top: OVERLAY_EDGE, left: OVERLAY_EDGE, right: 1000 - OVERLAY_EDGE, bottom: 800 - OVERLAY_EDGE,
+    })
+  })
 })
