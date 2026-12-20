@@ -101,10 +101,14 @@ def _line(agent: str, instance: str | None, tools: int | None, routes: list[str]
         parts.append(f'<span class="tkrunchip">{tools} tools</span>')
     whole = "\u2192 " + ", ".join(routes)
     first = "\u2192 " + routes[0] + (", " if len(routes) > 1 else "")
-    parts.append(f'<span class="tkrunsel" data-tip="{html.escape(whole)}" aria-description="{html.escape(whole)}">{html.escape(first)}</span>')
+    parts.append(
+        f'<span class="tkrunsel" data-tip="{html.escape(whole)}" aria-description="{html.escape(whole)}">{html.escape(first)}</span>'
+    )
     if len(routes) > 1:
         rest = ", ".join(routes[1:])
-        parts.append(f'<span class="tkrunselrest" data-tip="{html.escape(whole)}" aria-description="{html.escape(whole)}">{html.escape(rest)}</span>')
+        parts.append(
+            f'<span class="tkrunselrest" data-tip="{html.escape(whole)}" aria-description="{html.escape(whole)}">{html.escape(rest)}</span>'
+        )
     return "".join(parts)
 
 
