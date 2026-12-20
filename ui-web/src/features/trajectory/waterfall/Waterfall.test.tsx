@@ -1293,6 +1293,7 @@ describe('an agent’s name', () => {
     const name = agentRow(1).querySelector<HTMLElement>('.trajectory-wf-name')!
     expect(name.textContent).toBe('Fix the parser')
     expect(name.dataset.tip).toBe('Claude Code \u00b7 Fix the parser')
+    expect(name.getAttribute('aria-description')).toBe('Claude Code \u00b7 Fix the parser')
     expect(agentRow(1).querySelector('.trajectory-wf-sub')).toBeNull()
   })
 
@@ -1602,6 +1603,7 @@ describe('the replay', () => {
     expect(holder.className).toBe('tip-wrap')
     expect(holder.dataset.tip).toBe('gui.trajectory.replay.hint {"seconds":15}')
     expect(button().hasAttribute('data-tip')).toBe(false)
+    expect(button().getAttribute('aria-description')).toBe('gui.trajectory.replay.hint {"seconds":15}')
   })
 
   it('draws the session again from its first instant, each step from when it started', async () => {

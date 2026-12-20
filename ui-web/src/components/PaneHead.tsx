@@ -73,7 +73,7 @@ function Parts({ title, tip, back, parent, meta, icon, titleRef, children }: Pan
         <span className="pane-head-line">
           {crumb ? (
             <>
-              <button type="button" className="pane-head-crumb" onClick={back!.onBack} data-tip={crumb}>{crumb}</button>
+              <button type="button" className="pane-head-crumb" onClick={back!.onBack} data-tip={crumb} aria-description={crumb}>{crumb}</button>
               <span className="pane-head-sep" aria-hidden="true">{'\u203a'}</span>
             </>
           ) : null}

@@ -48,7 +48,7 @@ function Row({
     <div className={`knowledge-frow${on ? ' knowledge-cur' : ''}`}>
       <button className="knowledge-fname" onClick={onPick}>
         <FolderGlyph open={on} />
-        <span data-tip={name}>{name}</span>
+        <span data-tip={name} aria-description={name}>{name}</span>
       </button>
       <span className="knowledge-fcount">{count}</span>
       {onMenu && (

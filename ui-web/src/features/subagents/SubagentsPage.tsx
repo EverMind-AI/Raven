@@ -172,7 +172,7 @@ export function InstanceRowView({ it, onOpen = store.openInstanceRow, compact = 
       {/* Only for a row that came out of a graph. A spawn has no source to name,
           and the run id it used to show here is a timestamp -- which is why the
           absence is drawn as nothing rather than as an id. */}
-      {it.runTitle ? <span className="source" data-tip={it.runTitle}>{it.runTitle}</span> : null}
+      {it.runTitle ? <span className="source" data-tip={it.runTitle} aria-description={it.runTitle}>{it.runTitle}</span> : null}
       {/* Retiring was reachable only from the standalone panel, and the desk is
           where this list actually lives -- one run leaves six rows here and
           there was no way to clear any of them. The same verb, the same
@@ -313,7 +313,7 @@ export function AgentList({ s, onOpen, compact = false }: {
                   </svg>
                 </span>
                 <AgentMark preset={registered?.preset} own={isOwnAgent(registered)} agent={name} />
-                <b data-tip={name}>{name}</b>
+                <b data-tip={name} aria-description={name}>{name}</b>
                 <span className="agent-kind">{agentKindLabel(registered?.kind || children[0]?.kind)}</span>
               </button>
               {/* Outside the head, not inside it: the head is a button, and a
@@ -556,7 +556,7 @@ function InstanceComposer(
         {/* First, so the `atts + field` adjacency below is untouched and the
             hint sits where the card opens rather than between the staged
             files and the box they will be sent with. */}
-        <div className="subagents-handoff" data-tip={note} data-tip-wrap="">{note}</div>
+        <div className="subagents-handoff" data-tip={note} data-tip-wrap="" aria-description={note}>{note}</div>
         {chat.queue.length ? (
           <div className="instance-queue" aria-label={t('gui.queue.title', undefined, 'Queued messages')}>
             {chat.queue.map((item, index) => (

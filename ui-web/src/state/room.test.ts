@@ -107,4 +107,27 @@ describe('the overlay room', () => {
       top: OVERLAY_EDGE, left: OVERLAY_EDGE, right: 1000 - OVERLAY_EDGE, bottom: 800 - OVERLAY_EDGE,
     })
   })
+
+  it('keeps a workspace panel control clear of its pinned header', () => {
+    viewport(1000, 800)
+    document.body.innerHTML =
+      '<div class="split"><div class="chat"><div class="top"></div></div>' +
+      '<aside class="ws"><div class="ws-top"></div><div class="ws-body"><button id="wsBtnIn"></button></div></aside></div>'
+    const chat = document.querySelector('.chat') as HTMLElement
+    const top = document.querySelector('.top') as HTMLElement
+    const ws = document.querySelector('.ws') as HTMLElement
+    const wsTop = document.querySelector('.ws-top') as HTMLElement
+    const inBody = document.getElementById('wsBtnIn') as HTMLElement
+    box(chat, { top: 0, left: 0, width: 560, height: 800 })
+    box(top, { top: 0, left: 0, width: 560, height: 52 })
+    box(ws, { top: 0, left: 560, width: 440, height: 800 })
+    box(wsTop, { top: 0, left: 560, width: 440, height: 54 })
+    box(inBody, { top: 200, left: 600, width: 32, height: 32 })
+    expect(overlayRoom(inBody).top).toBe(54 + OVERLAY_EDGE)
+    expect(overlayRoom({ top: 200, left: 600, right: 632, bottom: 232 }).top).toBe(54 + OVERLAY_EDGE)
+    const inTop = document.createElement('button')
+    wsTop.appendChild(inTop)
+    box(inTop, { top: 10, left: 580, width: 24, height: 24 })
+    expect(overlayRoom(inTop).top).toBe(OVERLAY_EDGE)
+  })
 })

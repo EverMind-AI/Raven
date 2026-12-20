@@ -1201,11 +1201,11 @@ export function Waterfall(): JSX.Element {
             <span className="trajectory-wf-tile" data-tone={row.agent % 4}>{agentMark(agent)}</span>
             {agent.scope !== null && agentOpen ? (
               <span className="trajectory-wf-two">
-                <span className="trajectory-wf-name" data-tip={scopeTitle(agent.door)}>{agentName}</span>
+                <span className="trajectory-wf-name" data-tip={scopeTitle(agent.door)} aria-description={scopeTitle(agent.door)}>{agentName}</span>
                 <span className="trajectory-wf-agentsub">{secondLine}</span>
               </span>
             ) : (
-              <span className="trajectory-wf-name" data-tip={agent.scope === null ? undefined : scopeTitle(agent.door)}>{agentName}</span>
+              <span className="trajectory-wf-name" data-tip={agent.scope === null ? undefined : scopeTitle(agent.door)} aria-description={agent.scope === null ? undefined : scopeTitle(agent.door)}>{agentName}</span>
             )}
             {agent.scope === null ? <span className="trajectory-wf-sub">{agentModel(agent)}</span> : null}
             <span className="trajectory-wf-busy">{formatDuration(busy.get(agent.key) ?? 0)}</span>
@@ -1400,7 +1400,10 @@ export function Waterfall(): JSX.Element {
           <TipWrap tip={replay === null ? t('gui.trajectory.replay.hint', { seconds: REPLAY_MS / 1000 })
             : replay.pressed === null ? t('gui.trajectory.replay.catching_up', { rate: replayReadout(replay) }) : undefined} wrap>
             <button type="button" className="trajectory-wf-tool trajectory-wf-replay" data-playing={replay === null ? undefined : ''}
-              disabled={replay === null && !(axis.end > axis.start)} onClick={toggleReplay}>
+              disabled={replay === null && !(axis.end > axis.start)}
+              aria-description={replay === null ? t('gui.trajectory.replay.hint', { seconds: REPLAY_MS / 1000 })
+                : replay.pressed === null ? t('gui.trajectory.replay.catching_up', { rate: replayReadout(replay) }) : undefined}
+              onClick={toggleReplay}>
               <Icon icon={replay === null ? PlayIcon : StopIcon} size={13} />
               {replay === null ? t('gui.trajectory.replay.start') : t('gui.trajectory.replay.stop')}
               {replay === null ? null : <span className="trajectory-wf-readout">{replayReadout(replay)}</span>}

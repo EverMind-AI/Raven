@@ -272,6 +272,7 @@ describe('SkillsToolsApp', () => {
     expect(document.querySelector('.skillsTools-proj-pop')).toBeNull()
 
     await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.skills.project_choose')) })
+    expect(document.querySelector('.skillsTools-proj-brow')?.getAttribute('aria-description')).toBe('/work/raven')
     await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.skills.dir_use')) })
 
     expect(calls).toContainEqual(['projectSkills', '/work/raven'])
@@ -289,6 +290,7 @@ describe('SkillsToolsApp', () => {
 
     await act(async () => { fireEvent.click(screen.getByText('proj-lint')) })
     expect(calls).toContainEqual(['inspectSkill', { name: 'proj-lint', projectDir: '/work/raven' }])
+    expect(document.querySelector('.skillsTools-proj-path')?.getAttribute('aria-description')).toBe('/work/raven')
     expect(screen.queryByText('gui.skillsTools.skills.uninstall')).toBeNull()
     expect(screen.getByText('gui.skillsTools.skills.project_foot_note')).toBeTruthy()
 
@@ -366,6 +368,52 @@ describe('SkillsToolsApp', () => {
     }
     expect(screen.getAllByRole('listitem').every((el) => el.tagName === 'LI')).toBe(true)
     expect(screen.getByRole('button', { name: 'raven' })).toBeTruthy()
+    expect(document.querySelector('.skillsTools-proj-brow')?.getAttribute('aria-description')).toBe('/work/raven')
+    expect(document.querySelector('.skillsTools-proj-bfoot .skillsTools-btn-primary')?.getAttribute('aria-description')).toBe('/work/raven')
+  })
+
+  it('explains a blocked project folder and its disabled use button to assistive technology', async () => {
+    setup(snap(), {
+      listDirs: async () => ({
+        path: '/srv',
+        parent: '/',
+        home: '/home/me',
+        ok: false,
+        entries: [{ name: 'raven-home', path: '/srv/raven-home', ok: false }],
+      }),
+    })
+    await mountPage('skills')
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.skills.project_choose')) })
+    const row = screen.getByRole('button', { name: 'raven-home' })
+    expect(row.getAttribute('data-tip')).toBe('gui.skillsTools.skills.dir_blocked')
+    expect(row.getAttribute('aria-description')).toBe('gui.skillsTools.skills.dir_blocked')
+    const use = document.querySelector<HTMLButtonElement>('.skillsTools-proj-bfoot .skillsTools-btn-primary')!
+    expect(use.disabled).toBe(true)
+    expect(use.getAttribute('aria-description')).toBe('gui.skillsTools.skills.dir_blocked')
+  })
+
+  it('describes the recent folder chip with its full path', async () => {
+    vi.spyOn(store, 'recentProjectFolders').mockReturnValue([{ path: '/work/raven', name: 'raven', current: true }])
+    setup()
+    await mountPage('skills')
+    const chip = document.querySelector<HTMLButtonElement>('.skillsTools-proj-chip')!
+    expect(chip.dataset.tip).toBe('/work/raven')
+    expect(chip.getAttribute('aria-description')).toBe('/work/raven')
+  })
+
+  it('closes the project picker when a shortcut opens search or settings', async () => {
+    setup()
+    await mountPage('skills')
+    for (const init of [
+      { key: 'k', ctrlKey: true },
+      { key: 'f', metaKey: true },
+      { key: ',', metaKey: true },
+    ]) {
+      await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.skills.project_choose')) })
+      expect(document.querySelector('.skillsTools-proj-pop')).toBeTruthy()
+      await act(async () => { fireEvent.keyDown(document, init) })
+      expect(document.querySelector('.skillsTools-proj-pop')).toBeNull()
+    }
   })
 
   it('caps the project picker to a short window and scrolls its rows', async () => {

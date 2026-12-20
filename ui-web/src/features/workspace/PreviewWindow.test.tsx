@@ -39,6 +39,7 @@ describe('the file preview window', () => {
     serve('# Notes\n\nbody')
     await mount('/repo/docs/notes.md')
     expect(document.querySelector('.workspace-preview-name')?.textContent).toBe('notes.md')
+    expect(document.querySelector('.workspace-preview-name')?.getAttribute('aria-description')).toBe('/repo/docs/notes.md')
     expect((await screen.findAllByText('Notes')).length).toBeGreaterThan(0)
     expect(document.querySelector('.workspace-md-outline a')?.getAttribute('href')).toBe('#mdoc-notes')
   })

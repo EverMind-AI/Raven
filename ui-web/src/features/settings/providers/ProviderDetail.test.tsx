@@ -225,6 +225,7 @@ describe('provider detail', () => {
     await open('openrouter')
     expect(chips()[0]).toBe('vendor/model-0')
     expect(document.querySelector('.settings-tag2')!.getAttribute('data-tip')).toBe('openrouter/vendor/model-0')
+    expect(document.querySelector('.settings-tag2')!.getAttribute('aria-description')).toBe('openrouter/vendor/model-0')
   })
 
   it('asks a keyless local server for its address once', async () => {
@@ -623,6 +624,7 @@ describe('provider detail', () => {
     expect(names).toEqual(['DeepSeek V4 Pro', '1111', 'bare-one'])
     /* The full id stays on the row for anyone who needs it. */
     expect(popRows()[1]!.getAttribute('data-tip')).toBe('deepseek/1111')
+    expect(popRows()[1]!.getAttribute('aria-description')).toBe('deepseek/1111')
   })
 
   it('groups a gateway\'s qualified ids by vendor, not under the gateway\'s own name', async () => {

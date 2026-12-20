@@ -184,6 +184,8 @@ describe('the renderers', () => {
     const keys = [...document.querySelectorAll('.trajectory-kv-k')].map((k) => k.textContent)
     /* A key with a catalogue label reads as the label; one without reads as itself. */
     expect(keys).toEqual(['gui.trajectory.timing.duration', 'timing_basis', 'tool.duration_ms'])
+    expect([...document.querySelectorAll('.trajectory-kv-k')].map((k) => k.getAttribute('aria-description')))
+      .toEqual(['duration_ms', 'timing_basis', 'tool.duration_ms'])
     expect(document.body.textContent).toContain('65000 ms (1m 5s)')
     expect(document.body.textContent).toContain('gui.trajectory.basis.span_full')
     expect([...document.querySelectorAll('.trajectory-kv-src')].map((s) => s.textContent)).toEqual([
@@ -557,12 +559,14 @@ describe('relations, usage and skills', () => {
     const injected = { id: 'injected', renderer: 'items' as const, availability: 'available' as const, preview: null, total_items: 2, related_operation: null, reason: null }
     render(<BlockView block={injected} />)
     await flush()
-    await answer(body('injected', { items: [{ id: 'pdf', used: true }, { id: 'web', used: false }], offset: 0 }, { renderer: 'items', total_items: 2 }))
+    await answer(body('injected', { items: [{ id: 'pdf', name: 'PDF export', used: true }, { id: 'web', used: false }], offset: 0 }, { renderer: 'items', total_items: 2 }))
     const skills = [...document.querySelectorAll('.trajectory-skill-use .trajectory-item')].map((li) => [li.className, li.textContent])
     expect(skills).toEqual([
-      ['trajectory-item trajectory-skill-used', 'pdfgui.trajectory.details.skill_used'],
+      ['trajectory-item trajectory-skill-used', 'PDF exportgui.trajectory.details.skill_used'],
       ['trajectory-item trajectory-skill-unused', 'webgui.trajectory.details.skill_unused'],
     ])
+    expect([...document.querySelectorAll('.trajectory-skill-use .trajectory-item-head')].map((head) => head.getAttribute('aria-description')))
+      .toEqual(['pdf', null])
   })
 })
 

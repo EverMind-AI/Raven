@@ -710,7 +710,7 @@ function McpModal({ name }: { name: string }): JSX.Element {
               {d.address ? (
                 <>
                   <dt>{t('gui.skillsTools.mcp.address')}</dt>
-                  <dd className="mono" data-tip={d.address}>{d.address}</dd>
+                  <dd className="mono" data-tip={d.address} aria-description={d.address}>{d.address}</dd>
                 </>
               ) : null}
               <dt>{t('gui.skillsTools.mcp.tools')}</dt>
@@ -796,7 +796,7 @@ function PluginModal({ name }: { name: string }): JSX.Element {
 
         <dl className="skillsTools-facts">
           <dt>{t('gui.skillsTools.plugins.source')}</dt>
-          <dd className="mono" data-tip={p.source}>{p.source}</dd>
+          <dd className="mono" data-tip={p.source} aria-description={p.source}>{p.source}</dd>
           <dt>{t('gui.skillsTools.plugins.skills')}</dt>
           <dd>
             <span>{t(p.skills_imported ? 'gui.skillsTools.plugins.skills_in' : 'gui.skillsTools.plugins.skills_out', { n: p.skills.length })}</span>

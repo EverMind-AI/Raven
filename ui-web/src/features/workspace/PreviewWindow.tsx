@@ -36,7 +36,7 @@ export function PreviewWindow({ path }: { path: string }): JSX.Element {
   return (
     <div className="workspace-preview">
       <header className="workspace-preview-head">
-        <span className="workspace-preview-name" data-tip={file.path}>{name}</span>
+        <span className="workspace-preview-name" data-tip={file.path} aria-description={file.path}>{name}</span>
         <span className="workspace-preview-kind">{t('gui.ws.file_kind', { k: file.kind })}</span>
         <span className="fsp" />
         <span className="workspace-md-slot" ref={setMenuSlot} />

@@ -5,7 +5,8 @@
  */
 
 .skillsTools-root,
-.skillsTools-sheet {
+.skillsTools-sheet,
+.skillsTools-proj-pop {
   --st-tray: #faf8f3;
   --st-tray-line: #efeae0;
   --st-seg-bg: #eae6dd;
@@ -44,7 +45,8 @@
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .skillsTools-root,
-  :root:not([data-theme="light"]) .skillsTools-sheet {
+  :root:not([data-theme="light"]) .skillsTools-sheet,
+  :root:not([data-theme="light"]) .skillsTools-proj-pop {
     --st-tray: #1c1915;
     --st-tray-line: #2a251e;
     --st-seg-bg: #1e1b16;
@@ -83,7 +85,8 @@
 }
 
 :root[data-theme="dark"] .skillsTools-root,
-:root[data-theme="dark"] .skillsTools-sheet {
+:root[data-theme="dark"] .skillsTools-sheet,
+:root[data-theme="dark"] .skillsTools-proj-pop {
   --st-tray: #1c1915;
   --st-tray-line: #2a251e;
   --st-seg-bg: #1e1b16;
@@ -446,7 +449,7 @@
 .skillsTools-proj-picker { position: relative; }
 .skillsTools-proj-pop {
   position: fixed; top: 0; left: 0; width: 320px; max-width: calc(100vw - 32px);
-  z-index: var(--z-menu); border-radius: 13px; border: 1px solid var(--line); background: var(--paper);
+  z-index: calc(var(--z-veil) - 1); border-radius: 13px; border: 1px solid var(--line); background: var(--paper);
   box-shadow: var(--elev-up); padding: 6px; display: flex; flex-direction: column; gap: 2px;
 }
 .skillsTools-proj-pop-kicker {

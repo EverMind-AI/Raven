@@ -1022,6 +1022,7 @@ function ChunkRow({ chunk, doc, full, picked, aimed }: {
             checked={picked}
             disabled={!addressable}
             aria-label={t('gui.knowledge.chunk_picked', { n: chunk.chunk_index + 1 })}
+            aria-description={addressable ? undefined : t('gui.knowledge.chunk_noid')}
             onClick={(e) => e.stopPropagation()}
             onChange={() => store.pick(chunk)}
           />
@@ -1031,7 +1032,7 @@ function ChunkRow({ chunk, doc, full, picked, aimed }: {
         {pages && <span className="knowledge-chunkpg">{pages}</span>}
         {chunk.manual && <span className="knowledge-chunkty">{t('gui.knowledge.chunk_manual')}</span>}
         {chunk.heading_path.length > 0 && (
-          <span className="knowledge-chunkpath" data-tip={chunk.heading_path.join(' > ')}>
+          <span className="knowledge-chunkpath" data-tip={chunk.heading_path.join(' > ')} aria-description={chunk.heading_path.join(' > ')}>
             {chunk.heading_path.join(' > ')}
           </span>
         )}
@@ -1045,6 +1046,7 @@ function ChunkRow({ chunk, doc, full, picked, aimed }: {
             aria-checked={chunk.enabled}
             disabled={!addressable}
             aria-label={t(chunk.enabled ? 'gui.knowledge.chunk_disable' : 'gui.knowledge.chunk_enable')}
+            aria-description={addressable ? undefined : t('gui.knowledge.chunk_noid')}
             onClick={(e) => {
               e.stopPropagation()
               void store.switchChunks([chunk.chunk_id], !chunk.enabled)
@@ -1058,6 +1060,7 @@ function ChunkRow({ chunk, doc, full, picked, aimed }: {
           aria-haspopup="menu"
           disabled={!addressable}
           aria-label={t('gui.knowledge.more')}
+          aria-description={addressable ? undefined : t('gui.knowledge.chunk_noid')}
           onClick={(e) => {
             e.stopPropagation()
             raiseChunk(chunk, e.currentTarget)

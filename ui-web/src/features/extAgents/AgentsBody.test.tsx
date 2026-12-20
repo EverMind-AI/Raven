@@ -171,6 +171,7 @@ describe('the onboarding wizard\'s agents step', () => {
     const chip = rowNamed('claude_code@ravenx2').querySelector('.extAgents-nm .extAgents-mc')!
     expect(chip.textContent).toBe('ravenx2')
     expect(chip.getAttribute('data-tip')).toBe('gui.agent.on_machine {"id":"ravenx2"}')
+    expect(chip.getAttribute('aria-description')).toBe('gui.agent.on_machine {"id":"ravenx2"}')
   })
 
   it('says so when this machine has no agent of its own to connect', async () => {

@@ -1105,7 +1105,7 @@ function TaskHead({ row, node, now, paneId, onBack }: {
       <PaneHead
         title={title}
         meta={(
-          <span className="tkmeta" data-st={tdotState(row.status)} data-tip={facts}>
+          <span className="tkmeta" data-st={tdotState(row.status)} data-tip={facts} aria-description={facts}>
             <span className={'dot ' + dotOf(row.status)} />
             <span>{facts}</span>
           </span>

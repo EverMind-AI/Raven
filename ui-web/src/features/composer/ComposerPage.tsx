@@ -118,7 +118,7 @@ function AttChip({ a, i }: { a: Attachment; i: number }): ReactElement {
     return (
       <div className={'att img' + (a.uploading ? ' up' : '')}>
         {/* the square crops the image, so a click has to be able to show all of it */}
-        <img src={a.url as string} alt={a.name} data-tip={tip}
+        <img src={a.url as string} alt={a.name} data-tip={tip} aria-description={tip}
           onClick={(e) => lightbox.open(a.url as string, a.name, { x: e.clientX, y: e.clientY })} />
         {rm}
       </div>
@@ -129,7 +129,7 @@ function AttChip({ a, i }: { a: Attachment; i: number }): ReactElement {
      remove button takes the badge's slot on hover, the way the design draws it,
      so the chip keeps its width. */
   return (
-    <div className={'att' + (a.uploading ? ' up' : '')} data-tip={tip}>
+    <div className={'att' + (a.uploading ? ' up' : '')} data-tip={tip} aria-description={tip}>
       <span className="cp-ik">{kindMark(a.name)}{rm}</span>
       <span className="nm">{a.name}</span>
       {a.uploading ? <span className="sz">{size}</span> : null}

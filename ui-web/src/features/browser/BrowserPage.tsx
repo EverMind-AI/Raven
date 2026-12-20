@@ -72,7 +72,7 @@ function LinkRow({ u, src }: { u: UrlRow; src: LinksSource }): JSX.Element {
     ]
   }
   return (
-    <button className="urow" data-tip={u.url} ref={ctx} onClick={() => src.openUrl(u.url)}>
+    <button className="urow" data-tip={u.url} aria-description={u.url} ref={ctx} onClick={() => src.openUrl(u.url)}>
       <Ico d={ICO.web} />
       <span className="u">
         {u.url.replace(/^https?:\/\//, '')}
@@ -284,6 +284,7 @@ function Tab({ tab }: { tab: BrowserTabRow }): JSX.Element {
       role="tab"
       aria-current={tab.active ? 'true' : 'false'}
       data-tip={tab.title || tab.url}
+      aria-description={tab.title || tab.url}
       onClick={() => {
         if (!tab.active) void store.tabsAct('activate', { index: tab.index })
       }}
@@ -364,7 +365,7 @@ function Idle({ s }: { s: BrowserState }): JSX.Element {
       {urls.length > 0 && (
         <div className="urls">
           {urls.slice(0, 8).map((u, i) => (
-            <button key={i} className="urow" data-tip={u.url} onClick={() => void store.open(u.url)}>
+            <button key={i} className="urow" data-tip={u.url} aria-description={u.url} onClick={() => void store.open(u.url)}>
               <Ico d={ICO.web} />
               <span className="u">{u.url.replace(/^https?:\/\//, '')}</span>
             </button>

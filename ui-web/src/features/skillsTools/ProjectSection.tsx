@@ -99,7 +99,7 @@ function FolderBrowser({ at, loading, err, asked }: {
                 className={entry.ok ? 'skillsTools-proj-brow' : 'skillsTools-proj-brow skillsTools-proj-brow-off'}
                 data-tip={entry.ok ? entry.path : t('gui.skillsTools.skills.dir_blocked')}
                 data-tip-wrap={entry.ok ? undefined : ''}
-                aria-description={entry.ok ? undefined : t('gui.skillsTools.skills.dir_blocked')}
+                aria-description={entry.ok ? entry.path : t('gui.skillsTools.skills.dir_blocked')}
                 onClick={() => void store.browseProjectDir(entry.path)}
               >
                 <Icon icon={Folder01Icon} size={14} />
@@ -121,6 +121,7 @@ function FolderBrowser({ at, loading, err, asked }: {
             type="button"
             className="skillsTools-btn skillsTools-btn-primary"
             disabled={!at.ok || loading}
+            aria-description={at.ok ? at.path : t('gui.skillsTools.skills.dir_blocked')}
             onClick={() => void store.useBrowsedProjectDir(field.current?.value)}
           >
             {t('gui.skillsTools.skills.dir_use')}
@@ -146,7 +147,7 @@ function DrivesList({ roots, err }: {
                 className={root.ok ? 'skillsTools-proj-brow' : 'skillsTools-proj-brow skillsTools-proj-brow-off'}
                 data-tip={root.ok ? root.path : t('gui.skillsTools.skills.dir_blocked')}
                 data-tip-wrap={root.ok ? undefined : ''}
-                aria-description={root.ok ? undefined : t('gui.skillsTools.skills.dir_blocked')}
+                aria-description={root.ok ? root.path : t('gui.skillsTools.skills.dir_blocked')}
                 onClick={() => void store.browseProjectDir(root.path)}
               >
                 <Icon icon={HardDriveIcon} size={14} />
@@ -225,7 +226,10 @@ function PickerPopover({ currentDir, trigger }: {
       if (e.key === 'Escape') {
         e.stopPropagation()
         store.closePicker()
+        return
       }
+      const key = e.key.toLowerCase()
+      if ((e.metaKey || e.ctrlKey) && (key === 'k' || key === 'f' || key === ',')) store.closePicker()
     }
     const onScroll = (e: Event): void => {
       const target = e.target as Node | null
@@ -344,7 +348,7 @@ export function ProjectContextBar(): JSX.Element {
             <Pill tone="mono">.agents/skills</Pill>
             {isCurrent ? <Pill tone="teal">{t('gui.skillsTools.skills.project_current')}</Pill> : null}
           </div>
-          <div className="skillsTools-proj-path mono" data-tip={dir}>{dir}</div>
+          <div className="skillsTools-proj-path mono" data-tip={dir} aria-description={dir}>{dir}</div>
         </div>
       </div>
 
@@ -415,6 +419,7 @@ export function ProjectEmptyCard(): JSX.Element {
               type="button"
               className="skillsTools-proj-chip"
               data-tip={item.path}
+              aria-description={item.path}
               onClick={() => void store.selectProjectDir(item.path)}
             >
               <Icon icon={Folder01Icon} size={13} />

@@ -241,7 +241,9 @@ describe('transcript island, history', () => {
     act(() => { photo.dispatchEvent(new Event('error')) })
     expect($('.transcript-ask-shot')).toBe(frame)
     expect(frame.style.aspectRatio).toBe('2 / 1')
-    expect(frame.querySelector('button')?.textContent).toBe('shot.png')
+    const chip = frame.querySelector('button')!
+    expect(chip.textContent).toBe('shot.png')
+    expect(chip.getAttribute('aria-description')).toBe(chip.getAttribute('data-tip'))
   })
 
   it('puts the pictures above the bubble and the files inside it', () => {
@@ -277,6 +279,8 @@ describe('transcript island, history', () => {
     })
     expect($('.turn.me .shot')).toBeNull()
     expect($('.turn.me .achip .nm')?.textContent).toBe('notes.pdf')
+    const chip = $('.turn.me .achip')!
+    expect(chip.getAttribute('aria-description')).toBe(chip.getAttribute('data-tip'))
   })
 
   describe('the date between two questions far apart', () => {
@@ -2604,6 +2608,7 @@ describe('a delegated result, drawn as the message it is', () => {
     })
     expect($('.sdlv .transcript-dlv-from')?.textContent).toBe('en:gui.deleg.from {"who":"Coder"}')
     expect($('.sdlv .nm')?.textContent).toBe('lookup')
+    expect($('.sdlv .nm')?.getAttribute('aria-description')).toBe($('.sdlv .nm')?.getAttribute('data-tip'))
   })
 
   /* Nothing to read it off -- a branched conversation replays its parent's
@@ -4411,6 +4416,7 @@ describe('transcript island, tool episodes', () => {
     expect(row.classList.contains('open')).toBe(true)
     /* The card is titled with the target and carries the output. */
     expect(dtl.querySelector('.dhd .nm')?.textContent).toBe('/tmp/a.txt')
+    expect(dtl.querySelector('.dhd .nm')?.getAttribute('aria-description')).toBe('/tmp/a.txt')
     expect(dtl.querySelector('.bd pre')?.textContent).toBe('aaa')
     act(() => { row.click() })
     expect(row.nextElementSibling?.classList.contains('dtl')).toBe(false)
@@ -5330,6 +5336,7 @@ describe('transcript island, delegated calls', () => {
     expect(door).not.toBeNull()
     expect(door.getAttribute('role')).toBe('button')
     expect(door.getAttribute('data-tip')).toBe('en:gui.deleg.open_hint')
+    expect(door.getAttribute('aria-description')).toBe('en:gui.deleg.open_hint')
     act(() => { door.click() })
     expect(opened).toEqual(['r1'])
   })

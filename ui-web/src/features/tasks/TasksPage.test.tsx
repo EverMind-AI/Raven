@@ -730,6 +730,9 @@ describe('the board', () => {
     expect(document.querySelector('.daggraph .nd .tkrunl1')?.textContent).toBe('scan the feed')
     expect(document.querySelector('.daggraph .nd .tkrunag')?.textContent).toBe('raven')
     expect(document.querySelector('.daggraph .nd .tkrunchip')?.textContent).toBe('gui.tasks.tools_n {"n":3}')
+    const fit = document.querySelector('.gzpct')!
+    expect(fit.getAttribute('data-tip')).toBe('gui.dag.zoom_fit')
+    expect(fit.getAttribute('aria-description')).toBe('gui.dag.zoom_fit')
   })
 
   /* happy-dom reports every element as zero-width, so the viewport size has to

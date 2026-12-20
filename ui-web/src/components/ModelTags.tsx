@@ -219,6 +219,7 @@ export function ModelTags({ facts }: { facts: ModelTagFacts | undefined }): JSX.
   const window = facts.context_window
   if (!drawn.length && !window) return null
   const modality = modalitySentence(facts) || undefined
+  const windowTip = window ? t('gui.model.context_window', { tokens: String(window) }) : undefined
   return (
     <span
       className="model-tags"
@@ -236,7 +237,7 @@ export function ModelTags({ facts }: { facts: ModelTagFacts | undefined }): JSX.
         )
       })}
       {window ? (
-        <span className="model-window" data-tip={t('gui.model.context_window', { tokens: String(window) })}>
+        <span className="model-window" data-tip={windowTip} aria-description={windowTip}>
           {contextLabel(window)}
         </span>
       ) : null}

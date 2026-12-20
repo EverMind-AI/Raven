@@ -239,7 +239,7 @@ function DtlHead({ name, hunk, copyText, openPath }: {
           document handler never sees a click React stopped, and the stop is
           needed for the detail block underneath. */}
       {openPath ? (
-        <button className="nm pth" data-p={openPath} data-tip={openPath}
+        <button className="nm pth" data-p={openPath} data-tip={openPath} aria-description={openPath}
           onClick={(e) => { e.stopPropagation(); openChip({ p: openPath, dir: false }) }}>{name}</button>
       ) : <span className="nm">{name}</span>}
       {hunk && (hunk.add || hunk.del) ? (
@@ -425,6 +425,7 @@ function GeneratedShot({ path, size, ratio, batch }: MediaImage & { ratio?: numb
           }}
           src={src}
           data-tip={t('gui.img.open', { name })}
+          aria-description={t('gui.img.open', { name })}
         />
       )}
       {pending ? <span className="sk" aria-hidden="true" /> : null}
@@ -720,7 +721,7 @@ const DelegRow = memo(function DelegRow({ lane, c }: { lane: Lane; c: CallData }
   const kv = (key: string, label: string, v: ReactNode, gov?: boolean): void => {
     grid.push(<div key={key + 'k'} className="k">{label}</div>)
     grid.push(gov ? (
-      <div key={key + 'v'} className="v gov" role="button" tabIndex={0} data-tip={t('gui.deleg.open_hint')}
+      <div key={key + 'v'} className="v gov" role="button" tabIndex={0} data-tip={t('gui.deleg.open_hint')} aria-description={t('gui.deleg.open_hint')}
         onClick={(e) => { e.stopPropagation(); openTask() }}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); openTask() }
@@ -885,7 +886,7 @@ const DagCard = memo(function DagCard({ lane, c }: { lane: Lane; c: CallData }):
       /* The text in a box of its own, so the cell's standing mark stays in view:
          a flex item made of bare text cannot shrink below its own width, and a
          long summary pushed everything after it out past the cell's clip. */
-      <div key={key + 'v'} className="v gov" role="button" tabIndex={0} data-tip={t('gui.deleg.open_hint')}
+      <div key={key + 'v'} className="v gov" role="button" tabIndex={0} data-tip={t('gui.deleg.open_hint')} aria-description={t('gui.deleg.open_hint')}
         onClick={(e) => { e.stopPropagation(); openTask() }}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); openTask() }
@@ -1121,7 +1122,7 @@ function AskShot({ path, live, size, square }: MediaImage & { live: boolean; squ
   const name = String(path).split('/').pop() || String(path)
   const src = attachmentCache.get(String(path)) || fileURL(String(path))
   const fallback = live ? (
-    <button className="achip" data-tip={path} onClick={() => wsOpenPath(path)}>
+    <button className="achip" data-tip={path} aria-description={path} onClick={() => wsOpenPath(path)}>
       <span className="nm">{name}</span>
     </button>
   ) : <span className="achip"><span className="nm">{name}</span></span>
@@ -1139,6 +1140,7 @@ function AskShot({ path, live, size, square }: MediaImage & { live: boolean; squ
       }}
       onDragStart={(e) => e.dataTransfer.setData('text/uri-list', new URL(fileURL(String(path)), location.href).href)}
       data-tip={live ? t('gui.img.open', { name }) : undefined}
+      aria-description={live ? t('gui.img.open', { name }) : undefined}
       onClick={live ? (e: React.MouseEvent) => lightbox.open(src, name, { x: e.clientX, y: e.clientY }) : undefined}
     />
   )
@@ -1201,7 +1203,7 @@ const AskView = memo(function AskView({ lane, seg }: { lane: Lane; seg: AskData 
             {seg.expanded || imgs.length <= 3
               ? imgs.map((p) => thumb(p, true))
               : (
-                <button className="pile" data-tip={t('gui.att.show_all')} onClick={openAll}>
+                <button className="pile" data-tip={t('gui.att.show_all')} aria-label={t('gui.att.show_all')} onClick={openAll}>
                   {thumb(imgs[0] as string, false)}
                   <span className="cnt">{`${imgs.length}`}</span>
                 </button>
@@ -1235,14 +1237,14 @@ const AskView = memo(function AskView({ lane, seg }: { lane: Lane; seg: AskData 
                 ? docs.map((p) => {
                   const name = String(p).split('/').pop() || String(p)
                   return (
-                    <button key={p} className="achip" data-tip={p} onClick={() => wsOpenPath(p)}>
+                    <button key={p} className="achip" data-tip={p} aria-description={p} onClick={() => wsOpenPath(p)}>
                       {attMark(name)}
                       <span className="nm">{name}</span>
                     </button>
                   )
                 })
                 : (
-                  <button className="achip more" data-tip={t('gui.att.show_all')} onClick={openAll}>
+                  <button className="achip more" data-tip={t('gui.att.show_all')} aria-description={t('gui.att.show_all')} onClick={openAll}>
                     <Icon icon={File01Icon} size={14} />
                     <span className="nm">{t('gui.att.n_files', { n: docs.length })}</span>
                   </button>
@@ -1530,7 +1532,7 @@ function DeliveredBody({ seg }: { seg: DeliveredData }): ReactElement {
               <div key={n.name} data-st={nodeTone(n.status)}>
                 <span>{n.name}</span>
                 <span>{n.status}</span>
-                <span data-tip={n.said} data-tip-wrap="">{n.said}</span>
+                <span data-tip={n.said} data-tip-wrap="" aria-description={n.said}>{n.said}</span>
               </div>
             ))}
           </div>
@@ -1644,7 +1646,7 @@ const DeliveredView = memo(function DeliveredView({ lane, seg }: { lane: Lane; s
         </span>
         {/* The whole name, in the tooltip: a long task sentence must not push
             the word that says how it went out of sight. */}
-        <button className="nm" data-tip={title} data-tip-wrap="" onClick={seg.open}>{title}</button>
+        <button className="nm" data-tip={title} data-tip-wrap="" aria-description={title} onClick={seg.open}>{title}</button>
         <div className="sdhd">
           <span className="st"><i className="dot" />{t(key)}</span>
           {tally && tally.cells.length ? (
