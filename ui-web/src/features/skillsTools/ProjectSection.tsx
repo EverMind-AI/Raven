@@ -174,6 +174,9 @@ function PickerPopover({ currentDir }: { currentDir: string | null }): JSX.Eleme
     if (!trigger) return
     const r = trigger.getBoundingClientRect()
     const room = overlayRoom(r)
+    const maxHeight = Math.max(0, room.bottom - room.top)
+    el.style.maxHeight = `${maxHeight}px`
+    el.style.overflowY = 'auto'
     const width = Math.min(320, Math.max(0, room.right - room.left))
     el.style.width = `${width}px`
     const height = el.offsetHeight

@@ -78,7 +78,7 @@ function settle(
   menu: HTMLElement,
   x: number,
   y: number,
-  anchor?: DOMRect,
+  anchor?: DOMRect | Element,
 ): { left: number; top: number; width: number; height: number } {
   const room = overlayRoom(anchor)
   menu.style.maxWidth = `${Math.max(0, room.right - room.left)}px`
@@ -90,7 +90,7 @@ function settle(
   const height = menu.offsetHeight || menu.getBoundingClientRect().height
   let left = x
   let top = y
-  if (anchor) {
+  if (anchor && !(anchor instanceof Element)) {
     const below = anchor.bottom + GAP
     const above = anchor.top - GAP - height
     const fitsBelow = below + height <= room.bottom
@@ -126,8 +126,11 @@ function writeOrigin(
 
 /* `anchor` is the trigger's box when the caller has one: the menu hangs GAP
    below it, flips above when the below side has no room, and shifts into the
-   room along the other axis. Without it the menu opens at the point (x, y). */
-export function show(x: number, y: number, items: Array<MenuItem | '-'>, anchor?: DOMRect): void {
+   room along the other axis. An Element names the surface a pointer menu was
+   raised in: the menu stays at (x, y), and its room comes from that surface's
+   column so it clears the header and the dock. Without either the menu opens
+   at the point (x, y) within the window. */
+export function show(x: number, y: number, items: Array<MenuItem | '-'>, anchor?: DOMRect | Element): void {
   const menu = host()
   if (!menu) return
   close()

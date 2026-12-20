@@ -27,6 +27,12 @@ function rightClick(el: Element): MouseEvent {
   return event
 }
 
+function box(el: HTMLElement, r: { top: number; left: number; width: number; height: number }): void {
+  const rect = { ...r, right: r.left + r.width, bottom: r.top + r.height, x: r.left, y: r.top, toJSON: () => ({}) }
+  el.getBoundingClientRect = () => rect as DOMRect
+  el.getClientRects = () => [rect as unknown as DOMRect] as unknown as DOMRectList
+}
+
 afterEach(() => {
   document.removeEventListener('contextmenu', onContextMenu)
   document.body.innerHTML = ''
@@ -65,6 +71,34 @@ describe('the right-click rule', () => {
     expect(host.dataset.open).toBe('true')
     expect(host.style.left).toBe('40px')
     expect(host.style.top).toBe('50px')
+  })
+
+  it('keeps a right-click menu inside the chat column, clear of the header and dock', () => {
+    install()
+    document.body.innerHTML = [
+      '<div class="chat"><div class="top"></div><div id="row"><span id="cell">a session</span></div></div>',
+      '<div class="menu" id="menu" data-open="false"></div>',
+    ].join('')
+    const chat = document.querySelector('.chat') as HTMLElement
+    const top = document.querySelector('.top') as HTMLElement
+    box(chat, { top: 0, left: 0, width: 1000, height: 800 })
+    box(top, { top: 0, left: 0, width: 1000, height: 52 })
+    chat.style.setProperty('--lift', '120px')
+    Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 1000 })
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 800 })
+    try {
+      const row = document.getElementById('row') as Declaring
+      row._ctx = () => [{ label: 'Rename', fn: () => {} }]
+      rightClick(document.getElementById('cell')!)
+      const host = document.getElementById('menu')!
+      expect(host.dataset.open).toBe('true')
+      expect(host.style.top).toBe('68px')
+      expect(host.style.left).toBe('40px')
+      expect(host.style.maxHeight).toBe('596px')
+    } finally {
+      Reflect.deleteProperty(document.documentElement, 'clientWidth')
+      Reflect.deleteProperty(document.documentElement, 'clientHeight')
+    }
   })
 
   /* The first surface on the way up that declares anything answers, whether or

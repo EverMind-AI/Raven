@@ -40,6 +40,20 @@ function scrollParent(node: HTMLElement): HTMLElement | null {
   return null
 }
 
+/* Near the bottom of the window the outline list opens upward instead of
+   downward; the list is measured against the room the page leaves. */
+function flipPop(details: HTMLDetailsElement): void {
+  const pop = details.querySelector<HTMLElement>('.workspace-md-pop')
+  if (!pop) return
+  if (!details.open) { delete pop.dataset.flip; return }
+  const r = details.getBoundingClientRect()
+  const room = overlayRoom(r)
+  const height = pop.offsetHeight
+  const below = r.bottom + 6
+  const above = r.top - 6 - height
+  pop.dataset.flip = below + height > room.bottom && above >= room.top ? 'above' : ''
+}
+
 export function MarkdownDocument({ text, menuSlot }: {
   text: string
   /** The header box the fold-away outline mounts into, when the bar has one. */
@@ -52,19 +66,16 @@ export function MarkdownDocument({ text, menuSlot }: {
   const compact = useRef<HTMLDetailsElement>(null)
   const [active, setActive] = useState('')
 
-  /* Near the bottom of the window the outline list opens upward instead of
-     downward; the list is measured against the room the page leaves. */
-  const flipPop = (details: HTMLDetailsElement): void => {
-    const pop = details.querySelector<HTMLElement>('.workspace-md-pop')
-    if (!pop) return
-    if (!details.open) { delete pop.dataset.flip; return }
-    const r = details.getBoundingClientRect()
-    const room = overlayRoom(r)
-    const height = pop.offsetHeight
-    const below = r.bottom + 6
-    const above = r.top - 6 - height
-    pop.dataset.flip = below + height > room.bottom && above >= room.top ? 'above' : ''
-  }
+  /* A window resize can move the room under an open outline menu; measure the
+     direction again rather than leaving the one chosen when it opened. */
+  useEffect(() => {
+    const onResize = (): void => {
+      const details = compact.current
+      if (details?.open) flipPop(details)
+    }
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
   const [wide, setWide] = useState(false)
   const [tight, setTight] = useState(false)
 

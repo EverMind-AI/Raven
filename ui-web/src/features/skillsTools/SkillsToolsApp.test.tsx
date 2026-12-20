@@ -368,6 +368,27 @@ describe('SkillsToolsApp', () => {
     expect(screen.getByRole('button', { name: 'raven' })).toBeTruthy()
   })
 
+  it('caps the project picker to a short window and scrolls its rows', async () => {
+    setup()
+    await mountPage('skills')
+    const saved = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight')
+    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', { configurable: true, get: () => 300 })
+    Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 1000 })
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 200 })
+    try {
+      await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.skills.project_choose')) })
+      const pop = document.querySelector<HTMLElement>('.skillsTools-proj-pop')!
+      expect(pop.style.maxHeight).toBe('168px')
+      expect(pop.style.overflowY).toBe('auto')
+      expect(pop.style.top).toBe('16px')
+    } finally {
+      if (saved) Object.defineProperty(HTMLElement.prototype, 'offsetHeight', saved)
+      else Reflect.deleteProperty(HTMLElement.prototype, 'offsetHeight')
+      Reflect.deleteProperty(document.documentElement, 'clientWidth')
+      Reflect.deleteProperty(document.documentElement, 'clientHeight')
+    }
+  })
+
   it('hides the project section when the gateway does not know project_list', async () => {
     const unknown = 'unknown skills action: project_list'
     setup(snap(), {
