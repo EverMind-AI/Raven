@@ -691,4 +691,24 @@ describe('the hover pill', () => {
     tip.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
     expect(tip.dataset.on).toBe('false')
   })
+
+  it('starts the next clipped label at the top after the last one was scrolled', () => {
+    setup()
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 120 })
+    const first = control('First raw error that runs far past a short window', { top: 10, left: 100 })
+    first.setAttribute('data-tip-wrap', '')
+    const tip = pill()
+    box(tip, { top: 0, left: 0, height: 200, width: 140 })
+    point(first)
+    expect(tip.dataset.scroll).toBe('true')
+    tip.scrollTop = 90
+    expect(tip.scrollTop).toBe(90)
+
+    const second = control('Second raw error that runs far past a short window', { top: 10, left: 100 })
+    second.setAttribute('data-tip-wrap', '')
+    point(second)
+    expect(tip.textContent).toBe('Second raw error that runs far past a short window')
+    expect(tip.dataset.scroll).toBe('true')
+    expect(tip.scrollTop).toBe(0)
+  })
 })

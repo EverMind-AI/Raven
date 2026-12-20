@@ -17,8 +17,9 @@
  * store and the rail's draw repaints this row: a pick that lived on the
  * runtime would close that ring. IN a conversation the row is gone and the
  * tag beside the title reports instead: the row's `workdir` names the folder,
- * with the path on its title, because the engine cannot move a conversation
- * once it has started -- and the default is nothing to announce.
+ * with the path as both data-tip and aria-description, because the engine
+ * cannot move a conversation once it has started -- and the default is
+ * nothing to announce.
  *
  * "Default" is the word for no pick, on the row and in the menu: the engine's
  * policy default is a real place to work, not an absence of one.

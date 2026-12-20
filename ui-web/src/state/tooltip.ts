@@ -148,9 +148,11 @@ function place(): void {
   /* The store notifies synchronously (state/store.ts), and a scroll can call
      this many times; only a changed label is a write. */
   const state = get()
-  if (state.text !== text) set({ host: state.host, text })
+  const labelChanged = state.text !== text
+  if (labelChanged) set({ host: state.host, text })
   const pill = get().host
   if (!pill) return
+  if (labelChanged) pill.scrollTop = 0
   /* A label that is a sentence wraps to a fixed width instead of running the
      window's; the control says so with `data-tip-wrap`. Before the measure
      below, since wrapping is what decides the pill's height. */
@@ -196,7 +198,10 @@ function place(): void {
   const clipped = tr.height > roomHeight + 0.5 || pill.scrollHeight > pill.clientHeight + 1
   pill.dataset.scroll = clipped ? 'true' : 'false'
   if (clipped) pill.tabIndex = 0
-  else pill.removeAttribute('tabindex')
+  else {
+    pill.removeAttribute('tabindex')
+    pill.scrollTop = 0
+  }
   const height = Math.min(tr.height, roomHeight)
   const below = el.classList.contains('tipdn')
   /* A full-height seam or a full-width row is much larger than its label, so
@@ -247,6 +252,7 @@ function lower(): void {
   pill.dataset.on = 'false'
   pill.dataset.scroll = 'false'
   pill.removeAttribute('tabindex')
+  pill.scrollTop = 0
 }
 
 /** The pointer's claim on the label ends -- it left the control, or the page
