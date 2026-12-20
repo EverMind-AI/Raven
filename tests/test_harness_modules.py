@@ -517,7 +517,9 @@ class _BriefProvider:
         return SimpleNamespace(content=self.brief, finish_reason="stop")
 
 
-def _compacting_memory(provider: Any, *, keep_recent_exchanges: Any = None) -> DefaultMemory:
+def _compacting_memory(
+    provider: Any, *, keep_recent_exchanges: Any = None, preserve_recent_tokens: int = 2_500
+) -> DefaultMemory:
     """A Memory over the real shrink moves, sized so a stub summary is worth
     paying for: the window sits well above the head, and the tail budget holds
     the question alone, so the split lands inside the older exchange."""
@@ -528,7 +530,7 @@ def _compacting_memory(provider: Any, *, keep_recent_exchanges: Any = None) -> D
         context_window_tokens=lambda: 20_000,
         tool_definitions=lambda: [],
         system_prompt=lambda skills: "S",
-        compaction=lambda: CompactionConfig(enabled=True, prune=False, preserve_recent_tokens=2_500),
+        compaction=lambda: CompactionConfig(enabled=True, prune=False, preserve_recent_tokens=preserve_recent_tokens),
         keep_recent_exchanges=keep_recent_exchanges,
     )
 
@@ -992,6 +994,19 @@ def test_a_configured_keep_recent_pairs_bounds_the_proactive_prune():
     ]
 
 
+def test_a_configured_zero_keep_recent_pairs_elides_every_exchange():
+    provider = _BriefProvider()
+    memory = _pruning_memory(provider, keep_recent_exchanges=lambda: 0)
+    messages = [{"role": "user", "content": "render the deck"}, *_tool_steps(2)]
+    state = WindowState(image_window=1, session_key="s1", last_context_used=17_000)
+
+    result = asyncio.run(memory.shrink(messages, pressure=WindowPressure.PROACTIVE, state=state, model="m"))
+
+    rows = [m for m in result.messages if m.get("role") == "tool"]
+    assert [m["content"] for m in rows] == [shrink_module.ELIDED_TOOL_OUTPUT] * 2
+    assert provider.calls == 0
+
+
 def test_a_configured_keep_recent_pairs_bounds_the_proactive_summary():
     provider = _BriefProvider()
     memory = _compacting_memory(provider, keep_recent_exchanges=lambda: 1)
@@ -1044,3 +1059,53 @@ def test_a_proactive_summary_falls_back_when_an_old_exchange_leaves_no_head():
     assert result.messages[-3:] == [question, *current]
     assert any(str(m.get("content", "")).startswith(compaction.SUMMARY_MARKER) for m in result.messages)
     assert not any(m in result.messages for m in old)
+
+
+def test_a_proactive_summary_fallback_stops_before_the_newest_exchange_with_a_trailing_message():
+    """A trailing injected user row must not let the fallback split land after
+    the newest exchange and summarize its unread results."""
+    provider = _BriefProvider()
+    memory = _compacting_memory(provider, preserve_recent_tokens=1_000)
+    old = _tool_steps(1)
+    current = _parallel_reads(4)
+    injected = {"role": "user", "content": "mid-turn correction", "_mid_turn_user": True}
+    messages = [
+        {"role": "system", "content": "sys"},
+        _question(),
+        *old,
+        {"role": "assistant", "content": "filler " * 4_400},
+        *current,
+        injected,
+    ]
+    state = WindowState(image_window=1, session_key="s1", last_context_used=60_000)
+
+    result = asyncio.run(memory.shrink(messages, pressure=WindowPressure.PROACTIVE, state=state, model="m"))
+
+    assert provider.calls == 1 and result.changed
+    assert result.messages[-6:] == [*current, injected]
+    assert _images_in(result.messages) == 4
+    assert any(str(m.get("content", "")).startswith(compaction.SUMMARY_MARKER) for m in result.messages)
+    assert not any(m in result.messages for m in old)
+
+
+def test_a_proactive_summary_fallback_skips_when_only_the_newest_exchange_and_a_tail_remain():
+    """With one early exchange and a trailing injected row, capping the split at
+    the newest exchange leaves no head to summarize; the pass skips the call and
+    leaves the unread results whole."""
+    provider = _BriefProvider()
+    memory = _compacting_memory(provider, preserve_recent_tokens=1_000)
+    current = _parallel_reads(4)
+    injected = {"role": "user", "content": "mid-turn correction", "_mid_turn_user": True}
+    messages = [
+        {"role": "system", "content": "sys"},
+        _question(),
+        *current,
+        injected,
+    ]
+    state = WindowState(image_window=1, session_key="s1", last_context_used=60_000)
+
+    result = asyncio.run(memory.shrink(messages, pressure=WindowPressure.PROACTIVE, state=state, model="m"))
+
+    assert provider.calls == 0 and not result.changed
+    assert result.messages is messages
+    assert _images_in(result.messages) == 4

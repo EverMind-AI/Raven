@@ -889,7 +889,7 @@ def test_emergency_shrink_elides_every_exchange_before_the_kept_boundary() -> No
 
 
 def test_emergency_shrink_without_kept_exchanges_still_elides_inside_the_newest_batch() -> None:
-    """The overflow path keeps its per-message counts: one picture, three bodies."""
+    """An unwired call (the overflow path) keeps its per-message counts: one picture, three bodies."""
     batch = _exchange(0, *(_img_msg("tool", f"page {i}") for i in range(4)))
     messages = [{"role": "user", "content": "render the deck"}, *batch]
 
@@ -898,6 +898,18 @@ def test_emergency_shrink_without_kept_exchanges_still_elides_inside_the_newest_
     assert elided == 4
     assert out[2]["content"] == shrink.ELIDED_TOOL_OUTPUT
     assert [any(p["type"] == "image_url" for p in m["content"]) for m in out[3:]] == [False, False, True]
+
+
+def test_emergency_shrink_with_explicit_zero_kept_exchanges_elides_every_result() -> None:
+    """An explicit zero keeps no exchange whole, unlike an unwired call."""
+    steps = [_exchange(n, {"role": "tool", "content": f"step {n} " * 50}) for n in range(4)]
+    messages = [{"role": "user", "content": "render the deck"}, *[m for step in steps for m in step]]
+
+    out, elided = shrink.emergency_shrink(messages, keep_exchanges=0)
+
+    assert elided == 4
+    tool_contents = [m["content"] for m in out if m.get("role") == "tool"]
+    assert tool_contents == [shrink.ELIDED_TOOL_OUTPUT] * 4
 
 
 # --------------------------------------------------------------------------

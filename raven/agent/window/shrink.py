@@ -98,7 +98,7 @@ SHRINK_KEEP_RECENT_IMAGES = 1
 PROACTIVE_KEEP_RECENT_EXCHANGES = 3
 
 
-def emergency_shrink(messages: list[dict], *, keep_exchanges: int = 0) -> tuple[list[dict], int]:
+def emergency_shrink(messages: list[dict], *, keep_exchanges: int | None = None) -> tuple[list[dict], int]:
     """Elide the bodies of older tool-result messages to fit a tighter window.
 
     Mid-turn context overflow is almost always accumulated tool output, so
@@ -117,14 +117,20 @@ def emergency_shrink(messages: list[dict], *, keep_exchanges: int = 0) -> tuple[
     (see ``HistoryTrimmer.exchange_floor``); only what precedes them is shrunk,
     with no legacy per-message retention, so every eligible tool body before
     the boundary is elided and the pass keeps no more exchanges than configured.
+    An explicit ``0`` protects no exchange and elides every eligible tool body.
+    ``None`` is the unwired overflow path, and a positive ``keep_exchanges``
+    with no paired exchange also keeps the legacy per-message retention
+    (``SHRINK_KEEP_RECENT_TOOL_RESULTS``).
     """
+    if keep_exchanges is None:
+        return _shrink(messages, keep_recent_tool_results=SHRINK_KEEP_RECENT_TOOL_RESULTS)
     floor = HistoryTrimmer.exchange_floor(messages, keep_exchanges)
-    if floor < len(messages):
-        head, elided = _shrink(messages[:floor], keep_recent_tool_results=0)
-        if not elided:
-            return messages, 0
-        return head + messages[floor:], elided
-    return _shrink(messages, keep_recent_tool_results=SHRINK_KEEP_RECENT_TOOL_RESULTS)
+    if keep_exchanges > 0 and floor == len(messages):
+        return _shrink(messages, keep_recent_tool_results=SHRINK_KEEP_RECENT_TOOL_RESULTS)
+    head, elided = _shrink(messages[:floor], keep_recent_tool_results=0)
+    if not elided:
+        return messages, 0
+    return head + messages[floor:], elided
 
 
 def _shrink(messages: list[dict], *, keep_recent_tool_results: int) -> tuple[list[dict], int]:
@@ -386,11 +392,11 @@ async def summarize_head(
     the newest that many tool exchanges in it whatever the budget says. When
     that boundary leaves fewer than two rows of head to summarize (an early
     exchange with fewer than ``keep_exchanges`` exchanges in the conversation),
-    the split falls back to the token budget instead of skipping every summary;
-    the budget split still never cuts inside an exchange, so recent results
-    stay whole in the tail. The summary runs on the turn's own provider and
-    model: a pinned summary model would outlive a model switch and then route
-    every summary to a retired endpoint.
+    the split falls back to the token budget, still capped at the newest
+    exchange so its unread results stay whole in the tail; if that leaves
+    fewer than two rows of head, the summary is skipped. The summary runs on
+    the turn's own provider and model: a pinned summary model would outlive a
+    model switch and then route every summary to a retired endpoint.
 
     It does not run at the turn's own reasoning effort. That was the shape
     first written -- a model call of the turn like any other -- and the
@@ -424,7 +430,8 @@ async def summarize_head(
     floor = HistoryTrimmer.exchange_floor(messages, keep_exchanges)
     split = compaction.select_split(messages, budget, estimate_prompt_tokens, protect_from=floor)
     if split is None and floor < len(messages) and floor - protect_end < 2:
-        split = compaction.select_split(messages, budget, estimate_prompt_tokens)
+        newest_exchange = HistoryTrimmer.exchange_floor(messages, 1)
+        split = compaction.select_split(messages, budget, estimate_prompt_tokens, protect_from=newest_exchange)
     if split is None:
         return messages, "skipped"
     transcript = compaction.render_transcript(messages[protect_end:split])

@@ -1020,13 +1020,13 @@ async def test_a_parallel_batch_reaches_its_first_call_whole(workspace):
 
 @pytest.mark.asyncio
 async def test_a_body_elided_before_its_first_call_is_filed_as_the_stand_in(workspace):
-    """A fresh result the proactive pass elides is filed as the stand-in it was sent as.
+    """A fresh batch the proactive pass elides is filed as the stand-ins it sent.
 
     With keepRecentPairs set to 0 the proactive pass keeps no exchange whole, so
-    four over-budget results in one step leave the oldest elided before any call
-    projects it. The record still holds the full body, so filing its preview
-    would store bytes no call read and name a managed file no call used; the
-    session has to keep the stand-in that call sent instead.
+    all four over-budget results in one step are elided before any call projects
+    them. The record still holds the full bodies, so filing their previews would
+    store bytes no call read and name managed files no call used; the session
+    has to keep the stand-ins that call sent instead.
     """
     from raven.agent.window.turn_log import STAND_IN_KEY
     from raven.config.raven import (
@@ -1035,7 +1035,6 @@ async def test_a_body_elided_before_its_first_call_is_filed_as_the_stand_in(work
         ContextHistoryConfig,
         ContextPruneConfig,
     )
-    from raven.session.tool_output import TOOL_OUTPUT_PREFIX
 
     context = ContextConfig(
         history=ContextHistoryConfig(compacting=ContextCompactionConfig(prune=ContextPruneConfig(keep_recent_pairs=0)))
@@ -1054,8 +1053,9 @@ async def test_a_body_elided_before_its_first_call_is_filed_as_the_stand_in(work
 
     reads = _tool_rows(provider.main_calls[1])
     assert [m["tool_call_id"] for m in reads] == ["c0", "c1", "c2", "c3"]
-    assert reads[0]["content"] == shrink.ELIDED_TOOL_OUTPUT, "the first result was elided before its first call"
-    assert all("Full output saved to:" in m["content"] for m in reads[1:]), "the kept rows were sent as previews"
+    assert [m["content"] for m in reads] == [shrink.ELIDED_TOOL_OUTPUT] * 4, (
+        "keeping zero exchanges elides every result before its first call"
+    )
 
     reloaded = _reloaded(agent)
     filed = _tool_rows(reloaded)
@@ -1063,15 +1063,14 @@ async def test_a_body_elided_before_its_first_call_is_filed_as_the_stand_in(work
     assert not any(TURN_LOG_KEY in m for m in reloaded)
     assert not any(STAND_IN_KEY in m for m in reloaded)
     assert HistoryTrimmer.structural_errors(reloaded) == []
-    assert filed[0]["content"] == shrink.ELIDED_TOOL_OUTPUT, "the elided row is filed as the stand-in its call sent"
-    assert [m["content"] for m in filed[1:]] == [m["content"] for m in reads[1:]]
+    assert [m["content"] for m in filed] == [m["content"] for m in reads], (
+        "every elided row is filed as the stand-in its call sent"
+    )
     sent = {m["content"] for call in provider.main_calls for m in _tool_rows(call)}
     assert all(m["content"] in sent for m in filed), "every filed tool body is a body a call sent"
 
     files = _managed(workspace)
-    assert len(files) == 3, "the elided row writes no managed file"
-    assert all(any(str(f.resolve()) in m["content"] for m in filed) for f in files), "no managed file is orphaned"
-    assert all(f.name.startswith(TOOL_OUTPUT_PREFIX) for f in files)
+    assert files == [], "every elided row writes no managed file"
 
     await agent._process_message(_turn("again"), session_key=_KEY)
     assert [m["content"] for m in _tool_rows(provider.main_calls[2])] == [m["content"] for m in filed]
