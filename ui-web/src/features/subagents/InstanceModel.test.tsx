@@ -214,6 +214,8 @@ describe('the model chip on an instance pane', () => {
     expect(chip()!.textContent).toBe('gui.imodel.agent')
     expect(chip()!.className).toContain('auto')
     expect(chip()!.dataset.tip).toBe('gui.imodel.agent_tip')
+    expect(chip()!.hasAttribute('data-tip-wrap')).toBe(true)
+    expect(chip()!.getAttribute('aria-description')).toBe('gui.imodel.agent_tip')
   })
 
   it('shows the short name of an override, not the id that was sent', async () => {

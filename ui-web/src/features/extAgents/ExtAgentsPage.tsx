@@ -1109,13 +1109,19 @@ function PickRow({ row, s }: { row: ExtAgentRow; s: ExtAgentsState }): JSX.Eleme
      one -- most often the model, which is the one thing this row can change
      before pressing again. */
   const line = failed ? [refusedLabel(failed), failed.remedy ? whyOf(failed.remedy) : ''].filter(Boolean).join(' · ') : oneLine(row)
+  const tip = failed ? failed.detail : line
   return (
     <>
       <div className="extAgents-pickrow" ref={rowEl}>
         <Tile plain row={row} />
         <div className="extAgents-pickwho">
           <span className="extAgents-picknm">{row.name}</span>
-          <span className={'extAgents-pickone' + (failed ? ' extAgents-pickone-bad' : '')} data-tip={failed ? failed.detail : line}>
+          <span
+            className={'extAgents-pickone' + (failed ? ' extAgents-pickone-bad' : '')}
+            data-tip={tip}
+            data-tip-wrap={tip ? '' : undefined}
+            aria-description={failed ? failed.detail : undefined}
+          >
             {line}
           </span>
         </div>
@@ -1147,7 +1153,7 @@ function PickRow({ row, s }: { row: ExtAgentRow; s: ExtAgentsState }): JSX.Eleme
               </button>
             </span>
             {row.model_source === 'agent' ? (
-              <TipWrap tip={refreshFailed || t('gui.agent.model_refresh')}>
+              <TipWrap tip={refreshFailed || t('gui.agent.model_refresh')} wrap={!!refreshFailed}>
                 <button
                   aria-label={t('gui.agent.model_refresh')}
                   className="extAgents-mrf"

@@ -229,7 +229,13 @@ function ToolRoleField({ role }: { role: Role }): JSX.Element {
     return (
       <div className="skillsTools-dfield">
         <div className="skillsTools-dfield-label"><span>{t('gui.skillsTools.tools.model')}</span></div>
-        <span className="skillsTools-mpill" data-dim="true" data-tip={s.snap.everos.note || undefined}>
+        <span
+          className="skillsTools-mpill"
+          data-dim="true"
+          data-tip={s.snap.everos.note || undefined}
+          data-tip-wrap={s.snap.everos.note ? '' : undefined}
+          aria-description={s.snap.everos.note || undefined}
+        >
           <span className="skillsTools-mpill-id">{t('gui.skillsTools.tools.role_everos_missing')}</span>
         </span>
       </div>
@@ -262,10 +268,17 @@ function ToolRoleField({ role }: { role: Role }): JSX.Element {
   const locked = everosLocked(role, s.snap)
   if (locked) {
     const lockKey = locked === 'foreign' ? 'gui.skillsTools.tools.role_locked_foreign' : 'gui.skillsTools.tools.role_locked_env'
+    const why = t(lockKey)
     return (
       <div className="skillsTools-dfield">
         <div className="skillsTools-dfield-label"><span>{t('gui.skillsTools.tools.model')}</span></div>
-        <span className="skillsTools-mpill" data-dim="true" data-tip={t(lockKey)}>
+        <span
+          className="skillsTools-mpill"
+          data-dim="true"
+          data-tip={why}
+          data-tip-wrap=""
+          aria-description={why}
+        >
           <span className="skillsTools-mpill-id">{val ? val.model : t('gui.skillsTools.tools.role_unset')}</span>
           {val ? <span className="skillsTools-mpill-pv">{providerName(s.snap, val.provider)}</span> : null}
         </span>

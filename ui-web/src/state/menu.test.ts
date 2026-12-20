@@ -105,6 +105,44 @@ describe('the menu writer', () => {
     expect(menu.hasAttribute('inert')).toBe(true)
   })
 
+  /* Scrolling closes the menu, but the keyboard focus it took from the trigger
+     has to go back somewhere: hiding the menu with `inert` would blur the row. */
+  it('returns focus to the trigger when a scroll closes an anchored menu', () => {
+    document.body.innerHTML = '<div id="menu"></div><button id="trigger">More</button>'
+    const menu = document.getElementById('menu')!
+    const trigger = document.getElementById('trigger')!
+    vi.spyOn(menu, 'getBoundingClientRect').mockReturnValue(new DOMRect(120, 100, 80, 55))
+    Object.defineProperties(menu, { offsetWidth: { value: 80 }, offsetHeight: { value: 55 } })
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 200 })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 150 })
+    showAnchored(trigger, [{ label: 'Action', fn: () => {} }])
+    expect(document.activeElement).toBe(menu.firstElementChild)
+
+    onScroll({ target: document } as unknown as Event)
+    expect(menu.dataset.open).toBe('false')
+    expect(menu.hasAttribute('inert')).toBe(true)
+    expect(trigger.getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(trigger)
+  })
+
+  it('leaves focus where it was when a scroll closes a menu that does not hold it', () => {
+    document.body.innerHTML = '<div id="menu"></div><button id="trigger">More</button><input id="elsewhere">'
+    const menu = document.getElementById('menu')!
+    const trigger = document.getElementById('trigger')!
+    const elsewhere = document.getElementById('elsewhere') as HTMLInputElement
+    vi.spyOn(menu, 'getBoundingClientRect').mockReturnValue(new DOMRect(120, 100, 80, 55))
+    Object.defineProperties(menu, { offsetWidth: { value: 80 }, offsetHeight: { value: 55 } })
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 200 })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 150 })
+    showAnchored(trigger, [{ label: 'Action', fn: () => {} }])
+    elsewhere.focus()
+    expect(document.activeElement).toBe(elsewhere)
+
+    onScroll({ target: document } as unknown as Event)
+    expect(menu.dataset.open).toBe('false')
+    expect(document.activeElement).toBe(elsewhere)
+  })
+
   /* A pointer menu grows out of the point it was raised at. An anchored menu
      has no such point, and the shared host must not carry the previous one. */
   it('does not carry a pointer origin into an anchored open', () => {

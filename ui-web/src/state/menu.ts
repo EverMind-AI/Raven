@@ -231,7 +231,8 @@ export function onScroll(event: Event): void {
   if (!menu || menu.dataset.open !== 'true') return
   const target = event.target
   if (target instanceof Node && menu.contains(target)) return
-  close()
+  const focused = document.activeElement
+  close(focused !== null && menu.contains(focused))
 }
 
 /* A picked row: the menu it was raised in comes down, then the action runs.

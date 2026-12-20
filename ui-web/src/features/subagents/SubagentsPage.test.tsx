@@ -344,7 +344,9 @@ describe('subagents island, the list', () => {
        this drops an ACP agent's own session too, and the reader is owed that
        before clicking rather than after. */
     expect(button.dataset.tip).toBe('gui.ws.instance_forget_note')
+    expect(button.hasAttribute('data-tip-wrap')).toBe(true)
     expect(button.getAttribute('aria-label')).toBe('gui.ws.instance_forget')
+    expect(button.getAttribute('aria-description')).toBe('gui.ws.instance_forget_note')
     await act(async () => {
       button.click()
     })

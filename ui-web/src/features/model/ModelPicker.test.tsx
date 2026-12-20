@@ -755,6 +755,9 @@ describe('the names', () => {
     const [tagged, bare] = rows('models')
     expect(tagged!.querySelectorAll('.model-tag')).toHaveLength(3)
     expect(tagged!.querySelector('.model-window')!.textContent).toBe('1M')
+    const tags = tagged!.querySelector('.model-tags')!
+    expect(tags.hasAttribute('data-tip-wrap')).toBe(true)
+    expect(tags.getAttribute('aria-description')).toBe(tags.getAttribute('data-tip'))
     expect(bare!.querySelector('.model-tags')).toBeNull()
   })
 

@@ -1333,7 +1333,10 @@ const NoteView = memo(function NoteView({ lane, seg }: { lane: Lane; seg: NoteDa
   ]
   return (
     <div className={'tnote in' + (seg.quiet ? '' : ' bad') + (open ? ' open' : '')}
-      data-tip={open ? undefined : tip} ref={ctxRef(items)}>
+      data-tip={open ? undefined : tip}
+      data-tip-wrap={open ? undefined : ''}
+      aria-description={open ? undefined : tip}
+      ref={ctxRef(items)}>
       <span className="tx">{brief ? `${seg.label} · ${brief}` : seg.label}</span>
       {more ? (
         <button className="transcript-note-more" aria-expanded={open} onClick={() => setOpen((was) => !was)}>
@@ -1527,7 +1530,7 @@ function DeliveredBody({ seg }: { seg: DeliveredData }): ReactElement {
               <div key={n.name} data-st={nodeTone(n.status)}>
                 <span>{n.name}</span>
                 <span>{n.status}</span>
-                <span data-tip={n.said}>{n.said}</span>
+                <span data-tip={n.said} data-tip-wrap="">{n.said}</span>
               </div>
             ))}
           </div>
@@ -1641,7 +1644,7 @@ const DeliveredView = memo(function DeliveredView({ lane, seg }: { lane: Lane; s
         </span>
         {/* The whole name, in the tooltip: a long task sentence must not push
             the word that says how it went out of sight. */}
-        <button className="nm" data-tip={title} onClick={seg.open}>{title}</button>
+        <button className="nm" data-tip={title} data-tip-wrap="" onClick={seg.open}>{title}</button>
         <div className="sdhd">
           <span className="st"><i className="dot" />{t(key)}</span>
           {tally && tally.cells.length ? (

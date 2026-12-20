@@ -235,7 +235,11 @@ describe('ModelStepBody', () => {
     expect(calls[0]![1]).toEqual({ slug: saved.slug, api_key: '111' })
     expect(document.querySelector('.settings-padd')).toBeNull()
     const row = (): Element => [...document.querySelectorAll('.settings-prow2')].find((r) => r.querySelector('.settings-pnote'))!
-    expect(row().querySelector('.settings-pnote')!.textContent).toContain('gui.settings.providers.probe_invalid_saved')
+    const note = row().querySelector('.settings-pnote')!
+    expect(note.textContent).toContain('gui.settings.providers.probe_invalid_saved')
+    expect(note.getAttribute('data-tip')).toBe('HTTP 403')
+    expect(note.hasAttribute('data-tip-wrap')).toBe(true)
+    expect(note.getAttribute('aria-description')).toBe('HTTP 403')
     expect(row().querySelector('.settings-chip')!.className).toContain('settings-warn')
     expect(row().querySelector('.settings-chip')!.textContent).toBe('gui.settings.providers.connected')
     expect(screen.getByText('gui.settings.providers.probe_recheck')).toBeTruthy()

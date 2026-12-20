@@ -144,6 +144,7 @@ export function InstanceMode({ row }: { row: InstanceRow }): JSX.Element | null 
     menuAt(at.left, at.bottom + 6, rows, { trigger, rect: at })
   }
 
+  const tip = auto ? t('gui.imode.auto_tip') : t('gui.imode.set_tip')
   return (
     <button
       className={'pane-imode' + (auto ? ' auto' : '')}
@@ -151,7 +152,9 @@ export function InstanceMode({ row }: { row: InstanceRow }): JSX.Element | null 
       onClick={open}
       aria-haspopup="true"
       aria-label={`${t('gui.imode.title')}: ${label}`}
-      data-tip={auto ? t('gui.imode.auto_tip') : t('gui.imode.set_tip')}
+      data-tip={tip}
+      data-tip-wrap=""
+      aria-description={tip}
     >
       {label}
     </button>

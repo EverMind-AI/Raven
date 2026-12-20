@@ -545,6 +545,8 @@ describe('the Mira family card', () => {
     expect(line.classList.contains('extAgents-pickone-bad')).toBe(true)
     expect(line.textContent).toBe('gui.agent.st_connect_bad · gui.agent.why_model')
     expect(line.dataset.tip).toBe('model not served')
+    expect(line.hasAttribute('data-tip-wrap')).toBe(true)
+    expect(line.getAttribute('aria-description')).toBe('model not served')
     /* Still a member of the card: nothing was written. */
     expect(rowsOf().map((r) => r.querySelector('.extAgents-t')!.textContent)).not.toContain('codex-Mira')
     expect(pickNamed('codex-Mira').querySelector<HTMLButtonElement>('.extAgents-pickgo')!.disabled).toBe(false)

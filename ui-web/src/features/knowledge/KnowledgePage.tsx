@@ -454,7 +454,12 @@ function Sheet({ base, busy, error }: { base: KbBase | null; busy: boolean; erro
           <textarea value={description} onChange={(e) => setDescription(e.currentTarget.value)} rows={3} />
         </label>
         {!base && (
-          <label className="knowledge-noembed" data-tip={t('gui.knowledge.no_embedding_help')}>
+          <label
+            className="knowledge-noembed"
+            data-tip={t('gui.knowledge.no_embedding_help')}
+            data-tip-wrap=""
+            aria-description={t('gui.knowledge.no_embedding_help')}
+          >
             <input
               type="checkbox"
               checked={!indexing}
@@ -663,7 +668,12 @@ function Status({ doc }: { doc: KbDoc }): JSX.Element {
      inside one is a class name that only sometimes exists. */
   const marks = why ? `knowledge-status knowledge-${doc.status} knowledge-why` : `knowledge-status knowledge-${doc.status}`
   return (
-    <span className={marks} data-tip={why || undefined}>
+    <span
+      className={marks}
+      data-tip={why || undefined}
+      data-tip-wrap={why ? '' : undefined}
+      aria-description={why || undefined}
+    >
       {t(`gui.knowledge.status_${doc.status}`)}
     </span>
   )
@@ -1006,7 +1016,7 @@ function ChunkRow({ chunk, doc, full, picked, aimed }: {
         {/* Every control on this line stops the click: the row itself takes
             the preview to this piece, and ticking one is not asking to be
             taken anywhere. */}
-        <TipWrap tip={addressable ? undefined : t('gui.knowledge.chunk_noid')}>
+        <TipWrap tip={addressable ? undefined : t('gui.knowledge.chunk_noid')} wrap={!addressable}>
           <input
             type="checkbox"
             checked={picked}

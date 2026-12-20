@@ -38,6 +38,7 @@ export function Switch({ on, onChange, label, disabled, stop, hint }: {
       aria-checked={on}
       aria-label={hint ? `${label}: ${hint}` : label}
       data-tip={disabled ? undefined : hint}
+      data-tip-wrap={!disabled && hint ? '' : undefined}
       disabled={disabled}
       onClick={(e) => {
         if (stop) e.stopPropagation()
@@ -47,7 +48,7 @@ export function Switch({ on, onChange, label, disabled, stop, hint }: {
   )
   /* A disabled control is passed over by the pointer, so a hint on it lives
      on the enabled TipWrap around it; the button keeps its own name and role. */
-  return disabled && hint ? <TipWrap tip={hint}>{control}</TipWrap> : control
+  return disabled && hint ? <TipWrap tip={hint} wrap>{control}</TipWrap> : control
 }
 
 export function FixedSwitch({ on, label }: { on: boolean; label: string }): JSX.Element {

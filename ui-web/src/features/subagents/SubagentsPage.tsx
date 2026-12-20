@@ -185,7 +185,9 @@ export function InstanceRowView({ it, onOpen = store.openInstanceRow, compact = 
       <button
         className="inst-retire"
         data-tip={t('gui.ws.instance_forget_note')}
+        data-tip-wrap=""
         aria-label={t('gui.ws.instance_forget')}
+        aria-description={t('gui.ws.instance_forget_note')}
         onClick={(e) => { e.stopPropagation(); store.forgetInstance(it) }}
       >
         <IcoRetire />
@@ -217,8 +219,13 @@ export function InstanceRowView({ it, onOpen = store.openInstanceRow, compact = 
           <Tags it={it} />
         </div>
       </div>
-      <button className="mini ghost" data-tip={t('gui.ws.instance_forget_note')}
-        onClick={(e) => { e.stopPropagation(); store.forgetInstance(it) }}>
+      <button
+        className="mini ghost"
+        data-tip={t('gui.ws.instance_forget_note')}
+        data-tip-wrap=""
+        aria-description={t('gui.ws.instance_forget_note')}
+        onClick={(e) => { e.stopPropagation(); store.forgetInstance(it) }}
+      >
         {t('gui.ws.instance_forget')}
       </button>
       <span className="chev">›</span>
@@ -322,7 +329,7 @@ export function AgentList({ s, onOpen, compact = false }: {
                   not by the reader: pressing this starts the conversation and
                   puts the instance in it. */}
               {store.addressable(registered) && canStart && (
-                <TipWrap tip={t('gui.ws.instance_new_hint', { name })}>
+                <TipWrap tip={t('gui.ws.instance_new_hint', { name })} wrap>
                   <button
                     className="agent-new"
                     aria-label={t('gui.ws.instance_new_hint', { name })}
@@ -549,7 +556,7 @@ function InstanceComposer(
         {/* First, so the `atts + field` adjacency below is untouched and the
             hint sits where the card opens rather than between the staged
             files and the box they will be sent with. */}
-        <div className="subagents-handoff" data-tip={note}>{note}</div>
+        <div className="subagents-handoff" data-tip={note} data-tip-wrap="">{note}</div>
         {chat.queue.length ? (
           <div className="instance-queue" aria-label={t('gui.queue.title', undefined, 'Queued messages')}>
             {chat.queue.map((item, index) => (

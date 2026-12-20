@@ -189,6 +189,7 @@ export function InstanceModel({ row }: { row: InstanceRow }): JSX.Element | null
     menuAt(at.left, at.bottom + 6, rows, { trigger, rect: at })
   }
 
+  const tip = own ? t('gui.imodel.agent_tip') : t('gui.imodel.set_tip')
   return (
     <button
       className={'pane-imodel' + (own ? ' auto' : '')}
@@ -196,7 +197,9 @@ export function InstanceModel({ row }: { row: InstanceRow }): JSX.Element | null
       onClick={open}
       aria-haspopup="true"
       aria-label={`${t('gui.imodel.title')}: ${label}`}
-      data-tip={own ? t('gui.imodel.agent_tip') : t('gui.imodel.set_tip')}
+      data-tip={tip}
+      data-tip-wrap=""
+      aria-description={tip}
     >
       {label}
     </button>

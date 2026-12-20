@@ -8,11 +8,16 @@
  */
 import type { JSX, ReactNode } from 'react'
 
-export function TipWrap({ tip, children }: { tip?: string; children: ReactNode }): JSX.Element {
+export function TipWrap({ tip, wrap = false, children }: {
+  tip?: string
+  wrap?: boolean
+  children: ReactNode
+}): JSX.Element {
   return (
     <span
       className="tip-wrap"
       data-tip={tip}
+      data-tip-wrap={wrap ? '' : undefined}
       /* A press that lands on this box came through a disabled child. It stops
          here, as it did on the disabled control, rather than reaching a
          clickable row behind the wrapper. */

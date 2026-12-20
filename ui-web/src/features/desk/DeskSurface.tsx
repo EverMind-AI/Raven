@@ -283,7 +283,7 @@ export function DeskSurface(): JSX.Element | null {
 
   const grab = (id: string, event: PointerEvent): void => {
     if (event.button !== 0 || dragRef.current) return
-    if ((event.target as HTMLElement).closest('button')) return
+    if ((event.target as HTMLElement).closest('button, .tip-wrap')) return
     const held = desk.get()
     if (held.solo || held.panes.length < 2) return
     if (!twoShowing(paneEls.current.values())) return

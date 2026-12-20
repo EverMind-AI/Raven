@@ -804,6 +804,7 @@ describe('connections island', () => {
     const body = main().querySelector('#connDlgBody')!
     expect(body.querySelector('.sufield label')!.textContent).toBe('Bot token')
     expect(body.querySelector('.sufield label')!.getAttribute('data-tip')).toBe('bot_token')
+    expect(body.querySelector('.sufield label')!.hasAttribute('data-tip-wrap')).toBe(false)
     expect(body.querySelector('.hint')).toBeNull()
   })
 
@@ -1048,6 +1049,8 @@ describe('connections island', () => {
     const label = main().querySelector('#connDlgBody .suadv .sufield label')!
     expect(label.textContent).toBe('workspace')
     expect(label.getAttribute('data-tip')).toBe(prose)
+    expect(label.hasAttribute('data-tip-wrap')).toBe(true)
+    expect(label.getAttribute('aria-description')).toBe(prose)
   })
 
   /* Backing out of a scan is the same errand as leaving the list: the entrance

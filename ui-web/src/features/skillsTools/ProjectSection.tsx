@@ -97,6 +97,8 @@ function FolderBrowser({ at, loading, err, asked }: {
                 type="button"
                 className={entry.ok ? 'skillsTools-proj-brow' : 'skillsTools-proj-brow skillsTools-proj-brow-off'}
                 data-tip={entry.ok ? entry.path : t('gui.skillsTools.skills.dir_blocked')}
+                data-tip-wrap={entry.ok ? undefined : ''}
+                aria-description={entry.ok ? undefined : t('gui.skillsTools.skills.dir_blocked')}
                 onClick={() => void store.browseProjectDir(entry.path)}
               >
                 <Icon icon={Folder01Icon} size={14} />
@@ -113,7 +115,7 @@ function FolderBrowser({ at, loading, err, asked }: {
         <button type="button" className="skillsTools-btn skillsTools-btn-ghost" onClick={() => store.pickerBack()}>
           {t('gui.skillsTools.skills.dir_back')}
         </button>
-        <TipWrap tip={at.ok ? at.path : t('gui.skillsTools.skills.dir_blocked')}>
+        <TipWrap tip={at.ok ? at.path : t('gui.skillsTools.skills.dir_blocked')} wrap={!at.ok}>
           <button
             type="button"
             className="skillsTools-btn skillsTools-btn-primary"
@@ -142,6 +144,8 @@ function DrivesList({ roots, err }: {
                 type="button"
                 className={root.ok ? 'skillsTools-proj-brow' : 'skillsTools-proj-brow skillsTools-proj-brow-off'}
                 data-tip={root.ok ? root.path : t('gui.skillsTools.skills.dir_blocked')}
+                data-tip-wrap={root.ok ? undefined : ''}
+                aria-description={root.ok ? undefined : t('gui.skillsTools.skills.dir_blocked')}
                 onClick={() => void store.browseProjectDir(root.path)}
               >
                 <Icon icon={HardDriveIcon} size={14} />

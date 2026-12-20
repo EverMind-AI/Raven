@@ -325,6 +325,8 @@ describe('model roles', () => {
     for (const el of shown) {
       expect(el.tagName).not.toBe('BUTTON')
       expect(el.querySelector('button')).toBe(null)
+      expect(el.hasAttribute('data-tip-wrap')).toBe(true)
+      expect(el.getAttribute('aria-description')).toBe('gui.settings.roles.locked_foreign')
     }
     expect(shown.map((el) => el.textContent).join(' ')).toContain('openai/gpt-4o')
   })
@@ -416,7 +418,10 @@ describe('model roles', () => {
     await mount('model')
     const row = screen.getByText('gui.settings.roles.embedding').closest('.settings-row')!
     expect(row.textContent).toContain('gui.settings.roles.everos_missing')
-    expect(row.querySelector('[data-tip="install everos-memory"]')).not.toBeNull()
+    const note = row.querySelector('[data-tip="install everos-memory"]')!
+    expect(note).not.toBeNull()
+    expect(note.hasAttribute('data-tip-wrap')).toBe(true)
+    expect(note.getAttribute('aria-description')).toBe('install everos-memory')
     expect(screen.queryAllByText('gui.settings.roles.no_vendor_for_role')).toHaveLength(0)
   })
 

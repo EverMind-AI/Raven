@@ -186,6 +186,8 @@ function DeliverableRow({ row, here }: { row: DeliveryRow; here: boolean }): JSX
       <button
         className={'desk-row desk-dlv-row' + (row.missing ? ' gone' : '')}
         data-tip={row.description || row.path}
+        data-tip-wrap=""
+        aria-description={row.description || row.path}
         /* Through the workspace's own opener, not straight at the desk: that is
            the door the transcript's delivery card uses, and it is what keeps a
            source that cannot read files (the demo shell) answering with its own

@@ -147,7 +147,7 @@ exports[`the names > keeps its rendered shape 1`] = `
         span.ct
       button.row[data-tip=claude-opus-5]
         span.nm
-        span.model-tags[data-tip=gui.model.reads {"list":"gui.model.modality.text, gui.model.modality.image"} · gui.model.writes {"list":"gui.model.modality.text"}]
+        span.model-tags[data-tip=gui.model.reads {"list":"gui.model.modality.text, gui.model.modality.image"} · gui.model.writes {"list":"gui.model.modality.text"}][data-tip-wrap=]
           svg.model-tag
             title
             use
