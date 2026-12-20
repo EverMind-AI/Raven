@@ -543,7 +543,7 @@ All notable changes to Raven are documented here.
 
 ### Fixed
 
-- A CLI sub-agent's reply that contains U+2028, U+2029 or U+0085 is read again.
+- A CLI sub-agent's reply that contains U+2028, U+2029 or U+0085 is read correctly.
   The `claude_stream_json`, `codex_jsonl` and `opencode_json` transcripts were
   split on those characters, so the event holding the reply did not parse, and a
   Claude run that reported an error with exit code 0 was taken as a success.

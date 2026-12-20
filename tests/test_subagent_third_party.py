@@ -843,9 +843,12 @@ def test_cli_transcripts_keep_a_unicode_line_separator_inside_a_reply(separator:
         parse_claude_stream_json,
         parse_codex_jsonl,
         parse_opencode_json,
+        transcript_lines,
     )
 
     said = f"first{separator}second"
+
+    assert transcript_lines("a\r\nb\rc\nd") == ["a", "b", "c", "d"]
 
     def line(event: dict) -> str:
         return json.dumps(event, ensure_ascii=False) + "\n"
