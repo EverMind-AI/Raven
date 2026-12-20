@@ -1815,11 +1815,14 @@ class TurnPathMixin:
         # What a call actually carried for each of this turn's tool rows, by
         # the record's stamp: the preview the row was sent as, or the stand-in
         # a window pass left in its place. A preview in the cache is not proof
-        # a call sent it: proactive shrink protects paired fresh exchanges, but
-        # a fresh tool row that pairs with no call -- unpaired or malformed ids
-        # -- is its own exchange, so the oldest of several can still be elided
-        # before its first projection; filing that preview would store bytes no
-        # model read, and name a managed file no call used.
+        # a call sent it: proactive shrink protects paired fresh exchanges and
+        # folds a fresh row with a missing or blank call id into the preceding
+        # assistant ``tool_calls`` batch by position; any other fresh row that
+        # pairs with no call -- a usable id matching no declared call, or a row
+        # with no batch before it -- is its own exchange, so the oldest of
+        # several can still be elided before its first projection; filing that
+        # preview would store bytes no model read, and name a managed file no
+        # call used.
         sent_tool_rows: dict[str, str] = {}
         elided_tool_rows: dict[str, str] = {}
         # None of the three is evicted; a turn with no iteration cap grows them
