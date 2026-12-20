@@ -26,7 +26,7 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 
 import { t } from '../../i18n/t'
-import { show as menuAt } from '../../state/menu'
+import { MENU_GAP, show as menuAt } from '../../state/menu'
 import { show as toast } from '../../state/toast'
 import { defaultProviders as hostProviders, loadDefaultProviders } from '../model/source'
 import { offered, withCurrent } from '../model/types'
@@ -186,7 +186,7 @@ export function InstanceModel({ row }: { row: InstanceRow }): JSX.Element | null
         fn: () => { void pick(m.value) },
       })
     })
-    menuAt(at.left, at.bottom + 6, rows, { trigger, rect: at })
+    menuAt(at.left, at.bottom + MENU_GAP, rows, { trigger, rect: at })
   }
 
   const tip = own ? t('gui.imodel.agent_tip') : t('gui.imodel.set_tip')

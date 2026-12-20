@@ -14,7 +14,7 @@
  */
 import { ProviderIcon } from '../../../components/ProviderMark'
 import { t } from '../../../i18n/t'
-import { show as menuAt } from '../../../state/menu'
+import { MENU_GAP, show as menuAt } from '../../../state/menu'
 import { Empty, GLYPH } from '../Fields'
 import * as store from '../store'
 import { groupOf } from './Providers'
@@ -75,7 +75,7 @@ export function ProviderSide(): JSX.Element {
           onClick={(e) => {
             const trigger = e.currentTarget
             const b = trigger.getBoundingClientRect()
-            menuAt(b.left, b.bottom + 6, FILTERS.map(([id, key]) => ({
+            menuAt(b.left, b.bottom + MENU_GAP, FILTERS.map(([id, key]) => ({
               label: t(key),
               on: s.provFilt === id,
               fn: () => store.set({ provFilt: id }),

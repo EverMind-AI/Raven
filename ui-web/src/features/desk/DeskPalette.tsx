@@ -109,9 +109,15 @@ function DiffRow({ entry, onClick }: { entry: desk.DeskDiffEntry; onClick: () =>
      has always been plain. */
   const name = entry.bold ? <b>{entry.name}</b> : entry.name
   return (
-    <button className="desk-row desk-diff-row" onClick={onClick}>
+    <button
+      className="desk-row desk-diff-row"
+      data-tip={path}
+      data-tip-wrap=""
+      aria-description={path}
+      onClick={onClick}
+    >
       <i className={`chgc ${entry.kind}`}>{diffGlyph(entry.kind)}</i>
-      <span className="desk-name" data-tip={path}>{entry.dir}{name}</span>
+      <span className="desk-name">{entry.dir}{name}</span>
       <span className="chgs">
         {entry.add ? <i className="a">+{entry.add}</i> : null}
         {entry.del ? <i className="d">−{entry.del}</i> : null}

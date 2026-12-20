@@ -82,7 +82,7 @@ const TABS: ReadonlyArray<{ id: Tab; key: string }> = [
    behind it. */
 function raise(base: KbBase, trigger: HTMLElement, confirming = false): void {
   const at = trigger.getBoundingClientRect()
-  menu.show(at.left, at.bottom + 4, [
+  menu.show(at.left, at.bottom + menu.MENU_GAP, [
     { label: t(base.pinned ? 'gui.knowledge.unpin' : 'gui.knowledge.pin'), fn: () => store.togglePin(base) },
     { label: t('gui.knowledge.settings'), fn: () => store.openSettings(base) },
     {
@@ -103,7 +103,7 @@ function Card({ base }: { base: KbBase }): JSX.Element {
     >
       <div className="knowledge-head">
         <BookGlyph />
-        <h3 data-tip={base.name}>{base.name}</h3>
+        <h3 data-tip={base.name} aria-description={base.name}>{base.name}</h3>
         <button
           className={`knowledge-star${base.starred ? ' knowledge-on' : ''}`}
           aria-pressed={base.starred}
@@ -503,7 +503,7 @@ function Path({ base, bases }: { base: KbBase; bases: KbBase[] }): JSX.Element {
     const at = trigger.getBoundingClientRect()
     menu.show(
       at.left,
-      at.bottom + 4,
+      at.bottom + menu.MENU_GAP,
       bases.map((row) => ({
         label: row.name,
         on: row.id === base.id,
@@ -621,7 +621,7 @@ function FileGlyph({ doc }: { doc: KbDoc }): JSX.Element {
    is worse than one that is not there. */
 function raiseDoc(doc: KbDoc, trigger: HTMLElement, confirming = false): void {
   const at = trigger.getBoundingClientRect()
-  menu.show(at.left, at.bottom + 4, [
+  menu.show(at.left, at.bottom + menu.MENU_GAP, [
     { label: t('gui.knowledge.download'), fn: () => window.open(store.fileUrl(doc.id), '_blank', 'noopener') },
     { label: t('gui.knowledge.rebuild'), fn: () => void store.reindex(doc) },
     { label: t('gui.knowledge.move'), fn: () => store.openMove(doc) },
@@ -685,7 +685,7 @@ function DocCard({ doc }: { doc: KbDoc }): JSX.Element {
     <article className="knowledge-doccard" onClick={() => store.openDoc(doc)}>
       <div className="knowledge-head">
         <FileGlyph doc={doc} />
-        <h3 data-tip={doc.source}>{doc.source}</h3>
+        <h3 data-tip={doc.source} aria-description={doc.source}>{doc.source}</h3>
         <DocDots doc={doc} />
       </div>
       <footer className="knowledge-foot">
@@ -701,7 +701,7 @@ function DocRow({ doc }: { doc: KbDoc }): JSX.Element {
   return (
     <li className="knowledge-doc" onClick={() => store.openDoc(doc)}>
       <FileGlyph doc={doc} />
-      <span className="knowledge-docname" data-tip={doc.source}>
+      <span className="knowledge-docname" data-tip={doc.source} aria-description={doc.source}>
         {doc.source}
       </span>
       <span className="knowledge-docmeta">{sizeOf(doc.size)}</span>
@@ -768,7 +768,7 @@ async function send(files: File[]): Promise<void> {
 
 function raiseAdd(trigger: HTMLElement): void {
   const at = trigger.getBoundingClientRect()
-  menu.show(at.left, at.bottom + 4, [
+  menu.show(at.left, at.bottom + menu.MENU_GAP, [
     { label: t('gui.knowledge.add_file'), fn: () => pick(false, (files) => void send(files)) },
     { label: t('gui.knowledge.add_folder'), fn: () => pick(true, (files) => void send(files)) },
     { label: t('gui.knowledge.add_url'), fn: () => store.openSheet({ kind: 'url' }) },
@@ -1143,7 +1143,7 @@ function Crop({ src, alt }: { src: string; alt: string }): JSX.Element {
    two-press shape the document and base menus use. */
 function raiseChunk(chunk: KbChunk, trigger: HTMLElement, confirming = false): void {
   const at = trigger.getBoundingClientRect()
-  menu.show(at.left, at.bottom + 4, [
+  menu.show(at.left, at.bottom + menu.MENU_GAP, [
     { label: t('gui.knowledge.chunk_edit'), fn: () => store.edit(chunk.chunk_id) },
     {
       label: t(chunk.enabled ? 'gui.knowledge.chunk_disable' : 'gui.knowledge.chunk_enable'),
@@ -1245,7 +1245,7 @@ function ChunkBar({ s }: { s: KnowledgeState }): JSX.Element {
       on: s.chunkFilter === id,
       fn: () => store.setChunkFilter(id),
     })
-    menu.show(at.left, at.bottom + 4, [
+    menu.show(at.left, at.bottom + menu.MENU_GAP, [
       rowFor('all', 'gui.knowledge.chunk_any'),
       rowFor('on', 'gui.knowledge.chunk_on'),
       rowFor('off', 'gui.knowledge.chunk_off_only'),
@@ -1466,7 +1466,7 @@ function DocView({ doc, s }: { doc: KbDoc; s: KnowledgeState }): JSX.Element {
           <span className="knowledge-sep" aria-hidden="true">
             /
           </span>
-          <span className="knowledge-here" data-tip={doc.source}>
+          <span className="knowledge-here" data-tip={doc.source} aria-description={doc.source}>
             {doc.source}
           </span>
         </nav>

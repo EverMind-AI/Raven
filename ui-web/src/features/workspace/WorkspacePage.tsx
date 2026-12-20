@@ -7,7 +7,7 @@ import { t } from '../../i18n/t'
 import { toUnified } from '../../lib/hunks'
 import { current as currentSession } from '../../lib/session'
 import * as lang from '../../state/lang'
-import { show as menuAt } from '../../state/menu'
+import { MENU_GAP, show as menuAt } from '../../state/menu'
 import { show as toast } from '../../state/toast'
 import * as deliveries from './deliveries'
 import { MarkdownDocument } from './MarkdownDocument'
@@ -160,7 +160,7 @@ function ChgRow({ c }: { c: WsChange }): JSX.Element {
             e.stopPropagation()
             const trigger = e.currentTarget
             const r = trigger.getBoundingClientRect()
-            menuAt(r.left, r.bottom + 6, chgItems(c), { trigger, rect: r })
+            menuAt(r.left, r.bottom + MENU_GAP, chgItems(c), { trigger, rect: r })
           }}
         >
           {'⋯'}
@@ -271,7 +271,7 @@ function PatchDiff({ c }: { c: WsChange }): JSX.Element {
         </PaneHead>
       ) : (
         <div className="fbar">
-          <span className="nm" data-tip={path}>
+          <span className="nm" data-tip={path} aria-description={path}>
             {c.dir ? <i>{c.dir}</i> : null}
             <b>{c.name}</b>
           </span>
@@ -338,7 +338,7 @@ function BinNote({ f, title, detail }: { f: WsFile; title?: string; detail?: str
       label: t('gui.ws.open_with_default'),
       fn: () => { setAppFor(f.path, null); hand(null) },
     })
-    menuAt(r.left, r.bottom + 6, items, { trigger, rect: r })
+    menuAt(r.left, r.bottom + MENU_GAP, items, { trigger, rect: r })
   }
   return (
     <div className="workspace-bin">
@@ -601,7 +601,7 @@ function Fbar({ f, ...head }: { f: WsFile | null } & FileHeadProps): JSX.Element
     <div className="fbar">
       {f ? (
         <>
-          <span className="nm" data-tip={f.path} ref={copyMenu(f)}>
+          <span className="nm" data-tip={f.path} aria-description={f.path} ref={copyMenu(f)}>
             {dir ? <i>{dir}</i> : null}
             <b>{name}</b>
           </span>

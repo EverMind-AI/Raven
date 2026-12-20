@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { mountPageRoot } from '../test/pageRoot'
-import { close, onPointerDown, onResize, onScroll, show, showAnchored } from './menu'
+import { close, MENU_GAP, onPointerDown, onResize, onScroll, show, showAnchored } from './menu'
 
 /* The rows render from src/App.tsx into whichever host the menu was raised in,
    so the page's own root has to be standing for any of them to appear. It is
@@ -288,13 +288,28 @@ describe('the menu writer', () => {
     Object.defineProperties(menu, { offsetWidth: { value: 80 }, offsetHeight: { value: 50 } })
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 400 })
     Object.defineProperty(window, 'innerHeight', { configurable: true, value: 300 })
-    show(rect.left, rect.bottom + 6, [{ label: 'Pick', fn: () => {} }], { trigger, rect })
+    show(rect.left, rect.bottom + MENU_GAP, [{ label: 'Pick', fn: () => {} }], { trigger, rect })
     expect(menu.style.left).toBe('100px')
     expect(menu.style.top).toBe('228px')
     rect = new DOMRect(150, 100, 30, 20)
     onResize()
     expect(menu.style.left).toBe('150px')
     expect(menu.style.top).toBe('128px')
+  })
+
+  it('grows an anchored menu from the trigger point when the room clamps it', () => {
+    document.body.innerHTML = '<div id="menu"></div><button id="trigger">More</button>'
+    const menu = document.getElementById('menu')!
+    const trigger = document.getElementById('trigger') as HTMLElement
+    trigger.getBoundingClientRect = () => new DOMRect(100, 150, 30, 20)
+    Object.defineProperties(menu, { offsetWidth: { value: 80 }, offsetHeight: { value: 200 } })
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 400 })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 300 })
+    const at = trigger.getBoundingClientRect()
+    show(at.left, at.bottom + MENU_GAP, [{ label: 'Pick', fn: () => {} }], { trigger, rect: at })
+    expect(menu.style.left).toBe('100px')
+    expect(menu.style.top).toBe('84px')
+    expect(menu.style.getPropertyValue('--menu-origin')).toBe('0px 94px')
   })
 
   it('anchors a menu raised inside an open veil to the window, not the chat behind it', () => {
@@ -313,7 +328,7 @@ describe('the menu writer', () => {
     Object.defineProperties(menu, { offsetWidth: { value: 120 }, offsetHeight: { value: 300 } })
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1000 })
     Object.defineProperty(window, 'innerHeight', { configurable: true, value: 800 })
-    show(rect.left, rect.bottom + 6, [{ label: 'All', fn: () => {} }], { trigger, rect })
+    show(rect.left, rect.bottom + MENU_GAP, [{ label: 'All', fn: () => {} }], { trigger, rect })
     expect(menu.style.top).toBe('440px')
   })
 })

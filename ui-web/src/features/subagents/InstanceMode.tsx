@@ -30,7 +30,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { t } from '../../i18n/t'
-import { show as menuAt } from '../../state/menu'
+import { MENU_GAP, show as menuAt } from '../../state/menu'
 import { watch as watchTier } from '../../state/tier'
 import { show as toast } from '../../state/toast'
 import * as store from './store'
@@ -141,7 +141,7 @@ export function InstanceMode({ row }: { row: InstanceRow }): JSX.Element | null 
         fn: () => { void pick(m.id) },
       })
     })
-    menuAt(at.left, at.bottom + 6, rows, { trigger, rect: at })
+    menuAt(at.left, at.bottom + MENU_GAP, rows, { trigger, rect: at })
   }
 
   const tip = auto ? t('gui.imode.auto_tip') : t('gui.imode.set_tip')

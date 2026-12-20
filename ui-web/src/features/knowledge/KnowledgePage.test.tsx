@@ -491,6 +491,38 @@ describe('the knowledge page', () => {
     expect(chip.classList.contains('knowledge-why')).toBe(false)
   })
 
+  it('keeps full names as descriptions on the base card and document labels', async () => {
+    docs = [doc({ id: 'd1', source: 'handbook.pdf' })]
+    await mount([base({ id: 'a', name: 'engineering-handbook' })])
+
+    const card = document.querySelector('.knowledge-card h3') as HTMLElement
+    expect(card.getAttribute('data-tip')).toBe('engineering-handbook')
+    expect(card.getAttribute('aria-description')).toBe('engineering-handbook')
+
+    await open()
+    const row = document.querySelector('.knowledge-doc .knowledge-docname') as HTMLElement
+    expect(row.getAttribute('data-tip')).toBe('handbook.pdf')
+    expect(row.getAttribute('aria-description')).toBe('handbook.pdf')
+
+    await act(async () => {
+      ;(document.querySelector('.knowledge-views button[aria-label="Card view"]') as HTMLButtonElement).click()
+    })
+    const head = document.querySelector('.knowledge-doccard h3') as HTMLElement
+    expect(head.getAttribute('data-tip')).toBe('handbook.pdf')
+    expect(head.getAttribute('aria-description')).toBe('handbook.pdf')
+  })
+
+  it('keeps the open document source as a description on its path', async () => {
+    docs = [doc({ id: 'd1', source: 'handbook.pdf' })]
+    await mount([base({ id: 'a' })])
+    await open()
+    await openDoc()
+
+    const here = document.querySelector('.knowledge-here') as HTMLElement
+    expect(here.getAttribute('data-tip')).toBe('handbook.pdf')
+    expect(here.getAttribute('aria-description')).toBe('handbook.pdf')
+  })
+
   it('swaps rows for cards, and back', async () => {
     docs = [{ id: 'd1', source: 'handbook.pdf', status: 'ready', chunk_count: 12, size: 2048, media_type: 'application/pdf', updated_at: '2026-09-24T14:55:00Z', folder_id: '', error: '', warning: '' }]
     await mount([base({ id: 'a' })])

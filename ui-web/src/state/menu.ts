@@ -67,8 +67,9 @@ function roomAnchor(anchor?: MenuAnchor): Element | Box | null {
 }
 
 /* The menu's resting gap from the row it hangs off, and from the room's edge.
-   The edge itself is the room's (state/room). */
-const GAP = 8
+   The edge itself is the room's (state/room). Callers that name the point a
+   trigger-anchored menu grows from pass the same gap. */
+export const MENU_GAP = 8
 
 const host = (): HTMLElement | null => document.getElementById('menu')
 
@@ -121,8 +122,8 @@ function settle(
     : isTriggerAnchor(anchor) ? anchorBox(anchor)
       : anchor instanceof Element ? null : anchor
   if (box) {
-    const below = box.bottom + GAP
-    const above = box.top - GAP - height
+    const below = box.bottom + MENU_GAP
+    const above = box.top - MENU_GAP - height
     const fitsBelow = below + height <= room.bottom
     const fitsAbove = above >= room.top
     top = fitsBelow ? below : fitsAbove ? above : below
@@ -208,8 +209,8 @@ function positionAnchored(menu: HTMLElement, trigger: HTMLElement, alignTo: HTML
   const height = menu.offsetHeight
   const stop = alignTo.getBoundingClientRect().right
   const { top, bottom } = anchor
-  const below = bottom + GAP
-  const above = top - GAP - height
+  const below = bottom + MENU_GAP
+  const above = top - MENU_GAP - height
   const fitsBelow = below + height <= room.bottom
   const fitsAbove = above >= room.top
   const chosen = fitsBelow ? below : fitsAbove ? above : below
@@ -231,8 +232,8 @@ export function onScroll(event: Event): void {
   if (!menu || menu.dataset.open !== 'true') return
   const target = event.target
   if (target instanceof Node && menu.contains(target)) return
-  const focused = document.activeElement
-  close(focused !== null && menu.contains(focused))
+  /* happy-dom, the test DOM, matches :focus and :has but not :focus-within. */
+  close(menu.matches(':has(:focus)'))
 }
 
 /* A picked row: the menu it was raised in comes down, then the action runs.
