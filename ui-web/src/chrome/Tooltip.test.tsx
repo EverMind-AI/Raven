@@ -530,4 +530,23 @@ describe('the hover pill', () => {
     expect(css).toContain('max-width: min(360px, var(--tip-room, calc(100vw - 32px)))')
     expect(css).toMatch(/\.tipp\[data-wrap="true"\]\s*\{[^}]*overflow-wrap:\s*anywhere/)
   })
+
+  it('caps a tall wrapped label to the room height and keeps it inside the window', () => {
+    setup()
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 120 })
+    const btn = control('A raw error that runs far past a short window', { top: 10, left: 100 })
+    btn.setAttribute('data-tip-wrap', '')
+    box(pill(), { top: 0, left: 0, height: 200, width: 140 })
+    point(btn)
+    expect(pill().dataset.wrap).toBe('true')
+    expect(pill().style.getPropertyValue('--tip-height')).toBe('88px')
+    expect(pill().style.top).toBe('16px')
+    expect(parseFloat(pill().style.top) + 88).toBeLessThanOrEqual(120 - 16)
+  })
+
+  it('caps every pill style to the room height and scrolls a wrapped label', () => {
+    const css = readFileSync('src/styles/page.css', 'utf8') as string
+    expect(css).toContain('max-height: var(--tip-height, calc(100vh - 32px))')
+    expect(css).toMatch(/\.tipp\[data-wrap="true"\]\s*\{[^}]*overflow-y:\s*auto/)
+  })
 })

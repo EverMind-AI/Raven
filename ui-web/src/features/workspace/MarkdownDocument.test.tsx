@@ -257,6 +257,41 @@ describe('a markdown document outline', () => {
       host.remove()
     }
   })
+
+  it('loops Tab inside the open outline menu and closes it when focus leaves', async () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const restore = setWidth(640)
+    try {
+      render(<MarkdownDocument text={TEXT} menuSlot={host} />)
+      const details = host.querySelector<HTMLDetailsElement>('.workspace-md-menu')!
+      const summary = host.querySelector<HTMLElement>('summary')!
+      act(() => { details.open = true })
+      const pop = document.querySelector<HTMLElement>('.workspace-md-pop')!
+      const anchors = [...pop.querySelectorAll<HTMLElement>('a')]
+      summary.focus()
+      fireEvent.keyDown(summary, { key: 'Tab' })
+      expect(document.activeElement).toBe(anchors[0])
+      fireEvent.keyDown(anchors[0]!, { key: 'Tab', shiftKey: true })
+      expect(document.activeElement).toBe(anchors[anchors.length - 1])
+      fireEvent.keyDown(anchors[anchors.length - 1]!, { key: 'Tab' })
+      expect(document.activeElement).toBe(anchors[0])
+
+      const outside = document.createElement('button')
+      document.body.appendChild(outside)
+      act(() => {
+        outside.focus()
+        anchors[0]!.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: outside }))
+      })
+      await act(async () => { await Promise.resolve() })
+      expect(details.open).toBe(false)
+      expect(document.querySelector('.workspace-md-pop')).toBeNull()
+      outside.remove()
+    } finally {
+      restore()
+      host.remove()
+    }
+  })
 })
 
 /* happy-dom has no layout, so the rules that make the fold-away button and its

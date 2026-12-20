@@ -140,13 +140,25 @@ export function MarkdownDocument({ text, menuSlot }: {
       if (target && popup.current?.contains(target)) return
       close()
     }
+    const onFocusOut = (event: FocusEvent): void => {
+      const next = event.relatedTarget as Node | null
+      if (next && (details.contains(next) || popup.current?.contains(next))) return
+      if (next) { close(); return }
+      queueMicrotask(() => {
+        const active = document.activeElement
+        if (active && (details.contains(active) || popup.current?.contains(active))) return
+        if (details.open) close()
+      })
+    }
     document.addEventListener('pointerdown', onPointer, true)
     document.addEventListener('keydown', onKey, true)
     document.addEventListener('scroll', onScroll, true)
+    document.addEventListener('focusout', onFocusOut, true)
     return () => {
       document.removeEventListener('pointerdown', onPointer, true)
       document.removeEventListener('keydown', onKey, true)
       document.removeEventListener('scroll', onScroll, true)
+      document.removeEventListener('focusout', onFocusOut, true)
     }
   }, [menuOpen, wide, menuSlot])
 
@@ -275,6 +287,11 @@ export function MarkdownDocument({ text, menuSlot }: {
               aria-controls={menuOpen ? menuId : undefined}
               onKeyDown={(event) => {
                 if (!compact.current?.open) return
+                if (event.key === 'Tab' && event.shiftKey) {
+                  compact.current.open = false
+                  setMenuOpen(false)
+                  return
+                }
                 if (event.key !== 'ArrowDown' && !(event.key === 'Tab' && !event.shiftKey)) return
                 const first = popup.current?.querySelector<HTMLElement>('a')
                 if (!first) return
@@ -296,10 +313,23 @@ export function MarkdownDocument({ text, menuSlot }: {
             ref={popup}
             className="workspace-md-pop"
             onKeyDown={(event) => {
-              if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
               const anchors = [...(popup.current?.querySelectorAll<HTMLElement>('a') ?? [])]
               const at = anchors.indexOf(document.activeElement as HTMLElement)
               if (at < 0) return
+              if (event.key === 'Tab') {
+                const last = anchors.length - 1
+                if (event.shiftKey && at === 0) {
+                  event.preventDefault()
+                  anchors[last]?.focus()
+                  return
+                }
+                if (!event.shiftKey && at === last) {
+                  event.preventDefault()
+                  anchors[0]?.focus()
+                  return
+                }
+              }
+              if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
               event.preventDefault()
               const next = event.key === 'ArrowDown' ? Math.min(anchors.length - 1, at + 1) : Math.max(0, at - 1)
               anchors[next]?.focus()

@@ -1,10 +1,10 @@
 /* The workspace popover: the default, the recent folders and a door into the
  * folder browser, then the browser itself, off the chip.
  *
- * Names only. A row says the folder's last segment and carries the path on its
- * title, because a reader picking between "thesis" and "raven" is reading
- * names, and the one who needs the path hovers. No heading either: the chip
- * the popover hangs off already says what is being chosen.
+ * Names only. A row says the folder's last segment and carries the path in its
+ * tooltip and description, because a reader picking between "thesis" and
+ * "raven" is reading names, and the one who needs the path hovers. No heading
+ * either: the chip the popover hangs off already says what is being chosen.
  *
  * It stands where the "+" menu stands and for the same reason: a child of the
  * chip's anchor, hung off the chip's top edge by the stylesheet, and never

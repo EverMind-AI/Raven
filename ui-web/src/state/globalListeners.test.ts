@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 /* The order the page registers its page-level listeners in.
  *
- * Five of them are capture-phase and read an event before the element the
+ * Seven of them are capture-phase and read an event before the element the
  * reader touched ever sees it, and inside one phase the first handler
  * registered runs first -- so this sequence decides, for every pair of
  * listeners that answer the same event, which one answers it first. It used to
@@ -130,7 +130,7 @@ afterEach(() => {
 })
 
 describe('the page\'s page-level listeners', () => {
-  it('registers thirty, in one order, nothing twice', () => {
+  it('registers thirty-three, in one order, nothing twice', () => {
     const rows = record()
     expect(rows.map(([target, type, phase]) => [target, type, phase]))
       .toEqual(ORDER.map(([target, type, phase]) => [target, type, phase]))
@@ -154,7 +154,7 @@ describe('the page\'s page-level listeners', () => {
     expect(document.querySelector('.tipp')!.parentElement).toBe(document.body)
   })
 
-  /* Six, and where they are is the table's: a capture-phase listener runs
+  /* Seven, and where they are is the table's: a capture-phase listener runs
      before the element the reader clicked ever sees the event, so which of
      them the page installs and in what order is the contract. */
   it('puts the capture-phase listeners where the table has them', () => {
@@ -163,6 +163,6 @@ describe('the page\'s page-level listeners', () => {
         .map(([target, type, phase], at) => (phase === 'capture' ? `${at + 1} ${target} ${type}` : null))
         .filter((row) => row !== null)
     expect(shape(record())).toEqual(shape(ORDER))
-    expect(shape(ORDER)).toHaveLength(6)
+    expect(shape(ORDER)).toHaveLength(7)
   })
 })
