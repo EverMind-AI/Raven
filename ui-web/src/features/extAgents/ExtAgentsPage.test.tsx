@@ -610,6 +610,29 @@ describe('the Mira family card', () => {
     await act(async () => {})
 
     expect(calls).toEqual([['codex-Mira', false], ['codex-Mira', true]])
+    expect(row().querySelector<HTMLElement>('.extAgents-mrf')!.getAttribute('aria-description'))
+      .toBe('gui.agent.model_refresh')
+  })
+
+  it('describes a failed menu re-read on the preset row with its detail', async () => {
+    install(withChoices(members(), 'codex-Mira', CODEX_CHOICES), {
+      refreshMenus: async () => ({
+        ok: false,
+        detail: 'the Mira host is down',
+        models: CODEX_CHOICES,
+        effortChoices: [],
+      }),
+    })
+    await mount()
+    await click(family())
+    const row = (): HTMLElement => pickNamed('codex-Mira')
+
+    await click(row().querySelector<HTMLElement>('.extAgents-mrf')!)
+    await act(async () => {})
+
+    const refresh = row().querySelector<HTMLButtonElement>('.extAgents-mrf')!
+    expect(refresh.parentElement?.dataset.tip).toBe('the Mira host is down')
+    expect(refresh.getAttribute('aria-description')).toBe('the Mira host is down')
   })
 
   /* The same for a model picker the reader has open: a reload -- any write's
@@ -2450,8 +2473,6 @@ describe('the model pill', () => {
     expect(sheet()!.textContent).toContain(
       'gui.agent.model_refresh_failed ' + JSON.stringify({ detail: 'the Mira host is down' }),
     )
-    const refresh = sheet()!.querySelector<HTMLButtonElement>('.extAgents-mrf')!
-    expect(refresh.getAttribute('aria-description')).toBe('the Mira host is down')
     await click(pill())
     expect(picker()!.textContent).toContain('Anthropic')
   })
