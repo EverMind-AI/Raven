@@ -4,10 +4,11 @@
  * One element for the whole window, because a pill drawn inside the control's
  * own parent was clipped by every panel edge it reached and covered by the
  * composer's glass -- a single layer outranks all of that, and the placer
- * clamps it to the viewport instead of relying on overflow.
+ * keeps it inside the room the window leaves (state/room) instead of relying
+ * on overflow.
  *
  * Placement prefers above (below for `.tipdn`), flips when the preferred side
- * would leave the window, and clamps either way. It is measured, so the text
+ * would leave the room, and clamps inside it. It is measured, so the text
  * has to be on screen before the box is: the label is committed, then the pill
  * is raised, then it is measured and moved -- the order the writer had, and the
  * reason the commit below is synchronous.

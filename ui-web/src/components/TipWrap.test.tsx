@@ -36,6 +36,17 @@ describe('the tooltip wrapper', () => {
     )
     const holder = document.querySelector('button')!.parentElement as HTMLElement
     expect(holder.hasAttribute('data-tip')).toBe(false)
+    expect(holder.hasAttribute('data-tip-wrap')).toBe(false)
+  })
+
+  it('marks a sentence label so the shared pill can wrap it', () => {
+    render(
+      <TipWrap tip="Run the command in a terminal, then restart Raven." wrap>
+        <button type="button" disabled>Use</button>
+      </TipWrap>,
+    )
+    const holder = document.querySelector('.tip-wrap') as HTMLElement
+    expect(holder.hasAttribute('data-tip-wrap')).toBe(true)
   })
 
   it('lets a disabled control pass the pointer to its wrapper', () => {

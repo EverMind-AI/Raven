@@ -2998,7 +2998,8 @@ body:has(> .lightbox) .sbar:not([data-over="lightbox"]) { display: none; }
    stacking context and overflow clip, so pills lost to the composer glass,
    were sliced off by panel edges, and slid past the window at either end. The
    single layer beats every one of those: nothing on the page outranks it, and
-   the placer clamps it to the viewport. */
+   the placer keeps it inside the room the window leaves (state/room), flipping
+   at the edges and clamping inside it. */
 .tipp {
   position: fixed; z-index: var(--z-tip); background: var(--text); color: var(--ink);
   font: 400 11px/1.4 var(--sans); letter-spacing: 0; padding: 3px 7px; border-radius: 6px;
@@ -3019,7 +3020,7 @@ body:has(> .lightbox) .sbar:not([data-over="lightbox"]) { display: none; }
 .tipp[data-on="true"] { opacity: 1; transform: none; }
 /* A sentence rather than a name: wrapped at a reading width, set a little
    looser, instead of one line across the window (state/tooltip.ts). */
-.tipp[data-wrap="true"] { white-space: normal; max-width: min(240px, var(--tip-room, 240px)); line-height: 1.5; padding: 5px 8px; text-align: left; }
+.tipp[data-wrap="true"] { white-space: normal; overflow-wrap: anywhere; max-width: min(240px, var(--tip-room, 240px)); line-height: 1.5; padding: 5px 8px; text-align: left; }
 /* Raised by focus rather than by the pointer: a reader who cannot hover has no
    second way to read an address the pill cuts, and a url has no space to break
    at, so this pill wraps and carries the whole label. A control that already

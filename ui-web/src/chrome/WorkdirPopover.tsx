@@ -156,6 +156,8 @@ function Browser({ at, loading, err, asked }: { at: DirListing; loading: boolean
             role="listitem"
             className={e.ok ? 'prow' : 'prow chrome-wd-off'}
             data-tip={e.ok ? e.path : t('gui.wd.blocked')}
+            data-tip-wrap={e.ok ? undefined : ''}
+            aria-description={e.ok ? undefined : t('gui.wd.blocked')}
             onClick={() => void wd.browse(e.path)}
           >
             <Glyph d={FOLDER} className="pico" />
@@ -168,7 +170,7 @@ function Browser({ at, loading, err, asked }: { at: DirListing; loading: boolean
       </div>
       <div className="chrome-wd-foot">
         <button className="chrome-wd-btn" onClick={() => wd.back()}>{t('gui.wd.back')}</button>
-        <TipWrap tip={at.ok ? at.path : t('gui.wd.blocked')}>
+        <TipWrap tip={at.ok ? at.path : t('gui.wd.blocked')} wrap={!at.ok}>
           <button
             className="chrome-wd-btn chrome-wd-use"
             disabled={!at.ok || loading}
@@ -193,6 +195,8 @@ function Drives({ roots, err }: { roots: readonly { name: string; path: string; 
             role="listitem"
             className={root.ok ? 'prow' : 'prow chrome-wd-off'}
             data-tip={root.ok ? root.path : t('gui.wd.blocked')}
+            data-tip-wrap={root.ok ? undefined : ''}
+            aria-description={root.ok ? undefined : t('gui.wd.blocked')}
             onClick={() => void wd.browse(root.path)}
           >
             <Glyph d={DRIVES} className="pico" />

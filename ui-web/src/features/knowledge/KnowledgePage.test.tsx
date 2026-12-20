@@ -459,6 +459,8 @@ describe('the knowledge page', () => {
     const chip = document.querySelector('.knowledge-doc .knowledge-status') as HTMLElement
     expect(chip.textContent).toBe('Failed')
     expect(chip.getAttribute('data-tip')).toBe('password-protected')
+    expect(chip.hasAttribute('data-tip-wrap')).toBe(true)
+    expect(chip.getAttribute('aria-description')).toBe('password-protected')
     expect(chip.classList.contains('knowledge-why')).toBe(true)
     /* And nowhere else: it is one sentence in one place. */
     expect(screen.queryByText('password-protected')).toBeNull()
@@ -474,6 +476,8 @@ describe('the knowledge page', () => {
     const chip = document.querySelector('.knowledge-doc .knowledge-status') as HTMLElement
     expect(chip.textContent).toBe('Ready')
     expect(chip.getAttribute('data-tip')).toBe('3 figures could not be read')
+    expect(chip.hasAttribute('data-tip-wrap')).toBe(true)
+    expect(chip.getAttribute('aria-description')).toBe('3 figures could not be read')
   })
 
   it('leaves a status with nothing to add unmarked', async () => {
@@ -483,6 +487,7 @@ describe('the knowledge page', () => {
 
     const chip = document.querySelector('.knowledge-doc .knowledge-status') as HTMLElement
     expect(chip.getAttribute('data-tip')).toBeNull()
+    expect(chip.hasAttribute('data-tip-wrap')).toBe(false)
     expect(chip.classList.contains('knowledge-why')).toBe(false)
   })
 
@@ -1030,6 +1035,7 @@ describe('the knowledge page', () => {
     const ticks = [...document.querySelectorAll('.knowledge-chunkhd input')] as HTMLInputElement[]
     expect(ticks.map((box) => box.disabled)).toEqual([false, true])
     expect(ticks[1]!.closest('[data-tip]')?.getAttribute('data-tip')).toBe(t('gui.knowledge.chunk_noid'))
+    expect(ticks[1]!.closest('[data-tip]')!.hasAttribute('data-tip-wrap')).toBe(true)
     expect(ticks[1]!.hasAttribute('data-tip')).toBe(false)
     const toggles = [...document.querySelectorAll('.knowledge-chunkon')] as HTMLButtonElement[]
     expect(toggles.map((box) => box.disabled)).toEqual([false, true])

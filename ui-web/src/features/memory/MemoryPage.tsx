@@ -70,7 +70,11 @@ function BackendSwitch({ s }: { s: store.MemoryState }): JSX.Element {
   return (
     <div className="memsrc" role="group" aria-label={t('gui.mem.src')}>
       {BACKENDS.map((b) => (
-        <TipWrap key={b.name} tip={available.has(b.name) ? undefined : t(b.name === 'everme' ? 'gui.mem.everme_install' : 'gui.mem.src_missing')}>
+        <TipWrap
+          key={b.name}
+          tip={available.has(b.name) ? undefined : t(b.name === 'everme' ? 'gui.mem.everme_install' : 'gui.mem.src_missing')}
+          wrap={!available.has(b.name) && b.name === 'everme'}
+        >
           <button
             type="button"
             className="memsrcbtn"

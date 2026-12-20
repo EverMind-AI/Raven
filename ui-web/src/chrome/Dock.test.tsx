@@ -423,8 +423,11 @@ describe('the dock', () => {
     const tipWrap = el('modelChip').parentElement
     expect(tipWrap?.matches('span.tip-wrap'), 'model chip tip wrapper').toBe(true)
     expect(typeof tipWrap?.onclick, 'tip-wrap').toBe('function')
+    const wrappers = [...dock().querySelectorAll('span.tip-wrap')]
+    expect(wrappers).toHaveLength(1)
+    expect(wrappers[0]).toBe(tipWrap)
     for (const node of dock().querySelectorAll('*')) {
-      if (OWN.includes(node.id) || node.matches('.chrome-quick-tasks > button') || node.matches('span.tip-wrap')) continue
+      if (OWN.includes(node.id) || node.matches('.chrome-quick-tasks > button') || node === tipWrap) continue
       expect((node as HTMLElement).onclick, node.id || node.className).toBe(null)
     }
     /* And the one the composer does bind, once it has: the id it reaches for is

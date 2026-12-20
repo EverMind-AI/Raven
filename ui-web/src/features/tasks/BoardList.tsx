@@ -106,7 +106,7 @@ function Chip({ linked, openTask }: { linked: LinkedRow; openTask: OpenTask }): 
   const label = <><span className="tkchipk">{link.kind}</span>{` · ${what}`}</>
   /* A Task `tasks.list` no longer holds -- a branched conversation, a removed
      run -- is still named, but there is no pane to open. */
-  if (!row) return <span className="tkchip" data-gone="1" data-tip={`${link.kind} · ${what}`}>{label}</span>
+  if (!row) return <span className="tkchip" data-gone="1" data-tip={`${link.kind} · ${what}`} data-tip-wrap="">{label}</span>
   return (
     <button type="button" className="tkchip" data-st={row.status} onClick={() => openTask(row)}>
       {label}

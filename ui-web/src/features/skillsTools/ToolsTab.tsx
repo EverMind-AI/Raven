@@ -260,7 +260,7 @@ export function ToolsTab(): JSX.Element {
                   <div key={row.id} className="skillsTools-mcell" data-dim={dim ? 'true' : undefined}>
                     <div className="skillsTools-mcell-info">
                       <div className="skillsTools-mid mono">{row.id}</div>
-                      {row.one ? <div className="skillsTools-mdesc" data-tip={row.one}>{row.one}</div> : null}
+                      {row.one ? <div className="skillsTools-mdesc" data-tip={row.one} data-tip-wrap="">{row.one}</div> : null}
                     </div>
                     {meta
                       ? <FixedSwitch on={!!row.on} label={row.id} />

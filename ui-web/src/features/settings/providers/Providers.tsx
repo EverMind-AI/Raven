@@ -197,8 +197,15 @@ export function ProbeNote({ slug }: { slug: string }): JSX.Element | null {
   if (busy) return <span className="settings-pnote" data-tone="muted">{t('gui.settings.providers.probe_checking')}</span>
   if (!probe) return null
   const again = PROBE_TONE[probe.status] === undefined
+  const error = probe.error || undefined
   return (
-    <span className="settings-pnote" data-tone={probeTone(probe)!} data-tip={probe.error || undefined}>
+    <span
+      className="settings-pnote"
+      data-tone={probeTone(probe)!}
+      data-tip={error}
+      data-tip-wrap={error ? '' : undefined}
+      aria-description={error}
+    >
       {probeText(probe)}
       {again && (
         <button type="button" className="settings-plink" onClick={() => void store.recheck(slug)}>

@@ -93,7 +93,7 @@ function McpCard({ m, onFlip }: { m: McpSnapshot; onFlip(on: boolean): void }): 
           <Switch on={m.enabled} label={m.name} stop onChange={onFlip} />
         </div>
         {m.enabled && m.error && st.tone === 'bad' ? (
-          <p className="skillsTools-mcp-err mono" data-tip={m.error}>{m.error}</p>
+          <p className="skillsTools-mcp-err mono" data-tip={m.error} data-tip-wrap="">{m.error}</p>
         ) : null}
       </div>
       <div className="skillsTools-tray-foot" data-tone={st.trayTone}>

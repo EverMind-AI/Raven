@@ -252,8 +252,14 @@ function RowVerdict({ v, opens }: { v: Verdict; opens: boolean }): JSX.Element {
   } else if (!opens && kind === 'download') {
     why = t('gui.agent.row_download', { button: v.act })
   }
+  const raw = opens || v.remedy || !v.raw ? undefined : v.raw
   return (
-    <div className={'extAgents-row2' + (v.busy ? ' extAgents-foot-busy' : '')} data-tip={opens || v.remedy || !v.raw ? undefined : v.raw}>
+    <div
+      className={'extAgents-row2' + (v.busy ? ' extAgents-foot-busy' : '')}
+      data-tip={raw}
+      data-tip-wrap={raw ? '' : undefined}
+      aria-description={raw}
+    >
       <span className="extAgents-foot-k">
         {v.busy ? <Spin /> : null}
         {v.label}

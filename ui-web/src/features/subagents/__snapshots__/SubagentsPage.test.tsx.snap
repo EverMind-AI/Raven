@@ -28,7 +28,7 @@ exports[`subagents island, the list > keeps its rendered shape 1`] = `
       div.nm[data-tip=live]
       div.st
         span.who
-    button.mini.ghost[data-tip=gui.ws.instance_forget_note]
+    button.mini.ghost[data-tip=gui.ws.instance_forget_note][data-tip-wrap=]
     span.chev
   div.sarow.inst
     span.agent-mark
@@ -41,7 +41,7 @@ exports[`subagents island, the list > keeps its rendered shape 1`] = `
       div.st
         span
         span.who
-    button.mini.ghost[data-tip=gui.ws.instance_forget_note]
+    button.mini.ghost[data-tip=gui.ws.instance_forget_note][data-tip-wrap=]
     span.chev
   div.sarow.inst
     span.agent-mark
@@ -54,7 +54,7 @@ exports[`subagents island, the list > keeps its rendered shape 1`] = `
       div.st
         span
         span.who
-    button.mini.ghost[data-tip=gui.ws.instance_forget_note]
+    button.mini.ghost[data-tip=gui.ws.instance_forget_note][data-tip-wrap=]
     span.chev
   div.sarow.inst
     span.agent-mark
@@ -67,7 +67,7 @@ exports[`subagents island, the list > keeps its rendered shape 1`] = `
       div.st
         span
         span.who
-    button.mini.ghost[data-tip=gui.ws.instance_forget_note]
+    button.mini.ghost[data-tip=gui.ws.instance_forget_note][data-tip-wrap=]
     span.chev
   div.sarow.inst
     span.agent-mark
@@ -80,6 +80,6 @@ exports[`subagents island, the list > keeps its rendered shape 1`] = `
       div.st
         span
         span.who
-    button.mini.ghost[data-tip=gui.ws.instance_forget_note]
+    button.mini.ghost[data-tip=gui.ws.instance_forget_note][data-tip-wrap=]
     span.chev"
 `;

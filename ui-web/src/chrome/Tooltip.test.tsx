@@ -490,6 +490,15 @@ describe('the hover pill', () => {
     expect(pill().dataset.focus).toBe('false')
   })
 
+  it('marks a label that asks for wrapping', () => {
+    setup()
+    const btn = control('Run the command in a terminal, then restart Raven.', { top: 200, left: 100 })
+    btn.setAttribute('data-tip-wrap', '')
+    box(pill(), { top: 0, left: 0, height: 24, width: 140 })
+    point(btn)
+    expect(pill().dataset.wrap).toBe('true')
+  })
+
   it('marks a label that keeps its own line breaks', () => {
     setup()
     const btn = control('a bug report\nbr-1.tar.gz', { top: 200, left: 100 })
@@ -519,5 +528,6 @@ describe('the hover pill', () => {
     expect(css).toContain('max-width: var(--tip-room, calc(100vw - 32px))')
     expect(css).toContain('max-width: min(240px, var(--tip-room, 240px))')
     expect(css).toContain('max-width: min(360px, var(--tip-room, calc(100vw - 32px)))')
+    expect(css).toMatch(/\.tipp\[data-wrap="true"\]\s*\{[^}]*overflow-wrap:\s*anywhere/)
   })
 })

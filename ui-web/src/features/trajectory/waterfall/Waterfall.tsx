@@ -1398,7 +1398,7 @@ export function Waterfall(): JSX.Element {
         })}
         <div className="trajectory-wf-tools">
           <TipWrap tip={replay === null ? t('gui.trajectory.replay.hint', { seconds: REPLAY_MS / 1000 })
-            : replay.pressed === null ? t('gui.trajectory.replay.catching_up', { rate: replayReadout(replay) }) : undefined}>
+            : replay.pressed === null ? t('gui.trajectory.replay.catching_up', { rate: replayReadout(replay) }) : undefined} wrap>
             <button type="button" className="trajectory-wf-tool trajectory-wf-replay" data-playing={replay === null ? undefined : ''}
               disabled={replay === null && !(axis.end > axis.start)} onClick={toggleReplay}>
               <Icon icon={replay === null ? PlayIcon : StopIcon} size={13} />

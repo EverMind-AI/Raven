@@ -19,7 +19,8 @@ function page(): void {
     '<button id="wsBtn">Workspace</button>',
     '<span role="button" id="roleBtn">Action</span>',
     '<span contenteditable="true" id="editor">Draft</span>',
-    '<div class="grip" id="wsGrip"></div></div>',
+    '<div class="grip" id="wsGrip"></div>',
+    '<span class="tip-wrap" id="tipWrap"><button id="tipBtn" disabled>Stop</button></span></div>',
     '<div class="railtop"><span id="wordmark">Raven</span></div>',
   ].join('')
 }
@@ -79,6 +80,15 @@ describe('the shell window band', () => {
     grab(document.getElementById('roleBtn')!)
     grab(document.getElementById('editor')!)
     grab(document.getElementById('wsGrip')!)
+    expect(posted).toEqual([])
+  })
+
+  /* A TipWrap is the enabled stand-in for a disabled control: a press on its
+     wrapper is the control's, the same as on the button itself. */
+  it('leaves a disabled control wrapped for its hover label alone', () => {
+    page()
+    asShell()
+    grab(document.getElementById('tipWrap')!)
     expect(posted).toEqual([])
   })
 
