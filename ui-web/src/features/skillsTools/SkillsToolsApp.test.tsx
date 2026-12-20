@@ -414,6 +414,39 @@ describe('SkillsToolsApp', () => {
     }
   })
 
+  it('mounts the project picker on the body and keeps the trigger as its anchor', async () => {
+    setup()
+    await mountPage('skills')
+    await act(async () => { await store.selectProjectDir('/work/raven') })
+    const savedW = Object.getOwnPropertyDescriptor(document.documentElement, 'clientWidth')
+    const savedH = Object.getOwnPropertyDescriptor(document.documentElement, 'clientHeight')
+    Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 1000 })
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 400 })
+    try {
+      const trigger = document.querySelector<HTMLButtonElement>('.skillsTools-proj-picker > .skillsTools-btn')!
+      trigger.getBoundingClientRect = () => new DOMRect(100, 120, 420, 30)
+      await act(async () => { fireEvent.click(trigger) })
+      const pop = document.querySelector<HTMLElement>('.skillsTools-proj-pop')!
+      expect(pop.parentElement).toBe(document.body)
+      expect(pop.closest('.skillsTools-panel')).toBeNull()
+      expect(pop.style.position).toBe('fixed')
+      expect(pop.style.top).toBe('156px')
+      expect(pop.style.left).toBe('200px')
+
+      /* A press on the trigger is inside the picker, so the click that follows
+         closes it rather than reopening it. */
+      await act(async () => { fireEvent.mouseDown(trigger) })
+      expect(document.querySelector('.skillsTools-proj-pop')).toBeTruthy()
+      await act(async () => { fireEvent.click(trigger) })
+      expect(document.querySelector('.skillsTools-proj-pop')).toBeNull()
+    } finally {
+      if (savedW) Object.defineProperty(document.documentElement, 'clientWidth', savedW)
+      else Reflect.deleteProperty(document.documentElement, 'clientWidth')
+      if (savedH) Object.defineProperty(document.documentElement, 'clientHeight', savedH)
+      else Reflect.deleteProperty(document.documentElement, 'clientHeight')
+    }
+  })
+
   it('re-measures the project picker when a loading or error row changes its height', async () => {
     setup()
     await mountPage('skills')
