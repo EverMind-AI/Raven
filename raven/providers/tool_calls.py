@@ -59,6 +59,8 @@ def convert_context_for_model(
             if not pending.get(raw) and raw in pending_refs:
                 refs = [ref for ref in pending_refs[raw] if pending[ref]]
                 if not refs:
+                    refs = [ref for ref in pending_refs[raw] if ref in matched_ids]
+                if not refs:
                     continue
                 key = refs[0]
             if pending.get(key):
