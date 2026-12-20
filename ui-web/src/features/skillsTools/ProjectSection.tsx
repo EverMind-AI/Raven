@@ -166,6 +166,34 @@ function DrivesList({ roots, err }: {
   )
 }
 
+/* Places the picker against its trigger's current rect; a window resize calls
+   it again so the open listing keeps its place instead of closing. */
+function placePicker(el: HTMLElement, anchor: HTMLElement): void {
+  const r = anchor.getBoundingClientRect()
+  const room = overlayRoom(anchor)
+  const width = Math.min(320, Math.max(0, room.right - room.left))
+  el.style.overflowY = 'auto'
+  el.style.width = `${width}px`
+  el.style.maxHeight = `${Math.max(0, room.bottom - room.top)}px`
+  const height = el.offsetHeight
+  const gap = 6
+  const below = Math.min(room.bottom, Math.max(room.top, r.bottom + gap))
+  const aboveEnd = Math.max(room.top, Math.min(room.bottom, r.top - gap))
+  const spaceBelow = Math.max(0, room.bottom - below)
+  const spaceAbove = Math.max(0, aboveEnd - room.top)
+  const fitsBelow = height <= spaceBelow
+  const up = !fitsBelow && (height <= spaceAbove || spaceAbove > spaceBelow)
+  const maxHeight = Math.max(0, up ? spaceAbove : spaceBelow)
+  el.style.maxHeight = `${maxHeight}px`
+  const top = up ? aboveEnd - Math.min(height, spaceAbove) : below
+  const left = Math.max(room.left, Math.min(r.right - width, Math.max(room.left, room.right - width)))
+  el.style.position = 'fixed'
+  el.style.top = `${top}px`
+  el.style.left = `${left}px`
+  el.style.right = 'auto'
+  el.style.bottom = 'auto'
+}
+
 function PickerPopover({ currentDir, trigger }: {
   currentDir: string | null
   trigger: RefObject<HTMLButtonElement | null>
@@ -182,29 +210,7 @@ function PickerPopover({ currentDir, trigger }: {
     const el = popRef.current
     const anchor = trigger.current
     if (!el || !anchor) return
-    const r = anchor.getBoundingClientRect()
-    const room = overlayRoom(anchor)
-    const width = Math.min(320, Math.max(0, room.right - room.left))
-    el.style.overflowY = 'auto'
-    el.style.width = `${width}px`
-    el.style.maxHeight = `${Math.max(0, room.bottom - room.top)}px`
-    const height = el.offsetHeight
-    const gap = 6
-    const below = Math.min(room.bottom, Math.max(room.top, r.bottom + gap))
-    const aboveEnd = Math.max(room.top, Math.min(room.bottom, r.top - gap))
-    const spaceBelow = Math.max(0, room.bottom - below)
-    const spaceAbove = Math.max(0, aboveEnd - room.top)
-    const fitsBelow = height <= spaceBelow
-    const up = !fitsBelow && (height <= spaceAbove || spaceAbove > spaceBelow)
-    const maxHeight = Math.max(0, up ? spaceAbove : spaceBelow)
-    el.style.maxHeight = `${maxHeight}px`
-    const top = up ? aboveEnd - Math.min(height, spaceAbove) : below
-    const left = Math.max(room.left, Math.min(r.right - width, Math.max(room.left, room.right - width)))
-    el.style.position = 'fixed'
-    el.style.top = `${top}px`
-    el.style.left = `${left}px`
-    el.style.right = 'auto'
-    el.style.bottom = 'auto'
+    placePicker(el, anchor)
   }, [s.pickerOpen, s.pickerView, s.pickerListing, s.pickerLoading, s.pickerErr, s.pickerAsked, trigger])
 
   useEffect(() => {
@@ -226,7 +232,11 @@ function PickerPopover({ currentDir, trigger }: {
       if (target && popRef.current?.contains(target)) return
       store.closePicker()
     }
-    const onResize = (): void => store.closePicker()
+    const onResize = (): void => {
+      const el = popRef.current
+      const anchor = trigger.current
+      if (el && anchor) placePicker(el, anchor)
+    }
     document.addEventListener('mousedown', onPointer)
     document.addEventListener('keydown', onKey, true)
     document.addEventListener('scroll', onScroll, true)

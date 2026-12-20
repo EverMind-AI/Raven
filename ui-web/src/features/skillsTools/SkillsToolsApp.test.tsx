@@ -483,6 +483,36 @@ describe('SkillsToolsApp', () => {
     }
   })
 
+  it('re-places the project picker on a window resize instead of closing it', async () => {
+    setup()
+    await mountPage('skills')
+    const saved = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight')
+    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', { configurable: true, get: () => 140 })
+    Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 1000 })
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 400 })
+    try {
+      const trigger = document.querySelector<HTMLButtonElement>('.skillsTools-proj-empty-act > button')!
+      let left = 300
+      let top = 200
+      trigger.getBoundingClientRect = () => new DOMRect(left, top, 120, 30)
+      await act(async () => { fireEvent.click(trigger) })
+      const pop = document.querySelector<HTMLElement>('.skillsTools-proj-pop')!
+      expect(pop.style.top).toBe('236px')
+      expect(pop.style.left).toBe('100px')
+      left = 500
+      top = 120
+      await act(async () => { window.dispatchEvent(new Event('resize')) })
+      expect(document.querySelector('.skillsTools-proj-pop')).toBe(pop)
+      expect(pop.style.top).toBe('156px')
+      expect(pop.style.left).toBe('300px')
+    } finally {
+      if (saved) Object.defineProperty(HTMLElement.prototype, 'offsetHeight', saved)
+      else Reflect.deleteProperty(HTMLElement.prototype, 'offsetHeight')
+      Reflect.deleteProperty(document.documentElement, 'clientWidth')
+      Reflect.deleteProperty(document.documentElement, 'clientHeight')
+    }
+  })
+
   it('hides the project section when the gateway does not know project_list', async () => {
     const unknown = 'unknown skills action: project_list'
     setup(snap(), {
