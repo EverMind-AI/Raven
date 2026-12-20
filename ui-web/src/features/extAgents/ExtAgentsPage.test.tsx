@@ -857,6 +857,7 @@ describe('a card', () => {
     const chip = rowNamed('claude_code@ravenx2').querySelector('.extAgents-one .extAgents-mc')!
     expect(chip.textContent).toBe('ravenx2')
     expect(chip.getAttribute('data-tip')).toBe('gui.agent.on_machine {"id":"ravenx2"}')
+    expect(chip.getAttribute('aria-description')).toBe('gui.agent.on_machine {"id":"ravenx2"}')
     /* The id leads the line about the agent, not the name row: a card is too
        narrow to carry both the name and the machine whole up there. */
     expect(rowNamed('claude_code@ravenx2').querySelector('.extAgents-nm .extAgents-mc')).toBeNull()
@@ -1607,6 +1608,7 @@ describe('the sheet', () => {
     expect(nameOf('on_bad')).toBe('gui.agent.hd_on_test_bad')
     /* The tooltip is on the name beside the dot, a target a pointer can find. */
     expect(rowNamed('on_warn').querySelector('.extAgents-nm')!.getAttribute('data-tip')).toBe('gui.agent.hd_on_attention')
+    expect(rowNamed('on_warn').querySelector('.extAgents-nm')!.getAttribute('aria-description')).toBe('gui.agent.hd_on_attention')
   })
 
   it('keeps its rendered shape, grid', async () => {

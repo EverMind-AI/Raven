@@ -36,7 +36,7 @@ export function TurnClock({ row }: { row: InstanceRow }): JSX.Element | null {
   if (elapsed < 1000) return null
   const spelled = formatDuration(elapsed)
   return (
-    <span className="pane-turnms" data-tip={t('gui.ws.instance_turn_elapsed', { d: spelled })}>
+    <span className="pane-turnms" data-tip={t('gui.ws.instance_turn_elapsed', { d: spelled })} aria-description={t('gui.ws.instance_turn_elapsed', { d: spelled })}>
       {spelled}
     </span>
   )

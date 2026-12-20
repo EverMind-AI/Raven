@@ -866,6 +866,7 @@ describe('the knowledge page', () => {
     expect(first.querySelector('.knowledge-chunkty')?.textContent).toBe('table')
     expect(first.querySelector('.knowledge-chunkpg')?.textContent).toBe('p. 3')
     expect(first.querySelector('.knowledge-chunkpath')?.textContent).toBe('Ops > Backups')
+    expect(first.querySelector('.knowledge-chunkpath')?.getAttribute('aria-description')).toBe('Ops > Backups')
     const second = document.querySelectorAll('.knowledge-chunk')[1]!
     expect(second.querySelector('.knowledge-chunkpg')).toBeNull()
     expect(second.querySelector('.knowledge-chunkty')).toBeNull()
@@ -1069,10 +1070,12 @@ describe('the knowledge page', () => {
     expect(ticks[1]!.closest('[data-tip]')?.getAttribute('data-tip')).toBe(t('gui.knowledge.chunk_noid'))
     expect(ticks[1]!.closest('[data-tip]')!.hasAttribute('data-tip-wrap')).toBe(true)
     expect(ticks[1]!.hasAttribute('data-tip')).toBe(false)
+    expect(ticks[1]!.getAttribute('aria-description')).toBe(t('gui.knowledge.chunk_noid'))
     const toggles = [...document.querySelectorAll('.knowledge-chunkon')] as HTMLButtonElement[]
     expect(toggles.map((box) => box.disabled)).toEqual([false, true])
     expect(toggles[1]!.closest('[data-tip]')?.getAttribute('data-tip')).toBe(t('gui.knowledge.chunk_disable'))
     expect(toggles[1]!.hasAttribute('data-tip')).toBe(false)
+    expect(toggles[1]!.getAttribute('aria-description')).toBe(t('gui.knowledge.chunk_noid'))
 
     await act(async () => {
       ;(document.querySelector('.knowledge-chunkall input') as HTMLInputElement).click()

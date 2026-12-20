@@ -274,7 +274,7 @@ function Models({ p }: { p: ProviderRow }): JSX.Element {
           front of every one; the full id is its title. */}
       <span className="settings-taglist">
         {(all ? listed : listed.slice(0, MODELS_FOLDED)).map((m) => (
-          <span key={m} className="settings-tag2" data-tip={m}>{ownId(p, m)}<span className="settings-x" role="button" aria-label={t('gui.settings.providers.remove_model', { model: m })} onClick={() => remove(m)}>{'\u00d7'}</span></span>
+          <span key={m} className="settings-tag2" data-tip={m} aria-description={m}>{ownId(p, m)}<span className="settings-x" role="button" aria-label={t('gui.settings.providers.remove_model', { model: m })} onClick={() => remove(m)}>{'\u00d7'}</span></span>
         ))}
         {listed.length > MODELS_FOLDED && (
           <button type="button" className="settings-tagmore" aria-expanded={all}

@@ -185,7 +185,7 @@ export function KeyValuesView({ items, blockId }: { items: unknown[]; blockId: s
         const source = typeof item.source === 'string' ? SOURCE_KEYS[item.source] : undefined
         return (
           <div key={`${item.key}-${i}`} className="trajectory-kv-row">
-            <dt className="trajectory-kv-k" data-tip={item.key}>{label ? t(label) : item.key}</dt>
+            <dt className="trajectory-kv-k" data-tip={item.key} aria-description={item.key}>{label ? t(label) : item.key}</dt>
             <dd className="trajectory-kv-v">
               {blockId === 'relations' ? <RelationValue item={item} rows={rows} /> : <KvValue item={item} blockId={blockId} />}
               {source ? <span className="trajectory-kv-src">{t(source)}</span> : null}
@@ -270,7 +270,7 @@ function SkillUseView({ items }: { items: unknown[] }): JSX.Element {
     <ul className="trajectory-items trajectory-skill-use">
       {rows.map((row, i) => (
         <li key={`${String(row.id)}-${i}`} className={row.used === true ? 'trajectory-item trajectory-skill-used' : 'trajectory-item trajectory-skill-unused'}>
-          <span className="trajectory-item-head" data-tip={typeof row.name === 'string' && row.name ? String(row.id) : undefined}>
+          <span className="trajectory-item-head" data-tip={typeof row.name === 'string' && row.name ? String(row.id) : undefined} aria-description={typeof row.name === 'string' && row.name ? String(row.id) : undefined}>
             {typeof row.name === 'string' && row.name ? row.name : typeof row.id === 'string' ? row.id : String(row.id)}
           </span>
           <span className="trajectory-skill-mark">{t(row.used === true ? 'gui.trajectory.details.skill_used' : 'gui.trajectory.details.skill_unused')}</span>

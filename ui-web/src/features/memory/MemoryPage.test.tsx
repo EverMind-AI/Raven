@@ -619,6 +619,7 @@ describe('memory island', () => {
       const cloud = screen.getByText('gui.mem.src_cloud') as HTMLButtonElement
       expect(cloud.disabled).toBe(true)
       expect(cloud.closest('[data-tip]')?.getAttribute('data-tip')).toBe('gui.mem.src_missing')
+      expect(cloud.getAttribute('aria-description')).toBe('gui.mem.src_missing')
       expect(cloud.hasAttribute('data-tip')).toBe(false)
     })
 

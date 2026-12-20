@@ -3,10 +3,11 @@
  * The window, less 16px on each side. Inside the chat column it is also less
  * the bar pinned at the top (`.chat > .top`) and whatever is docked at the
  * bottom -- the composer and the sheets stacked over it, whose top the column
- * publishes as `--lift` (features/composer/store.ts). Inside a module page it
- * is less the page's own header. Modal layers cover the bars, so a trigger
- * inside a veil -- or a measured box while a veil is open -- stays on the
- * window's own bounds.
+ * publishes as `--lift` (features/composer/store.ts). Inside the workspace
+ * panel it is less the panel's own pinned header (`.ws > .ws-top`). Inside a
+ * module page it is less the page's own header. Modal layers cover the bars, so
+ * a trigger inside a veil -- or a measured box while a veil is open -- stays on
+ * the window's own bounds.
  */
 
 export const OVERLAY_EDGE = 16
@@ -37,6 +38,7 @@ interface Screen {
   readonly chat: HTMLElement | null
   readonly page: HTMLElement | null
   readonly veil: HTMLElement | null
+  readonly ws: HTMLElement | null
 }
 
 function screen(): Screen {
@@ -44,6 +46,7 @@ function screen(): Screen {
     chat: document.querySelector<HTMLElement>('.chat'),
     page: document.querySelector<HTMLElement>('.page[data-open="true"]'),
     veil: document.querySelector<HTMLElement>('.veil[data-open="true"]'),
+    ws: document.querySelector<HTMLElement>('.ws'),
   }
 }
 
@@ -54,19 +57,25 @@ function inBar(anchor: Anchor | null | undefined, selector: string): boolean {
 }
 
 /* Which column the anchor belongs to: the chat (which has the header and the
-   composer) or a module page (which has its own header). Anything else -- the
-   rail, a body-level drawer -- keeps the window's own bounds. */
-function column(anchor: Anchor | null | undefined, dom: Screen): 'chat' | 'page' | null {
+   composer), the workspace panel (which has its own pinned header) or a module
+   page (which has its own header). Anything else -- the rail, a body-level
+   drawer -- keeps the window's own bounds. */
+function column(anchor: Anchor | null | undefined, dom: Screen): 'chat' | 'page' | 'ws' | null {
   if (anchor instanceof Element) {
     if (dom.veil || anchor.closest('.veil')) return null
     if (anchor.closest('.page')) return 'page'
     if (anchor.closest('.chat')) return 'chat'
+    if (anchor.closest('.ws')) return 'ws'
     return null
   }
-  const { chat, page, veil } = dom
+  const { chat, page, veil, ws } = dom
   if (!anchor || veil) return null
   if (page) {
     return anchor.left >= page.getBoundingClientRect().left ? 'page' : null
+  }
+  if (ws && shown(ws)) {
+    const box = ws.getBoundingClientRect()
+    if (box.width > 0 && anchor.left >= box.left && anchor.right <= box.right + 1) return 'ws'
   }
   if (!chat) return null
   const box = chat.getBoundingClientRect()
@@ -101,6 +110,14 @@ export function visibleBounds(anchor?: Anchor | null): Box {
     if (page) {
       const head = child(page, 'header')
       if (head && shown(head) && !inBar(anchor, '.page > header')) top = Math.max(top, head.getBoundingClientRect().bottom)
+    }
+  } else if (col === 'ws') {
+    const ws = anchor instanceof Element
+      ? anchor.closest<HTMLElement>('.ws')
+      : dom.ws
+    if (ws && shown(ws)) {
+      const head = child(ws, '.ws-top')
+      if (head && shown(head) && !inBar(anchor, '.ws > .ws-top')) top = Math.max(top, head.getBoundingClientRect().bottom)
     }
   }
   return { top, bottom, left: 0, right: vw }
