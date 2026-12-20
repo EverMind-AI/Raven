@@ -559,7 +559,7 @@ async def test_a_summary_with_no_room_left_in_the_window_is_not_paid_for(workspa
     lines: list[str] = []
     sink = logger.add(lambda m: lines.append(str(m)), level="WARNING")
     try:
-        final, _used, _messages, _outcome = await agent._run_agent_loop(_initial(seed_rounds=6))
+        final, _used, _messages, _outcome = await agent._run_agent_loop(_initial(seed_rounds=9))
     finally:
         logger.remove(sink)
 
@@ -664,7 +664,7 @@ async def test_summary_calls_share_the_overflow_retry_budget(workspace):
     provider = _CompactionScriptProvider([*steps, _answer()])
     agent = _agent(workspace, provider, cfg=_cfg(prune=False))
 
-    final, _used, _messages, _outcome = await agent._run_agent_loop(_initial())
+    final, _used, _messages, _outcome = await agent._run_agent_loop(_initial(seed_rounds=3))
 
     assert final == "answer after compaction"
     assert len(provider.summary_calls) == shrink.MAX_COMPRESS_RETRIES
@@ -679,7 +679,7 @@ async def test_failed_proactive_summary_degrades_to_uncompacted_turn(workspace):
     provider = _CompactionScriptProvider([*steps, _answer("done anyway")], fail_summary=True)
     agent = _agent(workspace, provider, cfg=_cfg(prune=False))
 
-    final, _used, _messages, _outcome = await agent._run_agent_loop(_initial())
+    final, _used, _messages, _outcome = await agent._run_agent_loop(_initial(seed_rounds=3))
 
     assert final == "done anyway"
     assert len(provider.summary_calls) == shrink.MAX_COMPRESS_RETRIES

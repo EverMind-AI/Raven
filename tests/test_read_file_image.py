@@ -845,6 +845,73 @@ def test_emergency_shrink_is_a_noop_with_a_single_image() -> None:
     assert out[1]["content"][1]["type"] == "image_url"
 
 
+def _exchange(n: int, *results: dict) -> list[dict]:
+    """One assistant step and the results answering its calls."""
+    calls = [
+        {"id": f"x{n}_{i}", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}
+        for i in range(len(results))
+    ]
+    answered = [{**result, "tool_call_id": call["id"]} for result, call in zip(results, calls, strict=True)]
+    return [{"role": "assistant", "content": None, "tool_calls": calls}, *answered]
+
+
+def test_emergency_shrink_keeps_the_newest_exchanges_whole() -> None:
+    """Counted in exchanges: the newest three -- one of them a parallel batch of
+    four pictures -- stay whole, and every eligible body before them is elided
+    with no per-message retention."""
+    oldest = _exchange(0, *({"role": "tool", "content": f"old body {i} " * 50} for i in range(5)))
+    newest = [
+        *_exchange(1, {"role": "tool", "content": "step one " * 50}),
+        *_exchange(2, {"role": "tool", "content": "step two " * 50}),
+        *_exchange(3, *(_img_msg("tool", f"page {i}") for i in range(4))),
+    ]
+    messages = [{"role": "user", "content": "render the deck"}, *oldest, *newest]
+
+    out, elided = shrink.emergency_shrink(messages, keep_exchanges=3)
+
+    assert elided == 5
+    assert [m["content"] for m in out[2:7]] == [shrink.ELIDED_TOOL_OUTPUT] * 5
+    assert out[7:] == newest
+
+
+def test_emergency_shrink_elides_every_exchange_before_the_kept_boundary() -> None:
+    """Five single-result exchanges with three kept: the two oldest are elided,
+    not only the first, so the kept count matches the configured boundary."""
+    steps = [_exchange(n, {"role": "tool", "content": f"step {n} " * 50}) for n in range(5)]
+    messages = [{"role": "user", "content": "render the deck"}, *[m for step in steps for m in step]]
+
+    out, elided = shrink.emergency_shrink(messages, keep_exchanges=3)
+
+    assert elided == 2
+    tool_contents = [m["content"] for m in out if m.get("role") == "tool"]
+    assert tool_contents[:2] == [shrink.ELIDED_TOOL_OUTPUT] * 2
+    assert tool_contents[2:] == [f"step {n} " * 50 for n in (2, 3, 4)]
+
+
+def test_emergency_shrink_without_kept_exchanges_still_elides_inside_the_newest_batch() -> None:
+    """An unwired call (the overflow path) keeps its per-message counts: one picture, three bodies."""
+    batch = _exchange(0, *(_img_msg("tool", f"page {i}") for i in range(4)))
+    messages = [{"role": "user", "content": "render the deck"}, *batch]
+
+    out, elided = shrink.emergency_shrink(messages)
+
+    assert elided == 4
+    assert out[2]["content"] == shrink.ELIDED_TOOL_OUTPUT
+    assert [any(p["type"] == "image_url" for p in m["content"]) for m in out[3:]] == [False, False, True]
+
+
+def test_emergency_shrink_with_explicit_zero_kept_exchanges_elides_every_result() -> None:
+    """An explicit zero keeps no exchange whole, unlike an unwired call."""
+    steps = [_exchange(n, {"role": "tool", "content": f"step {n} " * 50}) for n in range(4)]
+    messages = [{"role": "user", "content": "render the deck"}, *[m for step in steps for m in step]]
+
+    out, elided = shrink.emergency_shrink(messages, keep_exchanges=0)
+
+    assert elided == 4
+    tool_contents = [m["content"] for m in out if m.get("role") == "tool"]
+    assert tool_contents == [shrink.ELIDED_TOOL_OUTPUT] * 4
+
+
 # --------------------------------------------------------------------------
 # the shape lives in one place
 # --------------------------------------------------------------------------

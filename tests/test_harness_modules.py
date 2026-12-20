@@ -23,6 +23,7 @@ from raven.agent.harness.capability import DefaultCapability
 from raven.agent.harness.memory import DefaultMemory
 from raven.agent.harness.memory import bind as bind_memory
 from raven.agent.harness.planning import DefaultPlanning
+from raven.agent.window import compaction
 from raven.agent.window import shrink as shrink_module
 from raven.config.schema import CompactionConfig
 from raven.context_engine.runtime_context import (
@@ -516,7 +517,9 @@ class _BriefProvider:
         return SimpleNamespace(content=self.brief, finish_reason="stop")
 
 
-def _compacting_memory(provider: Any) -> DefaultMemory:
+def _compacting_memory(
+    provider: Any, *, keep_recent_exchanges: Any = None, preserve_recent_tokens: int = 2_500
+) -> DefaultMemory:
     """A Memory over the real shrink moves, sized so a stub summary is worth
     paying for: the window sits well above the head, and the tail budget holds
     the question alone, so the split lands inside the older exchange."""
@@ -527,7 +530,8 @@ def _compacting_memory(provider: Any) -> DefaultMemory:
         context_window_tokens=lambda: 20_000,
         tool_definitions=lambda: [],
         system_prompt=lambda skills: "S",
-        compaction=lambda: CompactionConfig(enabled=True, prune=False, preserve_recent_tokens=2_500),
+        compaction=lambda: CompactionConfig(enabled=True, prune=False, preserve_recent_tokens=preserve_recent_tokens),
+        keep_recent_exchanges=keep_recent_exchanges,
     )
 
 
@@ -839,3 +843,269 @@ def test_a_summary_never_takes_the_question_out_of_the_turn():
         for m in result.messages
     ), "the turn's question may not be summarized away"
     assert told_notices(result.messages) == {("mcp", "github"): _AUTH}, "the note the summary took away is told again"
+
+
+def _parallel_reads(count: int, *, tail_text: int = 0) -> list[dict[str, Any]]:
+    """One assistant step asking for ``count`` page renders at once, every result
+    a picture, followed by ``tail_text`` plain text results of the same step."""
+    ids = [f"call_{i}" for i in range(count + tail_text)]
+    step: list[dict[str, Any]] = [
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {"id": cid, "type": "function", "function": {"name": "read_file", "arguments": "{}"}} for cid in ids
+            ],
+        }
+    ]
+    for i, cid in enumerate(ids):
+        content: Any = (
+            [
+                {"type": "image_url", "image_url": {"url": f"data:image/png;base64,AAAA{i}"}},
+                {"type": "text", "text": f"page {i}"},
+            ]
+            if i < count
+            else "plain result " * 50
+        )
+        step.append({"role": "tool", "tool_call_id": cid, "name": "read_file", "content": content})
+    return step
+
+
+def _pruning_memory(provider: Any, *, keep_recent_exchanges: Any = None) -> DefaultMemory:
+    """The same Memory with the deterministic prune on."""
+    memory = _compacting_memory(provider, keep_recent_exchanges=keep_recent_exchanges)
+    memory._compaction = lambda: CompactionConfig(enabled=True, prune=True, preserve_recent_tokens=2_500)
+    return memory
+
+
+def _images_in(messages: list[dict[str, Any]]) -> int:
+    return sum(
+        1
+        for m in messages
+        if isinstance(m.get("content"), list)
+        for part in m["content"]
+        if isinstance(part, dict) and part.get("type") == "image_url"
+    )
+
+
+def test_a_proactive_prune_keeps_a_parallel_batch_the_model_has_not_read():
+    """Four page renders answered in one step are one exchange: pruning ahead of
+    the next call counts exchanges, not messages, so none is withdrawn unread."""
+    memory = _pruning_memory(_BriefProvider())
+    messages = [{"role": "user", "content": "render the deck"}, *_parallel_reads(4)]
+    state = WindowState(image_window=1, session_key="s1", last_context_used=17_000)
+
+    result = asyncio.run(memory.shrink(messages, pressure=WindowPressure.PROACTIVE, state=state, model="m"))
+
+    assert _images_in(result.messages) == 4
+
+
+def test_a_proactive_prune_keeps_one_picture_beside_its_text_results():
+    memory = _pruning_memory(_BriefProvider())
+    messages = [{"role": "user", "content": "render the deck"}, *_parallel_reads(1, tail_text=3)]
+    state = WindowState(image_window=1, session_key="s1", last_context_used=17_000)
+
+    result = asyncio.run(memory.shrink(messages, pressure=WindowPressure.PROACTIVE, state=state, model="m"))
+
+    assert _images_in(result.messages) == 1
+    assert not any(m.get("content") == shrink_module.ELIDED_TOOL_OUTPUT for m in result.messages)
+
+
+def test_a_proactive_summary_leaves_the_recent_batch_out_of_the_head():
+    """The head summary's boundary holds the same exchanges: a tail budget too
+    small for the batch must not cut inside it."""
+    provider = _BriefProvider()
+    memory = _pruning_memory(provider)
+    messages = [
+        {"role": "user", "content": "render the deck"},
+        {"role": "user", "content": "older work"},
+        {"role": "assistant", "content": "filler " * 4_400},
+        *_parallel_reads(4),
+    ]
+    state = WindowState(image_window=1, session_key="s1", last_context_used=60_000)
+
+    result = asyncio.run(memory.shrink(messages, pressure=WindowPressure.PROACTIVE, state=state, model="m"))
+
+    assert provider.calls == 1 and result.changed
+    assert _images_in(result.messages) == 4
+
+
+def test_a_proactive_summary_keeps_the_three_newest_exchanges_verbatim():
+    """A tail budget that holds one exchange still leaves three in the tail: the
+    head summary takes only what precedes the exchanges pruning protected."""
+    provider = _BriefProvider()
+    memory = _compacting_memory(provider)
+    steps: list[dict[str, Any]] = []
+    for n in range(3):
+        steps += [
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {"id": f"s{n}", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}
+                ],
+            },
+            {"role": "tool", "tool_call_id": f"s{n}", "name": "read_file", "content": f"step {n} " * 1_500},
+        ]
+    messages = [
+        {"role": "user", "content": "render the deck"},
+        {"role": "user", "content": "older work"},
+        {"role": "assistant", "content": "filler " * 4_400},
+        *steps,
+    ]
+    state = WindowState(image_window=1, session_key="s1", last_context_used=60_000)
+
+    result = asyncio.run(memory.shrink(messages, pressure=WindowPressure.PROACTIVE, state=state, model="m"))
+
+    assert provider.calls == 1 and result.changed
+    assert result.messages[-6:] == steps
+
+
+def _tool_steps(count: int) -> list[dict[str, Any]]:
+    steps: list[dict[str, Any]] = []
+    for n in range(count):
+        steps += [
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {"id": f"s{n}", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}
+                ],
+            },
+            {"role": "tool", "tool_call_id": f"s{n}", "name": "read_file", "content": f"step {n} " * 1_500},
+        ]
+    return steps
+
+
+def test_a_configured_keep_recent_pairs_bounds_the_proactive_prune():
+    memory = _pruning_memory(_BriefProvider(), keep_recent_exchanges=lambda: 1)
+    messages = [{"role": "user", "content": "render the deck"}, *_tool_steps(5)]
+    state = WindowState(image_window=1, session_key="s1", last_context_used=17_000)
+
+    result = asyncio.run(memory.shrink(messages, pressure=WindowPressure.PROACTIVE, state=state, model="m"))
+
+    rows = [m for m in result.messages if m.get("role") == "tool"]
+    assert [m["content"] == shrink_module.ELIDED_TOOL_OUTPUT for m in rows] == [
+        True,
+        True,
+        True,
+        True,
+        False,
+    ]
+
+
+def test_a_configured_zero_keep_recent_pairs_elides_every_exchange():
+    provider = _BriefProvider()
+    memory = _pruning_memory(provider, keep_recent_exchanges=lambda: 0)
+    messages = [{"role": "user", "content": "render the deck"}, *_tool_steps(2)]
+    state = WindowState(image_window=1, session_key="s1", last_context_used=17_000)
+
+    result = asyncio.run(memory.shrink(messages, pressure=WindowPressure.PROACTIVE, state=state, model="m"))
+
+    rows = [m for m in result.messages if m.get("role") == "tool"]
+    assert [m["content"] for m in rows] == [shrink_module.ELIDED_TOOL_OUTPUT] * 2
+    assert provider.calls == 0
+
+
+def test_a_configured_keep_recent_pairs_bounds_the_proactive_summary():
+    provider = _BriefProvider()
+    memory = _compacting_memory(provider, keep_recent_exchanges=lambda: 1)
+    steps = _tool_steps(3)
+    messages = [
+        {"role": "user", "content": "render the deck"},
+        {"role": "user", "content": "older work"},
+        {"role": "assistant", "content": "filler " * 4_400},
+        *steps,
+    ]
+    state = WindowState(image_window=1, session_key="s1", last_context_used=60_000)
+
+    result = asyncio.run(memory.shrink(messages, pressure=WindowPressure.PROACTIVE, state=state, model="m"))
+
+    assert provider.calls == 1 and result.changed
+    assert result.messages[-2:] == steps[-2:]
+    assert not any(m in result.messages for m in steps[:-2])
+
+
+def test_a_proactive_summary_falls_back_when_an_old_exchange_leaves_no_head():
+    """An old exchange near the task statement plus the current one fill fewer
+    than the kept exchanges: capping the split at the oldest exchange would
+    leave no head to summarize, so the split falls back to the token budget
+    while the current exchange stays whole in the tail."""
+    provider = _BriefProvider()
+    memory = _compacting_memory(provider)
+    old = _tool_steps(1)
+    current = [
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [{"id": "now", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}],
+        },
+        {"role": "tool", "tool_call_id": "now", "name": "read_file", "content": "now result " * 1_000},
+    ]
+    question = _question()
+    messages = [
+        {"role": "user", "content": "render the deck"},
+        *old,
+        {"role": "user", "content": "later plain-text work"},
+        {"role": "assistant", "content": "filler " * 4_400},
+        question,
+        *current,
+    ]
+    state = WindowState(image_window=1, session_key="s1", last_context_used=60_000)
+
+    result = asyncio.run(memory.shrink(messages, pressure=WindowPressure.PROACTIVE, state=state, model="m"))
+
+    assert provider.calls == 1 and result.changed
+    assert result.messages[-3:] == [question, *current]
+    assert any(str(m.get("content", "")).startswith(compaction.SUMMARY_MARKER) for m in result.messages)
+    assert not any(m in result.messages for m in old)
+
+
+def test_a_proactive_summary_fallback_stops_before_the_newest_exchange_with_a_trailing_message():
+    """A trailing injected user row must not let the fallback split land after
+    the newest exchange and summarize its unread results."""
+    provider = _BriefProvider()
+    memory = _compacting_memory(provider, preserve_recent_tokens=1_000)
+    old = _tool_steps(1)
+    current = _parallel_reads(4)
+    injected = {"role": "user", "content": "mid-turn correction", "_mid_turn_user": True}
+    messages = [
+        {"role": "system", "content": "sys"},
+        _question(),
+        *old,
+        {"role": "assistant", "content": "filler " * 4_400},
+        *current,
+        injected,
+    ]
+    state = WindowState(image_window=1, session_key="s1", last_context_used=60_000)
+
+    result = asyncio.run(memory.shrink(messages, pressure=WindowPressure.PROACTIVE, state=state, model="m"))
+
+    assert provider.calls == 1 and result.changed
+    assert result.messages[-6:] == [*current, injected]
+    assert _images_in(result.messages) == 4
+    assert any(str(m.get("content", "")).startswith(compaction.SUMMARY_MARKER) for m in result.messages)
+    assert not any(m in result.messages for m in old)
+
+
+def test_a_proactive_summary_fallback_skips_when_only_the_newest_exchange_and_a_tail_remain():
+    """With one early exchange and a trailing injected row, capping the split at
+    the newest exchange leaves no head to summarize; the pass skips the call and
+    leaves the unread results whole."""
+    provider = _BriefProvider()
+    memory = _compacting_memory(provider, preserve_recent_tokens=1_000)
+    current = _parallel_reads(4)
+    injected = {"role": "user", "content": "mid-turn correction", "_mid_turn_user": True}
+    messages = [
+        {"role": "system", "content": "sys"},
+        _question(),
+        *current,
+        injected,
+    ]
+    state = WindowState(image_window=1, session_key="s1", last_context_used=60_000)
+
+    result = asyncio.run(memory.shrink(messages, pressure=WindowPressure.PROACTIVE, state=state, model="m"))
+
+    assert provider.calls == 0 and not result.changed
+    assert result.messages is messages
+    assert _images_in(result.messages) == 4
