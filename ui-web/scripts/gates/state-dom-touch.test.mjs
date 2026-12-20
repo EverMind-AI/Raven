@@ -106,7 +106,7 @@ const PINNED = {
   'state/portals.ts': 3,
   'state/proseChips.ts': 1,
   'state/rail.ts': 2,
-  'state/room.ts': 4,
+  'state/room.ts': 3,
   'state/selection.ts': 1,
   'state/session/conversation.ts': 1,
   'state/session/naming.ts': 3,
