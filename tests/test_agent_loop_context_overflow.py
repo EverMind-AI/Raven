@@ -890,6 +890,24 @@ def test_proactive_shrink_protects_three_newest_tool_exchanges_and_parallel_imag
     assert shrunk[10]["content"] == "recent 3"
 
 
+def test_proactive_shrink_keeps_parallel_images_without_call_ids():
+    img_part = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+    msgs: list[dict] = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": ""} for _ in range(4)]},
+        {"role": "tool", "tool_call_id": "", "content": [img_part]},
+        {"role": "tool", "tool_call_id": "", "content": [img_part]},
+        {"role": "tool", "tool_call_id": "", "content": [img_part]},
+        {"role": "tool", "tool_call_id": "", "content": [img_part]},
+    ]
+
+    shrunk, elided = shrink.proactive_shrink(msgs)
+
+    assert elided == 0, "the whole parallel batch counts as one protected exchange"
+    assert [m["content"] for m in shrunk if m["role"] == "tool"] == [[img_part]] * 4
+
+
 def test_proactive_shrink_withdraws_the_question_image_as_a_last_resort():
     img_part = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
     question = [{"type": "text", "text": "describe this"}, img_part]

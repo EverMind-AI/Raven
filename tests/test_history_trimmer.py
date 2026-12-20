@@ -669,6 +669,40 @@ def test_recent_tool_exchange_floor_counts_unpaired_results_as_exchanges():
     assert module.recent_tool_exchange_floor(messages, 0) == len(messages)
 
 
+def test_recent_tool_exchange_floor_groups_missing_id_results_by_position():
+    from raven.context_engine import history_trimmer as module
+
+    messages = [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "old"}]},
+        {"role": "tool", "tool_call_id": "old", "content": "old"},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": ""} for _ in range(5)]},
+        {"role": "tool", "tool_call_id": "", "content": "1"},
+        {"role": "tool", "tool_call_id": "   ", "content": "2"},
+        {"role": "tool", "tool_call_id": None, "content": "3"},
+        {"role": "tool", "content": "4"},
+        {"role": "tool", "tool_call_id": "", "content": "5"},
+    ]
+
+    assert module.recent_tool_exchange_floor(messages, 1) == 3
+    assert module.recent_tool_exchange_floor(messages, 2) == 1
+    assert module.recent_tool_exchange_floor(messages, 3) == 1
+
+
+def test_recent_tool_exchange_floor_keeps_mismatched_ids_as_their_own_exchanges():
+    from raven.context_engine import history_trimmer as module
+
+    messages = [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": ""}, {"id": ""}]},
+        {"role": "tool", "tool_call_id": "", "content": "1"},
+        {"role": "tool", "tool_call_id": "mismatch", "content": "2"},
+    ]
+
+    assert module.recent_tool_exchange_floor(messages, 1) == 3
+    assert module.recent_tool_exchange_floor(messages, 2) == 1
+
+
 # --------------------------------------------------------------------------
 # A replayed row rides its parent
 # --------------------------------------------------------------------------

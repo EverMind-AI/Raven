@@ -1022,14 +1022,14 @@ async def test_four_parallel_results_are_kept_before_their_first_call(workspace)
 
 
 @pytest.mark.asyncio
-async def test_an_unpaired_parallel_batch_files_the_elided_result_as_the_stand_in(workspace):
-    """Without usable call ids each result of a parallel batch is its own exchange.
+async def test_parallel_results_without_call_ids_are_kept_before_their_first_call(workspace):
+    """A parallel batch without usable call ids is still one exchange.
 
-    Pairing reads a non-empty ``tool_call_id``, so four results answering one
-    assistant message under empty ids count as four exchanges: proactive shrink
-    protects the newest three and elides the oldest before its first call. The
-    record still holds the full body, so the session has to file the stand-in
-    that call sent rather than a preview no model read.
+    Streaming emits ``id=""`` when a provider chunk omits the id. Pairing by
+    position keeps the four results that follow that assistant ``tool_calls``
+    in one exchange, so proactive shrink protects the whole batch: no result
+    is elided before its first call, all four are sent as previews, and the
+    session files those previews with every managed file still referenced.
     """
     from raven.session.tool_output import TOOL_OUTPUT_PREFIX
 
@@ -1051,8 +1051,11 @@ async def test_an_unpaired_parallel_batch_files_the_elided_result_as_the_stand_i
 
     reads = _tool_rows(provider.main_calls[1])
     assert len(reads) == 4
-    assert reads[0]["content"] == shrink.ELIDED_TOOL_OUTPUT, "the oldest result was elided before its first call"
-    assert all("Full output saved to:" in m["content"] for m in reads[1:]), "the newest three were sent as previews"
+    assert [m["tool_call_id"] for m in reads] == ["", "", "", ""]
+    assert not any(m["content"] == shrink.ELIDED_TOOL_OUTPUT for m in reads), (
+        "no result was elided before its first call"
+    )
+    assert all("Full output saved to:" in m["content"] for m in reads), "the whole batch was sent as previews"
 
     reloaded = _reloaded(agent)
     filed = _tool_rows(reloaded)
@@ -1060,11 +1063,10 @@ async def test_an_unpaired_parallel_batch_files_the_elided_result_as_the_stand_i
     assert not any(TURN_LOG_KEY in m for m in reloaded)
     sent = {m["content"] for call in provider.main_calls for m in _tool_rows(call)}
     assert all(m["content"] in sent for m in filed), "every filed tool body is a body a call sent"
-    assert filed[0]["content"] == shrink.ELIDED_TOOL_OUTPUT, "the elided row is filed as the stand-in its call sent"
-    assert [m["content"] for m in filed[1:]] == [m["content"] for m in reads[1:]]
+    assert [m["content"] for m in filed] == [m["content"] for m in reads], "the filed previews are what the call sent"
 
     files = _managed(workspace)
-    assert files, "the kept results wrote their managed file"
+    assert len(files) == 4, "every kept result wrote its managed file"
     assert all(any(str(f.resolve()) in m["content"] for m in filed) for f in files), "no managed file is orphaned"
     assert all(f.name.startswith(TOOL_OUTPUT_PREFIX) for f in files)
 

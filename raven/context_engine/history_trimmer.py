@@ -175,21 +175,58 @@ def _group_index(messages: list[dict[str, Any]]) -> dict[int, frozenset[int]]:
     return {mid: group for group in map(frozenset, members.values()) for mid in group}
 
 
+def _has_usable_call_id(value: Any) -> bool:
+    """Whether a tool call id is present and not blank."""
+    if isinstance(value, str):
+        return bool(value.strip())
+    return bool(value)
+
+
+def _positional_tool_parents(messages: list[dict[str, Any]], paired: set[int]) -> dict[int, int]:
+    """Each unpaired result's index with no usable call id mapped to the assistant batch it follows.
+
+    A provider or a stored history can omit call ids -- streaming turns a
+    missing chunk id into ``""``. Positionally, every tool result in the
+    contiguous run after an assistant's ``tool_calls`` answers that batch, so
+    such a result joins the assistant's exchange instead of counting as one of
+    its own. A result with a usable id that matches no declared call stays
+    unpaired.
+    """
+    parents: dict[int, int] = {}
+    batch: int | None = None
+    for index, message in enumerate(messages):
+        role = message.get("role")
+        if role == "assistant":
+            batch = index if message.get("tool_calls") else None
+        elif role == "tool":
+            if index not in paired and batch is not None and not _has_usable_call_id(message.get("tool_call_id")):
+                parents[index] = batch
+        else:
+            batch = None
+    return parents
+
+
 def recent_tool_exchange_floor(messages: list[dict[str, Any]], keep: int) -> int:
     """Index where the newest ``keep`` tool exchanges start.
 
     An exchange is one assistant call batch and every result answering it, so
-    a parallel batch counts once. A tool result that pairs with no call is
-    treated as an exchange of its own, so it still takes its slot in ``keep``
-    instead of disappearing from the count.
+    a parallel batch counts once. A result whose call id is missing or
+    malformed joins the contiguous batch after the preceding assistant
+    ``tool_calls`` by position. A result with a usable id that pairs with no
+    call is treated as an exchange of its own, so it still takes its slot in
+    ``keep`` instead of disappearing from the count.
     """
     if keep <= 0:
         return len(messages)
     groups = _group_index(messages)
     starts = {min(group) for group in groups.values()}
     paired = set(groups)
+    positional = _positional_tool_parents(messages, paired)
+    starts.update(positional.values())
     starts.update(
-        index for index, message in enumerate(messages) if message.get("role") == "tool" and index not in paired
+        index
+        for index, message in enumerate(messages)
+        if message.get("role") == "tool" and index not in paired and index not in positional
     )
     ordered = sorted(starts)
     if len(ordered) > keep:
