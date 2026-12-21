@@ -15,8 +15,8 @@ use crate::protocol::{
     CtxParts, DagDoneFile, DagRunRow, DagRunSnapshot, DagStartedNode, Decision, Deliverable,
     EverosRoles, ExtAgentRow, ExtSkill, ExtTool, FsEntry, ImportCurrent, ImportPhase, ImportScan,
     ImportStatus, KnowledgeBase, KnowledgeDocument, KnowledgeHit, KnowledgeStatus, McpServer,
-    MemoryItem, MemoryStats, ModelOptions, ProviderModels, SearchHit, Session, SessionModeOption,
-    SessionOrigin, SettingsUsage, SkillDetail, SkillInfo, StoredMessage, SubagentCall,
+    MemoryItem, MemoryStats, ModelOptions, ProjectSkillsReply, ProviderModels, SearchHit, Session,
+    SessionModeOption, SessionOrigin, SettingsUsage, SkillDetail, StoredMessage, SubagentCall,
     SubagentContext, TaskBoards, TaskNode, TaskRow, TrajectoryDetail, TrajectoryEntry,
     TrajectoryExportStatus, TrajectoryState, TrajectoryTurn, TurnEvent, WireToolCall,
 };
@@ -1372,11 +1372,6 @@ pub enum Action {
     LoadSettingsInfo,
     CheckUpdate,
     Upgrade,
-    LoadSkills,
-    PinSkill {
-        name: String,
-        pinned: bool,
-    },
     LoadExt,
     ToggleTool {
         name: String,
@@ -1401,9 +1396,20 @@ pub enum Action {
     SetSkillBlocked {
         name: String,
         blocked: bool,
+        project_dir: Option<String>,
+    },
+    SetSkillHub {
+        enabled: bool,
+    },
+    SetProjectSkills {
+        enabled: bool,
+    },
+    LoadProjectSkills {
+        dir: String,
     },
     InspectSkill {
         name: String,
+        project_dir: Option<String>,
     },
     LoadWorkspace {
         path: String,
@@ -1786,15 +1792,17 @@ pub enum Update {
     Roles(EverosRoles),
     RoleSaved(String),
     UpgradeInfo(String),
-    Skills(Vec<SkillInfo>),
-    SkillsStatus(String),
     SkillDetail(SkillDetail),
     Ext {
         tools: Vec<ExtTool>,
         mcp: Vec<McpServer>,
         disabled_tools: Vec<String>,
         skills: Vec<ExtSkill>,
+        skill_hub_on: bool,
+        project_skills_on: bool,
     },
+    ProjectSkills(Box<ProjectSkillsReply>),
+    ProjectSkillsFailed(String),
     ExtStatus(String),
     McpAuth {
         name: String,
@@ -2033,6 +2041,15 @@ pub enum SkillsTab {
     Tools,
     Mcp,
     Plugins,
+}
+
+/// Which origin of skill the skills page lists.
+#[derive(Clone, Copy, PartialEq)]
+pub enum SkillFilter {
+    All,
+    Builtin,
+    Global,
+    Project,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -2572,13 +2589,19 @@ pub struct State {
     pub upgrade_status: Option<String>,
     pub about_busy: bool,
     pub skills_open: bool,
-    pub skills: Option<Vec<SkillInfo>>,
-    pub skills_busy: bool,
-    pub skills_status: Option<String>,
     pub skill_detail: Option<SkillDetail>,
     pub skill_detail_open: bool,
     pub skill_detail_busy: bool,
     pub skills_tab: SkillsTab,
+    pub skill_search: TextEdit,
+    pub skill_filter: SkillFilter,
+    pub skill_hub_on: bool,
+    pub project_skills_on: bool,
+    pub project_dir: Option<String>,
+    pub project_reply: Option<ProjectSkillsReply>,
+    pub project_busy: bool,
+    pub project_error: Option<String>,
+    pub project_menu_open: bool,
     pub ext_tools: Vec<ExtTool>,
     pub ext_mcp: Vec<McpServer>,
     pub ext_disabled_tools: Vec<String>,
@@ -2588,7 +2611,7 @@ pub struct State {
     pub ext_packages: Vec<AgentPluginRow>,
     pub ext_package_problems: Vec<AgentPluginPathProblem>,
     pub ext_packages_busy: bool,
-    pub ext_skills: BTreeMap<String, ExtSkill>,
+    pub ext_skills: Vec<ExtSkill>,
     pub workspace_open: bool,
     pub workspace_root: Option<String>,
     pub workspace_path: String,
@@ -2909,13 +2932,19 @@ impl Default for State {
             upgrade_status: None,
             about_busy: false,
             skills_open: false,
-            skills: None,
-            skills_busy: false,
-            skills_status: None,
             skill_detail: None,
             skill_detail_open: false,
             skill_detail_busy: false,
             skills_tab: SkillsTab::Skills,
+            skill_search: TextEdit::new(""),
+            skill_filter: SkillFilter::All,
+            skill_hub_on: false,
+            project_skills_on: true,
+            project_dir: None,
+            project_reply: None,
+            project_busy: false,
+            project_error: None,
+            project_menu_open: false,
             ext_tools: Vec::new(),
             ext_mcp: Vec::new(),
             ext_disabled_tools: Vec::new(),
@@ -2925,7 +2954,7 @@ impl Default for State {
             ext_packages: Vec::new(),
             ext_package_problems: Vec::new(),
             ext_packages_busy: false,
-            ext_skills: BTreeMap::new(),
+            ext_skills: Vec::new(),
             workspace_open: false,
             workspace_root: None,
             workspace_path: String::new(),
@@ -4941,17 +4970,19 @@ impl State {
         self.subagents_open = false;
         self.extagents_open = false;
         self.trajectory_open = false;
-        if self.skills.is_none() && !self.skills_busy {
-            self.load_skills();
-        }
+        self.project_menu_open = false;
         self.load_ext();
+        if let Some(dir) = self.effective_project_dir() {
+            self.load_project_skills(&dir);
+        }
         self.load_packages();
     }
 
     pub fn close_skills(&mut self) {
         self.skills_open = false;
-        self.skills_busy = false;
         self.ext_busy = false;
+        self.project_busy = false;
+        self.project_menu_open = false;
         self.ext_auth_urls.clear();
     }
 
@@ -4960,6 +4991,57 @@ impl State {
             return;
         }
         self.ext_busy = self.dispatch(Action::LoadExt);
+    }
+
+    /// The project folder the Skills tab inspects: the folder the reader
+    /// chose, or the open conversation's own folder when they have not.
+    pub fn effective_project_dir(&self) -> Option<String> {
+        if let Some(dir) = self
+            .project_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|dir| !dir.is_empty())
+        {
+            return Some(dir.to_owned());
+        }
+        self.selected
+            .as_ref()
+            .and_then(|session| session.workdir.as_deref())
+            .map(str::trim)
+            .filter(|dir| !dir.is_empty())
+            .map(str::to_owned)
+    }
+
+    /// Point the project section at a folder, or at the open conversation's
+    /// folder when `dir` is empty.
+    pub fn select_project_dir(&mut self, dir: Option<String>) {
+        self.project_menu_open = false;
+        self.project_dir = dir.and_then(|dir| {
+            let trimmed = dir.trim().to_owned();
+            (!trimmed.is_empty()).then_some(trimmed)
+        });
+        self.project_reply = None;
+        self.project_error = None;
+        if let Some(effective) = self.effective_project_dir() {
+            self.load_project_skills(&effective);
+        }
+    }
+
+    pub fn toggle_project_menu(&mut self) {
+        self.project_menu_open = !self.project_menu_open;
+    }
+
+    fn load_project_skills(&mut self, dir: &str) {
+        if self.project_busy {
+            return;
+        }
+        self.project_error = None;
+        self.project_busy = true;
+        if !self.dispatch(Action::LoadProjectSkills {
+            dir: dir.to_owned(),
+        }) {
+            self.project_busy = false;
+        }
     }
 
     pub fn set_skills_tab(&mut self, tab: SkillsTab) {
@@ -4972,6 +5054,10 @@ impl State {
         }
     }
 
+    pub fn set_skill_filter(&mut self, filter: SkillFilter) {
+        self.skill_filter = filter;
+    }
+
     /// The Agent Plugin packages the host can see.
     fn load_packages(&mut self) {
         if self.ext_packages_busy {
@@ -4981,15 +5067,16 @@ impl State {
     }
 
     /// Open the detail of a skill: its metadata and the body of its SKILL.md.
-    pub fn open_skill_detail(&mut self, name: &str) {
+    pub fn open_skill_detail(&mut self, name: &str, project_dir: Option<&str>) {
         if self.skill_detail_busy {
             return;
         }
         self.skill_detail_open = true;
         self.skill_detail_busy = true;
         self.skill_detail = None;
-        self.dispatch(Action::InspectSkill {
+        self.skill_detail_busy = self.dispatch(Action::InspectSkill {
             name: name.to_owned(),
+            project_dir: project_dir.map(str::to_owned),
         });
     }
 
@@ -4999,7 +5086,7 @@ impl State {
     }
 
     /// Switch a skill off, or back on.
-    pub fn set_skill_blocked(&mut self, name: &str, blocked: bool) {
+    pub fn set_skill_blocked(&mut self, name: &str, blocked: bool, project_dir: Option<&str>) {
         if self.ext_busy {
             return;
         }
@@ -5011,7 +5098,56 @@ impl State {
         self.ext_busy = self.dispatch(Action::SetSkillBlocked {
             name: name.to_owned(),
             blocked,
+            project_dir: project_dir.map(str::to_owned),
         });
+    }
+
+    /// Switch Skill Hub search on or off.
+    pub fn set_skill_hub(&mut self, enabled: bool) {
+        if self.ext_busy {
+            return;
+        }
+        self.ext_status = Some(
+            if enabled {
+                "Turning on Skill Hub search..."
+            } else {
+                "Turning off Skill Hub search..."
+            }
+            .into(),
+        );
+        self.ext_busy = self.dispatch(Action::SetSkillHub { enabled });
+    }
+
+    /// Switch the runtime's offer of project skills on or off.
+    pub fn set_project_skills(&mut self, enabled: bool) {
+        if self.ext_busy {
+            return;
+        }
+        self.ext_status = Some(
+            if enabled {
+                "Turning on project skills..."
+            } else {
+                "Turning off project skills..."
+            }
+            .into(),
+        );
+        self.ext_busy = self.dispatch(Action::SetProjectSkills { enabled });
+    }
+
+    /// Put the Skill Hub lead-in in the composer and return to the
+    /// conversation, so the reader finishes it with what they want.
+    pub fn add_skill_prompt(&mut self, prompt: &str) {
+        self.skills_open = false;
+        self.skill_detail_open = false;
+        self.project_menu_open = false;
+        let typed = self.composer.text.trim_end().to_owned();
+        let lead = format!("{prompt}\n");
+        let next = if typed.is_empty() {
+            lead
+        } else {
+            format!("{typed}\n\n{lead}")
+        };
+        self.composer.replace_text_recorded(next);
     }
 
     /// Allow or withhold the MCP servers of one package.
@@ -5122,28 +5258,6 @@ impl State {
         self.ext_status = Some(format!("Signing in {name}..."));
         self.ext_busy = self.dispatch(Action::SignInMcp {
             name: name.to_owned(),
-        });
-    }
-
-    fn load_skills(&mut self) {
-        if self.skills_busy {
-            return;
-        }
-        self.skills_busy = self.dispatch(Action::LoadSkills);
-    }
-
-    pub fn toggle_skill(&mut self, name: &str, pinned: bool) {
-        if self.skills_busy {
-            return;
-        }
-        self.skills_status = Some(if pinned {
-            "Pinning skill...".into()
-        } else {
-            "Unpinning skill...".into()
-        });
-        self.skills_busy = self.dispatch(Action::PinSkill {
-            name: name.to_owned(),
-            pinned,
         });
     }
 
@@ -7737,8 +7851,8 @@ impl State {
                 self.about_busy = false;
                 self.checking_update = false;
                 self.upgrade_busy = false;
-                self.skills_busy = false;
                 self.ext_busy = false;
+                self.project_busy = false;
                 self.ext_packages_busy = false;
                 self.skill_detail_busy = false;
                 self.workspace_busy = false;
@@ -8294,28 +8408,30 @@ impl State {
                 self.upgrade_status = Some(message);
                 self.upgrade_busy = false;
             }
-            Update::Skills(skills) => {
-                self.skills = Some(skills);
-                self.skills_busy = false;
-            }
-            Update::SkillsStatus(message) => {
-                self.skills_status = Some(message);
-                self.skills_busy = false;
-            }
             Update::Ext {
                 tools,
                 mcp,
                 disabled_tools,
                 skills,
+                skill_hub_on,
+                project_skills_on,
             } => {
                 self.ext_tools = tools;
                 self.ext_mcp = mcp;
                 self.ext_disabled_tools = disabled_tools;
-                self.ext_skills = skills
-                    .into_iter()
-                    .map(|skill| (skill.name.clone(), skill))
-                    .collect();
+                self.ext_skills = skills;
+                self.skill_hub_on = skill_hub_on;
+                self.project_skills_on = project_skills_on;
                 self.ext_busy = false;
+            }
+            Update::ProjectSkills(reply) => {
+                self.project_reply = Some(*reply);
+                self.project_error = None;
+                self.project_busy = false;
+            }
+            Update::ProjectSkillsFailed(message) => {
+                self.project_error = Some(message);
+                self.project_busy = false;
             }
             Update::ExtStatus(message) => {
                 self.ext_status = Some(message);
@@ -9630,22 +9746,28 @@ impl State {
         );
         self.fold_turns();
         self.composer = TextEdit::new("Show me the session test results.");
-        self.skills = Some(vec![
-            SkillInfo {
+        self.skill_hub_on = true;
+        self.project_skills_on = true;
+        self.ext_skills = vec![
+            ExtSkill {
                 name: "note-taking".into(),
-                source: "local".into(),
-                pinned: true,
                 description: "Keep structured notes in the workspace.".into(),
-                tags: Vec::new(),
+                source: "builtin".into(),
+                always: true,
+                hub: false,
+                hub_id: String::new(),
+                blocked: false,
             },
-            SkillInfo {
+            ExtSkill {
                 name: "pdf-review".into(),
-                source: "local".into(),
-                pinned: false,
                 description: "Read a PDF and summarise what it says.".into(),
-                tags: Vec::new(),
+                source: "workspace".into(),
+                always: false,
+                hub: true,
+                hub_id: "pdf-review".into(),
+                blocked: false,
             },
-        ]);
+        ];
     }
 }
 
@@ -12044,6 +12166,93 @@ mod turn_nav_tests {
         assert!(entry.opens_turn());
         entry.mid_turn = true;
         assert!(!entry.opens_turn());
+    }
+}
+#[cfg(test)]
+mod skills_state_tests {
+    use super::*;
+
+    #[test]
+    fn the_skill_prompt_keeps_a_draft_above_it() {
+        let mut state = State::default();
+        state.skills_open = true;
+        state.composer = TextEdit::new("My notes");
+        state.add_skill_prompt("Find a skill");
+        assert_eq!(state.composer.text, "My notes\n\nFind a skill\n");
+        assert!(!state.skills_open);
+    }
+
+    #[test]
+    fn an_empty_draft_takes_only_the_skill_prompt() {
+        let mut state = State::default();
+        state.add_skill_prompt("Find a skill");
+        assert_eq!(state.composer.text, "Find a skill\n");
+    }
+
+    #[test]
+    fn the_project_folder_falls_back_to_the_open_conversation() {
+        let mut state = State::default();
+        let mut session = Session::new("s1".into(), "Work");
+        session.workdir = Some("/tmp/project".into());
+        state.selected = Some(session);
+        assert_eq!(
+            state.effective_project_dir().as_deref(),
+            Some("/tmp/project")
+        );
+        state.project_dir = Some("/tmp/other".into());
+        assert_eq!(state.effective_project_dir().as_deref(), Some("/tmp/other"));
+        state.project_dir = Some("  ".into());
+        assert_eq!(
+            state.effective_project_dir().as_deref(),
+            Some("/tmp/project")
+        );
+    }
+
+    #[test]
+    fn choosing_a_project_folder_loads_its_skills() {
+        let mut state = State::default();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.select_project_dir(Some("/tmp/other".into()));
+        let action = actions.try_recv().expect("the load is dispatched");
+        let Action::LoadProjectSkills { dir } = action else {
+            panic!("the action loads project skills");
+        };
+        assert_eq!(dir, "/tmp/other");
+        assert!(state.project_busy);
+    }
+
+    #[test]
+    fn the_hub_switch_writes_its_setting() {
+        let mut state = State::default();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.set_skill_hub(true);
+        let action = actions.try_recv().expect("the switch is dispatched");
+        let Action::SetSkillHub { enabled } = action else {
+            panic!("the action switches Skill Hub");
+        };
+        assert!(enabled);
+    }
+
+    #[test]
+    fn blocking_a_project_skill_carries_the_folder() {
+        let mut state = State::default();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.set_skill_blocked("pdf-review", true, Some("/tmp/project"));
+        let action = actions.try_recv().expect("the block is dispatched");
+        let Action::SetSkillBlocked {
+            name,
+            blocked,
+            project_dir,
+        } = action
+        else {
+            panic!("the action blocks a skill");
+        };
+        assert_eq!(name, "pdf-review");
+        assert!(blocked);
+        assert_eq!(project_dir.as_deref(), Some("/tmp/project"));
     }
 }
 #[cfg(test)]
