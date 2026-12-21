@@ -23,6 +23,18 @@ Ordinary CI and its coverage gate must pass before either real-download label is
 applied. A diagnostic result never enables a production target or replaces a
 failed historical cohort.
 
+Only that explicit diagnostic mode may follow a failed original Grok launch with
+one warm direct-native control. First confirm the original client closed and
+the canonical private EXE still hashes to the prepared candidate; preserve all
+canonical arguments and the vendor bootstrap's npm-management environment flag.
+The control sends only initialize with the same 30-second budget and records its
+own response/image/hash. It cannot replace the original failure or approve a
+platform, and its already-warmed state prevents attributing a success to the
+wrapper layer alone. No shared Connect, user home or authentication setting is
+changed by this test-only comparison.
+Unexpected ordinary control errors remain nested and cannot replace the original
+failure; cancellation still propagates instead of being converted into evidence.
+
 All sixteen presets run as separate jobs on four fixed standard runner classes:
 Linux x64/ARM64 glibc, macOS ARM64 and Windows x64. Each job has fresh process/home,
 cache and payload storage, avoiding sixteen retained trees on one 14 GB runner.

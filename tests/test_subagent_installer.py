@@ -230,6 +230,7 @@ def test_acceptance_host_requires_the_selected_native_architecture_and_runtime(m
         "grok_other_image",
         "grok_hash",
         "grok_auth_refused",
+        "grok_control_only",
         "native_launch_missing",
         "native_launch_hash",
         "native_launch_prompt",
@@ -398,6 +399,8 @@ def test_matrix_summary_refuses_missing_stale_blocked_or_prompt_evidence(tmp_pat
             data["grok_launch"]["images"][0]["path"] = "C:/other/grok.exe"
         elif change == "grok_auth_refused":
             data["grok_launch"].update(passed=False, initialize={"error": "Authentication required"})
+        elif change == "grok_control_only":
+            data["grok_launch"].update(passed=False, direct_native_control={"outcome": "initialized"})
         else:
             data["grok_launch"]["native_image_sha256"] = "f" * 64
         target.write_text(json.dumps(data))
@@ -1956,6 +1959,8 @@ async def test_grok_refuses_redirected_installation_outputs_before_starting_npm(
         "initialize_timeout",
         "diagnostic_failure",
         "bootstrap_progress",
+        "close_failure",
+        "success_close_failure",
     ],
 )
 async def test_grok_original_launch_proof_requires_the_observed_candidate_and_never_authenticates(
@@ -2003,8 +2008,10 @@ async def test_grok_original_launch_proof_requires_the_observed_candidate_and_ne
     )
     if scenario == "auth_refusal":
         client.request.side_effect = RuntimeError("Authentication required")
-    if scenario in ("initialize_timeout", "diagnostic_failure", "bootstrap_progress"):
+    if scenario in ("initialize_timeout", "diagnostic_failure", "bootstrap_progress", "close_failure"):
         client.request.side_effect = RuntimeError("initialize timed out after 30s")
+    if scenario in ("close_failure", "success_close_failure"):
+        client.close.side_effect = RuntimeError("client cleanup unavailable")
     if scenario == "bootstrap_progress":
         (home / "bin").mkdir()
         for index in range(20):
@@ -2026,7 +2033,10 @@ async def test_grok_original_launch_proof_requires_the_observed_candidate_and_ne
         await call
         assert proof["passed"] is True
     else:
-        with pytest.raises((AssertionError, RuntimeError)):
+        with pytest.raises(
+            (AssertionError, RuntimeError),
+            match="initialize timed out after 30s" if scenario == "close_failure" else None,
+        ):
             await call
         assert proof["passed"] is False
     if scenario == "old_canonical":
@@ -2039,7 +2049,7 @@ async def test_grok_original_launch_proof_requires_the_observed_candidate_and_ne
         assert launch.await_args.kwargs["command"] == cfg.command
         assert client.request.await_args.kwargs["timeout"] == 30
         assert proof["command"] == cfg.command
-    if scenario in ("initialize_timeout", "diagnostic_failure", "bootstrap_progress"):
+    if scenario in ("initialize_timeout", "diagnostic_failure", "bootstrap_progress", "close_failure"):
         assert "failure" in proof
         assert proof["failure"]["elapsed_ms"] >= 0
         assert secret not in proof["failure"]["stderr_tail"]
@@ -2047,6 +2057,7 @@ async def test_grok_original_launch_proof_requires_the_observed_candidate_and_ne
         if scenario == "bootstrap_progress":
             assert len(proof["failure"]["bootstrap_files"]) == 16
             assert all(item["bytes"] == 5 for item in proof["failure"]["bootstrap_files"])
+            assert all(isinstance(item["mtime_ns"], int) for item in proof["failure"]["bootstrap_files"])
         else:
             assert proof["failure"]["bootstrap_files"] == []
         assert proof["bootstrap_home"] == str(home)
@@ -2054,7 +2065,170 @@ async def test_grok_original_launch_proof_requires_the_observed_candidate_and_ne
             assert proof["failure"]["images_error"] == "owned image observation unavailable"
         else:
             assert proof["failure"]["images"][0]["path"] == str(native)
+    if scenario in ("close_failure", "success_close_failure"):
+        assert proof["close_error"] == "client cleanup unavailable"
+        assert proof.get("client_closed") is not True
+    elif scenario != "old_canonical":
+        assert proof["client_closed"] is True
     assert config.read_bytes() == b"# Retained user fixture\n"
+
+
+@pytest.mark.parametrize("scenario", ["owned", "oversized", "unavailable"])
+def test_grok_failure_script_observation_is_bounded_and_redacted(tmp_path, scenario):
+    import hashlib
+    import time
+
+    from tests.integration import test_agent_install_real_candidates as acceptance
+
+    home = tmp_path / "raven"
+    script = home / "tools/npm/grok.cmd"
+    script.parent.mkdir(parents=True)
+    secret = "fictional-observer-credential-" + "x" * 24
+    body = ("@echo off\nset token=" + secret).encode() if scenario != "oversized" else b"x" * 8193
+    script.write_bytes(body)
+    result = acceptance._grok_failure_observation(
+        None,
+        tmp_path / "profile/bin/grok.exe",
+        time.monotonic(),
+        {} if scenario == "unavailable" else {"RAVEN_HOME": str(home)},
+    )
+    if scenario == "owned":
+        assert result["entry_script"]["sha256"] == hashlib.sha256(body).hexdigest()
+        assert secret not in result["entry_script"]["text"]
+        assert "[redacted]" in result["entry_script"]["text"]
+    elif scenario == "oversized":
+        assert "size budget" in result["entry_script_error"]
+        assert "entry_script" not in result
+    else:
+        assert result["entry_script"] == {"available": False}
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    ["initialized", "timeout", "hash_mismatch", "open_original", "close_failure", "wrong_version", "wrong_image"],
+)
+async def test_grok_native_control_keeps_the_candidate_arguments_and_never_approves_the_original(
+    tmp_path, monkeypatch, scenario
+):
+    import hashlib
+    from unittest.mock import AsyncMock
+
+    from raven.acp_client.client import AcpClient
+    from tests.integration import test_agent_install_real_candidates as acceptance
+
+    profile = tmp_path / "profile"
+    canonical = profile / ".grok/bin/grok.exe"
+    canonical.parent.mkdir(parents=True)
+    canonical.write_bytes(b"inert native candidate")
+    digest = hashlib.sha256(canonical.read_bytes()).hexdigest()
+    other = tmp_path / "other/grok.exe"
+    other.parent.mkdir()
+    other.write_bytes(b"other inert owner")
+    env = {"PATH": "/fixture", "USERPROFILE": str(profile)}
+    proof = {
+        "passed": False,
+        "client_closed": scenario != "open_original",
+        "bootstrap_home": str(canonical.parent.parent),
+        "package_version": "1.0.112",
+        "native_sha256": "0" * 64 if scenario == "hash_mismatch" else digest,
+    }
+    response = {
+        "protocolVersion": 1,
+        "_meta": {"agentVersion": "1.0.113" if scenario == "wrong_version" else "1.0.112"},
+    }
+    client = SimpleNamespace(
+        request=AsyncMock(return_value=response), close=AsyncMock(), stderr_tail=lambda cap: "controlled diagnostic"
+    )
+    if scenario == "timeout":
+        client.request.side_effect = RuntimeError("initialize control timeout")
+    if scenario == "close_failure":
+        client.close.side_effect = RuntimeError("control cleanup unavailable")
+    launch = AsyncMock(return_value=client)
+    monkeypatch.setattr(AcpClient, "launch", launch)
+    monkeypatch.setattr(
+        acceptance,
+        "windows_process_images",
+        lambda client: [{"pid": 1, "path": str(other if scenario == "wrong_image" else canonical)}],
+    )
+    cfg = SimpleNamespace(name="Grok", command="grok agent stdio")
+    control = await acceptance._grok_direct_native_control(cfg, env, tmp_path, proof)
+    assert control["kind"] == "warm_direct_native" and control["warm_state"] is True
+    assert proof["passed"] is False
+    assert "GROK_MANAGED_BY_NPM" not in env
+    if scenario in ("hash_mismatch", "open_original"):
+        assert control["outcome"] == "not_run"
+        launch.assert_not_awaited()
+        return
+    assert launch.await_args.kwargs["command"] == [str(canonical), "agent", "stdio"]
+    assert launch.await_args.kwargs["env"] == {**env, "GROK_MANAGED_BY_NPM": "1"}
+    assert control["sent_methods"] == ["initialize"]
+    assert client.request.await_args.kwargs["timeout"] == 30
+    client.close.assert_awaited_once()
+    if scenario == "initialized":
+        assert control["outcome"] == "initialized"
+        assert control["observed_sha256"] == control["native_image_sha256"] == digest
+        assert control["native_image"] == str(canonical)
+    else:
+        assert control["outcome"] == "failed"
+
+
+@pytest.mark.parametrize("diagnostic,original_passes", [(False, False), (True, False), (True, True)])
+async def test_grok_control_stays_diagnostic_and_preserves_the_original_error(monkeypatch, diagnostic, original_passes):
+    from unittest.mock import AsyncMock
+
+    from tests.integration import test_agent_install_real_candidates as acceptance
+
+    error = RuntimeError("original initialize timed out")
+    proof = {"passed": False}
+
+    async def original(*args):
+        proof["client_closed"] = True
+        if not original_passes:
+            raise error
+        proof["passed"] = True
+
+    control = AsyncMock(return_value={"outcome": "initialized", "warm_state": True})
+    monkeypatch.setattr(acceptance, "_initialize_original_windows_grok", original)
+    monkeypatch.setattr(acceptance, "_grok_direct_native_control", control)
+    if original_passes:
+        await acceptance._observe_windows_grok(None, {}, None, proof, diagnostic=diagnostic)
+    else:
+        with pytest.raises(RuntimeError) as failure:
+            await acceptance._observe_windows_grok(None, {}, None, proof, diagnostic=diagnostic)
+        assert failure.value is error
+        assert proof["passed"] is False
+    if diagnostic and not original_passes:
+        control.assert_awaited_once()
+        assert proof["direct_native_control"]["outcome"] == "initialized"
+    else:
+        control.assert_not_awaited()
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+async def test_grok_unexpected_control_error_cannot_mask_original_but_cancellation_propagates(monkeypatch, cancelled):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from tests.integration import test_agent_install_real_candidates as acceptance
+
+    original_error = RuntimeError("original initialize timeout")
+    secret = "fictional-control-credential-" + "x" * 24
+    control_error = asyncio.CancelledError() if cancelled else ValueError("token=" + secret)
+    monkeypatch.setattr(acceptance, "_initialize_original_windows_grok", AsyncMock(side_effect=original_error))
+    monkeypatch.setattr(acceptance, "_grok_direct_native_control", AsyncMock(side_effect=control_error))
+    proof = {"passed": False, "client_closed": True}
+    if cancelled:
+        with pytest.raises(asyncio.CancelledError):
+            await acceptance._observe_windows_grok(None, {}, None, proof, diagnostic=True)
+        assert "direct_native_control" not in proof
+    else:
+        with pytest.raises(RuntimeError) as failure:
+            await acceptance._observe_windows_grok(None, {}, None, proof, diagnostic=True)
+        assert failure.value is original_error
+        assert proof["direct_native_control"]["outcome"] == "failed"
+        assert secret not in proof["direct_native_control"]["reason"]
+        assert "[redacted]" in proof["direct_native_control"]["reason"]
+    assert proof["passed"] is False
 
 
 @pytest.mark.parametrize(

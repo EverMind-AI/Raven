@@ -217,11 +217,55 @@ def _native_launch_evidence(data: dict) -> bool:
     )
 
 
+def _grok_failure_observation(client, canonical: Path, started: float, env: dict[str, str]) -> dict:
+    from raven.security.redact import redact
+
+    def bootstrap_files():
+        rows = []
+        for path in islice(canonical.parent.glob("grok*"), 16):
+            if path.is_file():
+                info = path.stat()
+                rows.append({"name": path.name, "bytes": info.st_size, "mtime_ns": info.st_mtime_ns})
+        return rows
+
+    def entry_script():
+        if not env.get("RAVEN_HOME"):
+            return {"available": False}
+        home = Path(env["RAVEN_HOME"]).resolve()
+        path = home / "tools/npm/grok.cmd"
+        if not path.resolve().is_relative_to(home) or path.is_symlink() or path.stat().st_nlink != 1:
+            raise ValueError("The diagnostic entry is not an owned regular script")
+        with path.open("rb") as stream:
+            body = stream.read(8193)
+        if len(body) > 8192:
+            raise ValueError("The diagnostic script exceeds its size budget")
+        return {
+            "path": str(path),
+            "sha256": hashlib.sha256(body).hexdigest(),
+            "text": redact(body.decode("utf-8", errors="replace"), truncated=True),
+        }
+
+    failure: dict[str, object] = {"elapsed_ms": max(0, int((time.monotonic() - started) * 1000))}
+    for key, read in (
+        ("stderr_tail", lambda: client.stderr_tail(4096) if client is not None else ""),
+        ("images", lambda: windows_process_images(client) if client is not None else []),
+        ("bootstrap_files", bootstrap_files),
+        ("entry_script", entry_script),
+    ):
+        try:
+            value = read()
+            failure[key] = redact(value, truncated=True) if isinstance(value, str) else value
+        except Exception as diagnostic_error:
+            failure[key + "_error"] = redact(str(diagnostic_error)[:4096], truncated=True)
+    return failure
+
+
 async def _initialize_original_windows_grok(cfg, env: dict[str, str], workspace: Path, proof: dict) -> None:
     """Observe the vendor's original bootstrap separately from installation success."""
     from raven.acp_client.client import AcpClient
     from raven.acp_client.protocol import initialize_params
     from raven.agent.subagent.installer import _grok_runtime_home
+    from raven.security.redact import redact
 
     native_home = _grok_runtime_home()
     package = native_home.parent.parent.parent
@@ -250,8 +294,10 @@ async def _initialize_original_windows_grok(cfg, env: dict[str, str], workspace:
         native_sha256=expected_hash,
         bootstrap_home=resolved["home"],
         command=cfg.command,
+        started_at_ms=int(time.time() * 1000),
     )
     client = None
+    failed = False
     started = time.monotonic()
     try:
         workspace.mkdir()
@@ -273,32 +319,116 @@ async def _initialize_original_windows_grok(cfg, env: dict[str, str], workspace:
         assert actual_hash == expected_hash
         proof.update(native_image=str(actual), native_image_sha256=actual_hash)
     except Exception:
-        from raven.security.redact import redact
-
-        failure: dict[str, object] = {"elapsed_ms": max(0, int((time.monotonic() - started) * 1000))}
-        for key, read in (
-            ("stderr_tail", lambda: client.stderr_tail(4096) if client is not None else ""),
-            ("images", lambda: windows_process_images(client) if client is not None else []),
-            (
-                "bootstrap_files",
-                lambda: [
-                    {"name": path.name, "bytes": path.stat().st_size}
-                    for path in islice(canonical.parent.glob("grok*"), 16)
-                    if path.is_file()
-                ],
-            ),
-        ):
-            try:
-                value = read()
-                failure[key] = redact(value, truncated=True) if isinstance(value, str) else value
-            except Exception as diagnostic_error:
-                failure[key + "_error"] = redact(str(diagnostic_error)[:4096], truncated=True)
-        proof["failure"] = failure
+        failed = True
+        proof["failure"] = _grok_failure_observation(client, canonical, started, env)
         raise
     finally:
         if client is not None:
-            await client.close()
+            try:
+                await client.close()
+            except Exception as close_error:
+                proof["close_error"] = redact(str(close_error)[:4096], truncated=True)
+                if not failed:
+                    raise
+            else:
+                proof["client_closed"] = True
     proof["passed"] = True
+
+
+async def _grok_direct_native_control(cfg, env: dict[str, str], workspace: Path, proof: dict) -> dict:
+    """Observe one warm native control without approving the failed original command."""
+    from raven.acp_client.client import AcpClient
+    from raven.acp_client.protocol import initialize_params
+    from raven.agent.subagent.presets import third_party_subagent_preset
+    from raven.security.redact import redact
+    from raven.utils.commands import command_argv
+
+    control: dict = {"kind": "warm_direct_native", "outcome": "not_run", "sent_methods": [], "warm_state": True}
+    if proof.get("client_closed") is not True:
+        control["reason"] = "The original client was not confirmed closed"
+        return control
+    client = None
+    canonical = None
+    started = time.monotonic()
+    try:
+        home = proof.get("bootstrap_home")
+        expected = proof.get("native_sha256")
+        if not isinstance(home, str) or not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected):
+            raise ValueError("The control has no proven native input")
+        if proof.get("package_version") != INSTALL_RECIPES["grok"].candidate_version:
+            raise ValueError("The control has no proven candidate version")
+        canonical = Path(home) / "bin/grok.exe"
+        if not canonical.is_absolute() or not canonical.resolve().is_relative_to(Path(env["USERPROFILE"]).resolve()):
+            raise ValueError("The control entry is outside its private user profile")
+        with canonical.open("rb") as stream:
+            control["observed_sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
+            if control["observed_sha256"] != expected:
+                raise ValueError("The control entry does not match the prepared candidate")
+        argv = command_argv(cfg.command)
+        if argv != command_argv(third_party_subagent_preset("grok")["command"]):
+            raise ValueError("The control requires the complete canonical arguments")
+        control.update(
+            outcome="failed",
+            command=[str(canonical), *argv[1:]],
+            native_sha256=expected,
+            started_at_ms=int(time.time() * 1000),
+        )
+        client = await asyncio.wait_for(
+            AcpClient.launch(
+                name=cfg.name + " native control",
+                command=control["command"],
+                cwd=str(workspace),
+                env={**env, "GROK_MANAGED_BY_NPM": "1"},
+            ),
+            timeout=60,
+        )
+        control["sent_methods"].append("initialize")
+        response = await client.request("initialize", initialize_params(), timeout=30)
+        control["initialize"] = response
+        assert isinstance(response, dict) and response.get("protocolVersion") == 1, (
+            "The control did not return protocol1"
+        )
+        assert _reported_agent_version(response) == proof.get("package_version"), "The control reported another version"
+        control["images"] = windows_process_images(client)
+        images = [row for row in control["images"] if Path(row["path"]).name.lower() == "grok.exe"]
+        assert len(images) == 1 and Path(images[0]["path"]).samefile(canonical), (
+            "The control image is not the proven entry"
+        )
+        actual = Path(images[0]["path"])
+        with actual.open("rb") as stream:
+            observed = hashlib.file_digest(stream, "sha256").hexdigest()
+        assert observed == expected, "The control image changed after initialization"
+        control.update(outcome="initialized", native_image=str(actual), native_image_sha256=observed)
+    except Exception as control_error:
+        control["reason"] = redact(f"{type(control_error).__name__}: {control_error}"[:4096], truncated=True)
+        if canonical is not None:
+            control["failure"] = _grok_failure_observation(client, canonical, started, env)
+    finally:
+        if client is not None:
+            try:
+                await client.close()
+            except Exception as close_error:
+                control.update(outcome="failed", close_error=redact(str(close_error)[:4096], truncated=True))
+    return control
+
+
+async def _observe_windows_grok(cfg, env: dict[str, str], workspace: Path, proof: dict, *, diagnostic: bool) -> None:
+    try:
+        await _initialize_original_windows_grok(cfg, env, workspace, proof)
+    except Exception:
+        if diagnostic:
+            try:
+                proof["direct_native_control"] = await _grok_direct_native_control(cfg, env, workspace, proof)
+            except Exception as control_error:
+                from raven.security.redact import redact
+
+                proof["direct_native_control"] = {
+                    "kind": "warm_direct_native",
+                    "outcome": "failed",
+                    "warm_state": True,
+                    "reason": redact(f"{type(control_error).__name__}: {control_error}"[:4096], truncated=True),
+                }
+        raise
 
 
 def _grok_launch_evidence(data: dict) -> bool:
@@ -483,8 +613,12 @@ async def test_real_candidate_preparation_and_detection(tmp_path, monkeypatch, p
             evidence["outcome"] = "prepared"
             evidence["agent_startup"] = "original Windows Grok initialize only; separate from installation success"
             evidence["grok_launch"] = {"passed": False, "sent_methods": []}
-            await _initialize_original_windows_grok(
-                cfg, {**login_shell_env(), **cfg.env}, tmp_path / "workspace", evidence["grok_launch"]
+            await _observe_windows_grok(
+                cfg,
+                {**login_shell_env(), **cfg.env},
+                tmp_path / "workspace",
+                evidence["grok_launch"],
+                diagnostic=evidence["diagnostic_only"],
             )
             proof = evidence["grok_launch"]
             proof["configuration_after_initialize"] = configuration_snapshot(env)
