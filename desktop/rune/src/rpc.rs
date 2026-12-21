@@ -541,7 +541,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
     /// talks to, with the tools the reader switched off read from the config.
     async fn load_ext(&mut self) -> Result<()> {
         let ext: ExtList = self.rpc.call("ext.list", json!({})).await?;
-        let (disabled, skill_hub_on, project_skills_on, picture_search) = match self
+        let (disabled, skill_hub_on, project_skills_on, picture_search, config_path) = match self
             .rpc
             .call::<SettingsGet>("settings.get", json!({}))
             .await
@@ -551,8 +551,9 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 reply.skill_hub_on,
                 reply.project_skills_on,
                 reply.picture_search,
+                reply.config_path,
             ),
-            Err(_) => (Vec::new(), false, true, None),
+            Err(_) => (Vec::new(), false, true, None, String::new()),
         };
         (self.notify)(Update::Ext {
             tools: ext.tools,
@@ -562,6 +563,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             skill_hub_on,
             project_skills_on,
             picture_search,
+            config_path,
         });
         Ok(())
     }

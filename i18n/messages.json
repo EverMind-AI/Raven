@@ -15708,6 +15708,22 @@
     "Deck generation cannot use this search API's pictures. It will use {name} instead.": "当前搜索 API 的图片结果无法用于 PPT 制作，将改用 {name}。",
     "Deck generation cannot use this search API's pictures and no Serper key is configured, so it cannot run.": "当前搜索 API 的图片结果无法用于 PPT 制作，且未配置 Serper Key，无法启用 PPT 制作引擎。",
     "Deck generation has no picture search key it can use. Set the {name} key here to enable it.": "PPT 制作引擎没有可用的搜图 Key，在此设置 {name} Key 即可启用。",
-    "Deck generation has no picture search key it can use. Set the {name} key here, or a Serper key, to enable it.": "PPT 制作引擎没有可用的搜图 Key，在此设置 {name} Key 或 Serper Key 即可启用。"
+    "Deck generation has no picture search key it can use. Set the {name} key here, or a Serper key, to enable it.": "PPT 制作引擎没有可用的搜图 Key，在此设置 {name} Key 或 Serper Key 即可启用。",
+    "Add MCP server": "新增 MCP 服务",
+    "Connected {on} / {total}": "已连接 {on} / 共 {total}",
+    "A server the catalogue does not list goes into tools.mcpServers in {path} by hand.": "目录里没有的服务，要手改配置文件 {path} 的 tools.mcpServers。",
+    "No MCP server configured": "还没有配置 MCP 服务",
+    "An MCP server hands Raven tools and data from outside.": "MCP 服务能给 Raven 接上外部的工具和数据。",
+    "Help me connect an MCP server. My requirements are as follows:": "帮我接入一个 MCP 服务，我的要求如下：",
+    "{n} packages": "共 {n} 个插件包",
+    "Packages are read from agentPlugins.packages in {path}.": "插件包从配置文件 {path} 的 agentPlugins.packages 读取。",
+    "{n}, imported": "{n} 个，已导入",
+    "{n}, not imported": "{n} 个，未导入",
+    "Applies after Raven restarts.": "重启 Raven 后生效。",
+    "Source": "来源",
+    "Copied the import command.": "已复制导入命令。",
+    "Packages that follow the Agent Plugins format bring skills and MCP servers. List a package's folder in agentPlugins.packages to see it here.": "这里列出遵循 Agent Plugins 协议的插件包，它们可以带来技能和 MCP 服务。把包所在的目录写进 agentPlugins.packages，就能在这里看到。",
+    "Details": "详情",
+    "This package is not installed.": "这个插件包还没有安装。"
   }
 }

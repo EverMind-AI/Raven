@@ -9,17 +9,18 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::clock::Moment;
 use crate::protocol::{
-    AgentPluginPathProblem, AgentPluginRow, Approval, BrowserConsoleLine, BrowserRef, BrowserState,
-    BrowserTab, BugReportDecision, BugReportItemResult, BugReportProbe, BugReportProblem,
-    BugReportStatus, ChannelRow, ClarifyRequest, ConfirmRequest, CredentialRequest, CronJob,
-    CtxParts, DagDoneFile, DagRunRow, DagRunSnapshot, DagStartedNode, Decision, Deliverable,
-    EverosRoles, ExtAgentRow, ExtSkill, ExtTool, FsDirsReply, FsEntry, ImportCurrent, ImportPhase,
-    ImportScan, ImportStatus, KnowledgeBase, KnowledgeDocument, KnowledgeHit, KnowledgeStatus,
-    McpServer, MemoryItem, MemoryStats, ModelOptions, PictureSearch, PlughubDetailReply,
-    ProjectSkillsReply, ProviderModels, SearchHit, Session, SessionModeOption, SessionOrigin,
-    SettingsUsage, SkillDetail, StoredMessage, SubagentCall, SubagentContext, TaskBoards, TaskNode,
-    TaskRow, TrajectoryDetail, TrajectoryEntry, TrajectoryExportStatus, TrajectoryState,
-    TrajectoryTurn, TurnEvent, WireToolCall,
+    AgentPluginMcp, AgentPluginPathProblem, AgentPluginRow, AgentPluginServer, Approval,
+    BrowserConsoleLine, BrowserRef, BrowserState, BrowserTab, BugReportDecision,
+    BugReportItemResult, BugReportProbe, BugReportProblem, BugReportStatus, ChannelRow,
+    ClarifyRequest, ConfirmRequest, CredentialRequest, CronJob, CtxParts, DagDoneFile, DagRunRow,
+    DagRunSnapshot, DagStartedNode, Decision, Deliverable, EverosRoles, ExtAgentRow, ExtSkill,
+    ExtTool, FsDirsReply, FsEntry, ImportCurrent, ImportPhase, ImportScan, ImportStatus,
+    KnowledgeBase, KnowledgeDocument, KnowledgeHit, KnowledgeStatus, McpServer, MemoryItem,
+    MemoryStats, ModelOptions, PictureSearch, PlughubDetailReply, ProjectSkillsReply,
+    ProviderModels, SearchHit, Session, SessionModeOption, SessionOrigin, SettingsUsage,
+    SkillDetail, StoredMessage, SubagentCall, SubagentContext, TaskBoards, TaskNode, TaskRow,
+    TrajectoryDetail, TrajectoryEntry, TrajectoryExportStatus, TrajectoryState, TrajectoryTurn,
+    TurnEvent, WireToolCall,
 };
 
 #[derive(Clone, Copy)]
@@ -2067,6 +2068,7 @@ pub enum Update {
         skill_hub_on: bool,
         project_skills_on: bool,
         picture_search: Option<PictureSearch>,
+        config_path: String,
     },
     ProjectSkills(Box<ProjectSkillsReply>),
     ProjectSkillsFailed(String),
@@ -3044,6 +3046,8 @@ pub struct State {
     pub tool_group: String,
     pub tool_detail_open: bool,
     pub tool_detail_name: String,
+    pub plugin_detail_open: bool,
+    pub plugin_detail_name: String,
     pub web_key_input: TextEdit,
     pub picture_search: Option<PictureSearch>,
     pub workspace_open: bool,
@@ -3407,6 +3411,8 @@ impl Default for State {
             tool_group: "all".into(),
             tool_detail_open: false,
             tool_detail_name: String::new(),
+            plugin_detail_open: false,
+            plugin_detail_name: String::new(),
             web_key_input: TextEdit::new(""),
             picture_search: None,
             workspace_open: false,
@@ -5429,6 +5435,8 @@ impl State {
         self.project_browser_error = None;
         self.tool_detail_open = false;
         self.tool_detail_name.clear();
+        self.plugin_detail_open = false;
+        self.plugin_detail_name.clear();
         self.web_key_input = TextEdit::new("");
         self.role_picker = None;
         self.load_ext();
@@ -5453,6 +5461,8 @@ impl State {
         self.mcp_field_inputs.clear();
         self.tool_detail_open = false;
         self.tool_detail_name.clear();
+        self.plugin_detail_open = false;
+        self.plugin_detail_name.clear();
         self.web_key_input = TextEdit::new("");
         self.role_picker = None;
         self.ext_auth_urls.clear();
@@ -5736,8 +5746,19 @@ impl State {
     /// Put the Skill Hub lead-in in the composer and return to the
     /// conversation, so the reader finishes it with what they want.
     pub fn add_skill_prompt(&mut self, prompt: &str) {
+        self.add_chat_prompt(prompt);
+    }
+
+    /// Put a lead-in in the composer and return to the conversation, so the
+    /// reader finishes it with what they want.
+    pub fn add_chat_prompt(&mut self, prompt: &str) {
         self.skills_open = false;
         self.skill_detail_open = false;
+        self.tool_detail_open = false;
+        self.tool_detail_name.clear();
+        self.mcp_detail_open = false;
+        self.plugin_detail_open = false;
+        self.plugin_detail_name.clear();
         self.project_menu_open = false;
         let typed = self.composer.text.trim_end().to_owned();
         let lead = format!("{prompt}\n");
@@ -5747,6 +5768,18 @@ impl State {
             format!("{typed}\n\n{lead}")
         };
         self.composer.replace_text_recorded(next);
+    }
+
+    /// Open a package's detail: what it brings, its problems and its MCP
+    /// switch.
+    pub fn open_plugin_detail(&mut self, name: &str) {
+        self.plugin_detail_open = true;
+        self.plugin_detail_name = name.to_owned();
+    }
+
+    pub fn close_plugin_detail(&mut self) {
+        self.plugin_detail_open = false;
+        self.plugin_detail_name.clear();
     }
 
     /// Allow or withhold the MCP servers of one package.
@@ -9187,6 +9220,7 @@ impl State {
                 skill_hub_on,
                 project_skills_on,
                 picture_search,
+                config_path,
             } => {
                 self.ext_tools = tools;
                 self.ext_mcp = mcp;
@@ -9195,6 +9229,9 @@ impl State {
                 self.skill_hub_on = skill_hub_on;
                 self.project_skills_on = project_skills_on;
                 self.picture_search = picture_search;
+                if !config_path.is_empty() {
+                    self.about_config_path = Some(config_path);
+                }
                 self.ext_busy = false;
             }
             Update::ProjectSkills(reply) => {
@@ -10620,6 +10657,26 @@ impl State {
                 builtin: Some(false),
             },
         ];
+        self.ext_packages = vec![AgentPluginRow {
+            name: "acme-pack".into(),
+            version: "1.2.0".into(),
+            description: "Adds a docs server and skills.".into(),
+            source: "/tmp/packages/acme-pack".into(),
+            notes: vec!["Signed by the publisher.".into()],
+            skills: vec!["docs-search".into(), "note-export".into()],
+            skills_imported: false,
+            problems: Vec::new(),
+            mcp: AgentPluginMcp {
+                servers: vec![AgentPluginServer {
+                    name: "acme-pack__docs".into(),
+                    state: "connected".into(),
+                    error: None,
+                }],
+                allowed: false,
+                live: false,
+                problems: Vec::new(),
+            },
+        }];
     }
 }
 
@@ -13594,6 +13651,31 @@ mod tools_tests {
         state.close_tool_detail();
         assert!(!state.tool_detail_open);
         assert!(state.tool_detail_name.is_empty());
+    }
+
+    #[test]
+    fn a_chat_prompt_closes_pages_and_keeps_drafts() {
+        let mut state = State::default();
+        state.skills_open = true;
+        state.plugin_detail_open = true;
+        state.mcp_detail_open = true;
+        state.composer = TextEdit::new("Draft");
+        state.add_chat_prompt("Lead-in");
+        assert!(!state.skills_open);
+        assert!(!state.plugin_detail_open);
+        assert!(!state.mcp_detail_open);
+        assert_eq!(state.composer.text, "Draft\n\nLead-in\n");
+    }
+
+    #[test]
+    fn opening_a_package_detail_shows_and_clears_it() {
+        let mut state = State::default();
+        state.open_plugin_detail("acme-pack");
+        assert!(state.plugin_detail_open);
+        assert_eq!(state.plugin_detail_name, "acme-pack");
+        state.close_plugin_detail();
+        assert!(!state.plugin_detail_open);
+        assert!(state.plugin_detail_name.is_empty());
     }
 }
 #[cfg(test)]

@@ -527,3 +527,89 @@ fn the_tools_tab_groups_tools_and_opens_a_web_tool() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn the_mcp_toolbar_and_plugin_detail_are_there() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-plugins-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the plugins directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("plugins.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "skills"}, {"t": 0.35, "type": "tap", "key": "skills-tab-mcp"}, {"t": 0.65, "type": "tap", "key": "skills-tab-plugins"}, {"t": 1.15, "type": "tap", "key": "plugin-open-acme-pack"}]}"#,
+    )
+    .expect("write the plugins script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.55,0.85,1.45".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted plugins run must finish");
+    let mcp_raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the mcp tree");
+    let mcp_tree: serde_json::Value =
+        serde_json::from_str(&mcp_raw).expect("the mcp tree is valid JSON");
+    let mcp_keys = tree_keys(&mcp_tree);
+    for key in [
+        "skills-page",
+        "skills-tab-mcp",
+        "mcp-list",
+        "mcp-toolbar",
+        "mcp-add",
+        "mcp-open-docs",
+    ] {
+        assert!(
+            mcp_keys.iter().any(|found| found == key),
+            "the mcp tab tree has no {key}: {mcp_keys:?}"
+        );
+    }
+    let plugins_raw =
+        std::fs::read_to_string(dir.join("tree.1.json")).expect("read the plugins tree");
+    let plugins_tree: serde_json::Value =
+        serde_json::from_str(&plugins_raw).expect("the plugins tree is valid JSON");
+    let plugins_keys = tree_keys(&plugins_tree);
+    for key in [
+        "plugins-list",
+        "plugins-toolbar",
+        "plugin-acme-pack",
+        "plugin-open-acme-pack",
+        "plugin-mcp-acme-pack",
+        "plugin-copy-import-acme-pack",
+    ] {
+        assert!(
+            plugins_keys.iter().any(|found| found == key),
+            "the plugins tree has no {key}: {plugins_keys:?}"
+        );
+    }
+    let detail_raw =
+        std::fs::read_to_string(dir.join("tree.2.json")).expect("read the plugin detail tree");
+    let detail_tree: serde_json::Value =
+        serde_json::from_str(&detail_raw).expect("the plugin detail tree is valid JSON");
+    let detail_keys = tree_keys(&detail_tree);
+    for key in [
+        "plugin-detail-page",
+        "plugin-detail-name",
+        "plugin-detail-tags",
+        "plugin-detail-close",
+        "plugin-detail-body",
+        "plugin-detail-note-0",
+        "plugin-detail-switch-row",
+        "plugin-detail-switch",
+        "plugin-detail-facts",
+        "plugin-detail-cli",
+        "plugin-detail-copy",
+        "plugin-detail-done",
+    ] {
+        assert!(
+            detail_keys.iter().any(|found| found == key),
+            "the plugin detail tree has no {key}: {detail_keys:?}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

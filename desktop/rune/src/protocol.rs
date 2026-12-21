@@ -1720,6 +1720,8 @@ pub struct AgentPluginRow {
     #[serde(default)]
     pub source: String,
     #[serde(default)]
+    pub notes: Vec<String>,
+    #[serde(default)]
     pub skills: Vec<String>,
     #[serde(default)]
     pub skills_imported: bool,
