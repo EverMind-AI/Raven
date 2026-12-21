@@ -379,12 +379,15 @@ export function focus(event: Event): void {
     clearLeave()
     /* The pill has no label of its own: entering it hands the claim to the
        control whose label it is showing, not to a control focused before. */
+    const previous = focusControl
     const owner = shown()
     if (owner) {
       focused = owner
       byPointer = false
-      if (!focusControl?.isConnected || (focusControl !== owner && !owner.contains(focusControl))) {
-        focusControl = fallbackControl(owner, focusControl)
+      if (!previous?.isConnected || (previous !== owner && !owner.contains(previous))) {
+        focusControl = fallbackControl(owner, previous)
+      } else {
+        focusControl = previous
       }
     } else {
       focusControl = null
