@@ -6744,6 +6744,8 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
         skill_detail_page(state)
     } else if state.tool_detail_open {
         tool_detail_page(state)
+    } else if state.plugin_detail_open {
+        plugin_detail_page(state)
     } else if state.mcp_detail_open {
         mcp_detail_page(state)
     } else if state.skills_open {
@@ -12746,6 +12748,39 @@ fn tool_detail_page(state: &State) -> El {
     )
 }
 
+fn config_path_label(state: &State) -> String {
+    state
+        .about_config_path
+        .clone()
+        .filter(|path| !path.trim().is_empty())
+        .unwrap_or_else(|| "~/.raven/config.json".into())
+}
+
+fn prompt_button(key: &str, title: &'static str, prompt: &'static str) -> El {
+    let title_local = crate::i18n::localize(title.to_owned());
+    row()
+        .key(key)
+        .role("button")
+        .label(title_local.as_str())
+        .focusable(true)
+        .h(32.0)
+        .px(11.0)
+        .gap(6.0)
+        .center()
+        .radius(7.0)
+        .fill(color(GOLD))
+        .hover_fill(color("#ffcc68"))
+        .press_fill(color("#d9a43a"))
+        .press_scale(0.97)
+        .child(glyph(&icons::PLUS, 12.0, BASE))
+        .child(label(title_local.as_str(), 12.5, 600.0, BASE))
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+            let text = crate::i18n::tr(prompt);
+            s.add_chat_prompt(&text);
+            tx.focus("composer", true);
+        })
+}
+
 fn mcp_list(state: &State) -> El {
     let mut list = col()
         .key("mcp-list")
@@ -12753,18 +12788,82 @@ fn mcp_list(state: &State) -> El {
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
-        .gap(6.0);
-    if state.ext_mcp.is_empty() {
-        list = list.child(label(
-            if state.ext_busy {
-                "Loading servers..."
-            } else {
-                "No MCP servers configured."
-            },
-            13.0,
-            500.0,
-            MUTED,
+        .gap(10.0);
+    let connected = state
+        .ext_mcp
+        .iter()
+        .filter(|server| mcp_status(server).0 == "Connected")
+        .count();
+    let path = config_path_label(state);
+    let prompt = "Help me connect an MCP server. My requirements are as follows:";
+    let mut meta = col().grow(1.0).min_w(0.0).gap(2.0);
+    if !state.ext_mcp.is_empty() {
+        meta = meta.child(label(
+            crate::i18n::fill(
+                "Connected {on} / {total}",
+                &[
+                    ("on", &connected.to_string()),
+                    ("total", &state.ext_mcp.len().to_string()),
+                ],
+            ),
+            12.5,
+            600.0,
+            TEXT,
         ));
+    }
+    meta = meta.child(
+        label(
+            crate::i18n::fill(
+                "A server the catalogue does not list goes into tools.mcpServers in {path} by hand.",
+                &[("path", &path)],
+            ),
+            11.0,
+            450.0,
+            MUTED,
+        )
+        .wrap_anywhere(),
+    );
+    list = list.child(
+        row()
+            .key("mcp-toolbar")
+            .w_full()
+            .center_y()
+            .gap(10.0)
+            .child(meta)
+            .child(prompt_button("mcp-add", "Add MCP server", prompt)),
+    );
+    if state.ext_mcp.is_empty() {
+        return list.child(
+            col()
+                .key("mcp-empty")
+                .w_full()
+                .gap(6.0)
+                .padding(18.0)
+                .radius(8.0)
+                .fill(color(PANEL))
+                .border_sides([1.0; 4], color(RULE))
+                .child(glyph(&icons::PLUG, 22.0, MUTED))
+                .child(label(
+                    if state.ext_busy {
+                        "Loading servers..."
+                    } else {
+                        "No MCP server configured"
+                    },
+                    13.5,
+                    600.0,
+                    TEXT,
+                ))
+                .child(
+                    label(
+                        "An MCP server hands Raven tools and data from outside.",
+                        12.0,
+                        450.0,
+                        MUTED,
+                    )
+                    .wrap_anywhere(),
+                )
+                .child(prompt_button("mcp-add-empty", "Add MCP server", prompt)),
+        );
     }
     for server in &state.ext_mcp {
         list = list.child(mcp_row(state, server));
@@ -13267,21 +13366,78 @@ fn plugins_list(state: &State) -> El {
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
-        .gap(6.0);
-    if state.ext_packages.is_empty() {
-        list = list.child(label(
-            if state.ext_packages_busy {
-                "Loading packages..."
-            } else {
-                "No Agent Plugin package found"
-            },
-            13.0,
-            500.0,
-            MUTED,
+        .gap(10.0);
+    let path = config_path_label(state);
+    let mut meta = col().grow(1.0).min_w(0.0).gap(2.0);
+    if !state.ext_packages.is_empty() {
+        meta = meta.child(label(
+            crate::i18n::fill(
+                "{n} packages",
+                &[("n", &state.ext_packages.len().to_string())],
+            ),
+            12.5,
+            600.0,
+            TEXT,
         ));
     }
-    for package in &state.ext_packages {
-        list = list.child(plugin_row(state, package));
+    meta = meta.child(
+        label(
+            crate::i18n::fill(
+                "Packages are read from agentPlugins.packages in {path}.",
+                &[("path", &path)],
+            ),
+            11.0,
+            450.0,
+            MUTED,
+        )
+        .wrap_anywhere(),
+    );
+    list = list.child(
+        row()
+            .key("plugins-toolbar")
+            .w_full()
+            .center_y()
+            .gap(10.0)
+            .child(meta),
+    );
+    if state.ext_packages.is_empty() {
+        let mut empty = col()
+            .key("plugins-empty")
+            .w_full()
+            .gap(6.0)
+            .padding(18.0)
+            .radius(8.0)
+            .fill(color(PANEL))
+            .border_sides([1.0; 4], color(RULE))
+            .child(glyph(&icons::PLUGINS, 22.0, MUTED))
+            .child(label(
+                if state.ext_packages_busy {
+                    "Loading packages..."
+                } else {
+                    "No Agent Plugin package found"
+                },
+                13.5,
+                600.0,
+                TEXT,
+            ));
+        if !state.ext_packages_busy {
+            empty = empty.child(
+                label(
+                    crate::i18n::tr(
+                        "Packages that follow the Agent Plugins format bring skills and MCP servers. List a package's folder in agentPlugins.packages to see it here.",
+                    ),
+                    12.0,
+                    450.0,
+                    MUTED,
+                )
+                .wrap_anywhere(),
+            );
+        }
+        list = list.child(empty);
+    } else {
+        for package in &state.ext_packages {
+            list = list.child(plugin_row(state, package));
+        }
     }
     if !state.ext_package_problems.is_empty() {
         list = list.child(label(
@@ -13307,27 +13463,30 @@ fn plugins_list(state: &State) -> El {
 
 fn plugin_row(state: &State, package: &AgentPluginRow) -> El {
     let name = package.name.clone();
+    let open_name = name.clone();
     let (chip, chip_ink) = package_chip(package);
-    let mut facts = row()
-        .gap(8.0)
-        .child(label(package.name.as_str(), 13.5, 600.0, TEXT));
+    let chip_label = crate::i18n::tr(chip);
+    let mut facts = row().gap(8.0).center_y().child(
+        label(package.name.as_str(), 13.5, 600.0, TEXT)
+            .key(format!("plugin-open-{name}"))
+            .on_press(move |s: &mut State| s.open_plugin_detail(&open_name)),
+    );
     if !package.version.is_empty() {
-        facts = facts.child(label(package.version.as_str(), 11.0, 450.0, MUTED));
+        facts = facts.child(skill_tag(&package.version, MUTED));
     }
-    facts = facts.child(label(chip, 11.0, 500.0, chip_ink));
+    facts = facts.child(skill_tag(&chip_label, chip_ink));
     let mut body = col().grow(1.0).min_w(0.0).gap(3.0).child(facts);
     if !package.description.is_empty() {
         body = body.child(label(package.description.as_str(), 12.0, 450.0, MUTED).wrap_anywhere());
     }
-    let skills = if package.skills_imported {
-        format!("{} {}", package.skills.len(), crate::i18n::tr("imported"))
-    } else {
-        format!(
-            "{} {}",
-            package.skills.len(),
-            crate::i18n::tr("not imported")
-        )
-    };
+    let skills = crate::i18n::fill(
+        if package.skills_imported {
+            "{n}, imported"
+        } else {
+            "{n}, not imported"
+        },
+        &[("n", &package.skills.len().to_string())],
+    );
     body = body.child(label(
         format!("{}: {}", crate::i18n::tr("Skills"), skills),
         11.5,
@@ -13336,43 +13495,85 @@ fn plugin_row(state: &State, package: &AgentPluginRow) -> El {
     ));
     for server in &package.mcp.servers {
         let (word, ink) = package_server_state(server);
+        let word_label = crate::i18n::tr(word);
         body = body.child(
             row()
                 .gap(8.0)
+                .center_y()
+                .child(el().size(6.0, 6.0).radius(3.0).fill(color(ink)))
                 .child(label(server.name.as_str(), 11.5, 450.0, TEXT))
-                .child(label(word, 11.0, 500.0, ink)),
+                .child(label(word_label.as_str(), 11.0, 500.0, ink)),
         );
     }
     if !package.skills.is_empty() && !package.skills_imported {
-        body = body.child(label(
-            "To use its skills, run this on the Raven host:",
-            11.5,
-            500.0,
-            GOLD,
-        ));
-        body = body.child(label(
-            package_import_command(&package.source),
-            11.5,
-            450.0,
-            TEXT,
-        ));
+        let command = package_import_command(&package.source);
+        let copy_command = command.clone();
+        body = body.child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(8.0)
+                .child(
+                    label(
+                        crate::i18n::tr("To use its skills, run this on the Raven host:"),
+                        11.5,
+                        500.0,
+                        GOLD,
+                    )
+                    .grow(1.0)
+                    .min_w(0.0),
+                )
+                .child(
+                    row()
+                        .key(format!("plugin-copy-import-{name}"))
+                        .role("button")
+                        .label(crate::i18n::tr("Copy"))
+                        .focusable(true)
+                        .px(6.0)
+                        .py(1.0)
+                        .radius(4.0)
+                        .hover_fill(color(WASH))
+                        .child(label(crate::i18n::tr("Copy"), 10.0, 600.0, GOLD))
+                        .on_press(move |_s: &mut State, tx: &mut rune::Tx| {
+                            let text = copy_command.clone();
+                            tx.copy_then(
+                                text,
+                                move |s: &mut State,
+                                      res: Result<(), rune::CopyError>,
+                                      _tx: &mut rune::Tx| {
+                                    if res.is_ok() {
+                                        s.ext_status = Some("Copied the import command.".into());
+                                    }
+                                },
+                            );
+                        }),
+                ),
+        );
+        body = body.child(label(command.as_str(), 11.5, 450.0, TEXT));
     }
-    let mut actions = row().gap(8.0);
+    let details_name = name.clone();
+    let mut actions = row().gap(8.0).center_y();
     if !package.mcp.servers.is_empty() || package.mcp.allowed {
         let switch_name = name.clone();
         let allowed = package.mcp.allowed;
-        actions = actions.child(button(
+        let switch_label = format!("{name} {}", crate::i18n::tr("Start its MCP servers"));
+        actions = actions.child(switch_control(
             &format!("plugin-mcp-{name}"),
-            "Start its MCP servers",
-            false,
+            allowed,
+            &switch_label,
             !state.ext_packages_busy,
             move |s: &mut State| s.set_package_mcp(&switch_name, !allowed),
         ));
     } else {
         actions = actions.child(label(package.source.as_str(), 11.0, 450.0, MUTED));
     }
+    actions = actions.child(
+        label(crate::i18n::tr("Details"), 11.0, 550.0, GOLD)
+            .key(format!("plugin-details-{name}"))
+            .on_press(move |s: &mut State| s.open_plugin_detail(&details_name)),
+    );
     row()
-        .key(&format!("plugin-{name}"))
+        .key(format!("plugin-{name}"))
         .w_full()
         .center_y()
         .gap(10.0)
@@ -13381,8 +13582,288 @@ fn plugin_row(state: &State, package: &AgentPluginRow) -> El {
         .radius(8.0)
         .fill(color(PANEL))
         .border_sides([1.0; 4], color(RULE))
+        .child(
+            col()
+                .size(26.0, 26.0)
+                .center()
+                .radius(7.0)
+                .fill(color(GOLD).alpha(0.14))
+                .child(glyph(&icons::PLUGINS, 14.0, GOLD)),
+        )
         .child(body)
         .child(actions)
+}
+
+fn plugin_detail_note(key: &str, text: &str, ink: &str) -> El {
+    row()
+        .key(key)
+        .w_full()
+        .gap(8.0)
+        .padding(9.0)
+        .radius(8.0)
+        .fill(color(ink).alpha(0.12))
+        .border_sides([1.0; 4], color(ink).alpha(0.5))
+        .child(glyph(&icons::INFO, 13.0, ink))
+        .child(
+            label(text.to_owned(), 11.5, 500.0, ink)
+                .wrap_anywhere()
+                .grow(1.0)
+                .min_w(0.0),
+        )
+}
+
+fn plugin_detail_page(state: &State) -> El {
+    let name = state.plugin_detail_name.clone();
+    let package = state
+        .ext_packages
+        .iter()
+        .find(|package| package.name == name);
+    let mut panel = col()
+        .key("plugin-detail-page")
+        .w_full()
+        .h_full()
+        .padding(28.0)
+        .gap(12.0)
+        .fill(color(BASE));
+    let (chip, chip_ink) = package.map(package_chip).unwrap_or(("Ready", GREEN));
+    let mut tags = row().key("plugin-detail-tags").gap(6.0).center_y();
+    if let Some(package) = package {
+        if !package.version.is_empty() {
+            tags = tags.child(skill_tag(&package.version, MUTED));
+        }
+        tags = tags.child(skill_tag(&crate::i18n::tr(chip), chip_ink));
+    }
+    let title_col = col()
+        .gap(5.0)
+        .min_w(0.0)
+        .child(
+            label(name.as_str(), 24.0, 650.0, TEXT)
+                .key("plugin-detail-name")
+                .truncate(),
+        )
+        .child(tags);
+    let controls = row().gap(8.0).center_y().child(icon_button(
+        "plugin-detail-close",
+        &icons::CLOSE,
+        "Close",
+        false,
+        true,
+        State::close_plugin_detail,
+    ));
+    panel = panel.child(
+        row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .gap(12.0)
+            .child(title_col)
+            .child(controls),
+    );
+    let mut body = col()
+        .key("plugin-detail-body")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(10.0);
+    if let Some(package) = package {
+        if !package.description.is_empty() {
+            body =
+                body.child(label(package.description.as_str(), 13.0, 500.0, TEXT).wrap_anywhere());
+        }
+        for (index, note) in package.notes.iter().enumerate() {
+            body = body.child(plugin_detail_note(
+                &format!("plugin-detail-note-{index}"),
+                note,
+                MUTED,
+            ));
+        }
+        for (index, problem) in package
+            .problems
+            .iter()
+            .chain(package.mcp.problems.iter())
+            .enumerate()
+        {
+            body = body.child(plugin_detail_note(
+                &format!("plugin-detail-problem-{index}"),
+                problem,
+                ERROR,
+            ));
+        }
+        let switchable = !package.mcp.servers.is_empty() || package.mcp.allowed;
+        if switchable {
+            let switch_name = name.clone();
+            let allowed = package.mcp.allowed;
+            let switch_label = format!("{name} {}", crate::i18n::tr("Start its MCP servers"));
+            body = body.child(
+                row()
+                    .key("plugin-detail-switch-row")
+                    .w_full()
+                    .center_y()
+                    .justify_between()
+                    .gap(10.0)
+                    .padding(10.0)
+                    .radius(8.0)
+                    .fill(color(PANEL))
+                    .border_sides([1.0; 4], color(RULE))
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .gap(2.0)
+                            .child(label("Start its MCP servers", 12.5, 600.0, TEXT))
+                            .child(label("Applies after Raven restarts.", 11.0, 450.0, MUTED)),
+                    )
+                    .child(switch_control(
+                        "plugin-detail-switch",
+                        allowed,
+                        &switch_label,
+                        !state.ext_packages_busy,
+                        move |s: &mut State| s.set_package_mcp(&switch_name, !allowed),
+                    )),
+            );
+        }
+        let mut facts = col().key("plugin-detail-facts").w_full().gap(6.0).mt(2.0);
+        facts = facts.child(
+            row()
+                .w_full()
+                .gap(10.0)
+                .center_y()
+                .child(label("Source", 11.5, 600.0, MUTED).w(90.0))
+                .child(
+                    label(package.source.as_str(), 11.5, 450.0, TEXT)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .wrap_anywhere(),
+                ),
+        );
+        let skills_line = crate::i18n::fill(
+            if package.skills_imported {
+                "{n}, imported"
+            } else {
+                "{n}, not imported"
+            },
+            &[("n", &package.skills.len().to_string())],
+        );
+        let skills_col = col().grow(1.0).min_w(0.0).gap(2.0).child(label(
+            skills_line.as_str(),
+            12.0,
+            500.0,
+            TEXT,
+        ));
+        let skills_col = if package.skills.is_empty() {
+            skills_col
+        } else {
+            skills_col.child(
+                label(package.skills.join(", ").as_str(), 11.5, 450.0, MUTED).wrap_anywhere(),
+            )
+        };
+        facts = facts.child(
+            row()
+                .w_full()
+                .gap(10.0)
+                .center_y()
+                .child(label("Skills", 11.5, 600.0, MUTED).w(90.0))
+                .child(skills_col),
+        );
+        for server in &package.mcp.servers {
+            let (word, ink) = package_server_state(server);
+            let word_label = crate::i18n::tr(word);
+            let mut server_col = col().grow(1.0).min_w(0.0).gap(2.0).child(
+                row()
+                    .gap(6.0)
+                    .center_y()
+                    .child(el().size(7.0, 7.0).radius(4.0).fill(color(ink)))
+                    .child(label(server.name.as_str(), 11.5, 500.0, TEXT).truncate())
+                    .child(label(word_label.as_str(), 11.0, 500.0, ink)),
+            );
+            if let Some(error) = server.error.as_deref().filter(|error| !error.is_empty()) {
+                server_col = server_col.child(label(error, 11.0, 450.0, ERROR).wrap_anywhere());
+            }
+            facts = facts.child(
+                row()
+                    .w_full()
+                    .gap(10.0)
+                    .center_y()
+                    .child(label("MCP server", 11.5, 600.0, MUTED).w(90.0))
+                    .child(server_col),
+            );
+        }
+        body = body.child(facts);
+        if !package.skills.is_empty() && !package.skills_imported {
+            let command = package_import_command(&package.source);
+            let copy_command = command.clone();
+            body = body.child(
+                col()
+                    .key("plugin-detail-cli")
+                    .w_full()
+                    .gap(5.0)
+                    .padding(10.0)
+                    .radius(8.0)
+                    .fill(color(PANEL))
+                    .border_sides([1.0; 4], color(RULE))
+                    .child(label(
+                        crate::i18n::tr("To use its skills, run this on the Raven host:"),
+                        11.5,
+                        500.0,
+                        GOLD,
+                    ))
+                    .child(
+                        row()
+                            .w_full()
+                            .center_y()
+                            .gap(8.0)
+                            .child(
+                                label(command.as_str(), 11.5, 450.0, TEXT)
+                                    .grow(1.0)
+                                    .min_w(0.0)
+                                    .wrap_anywhere(),
+                            )
+                            .child(
+                                row()
+                                    .key("plugin-detail-copy")
+                                    .role("button")
+                                    .label(crate::i18n::tr("Copy"))
+                                    .focusable(true)
+                                    .px(7.0)
+                                    .py(2.0)
+                                    .radius(5.0)
+                                    .fill(color(WASH))
+                                    .hover_fill(color("#3d2f1b"))
+                                    .child(label(crate::i18n::tr("Copy"), 11.0, 600.0, GOLD))
+                                    .on_press(move |_s: &mut State, tx: &mut rune::Tx| {
+                                        let text = copy_command.clone();
+                                        tx.copy_then(text, move |s: &mut State, res: Result<(), rune::CopyError>, _tx: &mut rune::Tx| {
+                                            if res.is_ok() {
+                                                s.ext_status =
+                                                    Some("Copied the import command.".into());
+                                            }
+                                        });
+                                    }),
+                            ),
+                    ),
+            );
+        }
+    } else {
+        body = body.child(label("This package is not installed.", 13.0, 500.0, MUTED));
+    }
+    if let Some(status) = &state.ext_status {
+        body = body.child(label(status.as_str(), 11.5, 450.0, MUTED));
+    }
+    panel = panel.child(body.scroll(ScrollSpec::default()));
+    panel.child(
+        row()
+            .w_full()
+            .center_y()
+            .gap(8.0)
+            .child(el().grow(1.0))
+            .child(button(
+                "plugin-detail-done",
+                "Done",
+                false,
+                true,
+                State::close_plugin_detail,
+            )),
+    )
 }
 fn join_path(dir: &str, name: &str) -> String {
     if dir.is_empty() {
