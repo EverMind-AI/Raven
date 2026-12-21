@@ -5,7 +5,7 @@ import { createRoot } from 'react-dom/client'
 import { App } from './App'
 import { boot } from './app/boot'
 import { installComposerPalette } from './app/install'
-import { installServiceWorker } from './app/pwa'
+import { installServiceWorker, installThemeColor } from './app/pwa'
 import { dropNoJs, markStart } from './app/splash'
 import * as panes from './chrome/behaviour/panes'
 import * as scrollbars from './chrome/behaviour/scrollbars'
@@ -219,6 +219,7 @@ function bootPage(): void {
   /* A home-screen shortcut opens this page with ?view=<name>; the manifest's
      four shortcuts name the views below. */
   openRequestedView()
+  installThemeColor()
   installServiceWorker()
 }
 

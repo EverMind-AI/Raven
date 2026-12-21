@@ -15,7 +15,7 @@
  */
 
 import { BrainIcon, BubbleChatIcon, KanbanIcon, Wrench01Icon } from '@hugeicons/core-free-icons'
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 
 import { AgentsGlyph, Icon } from '../components/Icon'
 import { open as openMemory } from '../features/memory/store'
@@ -127,6 +127,19 @@ export function PhoneTabs(): JSX.Element {
     }
     foldNow(next)
   }, [foldNow])
+
+  /* A folded bar stands on the current tab; a page the strip does not carry
+     (Knowledge) has none, so the bar comes out of the fold there and drops any
+     flip still waiting on the hold window. */
+  useLayoutEffect(() => {
+    if (activeId !== null) return
+    pendingRef.current = null
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current)
+      timerRef.current = null
+    }
+    if (foldedRef.current) foldNow(false)
+  }, [activeId, foldNow])
 
   useEffect(() => {
     const onScroll = (event: Event): void => {
