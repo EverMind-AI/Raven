@@ -149,13 +149,13 @@ export function PhoneTabs(): JSX.Element {
       if (top < 0) return
       if (delta > 0) {
         accRef.current = Math.max(0, accRef.current) + delta
-        if (accRef.current >= FOLD_AFTER && !foldedRef.current) {
+        if (accRef.current >= FOLD_AFTER) {
           accRef.current = 0
           requestFold(true)
         }
       } else if (delta < 0) {
         accRef.current = Math.min(0, accRef.current) + delta
-        if ((accRef.current <= -FOLD_AFTER || top <= TOP_ZONE) && foldedRef.current) {
+        if (accRef.current <= -FOLD_AFTER || top <= TOP_ZONE) {
           accRef.current = 0
           requestFold(false)
         }

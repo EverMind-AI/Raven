@@ -82,6 +82,9 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url)
   if (url.origin !== self.location.origin) return
   if (request.mode === 'navigate') {
+    /* Only the app page is cached under "/": another page served at a path of
+       its own (the sign-in page at /auth) is left entirely to the network. */
+    if (url.pathname !== PAGE) return
     event.respondWith(networkFirstPage(request))
     return
   }
