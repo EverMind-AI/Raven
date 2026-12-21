@@ -219,6 +219,25 @@ describe('the hover pill', () => {
     expect(pill().style.top).toBe('285px')
   })
 
+  it('keeps a pointer-anchored label in place when the pointer crosses into the clipped pill', () => {
+    setup()
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 120 })
+    const row = document.createElement('button')
+    row.className = 'urow'
+    row.dataset.tip = 'https://example.com/docs'
+    document.body.appendChild(row)
+    box(row, { top: 20, left: 40, height: 28, width: 900 })
+    box(pill(), { top: 0, left: 0, height: 200, width: 180 })
+    row.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, clientX: 720, clientY: 54 }))
+    expect(pill().dataset.scroll).toBe('true')
+    expect(pill().style.left).toBe('630px')
+    expect(pill().style.top).toBe('16px')
+    pill().dispatchEvent(new PointerEvent('pointerover', { bubbles: true, clientX: 650, clientY: 60 }))
+    pill().focus()
+    expect(pill().style.left).toBe('630px')
+    expect(pill().style.top).toBe('16px')
+  })
+
   it('keeps a compact control centred on its own box under the pointer', () => {
     setup()
     const btn = control('Expand workspace', { top: 200, left: 100 })
@@ -559,6 +578,101 @@ describe('the hover pill', () => {
     expect(tip.dataset.on).toBe('false')
     expect(document.activeElement).toBe(btn)
     expect(tip.hasAttribute('tabindex')).toBe(false)
+  })
+
+  it('blurs a lowered clipped pill when its control became disabled', () => {
+    setup()
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 120 })
+    const btn = control('A raw error that runs far past a short window', { top: 10, left: 100 })
+    btn.setAttribute('data-tip-wrap', '')
+    const tip = pill()
+    box(tip, { top: 0, left: 0, height: 200, width: 140 })
+    btn.focus()
+    btn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+    expect(document.activeElement).toBe(tip)
+    btn.setAttribute('disabled', '')
+    const queued: FrameRequestCallback[] = []
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback): number => {
+      queued.push(cb)
+      return queued.length
+    })
+    hide()
+    expect(queued).toHaveLength(1)
+    box(btn, { top: 900, left: 100 })
+    queued[0]!(0)
+    expect(tip.dataset.on).toBe('false')
+    expect(tip.contains(document.activeElement)).toBe(false)
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  it('returns Escape from a clipped pill to a focusable ancestor when its control became disabled', () => {
+    setup()
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 120 })
+    const row = document.createElement('div')
+    row.dataset.tip = 'A raw error that runs far past a short window'
+    row.setAttribute('data-tip-wrap', '')
+    row.tabIndex = 0
+    const btn = document.createElement('button')
+    row.appendChild(btn)
+    document.body.appendChild(row)
+    box(row, { top: 10, left: 100 })
+    box(btn, { top: 10, left: 100 })
+    const tip = pill()
+    box(tip, { top: 0, left: 0, height: 200, width: 140 })
+    btn.focus()
+    btn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+    expect(document.activeElement).toBe(tip)
+    btn.setAttribute('disabled', '')
+    const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    tip.dispatchEvent(esc)
+    expect(esc.defaultPrevented).toBe(true)
+    expect(tip.dataset.on).toBe('false')
+    expect(document.activeElement).toBe(row)
+  })
+
+  it('returns Escape from a clipped pill to a focusable descendant when its control became disabled', () => {
+    setup()
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 120 })
+    const row = document.createElement('div')
+    row.dataset.tip = 'A raw error that runs far past a short window'
+    row.setAttribute('data-tip-wrap', '')
+    const first = document.createElement('button')
+    const second = document.createElement('button')
+    row.append(first, second)
+    document.body.appendChild(row)
+    box(row, { top: 10, left: 100 })
+    box(first, { top: 10, left: 100 })
+    box(second, { top: 10, left: 140 })
+    const tip = pill()
+    box(tip, { top: 0, left: 0, height: 200, width: 140 })
+    first.focus()
+    first.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+    expect(document.activeElement).toBe(tip)
+    first.disabled = true
+    const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    tip.dispatchEvent(esc)
+    expect(esc.defaultPrevented).toBe(true)
+    expect(tip.dataset.on).toBe('false')
+    expect(document.activeElement).toBe(second)
+  })
+
+  it('blurs a clipped pill on Escape when its control became disabled and nothing else can take focus', () => {
+    setup()
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 120 })
+    const btn = control('A raw error that runs far past a short window', { top: 10, left: 100 })
+    btn.setAttribute('data-tip-wrap', '')
+    const tip = pill()
+    box(tip, { top: 0, left: 0, height: 200, width: 140 })
+    btn.focus()
+    btn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+    expect(document.activeElement).toBe(tip)
+    btn.setAttribute('disabled', '')
+    const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    tip.dispatchEvent(esc)
+    expect(esc.defaultPrevented).toBe(true)
+    expect(tip.dataset.on).toBe('false')
+    expect(tip.contains(document.activeElement)).toBe(false)
+    expect(document.activeElement).toBe(document.body)
   })
 
   it('keeps a pointed-at label when focus leaves the control the pointer is on', () => {

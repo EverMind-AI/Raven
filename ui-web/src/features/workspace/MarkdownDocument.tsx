@@ -32,7 +32,16 @@ const WIDE = 900
 const TIGHT = 380
 const TAB_STOPS = 'a[href], button, input, select, textarea, summary, [contenteditable], [tabindex]'
 /* Body-level layers that sit above the outline menu in the page ladder. */
-const COVERING = '.veil[data-open="true"], .menu[data-open="true"], .pal[data-open="true"], .mpick[data-open="true"]'
+const COVERING = [
+  '.veil[data-open="true"]',
+  '.menu[data-open="true"]',
+  '.detail[data-open="true"]',
+  '.mpick[data-open="true"]',
+  '.pop.slash[data-open="true"]',
+  '.desk-palette:not([data-phase="out"])',
+  '.upshade',
+  '.lightbox',
+].join(', ')
 
 /* The next tab stop after the outline's control in document order, skipping
    the portal list so Tab leaves a non-modal disclosure for the page beside it. */
@@ -200,7 +209,7 @@ export function MarkdownDocument({ text, menuSlot }: {
       subtree: true,
       childList: true,
       attributes: true,
-      attributeFilter: ['data-open'],
+      attributeFilter: ['data-open', 'data-phase'],
     })
     if (coveringOpen()) close()
     document.addEventListener('pointerdown', onPointer, true)

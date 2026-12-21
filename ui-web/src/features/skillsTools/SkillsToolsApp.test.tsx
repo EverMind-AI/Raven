@@ -407,6 +407,8 @@ describe('SkillsToolsApp', () => {
     await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.skills.project_choose')) })
     const tip = document.createElement('div')
     tip.className = 'tipp'
+    tip.dataset.on = 'true'
+    tip.dataset.scroll = 'true'
     tip.tabIndex = 0
     document.body.appendChild(tip)
     tip.focus()
@@ -417,6 +419,22 @@ describe('SkillsToolsApp', () => {
     tip.remove()
     await act(async () => { fireEvent.keyDown(document, { key: 'Escape' }) })
     expect(document.querySelector('.skillsTools-proj-pop')).toBeNull()
+  })
+
+  it('closes the project picker on Escape from a focused closed outline summary', async () => {
+    setup()
+    await mountPage('skills')
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.skills.project_choose')) })
+    const details = document.createElement('details')
+    details.className = 'workspace-md-menu'
+    const summary = document.createElement('summary')
+    details.appendChild(summary)
+    document.body.appendChild(details)
+    summary.focus()
+    const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    await act(async () => { summary.dispatchEvent(esc) })
+    expect(document.querySelector('.skillsTools-proj-pop')).toBeNull()
+    details.remove()
   })
 
   it('closes the project picker when a shortcut opens search or settings', async () => {
