@@ -206,7 +206,7 @@ def _worker(path: Path) -> int:
             os.replace(pending, manifest)
         kwargs: dict[str, Any] = {}
         if os.name == "nt":
-            from raven.acp_client.windows import JobObject
+            from raven.utils.windows_job import JobObject
 
             job = JobObject()
             # The gated launcher cannot start the installer before its job owns it.

@@ -15,6 +15,7 @@ import pytest
 
 from raven.acp_client import client as acp_client
 from raven.acp_client import windows
+from raven.utils import windows_job
 
 
 def _git_bash() -> str | None:
@@ -50,16 +51,20 @@ def api(monkeypatch):
         AssignProcessToJobObject=Mock(return_value=1),
         CloseHandle=Mock(return_value=1),
     )
-    monkeypatch.setattr(windows, "_kernel32", lambda: kernel)
-    monkeypatch.setattr(windows, "_win_error", lambda: OSError("job operation failed"))
+    monkeypatch.setattr(windows_job, "_kernel32", lambda: kernel)
+    monkeypatch.setattr(windows_job, "_win_error", lambda: OSError("job operation failed"))
     return kernel
+
+
+def test_acp_and_installers_share_the_same_windows_job_primitive():
+    assert windows.JobObject is windows_job.JobObject
 
 
 def test_the_host_is_the_only_owner_and_closing_its_handle_ends_the_job(api):
     flags = []
 
     def set_limits(handle, kind, pointer, size):
-        limits = ctypes.cast(pointer, ctypes.POINTER(windows._ExtendedLimits)).contents
+        limits = ctypes.cast(pointer, ctypes.POINTER(windows_job._ExtendedLimits)).contents
         flags.append(limits.BasicLimitInformation.LimitFlags)
         return 1
 

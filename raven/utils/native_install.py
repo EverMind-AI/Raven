@@ -124,10 +124,26 @@ def _zip_limits(stream: BinaryIO) -> None:
         raise ValueError("unsafe_archive: invalid ZIP end record") from exc
     if end is None:
         raise ValueError("unsafe_archive: missing ZIP directory")
-    signature, disk, start_disk, disk_count, count, directory_size, central_offset, comment_size, _, end_at = end
+    (
+        signature,
+        disk,
+        start_disk,
+        disk_count,
+        count,
+        directory_size,
+        central_offset,
+        comment_size,
+        comment,
+        selected_end_at,
+    ) = end
     stream.seek(0, 2)
-    if end_at + 22 + comment_size != stream.tell() or disk or start_disk:
+    end_at = stream.tell() - 22 - comment_size
+    if end_at < 0 or len(comment) != comment_size or disk or start_disk:
         raise ValueError("unsafe_archive: unsupported ZIP disk or trailer layout")
+    stream.seek(end_at)
+    trailer = stream.read(22)
+    if len(trailer) != 22 or trailer[:4] != b"PK\x05\x06" or struct.unpack_from("<H", trailer, 20)[0] != comment_size:
+        raise ValueError("unsafe_archive: unsupported ZIP end record")
     if disk_count != count:
         raise ValueError("unsafe_archive: ZIP directory count mismatch")
     directory_end = end_at
@@ -142,8 +158,13 @@ def _zip_limits(stream: BinaryIO) -> None:
         record = stream.read(56)
         if len(record) != 56 or record[:4] != b"PK\x06\x06" or struct.unpack_from("<Q", record, 4)[0] != 44:
             raise ValueError("unsafe_archive: unsupported ZIP64 extensions")
+        # Older zipfile versions return the classic EOCD location; newer ones return ZIP64's.
+        if selected_end_at not in (end_at, directory_end):
+            raise ValueError("unsafe_archive: ZIP64 consumer directory mismatch")
     elif signature == b"PK\x06\x06":
         raise ValueError("unsafe_archive: missing ZIP64 locator")
+    elif selected_end_at != end_at:
+        raise ValueError("unsafe_archive: ZIP consumer directory mismatch")
     if count > _MEMBERS or directory_size > 64 * 1024**2:
         raise ValueError("unsafe_archive: ZIP directory exceeds limits")
     if central_offset < 0 or central_offset + directory_size != directory_end:

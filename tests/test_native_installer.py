@@ -316,6 +316,26 @@ def test_zip64_directory_is_bounded_and_supported_for_large_payload_inventories(
         native._zip_limits(stream)
 
 
+@pytest.mark.parametrize("consumer_location", ["classic", "zip64"])
+def test_zip64_preflight_accepts_both_stdlib_end_location_conventions(tmp_path, monkeypatch, consumer_location):
+    monkeypatch.setattr(zipfile, "ZIP_FILECOUNT_LIMIT", 0)
+    file = tmp_path / "payload.zip"
+    with zipfile.ZipFile(file, "w") as zipped:
+        zipped.writestr("antigravity", b"inert fixture")
+        zipped.comment = b"publisher archive"
+    original = zipfile._EndRecData
+
+    def parsed(stream):
+        result = original(stream)
+        classic = file.stat().st_size - 22 - result[7]
+        result[9] = classic if consumer_location == "classic" else classic - 76
+        return result
+
+    monkeypatch.setattr(zipfile, "_EndRecData", parsed)
+    with file.open("rb") as stream:
+        native._zip_limits(stream)
+
+
 @pytest.mark.parametrize("use_zip64", [False, True])
 @pytest.mark.parametrize("comment", [b"", b"publisher archive"])
 def test_zip_preflight_and_extraction_share_the_selected_directory(tmp_path, monkeypatch, use_zip64, comment):
