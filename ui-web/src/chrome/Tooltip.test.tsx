@@ -11,7 +11,7 @@ import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { _resetForTests as resetLayers } from '../state/portals'
-import { _resetForTests as resetTip, blur, focus, follow, hide, mount, move, watch } from '../state/tooltip'
+import { _resetForTests as resetTip, blur, focus, follow, hide, keyboard, mount, move, watch } from '../state/tooltip'
 import { Tooltip } from './Tooltip'
 
 const pill = (): HTMLElement => document.querySelector('.tipp') as HTMLElement
@@ -51,6 +51,7 @@ function setup(): void {
   document.addEventListener('pointermove', move)
   document.addEventListener('focusin', focus)
   document.addEventListener('focusout', blur)
+  document.addEventListener('keydown', keyboard)
   document.addEventListener('scroll', hide, true)
 }
 
@@ -59,6 +60,7 @@ afterEach(() => {
   document.removeEventListener('pointermove', move)
   document.removeEventListener('focusin', focus)
   document.removeEventListener('focusout', blur)
+  document.removeEventListener('keydown', keyboard)
   document.removeEventListener('scroll', hide, true)
   cleanup()
   resetTip()
@@ -553,8 +555,8 @@ describe('the hover pill', () => {
     box(pill(), { top: 0, left: 0, height: 24, width: 140 })
     link.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
     expect(pill().dataset.focus).toBe('true')
-    /* A pointer on the same control is the pointer's pill: one line, with the
-       title beside it carrying the whole address. */
+    /* A pointer on the same control is the pointer's pill: it drops the
+       focus-only wrap unless the measured label overflows the room. */
     point(link)
     expect(pill().dataset.focus).toBe('false')
   })
@@ -673,23 +675,61 @@ describe('the hover pill', () => {
     expect(tip.dataset.on).toBe('false')
   })
 
-  it('hands keyboard focus on a clipped wrapped label to the pill and keeps it up', () => {
+  it('moves keyboard focus from a clipped control into the pill and keeps it up', () => {
     setup()
     Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 120 })
     const btn = control('A raw error that runs far past a short window', { top: 10, left: 100 })
     btn.setAttribute('data-tip-wrap', '')
     const tip = pill()
     box(tip, { top: 0, left: 0, height: 200, width: 140 })
-    btn.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    btn.focus()
+    expect(document.activeElement).toBe(btn)
     expect(tip.dataset.on).toBe('true')
     expect(tip.tabIndex).toBe(0)
 
-    btn.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: tip }))
-    tip.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    const enter = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    btn.dispatchEvent(enter)
+    expect(enter.defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(tip)
     expect(tip.dataset.on).toBe('true')
+    expect(tip.tabIndex).toBe(0)
 
-    tip.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+    tip.scrollTop = 80
+    tip.dispatchEvent(new Event('scroll'))
+    expect(tip.dataset.on).toBe('true')
+    expect(tip.scrollTop).toBe(80)
+
+    const outside = document.createElement('button')
+    document.body.appendChild(outside)
+    outside.focus()
     expect(tip.dataset.on).toBe('false')
+  })
+
+  it('lets ArrowDown enter a clipped pill too', () => {
+    setup()
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 120 })
+    const btn = control('A raw error that runs far past a short window', { top: 10, left: 100 })
+    btn.setAttribute('data-tip-wrap', '')
+    const tip = pill()
+    box(tip, { top: 0, left: 0, height: 200, width: 140 })
+    btn.focus()
+    const down = new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })
+    btn.dispatchEvent(down)
+    expect(down.defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(tip)
+    expect(tip.dataset.on).toBe('true')
+  })
+
+  it('leaves Tab to the page when the focused label is not clipped', () => {
+    setup()
+    const btn = control('Expand workspace', { top: 200, left: 100 })
+    box(pill(), { top: 0, left: 0, height: 24, width: 140 })
+    btn.focus()
+    const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    btn.dispatchEvent(tab)
+    expect(tab.defaultPrevented).toBe(false)
+    expect(document.activeElement).toBe(btn)
+    expect(pill().dataset.on).toBe('true')
   })
 
   it('starts the next clipped label at the top after the last one was scrolled', () => {
@@ -708,6 +748,27 @@ describe('the hover pill', () => {
     second.setAttribute('data-tip-wrap', '')
     point(second)
     expect(tip.textContent).toBe('Second raw error that runs far past a short window')
+    expect(tip.dataset.scroll).toBe('true')
+    expect(tip.scrollTop).toBe(0)
+  })
+
+  it('starts a same-label clipped pill at the top when the control changes', () => {
+    setup()
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 120 })
+    const text = 'Same raw error that runs far past a short window'
+    const first = control(text, { top: 10, left: 100 })
+    first.setAttribute('data-tip-wrap', '')
+    const tip = pill()
+    box(tip, { top: 0, left: 0, height: 200, width: 140 })
+    point(first)
+    expect(tip.dataset.scroll).toBe('true')
+    tip.scrollTop = 90
+    expect(tip.scrollTop).toBe(90)
+
+    const second = control(text, { top: 10, left: 100 })
+    second.setAttribute('data-tip-wrap', '')
+    point(second)
+    expect(tip.textContent).toBe(text)
     expect(tip.dataset.scroll).toBe('true')
     expect(tip.scrollTop).toBe(0)
   })

@@ -24,7 +24,8 @@ export function bootPreview(request: PreviewRequest): void {
   setCurrent(request.session)
   /* The page listeners this window's markup needs: a fenced code block's copy
      control is delegated on the document, and the hover labels in the prose
-     and the preview header follow the shared pill; none of the page's other
+     and the preview header follow the shared pill -- including the key that
+     moves focus into a clipped label to scroll it; none of the page's other
      listeners belong on a window that shows one file. */
   installCodeCopy()
   tip.mount()
@@ -32,6 +33,7 @@ export function bootPreview(request: PreviewRequest): void {
   document.addEventListener('pointermove', tip.move)
   document.addEventListener('focusin', tip.focus)
   document.addEventListener('focusout', tip.blur)
+  document.addEventListener('keydown', tip.keyboard)
   tip.watch()
   document.addEventListener('scroll', tip.hide, true)
   window.addEventListener('resize', tip.reflow)

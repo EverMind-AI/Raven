@@ -75,6 +75,7 @@ const ORDER: ReadonlyArray<readonly [string, string, string, unknown, string]> =
   ['document', 'pointermove', 'bubble', tip.move, 'the hover pill following a pointer-anchored label (state/tooltip)'],
   ['document', 'focusin', 'bubble', tip.focus, 'the hover pill on a control taking focus (state/tooltip)'],
   ['document', 'focusout', 'bubble', tip.blur, 'the hover pill on a control leaving focus (state/tooltip)'],
+  ['document', 'keydown', 'bubble', tip.keyboard, 'the hover pill taking keyboard focus when clipped (state/tooltip)'],
   ['document', 'scroll', 'capture', tip.hide, 'the hover pill going down (state/tooltip)'],
   ['document', 'scroll', 'capture', menu.onScroll, 'an open menu closing on a scroll (state/menu)'],
   ['window', 'resize', 'bubble', tip.reflow, 'the hover pill re-placing (state/tooltip)'],
@@ -131,7 +132,7 @@ afterEach(() => {
 })
 
 describe('the page\'s page-level listeners', () => {
-  it('registers thirty-four, in one order, nothing twice', () => {
+  it('registers thirty-five, in one order, nothing twice', () => {
     const rows = record()
     expect(rows.map(([target, type, phase]) => [target, type, phase]))
       .toEqual(ORDER.map(([target, type, phase]) => [target, type, phase]))

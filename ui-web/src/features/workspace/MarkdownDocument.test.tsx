@@ -351,6 +351,36 @@ describe('a markdown document outline', () => {
       host.remove()
     }
   })
+
+  it('closes the menu when Tab moves focus back to the page after a blank press inside it', async () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const restore = setWidth(640)
+    try {
+      render(<MarkdownDocument text={TEXT} menuSlot={host} />)
+      const details = host.querySelector<HTMLDetailsElement>('.workspace-md-menu')!
+      act(() => { details.open = true })
+      const pop = document.querySelector<HTMLElement>('.workspace-md-pop')!
+      const anchor = pop.querySelector<HTMLElement>('a')!
+      anchor.focus()
+      act(() => { fireEvent.pointerDown(pop) })
+      act(() => { anchor.blur() })
+      await act(async () => { await Promise.resolve() })
+      expect(document.activeElement).toBe(document.body)
+      expect(details.open).toBe(true)
+
+      const outside = document.createElement('button')
+      document.body.appendChild(outside)
+      act(() => { outside.focus() })
+      expect(document.activeElement).toBe(outside)
+      expect(details.open).toBe(false)
+      expect(document.querySelector('.workspace-md-pop')).toBeNull()
+      outside.remove()
+    } finally {
+      restore()
+      host.remove()
+    }
+  })
 })
 
 /* happy-dom has no layout, so the rules that make the fold-away button and its

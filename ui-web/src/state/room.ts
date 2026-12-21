@@ -44,12 +44,14 @@ interface Screen {
 }
 
 function screen(): Screen {
-  const columns = [...document.querySelectorAll<HTMLElement>('.chat, .ws')]
+  const roots = [...document.querySelectorAll<HTMLElement>(
+    '.chat, .ws, .page[data-open="true"], .veil[data-open="true"]',
+  )]
   return {
-    chat: columns.find((el) => el.matches('.chat')) ?? null,
-    page: document.querySelector<HTMLElement>('.page[data-open="true"]'),
-    veil: document.querySelector<HTMLElement>('.veil[data-open="true"]'),
-    ws: columns.find((el) => el.matches('.ws')) ?? null,
+    chat: roots.find((el) => el.matches('.chat')) ?? null,
+    page: roots.find((el) => el.matches('.page[data-open="true"]')) ?? null,
+    veil: roots.find((el) => el.matches('.veil[data-open="true"]')) ?? null,
+    ws: roots.find((el) => el.matches('.ws')) ?? null,
   }
 }
 
