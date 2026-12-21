@@ -833,7 +833,6 @@ describe('the hover pill', () => {
     const dispatch = vi.spyOn(escapeOrder, 'dispatch')
     const reached = vi.fn()
     installEscapeOrder()
-    document.addEventListener('keydown', reached)
     try {
       Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 120 })
       const btn = control('A raw error that runs far past a short window', { top: 10, left: 100 })
@@ -843,6 +842,7 @@ describe('the hover pill', () => {
       btn.focus()
       btn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
       expect(document.activeElement).toBe(tip)
+      document.addEventListener('keydown', reached)
 
       const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
       tip.dispatchEvent(esc)
