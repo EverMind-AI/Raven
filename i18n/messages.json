@@ -15645,6 +15645,8 @@
     "Uninstall": "卸载",
     "Project-scoped file - edit or remove in your repository": "项目目录技能 - 请在对应代码仓库中编辑或移除",
     "Opened {file}.": "已打开 {file}。",
-    "Uninstalled {name}.": "已卸载 {name}。"
+    "Uninstalled {name}.": "已卸载 {name}。",
+    "That skill name cannot be removed.": "这个技能名称不能用于卸载。",
+    "That file is not inside the skill's folder.": "该文件不在技能目录内。"
   }
 }

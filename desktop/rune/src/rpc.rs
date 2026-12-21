@@ -1705,6 +1705,12 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 file,
                 project_dir,
             } => {
+                if !crate::app::skill_file_allowed(&file) {
+                    (self.notify)(Update::Failed(
+                        "That file is not inside the skill's folder.".into(),
+                    ));
+                    return Ok(());
+                }
                 let label = file.clone();
                 let mut params = json!({"action": "open", "query": name, "file": file});
                 if let Some(dir) = project_dir {
@@ -1714,6 +1720,10 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 (self.notify)(Update::ExtStatus(format!("Opened {label}.")));
             }
             Action::UninstallSkill { name } => {
+                if !crate::app::skill_name_allowed(&name) {
+                    (self.notify)(Update::Failed("That skill name cannot be removed.".into()));
+                    return Ok(());
+                }
                 let reply: SkillhubRemoveReply = self
                     .rpc
                     .call("skillhub.remove", json!({"name": name}))
