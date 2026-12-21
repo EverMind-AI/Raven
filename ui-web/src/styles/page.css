@@ -1031,7 +1031,7 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
    Skills / Plugins / Memory painted over the way out and left no way to reach
    another module at all. It keeps the exact spot its twin in the rail occupies,
    so the icon never moves under the pointer that just clicked it. */
-#railShow { position: fixed; left: var(--edge); top: 26px; transform: translateY(-50%); z-index: var(--z-rail-handle);
+#railShow { position: fixed; left: calc(var(--edge) + var(--safe-left)); top: calc(26px + var(--safe-top)); transform: translateY(-50%); z-index: var(--z-rail-handle);
   /* The twin arrives with the column instead of popping into the corner the
      column has already left, and leaves the same way. `hidden` is
      state/rail.ts's; what the stylesheet does with it is the motion, so the

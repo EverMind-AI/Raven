@@ -8,10 +8,11 @@
  * opens on the first upward scroll, near the top, or on a tap.
  *
  * One writer of the fold: the scroll listener below watches the page
- * scrollers only (`.main` and `.page`), holds each change a little longer
- * than its animation so a flick cannot flip it back and forth, and leaves the
- * bar alone while it carries keyboard focus. The stylesheet draws the fold
- * (styles/page.css, "phone tab bar"); this file only says which state.
+ * scrollers only (`#scroll` for the conversation, `.page > .work` for a module
+ * page), holds each change a little longer than its animation so a flick
+ * cannot flip it back and forth, and leaves the bar alone while it carries
+ * keyboard focus. The stylesheet draws the fold (styles/page.css, "phone tab
+ * bar"); this file only says which state.
  */
 
 import { BrainIcon, BubbleChatIcon, KanbanIcon, Wrench01Icon } from '@hugeicons/core-free-icons'
@@ -90,10 +91,13 @@ export function PhoneTabs(): JSX.Element {
   const activeId = active?.id ?? null
   const activeRef = useRef<string | null>(activeId)
   activeRef.current = activeId
+  const atRef = useRef<PageId | null>(at)
+  atRef.current = at
 
   const foldedRef = useRef(false)
   const focusedRef = useRef(false)
   const scrollerRef = useRef<HTMLElement | null>(null)
+  const scrollersRef = useRef(new Map<string | null, HTMLElement>())
   const lastTopRef = useRef(0)
   const accRef = useRef(0)
   const lastChangeRef = useRef(-1e9)
@@ -141,11 +145,24 @@ export function PhoneTabs(): JSX.Element {
     if (foldedRef.current) foldNow(false)
   }, [activeId, foldNow])
 
+  /* Each view's scroller is remembered as its scroll events arrive, and the
+     scroller the tap-to-top spends is the open view's own: switching views
+     points it at what is on screen rather than the one left behind. */
+  useLayoutEffect(() => {
+    const el = scrollersRef.current.get(at) ?? null
+    scrollerRef.current = el
+    lastTopRef.current = el?.scrollTop ?? 0
+    accRef.current = 0
+  }, [at])
+
   useEffect(() => {
     const onScroll = (event: Event): void => {
       const el = event.target
       if (!(el instanceof HTMLElement)) return
-      if (!el.closest('.main, .page')) return
+      if (!el.matches('#scroll, .page > .work')) return
+      const view = el.closest('.page')?.id ?? null
+      scrollersRef.current.set(view, el)
+      if (view !== atRef.current) return
       const top = el.scrollTop
       if (el !== scrollerRef.current) {
         scrollerRef.current = el

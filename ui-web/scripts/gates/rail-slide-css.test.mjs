@@ -92,6 +92,15 @@ describe('the rail collapse', () => {
     expect(css).toContain('@starting-style { #railShow { opacity: 0; } }')
   })
 
+  it('keeps the collapsed twin inside the safe area on an installed phone page', () => {
+    /* Every other piece of phone chrome takes the safe-area offsets; the
+       body-level fixed toggle has to clear the status bar and the side cutout
+       the same way .chat > .top does. */
+    const twin = decls('#railShow')
+    expect(twin?.get('left')).toBe('calc(var(--edge) + var(--safe-left))')
+    expect(twin?.get('top')).toBe('calc(26px + var(--safe-top))')
+  })
+
   it('moves the whole thing on one clock', () => {
     const clocks = MOVEMENT.map((selector) => durations(decls(selector)?.get('transition')))
     for (const [selector, seen] of MOVEMENT.map((s, i) => [s, clocks[i]])) {
