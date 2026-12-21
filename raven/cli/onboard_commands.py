@@ -145,6 +145,7 @@ _CURATED_GROUPS: list[dict[str, Any]] = [
             {"name": "aionly", "label": "AIOnly"},
             {"name": "radeon_cloud", "label": "AMD GPU Cloud"},
             {"name": "opper", "label": "Opper"},
+            {"name": "fluence", "label": "Fluence Inference"},
             {"name": "azure_openai", "label": "Azure OpenAI"},
         ],
     },
