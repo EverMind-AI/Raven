@@ -7197,18 +7197,18 @@ button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
 .btn.key:disabled { background: var(--send-off); border-color: var(--send-off); color: var(--muted); cursor: default; }
 .btn.bad { background: var(--clay); border-color: var(--clay); color: var(--ink-on-accent); font-weight: 600; }
 
-/* 16px above the docked bottom bar or the phone tab bar, whichever stands
-   higher: --lift is the column's measured distance from the bottom edge to
-   the top of what is docked (composer, sheets), and features/composer/store.ts
-   publishes the same number on the root because this host stands at the body,
-   outside .chat. A module page covers the column and has no bar, so its
-   notices keep the plain window inset above the phone tab bar and safe area;
-   an open veil covers both the dock and the tab bar, so it keeps the plain
-   window inset. */
+/* The measured dock lift already includes the phone tabs and safe area.
+   Module pages keep the tabs, while full-window layers cover both bars. */
 .toasts { position: fixed; bottom: calc(max(var(--lift, 0px), var(--tabbar-total) + var(--safe-bottom)) + 16px); left: 50%; transform: translateX(-50%);
   z-index: var(--z-toast); display: grid; gap: 8px; justify-items: center; pointer-events: none; }
 body:has(.app[data-page="on"]) .toasts { bottom: calc(16px + var(--tabbar-total) + var(--safe-bottom)); }
 body:has(.veil[data-open="true"]) .toasts { bottom: 16px; }
+body:has(.detail[data-open="true"]) .toasts { bottom: 16px; }
+body:has(.split[data-full="true"]) .toasts { bottom: 16px; }
+body:has(.desk-grid[data-solo="true"]) .toasts { bottom: 16px; }
+body:has(> .lightbox) .toasts { bottom: 16px; }
+body:has(> .upshade) .toasts { bottom: 16px; }
+body:has(#onb:not([hidden])) .toasts { bottom: 16px; }
 .toast {
   pointer-events: auto; display: flex; align-items: center; gap: 12px;
   background: var(--raised); border: 1px solid var(--line); border-radius: 9px;

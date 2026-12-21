@@ -10,6 +10,8 @@ import { cleanup, render } from '@testing-library/react'
 import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import * as escapeOrder from '../state/escapeOrder'
+import { installEscapeOrder } from '../state/globalListeners'
 import { _resetForTests as resetLayers } from '../state/portals'
 import { _resetForTests as resetTip, blur, focus, follow, hide, keyboard, mount, move, watch } from '../state/tooltip'
 import { Tooltip } from './Tooltip'
@@ -732,6 +734,59 @@ describe('the hover pill', () => {
     expect(pill().dataset.on).toBe('true')
   })
 
+  it('closes a clipped pill on Escape and returns focus to its control', () => {
+    setup()
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 120 })
+    const btn = control('A raw error that runs far past a short window', { top: 10, left: 100 })
+    btn.setAttribute('data-tip-wrap', '')
+    const tip = pill()
+    box(tip, { top: 0, left: 0, height: 200, width: 140 })
+    btn.focus()
+    btn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+    expect(document.activeElement).toBe(tip)
+
+    const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    tip.dispatchEvent(esc)
+    expect(esc.defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(btn)
+    expect(tip.dataset.on).toBe('false')
+    expect(tip.dataset.scroll).toBe('false')
+    expect(tip.hasAttribute('tabindex')).toBe(false)
+  })
+
+  it('moves Tab and Shift+Tab out of a clipped pill to the neighbouring tab stops', () => {
+    setup()
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 120 })
+    const before = document.createElement('button')
+    document.body.appendChild(before)
+    box(before, { top: 10, left: 10 })
+    const btn = control('A raw error that runs far past a short window', { top: 10, left: 100 })
+    btn.setAttribute('data-tip-wrap', '')
+    const after = document.createElement('button')
+    document.body.appendChild(after)
+    box(after, { top: 10, left: 200 })
+    const tip = pill()
+    box(tip, { top: 0, left: 0, height: 200, width: 140 })
+
+    btn.focus()
+    btn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+    expect(document.activeElement).toBe(tip)
+    const forward = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    tip.dispatchEvent(forward)
+    expect(forward.defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(after)
+    expect(tip.dataset.on).toBe('false')
+
+    btn.focus()
+    btn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+    expect(document.activeElement).toBe(tip)
+    const backward = new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true })
+    tip.dispatchEvent(backward)
+    expect(backward.defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(before)
+    expect(tip.dataset.on).toBe('false')
+  })
+
   it('starts the next clipped label at the top after the last one was scrolled', () => {
     setup()
     Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 120 })
@@ -771,5 +826,33 @@ describe('the hover pill', () => {
     expect(tip.textContent).toBe(text)
     expect(tip.dataset.scroll).toBe('true')
     expect(tip.scrollTop).toBe(0)
+  })
+
+  it('keeps Escape inside a clipped pill from reaching the escape order', () => {
+    setup()
+    const dispatch = vi.spyOn(escapeOrder, 'dispatch')
+    const reached = vi.fn()
+    installEscapeOrder()
+    document.addEventListener('keydown', reached)
+    try {
+      Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 120 })
+      const btn = control('A raw error that runs far past a short window', { top: 10, left: 100 })
+      btn.setAttribute('data-tip-wrap', '')
+      const tip = pill()
+      box(tip, { top: 0, left: 0, height: 200, width: 140 })
+      btn.focus()
+      btn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+      expect(document.activeElement).toBe(tip)
+
+      const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+      tip.dispatchEvent(esc)
+      expect(esc.defaultPrevented).toBe(true)
+      expect(dispatch).not.toHaveBeenCalled()
+      expect(reached).not.toHaveBeenCalled()
+      expect(document.activeElement).toBe(btn)
+    } finally {
+      dispatch.mockRestore()
+      document.removeEventListener('keydown', reached)
+    }
   })
 })

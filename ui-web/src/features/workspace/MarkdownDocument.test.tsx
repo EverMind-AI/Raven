@@ -412,10 +412,17 @@ describe('a markdown document outline, in the reader chrome', () => {
   it('lays the menu as a fixed body layer instead of inside the slot', () => {
     const pop = rule('.workspace-md-pop')
     expect(pop).toMatch(/position: fixed/)
-    expect(pop).toMatch(/z-index: calc\(var\(--z-veil\) - 1\)/)
+    expect(pop).toMatch(/z-index: calc\(var\(--z-takeover\) \+ 1\)/)
     expect(pop).not.toMatch(/inset-block-start/)
     expect(pop).not.toMatch(/inset-inline-end/)
     expect(rule('.workspace-md-slot')).not.toMatch(/position: relative/)
+  })
+
+  it('keeps the portal menu above an expanded workspace', () => {
+    const pop = rule('.workspace-md-pop')
+    const page = readFileSync('src/styles/page.css', 'utf8') as string
+    expect(pop).toMatch(/z-index: calc\(var\(--z-takeover\) \+ 1\)/)
+    expect(page).toMatch(/\.split\[data-full="true"\] \.ws \{[^}]*z-index: var\(--z-takeover\)/)
   })
 
   it('positions every header the menu mounts into', () => {

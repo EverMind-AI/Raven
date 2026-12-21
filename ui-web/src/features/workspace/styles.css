@@ -204,9 +204,10 @@
    and positioned from its bar's rect against the room, so a pane's overflow
    clip cannot cut it and the room's height caps it with internal scrolling.
    The stylesheet keeps a viewport fallback for the frame before the placement
-   effect writes the exact room cap. */
+   effect writes the exact room cap. The expanded workspace is a fixed
+   full-window takeover layer, so the body-level menu has to sit above it. */
 .workspace-md-pop {
-  position: fixed; z-index: calc(var(--z-veil) - 1);
+  position: fixed; z-index: calc(var(--z-takeover) + 1);
   width: 216px; max-width: calc(100vw - 32px);
   max-height: calc(100vh - 32px); overflow: auto; padding: 10px;
   border: 1px solid var(--line); border-radius: 12px;
