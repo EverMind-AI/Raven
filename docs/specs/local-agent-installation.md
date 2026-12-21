@@ -39,9 +39,11 @@ It does not replace an existing Agent's Connect controls with repair. Once the
 resource is idle, an actually missing entry or component still requires repair.
 
 For Windows batch-based runtimes, explicit installation conservatively refuses
-argv containing cmd metacharacters (`&`, `^`, `%`, `|`, `<`, `>`, `!`, `(`, `)`).
-This includes the resolved batch launcher, managed prefix and adapter cache paths.
-Normal spaces and Unicode are retained. An unsupported batch invocation is
+percent and exclamation marks everywhere. It refuses `&`, `^`, `|`, `<`, `>`, `(`
+and `)` in argv elements without spaces/tabs, plus comma, semicolon and equals
+in the unquoted resolved launcher. CPython quotes elements containing spaces or
+tabs, so normal quoted parentheses/spaces and Unicode are retained. This covers
+the actual batch launcher, managed prefix and adapter cache arguments. An unsupported batch invocation is
 refused before that command starts; earlier safe runtime checks or private
 directory setup may already have occurred. This is a declared limitation, not
 general cmd escaping support. Native executable and POSIX argv are unchanged.
@@ -63,7 +65,7 @@ metadata, real execution and independent approval are separate evidence.
 | OpenClaw | managed 2026.12.13 | Node >=24.16 <25 or >=26.1; approved scripts; no gateway/onboarding |
 | MiniMax Code | managed 0.8.8 | Reviewed Node unions, SQLite scripts and native library floors |
 | DSH | managed 0.3.0-rc.3 | Node ^24.22.3 or >=26.13.1; RC acceptance remains explicit |
-| Antigravity | pinned native 1.5.32 bytes | Current Windows activation route is not implemented |
+| Antigravity | pinned native 1.5.32 on POSIX; raw 1.6.1 Windows x64 candidate | Windows publication and actual original-launch acceptance remain required |
 | GitHub Copilot | managed 1.0.128 loader and platform executable | Existing platform libraries and runtime required |
 | Qwen Code | managed 0.30.5 | Node >=22, JS CLI entries and normal re-detection |
 | CodeBuddy | managed 2.191.3 | Node >=18.20, canonical entry and working-directory behavior |
@@ -119,6 +121,21 @@ Native distributions use fixed publisher URLs/digests, bounded streaming/extract
 contained links and immutable generations. A changed user/self-updated entry is not
 silently downgraded. ZIP preflight and extraction share the same consumer-selected
 directory; valid older/newer standard-library ZIP64 conventions are supported.
+
+The Windows Antigravity candidate uses the publisher-pinned raw EXE, independently
+copied into the existing managed npm bin. The generation and launch alias remain
+single-link files. The npm-prefix lock also covers its publication and typed PATH
+receipt, so no shared PATH or mirror implementation changes are needed. The existing
+candidate_version field reports the selected tuple's fixed version.
+
+A fixed generation marker, authoritative record and bounded publication journal
+allow interrupted same-pin publication to finish without replacing an unknown or
+self-updated executable. The marker and derived PATH receipt do not duplicate mutable
+alias identity; authority verifies that identity. A complete journal proves recovery
+before the locked worker permits a missing-authority existing alias into the native
+child. Missing receipt/alias repair reuses a verified generation. Neither agy install,
+registry setup, elevation, a shell profile nor a service is invoked. This describes
+the candidate mechanism, not a native Windows acceptance result.
 
 ## RPC and UI
 

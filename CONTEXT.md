@@ -442,6 +442,11 @@ lock. Standard npx cache identities use the actual launch directory; readiness
 requires package/bin evidence and a free resource. The mirror prefix prepares its
 manifest, chooses reuse/update and publishes completion inside that worker lock.
 Conflicting managed versions are refused again inside the critical section.
+The Windows raw native route shares the managed npm-prefix resource and publishes
+an independent regular-file alias. Its fixed generation marker, authoritative
+alias identity and bounded journal distinguish recoverable interrupted publication
+from unknown ownership. The derived PATH receipt is not authority and cannot make
+an incomplete native target prepared.
 Matching package identity/version permits repair of an incomplete entry. Mirror
 updates and managed repairs are tainted before mutation and clear that taint only
 after validated success publication; a previous receipt cannot bless failed writes.

@@ -146,6 +146,75 @@ def _sdk_evidence(data: dict, preset: str, runner: str, sources: dict) -> bool:
     return any(row.get("name") == native_name and row.get("version") == native_version for row in records)
 
 
+def _reported_agent_version(response: dict) -> str:
+    info, metadata = response.get("agentInfo"), response.get("_meta")
+    version = info.get("version") if isinstance(info, dict) else None
+    if not version:
+        version = metadata.get("agentVersion") if isinstance(metadata, dict) else None
+    return version.split(" ", 1)[0].removeprefix("v") if isinstance(version, str) else ""
+
+
+async def _initialize_original_windows_native(
+    cfg, env: dict[str, str], workspace: Path, target: dict, proof: dict
+) -> None:
+    """Prove the original raw-native command works without a vendor setup invocation."""
+    from raven.acp_client.client import AcpClient
+    from raven.acp_client.protocol import initialize_params
+
+    asset, expected = target["native"], Path(target["executable"])
+    client = None
+    try:
+        workspace.mkdir()
+        client = await asyncio.wait_for(
+            AcpClient.launch(name=cfg.name, command=cfg.command, cwd=str(workspace), env=env), timeout=60
+        )
+        proof["sent_methods"].append("initialize")
+        response = await client.request("initialize", initialize_params(), timeout=30)
+        proof["initialize"] = response
+        assert isinstance(response, dict) and response.get("protocolVersion") == 1
+        assert _reported_agent_version(response) == asset["version"]
+        proof["images"] = windows_process_images(client)
+        images = [row for row in proof["images"] if Path(row["path"]).name.lower() == expected.name.lower()]
+        assert len(images) == 1
+        actual = Path(images[0]["path"])
+        assert actual.samefile(expected)
+        with actual.open("rb") as stream:
+            digest = hashlib.file_digest(stream, asset["algorithm"]).hexdigest()
+        assert digest == asset["digest"]
+        proof.update(native_image=str(actual), native_image_digest=digest)
+    finally:
+        if client is not None:
+            await client.close()
+    proof["passed"] = True
+
+
+def _native_launch_evidence(data: dict) -> bool:
+    from dataclasses import asdict
+
+    from raven.agent.subagent.native_assets import native_asset
+
+    proof = data.get("native_launch") or {}
+    expected = json.loads(json.dumps(asdict(native_asset("antigravity", "win32", "x64", ""))))
+    target = next((row for row in data.get("targets", []) if row.get("native") == expected), None)
+    return (
+        proof.get("passed") is True
+        and proof.get("sent_methods") == ["initialize"]
+        and target is not None
+        and (proof.get("initialize") or {}).get("protocolVersion") == 1
+        and _reported_agent_version(proof.get("initialize") or {}) == expected["version"]
+        and proof.get("native_image_digest") == expected["digest"]
+        and isinstance(proof.get("images"), list)
+        and any(
+            isinstance(row, dict)
+            and row.get("path") == proof.get("native_image")
+            and ntpath.basename(row.get("path", "")).lower() == "agy.exe"
+            for row in proof["images"]
+        )
+        and proof.get("targets_unchanged") is True
+        and proof.get("configuration_after_initialize") == data.get("configuration_before")
+    )
+
+
 async def _initialize_original_windows_grok(cfg, env: dict[str, str], workspace: Path, proof: dict) -> None:
     """Observe the vendor's original bootstrap separately from installation success."""
     from raven.acp_client.client import AcpClient
@@ -184,9 +253,7 @@ async def _initialize_original_windows_grok(cfg, env: dict[str, str], workspace:
         response = await client.request("initialize", initialize_params(), timeout=30)
         proof["initialize"] = response
         assert isinstance(response, dict) and response.get("protocolVersion") == 1
-        assert (
-            response.get("agentInfo", {}).get("version", "").split(" ", 1)[0].removeprefix("v") == metadata["version"]
-        )
+        assert _reported_agent_version(response) == metadata["version"]
         proof["images"] = windows_process_images(client)
         images = [row for row in proof["images"] if Path(row["path"]).name.lower() == "grok.exe"]
         assert len(images) == 1
@@ -217,8 +284,7 @@ def _grok_launch_evidence(data: dict) -> bool:
         and proof.get("sent_methods") == ["initialize"]
         and proof.get("package_version") == INSTALL_RECIPES["grok"].candidate_version
         and (proof.get("initialize") or {}).get("protocolVersion") == 1
-        and (proof.get("initialize") or {}).get("agentInfo", {}).get("version", "").split(" ", 1)[0].removeprefix("v")
-        == proof.get("package_version")
+        and _reported_agent_version(proof.get("initialize") or {}) == proof.get("package_version")
         and len(images) == 1
         and images[0]["path"] == proof.get("native_image")
         and isinstance(digest, str)
@@ -391,12 +457,28 @@ async def test_real_candidate_preparation_and_detection(tmp_path, monkeypatch, p
             proof["configuration_after_initialize"] = configuration_snapshot(env)
             proof["targets_unchanged"] = all(target_complete(target) for target in attempt.targets)
             assert _grok_launch_evidence(evidence)
+        if preset == "antigravity" and sys.platform == "win32":
+            evidence["agent_startup"] = "original Windows raw-native initialize only; no vendor setup"
+            evidence["native_launch"] = {"passed": False, "sent_methods": []}
+            await _initialize_original_windows_native(
+                cfg,
+                {**login_shell_env(), **cfg.env},
+                tmp_path / "workspace",
+                attempt.targets[0],
+                evidence["native_launch"],
+            )
+            proof = evidence["native_launch"]
+            proof["configuration_after_initialize"] = configuration_snapshot(env)
+            proof["targets_unchanged"] = all(target_complete(target) for target in attempt.targets)
+            assert _native_launch_evidence(evidence)
     except Exception as exc:
         from raven.security.redact import redact
 
         evidence["reason"] = redact(f"{type(exc).__name__}: {exc}", truncated=True)
         if "grok_launch" in evidence:
             evidence["grok_launch"].update(passed=False, reason=evidence["reason"])
+        if "native_launch" in evidence:
+            evidence["native_launch"].update(passed=False, reason=evidence["reason"])
         raise
     finally:
         try:
@@ -464,6 +546,14 @@ def summarize(directory: Path, *, matrix: bool = False) -> int:
         ):
             try:
                 passed = data.get("outcome") == "prepared" and _grok_launch_evidence(data)
+            except (AttributeError, KeyError, TypeError, ValueError):
+                passed = False
+            vendor_launch.append({"preset": preset, "runner": runner, "initialize_passed": passed})
+        if preset == "antigravity" and (
+            runner == "windows-2025" or (isinstance(data.get("host"), dict) and data["host"].get("system") == "Windows")
+        ):
+            try:
+                passed = data.get("outcome") == "prepared" and _native_launch_evidence(data)
             except (AttributeError, KeyError, TypeError, ValueError):
                 passed = False
             vendor_launch.append({"preset": preset, "runner": runner, "initialize_passed": passed})

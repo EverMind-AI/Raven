@@ -34,7 +34,7 @@ Preparation records and the two SDK initialize records use separate paths.
 Only bounded JSON/hash/diagnostic evidence is retained, for seven days; downloaded
 payloads stay in ephemeral runners and are not uploaded. The strict aggregate
 requires all 64 actual preparation cells and eight SDK initialize records at the
-same source head. Windows Grok additionally requires original-launch initialization
+same source head. Windows Grok and raw Antigravity additionally require original-launch initialization
 with its actual native job image, reported version and payload hash recorded. Its
 installation and this launch verdict stay separate: missing authentication cannot
 turn successful package preparation into an installation failure. Missing, stale,
@@ -50,6 +50,13 @@ those local bytes. Acceptance retains an existing private vendor config, verifie
 installation/repair preserve it, and observes the actual owned native process at
 initialize. It also moves one private generated executable aside and verifies a
 real same-version install restores it; no user executable is removed or replaced.
+
+The Windows raw Antigravity candidate also uses its original canonical ACP command,
+sends only initialize and observes the endpoint-owned native process image. Its
+actual executable must be the private managed alias and match the fixed publisher
+digest and reported version. Target/config checks follow initialization. Failure
+of that separate launch gate does not rewrite a successful preparation result;
+it prevents platform acceptance. No agy install or setup/service action is called.
 
 ## Scope and release gates
 

@@ -30,6 +30,87 @@ else:
 """
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows journal recovery must cross the native locked worker")
+@pytest.mark.parametrize("owned", [False, True])
+def test_windows_worker_requires_a_proven_journal_before_reconciling_an_existing_alias(tmp_path, monkeypatch, owned):
+    import hashlib
+
+    from raven.utils import native_install as native
+    from tests.test_native_installer import Response
+
+    data = b"inert Windows raw fixture"
+    pin = {
+        "preset": "antigravity",
+        "version": "1.6.1",
+        "system": "win32",
+        "arch": "x64",
+        "libc": "",
+        "url": "https://native.example.test/fixed/raw.exe",
+        "algorithm": "sha256",
+        "digest": hashlib.sha256(data).hexdigest(),
+        "format": "raw",
+        "entry": "agy.exe",
+        "size": len(data),
+        "max_download": len(data) + 1024,
+        "max_expanded": 1024 * 1024,
+        "strip_prefix": "",
+        "links": False,
+        "required": [],
+    }
+    root, alias = tmp_path / "home/tools/native/antigravity", tmp_path / "home/tools/npm/agy.exe"
+    if owned:
+        original = native._atomic_json
+
+        def interrupted(path, record):
+            if path == root / "install.json":
+                raise OSError("controlled interruption before authority")
+            original(path, record)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(native, "_atomic_json", interrupted)
+            with pytest.raises(OSError):
+                native.install(pin, root, alias, opener=lambda url: Response(data, url))
+        assert native.recoverable(root, pin, alias)
+    else:
+        alias.parent.mkdir(parents=True)
+        alias.write_bytes(b"retained unknown owner")
+    before = alias.read_bytes()
+    completed = tmp_path / "child-completed"
+    child = (
+        "import importlib.util,json,pathlib,sys;"
+        "s=importlib.util.spec_from_file_location('native_case',sys.argv[1]);m=importlib.util.module_from_spec(s);s.loader.exec_module(m);"
+        "m.install(json.loads(sys.argv[2]),pathlib.Path(sys.argv[3]),pathlib.Path(sys.argv[4]),"
+        "opener=lambda url:(_ for _ in ()).throw(AssertionError('Recovery must not download')));"
+        "pathlib.Path(sys.argv[5]).write_text('completed')"
+    )
+    target = {
+        "native": pin,
+        "native_root": str(root),
+        "manifest": str(root / "install.json"),
+        "name": "antigravity",
+        "version": "1.6.1",
+        "executable": str(alias),
+        "command": "agy",
+        "reject_conflict": True,
+        "pending_file": str(root / ".pending"),
+        "resource": str(alias.parent / ".installation.lock"),
+    }
+    env = {**os.environ, "PATH": str(alias.parent) + os.pathsep + os.environ.get("PATH", "")}
+    job = install_process.start_install_process(
+        [sys.executable, "-I", "-c", child, native.__file__, json.dumps(pin), str(root), str(alias), str(completed)],
+        env=env,
+        cwd=str(tmp_path),
+        resource=Path(target["resource"]),
+        validation=target,
+        complete_file=root / ".complete.json",
+        timeout=15,
+    )
+    assert job.process.wait(timeout=25) == (0 if owned else 1)
+    assert completed.exists() is owned
+    assert native.ready(root, pin, alias) is owned
+    assert alias.read_bytes() == before
+
+
 @pytest.fixture
 def local_child(tmp_path):
     script = tmp_path / "child.py"

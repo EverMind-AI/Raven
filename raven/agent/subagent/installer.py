@@ -338,11 +338,17 @@ def installation_status(
     elif configuration is not None and not matches_launch(configuration):
         reason = "launch_mismatch"
     excluded = reason not in ("execution_unavailable", "launch_mismatch")
+    version = recipe.candidate_version if recipe and not excluded else None
+    if recipe and recipe.method == "native" and not excluded:
+        try:
+            version = _native_candidate(recipe).version
+        except ValueError:
+            pass
     return {
         "availability": "excluded" if excluded else "blocked",
         "reason": reason,
         "method": recipe.method if recipe and not excluded else None,
-        "candidate_version": recipe.candidate_version if recipe and not excluded else None,
+        "candidate_version": version,
         "prepared": None,
         "operation": None,
     }
@@ -758,11 +764,13 @@ class InstallationService:
         from raven.utils import native_install
 
         asset = _native_candidate(recipe)
+        pin = json.loads(json.dumps(asdict(asset)))
         env = dict(await asyncio.to_thread(login_shell_env))
         explicit = {str(cfg.env["PATH"]) for cfg in configurations if getattr(cfg, "env", None) and "PATH" in cfg.env}
         if len(explicit) > 1:
             raise ValueError("path_conflict: local rows use different explicit PATH values")
-        native_bin = managed_native_bin().absolute()
+        windows = os.name == "nt"
+        native_bin = (managed_agent_bin() if windows else managed_native_bin()).absolute()
         if explicit:
             env["PATH"] = next(iter(explicit))
             if str(native_bin) not in env["PATH"].split(os.pathsep):
@@ -774,11 +782,12 @@ class InstallationService:
         ):
             raise ValueError("dependency_missing: Hermes bundle needs existing bash and Git; neither will be installed")
         root = raven_home().absolute() / "tools" / "native" / recipe.preset
-        alias = native_bin / recipe.executable
+        alias = native_bin / (recipe.executable + (".exe" if windows else ""))
+        conflict = "existing_installation" if windows else "path_conflict"
         if not root.resolve().is_relative_to(raven_home().resolve()) or not native_bin.resolve().is_relative_to(
             raven_home().resolve()
         ):
-            raise ValueError("path_conflict: native managed directories leave Raven home")
+            raise ValueError(f"{conflict}: native managed directories leave Raven home")
         if any(
             path.is_symlink()
             for path in (
@@ -787,16 +796,37 @@ class InstallationService:
                 root / ".pending",
                 root / "install.json",
                 root / "generations",
+                root / ".publication.json",
             )
         ):
-            raise ValueError("path_conflict: native control paths must not be redirected")
+            raise ValueError(f"{conflict}: native control paths must not be redirected")
+        resource = (native_bin if windows else root) / ".installation.lock"
+        if windows:
+            try:
+                for path in (
+                    root,
+                    alias,
+                    resource,
+                    native_bin / ".receipts/native-antigravity.json",
+                    root / "install.json",
+                    root / ".publication.json",
+                    root / ".pending",
+                    root / ".complete.json",
+                    root / ".complete.partial",
+                ):
+                    _control_path(path, raven_home())
+            except ValueError as exc:
+                raise ValueError("existing_installation: Windows native outputs have an unknown owner") from exc
+            try:
+                native_install._check_path_receipt(pin, alias)
+            except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
+                raise ValueError("existing_installation: Windows native PATH receipt has an unknown owner") from exc
         found = shutil.which(recipe.executable, path=env.get("PATH"))
         if found and Path(found).absolute() != alias:
             raise ValueError("existing_installation: native entry has an external PATH owner")
         native_bin.mkdir(parents=True, exist_ok=True)
         if not os.access(native_bin, os.W_OK | os.X_OK):
             raise ValueError("permission_denied: native executable directory is not writable")
-        pin = json.loads(json.dumps(asdict(asset)))
         target = {
             "manifest": str(root / "install.json"),
             "name": recipe.preset,
@@ -806,7 +836,7 @@ class InstallationService:
             "reject_conflict": True,
             "native_root": str(root),
             "native": pin,
-            "resource": str(root / ".installation.lock"),
+            "resource": str(resource),
             "pending_file": str(root / ".pending"),
         }
         attempt.prepared = False
@@ -1001,10 +1031,15 @@ def _program_version(program: str, env: dict[str, str]) -> Version:
 
 def _validate_installation_argv(argv: list[str]) -> None:
     if os.name == "nt" and argv and Path(argv[0]).suffix.lower() in {".cmd", ".bat"}:
-        if any(character in value for value in argv for character in "&^%|<>!()"):
-            raise ValueError(
-                "path_unreachable: this Windows batch runtime cannot safely use the selected installation path"
-            )
+        for index, value in enumerate(argv):
+            quoted = not value or " " in value or "\t" in value
+            unquoted = "&^|<>()" + (",;=" if index == 0 else "")
+            if any(character in value for character in "%!") or (
+                not quoted and any(character in value for character in unquoted)
+            ):
+                raise ValueError(
+                    "path_unreachable: this Windows batch runtime cannot safely use the selected installation path"
+                )
 
 
 def _platform_preflight(recipe: InstallRecipe) -> None:

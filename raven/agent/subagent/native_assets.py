@@ -31,6 +31,21 @@ class NativeAsset:
 NATIVE_ASSETS = (
     NativeAsset(
         preset="antigravity",
+        version="1.6.1",
+        system="win32",
+        arch="x64",
+        libc="",
+        url="https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.1-5833254750781440/windows-x64/cli_windows_x64.exe",
+        algorithm="sha512",
+        digest="1bc7d46da13a31c3520b108b31409274403a8dcb54266cd72e83e7415d5803d2542364e1880f0ddb51aa8de537a6e989bc4f0265a854c127e3ef2d5cfa31c410",
+        format="raw",
+        entry="agy.exe",
+        size=None,
+        max_download=512 * 1024**2,
+        max_expanded=512 * 1024**2,
+    ),
+    NativeAsset(
+        preset="antigravity",
         version="1.5.32",
         system="linux",
         arch="arm64",
@@ -265,7 +280,7 @@ NATIVE_ASSETS = (
 
 def native_asset(preset: str, system: str, arch: str, libc: str, libc_version: tuple[int, ...] = ()) -> NativeAsset:
     """Select reviewed layouts, explicitly blocking unsupported or unproven routes."""
-    if system == "win32":
+    if system == "win32" and (preset, arch) != ("antigravity", "x64"):
         raise ValueError("platform_unverified: native Windows activation is not accepted")
     if preset == "hermes" and (system, arch) != ("darwin", "arm64"):
         raise ValueError("native_asset_unreviewed: Hermes needs a reviewed relocatable CLI payload on this target")

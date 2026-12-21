@@ -286,6 +286,19 @@ def _worker_owned(path: Path) -> int:
                 conflict = not target_identity_matches(validation)
             else:
                 conflict = Path(validation["executable"]).exists()
+                native = validation.get("native")
+                if (
+                    conflict
+                    and os.name == "nt"
+                    and isinstance(native, dict)
+                    and native.get("system") == "win32"
+                    and isinstance(validation.get("native_root"), str)
+                ):
+                    from raven.utils.native_install import recoverable
+
+                    conflict = not recoverable(
+                        Path(validation["native_root"]), validation["native"], Path(validation["executable"])
+                    )
             if conflict:
                 raise ValueError("version_conflict: an existing managed target cannot be replaced")
         if (

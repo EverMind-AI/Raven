@@ -13,6 +13,7 @@ import struct
 import sys
 import tarfile
 import tempfile
+import time
 import urllib.parse
 import urllib.request
 import uuid
@@ -404,6 +405,14 @@ def _critical(asset: dict[str, Any], generation: Path) -> Path:
 def ready(root: Path, asset: dict[str, Any], alias: Path) -> bool:
     """Inspect a published generation and its actual launch link without executing it."""
     try:
+        if asset.get("system") == "win32":
+            _windows_layout(root, asset, alias)
+            record = _json(root / "install.json")
+            if (root / ".publication.json").exists() and _json(root / ".publication.json") != record:
+                return False
+            return _windows_authority(root, asset, alias, record) and _json(_windows_receipt(alias)) == _path_receipt(
+                record, alias
+            )
         record = _json(root / "install.json")
         if record["name"] != asset["preset"] or record["version"] != asset["version"] or record["native"] != asset:
             return False
@@ -422,20 +431,48 @@ def ready(root: Path, asset: dict[str, Any], alias: Path) -> bool:
 
 def entry_changed(root: Path, asset: dict[str, Any]) -> bool:
     """Do not mistake a changed/self-updated native entry for permission to downgrade."""
+    if asset.get("system") == "win32":
+        try:
+            alias = root.parent.parent / "npm/agy.exe"
+            _windows_layout(root, asset, alias)
+            records = [_json(path) for path in (root / "install.json", root / ".publication.json") if path.exists()]
+            if not records:
+                return alias.exists()
+            if any(
+                record.get("native") != asset
+                or record.get("name") != asset["preset"]
+                or record.get("version") != asset["version"]
+                for record in records
+            ):
+                return True
+            record = records[-1]
+            generation = _windows_generation(root, asset, record)
+            if (root / ".publication.json").exists() and generation is None:
+                return True
+            return alias.exists() and (not alias.is_file() or _identity(alias) != record["alias_identity"])
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+            return True
     try:
         record = _json(root / "install.json")
-        if record.get("native") != asset or not re.fullmatch(r"g-[a-f0-9]{32}", record.get("generation", "")):
+        if (
+            record.get("native") != asset
+            or not isinstance(record.get("generation"), str)
+            or not re.fullmatch(r"g-[a-f0-9]{32}", record["generation"])
+        ):
             return False
         entry = _inside(root, "generations/" + record["generation"] + "/" + asset["entry"])
         return entry.is_file() and _identity(entry) != record["identity"]
-    except (OSError, ValueError, KeyError, RuntimeError):
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError):
         return False
 
 
 def install(asset: dict[str, Any], root: Path, alias: Path, *, opener=None) -> None:
     """Publish only validated immutable generations; never invoke a vendor script."""
     if os.name == "nt":
-        raise ValueError("platform_unverified: native Windows activation is not accepted")
+        _install_windows(asset, root, alias, opener=opener)
+        return
+    if asset.get("system") == "win32":
+        raise ValueError("platform_unverified: Windows publication requires Windows")
     root.mkdir(parents=True, exist_ok=True)
     if root.is_symlink() or alias.parent.is_symlink():
         raise ValueError("native_conflict: managed directories must not be redirected")
@@ -522,6 +559,238 @@ def install(asset: dict[str, Any], root: Path, alias: Path, *, opener=None) -> N
             alias.symlink_to(expected)
     if not ready(root, asset, alias):
         raise ValueError("native_entry_missing: published entry failed verification")
+
+
+_WINDOWS_MARKER = ("name", "version", "native", "generation", "identity")
+
+
+def _windows_receipt(alias: Path) -> Path:
+    return alias.parent / ".receipts/native-antigravity.json"
+
+
+def _windows_control(path: Path, home: Path) -> None:
+    if not path.is_absolute() or not path.resolve().is_relative_to(home.resolve()):
+        raise ValueError("native_conflict: Windows state leaves its private home")
+    current = home
+    for part in path.relative_to(home).parts:
+        current /= part
+        if current.is_symlink() or current.is_junction() or (current.is_file() and current.stat().st_nlink != 1):
+            raise ValueError("native_conflict: Windows state is redirected or shared")
+
+
+def _windows_layout(root: Path, asset: dict[str, Any], alias: Path) -> None:
+    if (
+        (asset.get("preset"), asset.get("system"), asset.get("arch"), asset.get("format"), asset.get("entry"))
+        != ("antigravity", "win32", "x64", "raw", "agy.exe")
+        or root.name != "antigravity"
+        or root.parent.name != "native"
+        or root.parent.parent.name != "tools"
+        or alias.absolute() != (root.parent.parent / "npm/agy.exe").absolute()
+    ):
+        raise ValueError("native_asset_unreviewed: no reviewed Windows publication layout")
+    home = root.parent.parent.parent
+    for path in (
+        root / "install.json",
+        root / ".publication.json",
+        root / "generations",
+        alias,
+        _windows_receipt(alias),
+    ):
+        _windows_control(path, home)
+
+
+def _windows_generation(root: Path, asset: dict[str, Any], record: dict[str, Any]) -> Path | None:
+    if (
+        record.get("name") != asset["preset"]
+        or record.get("version") != asset["version"]
+        or record.get("native") != asset
+    ):
+        raise ValueError("version_conflict: existing Windows native bytes have another owner")
+    if not isinstance(record.get("generation"), str) or not re.fullmatch(r"g-[a-f0-9]{32}", record["generation"]):
+        raise ValueError("native_conflict: invalid Windows generation ownership")
+    if any(
+        not isinstance(record.get(key), list)
+        or len(record[key]) != 4
+        or not all(isinstance(value, int) for value in record[key])
+        for key in ("identity", "alias_identity")
+    ):
+        raise ValueError("native_conflict: invalid Windows file ownership identity")
+    generation = root / "generations" / record["generation"]
+    entry = generation / asset["entry"]
+    _windows_control(generation / ".raven-native.json", root.parent.parent.parent)
+    _windows_control(entry, root.parent.parent.parent)
+    if entry.is_file() and _identity(entry) != record.get("identity"):
+        raise ValueError("version_conflict: native generation changed after publication")
+    if not (generation / ".raven-native.json").exists():
+        return None
+    if _json(generation / ".raven-native.json") != {key: record[key] for key in _WINDOWS_MARKER}:
+        raise ValueError("native_conflict: Windows generation marker disagrees with its authority")
+    return generation if entry.is_file() and _critical(asset, generation) == entry else None
+
+
+def _windows_authority(root: Path, asset: dict[str, Any], alias: Path, record: dict[str, Any]) -> bool:
+    return (
+        bool(_windows_generation(root, asset, record))
+        and alias.is_file()
+        and _identity(alias) == record.get("alias_identity")
+    )
+
+
+def recoverable(root: Path, asset: dict[str, Any], alias: Path) -> bool:
+    """Prove a missing-authority alias before the locked worker permits native reconciliation."""
+    try:
+        _windows_layout(root, asset, alias)
+        return _windows_authority(root, asset, alias, _json(root / ".publication.json"))
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+        return False
+
+
+def _path_receipt(record: dict[str, Any], alias: Path) -> dict[str, Any]:
+    return {
+        "kind": "native-path",
+        "name": record["name"],
+        "version": record["version"],
+        "native": record["native"],
+        "generation": record["generation"],
+        "executable": str(alias),
+    }
+
+
+def _atomic_json(path: Path, value: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(prefix=".native-state-", dir=path.parent)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            json.dump(value, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        for attempt in range(10):
+            try:
+                os.replace(temporary, path)
+                break
+            except PermissionError:
+                if attempt == 9:
+                    raise
+                time.sleep(0.02)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+def _check_path_receipt(asset: dict[str, Any], alias: Path) -> None:
+    path = _windows_receipt(alias)
+    if path.exists():
+        previous = _json(path)
+        if (
+            previous.get("kind") != "native-path"
+            or previous.get("native") != asset
+            or previous.get("name") != asset["preset"]
+            or previous.get("version") != asset["version"]
+            or previous.get("executable") != str(alias)
+        ):
+            raise ValueError("existing_installation: native PATH receipt has another owner")
+
+
+def _write_path_receipt(record: dict[str, Any], alias: Path) -> None:
+    _check_path_receipt(record["native"], alias)
+    _atomic_json(_windows_receipt(alias), _path_receipt(record, alias))
+
+
+def _publish_windows_alias(source: Path, alias: Path) -> None:
+    if os.name != "nt":
+        raise ValueError("platform_unverified: Windows publication needs Windows rename semantics")
+    try:
+        os.rename(source, alias)
+    except FileExistsError as exc:
+        raise ValueError("existing_installation: another owner published the native entry") from exc
+
+
+def _raw_digest(path: Path, asset: dict[str, Any]) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, asset["algorithm"]).hexdigest()
+
+
+def _install_windows(asset: dict[str, Any], root: Path, alias: Path, *, opener=None, publisher=None) -> None:
+    """Reconcile only the raw Windows route while the caller owns the npm-prefix resource."""
+    try:
+        _windows_layout(root, asset, alias)
+    except ValueError as exc:
+        if str(exc).startswith("native_asset_unreviewed:"):
+            raise
+        raise ValueError("existing_installation: Windows native control paths have another owner") from exc
+    index, journal = root / "install.json", root / ".publication.json"
+    try:
+        _check_path_receipt(asset, alias)
+        records = [_json(path) for path in (index, journal) if path.exists()]
+        for record in records:
+            if (
+                record.get("name") != asset["preset"]
+                or record.get("version") != asset["version"]
+                or record.get("native") != asset
+            ):
+                raise ValueError("version_conflict: existing Windows native bytes have another owner")
+        record = records[-1] if records else None
+        generation = _windows_generation(root, asset, record) if record else None
+        if journal.exists() and generation is None:
+            raise ValueError("existing_installation: incomplete native journal cannot prove alias ownership")
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
+        if str(exc).startswith(("version_conflict:", "existing_installation:")):
+            raise
+        raise ValueError("existing_installation: Windows native records cannot prove ownership") from exc
+    if alias.exists() and (
+        record is None
+        or _identity(alias) != record.get("alias_identity")
+        or _raw_digest(alias, asset) != asset["digest"]
+    ):
+        raise ValueError("version_conflict: existing native entry will not be replaced or downgraded")
+    root.mkdir(parents=True, exist_ok=True)
+    needed = (asset["max_download"] + asset["max_expanded"] if generation is None else 0) + (
+        asset["max_expanded"] if not alias.exists() else 0
+    )
+    if shutil.disk_usage(root).free < needed:
+        raise ValueError("disk_full: insufficient space for the bounded Windows transaction")
+    with tempfile.TemporaryDirectory(prefix=".native-stage-", dir=root) as temporary:
+        stage = Path(temporary)
+        if generation is None:
+            archive, payload = stage / "download", stage / "payload"
+            download(asset, archive, opener=opener)
+            extract(asset, archive, payload)
+            _inside(payload, asset["entry"]).chmod(0o755)
+            entry = _critical(asset, payload)
+            fixed = {
+                "name": asset["preset"],
+                "version": asset["version"],
+                "native": asset,
+                "generation": "g-" + uuid.uuid4().hex,
+                "identity": _identity(entry),
+            }
+            _atomic_json(payload / ".raven-native.json", fixed)
+            (root / "generations").mkdir(exist_ok=True)
+            generation = root / "generations" / fixed["generation"]
+            payload.rename(generation)
+            record = {**fixed, **({"alias_identity": _identity(alias)} if alias.exists() else {})}
+        if not alias.exists():
+            alias.parent.mkdir(parents=True, exist_ok=True)
+            staged_alias = stage / "agy.exe"
+            with (generation / asset["entry"]).open("rb") as source, staged_alias.open("xb") as output:
+                shutil.copyfileobj(source, output, _CHUNK)
+                output.flush()
+                os.fsync(output.fileno())
+            if _raw_digest(staged_alias, asset) != asset["digest"]:
+                raise ValueError("checksum_mismatch: native alias copy is not the pinned raw payload")
+            record = {**record, "alias_identity": _identity(staged_alias)}
+            _atomic_json(journal, record)
+            (publisher or _publish_windows_alias)(staged_alias, alias)
+        else:
+            _atomic_json(journal, record)
+        if not _windows_authority(root, asset, alias, record):
+            raise ValueError("native_entry_missing: Windows native authority failed verification")
+        _atomic_json(index, record)
+        _write_path_receipt(record, alias)
+        if not ready(root, asset, alias):
+            raise ValueError("native_entry_missing: Windows PATH publication failed verification")
+        if _json(journal) != record:
+            raise ValueError("native_conflict: Windows publication ownership changed")
+        journal.unlink()
 
 
 def main() -> int:

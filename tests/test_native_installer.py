@@ -17,7 +17,7 @@ import pytest
 from raven.utils import native_install as native
 
 posix_publication = pytest.mark.skipif(
-    os.name == "nt", reason="Native publication is POSIX-only; Windows stays blocked"
+    os.name == "nt", reason="POSIX symlink publication needs POSIX filesystem semantics"
 )
 
 
@@ -95,14 +95,332 @@ def paths(tmp_path):
     return base / "antigravity", base / "bin/agy"
 
 
-def test_native_windows_publication_is_rejected_before_side_effects(tmp_path, monkeypatch):
+def test_unreviewed_windows_publication_is_rejected_before_side_effects(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
     monkeypatch.setattr(native, "os", SimpleNamespace(name="nt"))
     root, alias = paths(tmp_path)
-    with pytest.raises(ValueError, match="platform_unverified"):
+    with pytest.raises(ValueError, match="unreviewed"):
         native.install(asset(b"inert"), root, alias, opener=lambda _: pytest.fail("no network"))
     assert not root.exists() and not alias.exists()
+
+
+@pytest.fixture
+def windows_publication(tmp_path):
+    from types import SimpleNamespace
+
+    data = b"inert raw Windows payload"
+    pin = asset(data, "raw", "agy.exe", system="win32", libc="", version="1.6.1")
+    root = tmp_path / "home/tools/native/antigravity"
+    alias = tmp_path / "home/tools/npm/agy.exe"
+    calls = []
+
+    def open_payload(url):
+        calls.append(url)
+        return Response(data, url)
+
+    def publish(source, destination):
+        if os.name == "nt":
+            native._publish_windows_alias(source, destination)
+        else:
+            os.link(source, destination)
+            source.unlink()
+
+    def install():
+        native._install_windows(pin, root, alias, opener=open_payload, publisher=publish)
+
+    return SimpleNamespace(pin=pin, root=root, alias=alias, data=data, calls=calls, install=install)
+
+
+def test_windows_raw_publication_uses_independent_single_link_files_and_truthful_receipts(windows_publication):
+    env = windows_publication
+    env.install()
+    record = json.loads((env.root / "install.json").read_text())
+    source = env.root / "generations" / record["generation"] / "agy.exe"
+    assert env.alias.read_bytes() == source.read_bytes() == env.data
+    assert not env.alias.is_symlink() and not source.samefile(env.alias)
+    assert source.stat().st_nlink == env.alias.stat().st_nlink == 1
+    assert native.ready(env.root, env.pin, env.alias)
+    assert not (env.root / "current").exists() and not (env.root / ".publication.json").exists()
+    identity = env.alias.stat().st_ino
+    env.install()
+    assert len(env.calls) == 1 and env.alias.stat().st_ino == identity
+
+
+@pytest.mark.parametrize("missing", ["receipt", "alias", "generation"])
+def test_windows_same_pin_repair_recovers_only_missing_owned_state(windows_publication, missing):
+    env = windows_publication
+    env.install()
+    record = json.loads((env.root / "install.json").read_text())
+    identity = env.alias.stat().st_ino
+    if missing == "receipt":
+        native._windows_receipt(env.alias).rename(env.alias.parent / "retained-receipt")
+    elif missing == "alias":
+        env.alias.rename(env.alias.parent / "retained-alias")
+    else:
+        (env.root / "generations" / record["generation"] / "agy.exe").rename(env.root / "retained-payload")
+    assert not native.ready(env.root, env.pin, env.alias)
+    env.install()
+    assert native.ready(env.root, env.pin, env.alias)
+    assert len(env.calls) == (2 if missing == "generation" else 1)
+    if missing != "alias":
+        assert env.alias.stat().st_ino == identity
+
+
+@pytest.mark.parametrize("step", ["authority", "receipt"])
+def test_windows_published_alias_is_recovered_after_interrupted_state_publication(
+    windows_publication, monkeypatch, step
+):
+    env = windows_publication
+    original = native._atomic_json
+    interrupted = env.root / "install.json" if step == "authority" else native._windows_receipt(env.alias)
+
+    def fail(path, record):
+        if path == interrupted:
+            raise PermissionError("controlled publication interruption")
+        original(path, record)
+
+    monkeypatch.setattr(native, "_atomic_json", fail)
+    with pytest.raises(PermissionError):
+        env.install()
+    assert env.alias.read_bytes() == env.data
+    assert not native.ready(env.root, env.pin, env.alias)
+    assert native.recoverable(env.root, env.pin, env.alias)
+    monkeypatch.setattr(native, "_atomic_json", original)
+    env.install()
+    assert native.ready(env.root, env.pin, env.alias) and len(env.calls) == 1
+
+
+def test_windows_missing_alias_journal_takes_precedence_over_stale_authority(windows_publication, monkeypatch):
+    env = windows_publication
+    env.install()
+    env.alias.rename(env.alias.parent / "retained-original")
+    original = native._atomic_json
+
+    def fail(path, record):
+        if path == env.root / "install.json":
+            raise OSError("controlled authority interruption")
+        original(path, record)
+
+    monkeypatch.setattr(native, "_atomic_json", fail)
+    with pytest.raises(OSError):
+        env.install()
+    assert native.recoverable(env.root, env.pin, env.alias)
+    assert not native.entry_changed(env.root, env.pin)
+    from types import SimpleNamespace
+
+    from raven.agent.subagent import installer
+    from raven.agent.subagent.backends import env as backend_env
+
+    monkeypatch.setenv("RAVEN_HOME", str(env.root.parent.parent.parent))
+    monkeypatch.setattr(installer, "_native_candidate", lambda _: SimpleNamespace(**env.pin))
+    monkeypatch.setattr(backend_env, "_LOGIN_ENV", {"PATH": str(env.alias.parent)})
+    service = installer.InstallationService(accepted_targets=frozenset({installer._acceptance_key("antigravity")}))
+    service.attempts[service._key("antigravity")] = installer._Attempt(
+        {"id": "retained", "state": "succeeded", "phase": "detect", "detail": "fixture"},
+        prepared=True,
+        entry=str(env.alias),
+        targets=[
+            {
+                "native": env.pin,
+                "native_root": str(env.root),
+                "executable": str(env.alias),
+                "resource": str(env.alias.parent / ".installation.lock"),
+            }
+        ],
+    )
+    status = service.status("antigravity")
+    assert status["availability"] == "auto" and status["reason"] != "native_entry_changed"
+    monkeypatch.setattr(native, "_atomic_json", original)
+    env.install()
+    assert native.ready(env.root, env.pin, env.alias) and len(env.calls) == 1
+
+
+def test_windows_incomplete_journal_cannot_override_the_committed_alias_identity(windows_publication, monkeypatch):
+    env = windows_publication
+    env.install()
+    env.alias.rename(env.alias.parent / "retained-first-alias")
+    original = native._atomic_json
+
+    def fail(path, record):
+        if path == env.root / "install.json":
+            raise OSError("controlled authority interruption")
+        original(path, record)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(native, "_atomic_json", fail)
+        with pytest.raises(OSError):
+            env.install()
+    journal = json.loads((env.root / ".publication.json").read_text())
+    marker = env.root / "generations" / journal["generation"] / ".raven-native.json"
+    marker.rename(env.root / "retained-marker")
+    before = env.alias.read_bytes()
+    assert not native.recoverable(env.root, env.pin, env.alias)
+    assert native.entry_changed(env.root, env.pin)
+    with pytest.raises(ValueError, match="existing_installation"):
+        env.install()
+    assert env.alias.read_bytes() == before and len(env.calls) == 1
+
+
+@pytest.mark.parametrize("change", ["unknown_alias", "updated_alias", "updated_payload", "different_pin"])
+def test_windows_native_publication_never_replaces_unknown_or_changed_owners(windows_publication, change):
+    env = windows_publication
+    if change == "unknown_alias":
+        env.alias.parent.mkdir(parents=True)
+        env.alias.write_bytes(b"retained unknown owner")
+    else:
+        env.install()
+        if change == "updated_alias":
+            env.alias.write_bytes(b"retained newer executable")
+        elif change == "updated_payload":
+            record = json.loads((env.root / "install.json").read_text())
+            (env.root / "generations" / record["generation"] / "agy.exe").write_bytes(b"retained changed generation")
+        else:
+            env.pin = {**env.pin, "version": "1.6.2"}
+    before = env.alias.read_bytes()
+    with pytest.raises(ValueError, match="conflict|existing_installation"):
+        native._install_windows(env.pin, env.root, env.alias, opener=lambda _: pytest.fail("no download"))
+    assert env.alias.read_bytes() == before
+
+
+def test_windows_publication_refuses_a_contender_without_replacing_its_file(windows_publication):
+    env = windows_publication
+
+    def contender(source, destination):
+        destination.write_bytes(b"retained contender")
+        raise FileExistsError("controlled first-publication collision")
+
+    with pytest.raises(FileExistsError):
+        native._install_windows(
+            env.pin, env.root, env.alias, opener=lambda url: Response(env.data, url), publisher=contender
+        )
+    assert env.alias.read_bytes() == b"retained contender"
+    assert not native.recoverable(env.root, env.pin, env.alias)
+
+
+def test_windows_alias_publication_failure_retries_from_the_same_verified_generation(windows_publication):
+    env = windows_publication
+
+    def fail(source, alias):
+        raise PermissionError("controlled publication refusal")
+
+    with pytest.raises(PermissionError):
+        native._install_windows(
+            env.pin, env.root, env.alias, opener=lambda url: Response(env.data, url), publisher=fail
+        )
+    generation = json.loads((env.root / ".publication.json").read_text())["generation"]
+    env.install()
+    assert native.ready(env.root, env.pin, env.alias) and not env.calls
+    assert json.loads((env.root / "install.json").read_text())["generation"] == generation
+
+
+@pytest.mark.parametrize("changed", ["journal", "marker", "generation", "alias"])
+def test_windows_recovery_requires_the_complete_unchanged_ownership_chain(windows_publication, monkeypatch, changed):
+    env = windows_publication
+    original = native._atomic_json
+
+    def fail(path, value):
+        if path == env.root / "install.json":
+            raise OSError("controlled authority interruption")
+        original(path, value)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(native, "_atomic_json", fail)
+        with pytest.raises(OSError):
+            env.install()
+    assert native.recoverable(env.root, env.pin, env.alias)
+    journal = env.root / ".publication.json"
+    record = json.loads(journal.read_text())
+    generation = env.root / "generations" / record["generation"]
+    path = {
+        "journal": journal,
+        "marker": generation / ".raven-native.json",
+        "generation": generation / "agy.exe",
+        "alias": env.alias,
+    }[changed]
+    path.write_bytes(b"retained changed fixture")
+    assert not native.recoverable(env.root, env.pin, env.alias)
+    assert not native.ready(env.root, env.pin, env.alias)
+
+
+def test_windows_path_receipt_is_derived_and_cannot_replace_a_foreign_record(windows_publication):
+    env = windows_publication
+    env.install()
+    receipt = native._windows_receipt(env.alias)
+    original = receipt.read_bytes()
+    receipt.write_text('{"kind":"retained-other-owner"}')
+    retained = receipt.read_bytes()
+    assert not native.ready(env.root, env.pin, env.alias)
+    with pytest.raises(ValueError, match="existing_installation"):
+        env.install()
+    assert receipt.read_bytes() == retained
+    receipt.write_bytes(original)
+    env.install()
+    assert native.ready(env.root, env.pin, env.alias)
+
+
+def test_windows_foreign_receipt_refuses_before_payload_or_authority_publication(windows_publication):
+    env = windows_publication
+    receipt = native._windows_receipt(env.alias)
+    receipt.parent.mkdir(parents=True)
+    receipt.write_text('{"kind":"retained-other-owner"}')
+    before = receipt.read_bytes()
+    with pytest.raises(ValueError, match="existing_installation"):
+        env.install()
+    assert not env.root.exists() and not env.alias.exists() and not env.calls
+    assert receipt.read_bytes() == before
+
+
+def test_windows_unexpected_journal_cannot_make_a_generic_warm_target_complete(windows_publication):
+    from raven.utils.install_process import target_complete
+
+    env = windows_publication
+    env.install()
+    (env.root / ".publication.json").write_text('{"retained":"different transaction"}')
+    target = {"native": env.pin, "native_root": str(env.root), "executable": str(env.alias)}
+    assert not native.ready(env.root, env.pin, env.alias)
+    assert not target_complete(target)
+    assert native.entry_changed(env.root, env.pin)
+    assert env.alias.read_bytes() == env.data
+
+
+@pytest.mark.parametrize("record", ["journal_json", "authority_schema"])
+def test_windows_unknown_control_records_refuse_without_touching_a_healthy_alias(windows_publication, record):
+    env = windows_publication
+    env.install()
+    path = env.root / (".publication.json" if record == "journal_json" else "install.json")
+    path.write_text("invalid fixture" if record == "journal_json" else '{"native":null}')
+    before = env.alias.read_bytes()
+    count = len(env.calls)
+    assert native.entry_changed(env.root, env.pin)
+    with pytest.raises(ValueError, match="existing_installation|version_conflict"):
+        env.install()
+    assert env.alias.read_bytes() == before and len(env.calls) == count
+
+
+@pytest.mark.parametrize("failures", [0, 1, 9, 10])
+def test_windows_state_publication_retries_only_bounded_transient_reader_conflicts(tmp_path, monkeypatch, failures):
+    target = tmp_path / "state.json"
+    target.write_text('{"retained":true}')
+    original = native.os.replace
+    calls = []
+
+    def replace(source, destination):
+        calls.append(destination)
+        if len(calls) <= failures:
+            raise PermissionError("controlled reader conflict")
+        original(source, destination)
+
+    monkeypatch.setattr(native.os, "replace", replace)
+    monkeypatch.setattr(native.time, "sleep", lambda _: None)
+    if failures == 10:
+        with pytest.raises(PermissionError):
+            native._atomic_json(target, {"new": True})
+        assert json.loads(target.read_text()) == {"retained": True}
+    else:
+        native._atomic_json(target, {"new": True})
+        assert json.loads(target.read_text()) == {"new": True}
+    assert len(calls) == min(failures + 1, 10)
 
 
 @pytest.mark.parametrize("kind", ["zip", "tar.gz", "raw"])
@@ -603,6 +921,8 @@ def test_native_candidates_are_pinned_and_never_resolve_latest_during_installati
     assert native_asset("hermes", "darwin", "arm64", "").entry == "bin/hermes"
     assert native_asset("kiro", "linux", "arm64", "glibc", (2, 38)).libc == "musl"
     assert native_asset("kiro", "linux", "arm64", "glibc", (2, 39)).libc == "glibc"
+    assert native_asset("antigravity", "win32", "x64", "").version == "1.6.1"
+    assert native_asset("antigravity", "linux", "x64", "glibc", (2, 39)).version == "1.5.32"
     with pytest.raises(ValueError, match="unreviewed"):
         native_asset("hermes", "linux", "x64", "glibc", (2, 39))
     with pytest.raises(ValueError, match="unverified"):

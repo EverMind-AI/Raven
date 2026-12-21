@@ -219,6 +219,10 @@ def test_acceptance_host_requires_the_selected_native_architecture_and_runtime(m
         "grok_other_image",
         "grok_hash",
         "grok_auth_refused",
+        "native_launch_missing",
+        "native_launch_hash",
+        "native_launch_prompt",
+        "native_launch_local",
     ],
 )
 def test_matrix_summary_refuses_missing_stale_blocked_or_prompt_evidence(tmp_path, monkeypatch, change):
@@ -291,6 +295,23 @@ def test_matrix_summary_refuses_missing_stale_blocked_or_prompt_evidence(tmp_pat
                     "targets_unchanged": True,
                     "configuration_after_initialize": data["configuration_before"],
                 }
+            if runner == "windows-2025" and preset == "antigravity":
+                from dataclasses import asdict
+
+                from raven.agent.subagent.native_assets import native_asset
+
+                pin = json.loads(json.dumps(asdict(native_asset(preset, "win32", "x64", ""))))
+                data["targets"][0]["native"] = pin
+                data["native_launch"] = {
+                    "passed": True,
+                    "sent_methods": ["initialize"],
+                    "initialize": {"protocolVersion": 1, "agentInfo": {"version": pin["version"]}},
+                    "images": [{"pid": 123, "path": "C:/private/agy.exe"}],
+                    "native_image": "C:/private/agy.exe",
+                    "native_image_digest": pin["digest"],
+                    "targets_unchanged": True,
+                    "configuration_after_initialize": data["configuration_before"],
+                }
             (case / f"{preset}.json").write_text(json.dumps(data))
         sdk = tmp_path / runner / "codex/sdk"
         sdk.mkdir()
@@ -331,8 +352,31 @@ def test_matrix_summary_refuses_missing_stale_blocked_or_prompt_evidence(tmp_pat
                 )
             )
     assert summarize(tmp_path, matrix=True) == 0
+    if change == "native_launch_local":
+        data = json.loads((tmp_path / "windows-2025/antigravity/antigravity.json").read_text())
+        data["host"] = {"system": "Windows"}
+        data["native_launch"]["passed"] = False
+        (tmp_path / "antigravity.json").write_text(json.dumps(data))
+        monkeypatch.setenv("RAVEN_ACCEPT_PRESET", "antigravity")
+        monkeypatch.delenv("RAVEN_ACCEPT_RUNNER", raising=False)
+        assert summarize(tmp_path) == 1
+        summary = json.loads((tmp_path / "summary.json").read_text())
+        assert summary["all_selected_prepared"] is True
+        assert summary["vendor_launch_checks_passed"] is False
+        assert len(summary["rows"]) == 1
+        return
     target = tmp_path / RUNNERS[0] / "qwen_code/qwen_code.json"
-    if change.startswith("grok_"):
+    if change.startswith("native_launch_"):
+        target = tmp_path / "windows-2025/antigravity/antigravity.json"
+        data = json.loads(target.read_text())
+        if change == "native_launch_missing":
+            del data["native_launch"]
+        elif change == "native_launch_hash":
+            data["native_launch"]["native_image_digest"] = "0" * 128
+        else:
+            data["native_launch"]["sent_methods"].append("session/prompt")
+        target.write_text(json.dumps(data))
+    elif change.startswith("grok_"):
         target = tmp_path / "windows-2025/grok/grok.json"
         data = json.loads(target.read_text())
         if change == "grok_launch_missing":
@@ -386,7 +430,7 @@ def test_matrix_summary_refuses_missing_stale_blocked_or_prompt_evidence(tmp_pat
     assert summarize(tmp_path, matrix=True) == 1
     summary = json.loads((tmp_path / "summary.json").read_text())
     assert summary["all_required_checks_passed"] is False
-    assert summary["all_selected_prepared"] is change.startswith(("sdk_", "grok_"))
+    assert summary["all_selected_prepared"] is (change.startswith(("sdk_", "grok_", "native_launch_")))
     assert summary["release_approved"] is False
     assert len(summary["rows"]) == 64
 
@@ -1062,13 +1106,82 @@ def test_acceptance_does_not_spread_to_a_different_linux_abi(monkeypatch, libc):
 def test_native_acceptance_is_bound_to_the_selected_publisher_bytes(monkeypatch):
     from raven.agent.subagent import installer
 
-    asset = SimpleNamespace(algorithm="sha256", digest="a" * 64)
+    asset = SimpleNamespace(algorithm="sha256", digest="a" * 64, version="1.5.32")
     monkeypatch.setattr(installer, "_native_candidate", lambda _: asset)
     accepted = installer._acceptance_key("antigravity")
     service = installer.InstallationService(accepted_targets=frozenset({accepted}))
     assert service.status("antigravity")["availability"] == "auto"
     asset.digest = "b" * 64
     assert service.status("antigravity")["reason"] == "execution_unavailable"
+
+
+def test_native_status_reports_the_selected_tuple_version_without_a_new_rpc_field(monkeypatch):
+    from raven.agent.subagent import installer
+
+    monkeypatch.setattr(installer, "_target_key", lambda preset: (preset, "win32", "x64"))
+    status = installer.installation_status("antigravity")
+    assert status["candidate_version"] == "1.6.1"
+    assert status["availability"] == "blocked" and status["prepared"] is None
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "install.json",
+        ".publication.json",
+        ".pending",
+        ".complete.json",
+        ".complete.partial",
+        "receipt",
+        "resource",
+        "alias",
+        "receipt_owner",
+    ],
+)
+async def test_windows_native_known_write_endpoints_are_checked_before_the_worker(tmp_path, monkeypatch, endpoint):
+    import os
+    from unittest.mock import AsyncMock
+
+    from raven.agent.subagent import installer
+    from raven.agent.subagent.native_assets import native_asset
+
+    home = tmp_path / "home"
+    home.mkdir()
+    prefix, root = home / "tools/npm", home / "tools/native/antigravity"
+    guarded = {
+        "receipt": prefix / ".receipts/native-antigravity.json",
+        "resource": prefix / ".installation.lock",
+        "alias": prefix / "agy.exe",
+    }.get(endpoint, root / endpoint)
+    monkeypatch.setenv("RAVEN_HOME", str(home))
+    monkeypatch.setattr(
+        installer, "os", SimpleNamespace(name="nt", W_OK=os.W_OK, X_OK=os.X_OK, access=os.access, pathsep=os.pathsep)
+    )
+    monkeypatch.setattr(installer, "managed_agent_bin", lambda: prefix)
+    monkeypatch.setattr(installer, "_native_candidate", lambda _: native_asset("antigravity", "win32", "x64", ""))
+    monkeypatch.setattr(installer, "login_shell_env", lambda: {"PATH": str(prefix)})
+    original = installer._control_path
+
+    def check(path, boundary, **kwargs):
+        if path == guarded:
+            raise ValueError("path_conflict: controlled write endpoint refusal")
+        original(path, boundary, **kwargs)
+
+    monkeypatch.setattr(installer, "_control_path", check)
+    if endpoint == "receipt_owner":
+        from raven.utils import native_install
+
+        def refuse_owner(*args):
+            raise ValueError("controlled write endpoint owner refusal")
+
+        monkeypatch.setattr(native_install, "_check_path_receipt", refuse_owner)
+    service = installer.InstallationService()
+    execute = AsyncMock(side_effect=AssertionError("A refused endpoint must not start a worker"))
+    monkeypatch.setattr(service, "_execute", execute)
+    with pytest.raises(ValueError, match="existing_installation") as refusal:
+        await service._install_native(INSTALL_RECIPES["antigravity"], installer._Attempt({}), [])
+    assert "controlled write endpoint" in str(refusal.value.__cause__)
+    execute.assert_not_awaited()
 
 
 def test_legacy_platform_only_acceptance_cannot_enable_execution():
@@ -1429,6 +1542,30 @@ def test_batch_installation_guard_preserves_native_and_normal_space_arguments(mo
     installer._validate_installation_argv([program, "install", "--prefix", "C:/private/\u2603 unicode/cache"])
 
 
+@pytest.mark.parametrize("character", list("&^|<>(),;="))
+def test_windows_batch_guard_distinguishes_quoted_launchers_and_literal_data(monkeypatch, character):
+    from raven.agent.subagent import installer
+
+    monkeypatch.setattr(installer, "os", SimpleNamespace(name="nt"))
+    with pytest.raises(ValueError, match="path_unreachable"):
+        installer._validate_installation_argv([f"C:/unquoted{character}/npm.CMD", "--version"])
+    installer._validate_installation_argv([f"C:/quoted {character}/npm.CMD", "--version"])
+    installer._validate_installation_argv([f"C:/quoted\t{character}/npm.CMD", "--version"])
+    if character in ",;=":
+        installer._validate_installation_argv(["C:/Node/npm.cmd", "--prefix", f"C:/literal{character}/cache"])
+
+
+@pytest.mark.parametrize("character", ["%", "!"])
+def test_windows_batch_guard_does_not_treat_quoted_expansion_characters_as_safe(monkeypatch, character):
+    from raven.agent.subagent import installer
+
+    monkeypatch.setattr(installer, "os", SimpleNamespace(name="nt"))
+    with pytest.raises(ValueError, match="path_unreachable"):
+        installer._validate_installation_argv([f"C:/quoted {character}/npm.cmd", "--version"])
+    with pytest.raises(ValueError, match="path_unreachable"):
+        installer._validate_installation_argv(["C:/Node/npm.cmd", "--prefix", f"C:/quoted {character}/cache"])
+
+
 async def test_resolved_batch_guard_runs_before_worker_or_version_process(monkeypatch, tmp_path):
     from unittest.mock import Mock
 
@@ -1787,7 +1924,10 @@ async def test_grok_refuses_redirected_installation_outputs_before_starting_npm(
     assert sentinel.read_text() == "retained original content"
 
 
-@pytest.mark.parametrize("scenario", ["initialize", "auth_refusal", "old_canonical", "wrong_image", "wrong_version"])
+@pytest.mark.parametrize(
+    "scenario",
+    ["initialize", "initialize_meta_version", "auth_refusal", "old_canonical", "wrong_image", "wrong_version"],
+)
 async def test_grok_original_launch_proof_requires_the_observed_candidate_and_never_authenticates(
     tmp_path, monkeypatch, scenario
 ):
@@ -1823,6 +1963,8 @@ async def test_grok_original_launch_proof_requires_the_observed_candidate_and_ne
         ),
     )
     response = {"protocolVersion": 1, "agentInfo": {"version": "1.0.113" if scenario == "wrong_version" else "1.0.112"}}
+    if scenario == "initialize_meta_version":
+        response = {"protocolVersion": 1, "_meta": {"agentVersion": "1.0.112"}}
     client = SimpleNamespace(request=AsyncMock(return_value=response), close=AsyncMock())
     if scenario == "auth_refusal":
         client.request.side_effect = RuntimeError("Authentication required")
@@ -1836,7 +1978,7 @@ async def test_grok_original_launch_proof_requires_the_observed_candidate_and_ne
     cfg = SimpleNamespace(name="Grok", command="grok agent stdio")
     proof = {"passed": False, "sent_methods": []}
     call = acceptance._initialize_original_windows_grok(cfg, {"PATH": "/fixture"}, tmp_path / "workspace", proof)
-    if scenario == "initialize":
+    if scenario in ("initialize", "initialize_meta_version"):
         await call
         assert proof["passed"] is True
     else:
@@ -1852,6 +1994,71 @@ async def test_grok_original_launch_proof_requires_the_observed_candidate_and_ne
         client.close.assert_awaited_once()
         assert launch.await_args.kwargs["command"] == cfg.command
     assert config.read_bytes() == b"# Retained user fixture\n"
+
+
+@pytest.mark.parametrize(
+    "response,version",
+    [
+        ({"_meta": {"agentVersion": "1.0.112"}}, "1.0.112"),
+        ({"agentInfo": {"version": "1.0.113"}, "_meta": {"agentVersion": "1.0.112"}}, "1.0.113"),
+        ({"agentInfo": None, "_meta": None}, ""),
+    ],
+)
+def test_grok_version_uses_actual_metadata_without_hiding_a_conflicting_identity(response, version):
+    from tests.integration.test_agent_install_real_candidates import _reported_agent_version
+
+    assert _reported_agent_version(response) == version
+
+
+@pytest.mark.parametrize("scenario", ["initialize", "wrong_image", "wrong_version", "wrong_digest", "auth_refusal"])
+async def test_windows_raw_original_launch_requires_the_owned_pinned_image_and_only_initialize(
+    tmp_path, monkeypatch, scenario
+):
+    import hashlib
+    from unittest.mock import AsyncMock
+
+    from raven.acp_client.client import AcpClient
+    from tests.integration import test_agent_install_real_candidates as acceptance
+
+    expected = tmp_path / "owned/agy.exe"
+    expected.parent.mkdir()
+    expected.write_bytes(b"inert raw native fixture")
+    other = tmp_path / "other/agy.exe"
+    other.parent.mkdir()
+    other.write_bytes(expected.read_bytes())
+    digest = hashlib.sha512(expected.read_bytes()).hexdigest()
+    target = {
+        "executable": str(expected),
+        "native": {
+            "algorithm": "sha512",
+            "digest": "0" * 128 if scenario == "wrong_digest" else digest,
+            "version": "1.6.1",
+        },
+    }
+    response = {"protocolVersion": 1, "agentInfo": {"version": "1.6.2" if scenario == "wrong_version" else "1.6.1"}}
+    client = SimpleNamespace(request=AsyncMock(return_value=response), close=AsyncMock())
+    if scenario == "auth_refusal":
+        client.request.side_effect = RuntimeError("Authentication required")
+    launch = AsyncMock(return_value=client)
+    monkeypatch.setattr(AcpClient, "launch", launch)
+    monkeypatch.setattr(
+        acceptance,
+        "windows_process_images",
+        lambda _: [{"pid": 123, "path": str(other if scenario == "wrong_image" else expected)}],
+    )
+    cfg = SimpleNamespace(**third_party_subagent_preset("antigravity"))
+    proof = {"passed": False, "sent_methods": []}
+    call = acceptance._initialize_original_windows_native(cfg, {}, tmp_path / "workspace", target, proof)
+    if scenario == "initialize":
+        await call
+        assert proof["passed"] is True
+    else:
+        with pytest.raises((AssertionError, RuntimeError)):
+            await call
+        assert proof["passed"] is False
+    assert [args.args[0] for args in client.request.await_args_list] == ["initialize"]
+    assert launch.await_args.kwargs["command"] == cfg.command
+    client.close.assert_awaited_once()
 
 
 async def test_runtime_file_replacement_is_detected_even_with_preserved_size_and_timestamp(recipes_env):
