@@ -11,11 +11,16 @@ afterEach(() => {
 })
 
 describe('the pane head', () => {
-  it('describes a shortened title with the tip', () => {
+  it('describes a shortened title through a screen-reader-only reference', () => {
     render(<PaneHead title="Fetch the futures quote" tip="fetch_comex" />)
     const title = document.querySelector('.pane-head-title') as HTMLElement
     expect(title.dataset.tip).toBe('fetch_comex')
-    expect(title.getAttribute('aria-description')).toBe('fetch_comex')
+    expect(title.hasAttribute('aria-description')).toBe(false)
+    const describedBy = title.getAttribute('aria-describedby')
+    expect(describedBy).toBeTruthy()
+    const described = document.getElementById(describedBy!)
+    expect(described?.className).toBe('pane-head-sr')
+    expect(described?.textContent).toBe('fetch_comex')
   })
 
   it('leaves the description off when the title alone is the tooltip', () => {
@@ -23,5 +28,7 @@ describe('the pane head', () => {
     const title = document.querySelector('.pane-head-title') as HTMLElement
     expect(title.dataset.tip).toBe('Tasks')
     expect(title.hasAttribute('aria-description')).toBe(false)
+    expect(title.hasAttribute('aria-describedby')).toBe(false)
+    expect(document.querySelector('.pane-head-sr')).toBeNull()
   })
 })

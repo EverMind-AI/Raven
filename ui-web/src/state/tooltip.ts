@@ -19,8 +19,10 @@
  * of which one covers the other.
  */
 import * as portals from './portals'
-import { overlayRoom, visibleBounds } from './room'
+import { roomOf, screen, visibleBounds } from './room'
 import { makeStore } from './store'
+
+import type { Box, Screen } from './room'
 
 export interface Tip {
   /** The layer the pill is drawn in, once it stands at the body. */
@@ -68,11 +70,16 @@ function inPill(target: EventTarget | null): boolean {
   return !!host && target instanceof Node && host.contains(target)
 }
 
-/** Whether a key event is aimed at the pill's layer. Capture-phase sheet
- *  handlers leave these for the pill's own Escape and Tab handling on the
- *  bubble phase. */
+/* Layers that answer Escape themselves: the hover pill, the document outline
+   menu and its fold button, and the waterfall turn tip. Capture-phase sheet
+   handlers leave key events aimed at them for the layer's own handling. */
+const SELF_ANSWERED = '.tipp, .workspace-md-pop, .workspace-md-menu, .trajectory-wf-tip'
+
+/** Whether a key event is aimed at a layer that owns its own Escape. Capture-
+ *  phase sheet handlers leave these for the layer's own Escape and Tab
+ *  handling. */
 export function inPillLayer(target: EventTarget | null): boolean {
-  return target instanceof Element && target.closest('.tipp') !== null
+  return target instanceof Element && target.closest(SELF_ANSWERED) !== null
 }
 
 function clearLeave(): void {
@@ -124,13 +131,12 @@ function usable(el: HTMLElement | null): el is HTMLElement {
    ancestor that clips it. A link scrolled out of the transcript's `.scroll` is
    still inside the window, and a pill pinned to the edge for a control nobody
    can see is worse than no pill. */
-function onScreen(el: HTMLElement): boolean {
+function onScreen(el: HTMLElement, bounds: Box): boolean {
   const r = el.getBoundingClientRect()
-  const bars = visibleBounds(el)
-  let top = Math.max(r.top, bars.top)
-  let bottom = Math.min(r.bottom, bars.bottom)
-  let left = Math.max(r.left, bars.left)
-  let right = Math.min(r.right, bars.right)
+  let top = Math.max(r.top, bounds.top)
+  let bottom = Math.min(r.bottom, bounds.bottom)
+  let left = Math.max(r.left, bounds.left)
+  let right = Math.min(r.right, bounds.right)
   if (bottom <= top || right <= left) return false
   for (let node = el.parentElement; node; node = node.parentElement) {
     const style = getComputedStyle(node)
@@ -147,25 +153,34 @@ function onScreen(el: HTMLElement): boolean {
 }
 
 /* The control the pill is about: whichever claim spoke last, falling back to
-   the other when the first has scrolled out of sight. */
-function shown(): HTMLElement | null {
+   the other when the first has scrolled out of sight. The bounds measured for
+   it are returned so placement reuses the same pass. */
+function shownWithBounds(dom: Screen): { el: HTMLElement; bounds: Box } | null {
   if (!usable(focused)) { focused = null; focusControl = null }
   if (!usable(pointed)) pointed = null
   const first = byPointer ? pointed ?? focused : focused ?? pointed
   if (!first) return null
-  if (onScreen(first)) return first
+  const bounds = visibleBounds(first, dom)
+  if (onScreen(first, bounds)) return { el: first, bounds }
   const other = first === pointed ? focused : pointed
-  return other && onScreen(other) ? other : null
+  if (!other) return null
+  const otherBounds = visibleBounds(other, dom)
+  return onScreen(other, otherBounds) ? { el: other, bounds: otherBounds } : null
+}
+
+function shown(): HTMLElement | null {
+  return shownWithBounds(screen())?.el ?? null
 }
 
 function place(): void {
   anchored = false
-  const el = shown()
-  if (!el) { lower(); return }
+  const measured = shownWithBounds(screen())
+  if (!measured) { lower(); return }
+  const { el, bounds } = measured
   const text = el.dataset.tip
   if (!text) { lower(); return }
   const r = el.getBoundingClientRect()
-  const room = overlayRoom(el)
+  const room = roomOf(bounds)
   /* The store notifies synchronously (state/store.ts), and a scroll can call
      this many times; only a changed label is a write. */
   const state = get()
@@ -266,13 +281,28 @@ function place(): void {
   pill.dataset.on = 'true'
 }
 
+/* A clipped pill can hold focus; lowering it must not leave focus on an
+   invisible layer. Hand focus back to the control it belongs to, or let it go
+   when none is left to take it. */
+function returnPillFocus(pill: HTMLElement, owner: HTMLElement | null): void {
+  if (!pill.contains(pill.ownerDocument.activeElement)) return
+  const fallback = owner && owner.isConnected && !pill.contains(owner)
+    ? fallbackControl(owner, null)
+    : null
+  const back = activeControl() ?? fallback
+  if (back && !pill.contains(back)) back.focus({ preventScroll: true })
+  else pill.blur()
+}
+
 /* The label is left where it was: nothing reads it while the pill is down, and
    clearing it would make the next hover of the same control rewrite text that
    had not changed. */
-function lower(): void {
+function lower(handBack = true): void {
+  const owner = shownEl
   shownEl = null
   const pill = get().host
   if (!pill) return
+  if (handBack) returnPillFocus(pill, owner)
   pill.dataset.on = 'false'
   pill.dataset.scroll = 'false'
   pill.removeAttribute('tabindex')
@@ -461,7 +491,7 @@ function leavePill(target: HTMLElement | null, suppressTargetLabel: boolean): vo
   clearFocus()
   pointed = null
   byPointer = true
-  lower()
+  lower(false)
   if (!target) {
     pill?.blur()
     return
@@ -471,7 +501,7 @@ function leavePill(target: HTMLElement | null, suppressTargetLabel: boolean): vo
     clearFocus()
     pointed = null
     byPointer = true
-    lower()
+    lower(false)
   }
 }
 

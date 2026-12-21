@@ -500,13 +500,14 @@ describe('the knowledge page', () => {
     expect(chip.classList.contains('knowledge-why')).toBe(false)
   })
 
-  it('keeps full names as descriptions on the base card and document labels', async () => {
+  it('keeps full names as tooltips and text on the base card and document labels', async () => {
     docs = [doc({ id: 'd1', source: 'handbook.pdf' })]
     await mount([base({ id: 'a', name: 'engineering-handbook' })])
 
     const card = document.querySelector('.knowledge-card h3') as HTMLElement
     expect(card.getAttribute('data-tip')).toBe('engineering-handbook')
-    expect(card.getAttribute('aria-description')).toBe('engineering-handbook')
+    expect(card.hasAttribute('aria-description')).toBe(false)
+    expect(card.textContent).toBe('engineering-handbook')
 
     await open()
     const row = document.querySelector('.knowledge-doc .knowledge-docname') as HTMLElement
@@ -518,7 +519,8 @@ describe('the knowledge page', () => {
     })
     const head = document.querySelector('.knowledge-doccard h3') as HTMLElement
     expect(head.getAttribute('data-tip')).toBe('handbook.pdf')
-    expect(head.getAttribute('aria-description')).toBe('handbook.pdf')
+    expect(head.hasAttribute('aria-description')).toBe(false)
+    expect(head.textContent).toBe('handbook.pdf')
   })
 
   it('keeps the open document source as a description on its path', async () => {

@@ -296,6 +296,20 @@ describe('the hover pill', () => {
     expect(pill().textContent).toBe('Expand workspace')
   })
 
+  it('measures the page regions once for a placement', () => {
+    setup()
+    const btn = control('Expand workspace', { top: 200, left: 100 })
+    box(pill(), { top: 0, left: 0, height: 24, width: 140 })
+    const query = vi.spyOn(document, 'querySelectorAll')
+    try {
+      point(btn)
+      expect(pill().dataset.on).toBe('true')
+      expect(query).toHaveBeenCalledTimes(1)
+    } finally {
+      query.mockRestore()
+    }
+  })
+
   it('goes down when the pointer reaches something with no label', () => {
     setup()
     const btn = control('Expand workspace', { top: 200, left: 100 })
@@ -519,6 +533,30 @@ describe('the hover pill', () => {
     /* The scroll only queues the re-placement; the frame is where the
        now off-screen control is noticed and the label goes down. */
     expect(pill().dataset.on).toBe('false')
+  })
+
+  it('returns focus to its control when a focused clipped pill is lowered', () => {
+    setup()
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 120 })
+    const btn = control('A raw error that runs far past a short window', { top: 10, left: 100 })
+    btn.setAttribute('data-tip-wrap', '')
+    const tip = pill()
+    box(tip, { top: 0, left: 0, height: 200, width: 140 })
+    btn.focus()
+    btn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+    expect(document.activeElement).toBe(tip)
+    const queued: FrameRequestCallback[] = []
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback): number => {
+      queued.push(cb)
+      return queued.length
+    })
+    hide()
+    expect(queued).toHaveLength(1)
+    box(btn, { top: 900, left: 100 })
+    queued[0]!(0)
+    expect(tip.dataset.on).toBe('false')
+    expect(document.activeElement).toBe(btn)
+    expect(tip.hasAttribute('tabindex')).toBe(false)
   })
 
   it('keeps a pointed-at label when focus leaves the control the pointer is on', () => {

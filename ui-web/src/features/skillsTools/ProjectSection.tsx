@@ -18,6 +18,7 @@ import { Icon } from '../../components/Icon'
 import { TipWrap } from '../../components/TipWrap'
 import { t } from '../../i18n/t'
 import { overlayRoom } from '../../state/room'
+import { inPillLayer } from '../../state/tooltip'
 import { IconTile, Pill, Switch } from './Parts'
 import * as store from './store'
 
@@ -228,6 +229,7 @@ export function PickerPopover({ currentDir, owner, trigger }: {
     }
     const onKey = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') {
+        if (inPillLayer(e.target)) return
         e.preventDefault()
         e.stopPropagation()
         store.closePicker()

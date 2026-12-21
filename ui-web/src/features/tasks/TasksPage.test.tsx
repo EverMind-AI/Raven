@@ -459,8 +459,12 @@ describe('a task pane', () => {
     expect(document.querySelector('.pane-head-title')?.textContent).toBe('Fetch the futures quote')
     /* The id is a hover away once the summary has the text: a dependency and
        the run dir key on it, and nothing else on the pane spells it out. */
-    expect(document.querySelector('.pane-head-title')?.getAttribute('data-tip')).toBe('fetch_comex')
-    expect(document.querySelector('.pane-head-title')?.getAttribute('aria-description')).toBe('fetch_comex')
+    const title = document.querySelector('.pane-head-title') as HTMLElement
+    expect(title.getAttribute('data-tip')).toBe('fetch_comex')
+    expect(title.hasAttribute('aria-description')).toBe(false)
+    const describedBy = title.getAttribute('aria-describedby')
+    expect(describedBy).toBeTruthy()
+    expect(document.getElementById(describedBy!)?.textContent).toBe('fetch_comex')
   })
 
   it('gives the fixed sentence for an interrupted run, not a node error', () => {

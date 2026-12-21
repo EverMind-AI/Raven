@@ -260,6 +260,26 @@ describe('the deck template picker', () => {
     expect(document.querySelector('.cp-tpl-sheet')).toBeNull()
   })
 
+  it.each(['workspace-md-pop', 'workspace-md-menu', 'trajectory-wf-tip'])(
+    'leaves Escape aimed at %s to that layer, not the sheet',
+    async (className) => {
+      wire({})
+      await act(async () => { open(); await settle() })
+      const layer = document.createElement('div')
+      layer.className = className
+      layer.tabIndex = 0
+      document.body.appendChild(layer)
+      layer.focus()
+      const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+      await act(async () => { layer.dispatchEvent(esc) })
+      expect(esc.defaultPrevented).toBe(false)
+      expect(document.querySelector('.cp-tpl-sheet')).not.toBeNull()
+      layer.remove()
+      await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })) })
+      expect(document.querySelector('.cp-tpl-sheet')).toBeNull()
+    },
+  )
+
   it('asks again while a cover is still being drawn, and stops once they have all landed', async () => {
     vi.useFakeTimers()
     const answers = [

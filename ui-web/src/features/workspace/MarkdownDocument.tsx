@@ -149,7 +149,7 @@ export function MarkdownDocument({ text, menuSlot }: {
       close()
     }
     const onKey = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape') return
+      if (event.key !== 'Escape' || event.defaultPrevented) return
       event.preventDefault()
       event.stopPropagation()
       close(true)

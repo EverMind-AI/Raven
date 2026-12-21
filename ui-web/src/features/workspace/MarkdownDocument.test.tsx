@@ -258,6 +258,31 @@ describe('a markdown document outline', () => {
     }
   })
 
+  it('leaves Escape to a capture listener that already prevented it', () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const restore = setWidth(640)
+    const consume = (event: KeyboardEvent): void => { event.preventDefault() }
+    document.addEventListener('keydown', consume, true)
+    try {
+      render(<MarkdownDocument text={TEXT} menuSlot={host} />)
+      const details = host.querySelector<HTMLDetailsElement>('.workspace-md-menu')!
+      act(() => { details.open = true })
+      const pop = document.querySelector<HTMLElement>('.workspace-md-pop')!
+      const anchor = pop.querySelector<HTMLElement>('a')!
+      anchor.focus()
+      const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+      act(() => { anchor.dispatchEvent(esc) })
+      expect(esc.defaultPrevented).toBe(true)
+      expect(details.open).toBe(true)
+      expect(document.querySelector('.workspace-md-pop')).not.toBeNull()
+    } finally {
+      document.removeEventListener('keydown', consume, true)
+      restore()
+      host.remove()
+    }
+  })
+
   it('tabs out of the open outline menu to the controls beside it and closes', () => {
     const host = document.createElement('div')
     const before = document.createElement('button')
