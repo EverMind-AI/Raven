@@ -327,6 +327,40 @@ describe('a markdown document outline', () => {
     }
   })
 
+  it('closes the outline menu when a dialog, shared menu or picker opens above it', async () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const restore = setWidth(640)
+    try {
+      render(<MarkdownDocument text={TEXT} menuSlot={host} />)
+      const details = host.querySelector<HTMLDetailsElement>('.workspace-md-menu')!
+      for (const layer of [
+        { tag: 'div', className: 'veil', id: '' },
+        { tag: 'div', className: 'menu', id: 'menu' },
+        { tag: 'div', className: 'pal', id: '' },
+        { tag: 'div', className: 'mpick', id: '' },
+      ]) {
+        const el = document.createElement(layer.tag)
+        if (layer.className) el.className = layer.className
+        if (layer.id) el.id = layer.id
+        el.dataset.open = 'false'
+        document.body.appendChild(el)
+        act(() => { details.open = true })
+        expect(document.querySelector('.workspace-md-pop')).not.toBeNull()
+        await act(async () => {
+          el.dataset.open = 'true'
+          await Promise.resolve()
+        })
+        expect(details.open).toBe(false)
+        expect(document.querySelector('.workspace-md-pop')).toBeNull()
+        el.remove()
+      }
+    } finally {
+      restore()
+      host.remove()
+    }
+  })
+
   it('leaves the menu open when an unrelated control loses focus', async () => {
     const host = document.createElement('div')
     document.body.appendChild(host)

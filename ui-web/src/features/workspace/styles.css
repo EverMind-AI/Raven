@@ -205,7 +205,9 @@
    clip cannot cut it and the room's height caps it with internal scrolling.
    The stylesheet keeps a viewport fallback for the frame before the placement
    effect writes the exact room cap. The expanded workspace is a fixed
-   full-window takeover layer, so the body-level menu has to sit above it. */
+   full-window takeover layer, so the body-level menu has to sit above it;
+   MarkdownDocument closes the menu when a veil, menu, palette or picker opens
+   over the workspace. */
 .workspace-md-pop {
   position: fixed; z-index: calc(var(--z-takeover) + 1);
   width: 216px; max-width: calc(100vw - 32px);

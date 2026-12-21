@@ -963,6 +963,9 @@ html[data-traj] .trajectory-wf-head, html[data-traj] .trajectory-wf-stats, html[
 @media (prefers-reduced-motion: reduce) { .trajectory-wf-tip { animation: none; } }
 .trajectory-wf-tip [data-part] { display: flex; align-items: center; gap: 6px; white-space: nowrap }
 .trajectory-wf-tip [data-part='head'] { font-weight: 600 }
+/* A breakdown taller than the room scrolls and takes focus while raised, so
+   its last rows stay reachable instead of being clipped. */
+.trajectory-wf-tip[data-scroll="true"] { pointer-events: auto; overflow-y: auto; overscroll-behavior: contain; }
 
 /* ── the activity strip ────────────────────────────────────────────────
    The whole session's calls on the folded axis, in the rows' own columns: the

@@ -307,7 +307,14 @@ const TIP_ID = 'trajectory-wf-tip'
    Fixed to the window, it sits under its row and is clamped inside the room,
    and it follows the row when the list scrolls, the window resizes or its own
    content changes height. */
-function WfTip({ at, frac, children }: { at: number; frac: number; children: ReactNode }): JSX.Element {
+function WfTip({ at, frac, onStay, onLeave, onExit, children }: {
+  at: number
+  frac: number
+  onStay: () => void
+  onLeave: () => void
+  onExit: () => void
+  children: ReactNode
+}): JSX.Element {
   const ref = useRef<HTMLDivElement | null>(null)
   useLayoutEffect(() => {
     const el = ref.current
@@ -319,6 +326,14 @@ function WfTip({ at, frac, children }: { at: number; frac: number; children: Rea
       const roomHeight = Math.max(0, room.bottom - room.top)
       el.style.maxWidth = `${roomWidth}px`
       el.style.maxHeight = `${roomHeight}px`
+      const clipped = el.offsetHeight > roomHeight + 0.5 || el.scrollHeight > el.clientHeight + 1
+      el.dataset.scroll = clipped ? 'true' : 'false'
+      if (clipped) {
+        el.tabIndex = 0
+      } else {
+        el.removeAttribute('tabindex')
+        el.scrollTop = 0
+      }
       const w = Math.min(el.offsetWidth, roomWidth)
       const h = Math.min(el.offsetHeight, roomHeight)
       let left = room.left
@@ -351,7 +366,22 @@ function WfTip({ at, frac, children }: { at: number; frac: number; children: Rea
     }
   }, [at, frac])
   return createPortal(
-    <div ref={ref} id={TIP_ID} className="trajectory-wf-tip" role="tooltip">{children}</div>,
+    <div
+      ref={ref}
+      id={TIP_ID}
+      className="trajectory-wf-tip"
+      role="tooltip"
+      onPointerEnter={onStay}
+      onPointerLeave={onLeave}
+      onFocus={onStay}
+      onBlur={(event) => {
+        const next = event.relatedTarget as Node | null
+        if (next && event.currentTarget.contains(next)) return
+        onExit()
+      }}
+    >
+      {children}
+    </div>,
     document.body,
   )
 }
@@ -870,6 +900,31 @@ export function Waterfall(): JSX.Element {
   }, [sessionKey])
   /* The turn row under the pointer, whose breakdown the tooltip shows. */
   const [hoverTurn, setHoverTurn] = useState<{ key: string; at: number } | null>(null)
+  const hoverLeave = useRef<number | null>(null)
+  const clearHoverLeave = useCallback((): void => {
+    if (hoverLeave.current !== null) {
+      window.clearTimeout(hoverLeave.current)
+      hoverLeave.current = null
+    }
+  }, [])
+  useEffect(() => () => clearHoverLeave(), [clearHoverLeave])
+  const dropHover = (key: string): void => {
+    clearHoverLeave()
+    setHoverTurn((current) => (current?.key === key ? null : current))
+  }
+  const leaveHover = (key: string): void => {
+    clearHoverLeave()
+    if (document.querySelector<HTMLElement>('.trajectory-wf-tip')?.dataset.scroll !== 'true') {
+      dropHover(key)
+      return
+    }
+    hoverLeave.current = window.setTimeout(() => {
+      hoverLeave.current = null
+      const tip = document.querySelector<HTMLElement>('.trajectory-wf-tip')
+      if (tip && tip.contains(document.activeElement)) return
+      setHoverTurn((current) => (current?.key === key ? null : current))
+    }, 200)
+  }
   const outside = useMemo(() => {
     /* The whole session's window holds every agent, so nothing folds until
        the reader narrows it. */
@@ -1243,8 +1298,8 @@ export function Waterfall(): JSX.Element {
           data-open={openTurn ? '' : undefined} data-failed={turn.failure ? '' : undefined}
           data-from={turn.reportedFrom === null ? undefined : turn.reportedFrom}
           aria-describedby={hoverTurn?.key === row.key ? TIP_ID : undefined}
-          onPointerEnter={() => setHoverTurn({ key: row.key, at })}
-          onPointerLeave={() => setHoverTurn((current) => (current?.key === row.key ? null : current))}
+          onPointerEnter={() => { clearHoverLeave(); setHoverTurn({ key: row.key, at }) }}
+          onPointerLeave={() => leaveHover(row.key)}
           onClick={() => toggleTurn(turnKey(agent.key, turn.id))}>
           <span className="trajectory-wf-guide" style={{ left: GUIDE_X }} />
           <span className="trajectory-wf-label" style={{ paddingLeft: 26 }}>
@@ -1349,7 +1404,13 @@ export function Waterfall(): JSX.Element {
     const precision = parts.total < 120_000 ? 'second' : 'minute'
     const left = Math.min(0.72, Math.max(0, barOf(axis, view, turn.start, turn.end)?.left ?? 0))
     return (
-      <WfTip at={at} frac={left}>
+      <WfTip
+        at={at}
+        frac={left}
+        onStay={clearHoverLeave}
+        onLeave={() => { if (hoverTurn) leaveHover(hoverTurn.key) }}
+        onExit={() => { if (hoverTurn) dropHover(hoverTurn.key) }}
+      >
         <div data-part="head">
           {t('gui.trajectory.tip.head', {
             turn: t('gui.trajectory.turn.ordinal', { n: turn.ordinal }),

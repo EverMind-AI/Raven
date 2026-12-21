@@ -1107,8 +1107,9 @@ function Crop({ src, alt }: { src: string; alt: string }): JSX.Element {
   }
   /* The big picture's own size is known only once it has loaded, so it is
      placed then: beside the thumbnail when the room allows, otherwise clamped
-     inside the room. It is placed as soon as the copy opens too, so a slow or
-     failed image never leaves the fixed box at its static position. */
+     inside the room and the stylesheet's 38vw/76vh design limits. It is placed
+     as soon as the copy opens too, so a slow or failed image never leaves the
+     fixed box at its static position. */
   const place = useCallback((): void => {
     const el = big.current
     const img = bigImg.current
@@ -1117,11 +1118,13 @@ function Crop({ src, alt }: { src: string; alt: string }): JSX.Element {
     const room = overlayRoom(anchor)
     const roomWidth = Math.max(0, room.right - room.left)
     const roomHeight = Math.max(0, room.bottom - room.top)
-    el.style.maxWidth = `${roomWidth}px`
-    el.style.maxHeight = `${roomHeight}px`
+    const capWidth = Math.max(0, Math.min(roomWidth, window.innerWidth * 0.38))
+    const capHeight = Math.max(0, Math.min(roomHeight, window.innerHeight * 0.76))
+    el.style.maxWidth = `${capWidth}px`
+    el.style.maxHeight = `${capHeight}px`
     if (img) {
-      img.style.maxWidth = `${Math.max(0, roomWidth - 8)}px`
-      img.style.maxHeight = `${Math.max(0, roomHeight - 8)}px`
+      img.style.maxWidth = `${Math.max(0, capWidth - 8)}px`
+      img.style.maxHeight = `${Math.max(0, capHeight - 8)}px`
     }
     const r = el.getBoundingClientRect()
     const besideLeft = anchor.left - r.width - 12

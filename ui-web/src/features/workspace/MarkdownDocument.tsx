@@ -31,6 +31,8 @@ const WIDE = 900
 /** Under this width the menu's button keeps only its glyph. */
 const TIGHT = 380
 const TAB_STOPS = 'a[href], button, input, select, textarea, summary, [contenteditable], [tabindex]'
+/* Body-level layers that sit above the outline menu in the page ladder. */
+const COVERING = '.veil[data-open="true"], .menu[data-open="true"], .pal[data-open="true"], .mpick[data-open="true"]'
 
 /* The next tab stop after the outline's control in document order, skipping
    the portal list so Tab leaves a non-modal disclosure for the page beside it. */
@@ -177,12 +179,37 @@ export function MarkdownDocument({ text, menuSlot }: {
         if (details.open) close()
       })
     }
+    const coveringOpen = (): boolean => !!document.querySelector(COVERING)
+    const opensCovering = (record: MutationRecord): boolean => {
+      if (record.type === 'attributes') {
+        const target = record.target
+        return target instanceof Element && target.matches(COVERING)
+      }
+      for (const node of record.addedNodes) {
+        if (!(node instanceof Element)) continue
+        if (node.matches(COVERING) || node.querySelector(COVERING)) return true
+      }
+      return false
+    }
+    const observer = typeof MutationObserver === 'function'
+      ? new MutationObserver((records) => {
+        if (details.open && (records.some(opensCovering) || coveringOpen())) close()
+      })
+      : null
+    observer?.observe(document.body, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ['data-open'],
+    })
+    if (coveringOpen()) close()
     document.addEventListener('pointerdown', onPointer, true)
     document.addEventListener('keydown', onKey, true)
     document.addEventListener('scroll', onScroll, true)
     document.addEventListener('focusin', onFocusIn, true)
     document.addEventListener('focusout', onFocusOut, true)
     return () => {
+      observer?.disconnect()
       document.removeEventListener('pointerdown', onPointer, true)
       document.removeEventListener('keydown', onKey, true)
       document.removeEventListener('scroll', onScroll, true)
