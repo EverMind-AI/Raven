@@ -79,6 +79,8 @@ DIRECT_FETCH_TIMEOUT_S = 10.0
 # Sofya gives a URL up to 50 seconds before it answers with a per-URL timeout
 # row, so the client waits longer than that to receive the row, not cancel it.
 SOFYA_FETCH_TIMEOUT_S = 60.0
+# SearchApi's answer to a Google search with no hits: HTTP 200 with this ``error``.
+SEARCHAPI_NO_RESULTS = "Google didn't return any results."
 
 SEARCH_PROVIDERS: dict[str, SearchProviderSpec] = {
     "serper": SearchProviderSpec("serper", "Serper", WEB_VENDOR_ENV_VARS["serper"], "https://serper.dev"),
@@ -100,6 +102,9 @@ SEARCH_PROVIDERS: dict[str, SearchProviderSpec] = {
         "deepseek", "DeepSeek", WEB_VENDOR_ENV_VARS["deepseek"], "https://platform.deepseek.com/api_keys"
     ),
     "sofya": SearchProviderSpec("sofya", "Sofya", WEB_VENDOR_ENV_VARS["sofya"], "https://sofya.co/dashboard"),
+    "searchapi": SearchProviderSpec(
+        "searchapi", "SearchApi", WEB_VENDOR_ENV_VARS["searchapi"], "https://www.searchapi.io"
+    ),
 }
 
 FETCH_PROVIDERS: dict[str, FetchProviderSpec] = {
@@ -570,6 +575,15 @@ class WebSearchTool(Tool):
                 },
                 timeout=10.0,
             )
+        if vendor == "searchapi":
+            # No ``num``: Google answers up to ten rows a page whatever it says and
+            # may answer fewer when it is sent, so the count is cut on this side.
+            return await client.get(
+                "https://www.searchapi.io/api/v1/search",
+                params={"engine": "google", "q": query},
+                headers={"Accept": "application/json", "Authorization": f"Bearer {key}"},
+                timeout=10.0,
+            )
         if vendor == "sofya":
             return await client.post(
                 "https://sofya.co/v1/search",
@@ -678,6 +692,8 @@ class WebSearchTool(Tool):
                     if isinstance(item, dict)
                 ]
             }
+        if vendor == "searchapi":
+            return _searchapi_payload(data)
         # AnySearch publishes the request shape but not the response: results may
         # sit at the top level or inside a ``{code, message, data}`` envelope, and
         # an item spells the URL ``url`` or ``link``, the text ``snippet`` or
@@ -1117,6 +1133,37 @@ class ImageSearchTool(Tool):
                     )
                 )
         return hits
+
+
+def _searchapi_payload(data: dict[str, Any]) -> dict[str, Any]:
+    """SearchApi's Google payload in the Serper shape the render path reads.
+
+    No hits is a 200 whose ``error`` says so, or a 200 with neither ``error``
+    nor ``organic_results``; any other ``error`` on a 200 is a failure and must
+    not read as a dry search. Google serves most links, top results included, as
+    ``https://www.google.com/goto?url=...`` redirects. The row keeps that link,
+    the only one to the page, and names the site in front of the snippet, from
+    ``domain`` or, on a row without one, ``source``: the link itself names Google
+    for every result.
+    """
+    error = data.get("error")
+    if error and error != SEARCHAPI_NO_RESULTS:
+        raise ValueError(f"SearchApi: {error}")
+    organic = []
+    for item in data.get("organic_results") or []:
+        if not isinstance(item, dict):
+            continue
+        link = str(item.get("link") or "")
+        snippet = str(item.get("snippet") or "")
+        if (site := item.get("domain") or item.get("source")) and link.startswith("https://www.google.com/goto?"):
+            snippet = f"[{site}] {snippet}".rstrip()
+        organic.append({"title": str(item.get("title") or ""), "link": link, "snippet": snippet})
+    out: dict[str, Any] = {"organic": organic}
+    if box := data.get("answer_box"):
+        out["answerBox"] = box
+    if kg := data.get("knowledge_graph"):
+        out["knowledgeGraph"] = kg
+    return out
 
 
 def _rows(items: Any, *, url: str, snippet: str) -> list[dict[str, Any]]:

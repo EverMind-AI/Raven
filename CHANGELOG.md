@@ -362,6 +362,14 @@ All notable changes to Raven are documented here.
   The query, or the URL to read, is sent to https://sofya.co. The research
   sub-agent's two tools route through it too. The defaults are unchanged.
 
+- SearchApi joins the `web_search` vendors: `tools.web.search.provider:
+  searchapi`, with the key under `tools.web.providers.searchapi.apiKey` (or
+  `SEARCHAPI_API_KEY`). The query is sent to https://www.searchapi.io as a
+  Google search. Links Google serves as `google.com/goto` redirects are kept,
+  with the result's site named in front of its snippet. The research
+  sub-agent's search tool routes through it too and pages with Google's page
+  number. The defaults are unchanged.
+
 ### Changed
 
 - The product formerly shown as Mirasim is now shown as Mira in the Agent Hub,

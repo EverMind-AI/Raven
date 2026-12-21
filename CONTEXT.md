@@ -995,7 +995,7 @@ _Avoid_: "provider" unqualified — that is the LLM Provider in this vocabulary;
 **Web Search Provider** / **Web Fetch Provider** (`agent/tools/web.py`, `SEARCH_PROVIDERS` / `FETCH_PROVIDERS`):
 Which interchangeable backend each web tool calls: `tools.web.search.provider` selects
 `serper` (default), `anysearch`, `serpapi`, `tavily`, `exa`, `brave`, `firecrawl`, `serply`,
-`keenable`, `deepseek` or `sofya`, and `tools.web.fetch.provider` selects `jina` (default), `anysearch`,
+`keenable`, `deepseek`, `sofya` or `searchapi`, and `tools.web.fetch.provider` selects `jina` (default), `anysearch`,
 `tavily`, `exa`, `firecrawl`, `keenable`, `deepseek` or `sofya`. Every endpoint is a literal in the tool,
 so a selection names a vendor and never a URL. `web_search` is registered whatever the config
 holds and *withheld* from the offered set while the selected vendor's key does not resolve
