@@ -303,6 +303,23 @@ function canFocus(el: HTMLElement): boolean {
   return el.tabIndex >= 0 && !el.matches(':disabled') && !el.closest('[inert]')
 }
 
+const TAB_STOPS = 'a[href], button, input, select, textarea, summary, [contenteditable], [tabindex]'
+
+function firstFocusable(root: HTMLElement): HTMLElement | null {
+  for (const child of root.children) {
+    if (!(child instanceof HTMLElement)) continue
+    if (canFocus(child)) return child
+    const nested = firstFocusable(child)
+    if (nested) return nested
+  }
+  return null
+}
+
+function fallbackControl(owner: HTMLElement, previous: HTMLElement | null): HTMLElement | null {
+  if (canFocus(owner)) return owner
+  return firstFocusable(owner) ?? (previous?.isConnected ? previous : null)
+}
+
 /** The pointer entering anything: the pill follows whatever declares a label,
  * and lets go of the label it left. */
 export function follow(event: Event): void {
@@ -367,7 +384,7 @@ export function focus(event: Event): void {
       focused = owner
       byPointer = false
       if (!focusControl?.isConnected || (focusControl !== owner && !owner.contains(focusControl))) {
-        focusControl = canFocus(owner) ? owner : null
+        focusControl = fallbackControl(owner, focusControl)
       }
     } else {
       focusControl = null
@@ -401,13 +418,15 @@ export function blur(event: Event): void {
     place()
     return
   }
+  /* Focus moving into the pill still leaves from the control it came from. */
+  if (inPill(to)) {
+    if (target instanceof HTMLElement && canFocus(target)) focusControl = target
+    return
+  }
   if (!focused || !focused.contains(target)) return
-  if (inPill(to)) return
   clearFocus()
   place()
 }
-
-const TAB_STOPS = 'a[href], button, input, select, textarea, summary, [contenteditable], [tabindex]'
 
 function tabbable(el: HTMLElement, pill: HTMLElement): boolean {
   if (el === pill || pill.contains(el)) return false
