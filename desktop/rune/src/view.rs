@@ -21,11 +21,11 @@ use crate::clock::Moment;
 use crate::icons;
 use crate::protocol::{
     AgentPluginRow, AgentPluginServer, Approval, BrowserRef, BrowserTab, BugReportItem, ChannelRow,
-    ClarifyRequest, ConfirmRequest, CredentialRequest, CronJob, DagRunRow, DagSnapshotNode,
-    Decision, Deliverable, ExtAgentRow, ExtTool, KnowledgeBase, KnowledgeDocument, KnowledgeHit,
-    McpServer, MemoryItem, ProviderModels, SearchHit, Session, SessionOrigin, SkillInfo,
-    SubagentCall, SubagentMessage, TaskBoardCard, TrajectoryBlockDescriptor, TrajectoryEntry,
-    TrajectoryTurn, UsageModel, UsageTotals,
+    ClarifyRequest, ConfirmRequest, CredentialRequest, CronJob, CtxParts, DagRunRow,
+    DagSnapshotNode, Decision, Deliverable, ExtAgentRow, ExtTool, KnowledgeBase, KnowledgeDocument,
+    KnowledgeHit, McpServer, MemoryItem, ProviderModels, SearchHit, Session, SessionOrigin,
+    SkillInfo, SubagentCall, SubagentMessage, TaskBoardCard, TrajectoryBlockDescriptor,
+    TrajectoryEntry, TrajectoryTurn, UsageModel, UsageTotals,
 };
 
 const BASE: &str = "#1a1713";
@@ -38,6 +38,18 @@ const GOLD: &str = "#f0b94d";
 const WASH: &str = "#332819";
 const GREEN: &str = "#8fc482";
 const ERROR: &str = "#f2ad9d";
+
+/// The colours the window's parts wear: the overhead, the tools, the
+/// conversation, the files riding in it, what this turn recalled, and the
+/// model's own thinking. The two tool parts share the tools colour: the
+/// group is one subject, and the rows tell its parts apart by their names.
+const CTX_SYSTEM: &str = "#cdd6dc";
+const CTX_TOOLS: &str = "#8796a1";
+const CTX_SKILLS: &str = "#9c7a38";
+const CTX_CONVERSATION: &str = "#5e7678";
+const CTX_FILES: &str = "#8fa8c9";
+const CTX_MEMORY: &str = "#e8c870";
+const CTX_REASONING: &str = "#7fbf6a";
 
 /// The ring the web client draws: a 20-unit box, a circle of 7.6 units in
 /// it, and a stroke of 3.4. The fill runs from the top, clockwise, for the
@@ -78,6 +90,13 @@ fn light_hex(hex: &str) -> Option<&'static str> {
         "#24201b" => "#ece5d9",
         "#8e8374" => "#9a9081",
         "#71542b" => "#b08a55",
+        "#cdd6dc" => "#4f5a63",
+        "#8796a1" => "#c4cace",
+        "#9c7a38" => "#e8c870",
+        "#5e7678" => "#8fa9ab",
+        "#8fa8c9" => "#5f7595",
+        "#e8c870" => "#9c7a38",
+        "#7fbf6a" => "#3f7d2c",
         "#ecebe7" => "#f2efe8",
         _ => return None,
     })
@@ -3295,13 +3314,63 @@ fn context_chip(state: &State) -> Option<El> {
     Some(
         row()
             .key("context-chip")
+            .role("button")
             .label(tip.as_str())
+            .focusable(true)
             .gap(5.0)
             .center_y()
             .child(ring)
             .child(label(&format!("{pct}%"), 11.5, 600.0, context_ink(pct)))
-            .help(tip),
+            .help(tip)
+            .on_press(State::toggle_context_menu),
     )
+}
+
+#[cfg(test)]
+mod ctx_tests {
+    use super::{ctx_cells, fmt_tokens_card};
+    use crate::protocol::CtxParts;
+
+    #[test]
+    fn a_count_of_tokens_is_said_the_way_the_card_says_one() {
+        assert_eq!(fmt_tokens_card(940), "940");
+        assert_eq!(fmt_tokens_card(4_200), "4.2K");
+        assert_eq!(fmt_tokens_card(156_000), "156K");
+    }
+
+    #[test]
+    fn the_cells_are_the_filled_ones() {
+        let parts = CtxParts {
+            system: 40_000,
+            conversation: 60_000,
+            ..CtxParts::default()
+        };
+        let cells = ctx_cells(Some(&parts), 100_000, 200_000);
+        assert_eq!(cells.len(), 56);
+        assert_eq!(cells.iter().filter(|cell| **cell == "system").count(), 22);
+        assert_eq!(
+            cells.iter().filter(|cell| **cell == "conversation").count(),
+            34
+        );
+    }
+
+    #[test]
+    fn a_window_nobody_divided_is_one_block() {
+        let cells = ctx_cells(None, 100_000, 200_000);
+        assert_eq!(cells.len(), 56);
+        assert!(cells.iter().all(|cell| cell.is_empty()));
+    }
+
+    #[test]
+    fn a_part_too_small_for_a_cell_keeps_one() {
+        let parts = CtxParts {
+            system: 100_000,
+            skills: 1,
+            ..CtxParts::default()
+        };
+        let cells = ctx_cells(Some(&parts), 100_001, 200_000);
+        assert_eq!(cells.iter().filter(|cell| **cell == "skills").count(), 1);
+    }
 }
 
 #[cfg(test)]
@@ -3343,6 +3412,376 @@ mod ring_tests {
         assert_eq!(context_ink(89), super::GOLD);
         assert_eq!(context_ink(90), super::ERROR);
     }
+}
+
+/// The parts of the window, in the order the card lists them: what is
+/// fixed first, then the tools the request offered and the traffic the turn
+/// spent on them, then what the model thought, then the conversation with the
+/// files riding in it, and last what this turn recalled on top of it.
+const CTX_PARTS: [&str; 8] = [
+    "system",
+    "tools",
+    "tool_calls",
+    "reasoning",
+    "conversation",
+    "files",
+    "memory",
+    "skills",
+];
+
+/// The colour a part wears. The two tool parts share the tools colour.
+fn ctx_part_ink(part: &str) -> &'static str {
+    match part {
+        "system" => CTX_SYSTEM,
+        "tools" | "tool_calls" => CTX_TOOLS,
+        "reasoning" => CTX_REASONING,
+        "conversation" => CTX_CONVERSATION,
+        "files" => CTX_FILES,
+        "memory" => CTX_MEMORY,
+        "skills" => CTX_SKILLS,
+        _ => RULE,
+    }
+}
+
+/// What a part is worth, in tokens.
+fn ctx_part_tokens(parts: &CtxParts, part: &str) -> u64 {
+    match part {
+        "system" => parts.system,
+        "tools" => parts.tools,
+        "tool_calls" => parts.tool_calls,
+        "reasoning" => parts.reasoning,
+        "conversation" => parts.conversation,
+        "files" => parts.files,
+        "memory" => parts.memory,
+        _ => parts.skills,
+    }
+}
+
+/// The window as cells: the filled ones only, each wearing the colour of the
+/// part it belongs to. A part too small for a cell of its own keeps one all
+/// the same, so a part the fill cannot show is still visible; the cell that
+/// costs comes off the part with the most slack.
+fn ctx_cells(parts: Option<&CtxParts>, used: u64, max: u64) -> Vec<&'static str> {
+    const CELLS: usize = 112;
+    if max == 0 || used == 0 {
+        return Vec::new();
+    }
+    let filled = (((CELLS as f64) * (used as f64) / (max as f64)).round() as usize).clamp(1, CELLS);
+    let Some(parts) = parts else {
+        return vec![""; filled];
+    };
+    let total: u64 = CTX_PARTS
+        .iter()
+        .map(|part| ctx_part_tokens(parts, part))
+        .sum();
+    if total == 0 {
+        return vec![""; filled];
+    }
+    let mut shares: Vec<(f64, usize, u64)> = CTX_PARTS
+        .iter()
+        .map(|part| {
+            let tokens = ctx_part_tokens(parts, part);
+            let quota = (tokens as f64 / total as f64) * filled as f64;
+            (quota, quota.floor() as usize, tokens)
+        })
+        .collect();
+    for share in shares.iter_mut() {
+        if share.2 > 0 && share.1 == 0 {
+            share.1 = 1;
+        }
+    }
+    let mut sum: usize = shares.iter().map(|share| share.1).sum();
+    while sum > filled {
+        let donor = shares
+            .iter_mut()
+            .filter(|share| share.1 > 1)
+            .max_by(|a, b| {
+                (b.0 - b.1 as f64)
+                    .partial_cmp(&(a.0 - a.1 as f64))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+        let Some(donor) = donor else { break };
+        donor.1 -= 1;
+        sum -= 1;
+    }
+    let mut order: Vec<usize> = (0..shares.len()).collect();
+    order.sort_by(|a, b| {
+        let rest = |share: &(f64, usize, u64)| share.0 - share.1 as f64;
+        rest(&shares[*b])
+            .partial_cmp(&rest(&shares[*a]))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    for index in order {
+        if sum >= filled {
+            break;
+        }
+        shares[index].1 += 1;
+        sum += 1;
+    }
+    let mut cells = Vec::with_capacity(filled);
+    for (index, share) in shares.iter().enumerate() {
+        for _ in 0..share.1 {
+            cells.push(CTX_PARTS[index]);
+        }
+    }
+    cells.truncate(filled);
+    cells
+}
+
+/// A count of tokens, said the way the card says one: 156K, 4.2K, 940.
+fn fmt_tokens_card(n: u64) -> String {
+    if n < 1000 {
+        return n.to_string();
+    }
+    let k = (n as f64 / 100.0).round() / 10.0;
+    format!("{k}K")
+}
+
+/// The row a part takes in the card: its dot, its name, and what it is worth.
+/// A row nested under another is indented by its own dot, so the counts keep
+/// one column however deep the row sits. The key names the row; the part
+/// names the colour it wears, which the group's children share.
+fn ctx_row(key: &str, part: &str, name: &str, tokens: u64, nested: bool) -> El {
+    let dot = if nested { 6.0 } else { 7.0 };
+    row()
+        .key(format!("ctx-row-{key}"))
+        .gap(9.0)
+        .center_y()
+        .py(4.0)
+        .child(
+            el().size(dot, dot)
+                .radius(2.0)
+                .ml(if nested { 16.0 } else { 0.0 })
+                .fill(color(ctx_part_ink(part))),
+        )
+        .child(col().grow(1.0).min_w(0.0).child(label(
+            name,
+            if nested { 12.5 } else { 13.0 },
+            500.0,
+            TEXT,
+        )))
+        .child(label(fmt_tokens_card(tokens).as_str(), 11.5, 450.0, MUTED))
+}
+
+/// The card the ring opens: the window, and what is filling it. The headline
+/// is the same number the ring draws, so the two can never disagree; the grid
+/// below it is the fill as cells, coloured by the part each cell belongs to,
+/// and the rows under the grid are those parts with their own counts, the two
+/// tool parts nested under one Tools total.
+fn context_card(state: &State) -> Option<El> {
+    if state.context_max == 0 {
+        return None;
+    }
+    let pct = state.context_pct();
+    let used = fmt_tokens_card(state.context_used);
+    let max = fmt_tokens_card(state.context_max);
+    let left = fmt_tokens_card(state.context_max.saturating_sub(state.context_used));
+    let of = crate::i18n::fill("of {max} tokens", &[("max", &max)]);
+    let ink = context_ink(pct);
+    let mut card = col()
+        .key("context-card")
+        .w_full()
+        .px(16.0)
+        .py(13.0)
+        .radius(14.0)
+        .fill(color(BASE))
+        .border_sides([1.0; 4], color(RULE));
+    card = card.child(
+        row()
+            .w_full()
+            .gap(8.0)
+            .center_y()
+            .justify_between()
+            .child(label(
+                crate::i18n::tr("Context window").as_str(),
+                14.0,
+                600.0,
+                TEXT,
+            ))
+            .child(
+                row()
+                    .key("context-model")
+                    .px(8.0)
+                    .py(3.0)
+                    .radius(7.0)
+                    .max_w(150.0)
+                    .fill(color(PANEL))
+                    .child(label(model_chip_label(state).as_str(), 10.5, 500.0, MUTED).truncate()),
+            ),
+    );
+    card = card.child(
+        row()
+            .w_full()
+            .gap(8.0)
+            .items_baseline()
+            .justify_between()
+            .mt(12.0)
+            .child(
+                row()
+                    .gap(6.0)
+                    .items_baseline()
+                    .child(label(used.as_str(), 32.0, 400.0, TEXT))
+                    .child(label(of.as_str(), 12.5, 450.0, MUTED)),
+            )
+            .child(
+                row()
+                    .key("context-pct")
+                    .px(8.0)
+                    .py(3.0)
+                    .radius(7.0)
+                    .fill(color(ink).alpha(0.12))
+                    .child(label(format!("{pct}%").as_str(), 11.5, 600.0, ink)),
+            ),
+    );
+    let cells = ctx_cells(
+        state.context_parts.as_ref(),
+        state.context_used,
+        state.context_max,
+    );
+    let mut grid = col().key("context-cells").gap(2.0).mt(13.0).mb(14.0);
+    for line in cells.chunks(28) {
+        let mut cells_line = row().gap(2.0);
+        for part in line {
+            cells_line = cells_line.child(
+                el().size(7.2, 7.2)
+                    .radius(2.0)
+                    .fill(color(ctx_part_ink(part))),
+            );
+        }
+        grid = grid.child(cells_line);
+    }
+    card = card.child(grid);
+    if let Some(parts) = state.context_parts.as_ref() {
+        card = card.child(ctx_row(
+            "system",
+            "system",
+            crate::i18n::tr("System prompt").as_str(),
+            parts.system,
+            false,
+        ));
+        card = card.child(ctx_row(
+            "tools",
+            "tools",
+            crate::i18n::tr("Tools").as_str(),
+            parts.tools + parts.tool_calls,
+            false,
+        ));
+        card = card.child(ctx_row(
+            "tool-prompt",
+            "tools",
+            crate::i18n::tr("Tool prompt").as_str(),
+            parts.tools,
+            true,
+        ));
+        card = card.child(ctx_row(
+            "tool-calls",
+            "tool_calls",
+            crate::i18n::tr("Tool calls").as_str(),
+            parts.tool_calls,
+            true,
+        ));
+        card = card.child(ctx_row(
+            "reasoning",
+            "reasoning",
+            crate::i18n::tr("Reasoning").as_str(),
+            parts.reasoning,
+            false,
+        ));
+        card = card.child(ctx_row(
+            "conversation",
+            "conversation",
+            crate::i18n::tr("Messages").as_str(),
+            parts.conversation,
+            false,
+        ));
+        card = card.child(ctx_row(
+            "files",
+            "files",
+            crate::i18n::tr("Files").as_str(),
+            parts.files,
+            false,
+        ));
+        card = card.child(ctx_row(
+            "memory",
+            "memory",
+            crate::i18n::tr("Memory").as_str(),
+            parts.memory,
+            false,
+        ));
+        card = card.child(ctx_row(
+            "skills",
+            "skills",
+            crate::i18n::tr("Skills").as_str(),
+            parts.skills,
+            false,
+        ));
+        card = card.child(
+            label(
+                crate::i18n::tr(
+                    "The engine's measurement of this turn's prompt, without the reply.",
+                )
+                .as_str(),
+                11.5,
+                450.0,
+                MUTED,
+            )
+            .mt(8.0)
+            .wrap_anywhere(),
+        );
+    } else {
+        card = card.child(
+            label(
+                crate::i18n::tr("The breakdown appears after the next turn.").as_str(),
+                12.0,
+                450.0,
+                MUTED,
+            )
+            .mb(4.0),
+        );
+    }
+    card = card.child(
+        row()
+            .key("context-foot")
+            .w_full()
+            .mt(10.0)
+            .pt(9.0)
+            .border_sides([1.0, 0.0, 0.0, 0.0], color(RULE).alpha(0.6))
+            .child(label(
+                crate::i18n::fill("{n} left", &[("n", &left)]).as_str(),
+                12.5,
+                600.0,
+                ink,
+            )),
+    );
+    Some(card)
+}
+
+/// The card the ring opens, hung over the transcript and anchored to the
+/// chip that opened it, so the composer stays where it was. A press outside
+/// it, or Escape, closes it; the chip is the way back in.
+fn context_card_layer(state: &State, light: bool) -> Vec<El> {
+    let mut layer = Vec::new();
+    if !state.context_menu_open {
+        return layer;
+    }
+    let Some(card) = context_card(state) else {
+        return layer;
+    };
+    let mut kit = Kit::neutral(!light);
+    kit.popover_escape = true;
+    rune_kit::Popover::new("context-card")
+        .anchor_key("context-chip")
+        .open(true)
+        .placement(rune_kit::Placement::TopEnd)
+        .gutter(8.0)
+        .width(288.0)
+        .padding(0.0)
+        .surface_fill(color(BASE))
+        .label(crate::i18n::tr("Context window"))
+        .on_close(|s: &mut State| s.close_context_menu())
+        .child(card)
+        .build_overlay(&kit, &mut layer);
+    layer
 }
 
 /// The mark that names a tier: the shape on the chip is the shape the open
@@ -5859,6 +6298,8 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
     } else {
         // The answer's own menu hangs over the window it belongs to.
         layer.extend(ctx_menu_layer(state, light));
+        // So does the context card, above the chip that opened it.
+        layer.extend(context_card_layer(state, light));
         main_window(state)
     };
     rune_kit::root(page, layer)
