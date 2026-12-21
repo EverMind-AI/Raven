@@ -448,3 +448,82 @@ fn an_mcp_server_opens_its_detail_page() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn the_tools_tab_groups_tools_and_opens_a_web_tool() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-tools-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the tools directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("tools.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "skills"}, {"t": 0.35, "type": "tap", "key": "skills-tab-tools"}, {"t": 0.60, "type": "tap", "key": "tool-open-web_search"}]}"#,
+    )
+    .expect("write the tools script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.50,0.95".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted tools run must finish");
+    let list_raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the tools tree");
+    let list_tree: serde_json::Value =
+        serde_json::from_str(&list_raw).expect("the tools tree is valid JSON");
+    let list_keys = tree_keys(&list_tree);
+    for key in [
+        "skills-page",
+        "skills-tab-tools",
+        "tools-list",
+        "tool-featured",
+        "tool-card-web_search",
+        "tool-open-web_search",
+        "tool-switch-web_search",
+        "tool-card-image_generate",
+        "tool-matrix",
+        "tool-groups",
+        "tool-group-all",
+        "tool-search",
+        "tool-row-read_file",
+        "tool-toggle-read_file",
+    ] {
+        assert!(
+            list_keys.iter().any(|found| found == key),
+            "the tools tree has no {key}: {list_keys:?}"
+        );
+    }
+    let detail_raw =
+        std::fs::read_to_string(dir.join("tree.1.json")).expect("read the tool detail tree");
+    let detail_tree: serde_json::Value =
+        serde_json::from_str(&detail_raw).expect("the tool detail tree is valid JSON");
+    let detail_keys = tree_keys(&detail_tree);
+    for key in [
+        "tool-detail-page",
+        "tool-detail-name",
+        "tool-detail-tags",
+        "tool-detail-status",
+        "tool-detail-switch",
+        "tool-detail-close",
+        "tool-detail-body",
+        "tool-web-fields",
+        "tool-vendor-list",
+        "tool-vendor-serper",
+        "tool-vendor-tavily",
+        "tool-web-key-input",
+        "tool-web-key-save",
+        "tool-web-key-help",
+        "tool-detail-done",
+    ] {
+        assert!(
+            detail_keys.iter().any(|found| found == key),
+            "the tool detail tree has no {key}: {detail_keys:?}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

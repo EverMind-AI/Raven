@@ -541,7 +541,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
     /// talks to, with the tools the reader switched off read from the config.
     async fn load_ext(&mut self) -> Result<()> {
         let ext: ExtList = self.rpc.call("ext.list", json!({})).await?;
-        let (disabled, skill_hub_on, project_skills_on) = match self
+        let (disabled, skill_hub_on, project_skills_on, picture_search) = match self
             .rpc
             .call::<SettingsGet>("settings.get", json!({}))
             .await
@@ -550,8 +550,9 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 disabled_tools(&reply.settings),
                 reply.skill_hub_on,
                 reply.project_skills_on,
+                reply.picture_search,
             ),
-            Err(_) => (Vec::new(), false, true),
+            Err(_) => (Vec::new(), false, true, None),
         };
         (self.notify)(Update::Ext {
             tools: ext.tools,
@@ -560,6 +561,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             skills: ext.skills,
             skill_hub_on,
             project_skills_on,
+            picture_search,
         });
         Ok(())
     }
@@ -1658,6 +1660,42 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     format!("Disabled {name}.")
                 }));
                 self.load_ext().await?;
+            }
+            Action::SetWebVendor { tool, vendor } => {
+                let key = if tool == "web_search" {
+                    "tools.web.search.provider"
+                } else {
+                    "tools.web.fetch.provider"
+                };
+                let reply: SettingsSet = self
+                    .rpc
+                    .call("settings.set", json!({"key": key, "value": vendor}))
+                    .await?;
+                self.load_settings_info().await?;
+                self.load_ext().await?;
+                (self.notify)(Update::ExtStatus(if reply.applied {
+                    "Saved.".to_owned()
+                } else {
+                    reply
+                        .warning
+                        .unwrap_or_else(|| "The gateway did not apply the change.".into())
+                }));
+            }
+            Action::SetWebKeys { writes, cleared } => {
+                for (key, value) in writes {
+                    let _: SettingsSet = self
+                        .rpc
+                        .call("settings.set", json!({"key": key, "value": value}))
+                        .await?;
+                }
+                (self.notify)(Update::WebKeySaved);
+                self.load_settings_info().await?;
+                self.load_ext().await?;
+                (self.notify)(Update::ExtStatus(if cleared {
+                    "Cleared.".into()
+                } else {
+                    "Saved.".into()
+                }));
             }
             Action::ToggleMcp { name, enabled } => {
                 let _: Value = self

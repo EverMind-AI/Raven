@@ -16,6 +16,8 @@ use crate::app::{
     role_clearable, role_everos_missing, role_everos_section, role_follows_chat, role_kind,
     role_locked, role_media_kind, role_name, role_offered_models, role_optional,
     role_provider_name, role_providers, role_use, role_value, role_visible, split_attachments,
+    tool_blocker, tool_role_of, web_borrowed_key, web_key_on_file, web_vendor, web_vendor_choices,
+    web_vendor_label, web_vendor_serves_pictures, web_vendor_url,
 };
 use crate::clock::Moment;
 use crate::icons;
@@ -6740,6 +6742,8 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
         workspace_page(state)
     } else if state.skill_detail_open {
         skill_detail_page(state)
+    } else if state.tool_detail_open {
+        tool_detail_page(state)
     } else if state.mcp_detail_open {
         mcp_detail_page(state)
     } else if state.skills_open {
@@ -11914,16 +11918,323 @@ fn skills_list(state: &State) -> El {
     page
 }
 
+const TOOL_GROUPS: [(&str, &[&str]); 9] = [
+    (
+        "file",
+        &[
+            "read_file",
+            "write_file",
+            "edit_file",
+            "list_dir",
+            "grep",
+            "find",
+            "deliver_files",
+        ],
+    ),
+    ("knowledge", &["knowledge_search"]),
+    ("run", &["exec", "ops_connection_add"]),
+    (
+        "net",
+        &[
+            "web_search",
+            "web_fetch",
+            "image_search",
+            "browser_navigate",
+            "browser_snapshot",
+            "browser_click",
+            "browser_type",
+            "browser_press",
+            "browser_scroll",
+            "browser_tabs",
+            "browser_screenshot",
+        ],
+    ),
+    (
+        "generate",
+        &["image_generate", "text_to_speech", "video_generate"],
+    ),
+    (
+        "collab",
+        &[
+            "message",
+            "spawn",
+            "run_subagent_dag",
+            "cancel_dag",
+            "cancel_subagent",
+            "dag_status",
+            "resolve_dag_node",
+            "ask_user",
+            "cron",
+            "plugin",
+            "raven_config",
+        ],
+    ),
+    (
+        "skills",
+        &[
+            "read_skill",
+            "find_skill",
+            "use_skill",
+            "load_playbook",
+            "create_playbook",
+        ],
+    ),
+    ("memory", &["understand_media"]),
+    ("search", &["tool_search", "tool_call"]),
+];
+const CONFIGURABLE_TOOLS: [&str; 6] = [
+    "web_search",
+    "web_fetch",
+    "image_generate",
+    "text_to_speech",
+    "video_generate",
+    "understand_media",
+];
+
+fn tool_group_title(group: &str) -> &'static str {
+    match group {
+        "file" => "Files",
+        "knowledge" => "Knowledge bases",
+        "run" => "Execution",
+        "net" => "Web",
+        "generate" => "Generation",
+        "collab" => "Collaboration",
+        "skills" => "Skills and playbooks",
+        "memory" => "Memory",
+        "search" => "Meta tools",
+        _ => "Tools",
+    }
+}
+
+fn tool_icon(tool: &str) -> &'static Icon {
+    match tool {
+        "web_search" | "web_fetch" => &icons::SEARCH,
+        "image_generate" | "text_to_speech" | "video_generate" => &icons::PLAY,
+        "understand_media" => &icons::MEMORY,
+        _ => &icons::TOOLS,
+    }
+}
+
+fn tool_group_chip(key: &str, label_text: &str, count: &str, selected: bool, group: &str) -> El {
+    let group = group.to_owned();
+    let name = crate::i18n::localize(label_text.to_owned());
+    row()
+        .key(key)
+        .role("button")
+        .label(format!("{name} {count}"))
+        .focusable(true)
+        .h(28.0)
+        .px(9.0)
+        .gap(5.0)
+        .center()
+        .radius(14.0)
+        .fill(color(if selected { WASH } else { PANEL }))
+        .border_sides([1.0; 4], color(if selected { GOLD } else { RULE }))
+        .hover_fill(color("#332b21"))
+        .child(label(
+            name.as_str(),
+            11.5,
+            600.0,
+            if selected { TEXT } else { MUTED },
+        ))
+        .child(label(
+            count,
+            11.0,
+            600.0,
+            if selected { GOLD } else { MUTED },
+        ))
+        .on_press(move |s: &mut State| s.set_tool_group(&group))
+}
+
+/// A configurable tool's one-line state: what it runs on and whether that is
+/// ready, or the missing key or model that holds it back.
+fn tool_summary(state: &State, tool: &ExtTool) -> (String, &'static str, bool) {
+    let on = state.tool_enabled(tool);
+    if !on {
+        return (crate::i18n::tr("Off"), MUTED, false);
+    }
+    if tool.name == "web_search" || tool.name == "web_fetch" {
+        let vendor = web_vendor(state, &tool.name);
+        let label = web_vendor_label(&vendor).to_owned();
+        if tool_blocker(state, &tool.name) == "key" {
+            return (
+                format!("{label} · {}", crate::i18n::tr("Needs API key")),
+                ERROR,
+                true,
+            );
+        }
+        let keyless = if tool.name == "web_search" {
+            vendor == "keenable"
+        } else {
+            vendor == "jina" || vendor == "keenable"
+        };
+        let tail = crate::i18n::tr(if keyless {
+            "No API key required"
+        } else {
+            "Ready"
+        });
+        return (format!("{label} · {tail}"), GREEN, false);
+    }
+    if let Some(role) = tool_role_of(&tool.name) {
+        if tool_blocker(state, &tool.name) == "model" {
+            return (crate::i18n::tr("Needs model"), ERROR, true);
+        }
+        if let Some(value) = role_value(state, role) {
+            return (value.model, GREEN, false);
+        }
+    }
+    (crate::i18n::tr("Ready"), GREEN, false)
+}
+
+fn configurable_tool_card(state: &State, tool: &ExtTool) -> El {
+    let name = tool.name.clone();
+    let on = state.tool_enabled(tool);
+    let (summary, ink, needs) = tool_summary(state, tool);
+    let configurable = name == "web_search" || name == "web_fetch" || tool_role_of(&name).is_some();
+    let cue = if on && !needs && configurable {
+        "Change"
+    } else {
+        "Configure"
+    };
+    let open_name = name.clone();
+    let toggle_name = name.clone();
+    let blocker = tool_blocker(state, &name);
+    let control = switch_control(
+        &format!("tool-switch-{name}"),
+        on,
+        &name,
+        !state.ext_busy,
+        move |s: &mut State| {
+            if !on && !blocker.is_empty() {
+                s.open_tool_detail(&open_name);
+            }
+            s.toggle_tool(&toggle_name, !on);
+        },
+    );
+    row()
+        .key(format!("tool-card-{name}"))
+        .grow(1.0)
+        .min_w(0.0)
+        .center_y()
+        .gap(9.0)
+        .padding(12.0)
+        .radius(8.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(if needs { ERROR } else { RULE }))
+        .child(
+            col()
+                .size(26.0, 26.0)
+                .center()
+                .radius(7.0)
+                .fill(color(GOLD).alpha(0.14))
+                .child(glyph(tool_icon(&name), 14.0, GOLD)),
+        )
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(3.0)
+                .child(
+                    row()
+                        .gap(8.0)
+                        .center_y()
+                        .child(
+                            label(name.as_str(), 13.0, 600.0, TEXT)
+                                .key(format!("tool-open-{name}"))
+                                .on_press(move |s: &mut State| s.open_tool_detail(&name)),
+                        )
+                        .child(label(summary.as_str(), 11.0, 500.0, ink)),
+                )
+                .child(label(tool.description.as_str(), 11.5, 450.0, MUTED).wrap_anywhere())
+                .child(label(crate::i18n::tr(cue), 10.5, 550.0, GOLD)),
+        )
+        .child(control)
+}
+
+fn standard_tool_row(state: &State, tool: &ExtTool) -> El {
+    let name = tool.name.clone();
+    let on = state.tool_enabled(tool);
+    let builtin = tool.builtin.unwrap_or(false);
+    let mut facts = row().gap(8.0).center_y().child(label(
+        name.as_str(),
+        13.0,
+        600.0,
+        if !builtin && on { TEXT } else { MUTED },
+    ));
+    if builtin {
+        facts = facts.child(skill_tag(&crate::i18n::tr("Built-in"), MUTED));
+    }
+    let mut body = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(2.0)
+        .child(facts)
+        .child(label(tool.description.as_str(), 11.5, 450.0, MUTED).wrap_anywhere());
+    if let Some(need) = &tool.needs {
+        body = body.child(label(
+            crate::i18n::fill("Needs {value}", &[("value", &need.setting)]),
+            11.0,
+            500.0,
+            GOLD,
+        ));
+    }
+    let control = if builtin {
+        switch_control(
+            &format!("tool-toggle-{name}"),
+            on,
+            &name,
+            false,
+            |_s: &mut State| {},
+        )
+        .help(crate::i18n::tr(
+            "This tool is built in and cannot be switched here.",
+        ))
+    } else {
+        let open_name = name.clone();
+        let toggle_name = name.clone();
+        let blocker = tool_blocker(state, &name);
+        switch_control(
+            &format!("tool-toggle-{name}"),
+            on,
+            &name,
+            !state.ext_busy,
+            move |s: &mut State| {
+                if !on && !blocker.is_empty() {
+                    s.open_tool_detail(&open_name);
+                }
+                s.toggle_tool(&toggle_name, !on);
+            },
+        )
+    };
+    row()
+        .key(format!("tool-row-{name}"))
+        .w_full()
+        .center_y()
+        .gap(10.0)
+        .px(12.0)
+        .py(8.0)
+        .radius(8.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .child(body)
+        .child(control)
+}
+
 fn tools_list(state: &State) -> El {
-    let mut list = col()
+    let mut page = col()
         .key("tools-list")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
-        .gap(6.0);
-    if state.ext_tools.is_empty() {
-        list = list.child(label(
+        .gap(12.0);
+    let visible: Vec<&ExtTool> = state
+        .ext_tools
+        .iter()
+        .filter(|tool| tool.mcp_server.is_none())
+        .collect();
+    if visible.is_empty() {
+        return page.child(label(
             if state.ext_busy {
                 "Loading tools..."
             } else {
@@ -11934,69 +12245,505 @@ fn tools_list(state: &State) -> El {
             MUTED,
         ));
     }
-    for tool in &state.ext_tools {
-        list = list.child(tool_row(state, tool));
+    let find = |name: &str| visible.iter().find(|tool| tool.name == name).copied();
+    let featured: Vec<&ExtTool> = CONFIGURABLE_TOOLS
+        .iter()
+        .filter_map(|id| find(id))
+        .filter(|tool| !tool.builtin.unwrap_or(false))
+        .collect();
+    let mut on_count = 0usize;
+    let mut total_count = 0usize;
+    let mut group_rows: Vec<(&str, Vec<&ExtTool>)> = Vec::new();
+    for (group, ids) in TOOL_GROUPS {
+        let rows: Vec<&ExtTool> = ids
+            .iter()
+            .filter(|id| !CONFIGURABLE_TOOLS.contains(id))
+            .filter_map(|id| find(id))
+            .collect();
+        if rows.is_empty() {
+            continue;
+        }
+        for tool in &rows {
+            if tool.builtin.unwrap_or(false) {
+                continue;
+            }
+            total_count += 1;
+            if state.tool_enabled(tool) && tool_blocker(state, &tool.name).is_empty() {
+                on_count += 1;
+            }
+        }
+        group_rows.push((group, rows));
     }
-    list
+    let standard_total: usize = group_rows.iter().map(|(_, rows)| rows.len()).sum();
+    let counter = crate::i18n::fill(
+        "On {on} / {total}",
+        &[
+            ("on", &on_count.to_string()),
+            ("total", &total_count.to_string()),
+        ],
+    );
+    if !featured.is_empty() {
+        let mut section = col()
+            .key("tool-featured")
+            .w_full()
+            .gap(8.0)
+            .child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .justify_between()
+                    .child(
+                        col()
+                            .gap(2.0)
+                            .child(label(
+                                format!(
+                                    "{}  {}",
+                                    crate::i18n::tr("Configurable tools"),
+                                    featured.len()
+                                ),
+                                13.0,
+                                600.0,
+                                TEXT,
+                            ))
+                            .child(label(
+                                crate::i18n::tr(
+                                    "Click a card to configure API keys, search vendors, or assigned media models.",
+                                ),
+                                11.5,
+                                450.0,
+                                MUTED,
+                            )),
+                    )
+                    .child(label(counter.as_str(), 11.5, 500.0, MUTED)),
+            );
+        for chunk in featured.chunks(3) {
+            let mut cards = row().w_full().gap(10.0);
+            for tool in chunk {
+                cards = cards.child(configurable_tool_card(state, tool));
+            }
+            section = section.child(cards);
+        }
+        page = page.child(section);
+    }
+    let active_group = if state.tool_group == "all"
+        || group_rows
+            .iter()
+            .any(|(group, _)| *group == state.tool_group)
+    {
+        state.tool_group.as_str()
+    } else {
+        "all"
+    };
+    let query = state.tool_search.text.trim().to_lowercase();
+    let chosen_rows: Vec<&ExtTool> = if active_group == "all" {
+        group_rows
+            .iter()
+            .flat_map(|(_, rows)| rows.iter().copied())
+            .collect()
+    } else {
+        group_rows
+            .iter()
+            .find(|(group, _)| *group == active_group)
+            .map(|(_, rows)| rows.clone())
+            .unwrap_or_default()
+    };
+    let visible_rows: Vec<&ExtTool> = chosen_rows
+        .into_iter()
+        .filter(|tool| {
+            query.is_empty()
+                || tool.name.to_lowercase().contains(&query)
+                || tool.description.to_lowercase().contains(&query)
+        })
+        .collect();
+    let mut chips = row()
+        .key("tool-groups")
+        .role("group")
+        .label(crate::i18n::tr("Tools"))
+        .gap(6.0)
+        .child(tool_group_chip(
+            "tool-group-all",
+            "All",
+            &standard_total.to_string(),
+            active_group == "all",
+            "all",
+        ));
+    for (group, rows) in &group_rows {
+        chips = chips.child(tool_group_chip(
+            &format!("tool-group-{group}"),
+            tool_group_title(group),
+            &rows.len().to_string(),
+            active_group == *group,
+            group,
+        ));
+    }
+    let search = text_input(&state.tool_search, TextStyle::new(12.5, 450.0).lh(18.0))
+        .key("tool-search")
+        .label(crate::i18n::localize("Search tools".into()))
+        .w(220.0)
+        .h(30.0)
+        .px(8.0)
+        .color(color(TEXT))
+        .placeholder(crate::i18n::localize("Search tools".into()), color(MUTED))
+        .on_edit(|s: &mut State| &mut s.tool_search);
+    let mut matrix = col()
+        .key("tool-matrix")
+        .w_full()
+        .gap(8.0)
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .justify_between()
+                .child(
+                    row()
+                        .gap(8.0)
+                        .center_y()
+                        .child(label(crate::i18n::tr("All tools"), 13.0, 600.0, TEXT))
+                        .child(label(
+                            standard_total.to_string().as_str(),
+                            11.5,
+                            500.0,
+                            MUTED,
+                        )),
+                )
+                .child(if featured.is_empty() {
+                    label(counter.as_str(), 11.5, 500.0, MUTED)
+                } else {
+                    el()
+                }),
+        )
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(10.0)
+                .child(chips)
+                .child(el().grow(1.0))
+                .child(search),
+        );
+    if visible_rows.is_empty() {
+        matrix = matrix.child(label("No matching tool", 12.5, 450.0, MUTED));
+    } else {
+        for tool in visible_rows {
+            matrix = matrix.child(standard_tool_row(state, tool));
+        }
+    }
+    page.child(matrix)
 }
 
-fn tool_row(state: &State, tool: &ExtTool) -> El {
-    let name = tool.name.clone();
-    let enabled = state.tool_enabled(tool);
-    let builtin = tool.builtin.unwrap_or(false);
-    let mut facts = row()
-        .gap(8.0)
-        .child(label(tool.name.as_str(), 13.5, 600.0, TEXT));
-    facts = facts.child(label(
-        if enabled { "enabled" } else { "disabled" },
-        11.0,
-        500.0,
-        if enabled { GREEN } else { MUTED },
-    ));
-    if let Some(server) = &tool.mcp_server {
-        facts = facts.child(label(server.as_str(), 11.0, 450.0, MUTED));
+fn tool_picture_callout(state: &State, vendor: &str) -> Option<El> {
+    let picture = state.picture_search.as_ref()?;
+    if picture.ready && !picture.fallback {
+        return None;
     }
-    let mut body = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(3.0)
-        .child(facts)
-        .child(label(tool.description.as_str(), 12.0, 450.0, MUTED).wrap_anywhere());
-    if let Some(need) = &tool.needs {
-        body = body.child(label(
-            crate::i18n::fill("Needs {value}", &[("value", &need.setting)]),
-            11.5,
-            500.0,
+    let (message, ink) = if picture.ready {
+        let name = web_vendor_label(&picture.vendor).to_owned();
+        (
+            crate::i18n::fill(
+                "Deck generation cannot use this search API's pictures. It will use {name} instead.",
+                &[("name", &name)],
+            ),
             GOLD,
-        ));
+        )
+    } else if !web_vendor_serves_pictures(vendor) {
+        (
+            crate::i18n::tr(
+                "Deck generation cannot use this search API's pictures and no Serper key is configured, so it cannot run.",
+            ),
+            ERROR,
+        )
+    } else {
+        let name = web_vendor_label(vendor).to_owned();
+        let template = if vendor == "serper" {
+            "Deck generation has no picture search key it can use. Set the {name} key here to enable it."
+        } else {
+            "Deck generation has no picture search key it can use. Set the {name} key here, or a Serper key, to enable it."
+        };
+        (crate::i18n::fill(template, &[("name", &name)]), ERROR)
+    };
+    Some(
+        row()
+            .key("tool-picture-callout")
+            .w_full()
+            .gap(8.0)
+            .padding(10.0)
+            .radius(8.0)
+            .fill(color(ink).alpha(0.12))
+            .border_sides([1.0; 4], color(ink).alpha(0.5))
+            .child(glyph(&icons::INFO, 13.0, ink))
+            .child(
+                label(message.as_str(), 12.0, 500.0, ink)
+                    .wrap_anywhere()
+                    .grow(1.0)
+                    .min_w(0.0),
+            ),
+    )
+}
+
+fn tool_web_fields(state: &State, tool_name: &str) -> El {
+    let vendor = web_vendor(state, tool_name);
+    let mut fields = col().key("tool-web-fields").w_full().gap(10.0);
+    fields = fields.child(label(
+        crate::i18n::tr(if tool_name == "web_search" {
+            "Search service"
+        } else {
+            "Fetch service"
+        }),
+        12.0,
+        600.0,
+        MUTED,
+    ));
+    let mut vendors = col().key("tool-vendor-list").w_full().gap(3.0);
+    for choice in web_vendor_choices(tool_name) {
+        let chosen = *choice == vendor;
+        let pick = (*choice).to_owned();
+        let tool_owned = tool_name.to_owned();
+        let label_text = web_vendor_label(choice).to_owned();
+        vendors = vendors.child(
+            row()
+                .key(format!("tool-vendor-{choice}"))
+                .role("button")
+                .label(label_text.clone())
+                .focusable(!state.ext_busy)
+                .disabled(state.ext_busy)
+                .w_full()
+                .center_y()
+                .gap(8.0)
+                .px(8.0)
+                .py(5.0)
+                .radius(6.0)
+                .hover_fill(color(WASH))
+                .child(el().size(6.0, 6.0).radius(3.0).fill(color(if chosen {
+                    GOLD
+                } else {
+                    RULE
+                })))
+                .child(label(
+                    label_text.as_str(),
+                    12.5,
+                    if chosen { 600.0 } else { 450.0 },
+                    if chosen { TEXT } else { MUTED },
+                ))
+                .on_press(move |s: &mut State| s.submit_web_vendor(&tool_owned, &pick)),
+        );
     }
-    let entry = row()
-        .key(&format!("tool-{name}"))
-        .w_full()
-        .center_y()
-        .gap(10.0)
-        .px(12.0)
-        .py(9.0)
-        .radius(8.0)
-        .fill(color(PANEL))
-        .border_sides([1.0; 4], color(RULE))
-        .child(body);
-    if builtin {
-        return entry.child(label(
-            "This tool is built in and cannot be switched here.",
-            11.5,
-            500.0,
-            MUTED,
-        ));
+    fields = fields.child(vendors);
+    if tool_name == "web_search"
+        && let Some(callout) = tool_picture_callout(state, &vendor)
+    {
+        fields = fields.child(callout);
     }
-    let toggle_name = name.clone();
-    entry.child(button(
-        &format!("tool-toggle-{name}"),
-        if enabled { "Disable" } else { "Enable" },
-        false,
+    let vendor_label = web_vendor_label(&vendor).to_owned();
+    let key_label = crate::i18n::fill("{name} API key", &[("name", &vendor_label)]);
+    let has_key = web_key_on_file(state, tool_name);
+    let mut key_head =
+        row()
+            .gap(8.0)
+            .center_y()
+            .child(label(key_label.as_str(), 12.0, 600.0, TEXT));
+    if let Some(url) = web_vendor_url(&vendor).map(str::to_owned) {
+        key_head = key_head.child(
+            row()
+                .key("tool-web-key-help")
+                .role("button")
+                .label(crate::i18n::tr("Open link"))
+                .focusable(true)
+                .px(5.0)
+                .py(1.0)
+                .radius(4.0)
+                .hover_fill(color(WASH))
+                .child(label(crate::i18n::tr("Open link"), 10.5, 600.0, GOLD))
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| s.open_link(&url, tx)),
+        );
+    }
+    fields = fields.child(key_head);
+    let placeholder = if has_key {
+        "Saved - paste to replace"
+    } else {
+        "Paste API key"
+    };
+    let submit_tool = tool_name.to_owned();
+    let save_tool = tool_name.to_owned();
+    let clear_tool = tool_name.to_owned();
+    let mut key_row = row().w_full().gap(8.0).center_y().child(
+        text_input(&state.web_key_input, TextStyle::new(12.5, 450.0).lh(18.0))
+            .key("tool-web-key-input")
+            .label(key_label.clone())
+            .grow(1.0)
+            .min_w(0.0)
+            .h(32.0)
+            .px(9.0)
+            .color(color(TEXT))
+            .placeholder(crate::i18n::localize(placeholder.to_owned()), color(MUTED))
+            .on_edit(|s: &mut State| &mut s.web_key_input)
+            .on_submit(move |s: &mut State, _| s.submit_web_key(&submit_tool, false)),
+    );
+    key_row = key_row.child(button(
+        "tool-web-key-save",
+        if has_key { "Update" } else { "Save" },
+        true,
         !state.ext_busy,
-        move |s: &mut State| s.toggle_tool(&toggle_name, !enabled),
-    ))
+        move |s: &mut State| s.submit_web_key(&save_tool, false),
+    ));
+    if has_key {
+        key_row = key_row.child(button(
+            "tool-web-key-clear",
+            "Clear",
+            false,
+            !state.ext_busy,
+            move |s: &mut State| s.submit_web_key(&clear_tool, true),
+        ));
+    }
+    fields = fields.child(key_row);
+    if !has_key && !web_borrowed_key(&state.settings_raw, &vendor).is_empty() {
+        let note = crate::i18n::fill("{name} API key is already set.", &[("name", &vendor_label)]);
+        fields = fields.child(label(note.as_str(), 11.5, 450.0, MUTED).wrap_anywhere());
+    }
+    fields
+}
+
+fn tool_role_field(state: &State, role: &str) -> El {
+    let value = role_value(state, role);
+    let mut field = col()
+        .key("tool-role-field")
+        .w_full()
+        .gap(8.0)
+        .child(label("Model", 12.0, 600.0, MUTED))
+        .child(role_control(state, role, value.as_ref()));
+    if state.role_picker.as_deref() == Some(role) {
+        field = field.child(role_picker(state, role));
+    }
+    field
+}
+
+fn tool_detail_page(state: &State) -> El {
+    let name = state.tool_detail_name.clone();
+    let mut panel = col()
+        .key("tool-detail-page")
+        .w_full()
+        .h_full()
+        .padding(28.0)
+        .gap(12.0)
+        .fill(color(BASE));
+    let tool = state.ext_tools.iter().find(|tool| tool.name == name);
+    let on = tool.is_some_and(|tool| state.tool_enabled(tool));
+    let blocker = if on { tool_blocker(state, &name) } else { "" };
+    let status_word = if !on {
+        crate::i18n::tr("Off")
+    } else if blocker == "key" {
+        crate::i18n::tr("Needs API key")
+    } else if blocker == "model" {
+        crate::i18n::tr("Needs model")
+    } else {
+        crate::i18n::tr("Ready")
+    };
+    let status_ink = if !on {
+        MUTED
+    } else if blocker.is_empty() {
+        GREEN
+    } else {
+        ERROR
+    };
+    let mut tags = row().key("tool-detail-tags").gap(6.0).center_y().child(
+        row()
+            .key("tool-detail-status")
+            .gap(5.0)
+            .center_y()
+            .child(el().size(7.0, 7.0).radius(4.0).fill(color(status_ink)))
+            .child(label(status_word.as_str(), 11.5, 500.0, status_ink)),
+    );
+    if tool.is_some_and(|tool| tool.builtin.unwrap_or(false)) {
+        tags = tags.child(skill_tag(&crate::i18n::tr("Built-in"), MUTED));
+    }
+    let title_col = col()
+        .gap(5.0)
+        .min_w(0.0)
+        .child(
+            label(name.as_str(), 24.0, 650.0, TEXT)
+                .key("tool-detail-name")
+                .truncate(),
+        )
+        .child(tags);
+    let mut controls = row().gap(8.0).center_y();
+    if let Some(tool) = tool {
+        if tool.builtin.unwrap_or(false) {
+            controls = controls.child(
+                switch_control("tool-detail-switch", on, &name, false, |_s: &mut State| {}).help(
+                    crate::i18n::tr("This tool is built in and cannot be switched here."),
+                ),
+            );
+        } else {
+            let toggle_name = name.clone();
+            controls = controls.child(switch_control(
+                "tool-detail-switch",
+                on,
+                &name,
+                !state.ext_busy,
+                move |s: &mut State| s.toggle_tool(&toggle_name, !on),
+            ));
+        }
+    }
+    controls = controls.child(icon_button(
+        "tool-detail-close",
+        &icons::CLOSE,
+        "Close",
+        false,
+        true,
+        State::close_tool_detail,
+    ));
+    panel = panel.child(
+        row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .gap(12.0)
+            .child(title_col)
+            .child(controls),
+    );
+    let mut body = col()
+        .key("tool-detail-body")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(12.0);
+    if let Some(tool) = tool {
+        if !tool.description.is_empty() {
+            body = body.child(label(tool.description.as_str(), 13.0, 500.0, TEXT).wrap_anywhere());
+        }
+        if let Some(need) = &tool.needs {
+            body = body.child(label(
+                crate::i18n::fill("Needs {value}", &[("value", &need.setting)]),
+                11.5,
+                500.0,
+                GOLD,
+            ));
+        }
+        if name == "web_search" || name == "web_fetch" {
+            body = body.child(tool_web_fields(state, &name));
+        } else if let Some(role) = tool_role_of(&name) {
+            body = body.child(tool_role_field(state, role));
+        }
+        if let Some(status) = &state.ext_status {
+            body = body.child(label(status.as_str(), 11.5, 450.0, MUTED));
+        }
+    } else {
+        body = body.child(label("This tool is not configured.", 13.0, 500.0, MUTED));
+    }
+    panel = panel.child(body.scroll(ScrollSpec::default()));
+    panel.child(
+        row()
+            .w_full()
+            .center_y()
+            .gap(8.0)
+            .child(el().grow(1.0))
+            .child(button(
+                "tool-detail-done",
+                "Done",
+                false,
+                true,
+                State::close_tool_detail,
+            )),
+    )
 }
 
 fn mcp_list(state: &State) -> El {
