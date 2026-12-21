@@ -6740,6 +6740,8 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
         workspace_page(state)
     } else if state.skill_detail_open {
         skill_detail_page(state)
+    } else if state.mcp_detail_open {
+        mcp_detail_page(state)
     } else if state.skills_open {
         skills_page(state)
     } else if state.settings_open {
@@ -12023,99 +12025,127 @@ fn mcp_list(state: &State) -> El {
     list
 }
 
-fn mcp_row(state: &State, server: &McpServer) -> El {
-    let name = server.name.clone();
-    let enabled = server.enabled;
-    let (word, ink) = if !enabled {
-        ("offline", MUTED)
+fn mcp_status(server: &McpServer) -> (&'static str, &'static str) {
+    if !server.enabled {
+        ("Off", MUTED)
     } else if server.state == "connecting" {
-        ("connecting", GOLD)
+        ("Connecting", GOLD)
     } else if server.auth.as_deref().is_some_and(|auth| auth != "none")
         && !server.credentialed.unwrap_or(false)
     {
-        ("sign-in required", GOLD)
+        ("Needs setup", GOLD)
     } else if server.state == "connected" {
-        ("connected", GREEN)
+        ("Connected", GREEN)
     } else if server.state == "error" || server.state == "auth_required" {
-        ("failed", ERROR)
+        ("Connection failed", ERROR)
     } else {
-        ("offline", MUTED)
+        ("Off", MUTED)
+    }
+}
+
+fn mcp_needs_credential(server: &McpServer) -> bool {
+    server.auth.as_deref().is_some_and(|auth| auth != "none")
+        && !server.credentialed.unwrap_or(false)
+}
+
+fn mcp_sign_in_button(state: &State, server: &McpServer, key: &str) -> El {
+    let name = server.name.clone();
+    let credentialed = server.credentialed.unwrap_or(false);
+    let known_link = server.auth_url.is_some() || state.ext_auth_urls.contains_key(&name);
+    let title = if known_link {
+        "Open sign-in page"
+    } else if credentialed {
+        "Re-authorize"
+    } else {
+        "Authorize in browser"
     };
+    let localized = crate::i18n::localize(title.to_owned());
+    let auth_name = name;
+    row()
+        .key(key)
+        .role("button")
+        .label(localized.as_str())
+        .focusable(true)
+        .h(32.0)
+        .px(11.0)
+        .center()
+        .radius(7.0)
+        .fill(color(WASH))
+        .hover_fill(color("#3d2f1b"))
+        .child(label(localized.as_str(), 12.0, 600.0, GOLD))
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+            s.open_mcp_auth(&auth_name, tx);
+        })
+}
+
+fn mcp_row(state: &State, server: &McpServer) -> El {
+    let name = server.name.clone();
+    let enabled = server.enabled;
+    let needs_credential = mcp_needs_credential(server);
+    let (word, ink) = mcp_status(server);
+    let word_label = crate::i18n::tr(word);
+    let open_name = name.clone();
     let mut facts = row()
         .gap(8.0)
-        .child(label(server.name.as_str(), 13.5, 600.0, TEXT))
-        .child(label(word, 11.0, 500.0, ink));
+        .center_y()
+        .child(
+            label(server.name.as_str(), 13.5, 600.0, TEXT)
+                .key(format!("mcp-open-{name}"))
+                .on_press(move |s: &mut State| s.open_mcp_detail(&open_name)),
+        )
+        .child(
+            row()
+                .key(format!("mcp-status-{name}"))
+                .gap(5.0)
+                .center_y()
+                .child(el().size(7.0, 7.0).radius(4.0).fill(color(ink)))
+                .child(label(word_label.as_str(), 11.0, 500.0, ink)),
+        );
     if !server.transport.is_empty() {
-        facts = facts.child(label(server.transport.as_str(), 11.0, 450.0, MUTED));
+        facts = facts.child(skill_tag(&server.transport.to_uppercase(), MUTED));
     }
-    facts = facts.child(label(
-        format!("{} {}", server.tool_count, crate::i18n::tr("tools")),
-        11.0,
-        450.0,
+    facts = facts.child(skill_tag(
+        &crate::i18n::fill("{n} tools", &[("n", &server.tool_count.to_string())]),
         MUTED,
     ));
-    let mut body = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(3.0)
-        .child(facts)
-        .child(label(
-            if enabled { "enabled" } else { "disabled" },
-            11.5,
-            450.0,
-            MUTED,
-        ));
-    if enabled && word == "failed" {
+    let details_name = name.clone();
+    let mut body = col().grow(1.0).min_w(0.0).gap(3.0).child(facts).child(
+        row()
+            .gap(8.0)
+            .center_y()
+            .child(label(
+                if enabled { "Enabled" } else { "Disabled" },
+                11.5,
+                450.0,
+                MUTED,
+            ))
+            .child(
+                label(crate::i18n::tr("Details"), 11.5, 550.0, GOLD)
+                    .key(format!("mcp-details-{name}"))
+                    .on_press(move |s: &mut State| s.open_mcp_detail(&details_name)),
+            ),
+    );
+    if enabled && word == "Connection failed" {
         if let Some(error) = &server.error {
             body = body.child(label(error.as_str(), 11.5, 450.0, ERROR).wrap_anywhere());
         }
     }
     let toggle_name = name.clone();
-    let retry_name = name.clone();
-    let mut actions = row()
-        .gap(8.0)
-        .child(button(
-            &format!("mcp-toggle-{name}"),
-            if enabled { "Disable" } else { "Enable" },
-            false,
-            !state.ext_busy,
-            move |s: &mut State| s.toggle_mcp(&toggle_name, !enabled),
-        ))
-        .child(button(
-            &format!("mcp-retry-{name}"),
-            "Retry",
-            false,
-            !state.ext_busy,
-            move |s: &mut State| s.retry_mcp(&retry_name),
-        ));
-    let known_link = server.auth_url.is_some() || state.ext_auth_urls.contains_key(&name);
-    let needs_credential = server.auth.as_deref().is_some_and(|auth| auth != "none")
-        && !server.credentialed.unwrap_or(false);
-    if known_link || needs_credential {
-        let auth_name = name.clone();
-        let title = if known_link {
-            "Open sign-in page"
-        } else {
-            "Sign in"
-        };
-        let sign_in = row()
-            .key(&format!("mcp-auth-{name}"))
-            .role("button")
-            .label(crate::i18n::localize(title.to_owned()))
-            .focusable(true)
-            .h(34.0)
-            .px(12.0)
-            .center()
-            .radius(7.0)
-            .fill(color(WASH))
-            .hover_fill(color("#3d2f1b"))
-            .child(label(title, 12.5, 600.0, GOLD));
-        actions = actions.child(sign_in.on_press(move |s: &mut State, tx: &mut rune::Tx| {
-            s.open_mcp_auth(&auth_name, tx);
-        }));
-    }
+    let modal_name = name.clone();
+    let control = switch_control(
+        &format!("mcp-toggle-{name}"),
+        enabled,
+        &name,
+        !state.ext_busy,
+        move |s: &mut State| {
+            if !enabled && needs_credential {
+                s.open_mcp_detail(&modal_name);
+            }
+            s.toggle_mcp(&toggle_name, !enabled);
+        },
+    );
     row()
-        .key(&format!("mcp-{name}"))
+        .key(format!("mcp-{name}"))
         .w_full()
         .center_y()
         .gap(10.0)
@@ -12124,8 +12154,329 @@ fn mcp_row(state: &State, server: &McpServer) -> El {
         .radius(8.0)
         .fill(color(PANEL))
         .border_sides([1.0; 4], color(RULE))
+        .child(
+            col()
+                .size(26.0, 26.0)
+                .center()
+                .radius(7.0)
+                .fill(color(GOLD).alpha(0.14))
+                .child(glyph(&icons::PLUG, 14.0, GOLD)),
+        )
         .child(body)
-        .child(actions)
+        .child(control)
+}
+
+fn mcp_field_card(
+    state: &State,
+    name: &str,
+    index: usize,
+    field: &crate::app::McpAuthField,
+    credentialed: bool,
+) -> El {
+    let key = field.key.clone();
+    let placeholder = if credentialed {
+        "Saved - paste to replace"
+    } else {
+        "Paste API key"
+    };
+    let mut heading =
+        row()
+            .gap(8.0)
+            .center_y()
+            .child(label(field.label.as_str(), 12.0, 600.0, TEXT));
+    if let Some(url) = field.help_url.clone() {
+        let help_key = key.clone();
+        heading = heading.child(
+            row()
+                .key(format!("mcp-field-help-{help_key}"))
+                .role("button")
+                .label(crate::i18n::tr("Open link"))
+                .focusable(true)
+                .px(5.0)
+                .py(1.0)
+                .radius(4.0)
+                .hover_fill(color(WASH))
+                .child(label(crate::i18n::tr("Open link"), 10.5, 600.0, GOLD))
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| s.open_link(&url, tx)),
+        );
+    }
+    let mut input_row = row().w_full().gap(8.0).center_y();
+    if let Some(edit) = state.mcp_field_inputs.get(index) {
+        let input_key = key.clone();
+        input_row = input_row.child(
+            text_input(edit, TextStyle::new(12.5, 450.0).lh(18.0))
+                .key(format!("mcp-field-input-{input_key}"))
+                .label(field.label.clone())
+                .grow(1.0)
+                .min_w(0.0)
+                .h(32.0)
+                .px(9.0)
+                .color(color(TEXT))
+                .placeholder(crate::i18n::localize(placeholder.to_owned()), color(MUTED))
+                .on_edit(move |s: &mut State| &mut s.mcp_field_inputs[index]),
+        );
+    }
+    let save_name = name.to_owned();
+    let clear_name = name.to_owned();
+    let save_key = key.clone();
+    let clear_key = key.clone();
+    input_row = input_row.child(button(
+        &format!("mcp-field-save-{save_key}"),
+        if credentialed { "Update" } else { "Save" },
+        true,
+        !state.ext_busy,
+        move |s: &mut State| s.submit_mcp_field(&save_name, index, false),
+    ));
+    if credentialed {
+        input_row = input_row.child(button(
+            &format!("mcp-field-clear-{clear_key}"),
+            "Clear",
+            false,
+            !state.ext_busy,
+            move |s: &mut State| s.submit_mcp_field(&clear_name, index, true),
+        ));
+    }
+    col()
+        .key(format!("mcp-field-{key}"))
+        .w_full()
+        .gap(5.0)
+        .child(heading)
+        .child(input_row)
+}
+
+fn mcp_detail_page(state: &State) -> El {
+    let name = state.mcp_detail_name.clone();
+    let server = state
+        .ext_mcp
+        .iter()
+        .find(|server| server.name == name)
+        .cloned();
+    let mut panel = col()
+        .key("mcp-detail-page")
+        .w_full()
+        .h_full()
+        .padding(28.0)
+        .gap(12.0)
+        .fill(color(BASE));
+    let (word, ink) = server.as_ref().map(mcp_status).unwrap_or(("Off", MUTED));
+    let status_word = crate::i18n::tr(word);
+    let mut tags = row().key("mcp-detail-tags").gap(6.0).center_y().child(
+        row()
+            .key("mcp-detail-status")
+            .gap(5.0)
+            .center_y()
+            .child(el().size(7.0, 7.0).radius(4.0).fill(color(ink)))
+            .child(label(status_word.as_str(), 11.5, 500.0, ink)),
+    );
+    if let Some(server) = server.as_ref() {
+        if !server.transport.is_empty() {
+            tags = tags.child(skill_tag(&server.transport.to_uppercase(), MUTED));
+        }
+        tags = tags.child(skill_tag(
+            &crate::i18n::fill("{n} tools", &[("n", &server.tool_count.to_string())]),
+            MUTED,
+        ));
+    }
+    let title_col = col()
+        .gap(5.0)
+        .min_w(0.0)
+        .child(
+            label(name.as_str(), 24.0, 650.0, TEXT)
+                .key("mcp-detail-name")
+                .truncate(),
+        )
+        .child(tags);
+    let mut controls = row().gap(8.0).center_y();
+    if let Some(server) = server.as_ref() {
+        let toggle_name = name.clone();
+        let enabled = server.enabled;
+        controls = controls.child(switch_control(
+            "mcp-detail-switch",
+            enabled,
+            &name,
+            !state.ext_busy,
+            move |s: &mut State| s.toggle_mcp(&toggle_name, !enabled),
+        ));
+    }
+    controls = controls.child(icon_button(
+        "mcp-detail-close",
+        &icons::CLOSE,
+        "Close",
+        false,
+        true,
+        State::close_mcp_detail,
+    ));
+    panel = panel.child(
+        row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .gap(12.0)
+            .child(title_col)
+            .child(controls),
+    );
+    let mut body = col()
+        .key("mcp-detail-body")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(10.0);
+    if let Some(server) = server.as_ref() {
+        let failed = server.enabled && word == "Connection failed";
+        if failed || (state.ext_busy && server.error.is_some()) {
+            let retry_name = name.clone();
+            body = body.child(
+                row()
+                    .key("mcp-detail-error")
+                    .w_full()
+                    .center_y()
+                    .gap(8.0)
+                    .padding(10.0)
+                    .radius(8.0)
+                    .fill(color(ERROR).alpha(0.12))
+                    .border_sides([1.0; 4], color(ERROR).alpha(0.5))
+                    .child(
+                        label(
+                            server.error.as_deref().unwrap_or(status_word.as_str()),
+                            12.0,
+                            500.0,
+                            ERROR,
+                        )
+                        .wrap_anywhere()
+                        .grow(1.0)
+                        .min_w(0.0),
+                    )
+                    .child(button(
+                        "mcp-detail-retry",
+                        "Reconnect",
+                        false,
+                        !state.ext_busy,
+                        move |s: &mut State| s.retry_mcp(&retry_name),
+                    )),
+            );
+        }
+        let auth = server.auth.as_deref().unwrap_or("none");
+        if auth == "oauth" {
+            let mut auth_row = row()
+                .key("mcp-detail-auth-row")
+                .w_full()
+                .center_y()
+                .gap(8.0);
+            if server.credentialed.unwrap_or(false) {
+                let revoke_name = name.clone();
+                auth_row = auth_row
+                    .child(skill_tag(&crate::i18n::tr("Authorized"), GREEN))
+                    .child(mcp_sign_in_button(state, server, "mcp-detail-reauth"))
+                    .child(button(
+                        "mcp-detail-revoke",
+                        "Revoke",
+                        false,
+                        !state.ext_busy,
+                        move |s: &mut State| s.revoke_mcp_auth(&revoke_name),
+                    ));
+            } else {
+                auth_row = auth_row.child(mcp_sign_in_button(state, server, "mcp-detail-auth"));
+            }
+            body = body.child(auth_row);
+        } else if auth == "none" || auth.is_empty() {
+            body = body.child(label("This server takes no credential", 12.0, 450.0, MUTED));
+        } else if let Some(detail) = state.mcp_detail.as_ref() {
+            if detail.fields.is_empty() {
+                let note = if detail.known {
+                    crate::i18n::tr("This server takes no credential")
+                } else {
+                    crate::i18n::tr("The catalogue names no credential field for this server")
+                };
+                body = body.child(label(note, 12.0, 450.0, MUTED).wrap_anywhere());
+            } else {
+                for (index, field) in detail.fields.iter().enumerate() {
+                    body = body.child(mcp_field_card(
+                        state,
+                        &name,
+                        index,
+                        field,
+                        server.credentialed.unwrap_or(false),
+                    ));
+                }
+            }
+        } else if state.mcp_detail_busy {
+            body = body.child(label(
+                crate::i18n::tr("Loading MCP server..."),
+                12.0,
+                450.0,
+                MUTED,
+            ));
+        }
+        if let Some(detail) = state.mcp_detail.as_ref() {
+            let mut facts = col().key("mcp-detail-facts").w_full().gap(6.0).mt(4.0);
+            if let Some(address) = detail
+                .address
+                .as_deref()
+                .filter(|address| !address.is_empty())
+            {
+                facts = facts.child(
+                    row()
+                        .w_full()
+                        .gap(10.0)
+                        .center_y()
+                        .child(label("Address", 11.5, 600.0, MUTED).w(80.0))
+                        .child(
+                            label(address.to_owned(), 12.0, 450.0, TEXT)
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .wrap_anywhere(),
+                        ),
+                );
+            }
+            facts = facts.child(
+                row()
+                    .w_full()
+                    .gap(10.0)
+                    .center_y()
+                    .child(label("Tools", 11.5, 600.0, MUTED).w(80.0))
+                    .child(label(
+                        crate::i18n::fill("{n} tools", &[("n", &server.tool_count.to_string())])
+                            .as_str(),
+                        12.0,
+                        500.0,
+                        TEXT,
+                    )),
+            );
+            if !detail.tools.is_empty() {
+                facts = facts.child(
+                    label(detail.tools.join(", ").as_str(), 11.5, 450.0, MUTED).wrap_anywhere(),
+                );
+            }
+            body = body.child(facts);
+        } else if state.mcp_detail_busy && (auth == "oauth" || auth == "none" || auth.is_empty()) {
+            body = body.child(label(
+                crate::i18n::tr("Loading MCP server..."),
+                12.0,
+                450.0,
+                MUTED,
+            ));
+        }
+    } else {
+        body = body.child(label("This server is not configured.", 13.0, 500.0, MUTED));
+    }
+    if let Some(status) = &state.ext_status {
+        body = body.child(label(status.as_str(), 11.5, 450.0, MUTED));
+    }
+    panel = panel.child(body.scroll(ScrollSpec::default()));
+    panel.child(
+        row()
+            .w_full()
+            .center_y()
+            .gap(8.0)
+            .child(el().grow(1.0))
+            .child(button(
+                "mcp-detail-done",
+                "Done",
+                false,
+                true,
+                State::close_mcp_detail,
+            )),
+    )
 }
 
 /// What a package's own state says about it: the word its row carries.

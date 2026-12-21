@@ -15657,6 +15657,27 @@
     "Loading folders...": "正在加载目录…",
     "Choose project folder": "选择项目目录",
     "Drives": "磁盘",
-    "Folder path": "目录路径"
+    "Folder path": "目录路径",
+    "Authorized": "已授权",
+    "Revoke": "撤销",
+    "Authorize in browser": "在浏览器中授权",
+    "Needs setup": "待配置",
+    "Connection failed": "连接失败",
+    "Connecting": "连接中",
+    "{n} tools": "{n} 个工具",
+    "Paste API key": "粘贴 API key",
+    "Saved - paste to replace": "已保存 - 粘贴新 Key 替换",
+    "Enter the key first.": "先填入 Key。",
+    "Open link": "打开链接",
+    "Loading MCP server...": "正在加载 MCP 服务…",
+    "This server takes no credential": "这个服务不需要凭据",
+    "The catalogue names no credential field for this server": "目录里没有登记这个服务要填什么凭据",
+    "Cleared the credential.": "已清空凭据。",
+    "Clearing {label}...": "正在清空 {label}…",
+    "Saving {label}...": "正在保存 {label}…",
+    "Revoking the credential of {name}...": "正在撤销 {name} 的凭据…",
+    "Revoked the credential of {name}.": "已撤销 {name} 的凭据。",
+    "Could not open the link: {error}": "无法打开链接：{error}",
+    "This server is not configured.": "这个服务还没有配置。"
   }
 }

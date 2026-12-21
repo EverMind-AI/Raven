@@ -17,13 +17,13 @@ use crate::protocol::{
     EverosRoles, ExtAgentRows, ExtList, FsDirsReply, FsList, FsRead, FsUpload, ImportRun,
     ImportScan, ImportStatus, ImportStop, InputHistoryList, KnowledgeBases, KnowledgeDocuments,
     KnowledgeSearch, KnowledgeStatus, MemoryList, MemoryStats, ModelCheckKey, ModelDisconnect,
-    ModelOptions, ModelSaveKey, OauthLoginReply, PlugReply, ProjectSkillsReply, Push, Sent,
-    Session, SessionBranch, SessionCleared, SessionCompressed, SessionDelete, SessionEffortReply,
-    SessionExport, SessionKnowledge, SessionList, SessionModeReply, SessionOpen, SessionPinned,
-    SessionSearch, SessionTitle, SettingsGet, SettingsSet, SettingsUsage, SetupStatus, SkillDetail,
-    SkillhubRemoveReply, SubagentContext, SubagentList, Subscription, SystemUpgrade, SystemVersion,
-    TaskBoards, TaskList, TrajectoryDetail, TrajectoryExportJob, TrajectoryExportStatus,
-    TrajectoryList, TrajectoryState, TrajectoryTurns,
+    ModelOptions, ModelSaveKey, OauthLoginReply, PlugReply, PlughubDetailReply, ProjectSkillsReply,
+    Push, Sent, Session, SessionBranch, SessionCleared, SessionCompressed, SessionDelete,
+    SessionEffortReply, SessionExport, SessionKnowledge, SessionList, SessionModeReply,
+    SessionOpen, SessionPinned, SessionSearch, SessionTitle, SettingsGet, SettingsSet,
+    SettingsUsage, SetupStatus, SkillDetail, SkillhubRemoveReply, SubagentContext, SubagentList,
+    Subscription, SystemUpgrade, SystemVersion, TaskBoards, TaskList, TrajectoryDetail,
+    TrajectoryExportJob, TrajectoryExportStatus, TrajectoryList, TrajectoryState, TrajectoryTurns,
 };
 
 /// The tools the reader switched off, as the config holds them.
@@ -1688,6 +1688,42 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     name,
                     url: reply.mcp.and_then(|server| server.auth_url),
                 });
+                self.load_ext().await?;
+            }
+            Action::LoadMcpDetail { name } => {
+                match self
+                    .rpc
+                    .call::<PlughubDetailReply>("plughub.detail", json!({"id": name}))
+                    .await
+                {
+                    Ok(reply) => (self.notify)(Update::McpDetail(Box::new(reply))),
+                    Err(Failure::Rejected { .. }) => {
+                        (self.notify)(Update::McpDetailUnavailable);
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            Action::RevokeMcpAuth { name } => {
+                let _: PlugReply = self.rpc.call("plug.revoke", json!({"name": name})).await?;
+                (self.notify)(Update::ExtStatus(format!(
+                    "Revoked the credential of {name}."
+                )));
+                self.load_ext().await?;
+            }
+            Action::ConfigureMcp { name, form } => {
+                let cleared = form
+                    .values()
+                    .all(|value| value.as_str().is_some_and(|text| text.is_empty()));
+                let _: PlugReply = self
+                    .rpc
+                    .call("plug.configure", json!({"name": name, "form": form}))
+                    .await?;
+                (self.notify)(Update::McpFieldSaved);
+                (self.notify)(Update::ExtStatus(if cleared {
+                    "Cleared the credential.".into()
+                } else {
+                    "Saved.".into()
+                }));
                 self.load_ext().await?;
             }
             Action::LoadPackages => self.load_packages().await?,

@@ -15,11 +15,11 @@ use crate::protocol::{
     CtxParts, DagDoneFile, DagRunRow, DagRunSnapshot, DagStartedNode, Decision, Deliverable,
     EverosRoles, ExtAgentRow, ExtSkill, ExtTool, FsDirsReply, FsEntry, ImportCurrent, ImportPhase,
     ImportScan, ImportStatus, KnowledgeBase, KnowledgeDocument, KnowledgeHit, KnowledgeStatus,
-    McpServer, MemoryItem, MemoryStats, ModelOptions, ProjectSkillsReply, ProviderModels,
-    SearchHit, Session, SessionModeOption, SessionOrigin, SettingsUsage, SkillDetail,
-    StoredMessage, SubagentCall, SubagentContext, TaskBoards, TaskNode, TaskRow, TrajectoryDetail,
-    TrajectoryEntry, TrajectoryExportStatus, TrajectoryState, TrajectoryTurn, TurnEvent,
-    WireToolCall,
+    McpServer, MemoryItem, MemoryStats, ModelOptions, PlughubDetailReply, ProjectSkillsReply,
+    ProviderModels, SearchHit, Session, SessionModeOption, SessionOrigin, SettingsUsage,
+    SkillDetail, StoredMessage, SubagentCall, SubagentContext, TaskBoards, TaskNode, TaskRow,
+    TrajectoryDetail, TrajectoryEntry, TrajectoryExportStatus, TrajectoryState, TrajectoryTurn,
+    TurnEvent, WireToolCall,
 };
 
 #[derive(Clone, Copy)]
@@ -1389,6 +1389,16 @@ pub enum Action {
     SignInMcp {
         name: String,
     },
+    LoadMcpDetail {
+        name: String,
+    },
+    RevokeMcpAuth {
+        name: String,
+    },
+    ConfigureMcp {
+        name: String,
+        form: Map<String, Value>,
+    },
     LoadPackages,
     SetPackageMcp {
         name: String,
@@ -1823,6 +1833,9 @@ pub enum Update {
         name: String,
         url: Option<String>,
     },
+    McpDetail(Box<PlughubDetailReply>),
+    McpDetailUnavailable,
+    McpFieldSaved,
     Packages {
         packages: Vec<AgentPluginRow>,
         problems: Vec<AgentPluginPathProblem>,
@@ -2092,6 +2105,120 @@ pub(crate) fn skill_file_allowed(file: &str) -> bool {
         && trimmed
             .split(['/', '\\'])
             .all(|part| !part.is_empty() && !part.starts_with('.'))
+}
+
+/// One credential field a catalogue's MCP contribution asks for.
+#[derive(Clone, Default)]
+pub struct McpAuthField {
+    pub key: String,
+    pub label: String,
+    pub help_url: Option<String>,
+}
+
+/// What the plugin market's detail says about a server's MCP contribution:
+/// its address, the credential fields it wants, and the tools it offers.
+#[derive(Clone, Default)]
+pub struct McpDetailInfo {
+    pub known: bool,
+    pub fields: Vec<McpAuthField>,
+    pub address: Option<String>,
+    pub tools: Vec<String>,
+}
+
+fn mcp_label(value: Option<&Value>, zh: bool, fallback: &str) -> String {
+    match value {
+        Some(Value::String(text)) if !text.is_empty() => text.clone(),
+        Some(Value::Object(labels)) => {
+            let key = if zh { "zh" } else { "en" };
+            labels
+                .get(key)
+                .and_then(Value::as_str)
+                .filter(|text| !text.is_empty())
+                .or_else(|| {
+                    labels
+                        .get("en")
+                        .and_then(Value::as_str)
+                        .filter(|text| !text.is_empty())
+                })
+                .unwrap_or(fallback)
+                .to_owned()
+        }
+        _ => fallback.to_owned(),
+    }
+}
+
+/// Read the MCP contribution out of a catalogue entry: the connection
+/// address, the credential fields with their labels in the reader's
+/// language, and the tools preview.
+pub(crate) fn parse_mcp_detail(reply: &PlughubDetailReply, zh: bool) -> McpDetailInfo {
+    let mcp = reply
+        .item
+        .get("contributes")
+        .and_then(Value::as_array)
+        .and_then(|list| {
+            list.iter()
+                .find(|entry| entry.get("kind").and_then(Value::as_str) == Some("mcp"))
+        });
+    let connection = mcp.and_then(|entry| entry.get("connection"));
+    let address = connection.and_then(|connection| {
+        if let Some(url) = connection
+            .get("url")
+            .and_then(Value::as_str)
+            .filter(|url| !url.is_empty())
+        {
+            return Some(url.to_owned());
+        }
+        let command = connection
+            .get("command")
+            .and_then(Value::as_str)
+            .filter(|command| !command.is_empty())?;
+        let mut parts = vec![command.to_owned()];
+        if let Some(args) = connection.get("args").and_then(Value::as_array) {
+            parts.extend(args.iter().filter_map(Value::as_str).map(str::to_owned));
+        }
+        Some(parts.join(" "))
+    });
+    let fields = mcp
+        .and_then(|entry| entry.pointer("/auth/fields"))
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|field| {
+                    let key = field.get("key").and_then(Value::as_str)?.trim().to_owned();
+                    if key.is_empty() {
+                        return None;
+                    }
+                    let label = mcp_label(field.get("label"), zh, &key);
+                    let help_url = field
+                        .get("help_url")
+                        .and_then(Value::as_str)
+                        .filter(|url| !url.is_empty())
+                        .map(str::to_owned);
+                    Some(McpAuthField {
+                        key,
+                        label,
+                        help_url,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let tools = mcp
+        .and_then(|entry| entry.get("tools_preview"))
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    McpDetailInfo {
+        known: true,
+        fields,
+        address,
+        tools,
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -2659,6 +2786,11 @@ pub struct State {
     pub ext_busy: bool,
     pub ext_status: Option<String>,
     pub ext_auth_urls: BTreeMap<String, String>,
+    pub mcp_detail_open: bool,
+    pub mcp_detail_name: String,
+    pub mcp_detail: Option<McpDetailInfo>,
+    pub mcp_detail_busy: bool,
+    pub mcp_field_inputs: Vec<TextEdit>,
     pub ext_packages: Vec<AgentPluginRow>,
     pub ext_package_problems: Vec<AgentPluginPathProblem>,
     pub ext_packages_busy: bool,
@@ -3011,6 +3143,11 @@ impl Default for State {
             ext_busy: false,
             ext_status: None,
             ext_auth_urls: BTreeMap::new(),
+            mcp_detail_open: false,
+            mcp_detail_name: String::new(),
+            mcp_detail: None,
+            mcp_detail_busy: false,
+            mcp_field_inputs: Vec::new(),
             ext_packages: Vec::new(),
             ext_package_problems: Vec::new(),
             ext_packages_busy: false,
@@ -5048,6 +5185,11 @@ impl State {
         self.project_browser_open = false;
         self.project_browser_busy = false;
         self.project_browser_error = None;
+        self.mcp_detail_open = false;
+        self.mcp_detail_busy = false;
+        self.mcp_detail_name.clear();
+        self.mcp_detail = None;
+        self.mcp_field_inputs.clear();
         self.ext_auth_urls.clear();
     }
 
@@ -5451,6 +5593,94 @@ impl State {
         self.ext_busy = self.dispatch(Action::SignInMcp {
             name: name.to_owned(),
         });
+    }
+
+    /// Open a server's detail: its live state, credential controls and what
+    /// the catalogue knows about it.
+    pub fn open_mcp_detail(&mut self, name: &str) {
+        if self.mcp_detail_busy {
+            return;
+        }
+        self.mcp_detail_open = true;
+        self.mcp_detail_name = name.to_owned();
+        self.mcp_detail = None;
+        self.mcp_field_inputs.clear();
+        self.mcp_detail_busy = true;
+        if !self.dispatch(Action::LoadMcpDetail {
+            name: name.to_owned(),
+        }) {
+            self.mcp_detail_busy = false;
+        }
+    }
+
+    pub fn close_mcp_detail(&mut self) {
+        self.mcp_detail_open = false;
+        self.mcp_detail_busy = false;
+        self.mcp_detail_name.clear();
+        self.mcp_detail = None;
+        self.mcp_field_inputs.clear();
+    }
+
+    /// Save or clear one credential field of an MCP server.
+    pub fn submit_mcp_field(&mut self, name: &str, index: usize, clear: bool) {
+        if self.ext_busy {
+            return;
+        }
+        let Some(field) = self
+            .mcp_detail
+            .as_ref()
+            .and_then(|detail| detail.fields.get(index))
+            .cloned()
+        else {
+            return;
+        };
+        let value = if clear {
+            String::new()
+        } else {
+            self.mcp_field_inputs
+                .get(index)
+                .map(|input| input.text.trim().to_owned())
+                .unwrap_or_default()
+        };
+        if !clear && value.is_empty() {
+            self.ext_status = Some("Enter the key first.".into());
+            return;
+        }
+        let mut form = Map::new();
+        form.insert(field.key.clone(), Value::String(value));
+        self.ext_status = Some(if clear {
+            format!("Clearing {}...", field.label)
+        } else {
+            format!("Saving {}...", field.label)
+        });
+        self.ext_busy = self.dispatch(Action::ConfigureMcp {
+            name: name.to_owned(),
+            form,
+        });
+    }
+
+    /// Drop the stored credential of an OAuth server.
+    pub fn revoke_mcp_auth(&mut self, name: &str) {
+        if self.ext_busy {
+            return;
+        }
+        self.ext_auth_urls.remove(name);
+        self.ext_status = Some(format!("Revoking the credential of {name}..."));
+        self.ext_busy = self.dispatch(Action::RevokeMcpAuth {
+            name: name.to_owned(),
+        });
+    }
+
+    /// Open a link the gateway cannot open for us, reporting a failure in
+    /// the page's status line.
+    pub fn open_link(&mut self, url: &str, tx: &mut Tx) {
+        if let Err(error) = tx.open_url_then(url, |s: &mut State, result, _| {
+            if let Err(error) = result {
+                s.ext_status = Some(format!("Could not open the link: {error}"));
+            }
+        }) {
+            self.ext_status = Some(format!("Could not open the link: {error}"));
+        }
     }
 
     pub fn open_workspace(&mut self) {
@@ -8049,6 +8279,7 @@ impl State {
                 self.ext_packages_busy = false;
                 self.skill_detail_busy = false;
                 self.skill_uninstall_busy = false;
+                self.mcp_detail_busy = false;
                 self.workspace_busy = false;
                 self.boards_busy = false;
                 self.dag_busy = false;
@@ -8671,6 +8902,23 @@ impl State {
                         self.ext_status = Some(format!("{name} returned no sign-in link."));
                     }
                 }
+            }
+            Update::McpDetail(reply) => {
+                let info = parse_mcp_detail(&reply, self.language == "zh");
+                self.mcp_field_inputs = (0..info.fields.len()).map(|_| TextEdit::new("")).collect();
+                self.mcp_detail = Some(info);
+                self.mcp_detail_busy = false;
+            }
+            Update::McpDetailUnavailable => {
+                self.mcp_field_inputs.clear();
+                self.mcp_detail = Some(McpDetailInfo::default());
+                self.mcp_detail_busy = false;
+            }
+            Update::McpFieldSaved => {
+                for input in &mut self.mcp_field_inputs {
+                    *input = TextEdit::new("");
+                }
+                self.ext_busy = false;
             }
             Update::Workspace {
                 root,
@@ -9982,6 +10230,18 @@ impl State {
                 blocked: false,
             },
         ];
+        self.ext_mcp = vec![McpServer {
+            name: "docs".into(),
+            transport: "sse".into(),
+            state: "error".into(),
+            connected: false,
+            tool_count: 3,
+            error: Some("connection refused".into()),
+            enabled: true,
+            auth_url: None,
+            auth: Some("oauth".into()),
+            credentialed: Some(true),
+        }];
     }
 }
 
@@ -12658,6 +12918,152 @@ mod skills_state_tests {
         state.back_project_menu();
         assert!(!state.project_browser_open);
         assert!(state.project_browser_error.is_none());
+    }
+}
+#[cfg(test)]
+mod mcp_detail_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn reply_with_fields() -> PlughubDetailReply {
+        PlughubDetailReply {
+            item: json!({
+                "contributes": [
+                    {"kind": "skill"},
+                    {"kind": "mcp",
+                     "connection": {"url": "https://mcp.example/sse"},
+                     "auth": {"fields": [
+                         {"key": "api_key", "label": {"en": "API Key", "zh": "API 密钥"}, "help_url": "https://mcp.example/keys"},
+                         {"key": "org", "label": "Organization"}
+                     ]},
+                     "tools_preview": ["search", "fetch"]}
+                ]
+            }),
+            installed: false,
+        }
+    }
+
+    #[test]
+    fn the_market_detail_yields_fields_address_and_tools() {
+        let detail = parse_mcp_detail(&reply_with_fields(), false);
+        assert!(detail.known);
+        assert_eq!(detail.address.as_deref(), Some("https://mcp.example/sse"));
+        assert_eq!(detail.tools, vec!["search", "fetch"]);
+        assert_eq!(detail.fields.len(), 2);
+        assert_eq!(detail.fields[0].key, "api_key");
+        assert_eq!(detail.fields[0].label, "API Key");
+        assert_eq!(
+            detail.fields[0].help_url.as_deref(),
+            Some("https://mcp.example/keys")
+        );
+        assert_eq!(detail.fields[1].label, "Organization");
+        let zh = parse_mcp_detail(&reply_with_fields(), true);
+        assert_eq!(zh.fields[0].label, "API 密钥");
+    }
+
+    #[test]
+    fn a_command_connection_reads_as_one_line() {
+        let reply = PlughubDetailReply {
+            item: json!({"contributes": [{"kind": "mcp", "connection": {"command": "npx", "args": ["-y", "docs-mcp"]}}]}),
+            installed: false,
+        };
+        let detail = parse_mcp_detail(&reply, false);
+        assert_eq!(detail.address.as_deref(), Some("npx -y docs-mcp"));
+        assert!(detail.fields.is_empty());
+    }
+
+    #[test]
+    fn opening_a_server_loads_its_detail() {
+        let mut state = State::default();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.open_mcp_detail("docs");
+        let action = actions.try_recv().expect("the detail is asked for");
+        let Action::LoadMcpDetail { name } = action else {
+            panic!("the action loads MCP detail");
+        };
+        assert_eq!(name, "docs");
+        assert!(state.mcp_detail_open);
+        assert!(state.mcp_detail_busy);
+        state.apply(
+            Update::McpDetail(Box::new(reply_with_fields())),
+            &mut Tx::default(),
+        );
+        let detail = state.mcp_detail.as_ref().expect("the detail is stored");
+        assert_eq!(detail.fields.len(), 2);
+        assert_eq!(state.mcp_field_inputs.len(), 2);
+        assert!(!state.mcp_detail_busy);
+    }
+
+    #[test]
+    fn saving_a_field_sends_the_typed_value_and_clearing_sends_empty() {
+        let mut state = State::default();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.mcp_detail = Some(McpDetailInfo {
+            known: true,
+            fields: vec![McpAuthField {
+                key: "api_key".into(),
+                label: "API Key".into(),
+                help_url: None,
+            }],
+            address: None,
+            tools: Vec::new(),
+        });
+        state.mcp_field_inputs = vec![TextEdit::new("  secret  ")];
+        state.submit_mcp_field("docs", 0, false);
+        let action = actions.try_recv().expect("the configure is dispatched");
+        let Action::ConfigureMcp { name, form } = action else {
+            panic!("the action configures a server");
+        };
+        assert_eq!(name, "docs");
+        assert_eq!(form.get("api_key").and_then(Value::as_str), Some("secret"));
+        assert!(state.ext_busy);
+        state.ext_busy = false;
+        state.submit_mcp_field("docs", 0, true);
+        let action = actions.try_recv().expect("the clear is dispatched");
+        let Action::ConfigureMcp { form, .. } = action else {
+            panic!("the action configures a server");
+        };
+        assert_eq!(form.get("api_key").and_then(Value::as_str), Some(""));
+    }
+
+    #[test]
+    fn an_empty_field_is_not_saved() {
+        let mut state = State::default();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.mcp_detail = Some(McpDetailInfo {
+            known: true,
+            fields: vec![McpAuthField {
+                key: "api_key".into(),
+                label: "API Key".into(),
+                help_url: None,
+            }],
+            address: None,
+            tools: Vec::new(),
+        });
+        state.mcp_field_inputs = vec![TextEdit::new("   ")];
+        state.submit_mcp_field("docs", 0, false);
+        assert!(actions.try_recv().is_err());
+        assert!(state.ext_status.is_some());
+    }
+
+    #[test]
+    fn revoking_drops_the_stored_link_first() {
+        let mut state = State::default();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state
+            .ext_auth_urls
+            .insert("docs".into(), "https://example.test/auth".into());
+        state.revoke_mcp_auth("docs");
+        assert!(!state.ext_auth_urls.contains_key("docs"));
+        let action = actions.try_recv().expect("the revoke is dispatched");
+        let Action::RevokeMcpAuth { name } = action else {
+            panic!("the action revokes MCP auth");
+        };
+        assert_eq!(name, "docs");
     }
 }
 #[cfg(test)]
