@@ -2061,6 +2061,33 @@ pub enum SkillFilter {
     Project,
 }
 
+/// Whether a name the page asks to remove is a plain skill name: no path
+/// separators, no parent hop, no leading dot, and no drive or stream colon.
+pub(crate) fn skill_name_allowed(name: &str) -> bool {
+    let trimmed = name.trim();
+    !trimmed.is_empty()
+        && trimmed.len() <= 120
+        && !trimmed.starts_with('.')
+        && !trimmed.contains("..")
+        && trimmed
+            .chars()
+            .all(|ch| ch.is_alphanumeric() || matches!(ch, '-' | '_' | '.' | '@'))
+}
+
+/// Whether a file the inspector names stays inside the skill's own folder:
+/// relative segments only, never absolute and never a parent hop or a hidden
+/// file.
+pub(crate) fn skill_file_allowed(file: &str) -> bool {
+    let trimmed = file.trim();
+    !trimmed.is_empty()
+        && !trimmed.starts_with('/')
+        && !trimmed.starts_with('\\')
+        && !trimmed.contains(':')
+        && trimmed
+            .split(['/', '\\'])
+            .all(|part| !part.is_empty() && !part.starts_with('.'))
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum SettingsTab {
     General,
@@ -5134,6 +5161,11 @@ impl State {
         if name.is_empty() {
             return;
         }
+        if !skill_name_allowed(&name) {
+            self.skill_uninstall_busy = false;
+            self.error = Some("That skill name cannot be removed.".into());
+            return;
+        }
         self.skill_uninstall_busy = true;
         if !self.dispatch(Action::UninstallSkill { name }) {
             self.skill_uninstall_busy = false;
@@ -5150,6 +5182,10 @@ impl State {
             .unwrap_or(self.skill_detail_name.as_str())
             .to_owned();
         if name.is_empty() {
+            return;
+        }
+        if !skill_file_allowed(file) {
+            self.error = Some("That file is not inside the skill's folder.".into());
             return;
         }
         let _ = self.dispatch(Action::OpenSkillFile {
@@ -12384,6 +12420,62 @@ mod skills_state_tests {
         assert_eq!(name, "pdf-review");
         assert_eq!(file, "notes.md");
         assert_eq!(project_dir.as_deref(), Some("/tmp/project"));
+    }
+
+    #[test]
+    fn a_skill_file_must_stay_inside_its_folder() {
+        assert!(skill_file_allowed("SKILL.md"));
+        assert!(skill_file_allowed("references/guide.md"));
+        assert!(!skill_file_allowed("../secret.md"));
+        assert!(!skill_file_allowed("references/../../secret.md"));
+        assert!(!skill_file_allowed("/etc/passwd"));
+        assert!(!skill_file_allowed("\\etc\\passwd"));
+        assert!(!skill_file_allowed("C:\\secret.md"));
+        assert!(!skill_file_allowed(".install-meta.json"));
+        assert!(!skill_file_allowed(""));
+        assert!(!skill_file_allowed("a//b"));
+    }
+
+    #[test]
+    fn a_skill_name_must_be_a_plain_name() {
+        assert!(skill_name_allowed("pdf-review"));
+        assert!(skill_name_allowed("notes_v2.1"));
+        assert!(skill_name_allowed("bundle@1.0"));
+        assert!(skill_name_allowed("pdf-review"));
+        assert!(!skill_name_allowed("../evil"));
+        assert!(!skill_name_allowed("a/b"));
+        assert!(!skill_name_allowed("a\\b"));
+        assert!(!skill_name_allowed(".hidden"));
+        assert!(!skill_name_allowed("a..b"));
+        assert!(!skill_name_allowed(""));
+    }
+
+    #[test]
+    fn a_traversal_file_is_never_dispatched() {
+        let mut state = State::default();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.skill_detail_name = "pdf-review".into();
+        state.open_skill_file("../secret.md");
+        assert!(actions.try_recv().is_err(), "the traversal is refused");
+        assert!(state.error.is_some());
+    }
+
+    #[test]
+    fn a_traversal_skill_name_is_never_uninstalled() {
+        let mut state = State::default();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.skill_detail = Some(SkillDetail {
+            info: crate::protocol::SkillDetailInfo {
+                name: "../evil".into(),
+                ..Default::default()
+            },
+        });
+        state.confirm_uninstall_skill();
+        assert!(actions.try_recv().is_err(), "the traversal is refused");
+        assert!(!state.skill_uninstall_busy);
+        assert!(state.error.is_some());
     }
 }
 #[cfg(test)]
