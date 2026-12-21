@@ -1411,6 +1411,14 @@ pub enum Action {
         name: String,
         project_dir: Option<String>,
     },
+    OpenSkillFile {
+        name: String,
+        file: String,
+        project_dir: Option<String>,
+    },
+    UninstallSkill {
+        name: String,
+    },
     LoadWorkspace {
         path: String,
     },
@@ -1793,6 +1801,7 @@ pub enum Update {
     RoleSaved(String),
     UpgradeInfo(String),
     SkillDetail(SkillDetail),
+    SkillUninstalled(String),
     Ext {
         tools: Vec<ExtTool>,
         mcp: Vec<McpServer>,
@@ -2590,8 +2599,12 @@ pub struct State {
     pub about_busy: bool,
     pub skills_open: bool,
     pub skill_detail: Option<SkillDetail>,
+    pub skill_detail_name: String,
+    pub skill_detail_project: Option<String>,
     pub skill_detail_open: bool,
     pub skill_detail_busy: bool,
+    pub skill_uninstall_confirm: bool,
+    pub skill_uninstall_busy: bool,
     pub skills_tab: SkillsTab,
     pub skill_search: TextEdit,
     pub skill_filter: SkillFilter,
@@ -2933,8 +2946,12 @@ impl Default for State {
             about_busy: false,
             skills_open: false,
             skill_detail: None,
+            skill_detail_name: String::new(),
+            skill_detail_project: None,
             skill_detail_open: false,
             skill_detail_busy: false,
+            skill_uninstall_confirm: false,
+            skill_uninstall_busy: false,
             skills_tab: SkillsTab::Skills,
             skill_search: TextEdit::new(""),
             skill_filter: SkillFilter::All,
@@ -5072,6 +5089,10 @@ impl State {
             return;
         }
         self.skill_detail_open = true;
+        self.skill_detail_name = name.to_owned();
+        self.skill_detail_project = project_dir.map(str::to_owned);
+        self.skill_uninstall_confirm = false;
+        self.skill_uninstall_busy = false;
         self.skill_detail_busy = true;
         self.skill_detail = None;
         self.skill_detail_busy = self.dispatch(Action::InspectSkill {
@@ -5083,6 +5104,59 @@ impl State {
     pub fn close_skill_detail(&mut self) {
         self.skill_detail_open = false;
         self.skill_detail_busy = false;
+        self.skill_detail_name.clear();
+        self.skill_detail_project = None;
+        self.skill_uninstall_confirm = false;
+        self.skill_uninstall_busy = false;
+    }
+
+    /// Ask before removing a hub-installed skill: the removal deletes the
+    /// skill's whole directory, so it takes a second press.
+    pub fn ask_uninstall_skill(&mut self) {
+        self.skill_uninstall_confirm = true;
+    }
+
+    pub fn cancel_uninstall_skill(&mut self) {
+        self.skill_uninstall_confirm = false;
+    }
+
+    pub fn confirm_uninstall_skill(&mut self) {
+        if self.skill_uninstall_busy {
+            return;
+        }
+        let name = self
+            .skill_detail
+            .as_ref()
+            .map(|detail| detail.info.name.as_str())
+            .filter(|name| !name.is_empty())
+            .unwrap_or(self.skill_detail_name.as_str())
+            .to_owned();
+        if name.is_empty() {
+            return;
+        }
+        self.skill_uninstall_busy = true;
+        if !self.dispatch(Action::UninstallSkill { name }) {
+            self.skill_uninstall_busy = false;
+        }
+    }
+
+    /// Open one file of the skill whose detail is showing.
+    pub fn open_skill_file(&mut self, file: &str) {
+        let name = self
+            .skill_detail
+            .as_ref()
+            .map(|detail| detail.info.name.as_str())
+            .filter(|name| !name.is_empty())
+            .unwrap_or(self.skill_detail_name.as_str())
+            .to_owned();
+        if name.is_empty() {
+            return;
+        }
+        let _ = self.dispatch(Action::OpenSkillFile {
+            name,
+            file: file.to_owned(),
+            project_dir: self.skill_detail_project.clone(),
+        });
     }
 
     /// Switch a skill off, or back on.
@@ -7855,6 +7929,7 @@ impl State {
                 self.project_busy = false;
                 self.ext_packages_busy = false;
                 self.skill_detail_busy = false;
+                self.skill_uninstall_busy = false;
                 self.workspace_busy = false;
                 self.boards_busy = false;
                 self.dag_busy = false;
@@ -8440,6 +8515,16 @@ impl State {
             Update::SkillDetail(detail) => {
                 self.skill_detail = Some(detail);
                 self.skill_detail_busy = false;
+            }
+            Update::SkillUninstalled(name) => {
+                self.skill_detail = None;
+                self.skill_detail_open = false;
+                self.skill_detail_name.clear();
+                self.skill_detail_project = None;
+                self.skill_uninstall_confirm = false;
+                self.skill_uninstall_busy = false;
+                self.ext_status = Some(format!("Uninstalled {name}."));
+                self.ext_busy = false;
             }
             Update::Packages { packages, problems } => {
                 self.ext_packages = packages;
@@ -12252,6 +12337,52 @@ mod skills_state_tests {
         };
         assert_eq!(name, "pdf-review");
         assert!(blocked);
+        assert_eq!(project_dir.as_deref(), Some("/tmp/project"));
+    }
+
+    #[test]
+    fn uninstalling_a_skill_asks_first_and_dispatches_it() {
+        let mut state = State::default();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.skill_detail = Some(SkillDetail {
+            info: crate::protocol::SkillDetailInfo {
+                name: "pdf-review".into(),
+                ..Default::default()
+            },
+        });
+        state.ask_uninstall_skill();
+        assert!(state.skill_uninstall_confirm);
+        state.cancel_uninstall_skill();
+        assert!(!state.skill_uninstall_confirm);
+        state.confirm_uninstall_skill();
+        let action = actions.try_recv().expect("the removal is dispatched");
+        let Action::UninstallSkill { name } = action else {
+            panic!("the action uninstalls a skill");
+        };
+        assert_eq!(name, "pdf-review");
+        assert!(state.skill_uninstall_busy);
+    }
+
+    #[test]
+    fn opening_a_skill_file_carries_its_folder() {
+        let mut state = State::default();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.skill_detail_name = "pdf-review".into();
+        state.skill_detail_project = Some("/tmp/project".into());
+        state.open_skill_file("notes.md");
+        let action = actions.try_recv().expect("the open is dispatched");
+        let Action::OpenSkillFile {
+            name,
+            file,
+            project_dir,
+        } = action
+        else {
+            panic!("the action opens a skill file");
+        };
+        assert_eq!(name, "pdf-review");
+        assert_eq!(file, "notes.md");
         assert_eq!(project_dir.as_deref(), Some("/tmp/project"));
     }
 }

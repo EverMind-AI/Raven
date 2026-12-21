@@ -134,7 +134,18 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 23] = [
         ],
         &[],
     ),
-    ("4.47", &["skill-detail-page", "skill-detail-close"], &[]),
+    (
+        "4.47",
+        &[
+            "skill-detail-page",
+            "skill-detail-close",
+            "skill-detail-name",
+            "skill-detail-tags",
+            "skill-detail-switch",
+            "skill-detail-done",
+        ],
+        &[],
+    ),
     ("4.67", &["skills-page", "skills-close"], &[]),
     (
         "4.87",

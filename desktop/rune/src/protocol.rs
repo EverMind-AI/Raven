@@ -1572,6 +1572,35 @@ pub struct SkillDetailInfo {
     pub always: bool,
     #[serde(default)]
     pub hub: bool,
+    #[serde(default)]
+    pub hub_id: String,
+    #[serde(default)]
+    pub files: Vec<String>,
+    #[serde(default)]
+    pub install: Option<SkillInstall>,
+}
+
+/// The stamp the hub leaves beside an installed skill, on the inspector's
+/// answer: when it came, which version and how it was installed.
+#[derive(Clone, Deserialize, Default)]
+pub struct SkillInstall {
+    #[serde(default)]
+    pub installed_at: Option<String>,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub trigger: String,
+    #[serde(default)]
+    pub score_safety: Option<f64>,
+}
+
+/// The answer to removing a hub-installed skill.
+#[derive(Deserialize, Default)]
+pub struct SkillhubRemoveReply {
+    #[serde(default)]
+    pub removed: bool,
+    #[serde(default)]
+    pub name: String,
 }
 
 /// The extension surface: the tools the loop offers and the MCP servers it
