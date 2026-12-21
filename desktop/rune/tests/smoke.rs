@@ -399,3 +399,52 @@ fn the_project_folder_browser_opens_from_the_skills_page() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn an_mcp_server_opens_its_detail_page() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-mcp-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the mcp directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("mcp.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "skills"}, {"t": 0.35, "type": "tap", "key": "skills-tab-mcp"}, {"t": 0.60, "type": "tap", "key": "mcp-open-docs"}]}"#,
+    )
+    .expect("write the mcp script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.95".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted mcp run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the mcp tree");
+    let tree: serde_json::Value = serde_json::from_str(&raw).expect("the mcp tree is valid JSON");
+    let keys = tree_keys(&tree);
+    for key in [
+        "mcp-detail-page",
+        "mcp-detail-name",
+        "mcp-detail-tags",
+        "mcp-detail-status",
+        "mcp-detail-switch",
+        "mcp-detail-close",
+        "mcp-detail-error",
+        "mcp-detail-retry",
+        "mcp-detail-auth-row",
+        "mcp-detail-reauth",
+        "mcp-detail-revoke",
+        "mcp-detail-done",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the mcp detail tree has no {key}: {keys:?}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

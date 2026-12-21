@@ -1771,7 +1771,17 @@ pub struct PlugReply {
     pub mcp: Option<McpServer>,
 }
 
+/// One catalogue entry as the plugin market returns it: the raw catalogue
+/// object, read for the MCP contribution's connection and credential fields.
 #[derive(Deserialize)]
+pub struct PlughubDetailReply {
+    #[serde(default)]
+    pub item: Value,
+    #[serde(default)]
+    pub installed: bool,
+}
+
+#[derive(Clone, Deserialize)]
 pub struct McpServer {
     pub name: String,
     #[serde(default)]
