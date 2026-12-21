@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -1228,6 +1229,7 @@ def test_managed_windows_path_membership_accepts_equivalent_absolute_spellings(s
     assert _search_contains(Path(r"C:\raven\tools\npm"), search, windows=True) is expected
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX host PATH uses case-sensitive colon-separated entries")
 def test_managed_posix_path_membership_keeps_case_sensitive_selection():
     from pathlib import Path
 

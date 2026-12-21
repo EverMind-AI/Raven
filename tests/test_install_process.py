@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -25,14 +26,15 @@ def test_worker_and_service_compare_the_same_windows_executable_spellings(found,
 
     assert install_process._same_executable(found, expected, windows=True) is same
     assert _same_path(found, expected, windows=True) is same
+    assert not _same_path(None, expected, windows=True)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX host path equality is case-sensitive")
 def test_worker_and_service_keep_posix_case_and_entry_ownership():
     from raven.agent.subagent.installer import _same_path
 
     assert not install_process._same_executable("/private/Agent", "/private/agent", windows=False)
     assert not _same_path("/private/Agent", "/private/agent", windows=False)
-    assert not _same_path(None, "/private/agent", windows=True)
 
 
 def test_native_validation_and_executable_share_the_same_normalized_home(tmp_path, monkeypatch):
