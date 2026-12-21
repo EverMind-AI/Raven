@@ -77,6 +77,71 @@ def test_acceptance_environment_does_not_forward_credentials_or_user_configurati
     assert Path(env["SSL_CERT_FILE"]).is_file()
 
 
+@pytest.mark.parametrize("preset", sorted(INSTALL_RECIPES))
+def test_configured_acceptance_profile_is_a_disabled_canonical_row(tmp_path, monkeypatch, preset):
+    import json
+    import os
+
+    from tests.integration.install_environment import configured_launch
+
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    cfg = configured_launch(preset, {"RAVEN_HOME": str(tmp_path), "PATH": str(tmp_path / "runtime")})
+    original = third_party_subagent_preset(preset)
+    assert matches_launch(cfg)
+    assert cfg.enabled is False and cfg.command == original["command"]
+    assert {key: value for key, value in cfg.env.items() if key != "PATH"} == original.get("env", {})
+    assert cfg.env["PATH"].split(os.pathsep)[0] == str(tmp_path / "runtime")
+    assert len(cfg.env["PATH"].split(os.pathsep)) == 3
+    stored = json.loads((tmp_path / "config.json").read_text())["subagents"]["agents"][0]
+    assert stored["enabled"] is False and stored["env"] == cfg.env
+
+
+@pytest.mark.parametrize("change", [None, "different_runtime", "missing_role", "bad_version", "missing_base"])
+def test_acceptance_profile_records_effective_runtime_without_ignoring_drift(change):
+    import copy
+
+    from tests.integration.install_environment import consistent_launch_profile
+
+    initial = {role: {"path": f"/private/{role}", "version": [26, 13, 1]} for role in ("node", "npm", "npx")}
+    profile = {
+        "name": "configured_canonical_path",
+        "initial": initial,
+        "base_after_refresh": {"node": {"path": "/registry/node", "version": [22, 24, 0]}},
+        "effective_after_refresh": copy.deepcopy(initial),
+    }
+    if change == "different_runtime":
+        profile["effective_after_refresh"]["node"]["path"] = "/other/node"
+    elif change == "missing_role":
+        del profile["initial"]["npx"]
+    elif change == "bad_version":
+        profile["initial"]["npm"]["version"] = "11.20.0"
+    elif change == "missing_base":
+        del profile["base_after_refresh"]
+    evidence = {"launch_profile": profile, "runtime": initial, "native_host": {"node": {"version": "v26.13.1"}}}
+    assert consistent_launch_profile(evidence) is (change is None)
+
+
+def test_acceptance_runtime_diagnostics_keep_role_failures_without_exposing_environment(monkeypatch):
+    from raven.agent.subagent import installer
+    from tests.integration import install_environment
+
+    monkeypatch.setattr(
+        install_environment.shutil, "which", lambda role, **kwargs: None if role == "npx" else f"/fixture/{role}"
+    )
+
+    def version(path, env):
+        if path.endswith("npm"):
+            raise TimeoutError("fixture runtime timeout")
+        return (26, 13, 1)
+
+    monkeypatch.setattr(installer, "_program_version", version)
+    result = install_environment.selected_programs({"PATH": "/fixture", "OPENAI_API_KEY": "fixture-private"})
+    assert result["node"] == {"path": "/fixture/node", "version": [26, 13, 1]}
+    assert result["npm"]["error"] == "TimeoutError: fixture runtime timeout"
+    assert result["npx"]["path"] is None and "error" in result["npx"]
+    assert "fixture-private" not in str(result)
+
+
 @pytest.mark.parametrize("condition", ["native", "node_arch", "node_version"])
 def test_acceptance_host_requires_the_selected_native_architecture_and_runtime(monkeypatch, condition):
     import json
@@ -124,6 +189,8 @@ def test_acceptance_host_requires_the_selected_native_architecture_and_runtime(m
         "sdk_version",
         "nested_operation",
         "sdk_nested_initialize",
+        "runtime_profile",
+        "sdk_runtime_profile",
     ],
 )
 def test_matrix_summary_refuses_missing_stale_blocked_or_prompt_evidence(tmp_path, monkeypatch, change):
@@ -135,6 +202,15 @@ def test_matrix_summary_refuses_missing_stale_blocked_or_prompt_evidence(tmp_pat
     monkeypatch.setenv("RAVEN_ACCEPT_SOURCE_SHA", "current-head")
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     sources = source_snapshot()
+    programs = {role: {"path": f"/private/{role}", "version": [26, 13, 1]} for role in ("node", "npm", "npx")}
+    profile = {
+        "name": "configured_canonical_path",
+        "initial": programs,
+        "base_after_refresh": programs,
+        "effective_after_refresh": programs,
+        "effective_after_warm": programs,
+        "effective_after_initialize": programs,
+    }
     for runner in RUNNERS:
         system, arch = NATIVE_RUNNERS[runner]
         identity = {
@@ -158,6 +234,8 @@ def test_matrix_summary_refuses_missing_stale_blocked_or_prompt_evidence(tmp_pat
                 source_hash_mode="sha256_text_lf",
                 source_hashes=sources,
                 native_host=identity,
+                launch_profile=profile,
+                runtime=programs,
                 warm_reused=True,
                 targets_valid_after_warm=True,
                 warm_worker={"state": "succeeded", "returncode": 0, "detail": "installation target already complete"},
@@ -191,6 +269,8 @@ def test_matrix_summary_refuses_missing_stale_blocked_or_prompt_evidence(tmp_pat
                         "source_hash_mode": "sha256_text_lf",
                         "source_hashes": sources,
                         "native_host": identity,
+                        "launch_profile": profile,
+                        "runtime": programs,
                         "installation": {"prepared": True, "operation": {"state": "succeeded"}},
                         "initialize": {"protocolVersion": 1},
                         "configuration_unchanged": True,
@@ -221,6 +301,8 @@ def test_matrix_summary_refuses_missing_stale_blocked_or_prompt_evidence(tmp_pat
             data["native_host"]["python"] = "3.12.1"
         elif change == "sdk_nested_initialize":
             data["initialize"] = ["unexpected"]
+        elif change == "sdk_runtime_profile":
+            data.pop("launch_profile")
         else:
             data["resolved_manifests"]["2"]["version"] = "0.177.5-linux-x64"
         target.write_text(json.dumps(data))
@@ -234,6 +316,8 @@ def test_matrix_summary_refuses_missing_stale_blocked_or_prompt_evidence(tmp_pat
             data["warm_reused"] = False
         elif change == "nested_operation":
             data["installation"]["operation"] = ["unexpected"]
+        elif change == "runtime_profile":
+            data["launch_profile"]["effective_after_refresh"]["node"]["path"] = "/registry/node"
         else:
             data["head" if change == "stale" else "outcome"] = "old-head" if change == "stale" else "blocked"
         target.write_text(json.dumps(data))
@@ -1313,6 +1397,37 @@ async def test_new_path_priority_invalidates_preparation_without_running_version
     assert status["reason"] == "runtime_changed"
     assert original.read_bytes() == previous
     assert len(env.queries) == before
+
+
+@pytest.mark.parametrize("configured", [False, True])
+async def test_real_refresh_runtime_selection_requires_the_same_effective_profile(
+    recipes_env, tmp_path, monkeypatch, configured
+):
+    from raven.agent.subagent.backends import env as agent_env
+    from raven.agent.subagent.backends.env import managed_agent_bin
+
+    env = recipes_env
+    selected = env.shell["PATH"] + ":" + str(managed_agent_bin())
+    cfg = SimpleNamespace(**{**third_party_subagent_preset("claude_code"), "env": {"PATH": selected}})
+    other = tmp_path / "registry-runtime"
+    other.mkdir()
+    for role in ("node", "npm", "npx"):
+        program = other / role
+        program.write_text("#!/bin/sh\nexit 99\n")
+        program.chmod(0o755)
+
+    def refresh():
+        env.shell["PATH"] = str(other) + ":" + env.shell["PATH"]
+        return True
+
+    monkeypatch.setattr(agent_env, "refresh_login_shell_env", refresh)
+    await env.service.start("claude_code", configurations=(cfg,) if configured else ())
+    await env.service.attempts[env.service._key("claude_code")].task
+    status = env.service.status("claude_code", configuration=cfg if configured else None)
+    assert status["prepared"] is configured
+    assert status["operation"]["state"] == ("succeeded" if configured else "failed")
+    if not configured:
+        assert status["operation"]["error_code"] == "runtime_changed"
 
 
 @pytest.mark.parametrize("role", ["node", "npm", "npx"])

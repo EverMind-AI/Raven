@@ -7,20 +7,22 @@ import hashlib
 import json
 import os
 import platform
-import shutil
 from pathlib import Path
 
 import pytest
 
 from raven.acp_client.client import AcpClient
 from raven.acp_client.protocol import initialize_params
-from raven.agent.subagent.installer import InstallationService, _acceptance_key, _program_version
-from raven.agent.subagent.presets import third_party_subagent_preset
+from raven.agent.subagent.backends.env import login_shell_env
+from raven.agent.subagent.installer import InstallationService, _acceptance_key
 from raven.utils.install_process import target_complete
 from tests.integration.install_environment import (
     configuration_snapshot,
+    configured_launch,
+    consistent_launch_profile,
     isolated_environment,
     native_host_identity,
+    selected_programs,
     source_snapshot,
 )
 
@@ -33,6 +35,8 @@ pytestmark = [
 @pytest.mark.parametrize("preset", ["claude_code", "codex"])
 async def test_real_prepared_adapter_uses_the_original_launch_and_initialize(tmp_path, monkeypatch, preset):
     env, inherited = isolated_environment(tmp_path, monkeypatch)
+    cfg = configured_launch(preset, env)
+    effective = {**env, **cfg.env}
     service = InstallationService(accepted_targets=frozenset({_acceptance_key(preset)}))
     client = None
     evidence = {
@@ -46,22 +50,26 @@ async def test_real_prepared_adapter_uses_the_original_launch_and_initialize(tmp
         "source_hash_mode": "sha256_text_lf",
         "source_hashes": source_snapshot(),
         "configuration_before": configuration_snapshot(env),
-        "runtime": {
-            name: {"path": selected, "version": _program_version(selected, env)}
-            for name in ("node", "npm")
-            if (selected := shutil.which(name, path=env["PATH"]))
-        },
+        "launch_profile": {"name": "configured_canonical_path"},
     }
     try:
-        evidence["native_host"] = native_host_identity(env, inherited.get("RAVEN_ACCEPT_RUNNER"))
-        first = await service.start(preset)
-        second = await service.start(preset)
+        evidence["runtime"] = selected_programs(effective)
+        evidence["launch_profile"]["initial"] = evidence["runtime"]
+        evidence["native_host"] = native_host_identity(effective, inherited.get("RAVEN_ACCEPT_RUNNER"))
+        first = await service.start(preset, configurations=(cfg,))
+        second = await service.start(preset, configurations=(cfg,))
         assert first["started"] and not second["started"]
         assert first["installation"]["operation"]["id"] == second["installation"]["operation"]["id"]
         attempt = service.attempts[service._key(preset)]
         await asyncio.wait_for(asyncio.shield(attempt.task), timeout=630)
-        status = service.status(preset)
+        status = service.status(preset, configuration=cfg)
         evidence["installation"] = status
+        refreshed = login_shell_env()
+        evidence["launch_profile"].update(
+            base_after_refresh=selected_programs(refreshed),
+            effective_after_refresh=selected_programs({**refreshed, **cfg.env}),
+        )
+        assert consistent_launch_profile(evidence)
         assert status["prepared"] is True, status
         manifests = {}
 
@@ -86,10 +94,10 @@ async def test_real_prepared_adapter_uses_the_original_launch_and_initialize(tmp
             record(Path(target["manifest"]), target.get("components", []), Path(target["boundary"]))
         evidence["resolved_manifests"] = manifests
         evidence["targets"] = attempt.targets
-        command = third_party_subagent_preset(preset)["command"]
+        command = cfg.command
         workspace = tmp_path / "workspace"
         workspace.mkdir()
-        launch_env = dict(env)
+        launch_env = {**login_shell_env(), **cfg.env}
         evidence["registry_lookup_allowed"] = True
         client = await asyncio.wait_for(
             AcpClient.launch(name=preset, command=command, cwd=str(workspace), env=launch_env), timeout=60
@@ -98,17 +106,23 @@ async def test_real_prepared_adapter_uses_the_original_launch_and_initialize(tmp
         response = await client.request("initialize", initialize_params(), timeout=30)
         assert isinstance(response, dict) and response.get("protocolVersion"), response
         evidence["initialize"] = response
+        evidence["launch_profile"]["effective_after_initialize"] = selected_programs({**login_shell_env(), **cfg.env})
+        assert evidence["launch_profile"]["initial"] == evidence["launch_profile"]["effective_after_initialize"]
         assert all(
             hashlib.sha256(Path(path).read_bytes()).hexdigest() == data["sha256"] for path, data in manifests.items()
         )
         assert all(target_complete(target) for target in attempt.targets)
         assert all(Path(env[key]).read_bytes() == b"" for key in ("npm_config_userconfig", "npm_config_globalconfig"))
-        assert not (Path(env["RAVEN_HOME"]) / "config.json").exists()
         evidence["configuration_after"] = configuration_snapshot(env)
         assert evidence["configuration_before"] == evidence["configuration_after"]
         evidence["configuration_unchanged"] = True
         evidence["target_validation_after_initialize"] = True
         evidence["outcome"] = "prepared_and_original_launch_initialize_passed"
+    except Exception as exc:
+        from raven.security.redact import redact
+
+        evidence["reason"] = redact(f"{type(exc).__name__}: {exc}", truncated=True)
+        raise
     finally:
         try:
             try:

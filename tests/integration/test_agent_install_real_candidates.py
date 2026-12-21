@@ -8,7 +8,6 @@ import json
 import os
 import platform
 import re
-import shutil
 import sys
 import tempfile
 from dataclasses import asdict
@@ -18,18 +17,19 @@ from pathlib import Path
 import pytest
 
 from raven.agent.subagent.backends.env import login_shell_env
-from raven.agent.subagent.installer import INSTALL_RECIPES, InstallationService, _acceptance_key, _program_version
-from raven.agent.subagent.presets import third_party_subagent_preset
+from raven.agent.subagent.installer import INSTALL_RECIPES, InstallationService, _acceptance_key
 from raven.agent.subagent.probe import probe_one
-from raven.rpc.methods.subagents import _as_configs
 from raven.utils.install_components import _matches_version
 from raven.utils.install_process import resource_busy, target_complete
 from tests.integration.install_environment import (
     NATIVE_RUNNERS,
     configuration_snapshot,
+    configured_launch,
+    consistent_launch_profile,
     isolated_environment,
     matches_native_profile,
     native_host_identity,
+    selected_programs,
     source_snapshot,
 )
 
@@ -85,6 +85,9 @@ def _preparation_evidence(data: dict, runner: str | None, sources: dict) -> bool
         and data.get("source_hash_mode") == "sha256_text_lf"
         and data.get("source_hashes") == sources
         and matches_native_profile(data["native_host"], runner)
+        and consistent_launch_profile(data)
+        and (data.get("launch_profile") or {}).get("effective_after_warm")
+        == (data.get("launch_profile") or {}).get("initial")
         and data.get("warm_reused") is True
         and data.get("targets_valid_after_warm") is True
         and (data.get("warm_worker") or {}).get("detail") == "installation target already complete"
@@ -102,6 +105,9 @@ def _sdk_evidence(data: dict, preset: str, runner: str, sources: dict) -> bool:
         or data.get("source_hashes") != sources
         or not isinstance(data.get("native_host"), dict)
         or not matches_native_profile(data["native_host"], runner)
+        or not consistent_launch_profile(data)
+        or (data.get("launch_profile") or {}).get("effective_after_initialize")
+        != (data.get("launch_profile") or {}).get("initial")
         or not isinstance(data.get("installation"), dict)
         or data["installation"].get("prepared") is not True
         or (data["installation"].get("operation") or {}).get("state") != "succeeded"
@@ -142,10 +148,10 @@ async def test_real_candidate_preparation_and_detection(tmp_path, monkeypatch, p
         Path(parent).mkdir(parents=True, exist_ok=True)
         tmp_path = Path(tempfile.mkdtemp(prefix=f"{preset}-", dir=parent))
     env, context = isolated_environment(tmp_path, monkeypatch)
+    cfg = configured_launch(preset, env)
+    effective = {**env, **cfg.env}
     config = Path(env["RAVEN_HOME"]) / "config.json"
-    config.write_text('{"subagents":{"agents":[]}}\n', encoding="utf-8")
     original_config = config.read_bytes()
-    cfg = _as_configs([third_party_subagent_preset(preset)])[0]
     service = InstallationService(accepted_targets=frozenset({_acceptance_key(preset)}))
     evidence = {
         "preset": preset,
@@ -159,9 +165,10 @@ async def test_real_candidate_preparation_and_detection(tmp_path, monkeypatch, p
         "source_hash_mode": "sha256_text_lf",
         "source_hashes": source_snapshot(),
         "configuration_before": configuration_snapshot(env),
+        "launch_profile": {"name": "configured_canonical_path"},
     }
     try:
-        evidence["native_host"] = native_host_identity(env, context.get("RAVEN_ACCEPT_RUNNER"))
+        evidence["native_host"] = native_host_identity(effective, context.get("RAVEN_ACCEPT_RUNNER"))
         evidence["runner_image"] = {
             key: context.get(key) for key in ("ImageOS", "ImageVersion", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")
         }
@@ -169,18 +176,15 @@ async def test_real_candidate_preparation_and_detection(tmp_path, monkeypatch, p
         if getattr(os, "geteuid", lambda: None)() == 0 and not recipe.ignore_scripts:
             evidence.update(outcome="blocked", reason="script_enabled_installation_requires_nonroot_acceptance")
             pytest.skip(evidence["reason"])
-        evidence["runtime"] = {
-            name: {"path": selected, "version": _program_version(selected, env)}
-            for name in ("node", "npm")
-            if (selected := shutil.which(name, path=env["PATH"]))
-        }
-        evidence["before_probe"] = asdict(await probe_one(cfg, source="preset", path=env["PATH"]))
-        first = await service.start(preset)
+        evidence["runtime"] = selected_programs(effective)
+        evidence["launch_profile"]["initial"] = evidence["runtime"]
+        evidence["before_probe"] = asdict(await probe_one(cfg, source="config", path=env["PATH"]))
+        first = await service.start(preset, configurations=(cfg,))
         evidence["initial_reply"] = first
         if not first["started"]:
             evidence.update(outcome="blocked", reason=first["installation"]["reason"])
             pytest.skip(evidence["reason"])
-        second = await service.start(preset)
+        second = await service.start(preset, configurations=(cfg,))
         assert not second["started"]
         assert first["installation"]["operation"]["id"] == second["installation"]["operation"]["id"]
         evidence["duplicate_request"] = second
@@ -190,7 +194,7 @@ async def test_real_candidate_preparation_and_detection(tmp_path, monkeypatch, p
         async def observe():
             previous = None
             while not attempt.task.done():
-                current = service.status(preset)["operation"]
+                current = service.status(preset, configuration=cfg)["operation"]
                 identity = (current["id"], current["state"], current["phase"])
                 if identity != previous:
                     evidence["operations"].append(current)
@@ -200,8 +204,14 @@ async def test_real_candidate_preparation_and_detection(tmp_path, monkeypatch, p
             await asyncio.shield(attempt.task)
 
         await asyncio.wait_for(observe(), timeout=630)
-        status = service.status(preset)
+        status = service.status(preset, configuration=cfg)
         evidence["installation"] = status
+        refreshed = login_shell_env()
+        evidence["launch_profile"].update(
+            base_after_refresh=selected_programs(refreshed),
+            effective_after_refresh=selected_programs({**refreshed, **cfg.env}),
+        )
+        assert consistent_launch_profile(evidence)
         assert status["prepared"] is True and status["operation"]["state"] == "succeeded", status
         assert attempt.targets and all(target_complete(target) for target in attempt.targets)
         assert all(not resource_busy(Path(target["resource"])) for target in attempt.targets)
@@ -217,17 +227,19 @@ async def test_real_candidate_preparation_and_detection(tmp_path, monkeypatch, p
             }
             for target in attempt.targets
         }
-        detected = await probe_one(cfg, source="preset", path=login_shell_env()["PATH"])
+        detected = await probe_one(cfg, source="config", path=login_shell_env()["PATH"])
         evidence["after_probe"] = asdict(detected)
         assert detected.status in ("ready", "attention"), detected
         assert config.read_bytes() == original_config
         assert Path(env["npm_config_userconfig"]).read_bytes() == b""
         assert Path(env["npm_config_globalconfig"]).read_bytes() == b""
         before_warm = {name: Path(name).read_bytes() for name in evidence["manifests"]}
-        await service.start(preset)
+        await service.start(preset, configurations=(cfg,))
         warm_attempt = service.attempts[service._key(preset)]
         await asyncio.wait_for(asyncio.shield(warm_attempt.task), timeout=630)
-        evidence["warm_repeat"] = service.status(preset)
+        evidence["warm_repeat"] = service.status(preset, configuration=cfg)
+        evidence["launch_profile"]["effective_after_warm"] = selected_programs({**login_shell_env(), **cfg.env})
+        assert evidence["launch_profile"]["initial"] == evidence["launch_profile"]["effective_after_warm"]
         assert evidence["warm_repeat"]["prepared"] is True
         assert evidence["warm_repeat"]["operation"]["state"] == "succeeded"
         assert warm_attempt.process is not None

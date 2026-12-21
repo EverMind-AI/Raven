@@ -14,6 +14,8 @@ from pathlib import Path
 import certifi
 
 from raven.agent.subagent.backends import env as backend_env
+from raven.agent.subagent.presets import third_party_subagent_preset
+from raven.rpc.methods.subagents import _as_configs
 
 SOURCE_FILES = (
     "raven/acp_client/client.py",
@@ -59,6 +61,67 @@ def configuration_snapshot(env: dict[str, str]) -> dict[str, str | None]:
     return {
         key: hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None for key, path in paths.items()
     }
+
+
+def configured_launch(preset: str, env: dict[str, str]):
+    """Keep one existing configured-PATH profile across real login-environment refreshes."""
+    row = third_party_subagent_preset(preset)
+    path = os.pathsep.join(
+        dict.fromkeys(
+            (
+                *env["PATH"].split(os.pathsep),
+                str(backend_env.managed_agent_bin()),
+                str(backend_env.managed_native_bin()),
+            )
+        )
+    )
+    row.update(enabled=False, env={**row.get("env", {}), "PATH": path})
+    config = Path(env["RAVEN_HOME"]) / "config.json"
+    config.write_text(json.dumps({"subagents": {"agents": [row]}}, indent=2) + "\n", encoding="utf-8")
+    return _as_configs([row])[0]
+
+
+def selected_programs(env: dict[str, str]) -> dict[str, dict]:
+    """Record actual selections without retaining credentials or arbitrary environment values."""
+    from raven.agent.subagent.installer import _program_version
+    from raven.security.redact import redact
+
+    result = {}
+    for name in ("node", "npm", "npx"):
+        selected = shutil.which(name, path=env["PATH"])
+        try:
+            if selected is None:
+                raise ValueError("The runtime role was not found")
+            result[name] = {"path": selected, "version": list(_program_version(selected, env))}
+        except Exception as exc:
+            result[name] = {"path": selected, "error": redact(f"{type(exc).__name__}: {exc}", truncated=True)}
+    return result
+
+
+def consistent_launch_profile(data: dict) -> bool:
+    profile = data.get("launch_profile")
+    if not isinstance(profile, dict) or profile.get("name") != "configured_canonical_path":
+        return False
+    before, after = profile.get("initial"), profile.get("effective_after_refresh")
+    return (
+        isinstance(before, dict)
+        and isinstance(profile.get("base_after_refresh"), dict)
+        and before == after
+        and before == data.get("runtime")
+        and set(before) == {"node", "npm", "npx"}
+        and all(
+            isinstance(value, dict)
+            and "error" not in value
+            and isinstance(value.get("path"), str)
+            and value["path"]
+            and isinstance(value.get("version"), list)
+            and len(value["version"]) == 3
+            and all(isinstance(part, int) for part in value["version"])
+            for value in before.values()
+        )
+        and (data.get("native_host") or {}).get("node", {}).get("version")
+        == "v" + ".".join(str(part) for part in before["node"]["version"])
+    )
 
 
 def matches_native_profile(identity: dict, runner: str | None) -> bool:

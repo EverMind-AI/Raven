@@ -20,6 +20,16 @@ The frozen default dev group and dev extra use Python 3.12.13, with an actual
 native-import smoke check; Node is pinned to 26.13.1. No all-extras environment,
 larger/paid runner, system-dependency installer or shared workstation is used.
 
+Each case preconfigures a disabled canonical row with an explicit private PATH
+before recording the configuration baseline. The PATH includes the selected
+runtime and future managed npm/native bin directories. Installation, configured
+status, passive probe and original SDK launch all use that same row. The real
+login-environment refresh remains enabled; initial, refreshed-default and effective
+runtime selections are recorded separately. This tests the existing configured-PATH
+profile, not every host's default catalog/registry PATH. In particular, Windows
+registry PATH entries can precede a runner's process-only Node setup; a drift
+refusal from a different initial profile remains a failure, not a successful install.
+
 Preparation records and the two SDK initialize records use separate paths.
 Only bounded JSON/hash/diagnostic evidence is retained, for seven days; downloaded
 payloads stay in ephemeral runners and are not uploaded. The strict aggregate
