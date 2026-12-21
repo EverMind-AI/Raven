@@ -1112,8 +1112,10 @@ function Crop({ src, alt }: { src: string; alt: string }): JSX.Element {
     const el = big.current
     const anchor = wrap.current?.getBoundingClientRect() ?? box
     if (!el || !anchor) return
-    const r = el.getBoundingClientRect()
     const room = overlayRoom(anchor)
+    el.style.maxWidth = `${Math.max(0, room.right - room.left)}px`
+    el.style.maxHeight = `${Math.max(0, room.bottom - room.top)}px`
+    const r = el.getBoundingClientRect()
     const besideLeft = anchor.left - r.width - 12
     const besideRight = anchor.right + 12
     const left = besideLeft >= room.left

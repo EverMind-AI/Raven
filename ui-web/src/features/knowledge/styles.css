@@ -984,7 +984,7 @@
 .knowledge-cropbig img {
   display: block;
   max-width: 100%;
-  max-height: calc(76vh - 8px);
+  max-height: 100%;
   border-radius: 6px;
 }
 
