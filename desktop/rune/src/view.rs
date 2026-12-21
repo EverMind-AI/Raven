@@ -11354,45 +11354,239 @@ fn project_folder_menu(state: &State) -> El {
             dirs.push(dir);
         }
     }
-    if dirs.is_empty() {
-        return list.child(label("No recent project folders.", 11.5, 450.0, MUTED));
-    }
-    let current = state.effective_project_dir();
-    for (index, dir) in dirs.iter().enumerate() {
-        let choose = dir.clone();
-        let chosen = current.as_deref() == Some(dir.as_str());
-        list = list.child(
-            row()
-                .key(format!("skill-project-pick-{index}"))
-                .role("button")
-                .label(dir.clone())
-                .focusable(!state.project_busy)
-                .disabled(state.project_busy)
-                .w_full()
-                .center_y()
-                .gap(8.0)
-                .px(8.0)
-                .py(5.0)
-                .radius(6.0)
-                .hover_fill(color(WASH))
-                .child(glyph(
-                    &icons::FOLDER,
-                    12.0,
-                    if chosen { GOLD } else { MUTED },
-                ))
-                .child(
-                    label(
-                        workdir_base(dir),
+    if !dirs.is_empty() {
+        let current = state.effective_project_dir();
+        for (index, dir) in dirs.iter().enumerate() {
+            let choose = dir.clone();
+            let chosen = current.as_deref() == Some(dir.as_str());
+            list = list.child(
+                row()
+                    .key(format!("skill-project-pick-{index}"))
+                    .role("button")
+                    .label(dir.clone())
+                    .focusable(!state.project_busy)
+                    .disabled(state.project_busy)
+                    .w_full()
+                    .center_y()
+                    .gap(8.0)
+                    .px(8.0)
+                    .py(5.0)
+                    .radius(6.0)
+                    .hover_fill(color(WASH))
+                    .child(glyph(
+                        &icons::FOLDER,
                         12.0,
-                        550.0,
-                        if chosen { TEXT } else { MUTED },
+                        if chosen { GOLD } else { MUTED },
+                    ))
+                    .child(
+                        label(
+                            workdir_base(dir),
+                            12.0,
+                            550.0,
+                            if chosen { TEXT } else { MUTED },
+                        )
+                        .truncate(),
                     )
-                    .truncate(),
-                )
-                .on_press(move |s: &mut State| s.select_project_dir(Some(choose.clone()))),
-        );
+                    .on_press(move |s: &mut State| s.select_project_dir(Some(choose.clone()))),
+            );
+        }
+        list = list.child(el().w_full().h(1.0).fill(color(RULE)));
     }
-    list
+    list.child(
+        row()
+            .key("skill-project-browse")
+            .role("button")
+            .label(crate::i18n::tr("Browse folders..."))
+            .focusable(!state.project_busy)
+            .disabled(state.project_busy)
+            .w_full()
+            .center_y()
+            .gap(8.0)
+            .px(8.0)
+            .py(5.0)
+            .radius(6.0)
+            .hover_fill(color(WASH))
+            .child(glyph(&icons::FOLDER, 12.0, CTX_FILES))
+            .child(label(
+                crate::i18n::tr("Browse folders..."),
+                12.0,
+                550.0,
+                TEXT,
+            ))
+            .on_press(State::open_project_browser),
+    )
+}
+
+fn project_browser_panel(state: &State) -> El {
+    let mut panel = col()
+        .key("skill-project-browser")
+        .w_full()
+        .gap(8.0)
+        .padding(8.0)
+        .radius(8.0)
+        .fill(color(BASE))
+        .border_sides([1.0; 4], color(RULE));
+    let parent = state
+        .project_browser
+        .as_ref()
+        .and_then(|listing| listing.parent.clone());
+    let mut nav = row()
+        .key("skill-project-browser-nav")
+        .w_full()
+        .center_y()
+        .gap(6.0)
+        .child(button(
+            "skill-project-home",
+            "Home",
+            false,
+            !state.project_browser_busy,
+            |s: &mut State| s.browse_project_dir(None),
+        ))
+        .child(button(
+            "skill-project-up",
+            "Up",
+            false,
+            parent.is_some() && !state.project_browser_busy,
+            move |s: &mut State| {
+                if let Some(parent) = parent.clone() {
+                    s.browse_project_dir(Some(parent));
+                }
+            },
+        ));
+    nav = nav.child(
+        text_input(
+            &state.project_path_input,
+            TextStyle::new(12.0, 450.0).lh(18.0),
+        )
+        .key("skill-project-path")
+        .label(crate::i18n::localize("Folder path".into()))
+        .grow(1.0)
+        .min_w(0.0)
+        .h(30.0)
+        .px(8.0)
+        .color(color(TEXT))
+        .placeholder(crate::i18n::localize("Folder path".into()), color(MUTED))
+        .on_edit(|s: &mut State| &mut s.project_path_input)
+        .on_submit(|s: &mut State, _| s.go_project_path()),
+    );
+    panel = panel.child(nav);
+    if let Some(error) = &state.project_browser_error {
+        panel = panel.child(label(error.as_str(), 12.0, 500.0, ERROR).wrap_anywhere());
+    }
+    if let Some(listing) = &state.project_browser {
+        if !listing.roots.is_empty() {
+            let mut roots = row()
+                .key("skill-project-roots")
+                .w_full()
+                .gap(6.0)
+                .center_y()
+                .child(label(crate::i18n::tr("Drives"), 11.5, 600.0, MUTED));
+            for (index, root) in listing.roots.iter().enumerate() {
+                let path = root.path.clone();
+                roots = roots.child(
+                    row()
+                        .key(format!("skill-project-root-{index}"))
+                        .role("button")
+                        .label(root.name.clone())
+                        .focusable(!state.project_browser_busy)
+                        .disabled(state.project_browser_busy)
+                        .px(7.0)
+                        .py(2.0)
+                        .radius(5.0)
+                        .fill(color(PANEL))
+                        .border_sides([1.0; 4], color(RULE))
+                        .hover_fill(color(WASH))
+                        .child(label(
+                            root.name.as_str(),
+                            11.5,
+                            550.0,
+                            if root.ok { TEXT } else { MUTED },
+                        ))
+                        .on_press(move |s: &mut State| s.browse_project_dir(Some(path.clone()))),
+                );
+            }
+            panel = panel.child(roots);
+        }
+        let mut entries = col().key("skill-project-entries").w_full().gap(2.0);
+        if listing.entries.is_empty() {
+            entries = entries.child(label(crate::i18n::tr("No subfolders"), 12.0, 450.0, MUTED));
+        }
+        for (index, entry) in listing.entries.iter().enumerate() {
+            let target = entry.path.clone();
+            entries = entries.child(
+                row()
+                    .key(format!("skill-project-entry-{index}"))
+                    .role("button")
+                    .label(entry.path.clone())
+                    .focusable(!state.project_browser_busy)
+                    .disabled(state.project_browser_busy)
+                    .w_full()
+                    .center_y()
+                    .gap(8.0)
+                    .px(8.0)
+                    .py(4.0)
+                    .radius(6.0)
+                    .hover_fill(color(WASH))
+                    .child(glyph(
+                        &icons::FOLDER,
+                        12.0,
+                        if entry.ok { CTX_FILES } else { MUTED },
+                    ))
+                    .child(
+                        label(
+                            entry.name.as_str(),
+                            12.0,
+                            500.0,
+                            if entry.ok { TEXT } else { MUTED },
+                        )
+                        .truncate(),
+                    )
+                    .on_press(move |s: &mut State| s.browse_project_dir(Some(target.clone()))),
+            );
+        }
+        panel = panel.child(entries);
+    } else if state.project_browser_busy {
+        panel = panel.child(label(
+            crate::i18n::tr("Loading folders..."),
+            12.0,
+            450.0,
+            MUTED,
+        ));
+    }
+    let current_ok = state
+        .project_browser
+        .as_ref()
+        .is_some_and(|listing| listing.ok);
+    let no_path = state
+        .project_browser
+        .as_ref()
+        .map(|listing| listing.path.is_empty())
+        .unwrap_or(true);
+    let mut use_button = button(
+        "skill-project-use",
+        "Use this folder",
+        true,
+        current_ok && !state.project_browser_busy,
+        State::use_project_folder,
+    );
+    if !current_ok && !no_path {
+        use_button = use_button.help(crate::i18n::tr("This folder cannot be selected"));
+    }
+    panel.child(
+        row()
+            .w_full()
+            .center_y()
+            .gap(8.0)
+            .child(button(
+                "skill-project-back",
+                "Back",
+                false,
+                true,
+                State::back_project_menu,
+            ))
+            .child(el().grow(1.0))
+            .child(use_button),
+    )
 }
 
 fn project_section(state: &State, dir: Option<&str>, rows: &[&ExtSkill], query: &str) -> El {
@@ -11441,7 +11635,11 @@ fn project_section(state: &State, dir: Option<&str>, rows: &[&ExtSkill], query: 
             ));
         children.push(bar);
         if state.project_menu_open {
-            children.push(project_folder_menu(state));
+            children.push(if state.project_browser_open {
+                project_browser_panel(state)
+            } else {
+                project_folder_menu(state)
+            });
         }
         if let Some(error) = &state.project_error {
             children.push(label(error.as_str(), 12.0, 500.0, ERROR).wrap_anywhere());
@@ -11469,12 +11667,6 @@ fn project_section(state: &State, dir: Option<&str>, rows: &[&ExtSkill], query: 
             ));
         }
     } else {
-        let has_recent = !state.recent_workdirs().is_empty()
-            || state
-                .selected
-                .as_ref()
-                .and_then(|session| session.workdir.as_deref())
-                .is_some_and(|dir| !dir.trim().is_empty());
         let empty = col()
             .key("skill-project-empty")
             .w_full()
@@ -11497,15 +11689,19 @@ fn project_section(state: &State, dir: Option<&str>, rows: &[&ExtSkill], query: 
                 .wrap_anywhere(),
             )
             .child(button(
-                "skill-project-change",
-                "Change folder",
-                false,
-                has_recent && !state.project_busy,
-                State::toggle_project_menu,
+                "skill-project-choose",
+                "Choose project folder",
+                true,
+                !state.project_busy,
+                State::open_project_browser,
             ));
         children.push(empty);
         if state.project_menu_open {
-            children.push(project_folder_menu(state));
+            children.push(if state.project_browser_open {
+                project_browser_panel(state)
+            } else {
+                project_folder_menu(state)
+            });
         }
     }
     skill_section(

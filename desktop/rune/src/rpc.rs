@@ -14,8 +14,8 @@ use crate::protocol::{
     BugReportStart, BugReportStatus, Cancelled, ChannelsConfigure, ChannelsStatus, ConfigGet,
     ConfigSet, CronDeleted, CronEnabled, CronList, CronRun, DagGet, DagRunList,
     DeckTemplatePagesReply, DeckTemplatePickReply, DeckTemplatesListReply, DeliverablesList,
-    EverosRoles, ExtAgentRows, ExtList, FsList, FsRead, FsUpload, ImportRun, ImportScan,
-    ImportStatus, ImportStop, InputHistoryList, KnowledgeBases, KnowledgeDocuments,
+    EverosRoles, ExtAgentRows, ExtList, FsDirsReply, FsList, FsRead, FsUpload, ImportRun,
+    ImportScan, ImportStatus, ImportStop, InputHistoryList, KnowledgeBases, KnowledgeDocuments,
     KnowledgeSearch, KnowledgeStatus, MemoryList, MemoryStats, ModelCheckKey, ModelDisconnect,
     ModelOptions, ModelSaveKey, OauthLoginReply, PlugReply, ProjectSkillsReply, Push, Sent,
     Session, SessionBranch, SessionCleared, SessionCompressed, SessionDelete, SessionEffortReply,
@@ -1692,6 +1692,19 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             }
             Action::LoadPackages => self.load_packages().await?,
             Action::LoadProjectSkills { dir } => self.load_project_skills(&dir).await?,
+            Action::LoadProjectDirs { path } => {
+                let mut params = json!({});
+                if let Some(path) = path {
+                    params["path"] = json!(path);
+                }
+                match self.rpc.call::<FsDirsReply>("fs.dirs", params).await {
+                    Ok(reply) => (self.notify)(Update::ProjectDirs(Box::new(reply))),
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::ProjectDirsFailed(error.message()));
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
             Action::InspectSkill { name, project_dir } => {
                 let mut params = json!({"action": "inspect", "query": name});
                 if let Some(dir) = project_dir {

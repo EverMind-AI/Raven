@@ -1538,6 +1538,36 @@ pub struct FsList {
     pub entries: Vec<FsEntry>,
 }
 
+/// One subdirectory the folder browser can enter and, when `ok`, choose.
+#[derive(Clone, Deserialize, Default)]
+pub struct FsDirEntry {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub ok: bool,
+}
+
+/// One directory the folder browser is standing in: where one level up
+/// goes, the home folder, the filesystem roots while standing on one, and
+/// the subdirectories below.
+#[derive(Clone, Deserialize, Default)]
+pub struct FsDirsReply {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub parent: Option<String>,
+    #[serde(default)]
+    pub home: String,
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub roots: Vec<FsDirEntry>,
+    #[serde(default)]
+    pub entries: Vec<FsDirEntry>,
+}
+
 #[derive(Deserialize)]
 pub struct FsRead {
     #[serde(default)]
