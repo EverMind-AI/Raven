@@ -374,6 +374,16 @@ function WfTip({ at, frac, onStay, onLeave, onExit, children }: {
       onPointerEnter={onStay}
       onPointerLeave={onLeave}
       onFocus={onStay}
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape') return
+        event.preventDefault()
+        event.stopPropagation()
+        event.nativeEvent.stopImmediatePropagation()
+        onExit()
+        const row = document.getElementById(rowId(at))
+        if (row) row.focus({ preventScroll: true })
+        else document.querySelector<HTMLElement>('.trajectory-wf-scroll')?.focus({ preventScroll: true })
+      }}
       onBlur={(event) => {
         const next = event.relatedTarget as Node | null
         if (next && event.currentTarget.contains(next)) return
@@ -1294,7 +1304,7 @@ export function Waterfall(): JSX.Element {
       const turnName = t('gui.trajectory.turn.ordinal', { n: turn.ordinal })
       painted.push(
         <div key={row.key} id={rowId(at)} className="trajectory-wf-row trajectory-wf-turn" data-row="turn" style={style}
-          role="treeitem" aria-level={2} aria-expanded={openTurn}
+          role="treeitem" aria-level={2} aria-expanded={openTurn} tabIndex={-1}
           data-open={openTurn ? '' : undefined} data-failed={turn.failure ? '' : undefined}
           data-from={turn.reportedFrom === null ? undefined : turn.reportedFrom}
           aria-describedby={hoverTurn?.key === row.key ? TIP_ID : undefined}

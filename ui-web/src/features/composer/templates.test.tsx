@@ -243,6 +243,23 @@ describe('the deck template picker', () => {
     expect(document.querySelector('.cp-tpl-sheet')).toBeNull()
   })
 
+  it('leaves Escape aimed at a clipped tooltip to the tooltip, not the sheet', async () => {
+    wire({})
+    await act(async () => { open(); await settle() })
+    const tip = document.createElement('div')
+    tip.className = 'tipp'
+    tip.tabIndex = 0
+    document.body.appendChild(tip)
+    tip.focus()
+    const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    await act(async () => { tip.dispatchEvent(esc) })
+    expect(esc.defaultPrevented).toBe(false)
+    expect(document.querySelector('.cp-tpl-sheet')).not.toBeNull()
+    tip.remove()
+    await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })) })
+    expect(document.querySelector('.cp-tpl-sheet')).toBeNull()
+  })
+
   it('asks again while a cover is still being drawn, and stops once they have all landed', async () => {
     vi.useFakeTimers()
     const answers = [

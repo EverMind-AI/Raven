@@ -68,6 +68,13 @@ function inPill(target: EventTarget | null): boolean {
   return !!host && target instanceof Node && host.contains(target)
 }
 
+/** Whether a key event is aimed at the pill's layer. Capture-phase sheet
+ *  handlers leave these for the pill's own Escape and Tab handling on the
+ *  bubble phase. */
+export function inPillLayer(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest('.tipp') !== null
+}
+
 function clearLeave(): void {
   if (leaveTimer === null) return
   clearTimeout(leaveTimer)

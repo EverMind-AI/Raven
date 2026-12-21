@@ -13,6 +13,7 @@ import { createElement } from 'react'
 
 import { t } from '../../i18n/t'
 import { add as sheetAdd, dropClass, remove as sheetRemove, session } from '../../state/sheetRack'
+import { inPillLayer } from '../../state/tooltip'
 import * as store from './store'
 import { TemplateSheet } from './TemplateSheet'
 
@@ -46,7 +47,7 @@ export function open(): void {
     sheetRemove(sheet)
   }
   function onKey(e: KeyboardEvent): void {
-    if (!sheet.isConnected || store.composing(e)) return
+    if (!sheet.isConnected || store.composing(e) || inPillLayer(e.target)) return
     if (e.key === 'Escape') {
       e.preventDefault()
       close()

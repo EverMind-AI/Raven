@@ -180,6 +180,23 @@ describe('the approval sheet', () => {
     }
   })
 
+  it('leaves Escape aimed at a clipped tooltip to the tooltip, not the sheet', () => {
+    const said: string[] = []
+    open('a', () => said.push('allow'), () => said.push('deny'))
+    const tip = document.createElement('div')
+    tip.className = 'tipp'
+    tip.tabIndex = 0
+    document.body.appendChild(tip)
+    tip.focus()
+    const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    tip.dispatchEvent(esc)
+    expect(esc.defaultPrevented).toBe(false)
+    expect(said).toEqual([])
+    expect(sheets().length).toBe(1)
+    key('Escape')
+    expect(said).toEqual(['deny'])
+  })
+
   it('reads Escape and Cmd+Enter as answers, and a digit as nothing', () => {
     const said: string[] = []
     open('a', () => said.push('allow'), () => said.push('deny'))
@@ -770,6 +787,22 @@ describe('the permission approval sheet', () => {
     } finally {
       document.removeEventListener('keydown', pageKey)
     }
+  })
+
+  it('leaves Escape aimed at a clipped tooltip to the tooltip, not the gate', () => {
+    openApproval(base, handlers())
+    const tip = document.createElement('div')
+    tip.className = 'tipp'
+    tip.tabIndex = 0
+    document.body.appendChild(tip)
+    tip.focus()
+    const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    tip.dispatchEvent(esc)
+    expect(esc.defaultPrevented).toBe(false)
+    expect(said).toEqual([])
+    expect(sheets()).toHaveLength(1)
+    key('Escape')
+    expect(said.map(([choice]) => choice)).toEqual(['deny'])
   })
 
   /* With no rule to save, the broader grant is the conversation's, and the
