@@ -702,7 +702,7 @@ describe('the workspace split grip under the desk', () => {
   it('is the workspace column lower left corner, not its whole edge', () => {
     const grip = rule('.desk-ready .chat #wsGrip')
     expect(grip).toMatch(/top: auto/)
-    expect(grip).toMatch(/bottom: var\(--dock-gutter\)/)
+    expect(grip).toMatch(/bottom: var\(--dock-foot\)/)
     expect(grip).toMatch(/width: 18px/)
     expect(grip).toMatch(/height: 18px/)
     expect(grip).toMatch(/right: -18px/)
