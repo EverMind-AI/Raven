@@ -30,7 +30,16 @@ class InstallProcess:
 
     def status(self) -> dict[str, Any]:
         try:
-            return json.loads((self.directory / "result.json").read_text(encoding="utf-8"))
+            result = json.loads((self.directory / "result.json").read_text(encoding="utf-8"))
+            if result.get("state") in ("queued", "running") and self.process.poll() is not None:
+                result = json.loads((self.directory / "result.json").read_text(encoding="utf-8"))
+                if result.get("state") in ("queued", "running"):
+                    return {
+                        "state": "failed",
+                        "returncode": self.process.returncode,
+                        "detail": "installation worker exited without a terminal receipt",
+                    }
+            return result
         except (OSError, ValueError):
             code = self.process.poll()
             return {
@@ -92,7 +101,7 @@ def start_install_process(
     path = directory / "spec.json"
     path.write_text(json.dumps(spec), encoding="utf-8")
     proc = subprocess.Popen(
-        [sys.executable, "-I", str(Path(__file__).resolve()), str(path)],
+        [sys.executable, "-I", "-X", "utf8", str(Path(__file__).resolve()), str(path)],
         env=env,
         cwd=cwd,
         stdin=subprocess.DEVNULL,
@@ -116,11 +125,23 @@ def resource_busy(resource: Path) -> bool:
     return False
 
 
+def _replace(source: str | Path, destination: Path) -> None:
+    for attempt in range(10):
+        try:
+            os.replace(source, destination)
+            return
+        except PermissionError:
+            if attempt == 9:
+                raise
+            # Windows readers briefly deny replacement while polling a published file.
+            time.sleep(0.02)
+
+
 def _receipt(directory: Path, **fields: Any) -> None:
     path = directory / "result.json"
     pending = path.with_suffix(".partial")
     pending.write_text(json.dumps(fields), encoding="utf-8")
-    os.replace(pending, path)
+    _replace(pending, path)
 
 
 def _scrub(text: str) -> str:
@@ -188,7 +209,7 @@ def _worker(path: Path) -> int:
             try:
                 with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
                     stream.write("incomplete")
-                os.replace(temporary, pending_marker)
+                _replace(temporary, pending_marker)
             finally:
                 Path(temporary).unlink(missing_ok=True)
         if validation and validation.get("repair_tree") and not warm:
@@ -203,7 +224,7 @@ def _worker(path: Path) -> int:
             manifest = Path(validation["manifest"])
             pending = manifest.with_suffix(".partial")
             pending.write_text(json.dumps(validation["project"]), encoding="utf-8")
-            os.replace(pending, manifest)
+            _replace(pending, manifest)
         kwargs: dict[str, Any] = {}
         if os.name == "nt":
             from raven.utils.windows_job import JobObject
@@ -259,7 +280,7 @@ def _worker(path: Path) -> int:
             marker.parent.mkdir(parents=True, exist_ok=True)
             partial = marker.with_suffix(".partial")
             partial.write_text(json.dumps(spec["validation"].get("project", spec["validation"])), encoding="utf-8")
-            os.replace(partial, marker)
+            _replace(partial, marker)
         if code == 0 and validation and validation.get("pending_file"):
             Path(validation["pending_file"]).unlink(missing_ok=True)
     except (OSError, ValueError) as exc:
@@ -286,10 +307,16 @@ def _worker(path: Path) -> int:
                     proc.kill()
                     proc.wait()
         handle.close()
-    _receipt(directory, state="succeeded" if code == 0 else "failed", returncode=code, detail=detail)
+    try:
+        _receipt(directory, state="succeeded" if code == 0 else "failed", returncode=code, detail=detail)
+    except OSError as exc:
+        code, detail = 1, _scrub(f"receipt_publish: {exc}")
     if detail:
-        sys.stdout.write(detail)
-        sys.stdout.flush()
+        try:
+            sys.stdout.buffer.write(detail.encode("utf-8", errors="replace"))
+            sys.stdout.buffer.flush()
+        except OSError:
+            pass
     return code if 0 <= code <= 255 else 1
 
 

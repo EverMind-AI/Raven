@@ -298,7 +298,10 @@ def test_cache_paths_use_the_launch_directory_and_its_environment_home(tmp_path)
     project = tmp_path / "project"
     assert npx_fetch._npm_cache_root({"npm_config_cache": "cache"}, str(project)) == project / "cache"
     assert (
-        npx_fetch._npm_cache_root({"npm_config_cache": "~/cache", "HOME": str(tmp_path / "other")}, str(project))
+        npx_fetch._npm_cache_root(
+            {"npm_config_cache": "~/cache", "HOME": str(tmp_path / "other"), "USERPROFILE": str(tmp_path / "other")},
+            str(project),
+        )
         == tmp_path / "other/cache"
     )
 

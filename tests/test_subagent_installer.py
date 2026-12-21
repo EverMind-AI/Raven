@@ -85,6 +85,18 @@ def test_an_undeclared_runtime_is_unknown_instead_of_accepted() -> None:
     assert INSTALL_RECIPES["hermes"].accepts_node((18, 0, 0)) is None
 
 
+def test_launch_paths_follow_the_hosts_case_rules(tmp_path):
+    import os
+
+    from raven.agent.subagent.installer import _same_path
+
+    selected = str(tmp_path / "qwen.cmd")
+    assert _same_path(selected, selected)
+    assert _same_path(str(tmp_path / "qwen.CMD"), selected) is (os.name == "nt")
+    assert not _same_path(str(tmp_path / "other/qwen.cmd"), selected)
+    assert not _same_path(None, selected)
+
+
 def test_pi_requires_its_external_cli_and_the_preset_adapter() -> None:
     recipe = INSTALL_RECIPES["pi"]
     assert recipe.package == "@earendil-works/pi-coding-agent"

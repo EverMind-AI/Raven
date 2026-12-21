@@ -459,9 +459,8 @@ class InstallationService:
                     not Path(attempt.entry).is_file() or (os.name != "nt" and not os.access(attempt.entry, os.X_OK))
                 ):
                     prepared = False
-                elif (
-                    attempt.entry
-                    and shutil.which(INSTALL_RECIPES[preset].executable, path=effective["PATH"]) != attempt.entry
+                elif attempt.entry and not _same_path(
+                    shutil.which(INSTALL_RECIPES[preset].executable, path=effective["PATH"]), attempt.entry
                 ):
                     status.update(availability="blocked", reason="path_conflict")
                     prepared = None
@@ -583,7 +582,9 @@ class InstallationService:
                 raise ValueError("cache_identity_unproven: npm cache changed during preparation")
             if not _same_programs(attempt, current):
                 raise ValueError("runtime_changed: the refreshed PATH selects a different Node/npm/npx runtime")
-            if attempt.entry and shutil.which(recipe.executable, path=current.get("PATH")) != attempt.entry:
+            if attempt.entry and not _same_path(
+                shutil.which(recipe.executable, path=current.get("PATH")), attempt.entry
+            ):
                 raise ValueError("path_conflict: refreshed launch environment resolves a different executable")
             if not attempt.targets or not all(target_complete(target) for target in attempt.targets):
                 raise ValueError("target_missing: expected runtime components are incomplete")
@@ -763,7 +764,9 @@ class InstallationService:
 
         await asyncio.to_thread(refresh_login_shell_env)
         current = {**dict(await asyncio.to_thread(login_shell_env)), **({"PATH": env["PATH"]} if explicit else {})}
-        if not target_complete(target) or shutil.which(recipe.executable, path=current.get("PATH")) != str(alias):
+        if not target_complete(target) or not _same_path(
+            shutil.which(recipe.executable, path=current.get("PATH")), str(alias)
+        ):
             raise ValueError("path_conflict: prepared native entry is not the actual launch entry")
         attempt.prepared = True
         attempt.operation.update(state="succeeded", detail="native installation target prepared")
@@ -822,9 +825,13 @@ def _file_identity(path: Path) -> tuple[int, int, int, int]:
         return 0, 0, 0, 0
 
 
+def _same_path(found: str | None, expected: str) -> bool:
+    return found is not None and Path(found).absolute() == Path(expected).absolute()
+
+
 def _same_programs(attempt: _Attempt, env: dict[str, str]) -> bool:
     return all(
-        shutil.which(role, path=env.get("PATH")) == selected
+        _same_path(shutil.which(role, path=env.get("PATH")), selected)
         and _file_identity(Path(selected)) == attempt.runtime[selected]
         for role, selected in attempt.programs.items()
     )

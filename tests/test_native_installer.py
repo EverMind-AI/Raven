@@ -16,6 +16,22 @@ import pytest
 
 from raven.utils import native_install as native
 
+posix_publication = pytest.mark.skipif(
+    os.name == "nt", reason="Native publication is POSIX-only; Windows stays blocked"
+)
+
+
+@pytest.fixture
+def symlink_support(tmp_path):
+    link = tmp_path / "symlink-check"
+    try:
+        link.symlink_to("target")
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Windows account has no symbolic-link privilege")
+        raise
+    link.unlink()
+
 
 class Response(io.BytesIO):
     def __init__(self, data, url, declared=None):
@@ -79,7 +95,18 @@ def paths(tmp_path):
     return base / "antigravity", base / "bin/agy"
 
 
+def test_native_windows_publication_is_rejected_before_side_effects(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(native, "os", SimpleNamespace(name="nt"))
+    root, alias = paths(tmp_path)
+    with pytest.raises(ValueError, match="platform_unverified"):
+        native.install(asset(b"inert"), root, alias, opener=lambda _: pytest.fail("no network"))
+    assert not root.exists() and not alias.exists()
+
+
 @pytest.mark.parametrize("kind", ["zip", "tar.gz", "raw"])
+@posix_publication
 def test_verified_payload_is_published_without_executing_any_installer(tmp_path, kind, monkeypatch):
     marker = tmp_path / "vendor-ran"
     rows = [
@@ -105,6 +132,7 @@ def test_verified_payload_is_published_without_executing_any_installer(tmp_path,
     assert (root / "current").resolve() == generation
 
 
+@posix_publication
 def test_streamed_digest_rejects_corruption_before_publication(tmp_path):
     data = archive("zip", [("antigravity", b"inert fixture", 0o100755)])
     pin = asset(data, digest="f" * 64)
@@ -171,7 +199,7 @@ def test_extended_tar_headers_and_special_members_are_rejected_before_body_read(
         native.extract(asset(data, "tar.gz"), file, tmp_path / "unpack")
 
 
-def test_internal_symlinks_are_allowed_only_for_reviewed_payloads(tmp_path):
+def test_internal_symlinks_are_allowed_only_for_reviewed_payloads(tmp_path, symlink_support):
     rows = [("bin/entry", b"fixture", 0o100755), ("bin/link", b"entry", stat.S_IFLNK | 0o777)]
     data = archive("zip", rows)
     file = tmp_path / "payload"
@@ -182,7 +210,7 @@ def test_internal_symlinks_are_allowed_only_for_reviewed_payloads(tmp_path):
     assert (tmp_path / "allowed/bin/link").read_bytes() == b"fixture"
 
 
-def test_symbolic_link_parent_chains_cannot_create_an_external_link(tmp_path):
+def test_symbolic_link_parent_chains_cannot_create_an_external_link(tmp_path, symlink_support):
     rows = [
         ("antigravity", b"fixture", 0o100755),
         ("a", b".", stat.S_IFLNK | 0o777),
@@ -198,6 +226,7 @@ def test_symbolic_link_parent_chains_cannot_create_an_external_link(tmp_path):
     assert not os.path.lexists(tmp_path / "outside/link")
 
 
+@posix_publication
 def test_unowned_alias_and_version_are_preserved_before_network_access(tmp_path):
     data = archive("zip", [("antigravity", b"fixture", 0o100755)])
     pin = asset(data)
@@ -218,6 +247,7 @@ def test_unowned_alias_and_version_are_preserved_before_network_access(tmp_path)
     assert native.ready(root, pin, alias)
 
 
+@posix_publication
 def test_interrupted_stream_can_retry_without_partial_activation(tmp_path):
     data = b"fixture" * 30000
     pin = asset(data, "raw")
@@ -236,6 +266,7 @@ def test_interrupted_stream_can_retry_without_partial_activation(tmp_path):
     assert native.ready(root, pin, alias)
 
 
+@posix_publication
 def test_damaged_entry_is_repaired_in_a_new_generation_while_old_generation_is_retained(tmp_path):
     data = archive("zip", [("antigravity", b"fixture", 0o100755)])
     pin = asset(data)
@@ -249,6 +280,7 @@ def test_damaged_entry_is_repaired_in_a_new_generation_while_old_generation_is_r
     assert old.exists() and (root / "current").resolve() != old
 
 
+@posix_publication
 def test_missing_alias_is_recovered_without_a_second_download(tmp_path):
     data = archive("zip", [("antigravity", b"fixture", 0o100755)])
     pin = asset(data)
@@ -263,6 +295,7 @@ def test_missing_alias_is_recovered_without_a_second_download(tmp_path):
     assert native.ready(root, pin, alias)
 
 
+@posix_publication
 def test_a_foreign_or_dangling_current_link_is_not_overwritten(tmp_path):
     data = archive("zip", [("antigravity", b"fixture", 0o100755)])
     root, alias = paths(tmp_path)
@@ -425,6 +458,7 @@ def test_redirects_cannot_leave_the_pinned_https_origin(location):
         native._Redirect().redirect_request(request, None, 302, "found", {}, location)
 
 
+@posix_publication
 def test_hermes_payload_contract_includes_its_interpreter_and_acp_extra(tmp_path):
     prefix = "Hermes Agent.app/Contents/Resources/agent-payload/"
     manifest = {
@@ -461,6 +495,7 @@ def test_hermes_payload_contract_includes_its_interpreter_and_acp_extra(tmp_path
     assert not native.ready(root, pin, alias)
 
 
+@posix_publication
 def test_space_preflight_does_not_attempt_a_download(tmp_path, monkeypatch):
     from collections import namedtuple
 
@@ -488,6 +523,7 @@ def test_native_candidates_are_pinned_and_never_resolve_latest_during_installati
         native_asset("kiro", "win32", "x64", "")
 
 
+@posix_publication
 def test_self_updated_native_entry_is_preserved_without_a_downgrade(tmp_path):
     data = archive("zip", [("antigravity", b"fixture", 0o100755)])
     pin = asset(data)
@@ -500,6 +536,7 @@ def test_self_updated_native_entry_is_preserved_without_a_downgrade(tmp_path):
     assert alias.read_text() == "a newer user/self-updated executable fixture"
 
 
+@posix_publication
 def test_archive_cannot_redirect_the_generated_ownership_record_into_an_entry(tmp_path):
     data = archive(
         "zip", [("antigravity", b"fixture", 0o100755), (".raven-native.json", b"antigravity", stat.S_IFLNK | 0o777)]
@@ -512,6 +549,7 @@ def test_archive_cannot_redirect_the_generated_ownership_record_into_an_entry(tm
     assert not (root / "install.json").exists()
 
 
+@posix_publication
 def test_redirected_generation_storage_is_preserved_before_network_access(tmp_path):
     data = archive("zip", [("antigravity", b"fixture", 0o100755)])
     root, alias = paths(tmp_path)

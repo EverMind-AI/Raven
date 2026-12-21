@@ -470,6 +470,18 @@ jobs:
       - name: Test the Windows job object and the on-call hand-off
         run: uv run --frozen --python 3.13 --no-sync pytest tests/test_acp_windows.py tests/test_agents_oncall_flow_windows_backend.py -q -n 0 --tb=short
 
+      - name: Test installer receipts and portable installation checks
+        run: >-
+          uv run --frozen --python 3.13 --no-sync pytest tests/test_install_process.py
+          tests/test_native_installer.py tests/test_subagent_installer.py tests/test_acp_npx_fetch.py
+          -q -n 0 --tb=short
+
+      - name: Test installer batch output and process-tree cleanup
+        run: >-
+          uv run --frozen --python 3.13 --no-sync pytest
+          tests/integration/test_install_process_real_process.py -m integration
+          -q -n 0 --tb=short
+
       - name: Test conditional DAG paths
         run: uv run --frozen --python 3.13 --no-sync pytest tests/test_subagent_dag_core.py -k at_nodes -q -n 0 --tb=short
 
