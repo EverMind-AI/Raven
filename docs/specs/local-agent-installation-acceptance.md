@@ -34,9 +34,22 @@ Preparation records and the two SDK initialize records use separate paths.
 Only bounded JSON/hash/diagnostic evidence is retained, for seven days; downloaded
 payloads stay in ephemeral runners and are not uploaded. The strict aggregate
 requires all 64 actual preparation cells and eight SDK initialize records at the
-same source head. Missing, stale, skipped, blocked and failed cases never count
+same source head. Windows Grok additionally requires original-launch initialization
+with its actual native job image, reported version and payload hash recorded. Its
+installation and this launch verdict stay separate: missing authentication cannot
+turn successful package preparation into an installation failure. Missing, stale,
+skipped, blocked and failed cases never count
 as passing. A preparation pass is not a general Agent startup or authenticated
 Model response. Independent release approval is separate from this aggregate.
+
+The Windows Grok installer uses a child-only `GROK_HOME` inside the actual nested
+platform package, preparing both compressed input and extracted executables. The
+original launcher and launch environment remain unchanged. On an explicit later
+Connect, the vendor bootstrap may populate its usual user-home executable from
+those local bytes. Acceptance retains an existing private vendor config, verifies
+installation/repair preserve it, and observes the actual owned native process at
+initialize. It also moves one private generated executable aside and verifies a
+real same-version install restores it; no user executable is removed or replaced.
 
 ## Scope and release gates
 

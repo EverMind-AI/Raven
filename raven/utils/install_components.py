@@ -212,7 +212,10 @@ def native_components(preset: str, version: str) -> list[dict[str, Any]]:
         target = "linuxmusl" if system == "linux" and platform_libc()[0] == "musl" else system
         return [{"name": f"@github/copilot-{target}-{arch}", "version": version, "executables": [f"copilot{suffix}"]}]
     if preset == "grok":
-        return [{"name": f"@xai-official/grok-{system}-{arch}", "version": version, "files": [f"bin/grok{suffix}.br"]}]
+        result = {"name": f"@xai-official/grok-{system}-{arch}", "version": version, "files": [f"bin/grok{suffix}.br"]}
+        if system == "win32":
+            result["executables"] = [f"bin/grok-{version}.exe", "bin/grok.exe"]
+        return [result]
     if preset == "qoder":
         target = "linuxmusl" if system == "linux" and platform_libc()[0] == "musl" else system
         return [

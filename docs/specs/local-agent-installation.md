@@ -53,7 +53,7 @@ metadata, real execution and independent approval are separate evidence.
 | Qwen Code | managed 0.30.5 | Node >=22, JS CLI entries and normal re-detection |
 | CodeBuddy | managed 2.191.3 | Node >=18.20, canonical entry and working-directory behavior |
 | Qoder | managed 1.1.114 compatibility entry | Node >=20.9, Koffi/Sharp; official Windows ARM64 exclusion |
-| Grok | managed 1.0.112 plus approved postinstall products | Node >=20, glibc >=2.28; official musl exclusion; Windows route not accepted |
+| Grok | managed 1.0.112 plus approved postinstall products | Node >=20, glibc >=2.28; official musl exclusion; Windows original-bootstrap acceptance required |
 | Kimi Code | managed npm 2.10.1 | Fixed package requires Node >=24.15; skip old Python/completion takeover |
 | Kiro | pinned 3.11.1 native ZIP | GNU/musl selection and existing libraries; Windows route not implemented |
 | Pi | compatible body plus adapter 0.0.36 | Reuse a compatible user Pi without replacing it; prepare only missing adapter |

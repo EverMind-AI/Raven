@@ -33,6 +33,52 @@ def _git_bash() -> str | None:
 GIT_BASH = _git_bash()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="NTFS junction ownership is Windows-only")
+def test_installer_refuses_a_junction_even_when_its_destination_is_inside_the_private_home(tmp_path):
+    import subprocess
+
+    from raven.agent.subagent.installer import _control_path
+
+    destination, junction = tmp_path / "other-owner", tmp_path / "redirected"
+    destination.mkdir()
+    subprocess.run(
+        [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/c", "mklink", "/J", str(junction), str(destination)],
+        check=True,
+        capture_output=True,
+        timeout=10,
+    )
+    assert junction.is_junction()
+    with pytest.raises(ValueError, match="path_conflict"):
+        _control_path(junction / "config.toml", tmp_path)
+    assert list(destination.iterdir()) == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="process job image observation is Windows-only")
+def test_acceptance_image_observer_reads_only_the_owned_job():
+    import subprocess
+    from pathlib import Path
+
+    from tests.integration.install_environment import windows_process_images
+
+    job = windows.JobObject()
+    process = None
+    try:
+        process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        job.assign(process.pid)
+        client = SimpleNamespace(_endpoint=SimpleNamespace(_job=job))
+        images = windows_process_images(client)
+        assert len(images) == 1 and images[0]["pid"] == process.pid
+        assert Path(images[0]["path"]).samefile(sys.executable)
+    finally:
+        try:
+            job.close()
+        finally:
+            if process is not None:
+                if process.poll() is None:
+                    process.terminate()
+                process.wait(timeout=10)
+
+
 def test_the_git_bash_probe_prefers_gits_install_over_a_wsl_bash(monkeypatch):
     import shutil
 

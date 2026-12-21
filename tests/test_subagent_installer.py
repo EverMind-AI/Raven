@@ -191,6 +191,11 @@ def test_acceptance_host_requires_the_selected_native_architecture_and_runtime(m
         "sdk_nested_initialize",
         "runtime_profile",
         "sdk_runtime_profile",
+        "grok_launch_missing",
+        "grok_prompt",
+        "grok_other_image",
+        "grok_hash",
+        "grok_auth_refused",
     ],
 )
 def test_matrix_summary_refuses_missing_stale_blocked_or_prompt_evidence(tmp_path, monkeypatch, change):
@@ -243,6 +248,26 @@ def test_matrix_summary_refuses_missing_stale_blocked_or_prompt_evidence(tmp_pat
                 configuration_before={"raven": "0" * 64, "npm_user": "0" * 64, "npm_global": "0" * 64},
                 configuration_after={"raven": "0" * 64, "npm_user": "0" * 64, "npm_global": "0" * 64},
             )
+            if runner == "windows-2025" and preset == "grok":
+                data["vendor_config_preserved_during_installation"] = True
+                data["repair"] = {
+                    "before": {"prepared": False},
+                    "after": {"prepared": True, "operation": {"state": "succeeded"}},
+                    "vendor_config_preserved": True,
+                    "restored_sha256": "0" * 64,
+                }
+                data["grok_launch"] = {
+                    "passed": True,
+                    "sent_methods": ["initialize"],
+                    "package_version": "1.0.112",
+                    "initialize": {"protocolVersion": 1, "agentInfo": {"version": "1.0.112"}},
+                    "images": [{"pid": 123, "path": "C:/private/grok.exe"}],
+                    "native_image": "C:/private/grok.exe",
+                    "native_sha256": "0" * 64,
+                    "native_image_sha256": "0" * 64,
+                    "targets_unchanged": True,
+                    "configuration_after_initialize": data["configuration_before"],
+                }
             (case / f"{preset}.json").write_text(json.dumps(data))
         sdk = tmp_path / runner / "codex/sdk"
         sdk.mkdir()
@@ -284,7 +309,21 @@ def test_matrix_summary_refuses_missing_stale_blocked_or_prompt_evidence(tmp_pat
             )
     assert summarize(tmp_path, matrix=True) == 0
     target = tmp_path / RUNNERS[0] / "qwen_code/qwen_code.json"
-    if change == "missing":
+    if change.startswith("grok_"):
+        target = tmp_path / "windows-2025/grok/grok.json"
+        data = json.loads(target.read_text())
+        if change == "grok_launch_missing":
+            del data["grok_launch"]
+        elif change == "grok_prompt":
+            data["grok_launch"]["sent_methods"].append("session/prompt")
+        elif change == "grok_other_image":
+            data["grok_launch"]["images"][0]["path"] = "C:/other/grok.exe"
+        elif change == "grok_auth_refused":
+            data["grok_launch"].update(passed=False, initialize={"error": "Authentication required"})
+        else:
+            data["grok_launch"]["native_image_sha256"] = "f" * 64
+        target.write_text(json.dumps(data))
+    elif change == "missing":
         target.unlink()
     elif change == "corrupt":
         target.write_text("{")
@@ -324,7 +363,7 @@ def test_matrix_summary_refuses_missing_stale_blocked_or_prompt_evidence(tmp_pat
     assert summarize(tmp_path, matrix=True) == 1
     summary = json.loads((tmp_path / "summary.json").read_text())
     assert summary["all_required_checks_passed"] is False
-    assert summary["all_selected_prepared"] is change.startswith("sdk_")
+    assert summary["all_selected_prepared"] is change.startswith(("sdk_", "grok_"))
     assert summary["release_approved"] is False
     assert len(summary["rows"]) == 64
 
@@ -1479,19 +1518,156 @@ def test_grok_input_paths_match_the_published_platform_package_lists(system, arc
     monkeypatch.setattr(install_components.platform, "machine", lambda: arch)
     rows = install_components.native_components("grok", "1.0.112")
     suffix = ".exe" if system == "win32" else ""
-    assert rows == [
-        {"name": f"@xai-official/grok-{system}-{arch}", "version": "1.0.112", "files": [f"bin/grok{suffix}.br"]}
-    ]
+    expected = {"name": f"@xai-official/grok-{system}-{arch}", "version": "1.0.112", "files": [f"bin/grok{suffix}.br"]}
+    if system == "win32":
+        expected["executables"] = ["bin/grok-1.0.112.exe", "bin/grok.exe"]
+    assert rows == [expected]
 
 
-def test_grok_windows_stays_unverified_until_launcher_home_alignment_is_accepted(monkeypatch):
+@pytest.mark.parametrize("system,arch", [("linux", "x64"), ("darwin", "arm64"), ("win32", "x64")])
+def test_grok_installation_home_never_overrides_the_original_launch_home(tmp_path, monkeypatch, system, arch):
     from raven.agent.subagent import installer
 
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    monkeypatch.setattr(installer, "_target_key", lambda _: ("grok", system, arch))
+    incoming = {"GROK_HOME": str(tmp_path / "original-user-home")}
+    result = installer._install_environment(INSTALL_RECIPES["grok"], incoming, (11, 20, 0))
+    prefix = installer.managed_agent_prefix()
+    expected = (
+        prefix / "node_modules/@xai-official/grok/node_modules/@xai-official/grok-win32-x64"
+        if system == "win32"
+        else prefix / "grok-runtime"
+    )
+    assert result["GROK_HOME"] == str(expected)
+    assert incoming == {"GROK_HOME": str(tmp_path / "original-user-home")}
+    assert result["GROK_INSTALL_COMPLETIONS"] == "0"
+    assert not (tmp_path / "original-user-home").exists()
+    assert installer.INSTALLATIONS.accepted_targets == frozenset()
+
+
+@pytest.mark.parametrize("missing", ["bin/grok.exe.br", "bin/grok.exe", "bin/grok-1.0.112.exe"])
+@pytest.mark.parametrize("damage", ["missing", "empty"])
+def test_windows_grok_cannot_borrow_outputs_from_another_platform_package(tmp_path, monkeypatch, missing, damage):
+    import json
+
+    from raven.agent.subagent import installer
+    from raven.utils import install_components
+    from raven.utils.install_process import target_complete
+
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    monkeypatch.setattr(installer, "os", SimpleNamespace(name="nt"))
     monkeypatch.setattr(installer, "_target_key", lambda _: ("grok", "win32", "x64"))
-    service = installer.InstallationService(accepted_targets=frozenset({installer._acceptance_key("grok")}))
-    status = service.status("grok")
-    assert status["availability"] == "blocked"
-    assert status["reason"] == "platform_unverified"
+    monkeypatch.setattr(install_components, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(install_components.platform, "machine", lambda: "x64")
+    target = installer._npm_target(INSTALL_RECIPES["grok"])
+    _write_target(target)
+    runtime = installer._grok_runtime_home()
+    assert target_complete(target)
+    assert all(str(runtime / "bin") in entry for entry in target["executables"])
+    original = (runtime / missing).read_bytes()
+    if damage == "missing":
+        (runtime / missing).unlink()
+    else:
+        (runtime / missing).write_bytes(b"")
+    other = installer.managed_agent_prefix() / "node_modules/@xai-official/grok-win32-x64"
+    (other / "bin").mkdir(parents=True)
+    (other / "package.json").write_text(json.dumps({"name": "@xai-official/grok-win32-x64", "version": "1.0.112"}))
+    (other / missing).write_bytes(original)
+    assert not target_complete(target)
+    (runtime / missing).write_bytes(original)
+    (runtime / missing).chmod(0o755)
+    assert target_complete(target)
+
+
+@pytest.mark.parametrize("name", ["bin", "config.toml"])
+async def test_grok_refuses_redirected_installation_outputs_before_starting_npm(recipes_env, tmp_path, name):
+    from raven.agent.subagent.installer import _grok_runtime_home
+
+    env = recipes_env
+    home = _grok_runtime_home()
+    home.mkdir(parents=True)
+    other = tmp_path / "retained-original"
+    if name == "bin":
+        other.mkdir()
+        sentinel = other / "retained.txt"
+    else:
+        sentinel = other
+    sentinel.write_text("retained original content")
+    (home / name).symlink_to(other, target_is_directory=name == "bin")
+    await env.service.start("grok")
+    status = await _finished(env, "grok")
+    assert status["prepared"] is None
+    assert status["operation"]["error_code"] == "existing_installation"
+    assert status["operation"]["retryable"] is False
+    assert not env.installs and not env.adapters
+    assert sentinel.read_text() == "retained original content"
+
+
+@pytest.mark.parametrize("scenario", ["initialize", "auth_refusal", "old_canonical", "wrong_image", "wrong_version"])
+async def test_grok_original_launch_proof_requires_the_observed_candidate_and_never_authenticates(
+    tmp_path, monkeypatch, scenario
+):
+    import json
+    import subprocess
+    from unittest.mock import AsyncMock
+
+    from raven.acp_client.client import AcpClient
+    from raven.agent.subagent import installer
+    from tests.integration import test_agent_install_real_candidates as acceptance
+
+    package = tmp_path / "main/node_modules/@xai-official/grok-win32-x64"
+    (package / "bin").mkdir(parents=True)
+    native = package / "bin/grok.exe"
+    native.write_bytes(b"inert candidate fixture")
+    (package / "package.json").write_text(json.dumps({"name": "@xai-official/grok-win32-x64", "version": "1.0.112"}))
+    home = tmp_path / "original-vendor-home"
+    home.mkdir()
+    config = home / "config.toml"
+    config.write_bytes(b"# Retained user fixture\n")
+    if scenario == "old_canonical":
+        (home / "bin").mkdir()
+        (home / "bin/grok.exe").write_bytes(b"retained original fixture")
+    other = tmp_path / "grok.exe"
+    other.write_bytes(b"another inert owner")
+    monkeypatch.setattr(installer, "_grok_runtime_home", lambda: package)
+    monkeypatch.setattr(acceptance.shutil, "which", lambda *args, **kwargs: "/fixture/node")
+    monkeypatch.setattr(
+        acceptance.subprocess,
+        "run",
+        lambda *args, **kwargs: subprocess.CompletedProcess(
+            [], 0, json.dumps({"package": str(package / "package.json"), "home": str(home)}), ""
+        ),
+    )
+    response = {"protocolVersion": 1, "agentInfo": {"version": "1.0.113" if scenario == "wrong_version" else "1.0.112"}}
+    client = SimpleNamespace(request=AsyncMock(return_value=response), close=AsyncMock())
+    if scenario == "auth_refusal":
+        client.request.side_effect = RuntimeError("Authentication required")
+    launch = AsyncMock(return_value=client)
+    monkeypatch.setattr(AcpClient, "launch", launch)
+    monkeypatch.setattr(
+        acceptance,
+        "windows_process_images",
+        lambda client: [{"pid": 123, "path": str(other if scenario == "wrong_image" else native)}],
+    )
+    cfg = SimpleNamespace(name="Grok", command="grok agent stdio")
+    proof = {"passed": False, "sent_methods": []}
+    call = acceptance._initialize_original_windows_grok(cfg, {"PATH": "/fixture"}, tmp_path / "workspace", proof)
+    if scenario == "initialize":
+        await call
+        assert proof["passed"] is True
+    else:
+        with pytest.raises((AssertionError, RuntimeError)):
+            await call
+        assert proof["passed"] is False
+    if scenario == "old_canonical":
+        launch.assert_not_awaited()
+        assert (home / "bin/grok.exe").read_bytes() == b"retained original fixture"
+    else:
+        assert proof["sent_methods"] == ["initialize"]
+        assert [args.args[0] for args in client.request.await_args_list] == ["initialize"]
+        client.close.assert_awaited_once()
+        assert launch.await_args.kwargs["command"] == cfg.command
+    assert config.read_bytes() == b"# Retained user fixture\n"
 
 
 async def test_runtime_file_replacement_is_detected_even_with_preserved_size_and_timestamp(recipes_env):

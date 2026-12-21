@@ -5,9 +5,12 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import ntpath
 import os
 import platform
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 from dataclasses import asdict
@@ -31,6 +34,7 @@ from tests.integration.install_environment import (
     native_host_identity,
     selected_programs,
     source_snapshot,
+    windows_process_images,
 )
 
 pytestmark = [
@@ -142,6 +146,95 @@ def _sdk_evidence(data: dict, preset: str, runner: str, sources: dict) -> bool:
     return any(row.get("name") == native_name and row.get("version") == native_version for row in records)
 
 
+async def _initialize_original_windows_grok(cfg, env: dict[str, str], workspace: Path, proof: dict) -> None:
+    """Observe the vendor's original bootstrap separately from installation success."""
+    from raven.acp_client.client import AcpClient
+    from raven.acp_client.protocol import initialize_params
+    from raven.agent.subagent.installer import _grok_runtime_home
+
+    native_home = _grok_runtime_home()
+    package = native_home.parent.parent.parent
+    node = shutil.which("node", path=env["PATH"])
+    assert node
+    script = (
+        "const fs=require('fs'),os=require('os'),path=require('path');"
+        "process.stdout.write(JSON.stringify({package:require.resolve('@xai-official/grok-win32-x64/package.json',"
+        "{paths:[process.argv[1]]}),home:process.env.GROK_HOME??path.join(fs.realpathSync(os.homedir()),'.grok')}))"
+    )
+    result = subprocess.run(
+        [node, "-e", script, str(package)], env=env, capture_output=True, text=True, timeout=10, check=True
+    )
+    resolved = json.loads(result.stdout)
+    assert Path(resolved["package"]).parent.resolve() == native_home.resolve()
+    canonical = Path(resolved["home"]) / "bin/grok.exe"
+    assert not canonical.exists(), "This acceptance profile requires a fresh private vendor home"
+    native = native_home / "bin/grok.exe"
+    with native.open("rb") as stream:
+        expected_hash = hashlib.file_digest(stream, "sha256").hexdigest()
+    metadata = json.loads(Path(resolved["package"]).read_text(encoding="utf-8"))
+    assert metadata["name"] == "@xai-official/grok-win32-x64" and metadata["version"] == "1.0.112"
+    proof.update(package_manifest=resolved["package"], package_version=metadata["version"], native_sha256=expected_hash)
+    client = None
+    try:
+        workspace.mkdir()
+        client = await asyncio.wait_for(
+            AcpClient.launch(name=cfg.name, command=cfg.command, cwd=str(workspace), env=env), timeout=60
+        )
+        proof["sent_methods"].append("initialize")
+        response = await client.request("initialize", initialize_params(), timeout=30)
+        proof["initialize"] = response
+        assert isinstance(response, dict) and response.get("protocolVersion") == 1
+        assert (
+            response.get("agentInfo", {}).get("version", "").split(" ", 1)[0].removeprefix("v") == metadata["version"]
+        )
+        proof["images"] = windows_process_images(client)
+        images = [row for row in proof["images"] if Path(row["path"]).name.lower() == "grok.exe"]
+        assert len(images) == 1
+        actual = Path(images[0]["path"])
+        assert any(path.is_file() and actual.samefile(path) for path in (canonical, native))
+        with actual.open("rb") as stream:
+            actual_hash = hashlib.file_digest(stream, "sha256").hexdigest()
+        assert actual_hash == expected_hash
+        proof.update(native_image=str(actual), native_image_sha256=actual_hash)
+    finally:
+        if client is not None:
+            await client.close()
+    proof["passed"] = True
+
+
+def _grok_launch_evidence(data: dict) -> bool:
+    proof = data.get("grok_launch") or {}
+    digest = proof.get("native_sha256")
+    images = [
+        row
+        for row in proof.get("images", [])
+        if isinstance(row, dict)
+        and isinstance(row.get("path"), str)
+        and ntpath.basename(row["path"]).lower() == "grok.exe"
+    ]
+    return (
+        proof.get("passed") is True
+        and proof.get("sent_methods") == ["initialize"]
+        and proof.get("package_version") == INSTALL_RECIPES["grok"].candidate_version
+        and (proof.get("initialize") or {}).get("protocolVersion") == 1
+        and (proof.get("initialize") or {}).get("agentInfo", {}).get("version", "").split(" ", 1)[0].removeprefix("v")
+        == proof.get("package_version")
+        and len(images) == 1
+        and images[0]["path"] == proof.get("native_image")
+        and isinstance(digest, str)
+        and re.fullmatch(r"[0-9a-f]{64}", digest) is not None
+        and digest == proof.get("native_image_sha256")
+        and proof.get("targets_unchanged") is True
+        and data.get("vendor_config_preserved_during_installation") is True
+        and (data.get("repair") or {}).get("before", {}).get("prepared") is False
+        and (data.get("repair") or {}).get("after", {}).get("prepared") is True
+        and (data.get("repair") or {}).get("after", {}).get("operation", {}).get("state") == "succeeded"
+        and (data.get("repair") or {}).get("vendor_config_preserved") is True
+        and (data.get("repair") or {}).get("restored_sha256") == digest
+        and proof.get("configuration_after_initialize") == data.get("configuration_before")
+    )
+
+
 @pytest.mark.parametrize("preset", sorted(INSTALL_RECIPES))
 async def test_real_candidate_preparation_and_detection(tmp_path, monkeypatch, preset):
     if parent := os.environ.get("RAVEN_INSTALL_ROOT"):
@@ -150,6 +243,11 @@ async def test_real_candidate_preparation_and_detection(tmp_path, monkeypatch, p
     env, context = isolated_environment(tmp_path, monkeypatch)
     cfg = configured_launch(preset, env)
     effective = {**env, **cfg.env}
+    vendor_config = None
+    if preset == "grok" and sys.platform == "win32":
+        vendor_config = Path(env["USERPROFILE"]) / ".grok/config.toml"
+        vendor_config.parent.mkdir()
+        vendor_config.write_text("# Existing private acceptance configuration\n", encoding="utf-8")
     config = Path(env["RAVEN_HOME"]) / "config.json"
     original_config = config.read_bytes()
     service = InstallationService(accepted_targets=frozenset({_acceptance_key(preset)}))
@@ -259,10 +357,46 @@ async def test_real_candidate_preparation_and_detection(tmp_path, monkeypatch, p
         evidence["configuration_after"] = configuration_snapshot(env)
         assert evidence["configuration_before"] == evidence["configuration_after"]
         evidence.update(outcome="prepared", configuration_unchanged=True)
+        if preset == "grok" and sys.platform == "win32":
+            assert vendor_config.read_text(encoding="utf-8") == "# Existing private acceptance configuration\n"
+            evidence["vendor_config_preserved_during_installation"] = True
+            from raven.agent.subagent.installer import _grok_runtime_home
+
+            generated = _grok_runtime_home() / "bin/grok.exe"
+            with generated.open("rb") as stream:
+                before = hashlib.file_digest(stream, "sha256").hexdigest()
+            generated.rename(tmp_path / "retained-grok-generated.exe")
+            evidence["outcome"] = "failed"
+            evidence["repair"] = {"before": service.status(preset, configuration=cfg)}
+            assert evidence["repair"]["before"]["prepared"] is False
+            await service.start(preset, configurations=(cfg,))
+            repair = service.attempts[service._key(preset)]
+            await asyncio.wait_for(asyncio.shield(repair.task), timeout=630)
+            evidence["repair"]["after"] = service.status(preset, configuration=cfg)
+            assert evidence["repair"]["after"]["prepared"] is True
+            with generated.open("rb") as stream:
+                assert hashlib.file_digest(stream, "sha256").hexdigest() == before
+            assert vendor_config.read_text(encoding="utf-8") == "# Existing private acceptance configuration\n"
+            evidence["repair"].update(restored_sha256=before, vendor_config_preserved=True)
+            assert {name: hashlib.sha256(Path(name).read_bytes()).hexdigest() for name in before_warm} == evidence[
+                "warm_manifest_hashes"
+            ]
+            evidence["outcome"] = "prepared"
+            evidence["agent_startup"] = "original Windows Grok initialize only; separate from installation success"
+            evidence["grok_launch"] = {"passed": False, "sent_methods": []}
+            await _initialize_original_windows_grok(
+                cfg, {**login_shell_env(), **cfg.env}, tmp_path / "workspace", evidence["grok_launch"]
+            )
+            proof = evidence["grok_launch"]
+            proof["configuration_after_initialize"] = configuration_snapshot(env)
+            proof["targets_unchanged"] = all(target_complete(target) for target in attempt.targets)
+            assert _grok_launch_evidence(evidence)
     except Exception as exc:
         from raven.security.redact import redact
 
         evidence["reason"] = redact(f"{type(exc).__name__}: {exc}", truncated=True)
+        if "grok_launch" in evidence:
+            evidence["grok_launch"].update(passed=False, reason=evidence["reason"])
         raise
     finally:
         try:
@@ -292,6 +426,7 @@ def _read_evidence(path: Path, preset: str) -> dict:
 
 def summarize(directory: Path, *, matrix: bool = False) -> int:
     rows = []
+    vendor_launch = []
     sources = source_snapshot()
     expected_head = os.environ.get("RAVEN_ACCEPT_SOURCE_SHA") or os.environ.get("GITHUB_SHA")
     selected = os.environ.get("RAVEN_ACCEPT_PRESET")
@@ -324,6 +459,14 @@ def summarize(directory: Path, *, matrix: bool = False) -> int:
         rows.append(
             {**{key: data.get(key) for key in ("preset", "outcome", "reason", "head", "host")}, "runner": runner}
         )
+        if preset == "grok" and (
+            runner == "windows-2025" or (isinstance(data.get("host"), dict) and data["host"].get("system") == "Windows")
+        ):
+            try:
+                passed = data.get("outcome") == "prepared" and _grok_launch_evidence(data)
+            except (AttributeError, KeyError, TypeError, ValueError):
+                passed = False
+            vendor_launch.append({"preset": preset, "runner": runner, "initialize_passed": passed})
     sdk_rows = []
     if matrix:
         for runner in RUNNERS:
@@ -344,18 +487,21 @@ def summarize(directory: Path, *, matrix: bool = False) -> int:
                 sdk_rows.append({"runner": runner, "preset": preset, "initialize_passed": passed})
     prepared = all(row["outcome"] == "prepared" for row in rows)
     sdk_passed = all(row["initialize_passed"] for row in sdk_rows)
-    complete = prepared and sdk_passed
+    vendor_passed = all(row["initialize_passed"] for row in vendor_launch)
+    complete = prepared and sdk_passed and vendor_passed
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "summary.json").write_text(
         json.dumps(
             {
                 "all_selected_prepared": prepared,
                 "sdk_launch_checks_passed": sdk_passed,
+                "vendor_launch_checks_passed": vendor_passed,
                 "all_required_checks_passed": complete,
                 "release_approved": False,
                 "matrix": matrix,
                 "rows": rows,
                 "sdk": sdk_rows,
+                "vendor_launch": vendor_launch,
             },
             indent=2,
         )
@@ -367,7 +513,8 @@ def summarize(directory: Path, *, matrix: bool = False) -> int:
     )
     text += (
         f"\nAll {len(rows)} selected cells prepared: {str(prepared).lower()}. "
-        f"SDK launch checks passed: {str(sdk_passed).lower()}. Independent approval is still required.\n"
+        f"SDK launch checks passed: {str(sdk_passed).lower()}. "
+        f"Vendor launch checks passed: {str(vendor_passed).lower()}. Independent approval is still required.\n"
     )
     print(text)
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):

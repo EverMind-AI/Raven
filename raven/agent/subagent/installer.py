@@ -676,6 +676,12 @@ class InstallationService:
         _control_path(executable, raven_home(), leaf_link=True)
         if not executable.resolve().is_relative_to(prefix.resolve()):
             raise ValueError("path_conflict: managed executable leaves the installation prefix")
+        if recipe.preset == "grok":
+            try:
+                for path in (_grok_runtime_home() / "bin", _grok_runtime_home() / "config.toml"):
+                    _control_path(path, raven_home())
+            except ValueError as exc:
+                raise ValueError("existing_installation: Grok installation outputs have an external owner") from exc
         modules = prefix / ("node_modules" if os.name == "nt" else "lib/node_modules")
         _control_path(modules, raven_home())
         modules.mkdir(parents=True, exist_ok=True)
@@ -915,6 +921,8 @@ def _control_path(path: Path, root: Path, *, leaf_link: bool = False) -> None:
         current = root
         for index, part in enumerate(relative.parts):
             current = current / part
+            if current.is_junction():
+                raise ValueError("controlled directory is redirected")
             if current.is_symlink():
                 if leaf_link and index == len(relative.parts) - 1:
                     continue
@@ -989,8 +997,6 @@ def _platform_preflight(recipe: InstallRecipe) -> None:
         raise ValueError("platform_unsupported: no candidate artifact for this operating system or architecture")
     if recipe.preset == "qoder" and (system, arch) == ("win32", "arm64"):
         raise ValueError("platform_unsupported: the reviewed Qoder candidate does not support Windows ARM64")
-    if recipe.preset == "grok" and system == "win32":
-        raise ValueError("platform_unverified: Grok Windows launcher/home alignment needs native acceptance")
     if recipe.preset == "grok" and system == "linux":
         from raven.utils.install_components import platform_libc
 
@@ -1088,8 +1094,16 @@ def _install_environment(recipe: InstallRecipe, env: dict[str, str], npm: Versio
         for key in ("OPENCLAW_UPDATE_IN_PROGRESS", "OPENCLAW_PACKAGE_BUN_LAUNCHER"):
             result.pop(key, None)
     if recipe.preset == "grok":
-        result.update(GROK_HOME=str(managed_agent_prefix() / "grok-runtime"), GROK_INSTALL_COMPLETIONS="0")
+        result.update(GROK_HOME=str(_grok_runtime_home()), GROK_INSTALL_COMPLETIONS="0")
     return result
+
+
+def _grok_runtime_home() -> Path:
+    _, system, arch = _target_key("grok")
+    prefix = managed_agent_prefix()
+    if system == "win32":
+        return prefix / "node_modules/@xai-official/grok/node_modules" / f"@xai-official/grok-{system}-{arch}"
+    return prefix / "grok-runtime"
 
 
 def _npm_target(recipe: InstallRecipe) -> dict[str, Any]:
@@ -1129,7 +1143,7 @@ def _npm_target(recipe: InstallRecipe) -> dict[str, Any]:
     if recipe.preset == "grok":
         windows = os.name == "nt"
         suffix = ".exe" if windows else ""
-        native_home = prefix / "grok-runtime" / "bin"
+        native_home = _grok_runtime_home() / "bin"
         target["executables"] = [
             str(native_home / f"grok-{recipe.candidate_version}{suffix}"),
             str(native_home / f"grok{suffix}"),

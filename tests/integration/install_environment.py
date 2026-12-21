@@ -124,6 +124,61 @@ def consistent_launch_profile(data: dict) -> bool:
     )
 
 
+def windows_process_images(client) -> list[dict]:
+    """Observe only the local ACP client's owned process tree, without command-line secrets."""
+    import ctypes
+
+    handle = getattr(getattr(client._endpoint, "_job", None), "_handle", None)
+    if os.name != "nt" or not handle:
+        raise ValueError("Expected a live Windows ACP process job")
+
+    class ProcessIds(ctypes.Structure):
+        _fields_ = [
+            ("assigned", ctypes.c_uint32),
+            ("count", ctypes.c_uint32),
+            ("pids", ctypes.c_size_t * 128),
+        ]
+
+    api = ctypes.WinDLL("kernel32", use_last_error=True)
+    api.QueryInformationJobObject.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.c_void_p,
+    ]
+    api.QueryInformationJobObject.restype = ctypes.c_int
+    api.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+    api.OpenProcess.restype = ctypes.c_void_p
+    api.QueryFullProcessImageNameW.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.c_wchar_p,
+        ctypes.POINTER(ctypes.c_uint32),
+    ]
+    api.QueryFullProcessImageNameW.restype = ctypes.c_int
+    api.CloseHandle.argtypes = [ctypes.c_void_p]
+    api.CloseHandle.restype = ctypes.c_int
+    ids = ProcessIds()
+    if not api.QueryInformationJobObject(handle, 3, ctypes.byref(ids), ctypes.sizeof(ids), None):
+        raise ctypes.WinError(ctypes.get_last_error())
+    if ids.count > 128 or ids.assigned > 128:
+        raise ValueError("The ACP job exceeds the bounded image observation budget")
+    images = []
+    for pid in ids.pids[: ids.count]:
+        process = api.OpenProcess(0x1000, False, pid)
+        if not process:
+            continue
+        try:
+            buffer, length = ctypes.create_unicode_buffer(32768), ctypes.c_uint32(32768)
+            if api.QueryFullProcessImageNameW(process, 0, buffer, ctypes.byref(length)):
+                images.append({"pid": pid, "path": buffer.value})
+        finally:
+            if not api.CloseHandle(process):
+                raise ctypes.WinError(ctypes.get_last_error())
+    return images
+
+
 def matches_native_profile(identity: dict, runner: str | None) -> bool:
     if not identity.get("python_platform") or not identity.get("arch") or (runner and runner not in NATIVE_RUNNERS):
         return False
