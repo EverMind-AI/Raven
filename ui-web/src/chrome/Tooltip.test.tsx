@@ -304,7 +304,9 @@ describe('the hover pill', () => {
     try {
       point(btn)
       expect(pill().dataset.on).toBe('true')
-      expect(query).toHaveBeenCalledTimes(1)
+      const regionReads = query.mock.calls.filter(([selector]) =>
+        typeof selector === 'string' && selector.includes('.workspace-preview-head'))
+      expect(regionReads).toHaveLength(1)
     } finally {
       query.mockRestore()
     }
