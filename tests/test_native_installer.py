@@ -181,7 +181,7 @@ def test_an_unexpected_final_origin_cannot_publish_downloaded_bytes(tmp_path):
     assert (tmp_path / "body").read_bytes() == b""
 
 
-@pytest.mark.parametrize("content", [b"[]", b" " * (1024 * 1024 + 1)])
+@pytest.mark.parametrize("content", [b"[]", b" " * (1024 * 1024 + 1)], ids=["non_object", "oversized"])
 def test_native_manifests_require_a_bounded_object(tmp_path, content):
     path = tmp_path / "manifest.json"
     path.write_bytes(content)
@@ -285,6 +285,15 @@ def test_internal_directory_links_preserve_their_target_kind(tmp_path, symlink_s
     native.extract(asset(data, links=True), file, tmp_path / "unpack")
     assert (tmp_path / "unpack/linked").is_symlink()
     assert (tmp_path / "unpack/linked/payload").read_bytes() == b"inert"
+
+
+def test_a_link_parent_must_be_a_directory(tmp_path):
+    data = archive("zip", [("occupied", b"inert", 0o100644), ("occupied/link", b"entry", stat.S_IFLNK | 0o777)])
+    file = tmp_path / "payload.zip"
+    file.write_bytes(data)
+    with pytest.raises(ValueError, match="symbolic-link chain"):
+        native.extract(asset(data, links=True), file, tmp_path / "unpack")
+    assert (tmp_path / "unpack/occupied").read_bytes() == b"inert"
 
 
 def test_symbolic_link_parent_chains_cannot_create_an_external_link(tmp_path, symlink_support):
