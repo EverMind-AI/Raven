@@ -1,6 +1,8 @@
 // @vitest-environment happy-dom
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { useSyncExternalStore } from 'react'
+// @ts-expect-error Vitest provides Node built-ins without adding Node types to the browser bundle.
+import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { setTranslator } from '../../i18n/t'
@@ -2365,6 +2367,23 @@ describe('the compact roster', () => {
     }
     expect((group?.firstElementChild as HTMLElement).dataset.empty).toBe('false')
     expect((leaf?.firstElementChild as HTMLElement).dataset.empty).toBe('true')
+  })
+
+  it('puts a leaf agent name tip on the enabled row instead of the disabled head', () => {
+    draw()
+    const [group, leaf] = heads()
+    expect(group?.disabled).toBe(false)
+    expect(leaf?.disabled).toBe(true)
+    for (const head of [group!, leaf!]) {
+      const row = head.closest('.agent-headrow') as HTMLElement
+      const name = head.querySelector('b')!
+      expect(row.dataset.tip).toBe(name.textContent)
+      expect(name.getAttribute('aria-description')).toBe(name.textContent)
+      expect(head.querySelector('[data-tip]')).toBeNull()
+    }
+    expect((leaf!.closest('.agent-headrow') as HTMLElement).hasAttribute('disabled')).toBe(false)
+    const css = readFileSync('src/styles/page.css', 'utf8') as string
+    expect(css).toMatch(/\.agent-head:disabled\s*\{[^}]*pointer-events:\s*none/)
   })
 
   /* Which field the brand mark comes off. The roster answers a preset per row

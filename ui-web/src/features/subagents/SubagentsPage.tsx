@@ -289,7 +289,7 @@ export function AgentList({ s, onOpen, compact = false }: {
         const foldable = children.length > 0
         return (
           <section className="agent-group" key={name}>
-            <div className="agent-headrow">
+            <div className="agent-headrow" data-tip={name}>
               <button
                 className="agent-head"
                 aria-expanded={foldable ? !folded : undefined}
@@ -313,7 +313,7 @@ export function AgentList({ s, onOpen, compact = false }: {
                   </svg>
                 </span>
                 <AgentMark preset={registered?.preset} own={isOwnAgent(registered)} agent={name} />
-                <b data-tip={name} aria-description={name}>{name}</b>
+                <b aria-description={name}>{name}</b>
                 <span className="agent-kind">{agentKindLabel(registered?.kind || children[0]?.kind)}</span>
               </button>
               {/* Outside the head, not inside it: the head is a button, and a

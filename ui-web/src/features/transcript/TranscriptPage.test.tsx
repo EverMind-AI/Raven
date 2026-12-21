@@ -3688,6 +3688,24 @@ describe("the turn's delivered files", () => {
     expect(fetch).not.toHaveBeenCalled()
   })
 
+  it('lets the delivery card receive the pointer while its open button is disabled', () => {
+    vi.stubGlobal('fetch', () => new Promise(() => {}))
+    act(() => {
+      mount.history([
+        { role: 'user', text: 'deliver it', timestamp: iso(Date.now() - 9000) },
+        { role: 'tool', name: 'deliver_files', text: 'ok', metadata: manifest(['report.md']) },
+        { role: 'assistant', text: 'done', timestamp: iso(Date.now()) },
+      ])
+    })
+    const tile = $('.atile') as HTMLElement
+    const hit = $('.atile .hit') as HTMLButtonElement
+    expect(hit.disabled).toBe(true)
+    expect(tile.dataset.tip).toBe('/w/report.md')
+    expect(tile.getAttribute('aria-description')).toBe('/w/report.md')
+    const css = readFileSync('src/styles/page.css', 'utf8') as string
+    expect(css).toMatch(/\.atile \.hit:disabled\s*\{[^}]*pointer-events:\s*none/)
+  })
+
   it('greys the turn card when the reader finds the file gone', async () => {
     /* Missing is discovered by whoever opens the file, and it is written back to
        the registry so every surface agrees. The desk greys its row on that; the

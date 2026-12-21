@@ -175,6 +175,25 @@ describe('the credential card', () => {
     expect(reached).toEqual([])
   })
 
+  it('leaves Escape aimed at a clipped tooltip to the tooltip, not the card', async () => {
+    const h = handlers()
+    openCredential(REQ, h)
+    const tip = document.createElement('div')
+    tip.className = 'tipp'
+    tip.tabIndex = 0
+    document.body.appendChild(tip)
+    tip.focus()
+    const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    tip.dispatchEvent(esc)
+    await tick()
+    expect(esc.defaultPrevented).toBe(false)
+    expect(h.skipped).toBe(0)
+    expect(sheets().length).toBe(1)
+    key('Escape')
+    await tick()
+    expect(h.skipped).toBe(1)
+  })
+
   it('draws one card per request, and credential.closed takes exactly that one down', () => {
     openCredential(REQ, handlers())
     openCredential(REQ, handlers())

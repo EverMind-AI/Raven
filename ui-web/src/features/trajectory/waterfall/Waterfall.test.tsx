@@ -1527,6 +1527,43 @@ describe('a turn’s summary on hover', () => {
       Reflect.deleteProperty(document.documentElement, 'clientHeight')
     }
   })
+
+  it('closes a clipped turn breakdown on Escape, restores the row and leaves the turn running', async () => {
+    const stop = vi.fn()
+    setSources({ composer: { stop } as unknown as ComposerSource })
+    await draw([
+      E('llm', 0, { operation_start: at2(0), operation_end: at2(15) }),
+      E('run', 15, { kind: 'tool.output', span_name: 'tool.call', slot: 'tool.output', operation_start: at2(15), operation_end: at2(40), meta: { tool: 'bash' } }),
+      E('end', 49, { kind: 'turn.output', span_name: 'session.turn', slot: 'turn.output', operation_start: at2(50), operation_end: at2(50) }),
+    ])
+    const turnRow = document.querySelector<HTMLElement>('[data-row="turn"]')!
+    Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 280 })
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 200 })
+    installEscapeOrder()
+    try {
+      act(() => { fireEvent.pointerEnter(turnRow) })
+      const tip = document.querySelector<HTMLElement>('.trajectory-wf-tip')!
+      Object.defineProperty(tip, 'offsetWidth', { configurable: true, value: 262 })
+      Object.defineProperty(tip, 'offsetHeight', { configurable: true, value: 220 })
+      Object.defineProperty(tip, 'scrollHeight', { configurable: true, value: 220 })
+      Object.defineProperty(tip, 'clientHeight', { configurable: true, value: 168 })
+      act(() => { window.dispatchEvent(new Event('resize')) })
+      expect(tip.dataset.scroll).toBe('true')
+      expect(tip.tabIndex).toBe(0)
+      turn.dispatch({ type: 'send' })
+      act(() => { tip.focus() })
+      expect(document.activeElement).toBe(tip)
+      const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+      act(() => { tip.dispatchEvent(esc) })
+      expect(esc.defaultPrevented).toBe(true)
+      expect(stop).not.toHaveBeenCalled()
+      expect(document.querySelector('.trajectory-wf-tip')).toBeNull()
+      expect(document.activeElement).toBe(turnRow)
+    } finally {
+      Reflect.deleteProperty(document.documentElement, 'clientWidth')
+      Reflect.deleteProperty(document.documentElement, 'clientHeight')
+    }
+  })
 })
 
 describe('the activity strip', () => {
