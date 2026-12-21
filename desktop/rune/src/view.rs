@@ -3744,7 +3744,10 @@ mod turn_nav_tests {
 
 #[cfg(test)]
 mod skills_tests {
-    use super::{ExtSkill, skill_list_count, skill_matches};
+    use super::{
+        ExtSkill, skill_dir_path, skill_files, skill_install_line, skill_list_count, skill_matches,
+    };
+    use crate::protocol::{SkillDetailInfo, SkillInstall};
 
     fn skill(name: &str, description: &str, source: &str, blocked: bool) -> ExtSkill {
         ExtSkill {
@@ -3778,6 +3781,44 @@ mod skills_tests {
         let off = skill("b", "", "builtin", true);
         assert_eq!(skill_list_count(&[&on, &off]), "1 of 2 on");
         assert_eq!(skill_list_count(&[&on]), "1");
+    }
+
+    #[test]
+    fn the_skill_directory_is_the_manifest_path_trimmed() {
+        assert_eq!(
+            skill_dir_path("/tmp/skills/pdf-review/SKILL.md"),
+            "/tmp/skills/pdf-review"
+        );
+        assert_eq!(
+            skill_dir_path("/tmp/skills/pdf-review/"),
+            "/tmp/skills/pdf-review"
+        );
+        assert_eq!(skill_dir_path(""), "");
+    }
+
+    #[test]
+    fn a_skill_without_files_names_its_manifest() {
+        assert_eq!(skill_files(&[]), vec!["SKILL.md".to_owned()]);
+        let files = vec!["SKILL.md".to_owned(), "notes.md".to_owned()];
+        assert_eq!(skill_files(&files), files);
+    }
+
+    #[test]
+    fn the_install_line_names_the_trigger_and_safety_score() {
+        crate::i18n::set_language("en");
+        let info = SkillDetailInfo {
+            install: Some(SkillInstall {
+                installed_at: None,
+                version: "v1".into(),
+                trigger: "use_skill".into(),
+                score_safety: Some(0.9),
+            }),
+            ..SkillDetailInfo::default()
+        };
+        assert_eq!(
+            skill_install_line(&info).as_deref(),
+            Some("Installed in a session - Safety 0.9")
+        );
     }
 }
 
@@ -10915,92 +10956,304 @@ fn skill_summary_card(
 }
 
 /// The detail of one skill: its metadata and the body of its SKILL.md.
+/// The directory a skill's manifest lives in: the inspector's path with the
+/// SKILL.md cut off, as the uninstall text names it.
+fn skill_dir_path(path: &str) -> String {
+    let trimmed = path.trim().trim_end_matches(['/', '\\']);
+    trimmed
+        .strip_suffix("SKILL.md")
+        .map(|dir| dir.trim_end_matches(['/', '\\']).to_owned())
+        .unwrap_or_else(|| trimmed.to_owned())
+}
+
+/// The files a skill carries, with the manifest every skill has when the
+/// inspector names none.
+fn skill_files(files: &[String]) -> Vec<String> {
+    if files.is_empty() {
+        vec!["SKILL.md".to_owned()]
+    } else {
+        files.to_vec()
+    }
+}
+
+/// When and how the hub installed a skill, and the safety score it bore.
+fn skill_install_line(info: &crate::protocol::SkillDetailInfo) -> Option<String> {
+    let install = info.install.as_ref()?;
+    let now = crate::clock::now();
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(at) = install.installed_at.as_deref()
+        && let Some(when) = crate::clock::parse(at)
+    {
+        parts.push(crate::clock::stamp(&when, &now));
+    }
+    if !install.trigger.is_empty() {
+        parts.push(match install.trigger.as_str() {
+            "use_skill" => crate::i18n::tr("Installed in a session"),
+            "auto_inject" => crate::i18n::tr("Installed automatically"),
+            "rpc" => crate::i18n::tr("Installed from a client"),
+            other => other.to_owned(),
+        });
+    }
+    if let Some(score) = install.score_safety {
+        parts.push(crate::i18n::fill(
+            "Safety {n}",
+            &[("n", &format!("{score:.1}"))],
+        ));
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" - "))
+    }
+}
+
+/// The snapshot row behind the skill whose detail is showing, from the
+/// project list when it hangs under a folder and from the extension list
+/// otherwise.
+fn skill_detail_row(state: &State, name: &str) -> Option<ExtSkill> {
+    if state.skill_detail_project.is_some() {
+        return state
+            .project_reply
+            .as_ref()?
+            .project_skills
+            .iter()
+            .find(|skill| skill.name == name)
+            .cloned();
+    }
+    state
+        .ext_skills
+        .iter()
+        .find(|skill| skill.name == name)
+        .cloned()
+}
+
 fn skill_detail_page(state: &State) -> El {
     let mut panel = col()
         .key("skill-detail-page")
         .w_full()
         .h_full()
         .padding(28.0)
-        .gap(14.0)
+        .gap(12.0)
         .fill(color(BASE));
     let info = state.skill_detail.as_ref().map(|detail| &detail.info);
-    let title = info.map(|info| info.name.clone()).unwrap_or_default();
+    let name = info
+        .map(|info| info.name.as_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or(state.skill_detail_name.as_str());
+    let display_name = if name.is_empty() { "Skill" } else { name };
+    let project_dir = state.skill_detail_project.clone();
+    let facts = skill_detail_row(state, name);
+    let blocked = facts.as_ref().is_some_and(|skill| skill.blocked);
+    let hub = facts.as_ref().is_some_and(|skill| skill.hub) || info.is_some_and(|info| info.hub);
+    let scope = if project_dir.is_some() {
+        "project"
+    } else if facts
+        .as_ref()
+        .is_some_and(|skill| skill.source == "builtin")
+    {
+        "builtin"
+    } else {
+        "global"
+    };
+    let scope_label = match scope {
+        "project" => crate::i18n::tr("Project"),
+        "builtin" => crate::i18n::tr("Built-in"),
+        _ => crate::i18n::tr("Global"),
+    };
+    let mut tags = row().key("skill-detail-tags").gap(6.0).center_y();
+    tags = tags.child(skill_tag(&scope_label, skill_scope_ink(scope)));
+    if let Some(dir) = project_dir.as_deref() {
+        tags = tags.child(skill_tag(workdir_base(dir), CTX_FILES));
+    }
+    if let Some(version) = info
+        .and_then(|info| info.install.as_ref())
+        .map(|install| install.version.as_str())
+        .filter(|version| !version.is_empty())
+    {
+        tags = tags.child(skill_tag(version, MUTED));
+    }
+    if info.is_some_and(|info| info.always) {
+        tags = tags.child(skill_tag(&crate::i18n::tr("Injected every turn"), GOLD));
+    }
+    if hub {
+        tags = tags.child(skill_tag("Skill Hub", GOLD));
+    }
+    let title_col = col()
+        .gap(5.0)
+        .min_w(0.0)
+        .child(
+            label(display_name.to_owned(), 24.0, 650.0, TEXT)
+                .key("skill-detail-name")
+                .truncate(),
+        )
+        .child(tags);
+    let mut controls = row().gap(8.0).center_y();
+    if facts.is_some() {
+        let block_name = name.to_owned();
+        let block_project = project_dir.clone();
+        controls = controls.child(switch_control(
+            "skill-detail-switch",
+            !blocked,
+            name,
+            !state.ext_busy,
+            move |s: &mut State| {
+                s.set_skill_blocked(&block_name, !blocked, block_project.as_deref());
+            },
+        ));
+    }
+    controls = controls.child(icon_button(
+        "skill-detail-close",
+        &icons::CLOSE,
+        "Close",
+        false,
+        true,
+        State::close_skill_detail,
+    ));
     panel = panel.child(
         row()
             .w_full()
             .center_y()
             .justify_between()
-            .child(label(
-                if title.is_empty() {
-                    "Skill"
-                } else {
-                    title.as_str()
-                },
-                24.0,
-                650.0,
-                TEXT,
-            ))
-            .child(icon_button(
-                "skill-detail-close",
-                &icons::CLOSE,
-                "Close",
-                false,
-                true,
-                State::close_skill_detail,
-            )),
+            .gap(12.0)
+            .child(title_col)
+            .child(controls),
     );
+    let mut body = col()
+        .key("skill-detail-body")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(10.0);
     if state.skill_detail_busy {
-        return panel.child(label("Loading skill...", 13.0, 500.0, MUTED));
-    }
-    if let Some(error) = &state.error {
-        panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
-    }
-    let Some(info) = info else {
-        return panel.child(label(
+        body = body.child(label("Loading skill...", 13.0, 500.0, MUTED));
+    } else if let Some(error) = &state.error {
+        body = body.child(label(error.as_str(), 13.0, 500.0, ERROR).wrap_anywhere());
+    } else if let Some(info) = info {
+        if !info.description.is_empty() {
+            body = body.child(label(info.description.as_str(), 13.5, 500.0, TEXT).wrap_anywhere());
+        }
+        let mut files = row().key("skill-detail-files").gap(6.0);
+        for file in skill_files(&info.files) {
+            let open_file = file.clone();
+            files = files.child(
+                row()
+                    .key(format!("skill-file-{file}"))
+                    .gap(6.0)
+                    .center_y()
+                    .px(7.0)
+                    .py(3.0)
+                    .radius(6.0)
+                    .fill(color(PANEL))
+                    .border_sides([1.0; 4], color(RULE))
+                    .child(
+                        text(file.clone())
+                            .font(TextStyle::new(11.5, 450.0).mono().lh(16.0))
+                            .color(color(TEXT)),
+                    )
+                    .child(
+                        row()
+                            .key(format!("skill-open-file-{file}"))
+                            .role("button")
+                            .label(crate::i18n::fill("Open {file}", &[("file", &file)]))
+                            .focusable(true)
+                            .px(5.0)
+                            .py(1.0)
+                            .radius(4.0)
+                            .hover_fill(color(WASH))
+                            .child(label("Open", 10.5, 600.0, GOLD))
+                            .on_press(move |s: &mut State| s.open_skill_file(&open_file)),
+                    ),
+            );
+        }
+        body = body.child(files);
+        if project_dir.is_some() && !info.path.is_empty() {
+            body = body.child(label(info.path.as_str(), 11.0, 450.0, MUTED).wrap_anywhere());
+        }
+        if let Some(line) = skill_install_line(info) {
+            body = body.child(label(line.as_str(), 11.5, 450.0, MUTED));
+        }
+        let mut kit = Kit::neutral(!light_mode());
+        kit.c.text_base = color(TEXT);
+        kit.c.text_muted = color(MUTED);
+        kit.c.text_accent = color(GOLD);
+        kit.c.bg_base = color(BASE);
+        kit.c.layer_01 = color(PANEL);
+        body = body.child(
+            Markdown::new(&info.body)
+                .key("skill-detail-markdown")
+                .selectable(true)
+                .wrap_code(true)
+                .build(&kit),
+        );
+    } else {
+        body = body.child(label(
             "This skill is not known to the host.",
             13.0,
             500.0,
             MUTED,
         ));
-    };
-    let mut facts = row().gap(8.0);
-    if !info.category.is_empty() {
-        facts = facts.child(label(info.category.as_str(), 11.0, 450.0, MUTED));
     }
-    if info.hub {
-        facts = facts.child(label("Skill Hub", 11.0, 500.0, GOLD));
+    if let Some(status) = &state.ext_status {
+        body = body.child(label(status.as_str(), 11.5, 450.0, MUTED));
     }
-    if info.always {
-        facts = facts.child(label("Injected every turn", 11.0, 500.0, MUTED));
+    panel = panel.child(body.scroll(ScrollSpec::default()));
+    let mut footer = row().w_full().center_y().gap(8.0).pt(4.0);
+    if project_dir.is_some() {
+        footer = footer.child(label(
+            crate::i18n::tr("Project-scoped file - edit or remove in your repository"),
+            11.5,
+            450.0,
+            MUTED,
+        ));
+    } else if hub && info.is_some() {
+        if state.skill_uninstall_confirm {
+            let dir = info
+                .map(|info| skill_dir_path(&info.path))
+                .filter(|path| !path.is_empty())
+                .unwrap_or_else(|| name.to_owned());
+            let title = crate::i18n::fill("Uninstall {name}?", &[("name", name)]);
+            let detail =
+                crate::i18n::fill("Removes the whole directory {path}.", &[("path", &dir)]);
+            footer = footer.child(
+                row()
+                    .key("skill-uninstall-confirm")
+                    .gap(8.0)
+                    .center_y()
+                    .child(label(title.as_str(), 12.0, 600.0, TEXT))
+                    .child(label(detail.as_str(), 11.5, 450.0, MUTED))
+                    .child(button(
+                        "skill-uninstall-cancel",
+                        "Cancel",
+                        false,
+                        !state.skill_uninstall_busy,
+                        State::cancel_uninstall_skill,
+                    ))
+                    .child(button(
+                        "skill-uninstall-confirm-button",
+                        "Uninstall",
+                        true,
+                        !state.skill_uninstall_busy,
+                        State::confirm_uninstall_skill,
+                    )),
+            );
+        } else {
+            footer = footer.child(button(
+                "skill-detail-uninstall",
+                "Uninstall",
+                false,
+                !state.skill_uninstall_busy,
+                State::ask_uninstall_skill,
+            ));
+        }
     }
-    panel = panel.child(facts);
-    if !info.description.is_empty() {
-        panel = panel.child(label(info.description.as_str(), 13.0, 500.0, TEXT).wrap_anywhere());
-    }
-    if !info.path.is_empty() {
-        panel = panel.child(label(info.path.as_str(), 11.5, 450.0, MUTED).wrap_anywhere());
-    }
-    let mut kit = Kit::neutral(!light_mode());
-    kit.c.text_base = color(TEXT);
-    kit.c.text_muted = color(MUTED);
-    kit.c.text_accent = color(GOLD);
-    kit.c.bg_base = color(BASE);
-    kit.c.layer_01 = color(PANEL);
-    panel.child(
-        col()
-            .key("skill-detail-body")
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .scroll(ScrollSpec::default())
-            .child(
-                Markdown::new(&info.body)
-                    .key("skill-detail-markdown")
-                    .selectable(true)
-                    .wrap_code(true)
-                    .build(&kit),
-            ),
-    )
+    footer = footer.child(el().grow(1.0)).child(button(
+        "skill-detail-done",
+        "Done",
+        false,
+        true,
+        State::close_skill_detail,
+    ));
+    panel.child(footer)
 }
 
 fn skills_page(state: &State) -> El {

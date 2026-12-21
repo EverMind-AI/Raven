@@ -21,9 +21,9 @@ use crate::protocol::{
     Session, SessionBranch, SessionCleared, SessionCompressed, SessionDelete, SessionEffortReply,
     SessionExport, SessionKnowledge, SessionList, SessionModeReply, SessionOpen, SessionPinned,
     SessionSearch, SessionTitle, SettingsGet, SettingsSet, SettingsUsage, SetupStatus, SkillDetail,
-    SubagentContext, SubagentList, Subscription, SystemUpgrade, SystemVersion, TaskBoards,
-    TaskList, TrajectoryDetail, TrajectoryExportJob, TrajectoryExportStatus, TrajectoryList,
-    TrajectoryState, TrajectoryTurns,
+    SkillhubRemoveReply, SubagentContext, SubagentList, Subscription, SystemUpgrade, SystemVersion,
+    TaskBoards, TaskList, TrajectoryDetail, TrajectoryExportJob, TrajectoryExportStatus,
+    TrajectoryList, TrajectoryState, TrajectoryTurns,
 };
 
 /// The tools the reader switched off, as the config holds them.
@@ -1699,6 +1699,35 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 }
                 let reply: SkillDetail = self.rpc.call("skills.manage", params).await?;
                 (self.notify)(Update::SkillDetail(reply));
+            }
+            Action::OpenSkillFile {
+                name,
+                file,
+                project_dir,
+            } => {
+                let label = file.clone();
+                let mut params = json!({"action": "open", "query": name, "file": file});
+                if let Some(dir) = project_dir {
+                    params["project_dir"] = json!(dir);
+                }
+                let _: Value = self.rpc.call("skills.manage", params).await?;
+                (self.notify)(Update::ExtStatus(format!("Opened {label}.")));
+            }
+            Action::UninstallSkill { name } => {
+                let reply: SkillhubRemoveReply = self
+                    .rpc
+                    .call("skillhub.remove", json!({"name": name}))
+                    .await?;
+                if reply.removed {
+                    (self.notify)(Update::SkillUninstalled(if reply.name.is_empty() {
+                        name
+                    } else {
+                        reply.name
+                    }));
+                    self.load_ext().await?;
+                } else {
+                    (self.notify)(Update::Failed(format!("{name} was not removed.")));
+                }
             }
             Action::SetSkillBlocked {
                 name,

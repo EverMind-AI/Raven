@@ -15634,6 +15634,17 @@
     "Turning on project skills...": "正在开启项目技能…",
     "Turning off project skills...": "正在关闭项目技能…",
     "Project skills are on.": "项目技能已开启。",
-    "Project skills are off.": "项目技能已关闭。"
+    "Project skills are off.": "项目技能已关闭。",
+    "Open {file}": "打开 {file}",
+    "Installed in a session": "会话中安装",
+    "Installed automatically": "自动安装",
+    "Installed from a client": "客户端安装",
+    "Safety {n}": "安全分 {n}",
+    "Uninstall {name}?": "卸载 {name}？",
+    "Removes the whole directory {path}.": "会删除 {path} 整个目录。",
+    "Uninstall": "卸载",
+    "Project-scoped file - edit or remove in your repository": "项目目录技能 - 请在对应代码仓库中编辑或移除",
+    "Opened {file}.": "已打开 {file}。",
+    "Uninstalled {name}.": "已卸载 {name}。"
   }
 }
