@@ -121,4 +121,4 @@ jobs:
       # would ship it.
       - name: Run the scripted GUI smoke test
         working-directory: desktop/rune
-        run: cargo test --locked --test smoke
+        run: cargo test --locked --test smoke -- --test-threads=1
