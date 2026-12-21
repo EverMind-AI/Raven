@@ -17,7 +17,7 @@
  * WHERE this renders is not decided here. It is a child of the ring's anchor
  * (.chrome-anch, src/chrome/Dock.tsx), hung by the stylesheet off the top
  * edge of the session segment the ring sits in, right edges lined up, the way
- * the permission modes' popover is, with lib/popover.ts clamping that edge
+ * the permission modes' popover is, with state/room.ts clamping that edge
  * into the room.
  */
 
@@ -26,9 +26,9 @@ import { Fragment, useEffect, useRef, useSyncExternalStore } from 'react'
 import * as model from '../features/model/store'
 import { t } from '../i18n/t'
 import { ctxCells, groupTotal, ROWS, SWATCH } from '../lib/ctxGrid'
-import { usePopoverFit } from '../lib/popover'
 import * as ctx from '../state/ctxWindow'
 import * as lang from '../state/lang'
+import { usePopoverFit } from '../state/room'
 
 import type { CtxPart } from '../lib/ctxGrid'
 import type { JSX } from 'react'

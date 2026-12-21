@@ -14,7 +14,7 @@
  * Each of the four small popovers is a child of an anchor wrapper (`.chrome-anch`)
  * around its own chip, and the stylesheet hangs it off that chip's top edge --
  * or, for the two in the segment, off the segment's, right edges lined up.
- * lib/popover.ts clamps each popover horizontally to the room when it opens,
+ * state/room.ts clamps each popover horizontally to the room when it opens,
  * and every row keeps a plain onClick because the tree never leaves the
  * container React delegates from. The model picker is the exception -- it is a
  * body-level layer (features/model/ModelPicker.tsx) and measures the chip
@@ -64,8 +64,8 @@ import { useRef, useSyncExternalStore } from 'react'
 import * as composer from '../features/composer/store'
 import { MoveOnBar } from '../features/tasks/MoveOnBar'
 import { t } from '../i18n/t'
-import { usePopoverFit } from '../lib/popover'
 import * as lang from '../state/lang'
+import { usePopoverFit } from '../state/room'
 import { At } from './AtMenu'
 import { CtxChip } from './CtxChip'
 import { CtxPopover } from './CtxPopover'

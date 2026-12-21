@@ -671,7 +671,7 @@ describe('a queued message', () => {
  * Each is rendered beside its chip, inside an anchor the two share, and hangs
  * off the bar with the stylesheet: off the chip's top edge, or for the
  * permission modes off the session segment's. Its horizontal edge is clamped
- * to the room by lib/popover.ts on open and resize, without leaving the
+ * to the room by state/room.ts on open and resize, without leaving the
  * anchor (the fixed-coordinate popovers before them left the card for the
  * body because the card's entrance animation re-based their coordinates, and
  * that whole dance is gone with the coordinates).

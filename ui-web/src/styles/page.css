@@ -1784,7 +1784,7 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
    the exception -- choosing what the agent may do without asking earns a
    heading, a sentence per row and a filled band behind the chosen one, so the
    three modes can be compared without hovering any of them. On a narrow
-   window lib/popover.ts clamps each popover horizontally to the overlay room
+   window state/room.ts clamps each popover horizontally to the overlay room
    on open and resize, shifting its inline left edge relative to the wrapper
    or segment it hangs from. */
 .chrome-anch { position: relative; display: inline-flex; align-items: center; }
@@ -4099,7 +4099,7 @@ textarea:focus, textarea:focus-visible,
      --lift-dock is the docked chrome alone (the sheets and the card, never an
      open popover -- --lift counts those too, and an open one would feed its own
      cap); 24px is the 8px gap above the dock plus the room's 16px edge.
-     Horizontal placement is clamped against the room by lib/popover.ts when a
+     Horizontal placement is clamped against the room by state/room.ts when a
      popover opens and on resize; max-width keeps the served fallback inside
      the window before that measurement. */
   max-width: calc(100vw - 32px); max-height: calc(100dvh - var(--topbar-h, 52px) - var(--lift-dock, 96px) - 24px); overflow-y: auto;

@@ -8,7 +8,16 @@
  * module page it is less the page's own header. Modal layers cover the bars, so
  * a trigger inside a veil -- or a measured box while a veil is open -- stays on
  * the window's own bounds.
+ *
+ * A popover hung off a bar also stays inside the room horizontally: fitPopover
+ * caps it to the room width and shifts its inline left edge relative to the
+ * anchor or segment it hangs from, and usePopoverFit repeats that on open and
+ * resize.
  */
+
+import { useEffect, useLayoutEffect } from 'react'
+
+import type { RefObject } from 'react'
 
 export const OVERLAY_EDGE = 16
 
@@ -140,4 +149,50 @@ export function overlayRoom(anchor?: Anchor | null): Box {
     left: OVERLAY_EDGE,
     right: Math.max(OVERLAY_EDGE, b.right - OVERLAY_EDGE),
   }
+}
+
+/** Which edge of its containing block a composer popover lines up with. */
+export type PopoverAlign = 'start' | 'end'
+
+/* Cap the popover to the room between the window's edges and shift it inside.
+ * The stylesheet still owns its vertical side: the popover keeps its CSS
+ * bottom offset and the height cap above the docked chrome. */
+export function fitPopover(pop: HTMLElement, align: PopoverAlign = 'start'): void {
+  const anchor = pop.parentElement
+  if (!anchor) return
+  const block = anchor.classList.contains('chrome-anch') && anchor.parentElement?.classList.contains('chrome-seg')
+    ? anchor.parentElement
+    : anchor
+  const room = overlayRoom(pop)
+  const roomWidth = Math.max(0, room.right - room.left)
+  pop.style.maxWidth = `${roomWidth}px`
+  const rect = pop.getBoundingClientRect()
+  const width = Math.max(0, Math.min(pop.offsetWidth || rect.width, roomWidth))
+  const blockBox = block.getBoundingClientRect()
+  const blockLeft = blockBox.left + block.clientLeft
+  const blockRight = blockLeft + (block.clientWidth || blockBox.width)
+  const natural = align === 'end' ? blockRight - width : blockLeft
+  const left = Math.max(room.left, Math.min(natural, Math.max(room.left, room.right - width)))
+  pop.style.left = `${left - blockLeft}px`
+  pop.style.right = 'auto'
+}
+
+/** Keep a mounted popover fitted to the room while it is open. */
+export function usePopoverFit(
+  ref: RefObject<HTMLElement | null>,
+  open: boolean,
+  align: PopoverAlign = 'start',
+  version?: unknown,
+): void {
+  useLayoutEffect(() => {
+    if (open && ref.current) fitPopover(ref.current, align)
+  }, [open, align, version, ref])
+  useEffect(() => {
+    if (!open) return
+    const onResize = (): void => {
+      if (ref.current) fitPopover(ref.current, align)
+    }
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [open, align, ref])
 }

@@ -181,17 +181,20 @@ describe('the permission popover', () => {
     expect(document.getElementById('perm-pop-title')!.textContent).toBe(t('gui.perm.title'))
   })
 
-  it('stands beside the chip inside the card, and measures nothing', async () => {
+  it('stands beside the chip inside the card, and fits horizontally to the room', async () => {
     const perm = await load()
     /* The popover shares an anchor with the chip: the stylesheet hangs it off the
-       session segment's top edge, so nothing here places it and nothing moves it out of
-       the card the way the fixed-coordinate popovers before it were moved. */
+       session segment's top edge, and fitPopover clamps its horizontal edge to the
+       room without moving it out of the card the way the fixed-coordinate
+       popovers before it were moved. */
     expect(pop().parentElement!.className).toBe('chrome-anch')
     expect(pop().previousElementSibling).toBe(chip())
     perm.open()
     expect(pop().parentElement!.className).toBe('chrome-anch')
     expect(pop().closest('.dock-in')).not.toBeNull()
-    expect(pop().getAttribute('style')).toBeNull()
+    expect(pop().style.maxWidth).not.toBe('')
+    expect(pop().style.left).not.toBe('')
+    expect(pop().style.right).toBe('auto')
   })
 
   it('picks a tier, stores it, repaints the chip and closes', async () => {
