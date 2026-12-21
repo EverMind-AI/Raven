@@ -162,14 +162,23 @@ function install(rows: KbBase[]): void {
   }
 }
 
-async function mount(rows: KbBase[]): Promise<void> {
+async function mount(rows: KbBase[], inModulePage = false): Promise<void> {
   install(rows)
   /* The standing host src/App.tsx renders; `menu.show` is a no-op without it,
      and this page raises its card menu there rather than inside the card. */
   const host = document.createElement('div')
   host.id = 'menu'
   document.body.appendChild(host)
-  render(<KnowledgeApp />)
+  if (inModulePage) {
+    render(
+      <div className="page" data-open="true">
+        <header />
+        <KnowledgeApp />
+      </div>,
+    )
+  } else {
+    render(<KnowledgeApp />)
+  }
   await act(async () => {
     await store.load()
   })
@@ -1411,6 +1420,44 @@ describe('the knowledge page', () => {
     })
     expect(big.style.left).toBe('388px')
     expect(big.style.top).toBe('664px')
+  })
+
+  it('caps the enlarged crop to the room of a very short module page', async () => {
+    docs = [doc({ id: 'd1' })]
+    chunks = [chunk({ chunk_index: 0, has_crop: true })]
+    Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 400 })
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 160 })
+    await mount([base({ id: 'a' })], true)
+    await open()
+    await openDoc()
+
+    const boxOf = (el: Element, top: number, left: number, width: number, height: number): void => {
+      const rect = {
+        top, left, width, height, right: left + width, bottom: top + height, x: left, y: top,
+        toJSON: () => ({}),
+      } as DOMRect
+      el.getBoundingClientRect = (): DOMRect => rect
+      el.getClientRects = () => [rect] as unknown as DOMRectList
+    }
+    boxOf(document.querySelector('.page > header') as HTMLElement, 0, 0, 400, 20)
+    const wrap = document.querySelector('.knowledge-cropwrap') as HTMLElement
+    boxOf(wrap, 120, 100, 40, 60)
+    await act(async () => {
+      fireEvent.mouseEnter(wrap)
+    })
+    const big = document.querySelector('.knowledge-cropbig') as HTMLElement
+    /* The page room is 160 less the 20px page header and 16px on each edge,
+       which is shorter than the stylesheet's 76vh fallback. */
+    expect(big.style.maxWidth).toBe('368px')
+    expect(big.style.maxHeight).toBe('108px')
+
+    boxOf(big, 0, 0, 200, 108)
+    await act(async () => {
+      big.querySelector('img')!.dispatchEvent(new Event('load'))
+    })
+    expect(big.style.left).toBe('152px')
+    expect(big.style.top).toBe('36px')
+    expect(parseFloat(big.style.top) + 108).toBeLessThanOrEqual(160 - 16)
   })
   it('draws the file as its own pages, not as a frame', async () => {
     docs = [doc({ id: 'd1', source: 'handbook.pdf' })]
