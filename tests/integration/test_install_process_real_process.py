@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -68,22 +69,21 @@ def test_worker_output_cannot_change_installation_success(local_child, tmp_path,
     }
     path = tmp_path / "spec.json"
     path.write_text(json.dumps(spec), encoding="utf-8")
-    raw = io.BytesIO()
-    text = io.TextIOWrapper(raw, encoding="cp1252", errors="strict")
-
-    class BrokenPipe:
-        def write(self, _):
-            raise BrokenPipeError("local log consumer has closed")
-
-    monkeypatch.setattr(
-        install_process.sys, "stdout", text if sink == "legacy_encoding" else SimpleNamespace(buffer=BrokenPipe())
-    )
-    monkeypatch.setattr(install_process.signal, "signal", lambda *_: None)
-    assert install_process._worker(path) == 0
     if sink == "legacy_encoding":
-        assert "\ufffd" in raw.getvalue().decode("utf-8")
+        raw = io.BytesIO()
+    else:
+        reader, writer = os.pipe()
+        os.close(reader)
+        raw = os.fdopen(writer, "wb")
+    text = io.TextIOWrapper(raw, encoding="cp1252", errors="strict")
+    with monkeypatch.context() as patched:
+        patched.setattr(install_process.sys, "stdout", text)
+        patched.setattr(install_process.signal, "signal", lambda *_: None)
+        assert install_process._worker(path) == 0
+        if sink == "legacy_encoding":
+            assert "\ufffd" in raw.getvalue().decode("utf-8")
     assert json.loads((tmp_path / "result.json").read_text())["state"] == "succeeded"
-    text.detach()
+    text.close()
 
 
 def test_a_permanent_terminal_receipt_error_returns_a_failure(local_child, tmp_path, monkeypatch):
@@ -109,6 +109,97 @@ def test_a_permanent_terminal_receipt_error_returns_a_failure(local_child, tmp_p
     assert install_process._worker(path) == 1
     process = SimpleNamespace(poll=lambda: 1, returncode=1)
     assert install_process.InstallProcess(process, tmp_path).status()["state"] == "failed"
+
+
+def test_mirror_worker_cold_warm_update_and_repair_are_one_transaction(tmp_path, monkeypatch):
+    root, directory = tmp_path / "mirror", tmp_path / "job"
+    root.mkdir()
+    directory.mkdir()
+    package = root / "node_modules/@fixture/agent"
+    body = f"""import json, pathlib, sys
+root = pathlib.Path({str(root)!r})
+package = pathlib.Path({str(package)!r})
+package.mkdir(parents=True, exist_ok=True)
+(package / 'package.json').write_text(json.dumps({{'name':'@fixture/agent','version':'1.0.0','bin':'entry.js'}}))
+(package / 'entry.js').write_text('inert fixture')
+with (root / 'calls').open('a') as stream: stream.write(pathlib.Path(sys.argv[0]).name + '\\n')
+"""
+    for action in ("install", "update"):
+        (tmp_path / action).write_text(body, encoding="utf-8")
+    target = {
+        "manifest": str(root / "package.json"),
+        "project": {"private": True, "dependencies": {"@fixture/agent": "1.0.0"}},
+        "packages": [str(package / "package.json")],
+        "pending_file": str(root / ".pending"),
+        "boundary": str(root),
+        "repair_tree": str(root / "node_modules"),
+    }
+    spec = {
+        "argv": [sys.executable, "install"],
+        "cwd": str(tmp_path),
+        "resource": str(root / "cache.lock"),
+        "complete_file": str(root / ".installed"),
+        "validation": target,
+        "timeout": 20,
+        "reuse_complete": True,
+    }
+    path = directory / "spec.json"
+    monkeypatch.setattr(install_process.signal, "signal", lambda *_: None)
+
+    def run():
+        path.write_text(json.dumps(spec), encoding="utf-8")
+        assert install_process._worker(path) == 0
+        assert install_process.target_complete(target)
+        assert not Path(target["pending_file"]).exists()
+
+    run()
+    run()
+    assert (root / "calls").read_text().splitlines() == ["install"]
+    spec["reuse_complete"] = False
+    run()
+    assert (root / "calls").read_text().splitlines() == ["install", "update"]
+    spec["reuse_complete"] = True
+    (package / "entry.js").unlink()
+    run()
+    assert (directory / "previous_modules/@fixture/agent/package.json").is_file()
+    assert (root / "calls").read_text().splitlines() == ["install", "update", "install"]
+
+
+@pytest.mark.parametrize("reason", ["stopped", "timeout", "version_conflict", "missing_target"])
+def test_worker_refusals_are_terminal_without_publishing_completion(local_child, tmp_path, monkeypatch, reason):
+    directory = tmp_path / "job"
+    directory.mkdir()
+    manifest = tmp_path / "package.json"
+    manifest.write_text('{"name":"user-owned","version":"2.0.0"}')
+    target = {
+        "manifest": str(manifest),
+        "name": "@fixture/agent",
+        "version": "1.0.0",
+        "executable": str(tmp_path / "entry"),
+    }
+    spec = {
+        **local_child,
+        "resource": str(local_child["resource"]),
+        "timeout": 20,
+        "complete_file": str(tmp_path / ".complete"),
+        "validation": None,
+        "reuse_complete": True,
+    }
+    if reason == "stopped":
+        (directory / "stop").touch()
+    elif reason == "timeout":
+        spec["timeout"] = 0
+    elif reason == "version_conflict":
+        spec["validation"] = {**target, "reject_conflict": True, "command": "raven-local-fixture-no-program"}
+    else:
+        spec["validation"] = target
+    path = directory / "spec.json"
+    path.write_text(json.dumps(spec), encoding="utf-8")
+    monkeypatch.setattr(install_process.signal, "signal", lambda *_: None)
+    assert install_process._worker(path) == (124 if reason == "timeout" else 1)
+    assert json.loads((directory / "result.json").read_text())["state"] == "failed"
+    assert json.loads(manifest.read_text())["name"] == "user-owned"
+    assert not Path(spec["complete_file"]).exists()
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows batch file and JobObject ownership")

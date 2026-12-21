@@ -292,6 +292,75 @@ async def _finished(env, preset):
     return env.service.status(preset)
 
 
+@pytest.mark.parametrize(
+    "case,error",
+    [
+        ("relative_path", "path_unreachable"),
+        ("missing_npm", "dependency_missing"),
+        ("node_floor", "runtime_incompatible"),
+        ("npm_node_floor", "runtime_incompatible"),
+        ("unstable_version", "dependency_version"),
+        ("conflicting_paths", "path_conflict"),
+    ],
+)
+async def test_runtime_preflight_refusals_do_not_start_an_installation(recipes_env, case, error):
+    env = recipes_env
+    configurations = ()
+    if case == "relative_path":
+        env.shell["PATH"] = "relative"
+    elif case == "missing_npm":
+        env.shell["PATH"] = str(env.bindir)
+        (env.bindir / "npm").unlink()
+    elif case == "node_floor":
+        env.versions["node"] = "v18.0.0"
+    elif case == "npm_node_floor":
+        env.versions.update(node="v22.0.0", npm="11.16.0")
+    elif case == "unstable_version":
+        env.versions["npm"] = "unknown version"
+    else:
+        configurations = tuple(
+            SimpleNamespace(**{**third_party_subagent_preset("qwen_code"), "env": {"PATH": path}})
+            for path in (str(env.bindir), str(env.home))
+        )
+    await env.service.start("qwen_code", configurations=configurations)
+    status = await _finished(env, "qwen_code")
+    assert status["operation"]["state"] == "failed"
+    assert status["operation"]["error_code"] == error
+    assert not env.installs and not env.adapters
+
+
+@pytest.mark.parametrize("layout", ["managed", "unowned", "relative"])
+def test_mirror_adapter_identity_follows_its_actual_package_entry(tmp_path, layout):
+    import json
+
+    from raven.agent.subagent.installer import _mirror_adapter_target
+
+    package = tmp_path / ("prefix/node_modules/@fixture/adapter" if layout == "managed" else "user-adapter")
+    package.mkdir(parents=True)
+    (package / "package.json").write_text(json.dumps({"name": "@fixture/adapter", "version": "1.0.0"}))
+    entry = package / "entry.js"
+    entry.write_text("inert fixture")
+    target = _mirror_adapter_target(
+        ["node", "relative.js" if layout == "relative" else str(entry)], "@fixture/adapter@1.0.0"
+    )
+    if layout == "managed":
+        assert target["packages"] == [str(package / "package.json")]
+        assert target["project"]["dependencies"] == {"@fixture/adapter": "1.0.0"}
+    else:
+        assert target is None
+
+
+def test_unavailable_runtime_identity_and_policy_remain_explicit(tmp_path):
+    import asyncio
+
+    from raven.agent.subagent.installer import _failure_detail, _file_identity, _install_environment
+
+    assert _file_identity(tmp_path / "missing") == (0, 0, 0, 0)
+    assert _failure_detail(asyncio.TimeoutError()).startswith("timeout:")
+    with pytest.raises(ValueError, match="dependency_version"):
+        _install_environment(INSTALL_RECIPES["qwen_code"], {}, (99, 0, 0))
+
+
 @pytest.mark.parametrize("preset", [k for k, r in INSTALL_RECIPES.items() if r.method != "native"])
 async def test_each_non_native_recipe_prepares_its_actual_stages_without_connecting(recipes_env, preset):
     env = recipes_env

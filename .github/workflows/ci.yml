@@ -162,6 +162,14 @@ jobs:
           tests/integration/test_acp_workspace_e2e.py -m integration
           -q -n 0 --tb=short
 
+      - name: Cover installer lifecycle against local fake processes
+        if: matrix.shard == '1/4'
+        run: >-
+          uv run --frozen --python ${{ matrix.python }} --no-sync pytest
+          tests/integration/test_agent_install_real_process.py
+          tests/integration/test_install_process_real_process.py -m integration
+          -q -n 0 --tb=short --cov=raven --cov-branch --cov-append --cov-report=
+
       - name: Name the data file after the shard
         run: mv .coverage .coverage.shard-${{ strategy.job-index }}
 

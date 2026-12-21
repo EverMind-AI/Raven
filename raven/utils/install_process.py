@@ -153,6 +153,19 @@ def _scrub(text: str) -> str:
     return redact(text, truncated=True)
 
 
+def _write_detail(detail: str) -> None:
+    if detail:
+        try:
+            sys.stdout.buffer.write(detail.encode("utf-8", errors="replace"))
+            sys.stdout.buffer.flush()
+        except OSError:
+            try:
+                with open(os.devnull, "wb") as sink:
+                    os.dup2(sink.fileno(), sys.stdout.fileno())
+            except (OSError, ValueError):
+                pass
+
+
 def _worker(path: Path) -> int:
     spec = json.loads(path.read_text(encoding="utf-8"))
     directory = path.parent
@@ -311,12 +324,7 @@ def _worker(path: Path) -> int:
         _receipt(directory, state="succeeded" if code == 0 else "failed", returncode=code, detail=detail)
     except OSError as exc:
         code, detail = 1, _scrub(f"receipt_publish: {exc}")
-    if detail:
-        try:
-            sys.stdout.buffer.write(detail.encode("utf-8", errors="replace"))
-            sys.stdout.buffer.flush()
-        except OSError:
-            pass
+    _write_detail(detail)
     return code if 0 <= code <= 255 else 1
 
 

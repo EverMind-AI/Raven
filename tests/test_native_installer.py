@@ -156,6 +156,74 @@ def test_download_limits_are_enforced_without_unbounded_reads(tmp_path, kind):
         native.download(pin, tmp_path / "body", opener=lambda _: response)
 
 
+@pytest.mark.parametrize(
+    "change,error",
+    [
+        ({"url": "http://native.example.test/asset"}, "download_source"),
+        ({"algorithm": "unknown"}, "download_digest"),
+        ({"digest": "not-a-digest"}, "download_digest"),
+        ({"max_download": 0}, "download_limit"),
+    ],
+)
+def test_incomplete_pins_are_refused_before_opening_a_connection(tmp_path, change, error):
+    pin = asset(b"inert", "raw", **change)
+    with pytest.raises(ValueError, match=error):
+        native.download(pin, tmp_path / "body", opener=lambda _: pytest.fail("must not fetch an invalid pin"))
+    assert not (tmp_path / "body").exists()
+
+
+def test_an_unexpected_final_origin_cannot_publish_downloaded_bytes(tmp_path):
+    data = b"inert fixture"
+    with pytest.raises(ValueError, match="download_source"):
+        native.download(
+            asset(data, "raw"), tmp_path / "body", opener=lambda _: Response(data, "https://other.example.test/asset")
+        )
+    assert (tmp_path / "body").read_bytes() == b""
+
+
+@pytest.mark.parametrize("content", [b"[]", b" " * (1024 * 1024 + 1)])
+def test_native_manifests_require_a_bounded_object(tmp_path, content):
+    path = tmp_path / "manifest.json"
+    path.write_bytes(content)
+    with pytest.raises(ValueError, match="native_manifest_invalid"):
+        native._json(path)
+
+
+@pytest.mark.parametrize("failure", [None, ValueError, OSError])
+def test_native_worker_entrypoint_preserves_success_and_failure(tmp_path, monkeypatch, capsys, failure):
+    pin = asset(b"inert", "raw")
+    root, alias = paths(tmp_path)
+    monkeypatch.setattr(
+        native.sys, "argv", ["native_install.py", json.dumps({"asset": pin, "root": str(root), "alias": str(alias)})]
+    )
+    calls = []
+
+    def install(selected, directory, entry):
+        calls.append((selected, directory, entry))
+        if failure is not None:
+            raise failure("local publication error")
+
+    monkeypatch.setattr(native, "install", install)
+    assert native.main() == (0 if failure is None else 1)
+    assert calls == [(pin, root, alias)]
+    assert capsys.readouterr().err == ("" if failure is None else "local publication error")
+
+
+def test_default_download_transport_is_bounded_without_opening_the_network(monkeypatch):
+    from types import SimpleNamespace
+
+    calls = []
+    response = object()
+
+    def opened(request, *, timeout):
+        calls.append((request.full_url, timeout))
+        return response
+
+    monkeypatch.setattr(native.urllib.request, "build_opener", lambda handler: SimpleNamespace(open=opened))
+    assert native._open("https://native.example.test/pinned/asset") is response
+    assert calls == [("https://native.example.test/pinned/asset", 30)]
+
+
 @pytest.mark.parametrize("name", ["../escape", "/absolute", "C:/drive", "a\\..\\escape", "a/../../escape"])
 @pytest.mark.parametrize("kind", ["zip", "tar.gz"])
 def test_unsafe_paths_cannot_write_outside_the_staging_directory(tmp_path, name, kind):
@@ -208,6 +276,15 @@ def test_internal_symlinks_are_allowed_only_for_reviewed_payloads(tmp_path, syml
         native.extract(asset(data), file, tmp_path / "blocked")
     native.extract(asset(data, links=True), file, tmp_path / "allowed")
     assert (tmp_path / "allowed/bin/link").read_bytes() == b"fixture"
+
+
+def test_internal_directory_links_preserve_their_target_kind(tmp_path, symlink_support):
+    data = archive("zip", [("lib/payload", b"inert", 0o100644), ("linked", b"lib", stat.S_IFLNK | 0o777)])
+    file = tmp_path / "payload.zip"
+    file.write_bytes(data)
+    native.extract(asset(data, links=True), file, tmp_path / "unpack")
+    assert (tmp_path / "unpack/linked").is_symlink()
+    assert (tmp_path / "unpack/linked/payload").read_bytes() == b"inert"
 
 
 def test_symbolic_link_parent_chains_cannot_create_an_external_link(tmp_path, symlink_support):

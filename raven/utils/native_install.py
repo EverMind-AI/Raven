@@ -303,7 +303,7 @@ def extract(asset: dict[str, Any], archive: Path, destination: Path) -> None:
         ).resolve().is_relative_to(destination.resolve()):
             raise ValueError("unsafe_archive: symbolic-link chain leaves payload")
         output.parent.mkdir(parents=True, exist_ok=True)
-        output.symlink_to(target)
+        output.symlink_to(target, target_is_directory=(output.parent / target).is_dir())
     for output, _ in links:
         if not output.resolve().is_relative_to(destination.resolve()):
             raise ValueError("unsafe_archive: symbolic link leaves payload")
