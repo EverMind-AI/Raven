@@ -258,7 +258,46 @@ describe('a markdown document outline', () => {
     }
   })
 
-  it('loops Tab inside the open outline menu and closes it when focus leaves', async () => {
+  it('tabs out of the open outline menu to the controls beside it and closes', () => {
+    const host = document.createElement('div')
+    const before = document.createElement('button')
+    const after = document.createElement('button')
+    document.body.append(before, host, after)
+    after.getBoundingClientRect = () => new DOMRect(0, 0, 10, 10)
+    const restore = setWidth(640)
+    try {
+      render(<MarkdownDocument text={TEXT} menuSlot={host} />)
+      const details = host.querySelector<HTMLDetailsElement>('.workspace-md-menu')!
+      const summary = host.querySelector<HTMLElement>('summary')!
+      act(() => { details.open = true })
+      const pop = document.querySelector<HTMLElement>('.workspace-md-pop')!
+      const anchors = [...pop.querySelectorAll<HTMLElement>('a')]
+      summary.focus()
+      fireEvent.keyDown(summary, { key: 'Tab' })
+      expect(document.activeElement).toBe(anchors[0])
+      fireEvent.keyDown(anchors[0]!, { key: 'Tab', shiftKey: true })
+      expect(details.open).toBe(false)
+      expect(document.activeElement).toBe(summary)
+      expect(document.querySelector('.workspace-md-pop')).toBeNull()
+
+      act(() => { details.open = true })
+      const reopened = document.querySelector<HTMLElement>('.workspace-md-pop')!
+      const nextAnchors = [...reopened.querySelectorAll<HTMLElement>('a')]
+      const last = nextAnchors[nextAnchors.length - 1]!
+      last.focus()
+      fireEvent.keyDown(last, { key: 'Tab' })
+      expect(details.open).toBe(false)
+      expect(document.activeElement).toBe(after)
+      expect(document.querySelector('.workspace-md-pop')).toBeNull()
+    } finally {
+      restore()
+      before.remove()
+      host.remove()
+      after.remove()
+    }
+  })
+
+  it('closes the open outline menu when focus leaves it for the page', async () => {
     const host = document.createElement('div')
     document.body.appendChild(host)
     const restore = setWidth(640)
@@ -272,11 +311,6 @@ describe('a markdown document outline', () => {
       summary.focus()
       fireEvent.keyDown(summary, { key: 'Tab' })
       expect(document.activeElement).toBe(anchors[0])
-      fireEvent.keyDown(anchors[0]!, { key: 'Tab', shiftKey: true })
-      expect(document.activeElement).toBe(anchors[anchors.length - 1])
-      fireEvent.keyDown(anchors[anchors.length - 1]!, { key: 'Tab' })
-      expect(document.activeElement).toBe(anchors[0])
-
       const outside = document.createElement('button')
       document.body.appendChild(outside)
       act(() => {

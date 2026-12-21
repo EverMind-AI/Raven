@@ -348,8 +348,11 @@ export function move(event: Event): void {
 export function focus(event: Event): void {
   if (inPill(event.target)) {
     clearLeave()
-    if (!focused && pointed) {
-      focused = pointed
+    /* The pill has no label of its own: entering it hands the claim to the
+       control whose label it is showing, not to a control focused before. */
+    const owner = shown()
+    if (owner) {
+      focused = owner
       byPointer = false
     }
     focusFromPointer = false

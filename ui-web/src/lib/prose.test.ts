@@ -81,7 +81,7 @@ describe('prose renderer, typed values', () => {
   it('keeps the bare-url pass out of an href it just built', () => {
     wire()
     expect(md('[x](https://example.com/a) done')).toBe(
-      '<p><a href="https://example.com/a" data-tip="https://example.com/a" target="_blank" rel="noreferrer noopener">x</a> done</p>',
+      '<p><a href="https://example.com/a" data-tip="https://example.com/a" aria-description="https://example.com/a" target="_blank" rel="noreferrer noopener">x</a> done</p>',
     )
   })
 
@@ -92,6 +92,7 @@ describe('prose renderer, typed values', () => {
        data-tip, so that attribute is the whole contract here. */
     const out = md('[#1504](https://github.com/EverMind-AI/Raven/pull/1504)')
     expect(out).toContain('data-tip="https://github.com/EverMind-AI/Raven/pull/1504"')
+    expect(out).toContain('aria-description="https://github.com/EverMind-AI/Raven/pull/1504"')
     /* The pill wraps an address that overflows the room and a focus-raised
        pill carries the whole label, so the link keeps no native title: a
        browser tooltip would pop a second one over the shared pill. */
@@ -103,7 +104,10 @@ describe('prose renderer, typed values', () => {
        open: a pill repeating the visible text would only cover it. */
     expect(md('see https://example.com/x')).not.toContain('data-tip=')
     expect(md('[https://example.com/x](https://example.com/x)')).not.toContain('data-tip=')
+    expect(md('[https://example.com/x](https://example.com/x)')).not.toContain('aria-description=')
     expect(md('[https://example.com/x](https://example.com/x)')).not.toContain('title=')
+    const escaped = md('[#1504](https://example.com/pull/1504?a=1&b=2)')
+    expect(escaped).toContain('data-tip="https://example.com/pull/1504?a=1&amp;b=2" aria-description="https://example.com/pull/1504?a=1&amp;b=2"')
   })
 })
 
