@@ -30,6 +30,21 @@ import type { JSX, MouseEvent } from 'react'
 const WIDE = 900
 /** Under this width the menu's button keeps only its glyph. */
 const TIGHT = 380
+const TAB_STOPS = 'a[href], button, input, select, textarea, summary, [contenteditable], [tabindex]'
+
+/* The next tab stop after the outline's control in document order, skipping
+   the portal list so Tab leaves a non-modal disclosure for the page beside it. */
+function nextTabStop(from: HTMLElement, popup: HTMLElement | null): HTMLElement | null {
+  const stops = [...document.querySelectorAll<HTMLElement>(TAB_STOPS)].filter((el) => {
+    if (popup && (el === popup || popup.contains(el))) return false
+    if (el.tabIndex < 0 || el.matches(':disabled') || el.closest('[inert]')) return false
+    const style = getComputedStyle(el)
+    if (style.display === 'none' || style.visibility === 'hidden') return false
+    const rect = el.getBoundingClientRect()
+    return el.getClientRects().length > 0 || rect.width > 0 || rect.height > 0
+  })
+  return stops.find((el) => !!(from.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)) ?? null
+}
 
 /** The nearest ancestor that scrolls, or null when the window owns the scroll
  *  (a page of its own, as a file preview window is). */
@@ -245,6 +260,12 @@ export function MarkdownDocument({ text, menuSlot }: {
     target.focus({ preventScroll: true })
   }
 
+  function closeMenu(next?: HTMLElement | null): void {
+    if (compact.current) compact.current.open = false
+    setMenuOpen(false)
+    next?.focus({ preventScroll: true })
+  }
+
   const outline = t('gui.ws.outline')
   const sectionLevel = doc.headings.reduce((min, heading) => Math.min(min, heading.level), 6)
   const links = (where: string): JSX.Element => (
@@ -334,12 +355,14 @@ export function MarkdownDocument({ text, menuSlot }: {
                 const last = anchors.length - 1
                 if (event.shiftKey && at === 0) {
                   event.preventDefault()
-                  anchors[last]?.focus()
+                  closeMenu(compact.current?.querySelector<HTMLElement>('summary') ?? null)
                   return
                 }
                 if (!event.shiftKey && at === last) {
                   event.preventDefault()
-                  anchors[0]?.focus()
+                  const summary = compact.current?.querySelector<HTMLElement>('summary') ?? null
+                  const next = summary ? nextTabStop(summary, popup.current) : null
+                  closeMenu(next ?? summary)
                   return
                 }
               }

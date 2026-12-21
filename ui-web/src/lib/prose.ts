@@ -458,8 +458,10 @@ function makeInline(doc?: DocContext): Inline {
            staring at the reader. No data-tip-wrap: the pointer's pill wraps a
            long address by itself once its content overflows the room, and a
            focus-raised pill wraps the whole label, so no native title rides
-           beside data-tip -- it would pop a second tooltip over the pill. */
-        const tip = tx && tx !== u ? ` data-tip="${u}"` : ''
+           beside data-tip -- it would pop a second tooltip over the pill.
+           The destination also rides aria-description for readers who cannot
+           use the pill. */
+        const tip = tx && tx !== u ? ` data-tip="${u}" aria-description="${u}"` : ''
         return keep(`<a href="${u}"${tip} target="_blank" rel="noreferrer noopener">${tx || u}</a>`)
       }
       /* A `#fragment` is the document pointing inside itself: it is kept as an
