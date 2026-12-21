@@ -1,6 +1,7 @@
 //! Conversation state shared by Rune's view and the Gateway event handler.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 use rune::{Key, KeyEvent, Pixels, TextEdit, Tx};
 use serde_json::{Map, Value, json};
@@ -2187,7 +2188,7 @@ pub struct Fold {
 impl Entry {
     /// Whether this row opens a turn of its own: a question the reader
     /// typed, or a delivery that re-entered the conversation.
-    fn opens_turn(&self) -> bool {
+    pub(crate) fn opens_turn(&self) -> bool {
         match self.role {
             Role::User => !self.mid_turn,
             Role::Delivered => true,
@@ -2429,6 +2430,11 @@ pub struct State {
     pub context_parts: Option<CtxParts>,
     /// Whether the card the ring opens is up.
     pub context_menu_open: bool,
+    /// The entries the transcript's virtual list has on screen: the turn nav
+    /// reads it to place questions the list has not mounted.
+    pub entry_window: Range<usize>,
+    /// The turn whose mark the pointer rests on, and whose card is up.
+    pub turn_nav_hover: Option<u64>,
     pub turn_started: Option<f64>,
     pub turn_verb_seed: u64,
     pub task_rows: Vec<TaskRow>,
@@ -2772,6 +2778,8 @@ impl Default for State {
             context_max: 0,
             context_parts: None,
             context_menu_open: false,
+            entry_window: 0..0,
+            turn_nav_hover: None,
             turn_started: None,
             turn_verb_seed: 0,
             task_rows: Vec::new(),
@@ -5420,6 +5428,18 @@ impl State {
         self.context_menu_open = false;
     }
 
+    /// Show or hide the card of a turn's mark: hovering one raises it, and
+    /// leaving it lowers it only while it is still the one shown, so passing
+    /// from one mark to the next leaves the new mark's card up whichever
+    /// order the two hover reports arrive in.
+    pub fn set_turn_nav_hover(&mut self, id: u64, over: bool) {
+        if over {
+            self.turn_nav_hover = Some(id);
+        } else if self.turn_nav_hover == Some(id) {
+            self.turn_nav_hover = None;
+        }
+    }
+
     /// Open or close the menu of tiers. The tier in force is already known:
     /// the engine reads it live and the chip says it, so the menu has
     /// nothing to ask for.
@@ -7831,6 +7851,8 @@ impl State {
                     {
                         self.selected = None;
                         self.entries.clear();
+                        self.entry_window = 0..0;
+                        self.turn_nav_hover = None;
                         self.approvals.clear();
                         self.task_rows.clear();
                         self.task_epoch += 1;
@@ -8580,6 +8602,8 @@ impl State {
                     self.context_max = 0;
                     self.context_parts = None;
                     self.context_menu_open = false;
+                    self.entry_window = 0..0;
+                    self.turn_nav_hover = None;
                     self.trajectory_export_job = None;
                     self.trajectory_export_status = None;
                     self.trajectory_export_notice = None;
@@ -8687,6 +8711,8 @@ impl State {
                     .is_some_and(|entry| entry.id == session)
                 {
                     self.entries.clear();
+                    self.entry_window = 0..0;
+                    self.turn_nav_hover = None;
                     self.approvals.clear();
                     self.live = None;
                     self.revision += 1;
@@ -8728,6 +8754,8 @@ impl State {
             }
             Update::Transcript(messages) => {
                 self.entries.clear();
+                self.entry_window = 0..0;
+                self.turn_nav_hover = None;
                 self.approvals.clear();
                 self.live = None;
                 self.revision += 1;
@@ -11970,6 +11998,52 @@ mod permission_tests {
         assert_eq!(state.permission, "full");
         assert_eq!(state.permission_tier().id, "full");
         assert!(!state.permission_busy);
+    }
+}
+#[cfg(test)]
+mod turn_nav_tests {
+    use super::*;
+
+    #[test]
+    fn a_mark_under_the_pointer_raises_its_card() {
+        let mut state = State::default();
+        state.set_turn_nav_hover(4, true);
+        assert_eq!(state.turn_nav_hover, Some(4));
+    }
+
+    #[test]
+    fn passing_between_marks_keeps_the_new_marks_card_up() {
+        let mut state = State::default();
+        state.set_turn_nav_hover(4, true);
+        state.set_turn_nav_hover(7, true);
+        state.set_turn_nav_hover(4, false);
+        assert_eq!(state.turn_nav_hover, Some(7));
+
+        let mut other = State::default();
+        other.set_turn_nav_hover(4, true);
+        other.set_turn_nav_hover(4, false);
+        other.set_turn_nav_hover(7, true);
+        assert_eq!(other.turn_nav_hover, Some(7));
+    }
+
+    #[test]
+    fn a_turn_announced_by_the_runtime_opens_a_turn_of_its_own() {
+        let mut entry = Entry {
+            id: 1,
+            role: Role::User,
+            text: String::new(),
+            tool: None,
+            delivery: None,
+            artifact: None,
+            runtime: None,
+            notice: None,
+            fold: None,
+            when: None,
+            mid_turn: false,
+        };
+        assert!(entry.opens_turn());
+        entry.mid_turn = true;
+        assert!(!entry.opens_turn());
     }
 }
 #[cfg(test)]

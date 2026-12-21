@@ -13,7 +13,7 @@ use raven_rune::App;
 /// The checkpoints the script is checked at, the keys each one must show,
 /// and the keys it must not show. The times are the same ones the script
 /// uses, so the trees line up with the taps that precede them.
-const CHECKPOINTS: [(&str, &[&str], &[&str]); 21] = [
+const CHECKPOINTS: [(&str, &[&str], &[&str]); 22] = [
     (
         "0.22",
         &[
@@ -57,7 +57,7 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 21] = [
         &["session-demo:plan"],
     ),
     (
-        "0.77",
+        "0.75",
         &[
             "conversation",
             "messages",
@@ -75,6 +75,24 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 21] = [
             "ask-clip-10",
             "ask-files-10",
             "date-10",
+            "turn-nav",
+            "turn-nav-list",
+            "turn-nav-mark-1",
+            "turn-nav-mark-3",
+            "turn-nav-mark-5",
+            "turn-nav-mark-10",
+        ],
+        &["turn-nav-tip"],
+    ),
+    (
+        "0.87",
+        &[
+            "conversation",
+            "messages",
+            "turn-nav",
+            "turn-nav-list",
+            "turn-nav-mark-10",
+            "turn-nav-tip",
         ],
         &[],
     ),
@@ -180,6 +198,106 @@ fn the_scripted_run_opens_and_closes_every_surface() {
                 "the tree at {time}s still has {key}: {keys:?}"
             );
         }
+        if *time == "0.75" {
+            let reading =
+                element_rect(&tree, "turn-nav-bar-10").expect("the last turn's mark is laid out");
+            let resting =
+                element_rect(&tree, "turn-nav-bar-1").expect("the first turn's mark is laid out");
+            assert!(
+                (reading[2] - 16.0).abs() < 0.5,
+                "the turn being read wears the wide mark, got {}",
+                reading[2]
+            );
+            assert!(
+                (resting[2] - 8.0).abs() < 0.5,
+                "a resting mark stays short, got {}",
+                resting[2]
+            );
+            let accessibility = tree
+                .get("accessibility")
+                .expect("the tree carries accessibility nodes");
+            let current = a11y_node(accessibility, "turn-nav-mark-10")
+                .expect("the turn being read has a mark node");
+            assert_eq!(
+                current.get("current").and_then(serde_json::Value::as_str),
+                Some("true"),
+                "the turn being read is marked current"
+            );
+            let first = a11y_node(accessibility, "turn-nav-mark-1")
+                .expect("the first turn has a mark node");
+            assert!(
+                first.get("current").is_none(),
+                "a turn not being read is not marked current"
+            );
+        }
     }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+fn a11y_node<'a>(node: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+    let map = node.as_object()?;
+    if map.get("key").and_then(serde_json::Value::as_str) == Some(key) {
+        return Some(node);
+    }
+    if let Some(children) = map.get("children").and_then(serde_json::Value::as_array) {
+        for child in children {
+            if let Some(found) = a11y_node(child, key) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+fn element_rect(tree: &serde_json::Value, key: &str) -> Option<[f64; 4]> {
+    let elements = tree.get("elements")?.as_array()?;
+    let element = elements
+        .iter()
+        .find(|element| element.get("key").and_then(serde_json::Value::as_str) == Some(key))?;
+    let rect = element.get("rect")?.as_array()?;
+    if rect.len() != 4 {
+        return None;
+    }
+    Some([
+        rect[0].as_f64()?,
+        rect[1].as_f64()?,
+        rect[2].as_f64()?,
+        rect[3].as_f64()?,
+    ])
+}
+
+#[test]
+fn a_turn_nav_mark_brings_its_question_to_the_top() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-nav-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the nav directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("nav.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "turn-nav-mark-1"}]}"#,
+    )
+    .expect("write the nav script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.40".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted nav run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the nav tree");
+    let tree: serde_json::Value = serde_json::from_str(&raw).expect("the nav tree is valid JSON");
+    let conversation = element_rect(&tree, "conversation").expect("the transcript is laid out");
+    let question = element_rect(&tree, "1").expect("the first question is mounted");
+    let offset = question[1] - conversation[1];
+    assert!(
+        (offset - 16.0).abs() <= 6.0,
+        "the mark lands the question near the top of the transcript: offset {offset}"
+    );
     std::fs::remove_dir_all(&dir).ok();
 }

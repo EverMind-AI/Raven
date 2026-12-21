@@ -15594,6 +15594,12 @@
     "Messages": "消息",
     "Files": "文件",
     "The breakdown appears after the next turn.": "分项在下一轮后显示。",
-    "The engine's measurement of this turn's prompt, without the reply.": "引擎对本轮提示词的测量，不含回复。"
+    "The engine's measurement of this turn's prompt, without the reply.": "引擎对本轮提示词的测量，不含回复。",
+    "Turns": "轮次",
+    "Turn {n}": "第 {n} 轮",
+    "just now": "刚刚",
+    "{n}m ago": "{n} 分钟前",
+    "{n}h ago": "{n} 小时前",
+    "{n}d ago": "{n} 天前"
   }
 }
