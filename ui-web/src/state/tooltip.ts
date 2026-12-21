@@ -49,6 +49,9 @@ let frame = 0
 let leaveTimer: ReturnType<typeof setTimeout> | null = null
 let pointerAt: { x: number; y: number } | null = null
 let anchored = false
+/* The control the standing pill was last placed for, so a move between two
+   controls with the same label still starts the new one at the top. */
+let shownEl: HTMLElement | null = null
 
 export const { get, set, subscribe } = store
 
@@ -149,10 +152,12 @@ function place(): void {
      this many times; only a changed label is a write. */
   const state = get()
   const labelChanged = state.text !== text
+  const targetChanged = el !== shownEl
+  shownEl = el
   if (labelChanged) set({ host: state.host, text })
   const pill = get().host
   if (!pill) return
-  if (labelChanged) pill.scrollTop = 0
+  if (labelChanged || targetChanged) pill.scrollTop = 0
   /* A label that is a sentence wraps to a fixed width instead of running the
      window's; the control says so with `data-tip-wrap`. Before the measure
      below, since wrapping is what decides the pill's height. */
@@ -247,6 +252,7 @@ function place(): void {
    clearing it would make the next hover of the same control rewrite text that
    had not changed. */
 function lower(): void {
+  shownEl = null
   const pill = get().host
   if (!pill) return
   pill.dataset.on = 'false'
@@ -378,6 +384,24 @@ export function blur(event: Event): void {
   place()
 }
 
+/* A clipped label is a scroll region the keyboard can reach: from the focused
+   control that owns it, Tab or ArrowDown moves focus into the pill so its tail
+   stays readable, and the blur that causes keeps the label because focus only
+   moved into the pill. */
+export function keyboard(event: KeyboardEvent): void {
+  if (event.defaultPrevented || event.isComposing) return
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+  if (event.key !== 'Tab' && event.key !== 'ArrowDown') return
+  const pill = get().host
+  if (!pill || pill.dataset.on !== 'true' || pill.dataset.scroll !== 'true') return
+  if (inPill(event.target)) return
+  const el = focused
+  if (!el || !(event.target instanceof Node) || !el.contains(event.target)) return
+  if (shown() !== el) return
+  event.preventDefault()
+  pill.focus({ preventScroll: true })
+}
+
 /* A control that rewrites its own label while the pill is about it -- the copy
    button's "copied" flash -- keeps the visible pill in step. The observer also
    watches childList: a control removed from the page gets no bubbling focusout
@@ -403,5 +427,6 @@ export function _resetForTests(): void {
   focusFromPointer = false
   pointerAt = null
   anchored = false
+  shownEl = null
   store._resetForTests()
 }

@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+/* The tooltip wrapper: a disabled control's label rides on the enabled box
+ * around it, so the pointer still finds a label the control cannot carry. */
 import { cleanup, fireEvent, render } from '@testing-library/react'
 // @ts-expect-error Vitest provides Node built-ins without adding Node types to the browser bundle.
 import { readFileSync } from 'node:fs'

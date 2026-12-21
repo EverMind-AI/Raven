@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+/* The overlay room: the box a floating layer may occupy, read from the window
+ * and the bars the active column keeps on screen. */
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { OVERLAY_EDGE, overlayRoom } from './room'

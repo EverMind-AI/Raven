@@ -205,6 +205,7 @@ export function installGlobalListeners(): void {
   document.addEventListener('pointermove', tip.move)
   document.addEventListener('focusin', tip.focus)
   document.addEventListener('focusout', tip.blur)
+  document.addEventListener('keydown', tip.keyboard)
   tip.watch()
   document.addEventListener('scroll', tip.hide, true)
   /* An open menu closes when the page scrolls under it, and re-places when the

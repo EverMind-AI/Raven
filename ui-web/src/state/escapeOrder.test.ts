@@ -394,12 +394,12 @@ describe('the one listener that reads the order', () => {
     expect(source('src/features/composer/credential.ts').match(capture) ?? []).toHaveLength(1)
     /* And every keydown the page installs is bubble-phase, this one included:
        a third argument would show up in one of the matches below. Sorted,
-       because what the three are registered in is declared in one place and
+       because what the four are registered in is declared in one place and
        asserted by the case above, not by where they sit in this text. */
     const listener = source('src/state/globalListeners.ts')
     expect(listener).toMatch(/document\.addEventListener\('keydown', onEscapeOrder\)\n/)
     expect([...listener.matchAll(/addEventListener\('keydown'([^)]*)\)/g)].map((m) => m[1]).sort())
-      .toEqual([', chipKey', ', onEscapeOrder', ', onSettingsKey'])
+      .toEqual([', chipKey', ', onEscapeOrder', ', onSettingsKey', ', tip.keyboard'])
   })
 
   /* And bubbling is what lets a field keep the key: the search dialog stops

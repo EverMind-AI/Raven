@@ -142,6 +142,11 @@ export function MarkdownDocument({ text, menuSlot }: {
       if (target && popup.current?.contains(target)) return
       close()
     }
+    const onFocusIn = (event: FocusEvent): void => {
+      const target = event.target as Node | null
+      if (target && (details.contains(target) || popup.current?.contains(target))) return
+      if (details.open) close()
+    }
     const onFocusOut = (event: FocusEvent): void => {
       const source = event.target as Node | null
       if (!source || (!details.contains(source) && !popup.current?.contains(source))) return
@@ -160,11 +165,13 @@ export function MarkdownDocument({ text, menuSlot }: {
     document.addEventListener('pointerdown', onPointer, true)
     document.addEventListener('keydown', onKey, true)
     document.addEventListener('scroll', onScroll, true)
+    document.addEventListener('focusin', onFocusIn, true)
     document.addEventListener('focusout', onFocusOut, true)
     return () => {
       document.removeEventListener('pointerdown', onPointer, true)
       document.removeEventListener('keydown', onKey, true)
       document.removeEventListener('scroll', onScroll, true)
+      document.removeEventListener('focusin', onFocusIn, true)
       document.removeEventListener('focusout', onFocusOut, true)
     }
   }, [menuOpen, wide, menuSlot])
