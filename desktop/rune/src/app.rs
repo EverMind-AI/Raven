@@ -12933,7 +12933,7 @@ mod mcp_detail_tests {
                     {"kind": "mcp",
                      "connection": {"url": "https://mcp.example/sse"},
                      "auth": {"fields": [
-                         {"key": "api_key", "label": {"en": "API Key", "zh": "API 密钥"}, "help_url": "https://mcp.example/keys"},
+                         {"key": "api_key", "label": {"en": "API Key", "zh": "API \u{5bc6}\u{94a5}"}, "help_url": "https://mcp.example/keys"},
                          {"key": "org", "label": "Organization"}
                      ]},
                      "tools_preview": ["search", "fetch"]}
@@ -12958,7 +12958,7 @@ mod mcp_detail_tests {
         );
         assert_eq!(detail.fields[1].label, "Organization");
         let zh = parse_mcp_detail(&reply_with_fields(), true);
-        assert_eq!(zh.fields[0].label, "API 密钥");
+        assert_eq!(zh.fields[0].label, "API \u{5bc6}\u{94a5}");
     }
 
     #[test]
