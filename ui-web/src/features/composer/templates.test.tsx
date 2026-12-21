@@ -77,6 +77,26 @@ const settle = async (): Promise<void> => {
   for (let i = 0; i < 4; i += 1) await new Promise((r) => setTimeout(r, 0))
 }
 
+const outlineSummary = (open: boolean): { root: HTMLElement; target: HTMLElement } => {
+  const details = document.createElement('details')
+  details.className = 'workspace-md-menu'
+  if (open) {
+    details.open = true
+    details.setAttribute('open', '')
+  }
+  const summary = document.createElement('summary')
+  details.appendChild(summary)
+  return { root: details, target: summary }
+}
+
+const selfAnsweredLayer = (className: string): { root: HTMLElement; target: HTMLElement } => {
+  if (className === 'workspace-md-menu') return outlineSummary(true)
+  const layer = document.createElement('div')
+  layer.className = className
+  layer.tabIndex = 0
+  return { root: layer, target: layer }
+}
+
 afterEach(() => {
   cleanup()
   store._resetForTests()
@@ -248,6 +268,8 @@ describe('the deck template picker', () => {
     await act(async () => { open(); await settle() })
     const tip = document.createElement('div')
     tip.className = 'tipp'
+    tip.dataset.on = 'true'
+    tip.dataset.scroll = 'true'
     tip.tabIndex = 0
     document.body.appendChild(tip)
     tip.focus()
@@ -265,20 +287,31 @@ describe('the deck template picker', () => {
     async (className) => {
       wire({})
       await act(async () => { open(); await settle() })
-      const layer = document.createElement('div')
-      layer.className = className
-      layer.tabIndex = 0
-      document.body.appendChild(layer)
-      layer.focus()
+      const { root, target } = selfAnsweredLayer(className)
+      document.body.appendChild(root)
+      target.focus()
       const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
-      await act(async () => { layer.dispatchEvent(esc) })
+      await act(async () => { target.dispatchEvent(esc) })
       expect(esc.defaultPrevented).toBe(false)
       expect(document.querySelector('.cp-tpl-sheet')).not.toBeNull()
-      layer.remove()
+      root.remove()
       await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })) })
       expect(document.querySelector('.cp-tpl-sheet')).toBeNull()
     },
   )
+
+  it('closes on Escape from a focused closed outline summary', async () => {
+    wire({})
+    await act(async () => { open(); await settle() })
+    const { root, target } = outlineSummary(false)
+    document.body.appendChild(root)
+    target.focus()
+    const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    await act(async () => { target.dispatchEvent(esc) })
+    expect(esc.defaultPrevented).toBe(true)
+    expect(document.querySelector('.cp-tpl-sheet')).toBeNull()
+    root.remove()
+  })
 
   it('asks again while a cover is still being drawn, and stops once they have all landed', async () => {
     vi.useFakeTimers()

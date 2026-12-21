@@ -38,6 +38,26 @@ const key = (k: string, over: Partial<KeyboardEventInit> = {}): void => {
 const allowKey = (over: Partial<KeyboardEventInit> = {}): void => key('Enter', { metaKey: true, ...over })
 const broaderKey = (): void => key('Enter', { metaKey: true, shiftKey: true })
 
+const outlineSummary = (open: boolean): { root: HTMLElement; target: HTMLElement } => {
+  const details = document.createElement('details')
+  details.className = 'workspace-md-menu'
+  if (open) {
+    details.open = true
+    details.setAttribute('open', '')
+  }
+  const summary = document.createElement('summary')
+  details.appendChild(summary)
+  return { root: details, target: summary }
+}
+
+const selfAnsweredLayer = (className: string): { root: HTMLElement; target: HTMLElement } => {
+  if (className === 'workspace-md-menu') return outlineSummary(true)
+  const layer = document.createElement('div')
+  layer.className = className
+  layer.tabIndex = 0
+  return { root: layer, target: layer }
+}
+
 beforeEach(() => {
   sessionReset()
   setCurrent('a')
@@ -185,6 +205,8 @@ describe('the approval sheet', () => {
     open('a', () => said.push('allow'), () => said.push('deny'))
     const tip = document.createElement('div')
     tip.className = 'tipp'
+    tip.dataset.on = 'true'
+    tip.dataset.scroll = 'true'
     tip.tabIndex = 0
     document.body.appendChild(tip)
     tip.focus()
@@ -202,21 +224,33 @@ describe('the approval sheet', () => {
     (className) => {
       const said: string[] = []
       open('a', () => said.push('allow'), () => said.push('deny'))
-      const layer = document.createElement('div')
-      layer.className = className
-      layer.tabIndex = 0
-      document.body.appendChild(layer)
-      layer.focus()
+      const { root, target } = selfAnsweredLayer(className)
+      document.body.appendChild(root)
+      target.focus()
       const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
-      layer.dispatchEvent(esc)
+      target.dispatchEvent(esc)
       expect(esc.defaultPrevented).toBe(false)
       expect(said).toEqual([])
       expect(sheets().length).toBe(1)
-      layer.remove()
+      root.remove()
       key('Escape')
       expect(said).toEqual(['deny'])
     },
   )
+
+  it('takes Escape from a focused closed outline summary as a denial', () => {
+    const said: string[] = []
+    open('a', () => said.push('allow'), () => said.push('deny'))
+    const { root, target } = outlineSummary(false)
+    document.body.appendChild(root)
+    target.focus()
+    const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    target.dispatchEvent(esc)
+    expect(esc.defaultPrevented).toBe(true)
+    expect(said).toEqual(['deny'])
+    expect(sheets().length).toBe(0)
+    root.remove()
+  })
 
   it('reads Escape and Cmd+Enter as answers, and a digit as nothing', () => {
     const said: string[] = []
@@ -814,6 +848,8 @@ describe('the permission approval sheet', () => {
     openApproval(base, handlers())
     const tip = document.createElement('div')
     tip.className = 'tipp'
+    tip.dataset.on = 'true'
+    tip.dataset.scroll = 'true'
     tip.tabIndex = 0
     document.body.appendChild(tip)
     tip.focus()
@@ -830,21 +866,32 @@ describe('the permission approval sheet', () => {
     'leaves Escape aimed at %s to that layer, not the gate',
     (className) => {
       openApproval(base, handlers())
-      const layer = document.createElement('div')
-      layer.className = className
-      layer.tabIndex = 0
-      document.body.appendChild(layer)
-      layer.focus()
+      const { root, target } = selfAnsweredLayer(className)
+      document.body.appendChild(root)
+      target.focus()
       const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
-      layer.dispatchEvent(esc)
+      target.dispatchEvent(esc)
       expect(esc.defaultPrevented).toBe(false)
       expect(said).toEqual([])
       expect(sheets()).toHaveLength(1)
-      layer.remove()
+      root.remove()
       key('Escape')
       expect(said.map(([choice]) => choice)).toEqual(['deny'])
     },
   )
+
+  it('takes Escape from a focused closed outline summary as a gate denial', () => {
+    openApproval(base, handlers())
+    const { root, target } = outlineSummary(false)
+    document.body.appendChild(root)
+    target.focus()
+    const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    target.dispatchEvent(esc)
+    expect(esc.defaultPrevented).toBe(true)
+    expect(said.map(([choice]) => choice)).toEqual(['deny'])
+    expect(sheets()).toHaveLength(0)
+    root.remove()
+  })
 
   /* With no rule to save, the broader grant is the conversation's, and the
      chord follows it rather than doing nothing. */

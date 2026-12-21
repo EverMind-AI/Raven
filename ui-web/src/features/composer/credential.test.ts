@@ -25,6 +25,26 @@ const key = (k: string): void => {
 }
 const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 0))
 
+const outlineSummary = (open: boolean): { root: HTMLElement; target: HTMLElement } => {
+  const details = document.createElement('details')
+  details.className = 'workspace-md-menu'
+  if (open) {
+    details.open = true
+    details.setAttribute('open', '')
+  }
+  const summary = document.createElement('summary')
+  details.appendChild(summary)
+  return { root: details, target: summary }
+}
+
+const selfAnsweredLayer = (className: string): { root: HTMLElement; target: HTMLElement } => {
+  if (className === 'workspace-md-menu') return outlineSummary(true)
+  const layer = document.createElement('div')
+  layer.className = className
+  layer.tabIndex = 0
+  return { root: layer, target: layer }
+}
+
 const REQ = { requestId: 'cr-1', label: 'Tavily API key', note: '', replaces: false }
 
 function handlers(reply: { ok?: boolean; error?: string } | Error = { ok: true }): CredentialHandlers & {
@@ -180,6 +200,8 @@ describe('the credential card', () => {
     openCredential(REQ, h)
     const tip = document.createElement('div')
     tip.className = 'tipp'
+    tip.dataset.on = 'true'
+    tip.dataset.scroll = 'true'
     tip.tabIndex = 0
     document.body.appendChild(tip)
     tip.focus()
@@ -199,23 +221,36 @@ describe('the credential card', () => {
     async (className) => {
       const h = handlers()
       openCredential(REQ, h)
-      const layer = document.createElement('div')
-      layer.className = className
-      layer.tabIndex = 0
-      document.body.appendChild(layer)
-      layer.focus()
+      const { root, target } = selfAnsweredLayer(className)
+      document.body.appendChild(root)
+      target.focus()
       const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
-      layer.dispatchEvent(esc)
+      target.dispatchEvent(esc)
       await tick()
       expect(esc.defaultPrevented).toBe(false)
       expect(h.skipped).toBe(0)
       expect(sheets().length).toBe(1)
-      layer.remove()
+      root.remove()
       key('Escape')
       await tick()
       expect(h.skipped).toBe(1)
     },
   )
+
+  it('takes Escape from a focused closed outline summary as a skip', async () => {
+    const h = handlers()
+    openCredential(REQ, h)
+    const { root, target } = outlineSummary(false)
+    document.body.appendChild(root)
+    target.focus()
+    const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    target.dispatchEvent(esc)
+    await tick()
+    expect(esc.defaultPrevented).toBe(true)
+    expect(h.skipped).toBe(1)
+    expect(sheets().length).toBe(0)
+    root.remove()
+  })
 
   it('draws one card per request, and credential.closed takes exactly that one down', () => {
     openCredential(REQ, handlers())

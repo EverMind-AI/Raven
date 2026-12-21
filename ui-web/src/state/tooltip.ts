@@ -70,10 +70,12 @@ function inPill(target: EventTarget | null): boolean {
   return !!host && target instanceof Node && host.contains(target)
 }
 
-/* Layers that answer Escape themselves: the hover pill, the document outline
-   menu and its fold button, and the waterfall turn tip. Capture-phase sheet
-   handlers leave key events aimed at them for the layer's own handling. */
-const SELF_ANSWERED = '.tipp, .workspace-md-pop, .workspace-md-menu, .trajectory-wf-tip'
+/* Layers that answer Escape themselves while they are up: the hover pill, the
+   document outline menu and its fold button, and the waterfall turn tip.
+   Capture-phase sheet handlers leave key events aimed at them for the layer's
+   own handling; a closed outline menu's summary and a lowered pill own no key
+   handling. */
+const SELF_ANSWERED = '.tipp[data-on="true"], .workspace-md-pop, .workspace-md-menu[open], .trajectory-wf-tip'
 
 /** Whether a key event is aimed at a layer that owns its own Escape. Capture-
  *  phase sheet handlers leave these for the layer's own Escape and Tab
@@ -290,8 +292,8 @@ function returnPillFocus(pill: HTMLElement, owner: HTMLElement | null): void {
     ? fallbackControl(owner, null)
     : null
   const back = activeControl() ?? fallback
-  if (back && !pill.contains(back)) back.focus({ preventScroll: true })
-  else pill.blur()
+  if (back && !pill.contains(back) && canFocus(back)) back.focus({ preventScroll: true })
+  if (pill.contains(pill.ownerDocument.activeElement)) pill.blur()
 }
 
 /* The label is left where it was: nothing reads it while the pill is down, and
@@ -357,20 +359,29 @@ function firstFocusable(root: HTMLElement): HTMLElement | null {
   return null
 }
 
+function focusableAncestor(el: HTMLElement): HTMLElement | null {
+  for (let node = el.parentElement; node; node = node.parentElement) {
+    if (canFocus(node)) return node
+  }
+  return null
+}
+
 function fallbackControl(owner: HTMLElement, previous: HTMLElement | null): HTMLElement | null {
   if (canFocus(owner)) return owner
-  return firstFocusable(owner) ?? (previous?.isConnected ? previous : null)
+  return firstFocusable(owner)
+    ?? focusableAncestor(owner)
+    ?? (previous && previous.isConnected && canFocus(previous) ? previous : null)
 }
 
 /** The pointer entering anything: the pill follows whatever declares a label,
  * and lets go of the label it left. */
 export function follow(event: Event): void {
-  const at = pointerPosition(event)
-  if (at) pointerAt = at
   if (inPill(event.target)) {
     clearLeave()
     return
   }
+  const at = pointerPosition(event)
+  if (at) pointerAt = at
   const next = tipTarget(event.target)
   if (next === pointed && byPointer) {
     clearLeave()
@@ -492,11 +503,9 @@ function leavePill(target: HTMLElement | null, suppressTargetLabel: boolean): vo
   pointed = null
   byPointer = true
   lower(false)
-  if (!target) {
-    pill?.blur()
-    return
-  }
-  target.focus({ preventScroll: true })
+  if (target && target.isConnected && canFocus(target)) target.focus({ preventScroll: true })
+  if (pill && pill.contains(pill.ownerDocument.activeElement)) pill.blur()
+  if (!target) return
   if (suppressTargetLabel) {
     clearFocus()
     pointed = null
@@ -506,8 +515,16 @@ function leavePill(target: HTMLElement | null, suppressTargetLabel: boolean): vo
 }
 
 function activeControl(): HTMLElement | null {
-  if (focusControl?.isConnected) return focusControl
-  return focused && focused.isConnected && canFocus(focused) ? focused : null
+  if (focusControl && focusControl.isConnected && canFocus(focusControl)) return focusControl
+  if (focused && focused.isConnected) {
+    const fallback = fallbackControl(focused, null)
+    if (fallback) return fallback
+  }
+  if (focusControl && focusControl.isConnected) {
+    const ancestor = focusableAncestor(focusControl)
+    if (ancestor) return ancestor
+  }
+  return null
 }
 
 /* A clipped label is a scroll region the keyboard can reach: from the focused

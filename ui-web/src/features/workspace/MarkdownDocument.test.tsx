@@ -352,28 +352,72 @@ describe('a markdown document outline', () => {
     }
   })
 
-  it('closes the outline menu when a dialog, shared menu or picker opens above it', async () => {
+  it('closes the outline menu when a real layer opens above it', async () => {
     const host = document.createElement('div')
     document.body.appendChild(host)
     const restore = setWidth(640)
     try {
       render(<MarkdownDocument text={TEXT} menuSlot={host} />)
       const details = host.querySelector<HTMLDetailsElement>('.workspace-md-menu')!
-      for (const layer of [
-        { tag: 'div', className: 'veil', id: '' },
-        { tag: 'div', className: 'menu', id: 'menu' },
-        { tag: 'div', className: 'pal', id: '' },
-        { tag: 'div', className: 'mpick', id: '' },
-      ]) {
-        const el = document.createElement(layer.tag)
-        if (layer.className) el.className = layer.className
-        if (layer.id) el.id = layer.id
-        el.dataset.open = 'false'
+      const toggled: Array<{
+        name: string
+        make: () => HTMLElement
+        open: (el: HTMLElement) => void
+      }> = [
+        {
+          name: 'veil',
+          make: () => { const el = document.createElement('div'); el.className = 'veil'; el.dataset.open = 'false'; return el },
+          open: (el) => { el.dataset.open = 'true' },
+        },
+        {
+          name: 'shared menu',
+          make: () => { const el = document.createElement('div'); el.className = 'menu'; el.id = 'menu'; el.dataset.open = 'false'; return el },
+          open: (el) => { el.dataset.open = 'true' },
+        },
+        {
+          name: 'detail dialog',
+          make: () => { const el = document.createElement('aside'); el.className = 'detail'; el.dataset.open = 'false'; return el },
+          open: (el) => { el.dataset.open = 'true' },
+        },
+        {
+          name: 'model picker',
+          make: () => { const el = document.createElement('div'); el.className = 'mpick'; el.dataset.open = 'false'; return el },
+          open: (el) => { el.dataset.open = 'true' },
+        },
+        {
+          name: 'slash palette',
+          make: () => { const el = document.createElement('div'); el.className = 'pop slash'; el.id = 'slashPop'; el.dataset.open = 'false'; return el },
+          open: (el) => { el.dataset.open = 'true' },
+        },
+        {
+          name: 'desk palette',
+          make: () => { const el = document.createElement('div'); el.className = 'desk-palette'; el.dataset.phase = 'out'; return el },
+          open: (el) => { el.dataset.phase = 'in' },
+        },
+      ]
+      for (const layer of toggled) {
+        const el = layer.make()
         document.body.appendChild(el)
         act(() => { details.open = true })
-        expect(document.querySelector('.workspace-md-pop')).not.toBeNull()
+        expect(document.querySelector('.workspace-md-pop'), layer.name).not.toBeNull()
         await act(async () => {
-          el.dataset.open = 'true'
+          layer.open(el)
+          await Promise.resolve()
+        })
+        expect(details.open, layer.name).toBe(false)
+        expect(document.querySelector('.workspace-md-pop'), layer.name).toBeNull()
+        el.remove()
+      }
+      const mounted = [
+        () => { const el = document.createElement('div'); el.className = 'upshade'; return el },
+        () => { const el = document.createElement('button'); el.className = 'lightbox'; return el },
+      ]
+      for (const make of mounted) {
+        act(() => { details.open = true })
+        expect(document.querySelector('.workspace-md-pop')).not.toBeNull()
+        const el = make()
+        await act(async () => {
+          document.body.appendChild(el)
           await Promise.resolve()
         })
         expect(details.open).toBe(false)
