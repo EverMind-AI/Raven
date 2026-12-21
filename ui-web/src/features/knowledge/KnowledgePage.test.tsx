@@ -1450,15 +1450,62 @@ describe('the knowledge page', () => {
        which is shorter than the stylesheet's 76vh fallback. */
     expect(big.style.maxWidth).toBe('368px')
     expect(big.style.maxHeight).toBe('108px')
+    const img = big.querySelector('img') as HTMLImageElement
+    expect(img.style.maxWidth).toBe('360px')
+    expect(img.style.maxHeight).toBe('100px')
 
     boxOf(big, 0, 0, 200, 108)
+    boxOf(img, 0, 0, 200, 100)
     await act(async () => {
-      big.querySelector('img')!.dispatchEvent(new Event('load'))
+      img.dispatchEvent(new Event('load'))
     })
     expect(big.style.left).toBe('152px')
     expect(big.style.top).toBe('36px')
+    expect(parseFloat(img.style.maxHeight) + 8).toBeLessThanOrEqual(parseFloat(big.style.maxHeight))
+    expect(parseFloat(big.style.top) + 4 + parseFloat(img.style.maxHeight)).toBeLessThanOrEqual(160 - 16)
     expect(parseFloat(big.style.top) + 108).toBeLessThanOrEqual(160 - 16)
   })
+
+  it('caps the enlarged crop image itself to a short room', async () => {
+    docs = [doc({ id: 'd1' })]
+    chunks = [chunk({ chunk_index: 0, has_crop: true })]
+    Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 360 })
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 140 })
+    await mount([base({ id: 'a' })], true)
+    await open()
+    await openDoc()
+
+    const boxOf = (el: Element, top: number, left: number, width: number, height: number): void => {
+      const rect = {
+        top, left, width, height, right: left + width, bottom: top + height, x: left, y: top,
+        toJSON: () => ({}),
+      } as DOMRect
+      el.getBoundingClientRect = (): DOMRect => rect
+      el.getClientRects = () => [rect] as unknown as DOMRectList
+    }
+    boxOf(document.querySelector('.page > header') as HTMLElement, 0, 0, 360, 20)
+    const wrap = document.querySelector('.knowledge-cropwrap') as HTMLElement
+    boxOf(wrap, 100, 100, 40, 60)
+    await act(async () => {
+      fireEvent.mouseEnter(wrap)
+    })
+    const big = document.querySelector('.knowledge-cropbig') as HTMLElement
+    const img = big.querySelector('img') as HTMLImageElement
+    /* Room is 140 less the 20px page header and 16px on each edge, so 88px;
+       the wrapper's 4px padding on each side leaves 80px for the image. */
+    expect(big.style.maxHeight).toBe('88px')
+    expect(img.style.maxHeight).toBe('80px')
+    expect(img.style.maxWidth).toBe('320px')
+
+    boxOf(big, 0, 0, 200, 88)
+    boxOf(img, 0, 0, 200, 80)
+    await act(async () => {
+      img.dispatchEvent(new Event('load'))
+    })
+    const top = parseFloat(big.style.top)
+    expect(top + 4 + img.getBoundingClientRect().height).toBeLessThanOrEqual(140 - 16)
+  })
+
   it('draws the file as its own pages, not as a frame', async () => {
     docs = [doc({ id: 'd1', source: 'handbook.pdf' })]
     sheets = [

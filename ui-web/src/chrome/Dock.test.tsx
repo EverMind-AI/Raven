@@ -670,10 +670,11 @@ describe('a queued message', () => {
  *
  * Each is rendered beside its chip, inside an anchor the two share, and hangs
  * off the bar with the stylesheet: off the chip's top edge, or for the
- * permission modes off the session segment's. Nothing measures, nothing moves:
- * the fixed-coordinate popovers before them left the card for the body because
- * the card's entrance animation re-based their coordinates, and that whole
- * dance is gone with the coordinates.
+ * permission modes off the session segment's. Its horizontal edge is clamped
+ * to the room by lib/popover.ts on open and resize, without leaving the
+ * anchor (the fixed-coordinate popovers before them left the card for the
+ * body because the card's entrance animation re-based their coordinates, and
+ * that whole dance is gone with the coordinates).
  *
  * Last in the file because one case applies a language, which is module state
  * for everything after it.
@@ -718,7 +719,7 @@ describe('the anchored popovers', () => {
       popover.open()
       expect(el(pop).dataset.open, name).toBe('true')
       expect(el(pop).closest('.dock-in'), name).not.toBeNull()
-      expect(el(pop).getAttribute('style'), name).toBeNull()
+      expect(el(pop).style.maxWidth, name).not.toBe('')
       popover.close()
       expect(el(pop).parentElement!.className, name).toBe('chrome-anch')
     }
@@ -960,5 +961,87 @@ describe('a drop onto the field', () => {
       ['/home/me/.raven/workspace/uploads/shot.png'],
       ['uploads/shot.png'],
     ])
+  })
+})
+
+describe('fitting composer popovers to a narrow room', () => {
+  const box = (el: Element, left: number, top: number, width: number, height: number): void => {
+    el.getBoundingClientRect = (): DOMRect => ({
+      top, left, width, height, right: left + width, bottom: top + height, x: left, y: top,
+      toJSON: () => ({}),
+    }) as DOMRect
+  }
+  const viewport = (width: number): void => {
+    Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: width })
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 800 })
+  }
+  const edges = (pop: HTMLElement, block: HTMLElement, declared: number): { left: number; right: number } => {
+    const left = block.getBoundingClientRect().left + parseFloat(pop.style.left)
+    const cap = parseFloat(pop.style.maxWidth)
+    const width = Math.min(declared, Number.isFinite(cap) ? cap : declared)
+    return { left, right: left + width }
+  }
+
+  it('clamps the slash palette inside a 360px room and re-clamps it at 320px', () => {
+    render({ slash: [{ id: 'gui.clear', fn: () => {} }] })
+    const pop = el('slashPop')
+    const block = pop.parentElement as HTMLElement
+    expect(block.className).toBe('dock-in')
+    box(pop, 0, 0, 320, 200)
+    viewport(360)
+    box(block, 36, 400, 288, 120)
+
+    act(() => { store.drawSlash('/') })
+    expect(pop.dataset.open).toBe('true')
+    expect(pop.style.maxWidth).toBe('328px')
+    expect(edges(pop, block, 320)).toEqual({ left: 24, right: 344 })
+
+    viewport(320)
+    box(block, 36, 400, 248, 120)
+    act(() => { window.dispatchEvent(new Event('resize')) })
+    expect(pop.style.maxWidth).toBe('288px')
+    expect(edges(pop, block, 320)).toEqual({ left: 16, right: 304 })
+  })
+
+  it('clamps the folder browser inside a 360px room and re-clamps it at 320px', () => {
+    render()
+    act(() => { wd.open() })
+    const pop = el('wdPop')
+    const block = el('atBtn').closest('.chrome-anch') as HTMLElement
+    pop.getBoundingClientRect = (): DOMRect => {
+      const width = pop.dataset.view === 'menu' ? 200 : 300
+      return { top: 0, left: 0, width, height: 200, right: width, bottom: 200, x: 0, y: 0, toJSON: () => ({}) } as DOMRect
+    }
+    viewport(360)
+    box(block, 46, 380, 30, 32)
+    act(() => {
+      wd.set({
+        ...wd.get(),
+        view: 'browse',
+        listing: { path: '/', home: '/', ok: true, entries: [] },
+      })
+    })
+    expect(pop.dataset.view).toBe('browse')
+    expect(pop.style.maxWidth).toBe('328px')
+    expect(edges(pop, block, 300)).toEqual({ left: 44, right: 344 })
+
+    viewport(320)
+    box(block, 46, 380, 30, 32)
+    act(() => { window.dispatchEvent(new Event('resize')) })
+    expect(pop.style.maxWidth).toBe('288px')
+    expect(edges(pop, block, 300)).toEqual({ left: 16, right: 304 })
+  })
+
+  it('clamps a right-aligned popover inside a 320px room', () => {
+    render()
+    const pop = el('permPop')
+    const block = el('permChip').closest('.chrome-seg') as HTMLElement
+    box(pop, 0, 0, 288, 200)
+    viewport(320)
+    box(block, 100, 380, 220, 32)
+    act(() => { perm.open() })
+    expect(pop.dataset.open).toBe('true')
+    expect(pop.style.maxWidth).toBe('288px')
+    expect(edges(pop, block, 288)).toEqual({ left: 16, right: 304 })
   })
 })

@@ -1,12 +1,69 @@
-/* Where a panel opened from a settings row lands.
+/* Where a panel opened from a settings row lands, and how the composer's
+ * popovers stay inside a narrow room along the horizontal axis.
  *
  * The composer's own popovers -- the "+" menu, the workspace, the permission
- * modes -- hang off the bar with the stylesheet (`.chrome-anch`, `.chrome-seg` and
- * `.pop` in page.css) and measure nothing; the model picker opened from the composer
- * chip measures its own chip (features/model/ModelPicker.tsx). What is left
- * here is the one placement that has to know about a dialog: `anchorRow`
- * serves `components/ModelPicker`, whose last caller is the agents page.
+ * modes, the context card and the slash palette -- still hang off the bar
+ * with the stylesheet (`.chrome-anch`, `.chrome-seg` and `.pop` in page.css),
+ * but the bar's side padding can put a fixed-width menu past the room on a
+ * narrow window. `fitPopover` measures that edge case against the room without
+ * changing the vertical anchor; `usePopoverFit` runs it on open and resize.
+ * The model picker opened from the composer chip measures its own chip
+ * (features/model/ModelPicker.tsx). The one dialog placement remains
+ * `anchorRow`, which serves `components/ModelPicker`, whose last caller is
+ * the agents page.
  */
+
+import { useEffect, useLayoutEffect } from 'react'
+
+import { overlayRoom } from '../state/room'
+
+import type { RefObject } from 'react'
+
+/** Which edge of its containing block a composer popover lines up with. */
+export type PopoverAlign = 'start' | 'end'
+
+/* Cap the popover to the room between the window's edges and shift it inside.
+ * The stylesheet still owns its vertical side: the popover keeps its CSS
+ * bottom offset and the height cap above the docked chrome. */
+export function fitPopover(pop: HTMLElement, align: PopoverAlign = 'start'): void {
+  const anchor = pop.parentElement
+  if (!anchor) return
+  const block = anchor.classList.contains('chrome-anch') && anchor.parentElement?.classList.contains('chrome-seg')
+    ? anchor.parentElement
+    : anchor
+  const room = overlayRoom(pop)
+  const roomWidth = Math.max(0, room.right - room.left)
+  pop.style.maxWidth = `${roomWidth}px`
+  const rect = pop.getBoundingClientRect()
+  const width = Math.max(0, Math.min(pop.offsetWidth || rect.width, roomWidth))
+  const blockBox = block.getBoundingClientRect()
+  const blockLeft = blockBox.left + block.clientLeft
+  const blockRight = blockLeft + (block.clientWidth || blockBox.width)
+  const natural = align === 'end' ? blockRight - width : blockLeft
+  const left = Math.max(room.left, Math.min(natural, Math.max(room.left, room.right - width)))
+  pop.style.left = `${left - blockLeft}px`
+  pop.style.right = 'auto'
+}
+
+/** Keep a mounted popover fitted to the room while it is open. */
+export function usePopoverFit(
+  ref: RefObject<HTMLElement | null>,
+  open: boolean,
+  align: PopoverAlign = 'start',
+  version?: unknown,
+): void {
+  useLayoutEffect(() => {
+    if (open && ref.current) fitPopover(ref.current, align)
+  }, [open, align, version, ref])
+  useEffect(() => {
+    if (!open) return
+    const onResize = (): void => {
+      if (ref.current) fitPopover(ref.current, align)
+    }
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [open, align, ref])
+}
 
 /* The settings dialog, which is the box a panel opened from a settings row has
    to stay inside. `.smodal` is `position: relative` and wears a transform only

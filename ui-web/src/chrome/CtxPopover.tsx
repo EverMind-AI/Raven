@@ -17,14 +17,16 @@
  * WHERE this renders is not decided here. It is a child of the ring's anchor
  * (.chrome-anch, src/chrome/Dock.tsx), hung by the stylesheet off the top
  * edge of the session segment the ring sits in, right edges lined up, the way
- * the permission modes' popover is.
+ * the permission modes' popover is, with lib/popover.ts clamping that edge
+ * into the room.
  */
 
-import { Fragment, useEffect, useSyncExternalStore } from 'react'
+import { Fragment, useEffect, useRef, useSyncExternalStore } from 'react'
 
 import * as model from '../features/model/store'
 import { t } from '../i18n/t'
 import { ctxCells, groupTotal, ROWS, SWATCH } from '../lib/ctxGrid'
+import { usePopoverFit } from '../lib/popover'
 import * as ctx from '../state/ctxWindow'
 import * as lang from '../state/lang'
 
@@ -61,6 +63,8 @@ export function CtxPopover(): JSX.Element {
   const s = useSyncExternalStore(ctx.subscribe, ctx.get)
   useSyncExternalStore(lang.subscribe, lang.get)
   useSyncExternalStore(model.subscribe, model.version)
+  const popRef = useRef<HTMLDivElement>(null)
+  usePopoverFit(popRef, s.open, 'end')
   const current = model.current()
 
   /* A click elsewhere closes the popover, and so does Escape: the ring is the
@@ -93,6 +97,7 @@ export function CtxPopover(): JSX.Element {
 
   return (
     <div
+      ref={popRef}
       className={`pop chrome-ctx-pop${s.warm ? ' warm' : ''}${s.hot ? ' hot' : ''}`}
       id="ctxPop"
       data-open={s.open ? 'true' : 'false'}

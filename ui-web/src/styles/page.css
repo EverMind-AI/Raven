@@ -1783,7 +1783,10 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
    and the sentence behind a name is on the row's title. The permission list is
    the exception -- choosing what the agent may do without asking earns a
    heading, a sentence per row and a filled band behind the chosen one, so the
-   three modes can be compared without hovering any of them. */
+   three modes can be compared without hovering any of them. On a narrow
+   window lib/popover.ts clamps each popover horizontally to the overlay room
+   on open and resize, shifting its inline left edge relative to the wrapper
+   or segment it hangs from. */
 .chrome-anch { position: relative; display: inline-flex; align-items: center; }
 #plusPop, #atPop, #wdPop, #permPop { left: 0; right: auto; bottom: calc(100% + 6px); padding: 4px; }
 #plusPop { width: 220px; }
@@ -4092,12 +4095,13 @@ textarea:focus, textarea:focus-visible,
 
 .pop {
   position: absolute; bottom: calc(100% + 8px); right: 0; width: 296px; z-index: var(--z-pop);
-  /* Capped to the room above the docked bar and scrolled inside: the popovers
-     open upward with no measuring, so the stylesheet is what keeps a long list
-     below the header bar and inside the window. --lift-dock is the docked
-     chrome alone (the sheets and the card, never an open popover -- --lift
-     counts those too, and an open one would feed its own cap); 24px is the 8px
-     gap above the dock plus the room's 16px edge. */
+  /* Capped vertically to the room above the docked bar and scrolled inside:
+     --lift-dock is the docked chrome alone (the sheets and the card, never an
+     open popover -- --lift counts those too, and an open one would feed its own
+     cap); 24px is the 8px gap above the dock plus the room's 16px edge.
+     Horizontal placement is clamped against the room by lib/popover.ts when a
+     popover opens and on resize; max-width keeps the served fallback inside
+     the window before that measurement. */
   max-width: calc(100vw - 32px); max-height: calc(100dvh - var(--topbar-h, 52px) - var(--lift-dock, 96px) - 24px); overflow-y: auto;
   border-radius: 11px; padding: 6px;
   /* These open upward from the chip below them, so the squash runs along the

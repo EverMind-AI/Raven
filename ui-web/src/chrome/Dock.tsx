@@ -13,11 +13,12 @@
  *
  * Each of the four small popovers is a child of an anchor wrapper (`.chrome-anch`)
  * around its own chip, and the stylesheet hangs it off that chip's top edge --
- * or, for the two in the segment, off the segment's, right edges lined up:
- * nothing measures an element, nothing leaves the card, and every row keeps a
- * plain onClick because the tree never leaves the container React delegates
- * from. The model picker is the exception -- it is a body-level layer
- * (features/model/ModelPicker.tsx) and measures the chip itself.
+ * or, for the two in the segment, off the segment's, right edges lined up.
+ * lib/popover.ts clamps each popover horizontally to the room when it opens,
+ * and every row keeps a plain onClick because the tree never leaves the
+ * container React delegates from. The model picker is the exception -- it is a
+ * body-level layer (features/model/ModelPicker.tsx) and measures the chip
+ * itself.
  *
  * Words go through t(key) where the markup carries a key; #permName, #envName
  * and #modelName carry none because each is the property of whoever fills it
@@ -58,10 +59,12 @@
  * document, so a value it never changes is a value it never writes again.
  */
 
-import { useSyncExternalStore } from 'react'
+import { useRef, useSyncExternalStore } from 'react'
 
+import * as composer from '../features/composer/store'
 import { MoveOnBar } from '../features/tasks/MoveOnBar'
 import { t } from '../i18n/t'
+import { usePopoverFit } from '../lib/popover'
 import * as lang from '../state/lang'
 import { At } from './AtMenu'
 import { CtxChip } from './CtxChip'
@@ -77,6 +80,9 @@ import type { JSX } from 'react'
    staged-attachment tray goes between the first two at runtime. */
 function DockIn(): JSX.Element {
   useSyncExternalStore(lang.subscribe, lang.get)
+  const slashOpen = useSyncExternalStore(composer.subscribe, () => composer.get().slashOpen)
+  const slashRef = useRef<HTMLDivElement>(null)
+  usePopoverFit(slashRef, slashOpen, 'start')
   return (
     <div className="dock-in">
       {/* The height seam: dragged from the card's top edge between the field's
@@ -128,7 +134,7 @@ function DockIn(): JSX.Element {
         <button className="go" id="go" disabled aria-label={lang.attr('gui.send')} />
       </div>
 
-      <div className="pop slash" id="slashPop" data-open="false" inert role="listbox" aria-label={lang.attr('gui.commands')}>
+      <div ref={slashRef} className="pop slash" id="slashPop" data-open="false" inert role="listbox" aria-label={lang.attr('gui.commands')}>
         <div className="hd"><span className="lab">{t('gui.session_commands')}</span></div>
         <div id="slashList" />
       </div>
