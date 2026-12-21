@@ -253,6 +253,7 @@ def isolated_environment(root: Path, monkeypatch) -> tuple[dict[str, str], dict[
             "RAVEN_ACCEPT_PRESET",
             "RAVEN_ACCEPT_RUNNER",
             "RAVEN_ACCEPT_SOURCE_SHA",
+            "RAVEN_ACCEPT_DIAGNOSTIC",
             "ImageOS",
             "ImageVersion",
             "GITHUB_RUN_ID",

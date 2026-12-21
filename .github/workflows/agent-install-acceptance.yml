@@ -50,7 +50,7 @@ jobs:
     env:
       RAVEN_ACCEPT_PRESET: ${{ matrix.preset }}
       RAVEN_ACCEPT_RUNNER: ${{ matrix.os }}
-    steps:
+    steps: &candidate_steps
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha }}
@@ -98,6 +98,26 @@ jobs:
           path: ${{ runner.temp }}/agent-evidence
           if-no-files-found: warn
           retention-days: 7
+
+  grok-diagnostic:
+    if: >-
+      github.event.repository.private == false &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.label.name == 'agent-install-windows-grok'
+    name: Grok startup diagnostic (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        os: [windows-2025]
+        preset: [grok]
+    env:
+      RAVEN_ACCEPT_PRESET: ${{ matrix.preset }}
+      RAVEN_ACCEPT_RUNNER: ${{ matrix.os }}
+      RAVEN_ACCEPT_DIAGNOSTIC: '1'
+    steps: *candidate_steps
 
   summary:
     if: ${{ !cancelled() && needs.candidates.result != 'skipped' }}

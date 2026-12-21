@@ -13,6 +13,16 @@ public same-repository PR and checks out the exact labeled head. The label
 authorizes that head only: subsequent pushes do not trigger new real downloads.
 After another reviewed change, remove and re-add the label to test the new head.
 
+For a source-reviewed Windows Grok startup investigation, the separate
+`agent-install-windows-grok` label runs only that one case using the same setup,
+original command and unchanged 30-second initialize budget. Its records are
+explicitly diagnostic and cannot satisfy the complete 64-cell aggregate. Capture
+bounded redacted stderr, owned process images and bootstrap file sizes before
+closing a failed client; preserve the original failure if observation is unavailable.
+Ordinary CI and its coverage gate must pass before either real-download label is
+applied. A diagnostic result never enables a production target or replaces a
+failed historical cohort.
+
 All sixteen presets run as separate jobs on four fixed standard runner classes:
 Linux x64/ARM64 glibc, macOS ARM64 and Windows x64. Each job has fresh process/home,
 cache and payload storage, avoiding sixteen retained trees on one 14 GB runner.

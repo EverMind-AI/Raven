@@ -13,8 +13,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from dataclasses import asdict
 from datetime import UTC, datetime
+from itertools import islice
 from pathlib import Path
 
 import pytest
@@ -242,8 +244,15 @@ async def _initialize_original_windows_grok(cfg, env: dict[str, str], workspace:
         expected_hash = hashlib.file_digest(stream, "sha256").hexdigest()
     metadata = json.loads(Path(resolved["package"]).read_text(encoding="utf-8"))
     assert metadata["name"] == "@xai-official/grok-win32-x64" and metadata["version"] == "1.0.112"
-    proof.update(package_manifest=resolved["package"], package_version=metadata["version"], native_sha256=expected_hash)
+    proof.update(
+        package_manifest=resolved["package"],
+        package_version=metadata["version"],
+        native_sha256=expected_hash,
+        bootstrap_home=resolved["home"],
+        command=cfg.command,
+    )
     client = None
+    started = time.monotonic()
     try:
         workspace.mkdir()
         client = await asyncio.wait_for(
@@ -263,6 +272,29 @@ async def _initialize_original_windows_grok(cfg, env: dict[str, str], workspace:
             actual_hash = hashlib.file_digest(stream, "sha256").hexdigest()
         assert actual_hash == expected_hash
         proof.update(native_image=str(actual), native_image_sha256=actual_hash)
+    except Exception:
+        from raven.security.redact import redact
+
+        failure: dict[str, object] = {"elapsed_ms": max(0, int((time.monotonic() - started) * 1000))}
+        for key, read in (
+            ("stderr_tail", lambda: client.stderr_tail(4096) if client is not None else ""),
+            ("images", lambda: windows_process_images(client) if client is not None else []),
+            (
+                "bootstrap_files",
+                lambda: [
+                    {"name": path.name, "bytes": path.stat().st_size}
+                    for path in islice(canonical.parent.glob("grok*"), 16)
+                    if path.is_file()
+                ],
+            ),
+        ):
+            try:
+                value = read()
+                failure[key] = redact(value, truncated=True) if isinstance(value, str) else value
+            except Exception as diagnostic_error:
+                failure[key + "_error"] = redact(str(diagnostic_error)[:4096], truncated=True)
+        proof["failure"] = failure
+        raise
     finally:
         if client is not None:
             await client.close()
@@ -322,6 +354,7 @@ async def test_real_candidate_preparation_and_detection(tmp_path, monkeypatch, p
         "head": context.get("RAVEN_ACCEPT_SOURCE_SHA") or context.get("GITHUB_SHA"),
         "runner_label": context.get("RAVEN_ACCEPT_RUNNER"),
         "outcome": "failed",
+        "diagnostic_only": context.get("RAVEN_ACCEPT_DIAGNOSTIC") == "1",
         "scope": "installation, passive detection and warm repeat; no login, session or model requests",
         "agent_startup": "not_run; SDK launch evidence is separate",
         "started_at": datetime.now(UTC).isoformat(),
@@ -531,6 +564,8 @@ def summarize(directory: Path, *, matrix: bool = False) -> int:
             or (runner and data.get("runner_label") != runner and data.get("outcome") != "not_run")
         ):
             data = {"preset": preset, "outcome": "inconclusive", "reason": "source_identity_mismatch"}
+        elif matrix and data.get("diagnostic_only") is True:
+            data = {"preset": preset, "outcome": "inconclusive", "reason": "diagnostic_not_full_matrix"}
         elif data.get("outcome") == "prepared":
             try:
                 valid = _preparation_evidence(data, runner, sources)
@@ -539,7 +574,10 @@ def summarize(directory: Path, *, matrix: bool = False) -> int:
             if not valid:
                 data = {"preset": preset, "outcome": "inconclusive", "reason": "incomplete_preparation_evidence"}
         rows.append(
-            {**{key: data.get(key) for key in ("preset", "outcome", "reason", "head", "host")}, "runner": runner}
+            {
+                **{key: data.get(key) for key in ("preset", "outcome", "reason", "head", "host", "diagnostic_only")},
+                "runner": runner,
+            }
         )
         if preset == "grok" and (
             runner == "windows-2025" or (isinstance(data.get("host"), dict) and data["host"].get("system") == "Windows")

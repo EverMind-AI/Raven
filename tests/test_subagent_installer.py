@@ -44,6 +44,13 @@ def test_physical_acceptance_workflow_covers_every_candidate_and_native_runner()
     assert workflow["jobs"]["candidates"]["strategy"]["fail-fast"] is False
     assert workflow["concurrency"]["cancel-in-progress"] is False
     assert all("runner." not in value for value in workflow["jobs"]["candidates"]["env"].values())
+    diagnostic = workflow["jobs"]["grok-diagnostic"]
+    assert diagnostic["strategy"]["matrix"] == {"os": ["windows-2025"], "preset": ["grok"]}
+    assert diagnostic["steps"] == workflow["jobs"]["candidates"]["steps"]
+    assert diagnostic["env"]["RAVEN_ACCEPT_DIAGNOSTIC"] == "1"
+    assert "github.event.repository.private == false" in diagnostic["if"]
+    assert "github.event.pull_request.head.repo.full_name == github.repository" in diagnostic["if"]
+    assert "github.event.label.name == 'agent-install-windows-grok'" in diagnostic["if"]
 
 
 def test_acceptance_environment_does_not_forward_credentials_or_user_configuration(tmp_path, monkeypatch):
@@ -62,9 +69,12 @@ def test_acceptance_environment_does_not_forward_credentials_or_user_configurati
     for key in secrets:
         monkeypatch.setenv(key, "fixture-secret")
     monkeypatch.setenv("HTTPS_PROXY", "http://fixture:secret@example.invalid")
+    monkeypatch.setenv("RAVEN_ACCEPT_DIAGNOSTIC", "1")
     env, context = isolated_environment(tmp_path, monkeypatch)
     assert not set(secrets) & (set(env) | set(context))
     assert "HTTPS_PROXY" not in env
+    assert "RAVEN_ACCEPT_DIAGNOSTIC" not in env
+    assert context["RAVEN_ACCEPT_DIAGNOSTIC"] == "1"
     for key in (
         "HOME",
         "USERPROFILE",
@@ -211,6 +221,7 @@ def test_acceptance_host_requires_the_selected_native_architecture_and_runtime(m
         "sdk_native_profile",
         "sdk_version",
         "nested_operation",
+        "diagnostic",
         "sdk_nested_initialize",
         "runtime_profile",
         "sdk_runtime_profile",
@@ -424,9 +435,18 @@ def test_matrix_summary_refuses_missing_stale_blocked_or_prompt_evidence(tmp_pat
             data["installation"]["operation"] = ["unexpected"]
         elif change == "runtime_profile":
             data["launch_profile"]["effective_after_refresh"]["node"]["path"] = "/registry/node"
+        elif change == "diagnostic":
+            data["diagnostic_only"] = True
         else:
             data["head" if change == "stale" else "outcome"] = "old-head" if change == "stale" else "blocked"
         target.write_text(json.dumps(data))
+    if change == "diagnostic":
+        monkeypatch.setenv("RAVEN_ACCEPT_PRESET", "qwen_code")
+        monkeypatch.setenv("RAVEN_ACCEPT_RUNNER", RUNNERS[0])
+        assert summarize(target.parent) == 0
+        local = json.loads((target.parent / "summary.json").read_text())
+        assert local["matrix"] is False and local["release_approved"] is False
+        assert local["rows"][0]["diagnostic_only"] is True
     assert summarize(tmp_path, matrix=True) == 1
     summary = json.loads((tmp_path / "summary.json").read_text())
     assert summary["all_required_checks_passed"] is False
@@ -1926,7 +1946,17 @@ async def test_grok_refuses_redirected_installation_outputs_before_starting_npm(
 
 @pytest.mark.parametrize(
     "scenario",
-    ["initialize", "initialize_meta_version", "auth_refusal", "old_canonical", "wrong_image", "wrong_version"],
+    [
+        "initialize",
+        "initialize_meta_version",
+        "auth_refusal",
+        "old_canonical",
+        "wrong_image",
+        "wrong_version",
+        "initialize_timeout",
+        "diagnostic_failure",
+        "bootstrap_progress",
+    ],
 )
 async def test_grok_original_launch_proof_requires_the_observed_candidate_and_never_authenticates(
     tmp_path, monkeypatch, scenario
@@ -1965,16 +1995,30 @@ async def test_grok_original_launch_proof_requires_the_observed_candidate_and_ne
     response = {"protocolVersion": 1, "agentInfo": {"version": "1.0.113" if scenario == "wrong_version" else "1.0.112"}}
     if scenario == "initialize_meta_version":
         response = {"protocolVersion": 1, "_meta": {"agentVersion": "1.0.112"}}
-    client = SimpleNamespace(request=AsyncMock(return_value=response), close=AsyncMock())
+    secret = "fictional-credential-" + "x" * 24
+    client = SimpleNamespace(
+        request=AsyncMock(return_value=response),
+        close=AsyncMock(),
+        stderr_tail=lambda cap: "Authorization: Bearer " + secret,
+    )
     if scenario == "auth_refusal":
         client.request.side_effect = RuntimeError("Authentication required")
+    if scenario in ("initialize_timeout", "diagnostic_failure", "bootstrap_progress"):
+        client.request.side_effect = RuntimeError("initialize timed out after 30s")
+    if scenario == "bootstrap_progress":
+        (home / "bin").mkdir()
+        for index in range(20):
+            (home / "bin" / f"grok-{index}.tmp.123").write_bytes(b"inert")
     launch = AsyncMock(return_value=client)
     monkeypatch.setattr(AcpClient, "launch", launch)
-    monkeypatch.setattr(
-        acceptance,
-        "windows_process_images",
-        lambda client: [{"pid": 123, "path": str(other if scenario == "wrong_image" else native)}],
-    )
+
+    def images(client):
+        assert client.close.await_count == 0
+        if scenario == "diagnostic_failure":
+            raise ValueError("owned image observation unavailable")
+        return [{"pid": 123, "path": str(other if scenario == "wrong_image" else native)}]
+
+    monkeypatch.setattr(acceptance, "windows_process_images", images)
     cfg = SimpleNamespace(name="Grok", command="grok agent stdio")
     proof = {"passed": False, "sent_methods": []}
     call = acceptance._initialize_original_windows_grok(cfg, {"PATH": "/fixture"}, tmp_path / "workspace", proof)
@@ -1993,6 +2037,23 @@ async def test_grok_original_launch_proof_requires_the_observed_candidate_and_ne
         assert [args.args[0] for args in client.request.await_args_list] == ["initialize"]
         client.close.assert_awaited_once()
         assert launch.await_args.kwargs["command"] == cfg.command
+        assert client.request.await_args.kwargs["timeout"] == 30
+        assert proof["command"] == cfg.command
+    if scenario in ("initialize_timeout", "diagnostic_failure", "bootstrap_progress"):
+        assert "failure" in proof
+        assert proof["failure"]["elapsed_ms"] >= 0
+        assert secret not in proof["failure"]["stderr_tail"]
+        assert "[redacted]" in proof["failure"]["stderr_tail"]
+        if scenario == "bootstrap_progress":
+            assert len(proof["failure"]["bootstrap_files"]) == 16
+            assert all(item["bytes"] == 5 for item in proof["failure"]["bootstrap_files"])
+        else:
+            assert proof["failure"]["bootstrap_files"] == []
+        assert proof["bootstrap_home"] == str(home)
+        if scenario == "diagnostic_failure":
+            assert proof["failure"]["images_error"] == "owned image observation unavailable"
+        else:
+            assert proof["failure"]["images"][0]["path"] == str(native)
     assert config.read_bytes() == b"# Retained user fixture\n"
 
 

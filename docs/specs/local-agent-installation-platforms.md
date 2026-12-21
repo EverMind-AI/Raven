@@ -123,6 +123,46 @@ preparation, owned-image/digest and original initialize checks. This candidate
 does not change the historical Antigravity `R` above or open a production tuple.
 Hermes Linux/Windows and Kiro Windows still lack accepted private routes.
 
+The [third physical cohort](https://github.com/EverMind-AI/Raven/actions/runs/50868393718)
+then completed all 64 preparation cells at one frozen source. Independent review
+matched all 64 artifact inventories, 136 JSON files and eighteen source hashes.
+It accepted 60 preparation/detection/warm-reuse passes, four route blocks and all
+eight separate SDK initialize checks, but returned an overall nonpassing verdict.
+Compared with the preceding table, Windows Antigravity preparation and its separate
+original initialize now pass: protocol1, version1.6.1, actual managed alias image
+and publisher SHA512, unchanged configuration and complete targets were verified.
+The per-host preparation totals are 15/16, 15/16, 16/16 and 14/16 respectively.
+
+Current frozen-cohort preparation matrix; `P` remains preparation-only:
+
+| Agent | Linux x64 glibc | Linux ARM64 glibc | macOS ARM64 | Windows x64 |
+| --- | --- | --- | --- | --- |
+| Claude Code | P | P | P | P |
+| Codex | P | P | P | P |
+| OpenCode | P | P | P | P |
+| Hermes | R | R | P | R |
+| OpenClaw | P | P | P | P |
+| MiniMax Code | P | P | P | P |
+| DSH | P | P | P | P |
+| Antigravity | P | P | P | P |
+| GitHub Copilot | P | P | P | P |
+| Qwen Code | P | P | P | P |
+| CodeBuddy | P | P | P | P |
+| Qoder | P | P | P | P |
+| Grok | P | P | P | P; startup unverified |
+| Kimi Code | P | P | P | P |
+| Kiro | P | P | P | R |
+| Pi | P | P | P | P |
+
+The remaining blocks are Hermes Linux x64/ARM64 and Windows x64, plus Kiro Windows
+x64. They are missing accepted Raven routes, not official vendor exclusions.
+Windows Grok preparation and same-version repair pass, but initialize timed out
+at the unchanged 30-second budget in both the full cohort and one separately
+retained fresh-runner repeat. Neither run has a response/native-image/final-state
+proof. These records do not establish a baseline flake or a passing launch gate;
+installation remains successful independently of that startup failure. Further
+diagnostics must preserve this distinction and all existing assertions.
+
 ## Platform decisions requiring review
 
 - [Qoder's official requirements](https://docs.qoder.com/cli/installation)
