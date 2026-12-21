@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import ntpath
 import os
 import re
 import shutil
@@ -121,6 +122,13 @@ class InstallProcess:
         (self.directory / "stop").touch()
 
 
+def _same_executable(found: str, expected: str, *, windows: bool | None = None) -> bool:
+    on_windows = os.name == "nt" if windows is None else windows
+    if on_windows:
+        return ntpath.normcase(ntpath.abspath(found)) == ntpath.normcase(ntpath.abspath(expected))
+    return Path(found).absolute() == Path(expected).absolute()
+
+
 def start_install_process(
     argv: list[str],
     *,
@@ -147,6 +155,7 @@ def start_install_process(
             "boundary",
             "repair_tree",
             "resolved_entry",
+            "native_root",
         ):
             if key in validation:
                 validation[key] = os.path.abspath(validation[key])
@@ -280,7 +289,7 @@ def _worker_owned(path: Path) -> int:
             return 0
         if validation and validation.get("reject_conflict"):
             resolved = shutil.which(validation["command"], path=os.environ.get("PATH"))
-            if resolved and Path(resolved).absolute() != Path(validation["executable"]).absolute():
+            if resolved and not _same_executable(resolved, validation["executable"]):
                 raise ValueError("existing_installation: a different executable has PATH priority")
             if Path(validation["manifest"]).exists():
                 conflict = not target_identity_matches(validation)

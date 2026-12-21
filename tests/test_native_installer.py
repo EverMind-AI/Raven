@@ -98,7 +98,7 @@ def paths(tmp_path):
 def test_unreviewed_windows_publication_is_rejected_before_side_effects(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
-    monkeypatch.setattr(native, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(native, "os", SimpleNamespace(name="nt", path=os.path))
     root, alias = paths(tmp_path)
     with pytest.raises(ValueError, match="unreviewed"):
         native.install(asset(b"inert"), root, alias, opener=lambda _: pytest.fail("no network"))
@@ -129,7 +129,16 @@ def windows_publication(tmp_path):
     def install():
         native._install_windows(pin, root, alias, opener=open_payload, publisher=publish)
 
-    return SimpleNamespace(pin=pin, root=root, alias=alias, data=data, calls=calls, install=install)
+    return SimpleNamespace(
+        pin=pin,
+        root=root,
+        alias=alias,
+        data=data,
+        calls=calls,
+        install=install,
+        open_payload=open_payload,
+        publish=publish,
+    )
 
 
 def test_windows_raw_publication_uses_independent_single_link_files_and_truthful_receipts(windows_publication):
@@ -145,6 +154,50 @@ def test_windows_raw_publication_uses_independent_single_link_files_and_truthful
     identity = env.alias.stat().st_ino
     env.install()
     assert len(env.calls) == 1 and env.alias.stat().st_ino == identity
+
+
+def test_windows_parent_segments_publish_and_recheck_the_same_owned_paths(windows_publication):
+    env = windows_publication
+    home = env.root.parents[2]
+    (home / "segment").mkdir(parents=True)
+    raw_home = home / "segment/.."
+    raw_root, raw_alias = raw_home / "tools/native/antigravity", raw_home / "tools/npm/agy.exe"
+    native._install_windows(env.pin, raw_root, raw_alias, opener=env.open_payload, publisher=env.publish)
+    assert native.ready(raw_root, env.pin, env.alias)
+    assert native.ready(env.root, env.pin, raw_alias)
+    assert not native.entry_changed(raw_root, env.pin)
+    assert json.loads(native._windows_receipt(env.alias).read_text())["executable"] == str(env.alias)
+    identity = env.alias.stat().st_ino
+    native._install_windows(env.pin, raw_root, raw_alias, opener=env.open_payload, publisher=env.publish)
+    assert len(env.calls) == 1 and env.alias.stat().st_ino == identity
+
+
+@pytest.mark.parametrize("spelling", ["parent", "case", "other_owner"])
+def test_windows_path_receipts_compare_equivalent_spellings_without_accepting_another_owner(
+    windows_publication, spelling
+):
+    env = windows_publication
+    env.install()
+    receipt = native._windows_receipt(env.alias)
+    data = json.loads(receipt.read_text())
+    if spelling == "parent":
+        data["executable"] = str(env.alias.parent / "segment/../agy.exe")
+    elif spelling == "case":
+        data["executable"] = str(env.alias).swapcase()
+    else:
+        data["executable"] = str(env.alias.parent / "another.exe")
+    receipt.write_text(json.dumps(data))
+    if spelling == "other_owner":
+        retained = receipt.read_bytes()
+        assert not native.ready(env.root, env.pin, env.alias)
+        with pytest.raises(ValueError, match="existing_installation"):
+            env.install()
+        assert receipt.read_bytes() == retained
+    else:
+        assert native.ready(env.root, env.pin, env.alias)
+        env.install()
+        assert native.ready(env.root, env.pin, env.alias)
+        assert len(env.calls) == 1
 
 
 @pytest.mark.parametrize("missing", ["receipt", "alias", "generation"])

@@ -1178,7 +1178,9 @@ async def test_windows_native_known_write_endpoints_are_checked_before_the_worke
     }.get(endpoint, root / endpoint)
     monkeypatch.setenv("RAVEN_HOME", str(home))
     monkeypatch.setattr(
-        installer, "os", SimpleNamespace(name="nt", W_OK=os.W_OK, X_OK=os.X_OK, access=os.access, pathsep=os.pathsep)
+        installer,
+        "os",
+        SimpleNamespace(name="nt", W_OK=os.W_OK, X_OK=os.X_OK, access=os.access, pathsep=os.pathsep, path=os.path),
     )
     monkeypatch.setattr(installer, "managed_agent_bin", lambda: prefix)
     monkeypatch.setattr(installer, "_native_candidate", lambda _: native_asset("antigravity", "win32", "x64", ""))
@@ -1205,6 +1207,90 @@ async def test_windows_native_known_write_endpoints_are_checked_before_the_worke
         await service._install_native(INSTALL_RECIPES["antigravity"], installer._Attempt({}), [])
     assert "controlled write endpoint" in str(refusal.value.__cause__)
     execute.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "search,expected",
+    [
+        (r"c:\raven\TOOLS\NPM" + "\\", True),
+        ("c:/raven/tools/npm/;C:/Windows/System32", True),
+        (r"C:\raven\tools\part\..\npm", True),
+        (r"C:\raven\tools\npm-other", False),
+        (r".\tools\npm", False),
+        ("", False),
+    ],
+)
+def test_managed_windows_path_membership_accepts_equivalent_absolute_spellings(search, expected):
+    from pathlib import Path
+
+    from raven.agent.subagent.installer import _search_contains
+
+    assert _search_contains(Path(r"C:\raven\tools\npm"), search, windows=True) is expected
+
+
+def test_managed_posix_path_membership_keeps_case_sensitive_selection():
+    from pathlib import Path
+
+    from raven.agent.subagent.installer import _search_contains
+
+    assert _search_contains(Path("/private/npm"), "/usr/bin:/private/npm/", windows=False)
+    assert not _search_contains(Path("/private/npm"), "/usr/bin:/private/NPM", windows=False)
+
+
+@pytest.mark.parametrize("variant", ["exact", "trailing", "case", "parent_home", "implicit_case", "excluded"])
+async def test_windows_native_service_normalizes_paths_without_rewriting_the_selected_path(
+    tmp_path, monkeypatch, variant
+):
+    import json
+    import os
+    from unittest.mock import AsyncMock
+
+    from raven.agent.subagent import installer
+    from raven.agent.subagent.native_assets import native_asset
+
+    home = tmp_path / "home"
+    raw_home = home
+    if variant == "parent_home":
+        segment = tmp_path / "segment"
+        segment.mkdir()
+        raw_home = segment / ".." / "home"
+    prefix = home / "tools/npm"
+    search = str(prefix)
+    if variant == "trailing":
+        search += os.sep
+    if variant in ("case", "implicit_case"):
+        search = search.swapcase()
+    if variant == "excluded":
+        search = str(tmp_path / "unrelated")
+    monkeypatch.setenv("RAVEN_HOME", str(raw_home))
+    monkeypatch.setattr(
+        installer,
+        "os",
+        SimpleNamespace(name="nt", W_OK=os.W_OK, X_OK=os.X_OK, access=os.access, pathsep=";", path=os.path),
+    )
+    monkeypatch.setattr(installer, "managed_agent_bin", lambda: raw_home / "tools/npm")
+    monkeypatch.setattr(installer, "_native_candidate", lambda _: native_asset("antigravity", "win32", "x64", ""))
+    monkeypatch.setattr(installer, "login_shell_env", lambda: {"PATH": search})
+    seen = {}
+
+    async def observe(argv, attempt, env, target, *args):
+        seen.update(request=json.loads(argv[-1]), env=env, target=target)
+        raise ValueError("controlled worker boundary reached")
+
+    service = installer.InstallationService()
+    execute = AsyncMock(side_effect=observe)
+    monkeypatch.setattr(service, "_execute", execute)
+    configurations = [] if variant == "implicit_case" else [SimpleNamespace(env={"PATH": search})]
+    with pytest.raises(ValueError, match="path_unreachable" if variant == "excluded" else "controlled worker boundary"):
+        await service._install_native(INSTALL_RECIPES["antigravity"], installer._Attempt({}), configurations)
+    if variant == "excluded":
+        execute.assert_not_awaited()
+    else:
+        execute.assert_awaited_once()
+        assert seen["env"]["PATH"] == search
+        assert seen["request"]["root"] == str(home / "tools/native/antigravity")
+        assert seen["request"]["alias"] == str(prefix / "agy.exe")
+        assert seen["target"]["native_root"] == str(home / "tools/native/antigravity")
 
 
 def test_legacy_platform_only_acceptance_cannot_enable_execution():

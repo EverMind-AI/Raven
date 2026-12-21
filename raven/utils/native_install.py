@@ -5,6 +5,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
+import ntpath
 import os
 import re
 import shutil
@@ -410,9 +411,13 @@ def ready(root: Path, asset: dict[str, Any], alias: Path) -> bool:
             record = _json(root / "install.json")
             if (root / ".publication.json").exists() and _json(root / ".publication.json") != record:
                 return False
-            return _windows_authority(root, asset, alias, record) and _json(_windows_receipt(alias)) == _path_receipt(
-                record, alias
-            )
+            receipt = _json(_windows_receipt(alias))
+            expected = _path_receipt(record, alias)
+            if not isinstance(receipt.get("executable"), str):
+                return False
+            receipt = {**receipt, "executable": _windows_path_key(receipt["executable"])}
+            expected["executable"] = _windows_path_key(expected["executable"])
+            return _windows_authority(root, asset, alias, record) and receipt == expected
         record = _json(root / "install.json")
         if record["name"] != asset["preset"] or record["version"] != asset["version"] or record["native"] != asset:
             return False
@@ -568,7 +573,12 @@ def _windows_receipt(alias: Path) -> Path:
     return alias.parent / ".receipts/native-antigravity.json"
 
 
+def _windows_path_key(path: str | Path) -> str:
+    return ntpath.normcase(ntpath.normpath(str(path)))
+
+
 def _windows_control(path: Path, home: Path) -> None:
+    path, home = Path(os.path.normpath(path)), Path(os.path.normpath(home))
     if not path.is_absolute() or not path.resolve().is_relative_to(home.resolve()):
         raise ValueError("native_conflict: Windows state leaves its private home")
     current = home
@@ -585,7 +595,7 @@ def _windows_layout(root: Path, asset: dict[str, Any], alias: Path) -> None:
         or root.name != "antigravity"
         or root.parent.name != "native"
         or root.parent.parent.name != "tools"
-        or alias.absolute() != (root.parent.parent / "npm/agy.exe").absolute()
+        or _windows_path_key(alias) != _windows_path_key(root.parent.parent / "npm/agy.exe")
     ):
         raise ValueError("native_asset_unreviewed: no reviewed Windows publication layout")
     home = root.parent.parent.parent
@@ -652,7 +662,7 @@ def _path_receipt(record: dict[str, Any], alias: Path) -> dict[str, Any]:
         "version": record["version"],
         "native": record["native"],
         "generation": record["generation"],
-        "executable": str(alias),
+        "executable": os.path.normpath(alias),
     }
 
 
@@ -685,7 +695,8 @@ def _check_path_receipt(asset: dict[str, Any], alias: Path) -> None:
             or previous.get("native") != asset
             or previous.get("name") != asset["preset"]
             or previous.get("version") != asset["version"]
-            or previous.get("executable") != str(alias)
+            or not isinstance(previous.get("executable"), str)
+            or _windows_path_key(previous["executable"]) != _windows_path_key(alias)
         ):
             raise ValueError("existing_installation: native PATH receipt has another owner")
 
@@ -711,6 +722,7 @@ def _raw_digest(path: Path, asset: dict[str, Any]) -> str:
 
 def _install_windows(asset: dict[str, Any], root: Path, alias: Path, *, opener=None, publisher=None) -> None:
     """Reconcile only the raw Windows route while the caller owns the npm-prefix resource."""
+    root, alias = Path(os.path.normpath(root)), Path(os.path.normpath(alias))
     try:
         _windows_layout(root, asset, alias)
     except ValueError as exc:

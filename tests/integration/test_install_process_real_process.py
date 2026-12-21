@@ -32,7 +32,10 @@ else:
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows journal recovery must cross the native locked worker")
 @pytest.mark.parametrize("owned", [False, True])
-def test_windows_worker_requires_a_proven_journal_before_reconciling_an_existing_alias(tmp_path, monkeypatch, owned):
+@pytest.mark.parametrize("spelling", ["canonical", "parent_home", "alternate_path"])
+def test_windows_worker_requires_a_proven_journal_before_reconciling_an_existing_alias(
+    tmp_path, monkeypatch, owned, spelling
+):
     import hashlib
 
     from raven.utils import native_install as native
@@ -57,12 +60,17 @@ def test_windows_worker_requires_a_proven_journal_before_reconciling_an_existing
         "links": False,
         "required": [],
     }
-    root, alias = tmp_path / "home/tools/native/antigravity", tmp_path / "home/tools/npm/agy.exe"
+    home = tmp_path / "home"
+    if spelling == "parent_home":
+        segment = tmp_path / "segment"
+        segment.mkdir()
+        home = segment / ".." / "home"
+    root, alias = home / "tools/native/antigravity", home / "tools/npm/agy.exe"
     if owned:
         original = native._atomic_json
 
         def interrupted(path, record):
-            if path == root / "install.json":
+            if path == Path(os.path.abspath(root)) / "install.json":
                 raise OSError("controlled interruption before authority")
             original(path, record)
 
@@ -95,7 +103,8 @@ def test_windows_worker_requires_a_proven_journal_before_reconciling_an_existing
         "pending_file": str(root / ".pending"),
         "resource": str(alias.parent / ".installation.lock"),
     }
-    env = {**os.environ, "PATH": str(alias.parent) + os.pathsep + os.environ.get("PATH", "")}
+    selected = str(alias.parent).swapcase() + os.sep if spelling == "alternate_path" else str(alias.parent)
+    env = {**os.environ, "PATH": selected + os.pathsep + os.environ.get("PATH", "")}
     job = install_process.start_install_process(
         [sys.executable, "-I", "-c", child, native.__file__, json.dumps(pin), str(root), str(alias), str(completed)],
         env=env,

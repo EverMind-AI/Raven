@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import ntpath
 import os
 import platform
 import re
@@ -30,6 +31,7 @@ from raven.home import raven_home
 from raven.utils.commands import command_argv
 from raven.utils.install_process import (
     InstallProcess,
+    _same_executable,
     resource_busy,
     start_install_process,
     target_complete,
@@ -585,7 +587,7 @@ class InstallationService:
                 raise ValueError("path_conflict: local rows use different explicit PATH values")
             if explicit:
                 env["PATH"] = next(iter(explicit))
-            elif str(managed_agent_bin()) not in env.get("PATH", "").split(os.pathsep):
+            elif not _search_contains(managed_agent_bin(), env.get("PATH", "")):
                 env["PATH"] = env.get("PATH", "") + os.pathsep + str(managed_agent_bin())
             if any(not part or not Path(part).is_absolute() for part in env["PATH"].split(os.pathsep)):
                 raise ValueError(
@@ -662,7 +664,7 @@ class InstallationService:
             op["finished_at_ms"] = int(time.time() * 1000)
 
     async def _install_npm(self, recipe: InstallRecipe, attempt: _Attempt, env: dict[str, str]) -> None:
-        if str(managed_agent_bin()) not in env["PATH"].split(os.pathsep):
+        if not _search_contains(managed_agent_bin(), env["PATH"]):
             raise ValueError("path_unreachable: explicit PATH excludes the managed installation")
         npm = shutil.which("npm", path=env["PATH"])
         if npm is None:
@@ -672,7 +674,7 @@ class InstallationService:
         validation.update(reject_conflict=True, command=recipe.executable)
         executable = Path(validation["executable"])
         found = shutil.which(recipe.executable, path=env["PATH"])
-        if found and Path(found).absolute() != executable.absolute():
+        if found and not _same_path(found, str(executable)):
             raise ValueError("existing_installation: another executable has PATH priority; it will not be overwritten")
         if found and not target_identity_matches(validation):
             raise ValueError(
@@ -771,17 +773,21 @@ class InstallationService:
             raise ValueError("path_conflict: local rows use different explicit PATH values")
         windows = os.name == "nt"
         native_bin = (managed_agent_bin() if windows else managed_native_bin()).absolute()
+        if windows:
+            native_bin = Path(os.path.abspath(native_bin))
         if explicit:
             env["PATH"] = next(iter(explicit))
-            if str(native_bin) not in env["PATH"].split(os.pathsep):
+            if not _search_contains(native_bin, env["PATH"]):
                 raise ValueError("path_unreachable: explicit PATH excludes native managed entries")
-        elif str(native_bin) not in env.get("PATH", "").split(os.pathsep):
+        elif not _search_contains(native_bin, env.get("PATH", "")):
             env["PATH"] = env.get("PATH", "") + os.pathsep + str(native_bin)
         if recipe.preset == "hermes" and (
             not shutil.which("bash", path=env["PATH"]) or not shutil.which("git", path=env["PATH"])
         ):
             raise ValueError("dependency_missing: Hermes bundle needs existing bash and Git; neither will be installed")
         root = raven_home().absolute() / "tools" / "native" / recipe.preset
+        if windows:
+            root = Path(os.path.abspath(root))
         alias = native_bin / (recipe.executable + (".exe" if windows else ""))
         conflict = "existing_installation" if windows else "path_conflict"
         if not root.resolve().is_relative_to(raven_home().resolve()) or not native_bin.resolve().is_relative_to(
@@ -822,7 +828,7 @@ class InstallationService:
             except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
                 raise ValueError("existing_installation: Windows native PATH receipt has an unknown owner") from exc
         found = shutil.which(recipe.executable, path=env.get("PATH"))
-        if found and Path(found).absolute() != alias:
+        if found and not _same_path(found, str(alias)):
             raise ValueError("existing_installation: native entry has an external PATH owner")
         native_bin.mkdir(parents=True, exist_ok=True)
         if not os.access(native_bin, os.W_OK | os.X_OK):
@@ -954,6 +960,8 @@ class InstallationService:
 
 def _control_path(path: Path, root: Path, *, leaf_link: bool = False) -> None:
     try:
+        if os.name == "nt":
+            path, root = Path(os.path.abspath(path)), Path(os.path.abspath(root))
         relative = path.absolute().relative_to(root.absolute())
         if not path.resolve().is_relative_to(root.resolve()):
             raise ValueError("controlled path leaves its owner")
@@ -980,8 +988,16 @@ def _file_identity(path: Path) -> tuple[int, int, int, int]:
         return 0, 0, 0, 0
 
 
-def _same_path(found: str | None, expected: str) -> bool:
-    return found is not None and Path(found).absolute() == Path(expected).absolute()
+def _search_contains(path: Path, search: str, *, windows: bool | None = None) -> bool:
+    flavor = ntpath if (os.name == "nt" if windows is None else windows) else os.path
+    expected = flavor.normcase(flavor.normpath(str(path)))
+    return any(part and flavor.normcase(flavor.normpath(part)) == expected for part in search.split(flavor.pathsep))
+
+
+def _same_path(found: str | None, expected: str, *, windows: bool | None = None) -> bool:
+    return found is not None and _same_executable(
+        found, expected, windows=os.name == "nt" if windows is None else windows
+    )
 
 
 def _same_programs(attempt: _Attempt, env: dict[str, str]) -> bool:

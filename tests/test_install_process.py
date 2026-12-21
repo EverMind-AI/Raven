@@ -3,11 +3,57 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from raven.utils import install_process, mirrors
+
+
+@pytest.mark.parametrize(
+    "found,expected,same",
+    [
+        (r"D:\home\segment\..\tools\npm\agy.EXE", r"d:\home\tools\npm\agy.exe", True),
+        ("D:/home/tools/npm/agy.exe", "d:/HOME/tools/npm/AGY.exe", True),
+        (r"D:\home\tools\npm\other.exe", r"D:\home\tools\npm\agy.exe", False),
+        (r"D:\other\agy.exe", r"D:\home\tools\npm\agy.exe", False),
+    ],
+)
+def test_worker_and_service_compare_the_same_windows_executable_spellings(found, expected, same):
+    from raven.agent.subagent.installer import _same_path
+
+    assert install_process._same_executable(found, expected, windows=True) is same
+    assert _same_path(found, expected, windows=True) is same
+
+
+def test_worker_and_service_keep_posix_case_and_entry_ownership():
+    from raven.agent.subagent.installer import _same_path
+
+    assert not install_process._same_executable("/private/Agent", "/private/agent", windows=False)
+    assert not _same_path("/private/Agent", "/private/agent", windows=False)
+    assert not _same_path(None, "/private/agent", windows=True)
+
+
+def test_native_validation_and_executable_share_the_same_normalized_home(tmp_path, monkeypatch):
+    segment = tmp_path / "segment"
+    segment.mkdir()
+    home = tmp_path / "home"
+    raw_home = segment / ".." / "home"
+    original = {
+        "manifest": str(raw_home / "tools/native/antigravity/install.json"),
+        "native_root": str(raw_home / "tools/native/antigravity"),
+        "executable": str(raw_home / "tools/npm/agy.exe"),
+    }
+    monkeypatch.setattr(install_process.subprocess, "Popen", lambda *args, **kwargs: SimpleNamespace())
+    process = install_process.start_install_process(
+        ["inert", "fixture"], env={}, cwd=str(tmp_path), resource=tmp_path / "resource.lock", validation=original
+    )
+    stored = json.loads((process.directory / "spec.json").read_text())["validation"]
+    assert stored["native_root"] == str(home / "tools/native/antigravity")
+    assert stored["executable"] == str(home / "tools/npm/agy.exe")
+    assert Path(stored["native_root"]).parents[1] == Path(stored["executable"]).parents[1]
+    assert ".." in Path(original["native_root"]).parts
 
 
 @pytest.mark.parametrize("denials", [0, 1, 9, 10])
