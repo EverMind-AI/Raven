@@ -130,9 +130,8 @@ export function host(name: Layer): HTMLElement {
   const after = LAYERS.slice(LAYERS.indexOf(name) + 1)
     .map((later) => made.get(later))
     .find((later) => later?.isConnected)
-  const body = document.body
-  if (after) body.insertBefore(el, after)
-  else body.appendChild(el)
+  if (after) document.body.insertBefore(el, after)
+  else document.body.appendChild(el)
   return el
 }
 

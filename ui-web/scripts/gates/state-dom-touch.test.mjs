@@ -65,10 +65,10 @@
  * is deliberately not a reach -- it climbs from a node the handler was handed,
  * which is what every delegated listener on this page does, and counting it
  * would put a number on lib/popover.ts for reading the card around an anchor it
- * takes as an argument. And a reach spelled through an alias
- * (`const doc = globalThis.document`, then `doc.body`) is invisible to a text
- * match; no module does that today, and the honest statement is that this gate
- * would not see it.
+ * takes as an argument. A reach spelled through an alias (`const doc =
+ * globalThis.document`, then `doc.body`) is invisible to the text count, so a
+ * separate check below rejects assigning `document`, `globalThis.document` or
+ * `document.body` to a local.
  */
 
 import { readdirSync, readFileSync, statSync } from 'node:fs'
@@ -87,6 +87,10 @@ const SRC = root(new URL('../../src/', import.meta.url))
    carries its `lastIndex` from one call into the next. */
 const TOUCH = /getElementById|getElementsBy|querySelector|elementFromPoint|document\.(?:body|activeElement|forms)|\$\(|\bcreateElement\(/g
 
+/* A local alias of the document or its body hides every later reach from
+   TOUCH, so the ratchet cannot trust a count that does not name them. */
+const ALIAS = /\b(?:const|let|var)\s+[\w$]+\s*=\s*(?:globalThis\.|window\.)?document(?:\.body)?(?![\w.])/g
+
 /* Writing the text, the class or the markup of an element. A dataset write is
    not here: that is the flag a store sets on its own region, which is the one
    imperative write the page is arranged around. */
@@ -103,7 +107,7 @@ const PINNED = {
   'state/lightbox.ts': 3,
   'state/menu.ts': 1,
   'state/page.ts': 4,
-  'state/portals.ts': 2,
+  'state/portals.ts': 3,
   'state/proseChips.ts': 1,
   'state/rail.ts': 2,
   'state/room.ts': 1,
@@ -278,6 +282,14 @@ describe('which layer reaches for the page, and how often', () => {
     }
     expect(reaching, 'a pure module reaching for an element belongs in state/ or app/, or takes it as an argument')
       .toEqual([])
+  })
+
+  it('names the document instead of hiding its reaches behind an alias', () => {
+    const aliased = []
+    for (const rel of [...layer('state'), ...layer('app'), ...frame(), ...layer('lib'), ...layer('components')]) {
+      for (const hit of found(rel, ALIAS)) aliased.push(`${rel}:${hit}`)
+    }
+    expect(aliased, 'reach for document or document.body directly so the ratchet counts it').toEqual([])
   })
 
   it('reaches for nothing but a detached svg in the one exempt component', () => {
