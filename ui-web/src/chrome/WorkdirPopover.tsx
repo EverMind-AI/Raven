@@ -7,9 +7,10 @@
  * either: the chip the popover hangs off already says what is being chosen.
  *
  * It stands where the "+" menu stands and for the same reason: a child of the
- * chip's anchor, hung off the chip's top edge by the stylesheet, and never
- * moved. Nothing here reaches for an element, and every row carries a plain
- * onClick because the tree never leaves the container React delegates from.
+ * chip's anchor, hung off the chip's top edge by the stylesheet, with its
+ * horizontal edge clamped to the room by lib/popover.ts. Nothing here reaches
+ * for an element, and every row carries a plain onClick because the tree never
+ * leaves the container React delegates from.
  *
  * The menu's rows are the store's, built on open, so a folder pinned while the
  * popover stood does not reorder a list the reader is looking at. The browser
@@ -22,6 +23,7 @@ import { useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import { TipWrap } from '../components/TipWrap'
 import { composing } from '../features/composer/store'
 import { t } from '../i18n/t'
+import { usePopoverFit } from '../lib/popover'
 import * as lang from '../state/lang'
 import * as wd from '../state/workdir'
 
@@ -217,6 +219,7 @@ function Drives({ roots, err }: { roots: readonly { name: string; path: string; 
 export function WorkdirPopover(): JSX.Element {
   const s = useSyncExternalStore(wd.subscribe, wd.get)
   useSyncExternalStore(lang.subscribe, lang.get)
+  const popRef = useRef<HTMLDivElement>(null)
   /* The view the reader last saw stays through the exit, so the closing
      popover leaves with its content and height; inert takes it out of reach in
      the same commit the close lands. Nothing is here before the first open. */
@@ -225,12 +228,15 @@ export function WorkdirPopover(): JSX.Element {
     if (s.open) last.current = s
   }, [s])
   const shown = s.open ? s : last.current
+  const view = (shown ?? s).view
+  usePopoverFit(popRef, s.open, 'start', `${view}:${s.opened}`)
   return (
     <div
+      ref={popRef}
       className="pop"
       id="wdPop"
       data-open={s.open ? 'true' : 'false'}
-      data-view={(shown ?? s).view}
+      data-view={view}
       inert={!s.open}
       role="dialog"
       aria-label={lang.attr('gui.wd.title')}

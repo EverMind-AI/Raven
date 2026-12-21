@@ -303,6 +303,11 @@ function canFocus(el: HTMLElement): boolean {
   return el.tabIndex >= 0 && !el.matches(':disabled') && !el.closest('[inert]')
 }
 
+function editable(target: EventTarget | null): boolean {
+  return target instanceof Element
+    && !!target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')
+}
+
 const TAB_STOPS = 'a[href], button, input, select, textarea, summary, [contenteditable], [tabindex]'
 
 function firstFocusable(root: HTMLElement): HTMLElement | null {
@@ -471,10 +476,12 @@ function activeControl(): HTMLElement | null {
 /* A clipped label is a scroll region the keyboard can reach: from the focused
    control that owns it, Tab or ArrowDown moves focus into the pill so its tail
    stays readable, and the blur that causes keeps the label because focus only
-   moved into the pill. Escape closes the pill and returns to the control;
-   Tab and Shift+Tab leave for the neighbouring tab stops. Escape is stopped
-   here so the page's Escape order never closes a panel or halts the turn
-   behind the tooltip. */
+   moved into the pill. Editable controls keep their own Tab and ArrowDown.
+   Escape closes the pill and returns to the control; Tab and Shift+Tab leave
+   for the neighbouring tab stops, and at the document's ends they close the
+   pill and hand the boundary back to the browser. Escape is stopped here so
+   the page's Escape order never closes a panel or halts the turn behind the
+   tooltip. */
 export function keyboard(event: KeyboardEvent): void {
   if (event.defaultPrevented || event.isComposing) return
   const pill = get().host
@@ -495,7 +502,11 @@ export function keyboard(event: KeyboardEvent): void {
     if (stops.length) {
       if (at >= 0) {
         const step = event.shiftKey ? -1 : 1
-        target = stops[(at + step + stops.length) % stops.length] ?? control
+        target = stops[at + step] ?? null
+        if (!target) {
+          leavePill(control, true)
+          return
+        }
       } else {
         target = (event.shiftKey ? stops[stops.length - 1] : stops[0]) ?? control
       }
@@ -509,6 +520,7 @@ export function keyboard(event: KeyboardEvent): void {
   if (pill.dataset.on !== 'true' || pill.dataset.scroll !== 'true') return
   const el = focused
   if (!el || !(event.target instanceof Node) || !el.contains(event.target)) return
+  if (editable(event.target)) return
   if (shown() !== el) return
   event.preventDefault()
   if (event.target instanceof HTMLElement) focusControl = event.target

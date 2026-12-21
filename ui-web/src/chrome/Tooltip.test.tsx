@@ -723,6 +723,65 @@ describe('the hover pill', () => {
     expect(tip.dataset.on).toBe('true')
   })
 
+  it('leaves Tab and ArrowDown to editable controls whose label is clipped', () => {
+    setup()
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 120 })
+    const tip = pill()
+    box(tip, { top: 0, left: 0, height: 200, width: 140 })
+    const fields: HTMLElement[] = [
+      document.createElement('input'),
+      document.createElement('textarea'),
+      document.createElement('select'),
+    ]
+    const editor = document.createElement('div')
+    editor.setAttribute('contenteditable', 'true')
+    editor.tabIndex = 0
+    fields.push(editor)
+    for (const field of fields) {
+      field.dataset.tip = 'A raw error that runs far past a short window'
+      field.setAttribute('data-tip-wrap', '')
+      document.body.appendChild(field)
+      box(field, { top: 10, left: 100 })
+      field.focus()
+      expect(tip.dataset.scroll, field.tagName).toBe('true')
+      const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+      field.dispatchEvent(tab)
+      expect(tab.defaultPrevented, field.tagName).toBe(false)
+      expect(document.activeElement, field.tagName).toBe(field)
+      const down = new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })
+      field.dispatchEvent(down)
+      expect(down.defaultPrevented, field.tagName).toBe(false)
+      expect(document.activeElement, field.tagName).toBe(field)
+    }
+  })
+
+  it('leaves Tab and ArrowDown to an input inside a clipped labelled row', () => {
+    setup()
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 120 })
+    const row = document.createElement('div')
+    row.dataset.tip = 'A raw error that runs far past a short window'
+    row.setAttribute('data-tip-wrap', '')
+    const input = document.createElement('input')
+    row.appendChild(input)
+    document.body.appendChild(row)
+    box(row, { top: 10, left: 100 })
+    box(input, { top: 10, left: 100 })
+    const tip = pill()
+    box(tip, { top: 0, left: 0, height: 200, width: 140 })
+
+    input.focus()
+    expect(document.activeElement).toBe(input)
+    expect(tip.dataset.scroll).toBe('true')
+    const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    input.dispatchEvent(tab)
+    expect(tab.defaultPrevented).toBe(false)
+    expect(document.activeElement).toBe(input)
+    const down = new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })
+    input.dispatchEvent(down)
+    expect(down.defaultPrevented).toBe(false)
+    expect(document.activeElement).toBe(input)
+  })
+
   it('leaves Tab to the page when the focused label is not clipped', () => {
     setup()
     const btn = control('Expand workspace', { top: 200, left: 100 })
@@ -785,6 +844,48 @@ describe('the hover pill', () => {
     tip.dispatchEvent(backward)
     expect(backward.defaultPrevented).toBe(true)
     expect(document.activeElement).toBe(before)
+    expect(tip.dataset.on).toBe('false')
+  })
+
+  it('closes a clipped pill at the first tab stop instead of wrapping Shift+Tab', () => {
+    setup()
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 120 })
+    const owner = control('A raw error that runs far past a short window', { top: 10, left: 100 })
+    owner.setAttribute('data-tip-wrap', '')
+    const after = document.createElement('button')
+    document.body.appendChild(after)
+    box(after, { top: 10, left: 200 })
+    const tip = pill()
+    box(tip, { top: 0, left: 0, height: 200, width: 140 })
+
+    owner.focus()
+    owner.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+    expect(document.activeElement).toBe(tip)
+    const backward = new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true })
+    tip.dispatchEvent(backward)
+    expect(backward.defaultPrevented).toBe(false)
+    expect(document.activeElement).toBe(owner)
+    expect(tip.dataset.on).toBe('false')
+  })
+
+  it('closes a clipped pill at the last tab stop instead of wrapping Tab', () => {
+    setup()
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 120 })
+    const before = document.createElement('button')
+    document.body.appendChild(before)
+    box(before, { top: 10, left: 10 })
+    const owner = control('A raw error that runs far past a short window', { top: 10, left: 100 })
+    owner.setAttribute('data-tip-wrap', '')
+    const tip = pill()
+    box(tip, { top: 0, left: 0, height: 200, width: 140 })
+
+    owner.focus()
+    owner.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+    expect(document.activeElement).toBe(tip)
+    const forward = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    tip.dispatchEvent(forward)
+    expect(forward.defaultPrevented).toBe(false)
+    expect(document.activeElement).toBe(owner)
     expect(tip.dataset.on).toBe('false')
   })
 

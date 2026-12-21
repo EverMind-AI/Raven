@@ -1100,6 +1100,7 @@ function Crop({ src, alt }: { src: string; alt: string }): JSX.Element {
   const [box, setBox] = useState<DOMRect | null>(null)
   const wrap = useRef<HTMLSpanElement>(null)
   const big = useRef<HTMLSpanElement>(null)
+  const bigImg = useRef<HTMLImageElement>(null)
 
   const raise = (e: React.MouseEvent<HTMLElement>): void => {
     setBox(e.currentTarget.getBoundingClientRect())
@@ -1110,11 +1111,18 @@ function Crop({ src, alt }: { src: string; alt: string }): JSX.Element {
      failed image never leaves the fixed box at its static position. */
   const place = useCallback((): void => {
     const el = big.current
+    const img = bigImg.current
     const anchor = wrap.current?.getBoundingClientRect() ?? box
     if (!el || !anchor) return
     const room = overlayRoom(anchor)
-    el.style.maxWidth = `${Math.max(0, room.right - room.left)}px`
-    el.style.maxHeight = `${Math.max(0, room.bottom - room.top)}px`
+    const roomWidth = Math.max(0, room.right - room.left)
+    const roomHeight = Math.max(0, room.bottom - room.top)
+    el.style.maxWidth = `${roomWidth}px`
+    el.style.maxHeight = `${roomHeight}px`
+    if (img) {
+      img.style.maxWidth = `${Math.max(0, roomWidth - 8)}px`
+      img.style.maxHeight = `${Math.max(0, roomHeight - 8)}px`
+    }
     const r = el.getBoundingClientRect()
     const besideLeft = anchor.left - r.width - 12
     const besideRight = anchor.right + 12
@@ -1141,7 +1149,7 @@ function Crop({ src, alt }: { src: string; alt: string }): JSX.Element {
       <img className="knowledge-crop" loading="lazy" src={src} alt={alt} />
       {box && (
         <span ref={big} className="knowledge-cropbig">
-          <img src={src} alt={alt} onLoad={place} onError={place} />
+          <img ref={bigImg} src={src} alt={alt} onLoad={place} onError={place} />
         </span>
       )}
     </span>
