@@ -2371,7 +2371,7 @@ describe('the compact roster', () => {
 
   it('puts a leaf agent name tip on the enabled row instead of the disabled head', () => {
     draw()
-    const [group, leaf] = heads()
+    const [group, leaf] = heads() as HTMLButtonElement[]
     expect(group?.disabled).toBe(false)
     expect(leaf?.disabled).toBe(true)
     for (const head of [group!, leaf!]) {
