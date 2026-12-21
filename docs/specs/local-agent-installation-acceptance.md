@@ -1,5 +1,10 @@
 # Local third-party Agent installation acceptance
 
+This is the acceptance procedure and its original host plan. For current results,
+the complete sixteen-Agent/eight-tuple matrix and remaining blockers, see
+[platform acceptance](local-agent-installation-platforms.md). Older Node-limited
+plan rows below are historical eligibility notes, not current test outcomes.
+
 ## Scope and release gates
 
 This plan covers all sixteen local third-party presets in the installation

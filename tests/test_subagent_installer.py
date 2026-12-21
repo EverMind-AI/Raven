@@ -119,6 +119,51 @@ def test_unknown_libc_never_falls_back_to_a_glibc_installation(monkeypatch):
     assert "unknown" in installer._acceptance_key("claude_code")[-1]
 
 
+@pytest.mark.parametrize("unavailable", [False, True])
+def test_loaded_musl_runtime_reports_its_version_or_remains_unknown(monkeypatch, unavailable):
+    import io
+    import subprocess
+    from pathlib import PurePosixPath
+
+    from raven.utils import install_components as components
+
+    monkeypatch.setattr(components, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(components, "Path", PurePosixPath)
+    monkeypatch.setattr(components.platform, "libc_ver", lambda: ("", ""))
+    monkeypatch.setattr(components.os, "confstr", lambda *_: None, raising=False)
+    monkeypatch.setattr(components.sysconfig, "get_config_var", lambda *_: "linux-musl")
+    monkeypatch.setattr(
+        components, "open", lambda *_, **__: io.StringIO("0-1 r-xp 0 0:0 1 /lib/ld-musl-x86_64.so.1\n"), raising=False
+    )
+    calls = []
+
+    def version(argv, **kwargs):
+        calls.append((argv, kwargs))
+        if unavailable:
+            raise subprocess.TimeoutExpired(argv, 2)
+        return subprocess.CompletedProcess(argv, 1, "", "musl libc (x86_64)\nVersion 1.2.5\n")
+
+    monkeypatch.setattr(components.subprocess, "run", version)
+    components._musl_version.cache_clear()
+    try:
+        expected = ("musl", "" if unavailable else "1.2.5")
+        assert components.platform_libc() == expected
+        assert components.platform_libc() == expected
+        assert len(calls) == 1
+        assert calls[0][0] == ["/lib/ld-musl-x86_64.so.1"] and calls[0][1]["timeout"] == 2
+    finally:
+        components._musl_version.cache_clear()
+
+
+def test_linux_confstr_identifies_glibc_when_python_has_no_version(monkeypatch):
+    from raven.utils import install_components as components
+
+    monkeypatch.setattr(components, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(components.platform, "libc_ver", lambda: ("", ""))
+    monkeypatch.setattr(components.os, "confstr", lambda *_: "glibc 2.39", raising=False)
+    assert components.platform_libc() == ("glibc", "2.39")
+
+
 def test_launch_paths_follow_the_hosts_case_rules(tmp_path):
     import os
 
@@ -301,23 +346,12 @@ def recipes_env(tmp_path, monkeypatch):
 
     monkeypatch.setattr(installer, "start_install_process", install)
 
-    async def mirror(command, env, cwd):
-        return command
+    async def forbidden_shared_download(*args, **kwargs):
+        raise AssertionError("Explicit installation must not download through the shared Connect path")
 
-    async def fetched(name, command, **kwargs):
-        spec = npx_fetch.fetchable_package(command)
-        adapters.append(spec)
-        target = adapter_install.npx_target(tmp_path / "cache" / "_npx" / npx_fetch.cache_key(spec), spec)
-        _write_target(target)
-        targets[spec] = target
-
-    def cached(command, **kwargs):
-        spec = npx_fetch.fetchable_package(command)
-        return {"complete": True, "target": targets[spec]}
-
-    monkeypatch.setattr(mirrors, "package_launch_async", mirror)
+    monkeypatch.setattr(mirrors, "package_launch_async", forbidden_shared_download)
     monkeypatch.setattr(mirrors, "npm_registry_env", lambda *args: {})
-    monkeypatch.setattr(npx_fetch, "ensure_fetched", fetched)
+    monkeypatch.setattr(npx_fetch, "ensure_fetched", forbidden_shared_download)
 
     accepted = frozenset(installer._acceptance_key(k) for k, r in INSTALL_RECIPES.items() if r.method != "native")
     service = installer.InstallationService(accepted_targets=accepted)
@@ -451,25 +485,89 @@ async def test_runtime_preflight_refusals_do_not_start_an_installation(recipes_e
     assert not env.installs and not env.adapters
 
 
-@pytest.mark.parametrize("layout", ["managed", "unowned", "relative"])
-def test_mirror_adapter_identity_follows_its_actual_package_entry(tmp_path, layout):
+@pytest.mark.parametrize("ownership", ["external", "other_managed_version"])
+async def test_an_existing_owner_refusal_yields_to_the_original_installed_probe(recipes_env, ownership):
     import json
+    from pathlib import Path
 
-    from raven.agent.subagent.installer import _mirror_adapter_target
+    from raven.agent.subagent.installer import _npm_target
+    from raven.agent.subagent.probe import probe_one
+    from raven.rpc.methods.subagents import _as_configs
 
-    package = tmp_path / ("prefix/node_modules/@fixture/adapter" if layout == "managed" else "user-adapter")
-    package.mkdir(parents=True)
-    (package / "package.json").write_text(json.dumps({"name": "@fixture/adapter", "version": "1.0.0"}))
-    entry = package / "entry.js"
-    entry.write_text("inert fixture")
-    target = _mirror_adapter_target(
-        ["node", "relative.js" if layout == "relative" else str(entry)], "@fixture/adapter@1.0.0"
-    )
-    if layout == "managed":
-        assert target["packages"] == [str(package / "package.json")]
-        assert target["project"]["dependencies"] == {"@fixture/adapter": "1.0.0"}
+    env = recipes_env
+    if ownership == "external":
+        entry = env.bindir / "qwen"
+        entry.write_text("#!/bin/sh\nexit 0\n")
+        entry.chmod(0o755)
     else:
-        assert target is None
+        target = _npm_target(INSTALL_RECIPES["qwen_code"])
+        _write_target(target)
+        manifest = Path(target["manifest"])
+        data = json.loads(manifest.read_text())
+        data["version"] = "0.29.0"
+        manifest.write_text(json.dumps(data))
+        entry = Path(target["executable"])
+    before = entry.read_bytes()
+    await env.service.start("qwen_code")
+    status = await _finished(env, "qwen_code")
+    cfg = _as_configs([third_party_subagent_preset("qwen_code")])[0]
+    path = env.shell["PATH"] + __import__("os").pathsep + str(entry.parent)
+    probe = await probe_one(cfg, source="preset", path=path)
+    assert probe.status in ("ready", "attention")
+    assert status["operation"]["state"] == "failed"
+    assert status["operation"]["error_code"] == (
+        "existing_installation" if ownership == "external" else "version_conflict"
+    )
+    assert status["prepared"] is None
+    assert status["operation"]["retryable"] is False
+    assert not env.installs and entry.read_bytes() == before
+    if ownership == "external":
+        entry.unlink()
+        await env.service.start("qwen_code")
+        repaired = await _finished(env, "qwen_code")
+        assert repaired["prepared"] is True
+        assert repaired["operation"]["state"] == "succeeded"
+
+
+async def test_selected_mirror_prepares_through_the_owned_worker_only(recipes_env, monkeypatch):
+    import json
+    from pathlib import Path
+
+    from raven.agent.subagent import installer
+    from raven.utils import mirrors
+
+    env = recipes_env
+    monkeypatch.setattr(
+        mirrors, "npm_registry_env", lambda *_: {"npm_config_registry": "https://registry.npmmirror.com"}
+    )
+    monkeypatch.setattr(mirrors, "_default_cache_root", lambda: env.home / "mirror-cache")
+    calls = []
+
+    def prepare(argv, **kwargs):
+        target = kwargs["validation"]
+        assert kwargs["env"]["npm_config_registry"] == "https://registry.npmmirror.com"
+        assert "--global=false" in argv and "--prefix" in argv
+        prefix = Path(target["manifest"]).parent
+        for name, version in target["project"]["dependencies"].items():
+            _write_target(
+                {
+                    "name": name,
+                    "version": version,
+                    "manifest": str(prefix / "node_modules" / name / "package.json"),
+                    "components": target["package_components"][name],
+                }
+            )
+        Path(target["manifest"]).write_text(json.dumps(target["project"]))
+        Path(kwargs["complete_file"]).touch()
+        calls.append(target)
+        return SimpleNamespace(process=SimpleNamespace(poll=lambda: 0), status=lambda: {"returncode": 0})
+
+    monkeypatch.setattr(installer, "start_install_process", prepare)
+    await env.service.start("claude_code")
+    status = await _finished(env, "claude_code")
+    assert status["prepared"] is True
+    assert status["operation"]["state"] == "succeeded"
+    assert len(calls) == 1 and Path(calls[0]["resource"]).name == ".lock"
 
 
 def test_unavailable_runtime_identity_and_policy_remain_explicit(tmp_path):
@@ -588,13 +686,14 @@ async def test_cold_environment_capture_does_not_bypass_install_guards(recipes_e
 @pytest.mark.parametrize("libc", [("musl", "1.2.5"), ("glibc", "2.38"), ("glibc", "2.40")])
 def test_acceptance_does_not_spread_to_a_different_linux_abi(monkeypatch, libc):
     from raven.agent.subagent import installer
+    from raven.utils import install_components
 
     monkeypatch.setattr(installer, "_target_key", lambda preset: (preset, "linux", "x64"))
-    monkeypatch.setattr(installer.platform, "libc_ver", lambda: ("glibc", "2.39"))
+    monkeypatch.setattr(install_components, "platform_libc", lambda: ("glibc", "2.39"))
     accepted = installer._acceptance_key("qwen_code")
     service = installer.InstallationService(accepted_targets=frozenset({accepted}))
     assert service.status("qwen_code")["availability"] == "auto"
-    monkeypatch.setattr(installer.platform, "libc_ver", lambda: libc)
+    monkeypatch.setattr(install_components, "platform_libc", lambda: libc)
     assert service.status("qwen_code")["reason"] == "execution_unavailable"
 
 
@@ -707,6 +806,26 @@ def test_script_policy_is_explicit_without_changing_shared_configuration(npm):
         assert allowed["npm_config_allow_scripts"] == "opencode-ai"
         assert allowed["npm_config_strict_allow_scripts"] == "true"
     assert incoming["npm_config_ignore_scripts"] == "false"
+
+
+@pytest.mark.parametrize(
+    "preset,reviewed",
+    [
+        ("openclaw", {"@google/genai@2.32.0", "protobufjs@7.6.6"}),
+        (
+            "dsh",
+            {"@deepseek-ai/dsh-subprocess-local@0.3.0-rc.3", "node-pty@1.2.0-beta.15", "protobufjs@7.6.6"},
+        ),
+    ],
+)
+def test_newly_reviewed_dependency_scripts_keep_their_exact_versions(preset, reviewed):
+    from raven.agent.subagent.installer import _install_environment
+
+    env = _install_environment(INSTALL_RECIPES[preset], {}, (11, 20, 0))
+    assert reviewed <= set(env["npm_config_allow_scripts"].split(","))
+    assert not {entry.rpartition("@")[0] for entry in reviewed} & set(env["npm_config_allow_scripts"].split(","))
+    assert env["npm_config_strict_allow_scripts"] == "true"
+    assert "npm_config_dangerously_allow_all_scripts" not in env
 
 
 @pytest.mark.parametrize(

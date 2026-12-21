@@ -148,6 +148,34 @@ describe('installation source and availability', () => {
 })
 
 describe('completed installation presentation', () => {
+  it.each(['existing_installation', 'version_conflict'])('returns an installed owner refusal %s to Connect', error_code => {
+    const current = row({ probe_status: 'attention', installation: {
+      ...installation(operation('failed')), prepared: null,
+      operation: { ...operation('failed'), error_code, retryable: false },
+    } })
+    fixture(current)
+    expect(canInstall(current)).toBe(false)
+    expect(installationView(current, store.get())?.label).toBe('')
+    expect(installationView(current, store.get())?.action).toBe(false)
+    expect(canInstall({ ...current, probe_status: 'missing' })).toBe(true)
+  })
+
+  it('keeps a genuine managed repair failure visible even with an older connection result', () => {
+    const current = row({ configured: true, last_test_ok: false, last_test_at_ms: 1,
+      installation: installation(operation('failed')), probe_status: 'attention' })
+    fixture(current)
+    expect(canInstall(current)).toBe(true)
+    expect(installationView(current, store.get())).toMatchObject({ action: true, failed: true, label: 'gui.fail' })
+  })
+
+  it('keeps a later connection refusal visible after an installation failure no longer owns an action', () => {
+    const current = row({ configured: true, probe_status: 'attention', last_test_ok: false, last_test_at_ms: 5,
+      installation: { ...installation(operation('failed')), prepared: true } })
+    fixture(current)
+    expect(canInstall(current)).toBe(false)
+    expect(installationView(current, store.get())?.label).toBe('')
+  })
+
   it.each([
     { configured: true }, { enabled: true }, { test_running: true }, { last_test_ok: false }, { last_test_ok: true },
   ])('preserves original connection and test state %j', over => {

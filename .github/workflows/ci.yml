@@ -177,6 +177,24 @@ jobs:
           tests/integration/test_agent_install_real_npm.py -m integration
           -q -n 0 --tb=short --cov=raven --cov-branch --cov-append --cov-report=
 
+      - name: Check real SDK preparation and the original ACP launch
+        if: matrix.shard == '1/4'
+        env:
+          RAVEN_REAL_ADAPTER_ACCEPTANCE: '1'
+          RAVEN_INSTALL_EVIDENCE_DIR: ${{ runner.temp }}/raven-adapter-evidence
+        run: >-
+          uv run --frozen --python ${{ matrix.python }} --no-sync pytest
+          tests/integration/test_agent_install_real_adapters.py -m integration
+          -q -n 0 --tb=short --cov=raven --cov-branch --cov-append --cov-report=
+
+      - name: Retain Linux SDK launch evidence
+        if: ${{ !cancelled() && matrix.shard == '1/4' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: sdk-launch-linux
+          path: ${{ runner.temp }}/raven-adapter-evidence
+          if-no-files-found: ignore
+
       - name: Name the data file after the shard
         run: mv .coverage .coverage.shard-${{ strategy.job-index }}
 
@@ -504,6 +522,24 @@ jobs:
           uv run --frozen --python 3.13 --no-sync pytest
           tests/integration/test_agent_install_real_npm.py -m integration
           -q -n 0 --tb=short
+
+      - name: Check real SDK preparation and the original Windows ACP launch
+        if: ${{ !cancelled() }}
+        env:
+          RAVEN_REAL_ADAPTER_ACCEPTANCE: '1'
+          RAVEN_INSTALL_EVIDENCE_DIR: ${{ runner.temp }}/raven-adapter-evidence
+        run: >-
+          uv run --frozen --python 3.13 --no-sync pytest
+          tests/integration/test_agent_install_real_adapters.py -m integration
+          -q -n 0 --tb=short
+
+      - name: Retain Windows SDK launch evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: sdk-launch-windows
+          path: ${{ runner.temp }}/raven-adapter-evidence
+          if-no-files-found: ignore
 
       - name: Test conditional DAG paths
         run: uv run --frozen --python 3.13 --no-sync pytest tests/test_subagent_dag_core.py -k at_nodes -q -n 0 --tb=short

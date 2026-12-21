@@ -67,6 +67,12 @@ requires SDK 0.3.341 exactly. Missing runtime files are repairable; a conflictin
 installed runtime is not permission to quarantine or replace a working installation.
 A complete compatible cache can be detected read-only after a service restart.
 
+An existing-installation or version-owner refusal before preparing any target does
+not assert that the Agent is missing. The old refusal is retained, while the
+refreshed installed row returns to original Connect controls and connection errors.
+If that owner is later removed, a fresh explicit installation is allowed. Genuine
+managed-entry or SDK repair failures retain installation Retry instead.
+
 ## Worker and filesystem contract
 
 Only explicit installation uses `utils/install_process.py`. The requesting coroutine

@@ -4671,6 +4671,43 @@ describe('one-click installation', () => {
     expect(f.acts).toEqual([])
   })
 
+  it.each(['qwen_code', 'codex'])('returns an external %s owner refusal to the original Connect and sign-in flow', async preset => {
+    const r = row({ name: preset, preset, configured: false, enabled: false,
+      probe_status: 'missing', model_source: 'agent', installation: metadata() })
+    const refused = metadata('failed')
+    refused.prepared = null
+    refused.method = preset === 'codex' ? 'npx' : 'npm'
+    refused.operation!.error_code = 'existing_installation'
+    refused.operation!.retryable = false
+    const start = vi.fn(async () => {
+      r.probe_status = 'attention'
+      r.installation = refused
+      return { started: true, installation: refused }
+    })
+    const connectAttempt = vi.fn(async () => { throw { data: {
+      detail: 'Authentication is required.', remedy: { kind: 'sign_in', command: preset },
+    } } })
+    install([r], { install: start, act: connectAttempt })
+    await mount()
+    await click(buttonOf(r.name))
+    await act(async () => { await store.resumeInstallations() })
+    expect(start).toHaveBeenCalledTimes(1)
+    expect(controlOf(r.name)).toBe('gui.agent.connect')
+    expect(rowNamed(r.name).textContent).not.toContain('gui.fail')
+    expect(connectAttempt).not.toHaveBeenCalled()
+    await click(buttonOf(r.name))
+    expect(connectAttempt).toHaveBeenCalledTimes(1)
+    expect(controlOf(r.name)).toBe('gui.retry')
+    expect(footOf(r.name)).toEqual({ k: 'gui.agent.st_connect_bad', r: 'gui.agent.why_sign_in' })
+    await openSheet(r.name)
+    expect(sheetActs()).toEqual(['gui.retry'])
+    expect(sheet()!.querySelector('.extAgents-note-ask')).not.toBeNull()
+    expect(sheet()!.querySelector('.extAgents-pm')?.textContent).toBe('gui.agent.model_managed')
+    await click(sheet()!.querySelector('.extAgents-act button'))
+    expect(connectAttempt).toHaveBeenCalledTimes(2)
+    expect(start).toHaveBeenCalledTimes(1)
+  })
+
   it('repairs an enabled row while preserving the live form across polling and terminal detection', async () => {
     const r = row({ name: 'qwen_code', preset: 'qwen_code', probe_status: 'missing', installation: metadata() })
     const start = vi.fn(async () => ({ started: true, installation: metadata('running') }))

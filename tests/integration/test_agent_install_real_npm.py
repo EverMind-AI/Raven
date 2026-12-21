@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import io
@@ -24,7 +25,7 @@ from raven.utils.install_process import start_install_process, target_complete
 pytestmark = pytest.mark.integration
 
 
-def test_real_npx_residual_manifest_and_owned_npm_repair(tmp_path):
+def test_real_npx_residual_manifest_and_owned_npm_repair(tmp_path, monkeypatch):
     name, version = "@raven-install-fixture/agent", "1.0.0"
     spec = f"{name}@{version}"
     meta = {"name": name, "version": version, "bin": {"raven-install-fixture": "entry.js"}}
@@ -33,6 +34,8 @@ def test_real_npx_residual_manifest_and_owned_npm_repair(tmp_path):
         for path, body in (
             ("package.json", json.dumps(meta).encode()),
             ("entry.js", b"#!/usr/bin/env node\nconsole.log('inert fixture');\n"),
+            ("cli-entry.js", b"#!/usr/bin/env node\nconsole.log('inert fixture');\n"),
+            ("cli.js", b"#!/usr/bin/env node\nconsole.log('inert fixture');\n"),
         ):
             row = tarfile.TarInfo("package/" + path)
             row.mode, row.size = 0o755, len(body)
@@ -182,6 +185,29 @@ def test_real_npx_residual_manifest_and_owned_npm_repair(tmp_path):
             "userconfig_unchanged": userconfig.read_bytes() == b"" and globalconfig.read_bytes() == b"",
         }
         assert evidence["userconfig_unchanged"]
+        from dataclasses import replace
+
+        from raven.agent.subagent.installer import INSTALL_RECIPES, InstallationService, _Attempt
+
+        monkeypatch.setenv("RAVEN_HOME", str(tmp_path / "raven"))
+        (tmp_path / "raven").mkdir()
+        recipe = replace(
+            INSTALL_RECIPES["qwen_code"], package=name, candidate_version=version, executable="raven-install-fixture"
+        )
+        managed = tmp_path / "raven/tools/npm"
+        global_env = {
+            **env,
+            "PATH": env["PATH"] + os.pathsep + str(managed if os.name == "nt" else managed / "bin"),
+            "npm_config_ignore_scripts": "false",
+            "npm_config_allow_scripts": name,
+            "npm_config_strict_allow_scripts": "true",
+        }
+        attempt = _Attempt(operation={})
+        assert not managed.exists()
+        asyncio.run(InstallationService(timeout=30)._install_npm(recipe, attempt, global_env))
+        assert len(attempt.targets) == 1 and target_complete(attempt.targets[0])
+        assert userconfig.read_bytes() == b"" and globalconfig.read_bytes() == b""
+        evidence["cold_global_prefix_with_script_preflight"] = True
         if where := os.environ.get("RAVEN_INSTALL_EVIDENCE_DIR"):
             folder = Path(where)
             folder.mkdir(parents=True, exist_ok=True)

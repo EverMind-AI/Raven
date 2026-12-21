@@ -22,12 +22,17 @@ export const localInstallation = (row: ExtAgentRow): boolean =>
 export const installationRunning = (row: ExtAgentRow): boolean =>
   localInstallation(row) && (row.installation?.operation?.state === 'queued' || row.installation?.operation?.state === 'running')
 
+const ownershipRefusal = (row: ExtAgentRow): boolean =>
+  row.installation?.prepared == null && row.installation?.operation?.state === 'failed' &&
+  ['existing_installation', 'version_conflict'].includes(row.installation.operation.error_code || '')
+
 export const canInstall = (row: ExtAgentRow): boolean =>
   localInstallation(row) && has('subagents.install') && row.installation?.availability === 'auto' &&
   row.installation.prepared !== true && !installationRunning(row) &&
   (!(row.configured || row.enabled) || row.installation.prepared === false || row.probe_status === 'missing') &&
   (row.installation.method === 'npx' || row.preset === 'pi' || row.installation.prepared === false || row.probe_status === 'missing') &&
-  (row.installation.operation?.state !== 'failed' || row.installation.operation.retryable)
+  (row.installation.operation?.state !== 'failed' || row.installation.operation.retryable ||
+    (ownershipRefusal(row) && row.probe_status === 'missing'))
 
 export function installationView(row: ExtAgentRow, s: ExtAgentsState): {
   busy: boolean; action: boolean; label: string; detail: string; raw: string; failed: boolean
@@ -36,15 +41,17 @@ export function installationView(row: ExtAgentRow, s: ExtAgentsState): {
   const op = row.installation?.operation
   const error = s.installErrors[row.name]
   const busy = s.installRequests.includes(row.name) || installationRunning(row)
-  const failed = !busy && (!!error || op?.state === 'failed')
+  const action = busy || canInstall(row)
   const connectionState = row.configured || row.enabled || row.test_running || row.last_test_ok != null ||
     !!s.joining[row.name] || !!s.failed[row.name] || s.testing.includes(row.name)
+  const failed = !busy && (action || (!connectionState && !ownershipRefusal(row))) &&
+    (!!error || op?.state === 'failed')
   const label = busy
     ? t(op?.state === 'queued' ? 'gui.ws.agent_que' : 'gui.agent.installing')
     : failed ? t('gui.fail')
       : op?.state === 'succeeded' && row.installation?.prepared === true && !connectionState ? t('gui.plug.installed_title') : ''
   return {
     busy, failed, label, detail: '', raw: error || op?.detail || '',
-    action: busy || canInstall(row),
+    action,
   }
 }

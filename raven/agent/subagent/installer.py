@@ -100,7 +100,7 @@ _RECIPES = (
         (NodeRange((20, 0, 0)),),
         ("https://github.com/agentclientprotocol/codex-acp",),
         requirements=("The adapter depends on @openai/codex; record its resolved version.",),
-        blockers=("Accept the reviewed Codex 0.177.4 runtime per platform; a different resolved patch needs review.",),
+        blockers=("Accept the resolved ^0.177.3 runtime and its matching native artifact on each platform.",),
     ),
     InstallRecipe(
         "opencode",
@@ -146,7 +146,15 @@ _RECIPES = (
         ">=24.16.0 <25 || >=26.1.0",
         (NodeRange((24, 16, 0), (25, 0, 0)), NodeRange((26, 1, 0))),
         ("https://docs.openclaw.ai/install", "https://docs.openclaw.ai/install/node"),
-        scripts=("openclaw", "@lydell/node-pty", "better-sqlite3", "sharp", "esbuild"),
+        scripts=(
+            "openclaw",
+            "@lydell/node-pty",
+            "better-sqlite3",
+            "sharp",
+            "esbuild",
+            "@google/genai@2.32.0",
+            "protobufjs@7.6.6",
+        ),
         ignore_scripts=False,
         requirements=(
             "Select lifecycle-script approval flags for the installed npm version.",
@@ -179,7 +187,13 @@ _RECIPES = (
         "^24.22.3 || >=26.13.1",
         (NodeRange((24, 22, 3), (25, 0, 0)), NodeRange((26, 13, 1))),
         ("https://github.com/deepseek-ai/deepseek-harness", "https://registry.npmjs.org/@deepseek-ai/dsh/0.3.0-rc.3"),
-        scripts=("koffi", "@deepseek-ai/node-addon-system"),
+        scripts=(
+            "koffi",
+            "@deepseek-ai/node-addon-system",
+            "@deepseek-ai/dsh-subprocess-local@0.3.0-rc.3",
+            "node-pty@1.2.0-beta.15",
+            "protobufjs@7.6.6",
+        ),
         ignore_scripts=False,
         requirements=("Preserve the dsh --profile acp launch shape.",),
         blockers=("Approve the release-candidate channel and validate native dependencies per platform.",),
@@ -626,7 +640,11 @@ class InstallationService:
             from raven.security.redact import redact
 
             detail = redact(_failure_detail(exc), truncated=True)
-            op.update(state="failed", detail=detail, error_code=detail.split(":", 1)[0], retryable=True)
+            code = detail.split(":", 1)[0]
+            refused = code in {"existing_installation", "version_conflict"} and not attempt.targets
+            if refused:
+                attempt.prepared = None
+            op.update(state="failed", detail=detail, error_code=code, retryable=not refused)
         finally:
             op["finished_at_ms"] = int(time.time() * 1000)
 
@@ -658,6 +676,9 @@ class InstallationService:
         _control_path(executable, raven_home(), leaf_link=True)
         if not executable.resolve().is_relative_to(prefix.resolve()):
             raise ValueError("path_conflict: managed executable leaves the installation prefix")
+        modules = prefix / ("node_modules" if os.name == "nt" else "lib/node_modules")
+        _control_path(modules, raven_home())
+        modules.mkdir(parents=True, exist_ok=True)
         argv = resolve_program(
             [
                 npm,
@@ -1069,25 +1090,6 @@ def _install_environment(recipe: InstallRecipe, env: dict[str, str], npm: Versio
     if recipe.preset == "grok":
         result.update(GROK_HOME=str(managed_agent_prefix() / "grok-runtime"), GROK_INSTALL_COMPLETIONS="0")
     return result
-
-
-def _mirror_adapter_target(launch: list[str], spec: str) -> dict[str, Any] | None:
-    from raven.agent.subagent.adapter_install import mirror_target
-
-    name, _, version = spec.rpartition("@")
-    for argument in launch:
-        if not Path(argument).is_absolute():
-            continue
-        for parent in Path(argument).parents:
-            manifest = parent / "package.json"
-            if not target_identity_matches({"manifest": str(manifest), "name": name, "version": version}):
-                continue
-            modules = next((path for path in parent.parents if path.name == "node_modules"), None)
-            if modules is None:
-                return None
-            prefix = modules.parent
-            return mirror_target(prefix, {"private": True, "dependencies": {name: version}})
-    return None
 
 
 def _npm_target(recipe: InstallRecipe) -> dict[str, Any]:
