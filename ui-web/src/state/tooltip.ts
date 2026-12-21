@@ -384,17 +384,81 @@ export function blur(event: Event): void {
   place()
 }
 
+const TAB_STOPS = 'a[href], button, input, select, textarea, summary, [contenteditable], [tabindex]'
+
+function tabbable(el: HTMLElement, pill: HTMLElement): boolean {
+  if (el === pill || pill.contains(el)) return false
+  if (el.tabIndex < 0 || el.matches(':disabled') || el.closest('[inert]')) return false
+  const style = getComputedStyle(el)
+  if (style.display === 'none' || style.visibility === 'hidden') return false
+  const rect = el.getBoundingClientRect()
+  return el.getClientRects().length > 0 || rect.width > 0 || rect.height > 0
+}
+
+function tabStops(pill: HTMLElement): HTMLElement[] {
+  return [...document.querySelectorAll<HTMLElement>(TAB_STOPS)].filter((el) => tabbable(el, pill))
+}
+
+function leavePill(target: HTMLElement | null, suppressTargetLabel: boolean): void {
+  const pill = get().host
+  focused = null
+  pointed = null
+  byPointer = true
+  focusFromPointer = false
+  lower()
+  if (!target) {
+    pill?.blur()
+    return
+  }
+  target.focus({ preventScroll: true })
+  if (suppressTargetLabel) {
+    focused = null
+    pointed = null
+    byPointer = true
+    focusFromPointer = false
+    lower()
+  }
+}
+
 /* A clipped label is a scroll region the keyboard can reach: from the focused
    control that owns it, Tab or ArrowDown moves focus into the pill so its tail
    stays readable, and the blur that causes keeps the label because focus only
-   moved into the pill. */
+   moved into the pill. Escape closes the pill and returns to the control;
+   Tab and Shift+Tab leave for the neighbouring tab stops. Escape is stopped
+   here so the page's Escape order never closes a panel or halts the turn
+   behind the tooltip. */
 export function keyboard(event: KeyboardEvent): void {
   if (event.defaultPrevented || event.isComposing) return
+  const pill = get().host
+  if (!pill) return
+  if (inPill(event.target)) {
+    if (event.altKey || event.ctrlKey || event.metaKey) return
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      leavePill(focused?.isConnected ? focused : null, true)
+      return
+    }
+    if (event.key !== 'Tab') return
+    const owner = focused?.isConnected ? focused : null
+    const stops = tabStops(pill)
+    const at = owner ? stops.indexOf(owner) : -1
+    let target: HTMLElement | null = owner
+    if (stops.length) {
+      if (at >= 0) {
+        const step = event.shiftKey ? -1 : 1
+        target = stops[(at + step + stops.length) % stops.length] ?? owner
+      } else {
+        target = (event.shiftKey ? stops[stops.length - 1] : stops[0]) ?? owner
+      }
+    }
+    event.preventDefault()
+    leavePill(target, target === null || target === owner)
+    return
+  }
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
   if (event.key !== 'Tab' && event.key !== 'ArrowDown') return
-  const pill = get().host
-  if (!pill || pill.dataset.on !== 'true' || pill.dataset.scroll !== 'true') return
-  if (inPill(event.target)) return
+  if (pill.dataset.on !== 'true' || pill.dataset.scroll !== 'true') return
   const el = focused
   if (!el || !(event.target instanceof Node) || !el.contains(event.target)) return
   if (shown() !== el) return
@@ -414,7 +478,7 @@ export function watch(): void {
     if (pointed && !pointed.isConnected) { pointed = null; gone = true }
     if (gone) { place(); return }
     if (records.some((record) => record.type === 'attributes') && (focused || pointed)) place()
-  }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-tip'] })
+  }).observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-tip'] })
 }
 
 /** Test seam only: the layer and the pointed-at control outlive a test. */
