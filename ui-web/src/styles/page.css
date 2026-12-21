@@ -279,7 +279,16 @@
      above it (see .top), so the scroller's resting top inset reads this one
      number, and the frost's range is this row. The desktop shell swaps in the
      title bar it measured. */
-  --topbar-h: 52px;
+  /* The insets the OS reserves for the notch, the status bar and the home
+     indicator; zero wherever the page is not edge-to-edge. */
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  /* Phone tab bar plus its foot gap and the home indicator; zero where the
+     bar is not drawn. */
+  --tabbar-total: 0px;
+  --topbar-h: calc(52px + var(--safe-top));
   /* In px, not ch: a ch unit resolves against the font of whatever element
      uses it, so the banner (12.5px) and the transcript column (14.5px)
      computed different widths from the same token and their edges never
@@ -295,6 +304,9 @@
      floating palette, which has no CSS box to read it from. One number for
      both, so the two cannot drift apart. */
   --dock-gutter: 22px;
+  /* What the composer's foot sits above: its gutter, the phone tab bar when one
+     is drawn, and the home indicator. */
+  --dock-foot: calc(var(--dock-gutter) + var(--tabbar-total) + var(--safe-bottom));
 
   /* Ink and surface roles hoisted from rule-level hex literals. Rules that
      keep literal colors on purpose (theme-preview swatches, mask gradients,
@@ -357,6 +369,7 @@
      the whole desk winning over the app. */
   --z-desk-full: 32;
   --z-desk: 34;
+  --z-tabbar: 35;
   --z-veil: 40;
   /* Above the other veils, because the search is the one dialog raised from
      anywhere: when it stands over a confirm sheet the reader is looking at it,
@@ -794,7 +807,8 @@ html, body { height: 100%; margin: 0; }
    190px, still leaves the content usable -- state/rail.ts `FOLDS`), and
    under 640px the shell folds to one column (the narrow-window blocks
    below). */
-html { overflow-x: auto; overflow-y: hidden; background: var(--ink); }
+html { overflow-x: auto; overflow-y: hidden; background: var(--ink);
+  -webkit-tap-highlight-color: transparent; }
 body {
   background: var(--ink); color: var(--text);
   font: 14px/1.5 var(--sans);
@@ -819,6 +833,7 @@ body {
    width is the drag's value capped so a strip of the page stays visible,
    and the grip has nothing to resize. */
 @media (max-width: 639px) {
+  :root { --tabbar-total: 68px; }
   /* `:root` for the weight, here and on `.page` below: the grid's own rule
      and the pages' `inset` come further down the sheet at the same weight,
      and a standing rail here is fixed -- out of the grid's flow -- so a
@@ -834,8 +849,8 @@ body {
     z-index: var(--z-rail-fold); background: var(--paper); box-shadow: var(--shadow);
   }
   .app[data-rail="on"] .main::after {
-    content: ""; position: fixed; inset: 0; z-index: var(--z-page);
-    background: var(--scrim-soft); pointer-events: none;
+    content: ""; position: absolute; inset: 0; z-index: var(--z-page);
+    background: var(--scrim-soft); pointer-events: auto;
   }
   html[data-rail="on"] #deskHost, html[data-rail="on"].desk-ready .ws:has(.desk-grid[data-solo="true"]) {
     visibility: hidden;
@@ -868,15 +883,19 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
    context, would be clipped by the very thing it belongs to. */
 * { scrollbar-width: none; }
 ::-webkit-scrollbar { width: 0; height: 0; }
-.sbars { position: fixed; inset: 0; z-index: var(--z-scrollbars); pointer-events: none; }
+.sbars { position: fixed; inset: 0; z-index: var(--z-scrollbars); pointer-events: none; visibility: hidden; }
 body:has(> .sbars > .sbar[data-drag="true"]) { user-select: none; }
 .sbar {
   position: fixed; border-radius: 4px; opacity: 0; pointer-events: auto;
   background: color-mix(in oklab, var(--faint) 60%, transparent);
+  visibility: hidden;
   transition: opacity .22s ease, background .12s;
 }
-.sbar[data-on="true"] { opacity: 1; }
-.sbar:hover, .sbar[data-drag="true"] { background: var(--muted); }
+.sbar[data-on="true"] { opacity: 1; visibility: visible; }
+.sbar[data-drag="true"] { background: var(--muted); }
+@media (hover: hover) {
+  .sbar:hover { background: var(--muted); }
+}
 /* Nothing to grab while it is invisible, or a stray click near the edge would
    land on a bar that is not there. */
 .sbar:not([data-on="true"]) { pointer-events: none; }
@@ -889,8 +908,13 @@ body:has(> .sbars > .sbar[data-drag="true"]) { user-select: none; }
   background: var(--set-scroll-thumb); pointer-events: none;
   transition: inset .14s ease, background-color .14s ease, box-shadow .14s ease;
 }
-.sbar[data-over="settings"][data-axis="v"]:is(:hover, [data-drag="true"])::before {
+.sbar[data-over="settings"][data-axis="v"][data-drag="true"]::before {
   inset-inline: 3px; background: var(--set-scroll-hot); box-shadow: var(--set-scroll-glow);
+}
+@media (hover: hover) {
+  .sbar[data-over="settings"][data-axis="v"]:hover::before {
+    inset-inline: 3px; background: var(--set-scroll-hot); box-shadow: var(--set-scroll-glow);
+  }
 }
 .sbar[data-over="settings"][data-drag="true"] { cursor: grabbing; }
 body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [role="dialog"] [role="dialog"]) .sbar[data-over="settings"] {
@@ -903,9 +927,14 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
   .sbar[data-over="settings"][data-axis="v"]::before {
     forced-color-adjust: none; background: CanvasText; box-shadow: none;
   }
-  .sbar[data-over="settings"][data-axis="v"]:is(:hover, [data-drag="true"])::before {
+  .sbar[data-over="settings"][data-axis="v"][data-drag="true"]::before {
     background: Highlight; box-shadow: none;
   }
+@media (hover: hover) {
+  .sbar[data-over="settings"][data-axis="v"]:hover::before {
+      background: Highlight; box-shadow: none;
+    }
+}
 }
 @media (prefers-reduced-motion: reduce) { .sbar, .sbar::before { transition: none; } }
 
@@ -935,7 +964,7 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
 .rail {
   background: var(--side-bg);
   border-right: 1px solid var(--rail-edge);
-  padding: 0 4px;
+  padding: 0 4px 0 calc(4px + var(--safe-left));
   display: flex; flex-direction: column; min-height: 0; position: relative;
   /* The column keeps the width the drag gave it while the content takes its
      place back, so the collapse is a slide and not a squash: the box keeps
@@ -961,7 +990,10 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
   content: ''; position: absolute; top: 0; bottom: 0; left: 2px; width: 2px;
   background: var(--text); opacity: 0; transition: opacity .14s ease;
 }
-.grip:hover::after, .grip[data-drag="true"]::after { opacity: .55; }
+.grip[data-drag="true"]::after { opacity: .55; }
+@media (hover: hover) {
+  .grip:hover::after { opacity: .55; }
+}
 .rail .grip { right: -3px; }
 .chat .grip { right: -3px; }
 /* No seam to drag when the panel is shut, and none in single-column mode. */
@@ -978,19 +1010,21 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
 /* Same height as the chat header, or the toggle jumps vertically when the rail
    closes and its twin in that header takes over. */
 .railtop { display: flex; align-items: center; justify-content: flex-start; gap: 4px;
-  flex: none; height: 64px; padding: 20px 12px 16px; }
+  flex: none; height: calc(64px + var(--safe-top)); padding: calc(20px + var(--safe-top)) 12px 16px; }
 /* Pushes the two chores to the far end of the row, which is what puts the name
    at the window's corner and the buttons where the design has them. */
 .wordmark { display: flex; align-items: center; gap: 6px; margin-right: auto;
   font-size: 14px; font-weight: 600; color: var(--text); }
 .wordmark svg { display: block; flex: none; }
 .railtop .ghost-ic { color: var(--rail-quiet); }
-.railtop .ghost-ic:hover, .chrome-capsule > .ghost-ic:hover {
-  color: var(--rail-ink-on); background: var(--rail-on);
+@media (hover: hover) {
+  .railtop .ghost-ic:hover, .chrome-capsule > .ghost-ic:hover {
+    color: var(--rail-ink-on); background: var(--rail-on);
+  }
 }
 /* The collapsed-rail twin is lifted out of this row's flow (see #railShow), so
    the space it stood in has to be reserved: --edge, the button, and the gap. */
-.app[data-rail="off"] .top { padding-left: calc(var(--edge) + 35px); }
+.app[data-rail="off"] .top { padding-left: calc(var(--edge) + 35px + var(--safe-left)); }
 /* Fixed, and above the full-page modules rather than inside the chat header.
    .page is a fixed layer that covers the window once the rail is off, and this
    was the only control that brings the rail back -- so collapsing it while in
@@ -1029,7 +1063,9 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
   display: grid; place-items: center; line-height: 1;
   background: var(--ghost-bg, transparent);
 }
-.ghost-ic:hover { color: var(--text); background: var(--hover); }
+@media (hover: hover) {
+  .ghost-ic:hover { color: var(--text); background: var(--hover); }
+}
 /* The buttons written in markup size their own glyph; the ones built with ico()
    have no width or height attribute, and an unsized inline SVG collapses to
    nothing. One rule here rather than a size at every call site. */
@@ -1050,12 +1086,16 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
   width: 100%; background: none; border: 1px solid transparent; border-radius: 6px;
   padding: 4px 26px 4px 28px; outline: 0; font-size: 12.5px;
 }
-.find input:hover { border-color: var(--line); }
+@media (hover: hover) {
+  .find input:hover { border-color: var(--line); }
+}
 .find input:focus { border-color: var(--focus-warm); background: var(--ink); }
 .find input::placeholder { color: var(--faint); }
 .find .ic { position: absolute; left: 8px; top: 6px; display: grid; color: var(--faint); pointer-events: none; }
 .find .clr { position: absolute; right: 5px; top: 2px; color: var(--faint); padding: 2px 4px; border-radius: 4px; }
-.find .clr:hover { color: var(--text); }
+@media (hover: hover) {
+  .find .clr:hover { color: var(--text); }
+}
 
 .list { flex: 1; overflow-y: auto; padding: 0 8px 8px; min-height: 0; scrollbar-gutter: stable; }
 .list .lab { padding: 10px 10px 3px; display: block; }
@@ -1070,7 +1110,9 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
   margin: 16px 0 4px; padding: 0 8px; border-radius: 8px; cursor: pointer; user-select: none;
 }
 .list .grp:first-child { margin-top: 12px; }
-.list .grp:hover { background: var(--rail-hover); }
+@media (hover: hover) {
+  .list .grp:hover { background: var(--rail-hover); }
+}
 .list .grp .car { display: grid; place-items: center; flex: none; color: var(--rail-quiet); }
 .list .grp .car svg { width: 16px; height: 16px; transition: transform .18s ease; }
 .list .grp[aria-expanded="false"] .car svg { transform: rotate(-90deg); }
@@ -1091,7 +1133,9 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
 /* An empty group's heading folds nothing: no hand and no hover ground, and
    with no caret to push the Manage verb to the far end, the label does it. */
 .list .grp[data-empty] { cursor: default; }
-.list .grp[data-empty]:hover { background: none; }
+@media (hover: hover) {
+  .list .grp[data-empty]:hover { background: none; }
+}
 .list .grp[data-empty] .lab { margin-right: auto; }
 /* The one heading that has a verb keeps it out of sight until the pointer is on
    the row: a link beside every list would read as part of the heading, and it
@@ -1101,14 +1145,21 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
   font-size: 11px; color: var(--faint); padding: 2px 8px 2px 4px; border-radius: 5px; flex: none;
   opacity: 0; transition: opacity .14s ease;
 }
-.grp:hover .grp-go, .grp .grp-go:focus-visible { opacity: 1; }
-.grp .grp-go:hover { color: var(--amber); }
+.grp .grp-go:focus-visible { opacity: 1; }
+@media (hover: hover) {
+  .grp:hover .grp-go { opacity: 1; }
+}
+@media (hover: hover) {
+  .grp .grp-go:hover { color: var(--amber); }
+}
 @media (prefers-reduced-motion: reduce) { .grp .grp-go { transition: none; } }
 .grp-more {
   display: block; width: 100%; text-align: left; font-size: 12px; color: var(--faint);
   padding: 6px 8px; border-radius: 8px; margin-top: 2px;
 }
-.grp-more:hover { color: var(--text); background: var(--surface); }
+@media (hover: hover) {
+  .grp-more:hover { color: var(--text); background: var(--surface); }
+}
 
 /* One line per session. The summary line doubled the row height and the
    title already says what the session is; the group header carries the date. */
@@ -1133,13 +1184,15 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
   display: grid; place-items: center; position: relative; width: 24px; height: 24px;
   padding: 0; border-radius: var(--ctl-r); color: var(--rail-quiet);
 }
-.sess .quick button:hover, .sess .quick button:focus-visible {
+.sess .quick button:focus-visible {
   background: var(--rail-on); color: var(--rail-ink-on); border-radius: var(--ctl-r);
 }
-@media (pointer: coarse) {
-  .list .sess { height: 44px; }
-  .sess .quick button { width: 44px; height: 44px; }
+@media (hover: hover) {
+  .sess .quick button:hover {
+    background: var(--rail-on); color: var(--rail-ink-on); border-radius: var(--ctl-r);
+  }
 }
+
 .sess .quick button::after {
   content: attr(aria-label); position: absolute; left: 50%; bottom: calc(100% + 6px);
   z-index: 2; opacity: 0; transform: translate(-50%, 2px); pointer-events: none;
@@ -1148,7 +1201,10 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
   font-size: 13px; font-weight: 400; line-height: 18px; white-space: nowrap;
   transition: opacity .08s ease .12s, transform .08s ease .12s;
 }
-.sess .quick button:hover::after, .sess .quick button:focus-visible::after { opacity: 1; transform: translate(-50%, 0); }
+.sess .quick button:focus-visible::after { opacity: 1; transform: translate(-50%, 0); }
+@media (hover: hover) {
+  .sess .quick button:hover::after { opacity: 1; transform: translate(-50%, 0); }
+}
 .sess .quick svg { width: 16px; height: 16px; }
 /* As wide as the name it holds, not as wide as the rail.
    The wrapper is a one-cell grid; `::after` renders the same text in that cell
@@ -1243,7 +1299,9 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
   display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; text-align: left;
   padding: 0 8px; border-radius: 8px; color: var(--rail-ink);
 }
-.rail-foot .me:hover { background: var(--rail-hover); color: var(--rail-ink-on); }
+@media (hover: hover) {
+  .rail-foot .me:hover { background: var(--rail-hover); color: var(--rail-ink-on); }
+}
 .rail-foot .me[aria-expanded="true"] { background: var(--rail-on); color: var(--rail-ink-on); }
 .rail-foot .me .av {
   flex: none; width: 24px; height: 24px; border-radius: 50%;
@@ -1364,7 +1422,9 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
   font-size: 11px; font-weight: 600; line-height: 17px; text-align: center;
   font-variant-numeric: tabular-nums;
 }
-.navi:hover, .sess:hover { background: var(--rail-hover); color: var(--rail-ink-on); }
+@media (hover: hover) {
+  .navi:hover, .sess:hover { background: var(--rail-hover); color: var(--rail-ink-on); }
+}
 /* The current row is a sheet laid on the rail with a gold edge, the same mark
    the settings dialog gives its current section: on a rail this pale a step of
    ground alone is too faint to find, so the edge and a soft lift carry it. */
@@ -1372,7 +1432,9 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
   background: var(--rail-on); color: var(--rail-ink-on); font-weight: 500;
   box-shadow: inset 3px 0 0 var(--focus-warm), var(--rail-on-lift);
 }
-.navi[aria-current="true"]:hover, .sess[aria-current="true"]:hover { background: var(--rail-on); }
+@media (hover: hover) {
+  .navi[aria-current="true"]:hover, .sess[aria-current="true"]:hover { background: var(--rail-on); }
+}
 :is(.navi, .sess)[aria-current="true"]:focus-visible {
   outline: 2px solid var(--amber); outline-offset: -2px; border-radius: var(--ctl-r); box-shadow: none;
 }
@@ -1472,7 +1534,8 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
    before: content is hidden down to the same lower edge the reader's jumps
    clear, rather than shown through a blurless fade. */
 .chat > .top {
-  display: flex; align-items: center; gap: 10px; padding: 0 16px 0 20px;
+  display: flex; align-items: center; gap: 10px;
+  padding: var(--safe-top) calc(16px + var(--safe-right)) 0 calc(20px + var(--safe-left));
   height: var(--topbar-h); position: absolute; top: 0; left: 0; right: 0; z-index: 2;
   /* The corner buttons sit on the page's own colour so a dark bubble under the
      transparent title bar cannot swallow them; :hover and the pressed toggle
@@ -1520,7 +1583,9 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: text; border-radius: 6px;
   transition: background .12s;
 }
-.top h1:hover { background: var(--surface); }
+@media (hover: hover) {
+  .top h1:hover { background: var(--surface); }
+}
 /* The box is the name's width, not a fixed slot: a two-word conversation opened
    a 420px field with most of it empty paper. The width is written on the
    element by whoever opens the editor (features/rail/store.ts), measured off
@@ -1554,7 +1619,9 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
   border: 0; border-radius: 7px; padding: 3px 8px;
   font-family: var(--mono); font-size: 11px; color: var(--faint);
 }
-.chip:hover { color: var(--text); background: var(--surface); }
+@media (hover: hover) {
+  .chip:hover { color: var(--text); background: var(--surface); }
+}
 .chip[aria-expanded="true"] { border-color: var(--focus-warm); color: var(--text); background: var(--surface); }
 .led { width: 6px; height: 6px; border-radius: 50%; background: var(--moss); flex: none; }
 .led.warn { background: var(--gold); }
@@ -1566,7 +1633,9 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
   text-decoration: none; }
 .provider-link > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .provider-link::after { content: '↗'; flex: none; color: var(--faint); font-size: .78em; font-weight: 500; }
-.provider-link:hover > span:first-child { text-decoration: underline; text-underline-offset: 3px; }
+@media (hover: hover) {
+  .provider-link:hover > span:first-child { text-decoration: underline; text-underline-offset: 3px; }
+}
 .provider-link:focus-visible { outline: 1px solid var(--focus-warm); outline-offset: -1px; border-radius: 2px; }
 .model-provider-row { position: relative; }
 .model-provider-row > :not(.model-provider-action) { position: relative; z-index: 1; pointer-events: none; }
@@ -1581,7 +1650,10 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
 .model-tags { display: inline-flex; align-items: center; gap: 5px; flex: none; }
 .model-tag { width: 13px; height: 13px; flex: none; color: var(--faint);
   fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
-.row:hover .model-tag, [aria-selected="true"] ~ .model-tags .model-tag { color: var(--muted); }
+[aria-selected="true"] ~ .model-tags .model-tag { color: var(--muted); }
+@media (hover: hover) {
+  .row:hover .model-tag { color: var(--muted); }
+}
 .model-window { flex: none; padding: 0 4px; border: 1px solid var(--line); border-radius: 4px;
   color: var(--faint); font-family: var(--mono); font-size: 10px; line-height: 15px; }
 .model-provider-row:has(> .model-provider-action:focus-visible) { outline: 1px solid var(--focus-warm);
@@ -1713,7 +1785,9 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
 .chrome-ctx-pop.hot .chrome-ctx-left { color: var(--clay); }
 /* The tier with no brakes says so in the chip: same shape, warning colour. */
 .chip.risk { color: var(--clay); }
-.chip.risk:hover { color: var(--clay); background: color-mix(in oklab, var(--clay) 10%, transparent); }
+@media (hover: hover) {
+  .chip.risk:hover { color: var(--clay); background: color-mix(in oklab, var(--clay) 10%, transparent); }
+}
 
 /* The four small popovers off the bar -- the "+" menu (#plusPop), the "@"
    (#atPop), the workspace (#wdPop) and the permission modes (#permPop) -- hang
@@ -1766,7 +1840,9 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
   background: none; box-shadow: none;
 }
 #permPop .prow + .prow { margin-top: 0; }
-#permPop .prow:hover { background: none; }
+@media (hover: hover) {
+  #permPop .prow:hover { background: none; }
+}
 #permPop .prow .chrome-perm-badge {
   flex: none; width: 22px; height: 22px; border-radius: 6px;
   display: grid; place-items: center;
@@ -1828,7 +1904,9 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
 .chrome-wd-path { display: flex; align-items: center; gap: 4px; padding: 2px 6px 6px; border-bottom: 1px solid var(--line); }
 .chrome-wd-nav { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; flex: none;
   border-radius: 6px; color: var(--faint); }
-.chrome-wd-nav:hover:not(:disabled) { color: var(--text); background: var(--surface); }
+@media (hover: hover) {
+  .chrome-wd-nav:hover:not(:disabled) { color: var(--text); background: var(--surface); }
+}
 .chrome-wd-nav:disabled { opacity: .4; }
 .chrome-wd-nav svg { width: 14px; height: 14px; }
 .chrome-wd-p { flex: 1; min-width: 0; font-family: var(--mono); font-size: 11px; color: var(--text); }
@@ -1839,7 +1917,9 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
    the component's job (WorkdirPopover.tsx's showEnd). */
 .chrome-wd-typed { appearance: none; border: 0; border-radius: 6px; background: none; padding: 3px 4px;
   outline: none; }
-.chrome-wd-typed:hover { background: var(--surface); }
+@media (hover: hover) {
+  .chrome-wd-typed:hover { background: var(--surface); }
+}
 .chrome-wd-typed:focus { background: var(--surface); box-shadow: inset 0 0 0 1px var(--focus-warm); }
 .chrome-wd-typed::placeholder { color: var(--faint); direction: ltr; }
 .chrome-wd-drives { color: var(--muted); }
@@ -1850,10 +1930,14 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
 #wdPop .chrome-wd-off .nm { font-weight: 400; font-style: italic; }
 .chrome-wd-foot { display: flex; justify-content: flex-end; gap: 6px; padding: 8px 6px 2px; border-top: 1px solid var(--line); }
 .chrome-wd-btn { padding: 4px 10px; border-radius: 7px; font-size: 12px; color: var(--text); background: var(--surface); }
-.chrome-wd-btn:hover:not(:disabled) { background: color-mix(in oklab, var(--text) 9%, transparent); }
+@media (hover: hover) {
+  .chrome-wd-btn:hover:not(:disabled) { background: color-mix(in oklab, var(--text) 9%, transparent); }
+}
 .chrome-wd-btn:disabled { opacity: .45; }
 .chrome-wd-use { color: var(--ink-on-amber); background: var(--amber); }
-.chrome-wd-use:hover:not(:disabled) { background: color-mix(in oklab, var(--amber) 88%, var(--text)); }
+@media (hover: hover) {
+  .chrome-wd-use:hover:not(:disabled) { background: color-mix(in oklab, var(--amber) 88%, var(--text)); }
+}
 
 /* The workspace tag beside a conversation's title (src/chrome/WorkdirTag.tsx):
    the folder it runs in, as a quiet chip -- a fact about the conversation, not
@@ -1937,7 +2021,9 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
 .banner b { font-weight: 600; }
 .banner span { color: var(--muted); flex: 1; }
 .banner button { color: var(--amber); font-size: 12.5px; white-space: nowrap; }
-.banner button:hover { text-decoration: underline; }
+@media (hover: hover) {
+  .banner button:hover { text-decoration: underline; }
+}
 .banner .x { color: var(--faint); }
 /* A fault, not a suggestion: the gold rule is for "you could set this up", and
    this one means something the reader relies on has stopped. */
@@ -2047,7 +2133,10 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
 .msg.ai:not(:has(.say:not(:empty), .cot:not([hidden]), .wrow:not([hidden]), .answer)) .think.live > .cv {
   opacity: 0; transition: opacity .12s;
 }
-.msg.ai .think.live:hover > .cv, .msg.ai .think.live:focus-visible > .cv { opacity: 1; }
+.msg.ai .think.live:focus-visible > .cv { opacity: 1; }
+@media (hover: hover) {
+  .msg.ai .think.live:hover > .cv { opacity: 1; }
+}
 /* Folded long message: ~12 lines, fading out instead of cutting mid-glyph. */
 .msg.me.clip {
   max-height: 20em; overflow: hidden;
@@ -2058,7 +2147,9 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
   font-size: 12px; color: var(--muted); margin-top: 3px;
   padding: 2px 8px; border-radius: 6px;
 }
-.turn.me .qfold:hover { color: var(--text); background: var(--surface); }
+@media (hover: hover) {
+  .turn.me .qfold:hover { color: var(--text); background: var(--surface); }
+}
 
 .step { display: flex; flex-direction: column; gap: 8px; margin: 0; min-width: 0; }
 /* One spacing for every step, deliberately not "more room once this step has
@@ -2146,8 +2237,12 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
   font-size: var(--fs-body); line-height: 22px; padding: 0; margin: 0;
   border-radius: 0; text-align: left;
 }
-.wrow.tog:hover .vb, .wrow.tog:hover .ar { color: var(--text); }
-.wrow.tog:hover .ic, .wrow.tog:hover .cv { color: var(--muted); }
+@media (hover: hover) {
+  .wrow.tog:hover .vb, .wrow.tog:hover .ar { color: var(--text); }
+}
+@media (hover: hover) {
+  .wrow.tog:hover .ic, .wrow.tog:hover .cv { color: var(--muted); }
+}
 .wrow .ic { width: 14px; height: 14px; flex: none; color: var(--chat-quiet); }
 .wrow.run .ic { animation: breathe 1.5s ease-in-out infinite; }
 /* The one animation in this file with no reduced-motion answer, which mattered
@@ -2205,7 +2300,9 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
    A spawn card's task cell and the desk's own `.tkgov` doors keep the hover cue
    alone. */
 .dlg .dgr .v.gov { cursor: pointer; }
-.dlg .dgr .v.gov:hover { text-decoration: underline; text-underline-offset: 3px; }
+@media (hover: hover) {
+  .dlg .dgr .v.gov:hover { text-decoration: underline; text-underline-offset: 3px; }
+}
 /* The text gives way and the mark does not: the cell is a nowrap flex row that
    clips, and a summary longer than the column would otherwise carry the mark
    out past the clip with it. */
@@ -2273,9 +2370,11 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
   font: inherit; font-size: var(--fs-body); line-height: 24px; color: var(--chat-ink); text-align: left;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.sdlv .nm:hover {
-  text-decoration: underline; text-underline-offset: 3px;
-  text-decoration-color: color-mix(in oklab, var(--text) 35%, transparent);
+@media (hover: hover) {
+  .sdlv .nm:hover {
+    text-decoration: underline; text-underline-offset: 3px;
+    text-decoration-color: color-mix(in oklab, var(--text) 35%, transparent);
+  }
 }
 .sdlv .sdhd { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 22px; margin-top: 3px; color: var(--muted); }
 .sdlv .st { display: inline-flex; align-items: center; gap: 5px; flex: none; color: var(--muted); }
@@ -2294,7 +2393,9 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
   font: inherit; font-size: 12px; color: var(--muted);
   padding: 2px 3px 2px 9px; border-radius: 999px; cursor: pointer;
 }
-.sdlv .sdcv:hover { color: var(--text); background: color-mix(in srgb, var(--text) 6%, transparent); }
+@media (hover: hover) {
+  .sdlv .sdcv:hover { color: var(--text); background: color-mix(in srgb, var(--text) 6%, transparent); }
+}
 .sdlv .sdcv .cv { width: 12px; height: 12px; transition: transform .15s; }
 .sdlv.open .sdcv .cv { transform: rotate(90deg); }
 @media (prefers-reduced-motion: reduce) { .sdlv .sdcv .cv { transition: none; } }
@@ -2366,9 +2467,13 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
 .atiles > .atile:nth-child(7) { animation-delay: calc(var(--stagger) * 6); }
 .atiles > .atile:nth-child(8) { animation-delay: calc(var(--stagger) * 7); }
 .atiles > .atile:nth-child(n+9) { animation-delay: calc(var(--stagger) * 8); }
-.atile:hover { box-shadow: 0 0 0 1px var(--ring), var(--elev); }
+@media (hover: hover) {
+  .atile:hover { box-shadow: 0 0 0 1px var(--ring), var(--elev); }
+}
 .atile.missing { opacity: .72; }
-.atile.missing:hover { box-shadow: 0 0 0 1px var(--ring); }
+@media (hover: hover) {
+  .atile.missing:hover { box-shadow: 0 0 0 1px var(--ring); }
+}
 @media (prefers-reduced-motion: reduce) { .atile { animation: none; } }
 /* One keyboard stop and one accessible name for the whole card, laid over it;
    the card's own buttons sit above it. */
@@ -2404,7 +2509,9 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
    (Figma: Raven / Thinking): the same 12px and the same grey as the drawn
    glyphs beside it, and the same three states. */
 .wrow .transcript-ic { width: 14px; height: 14px; flex: none; color: var(--chat-quiet); }
-.wrow.tog:hover .transcript-ic { color: var(--muted); }
+@media (hover: hover) {
+  .wrow.tog:hover .transcript-ic { color: var(--muted); }
+}
 .wrow.run .transcript-ic { animation: breathe 1.5s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) { .wrow.run .transcript-ic { animation: none; opacity: .62; } }
 
@@ -2433,13 +2540,17 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
   border-radius: 6px; background: none; color: var(--chat-quiet); cursor: pointer;
   transition: color .12s, background .12s;
 }
-.transcript-act:hover { color: var(--text); background: var(--surface); }
+@media (hover: hover) {
+  .transcript-act:hover { color: var(--text); background: var(--surface); }
+}
 .transcript-act:focus-visible { outline: 1px solid var(--focus-warm); outline-offset: -1px; }
 .amore {
   display: inline-flex; margin: 8px 0 0; padding: 2px 0; border: 0; background: none;
   font-size: 12px; line-height: 1.5; color: var(--faint); cursor: pointer;
 }
-.amore:hover { color: var(--text); }
+@media (hover: hover) {
+  .amore:hover { color: var(--text); }
+}
 
 /* an empty target would still spend a flex gap, opening a hole after the verb */
 .wrow .ar:empty { display: none; }
@@ -2496,13 +2607,17 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
 /* A path title is a link into the viewer, so it says so on hover rather than
    carrying an underline that would fight the card's own quiet header. */
 .dtl .dhd button.nm { font: inherit; text-align: left; }
-.dtl .dhd button.nm:hover { color: var(--amber); text-decoration: underline;
-  text-underline-offset: 2px; }
+@media (hover: hover) {
+  .dtl .dhd button.nm:hover { color: var(--amber); text-decoration: underline;
+    text-underline-offset: 2px; }
+}
 .dtl .dhd .ct { flex: none; }
 .dtl .dhd .ct .a { color: var(--moss); }
 .dtl .dhd .ct .d { color: var(--clay); }
 .dtl .dhd .cp { margin-left: auto; width: 22px; height: 22px; }
-.dtl .dhd .cp:hover { background: var(--raised); }
+@media (hover: hover) {
+  .dtl .dhd .cp:hover { background: var(--raised); }
+}
 .dtl .bd { padding: 9px 11px; max-height: 300px; overflow: auto; }
 .dtl pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
 .dtl .cmd { color: var(--text); overflow-wrap: anywhere; font: inherit; background: none; border: 0; padding: 0; display: block; }
@@ -2511,7 +2626,9 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
 .dtl .hd:first-child { margin-top: 0; }
 .dtl .trunc, .dtl .more { color: var(--faint); font-style: italic; margin-top: 6px; }
 .dtl a { color: var(--sky); text-decoration: none; overflow-wrap: anywhere; }
-.dtl a:hover { text-decoration: underline; }
+@media (hover: hover) {
+  .dtl a:hover { text-decoration: underline; }
+}
 /* A path inside output: typography of the text around it, behaviour of the
    header's path title -- colour only on hover, so a listing of forty files
    does not light up like a link farm. */
@@ -2519,7 +2636,9 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
   font: inherit; color: inherit; padding: 0; border: 0; background: none;
   cursor: pointer; overflow-wrap: anywhere; text-align: left;
 }
-.dtl pre .pth:hover { color: var(--amber); text-decoration: underline; text-underline-offset: 2px; }
+@media (hover: hover) {
+  .dtl pre .pth:hover { color: var(--amber); text-decoration: underline; text-underline-offset: 2px; }
+}
 .dtl .exit { font-size: 10.5px; padding: 1px 6px; border-radius: 8px; }
 .dtl .exit.ok { color: var(--moss); background: color-mix(in oklab, var(--moss) 12%, transparent); }
 .dtl .exit.bad { color: var(--muted); background: var(--surface); }
@@ -2529,7 +2648,9 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
 .dtl .dline.gap { color: var(--faint); font-style: italic; }
 .dtl .act2 { margin-top: 8px; }
 .dtl .act2 button { font: 11px var(--mono); color: var(--sky); padding: 0; }
-.dtl .act2 button:hover { text-decoration: underline; }
+@media (hover: hover) {
+  .dtl .act2 button:hover { text-decoration: underline; }
+}
 
 /* the update row: something newer exists -- a rebuilt dist, a released
    version, or sources the served page is behind; a quiet amber row in the rail
@@ -2540,7 +2661,9 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
   background: color-mix(in oklab, var(--amber) 9%, transparent);
   font-size: 13px; color: var(--rail-ink-on); cursor: pointer; text-align: left;
 }
-.upnote:hover { background: color-mix(in oklab, var(--amber) 15%, transparent); }
+@media (hover: hover) {
+  .upnote:hover { background: color-mix(in oklab, var(--amber) 15%, transparent); }
+}
 /* The dot sits in the 16px glyph slot the settings row below uses, so the two
    labels start on the same line. Still, not breathing: the tint and the action
    word already say "something here", and nothing about it is urgent. */
@@ -2553,7 +2676,7 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
    still until serve answers again. A bar and one line -- there is nothing to
    decide while an install runs, and nothing the reader can do to hurry it. */
 .upshade {
-  position: fixed; inset: 0; z-index: var(--z-shade); display: grid; place-items: center;
+  position: absolute; inset: 0; z-index: var(--z-shade); display: grid; place-items: center;
   background: color-mix(in oklab, var(--ink) 72%, transparent); backdrop-filter: blur(3px);
 }
 /* `upcard`, not `card`: the rail's .card is a three-column grid and would lay
@@ -2590,7 +2713,9 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
 }
 .upshade .cmd code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .upshade .cmd button { color: var(--faint); font: inherit; background: none; border: 0; cursor: pointer; }
-.upshade .cmd button:hover { color: var(--text); }
+@media (hover: hover) {
+  .upshade .cmd button:hover { color: var(--text); }
+}
 .upshade .foot { display: flex; justify-content: flex-end; margin-top: 14px; }
 
 /* turn fold: once the answer lands, everything that led to it collapses to the
@@ -2610,7 +2735,9 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
 .tfh > .cv { margin-left: -2px; }
 .tfb { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
 .tfb .step > .wk { margin-top: 0; }
-.tfh:hover .cv { color: var(--muted); }
+@media (hover: hover) {
+  .tfh:hover .cv { color: var(--muted); }
+}
 .tfb[hidden] { display: none; }
 
 /* One type for every line that stands in for finished work -- "thought",
@@ -2624,10 +2751,14 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
    gap further from the label on every line whose time happened to be blank --
    two folds side by side then looked like two different components. */
 .tfh .tm:empty { display: none; }
-.think:hover, .tfh:hover, .wrow.sum:hover { color: var(--text); }
+@media (hover: hover) {
+  .think:hover, .tfh:hover, .wrow.sum:hover { color: var(--text); }
+}
 /* the phrase is a summary of the rows underneath, not a target of its own */
 .wrow.sum .ar { color: inherit; font-size: var(--fs-body); }
-.wrow.sum:hover .ar { color: var(--text); }
+@media (hover: hover) {
+  .wrow.sum:hover .ar { color: var(--text); }
+}
 
 /* the turn is never silent: a breathing dot fills the gap before events */
 .status { display: flex; align-items: center; gap: 9px; font-family: var(--mono);
@@ -2658,7 +2789,9 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
 .transcript-cite { display: flex; align-items: baseline; gap: 7px; width: 100%; padding: 4px 7px;
   border: 1px solid var(--line-soft); border-radius: 7px; background: var(--surface); color: var(--text);
   font-size: 11.5px; text-align: left; cursor: pointer; }
-.transcript-cite:hover { border-color: var(--line); background: var(--hover); }
+@media (hover: hover) {
+  .transcript-cite:hover { border-color: var(--line); background: var(--hover); }
+}
 /* The number the prose below cites, so a reader reading "[2]" knows which row
    is the second. */
 .transcript-citen { flex: none; min-width: 13px; color: var(--faint); font-variant-numeric: tabular-nums; }
@@ -2693,7 +2826,9 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
    portrait next to a landscape stops dictating the height of the whole row */
 .abox.set .transcript-ask-shot { width: 84px; aspect-ratio: 1; border-radius: 12px; }
 .abox.set .shot { object-fit: cover; }
-.abox .shot:hover { border-color: var(--faint); }
+@media (hover: hover) {
+  .abox .shot:hover { border-color: var(--faint); }
+}
 
 /* the collapsed pile: the top image, two card edges peeking out behind it, and
    how many there are. Space for the edges is reserved by margin so the pile
@@ -2709,7 +2844,9 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
 .pile::before { transform: translate(4px, 4px); }
 .pile::after { transform: translate(8px, 8px); }
 .pile .shot { cursor: pointer; }
-.pile:hover .shot { border-color: var(--faint); }
+@media (hover: hover) {
+  .pile:hover .shot { border-color: var(--faint); }
+}
 /* top-right, not bottom-right: the stack edges peek out of the bottom corner,
    and a count sitting on top of them read as one smudge */
 .pile .cnt {
@@ -2761,7 +2898,9 @@ body:has(> .lightbox) .sbar:not([data-over="lightbox"]) { display: none; }
   background: var(--ink); border: 1px solid var(--line); border-radius: 8px;
   padding: 3px 10px; font-size: 12px; color: var(--muted); cursor: pointer;
 }
-.achip:hover { border-color: var(--faint); color: var(--text); }
+@media (hover: hover) {
+  .achip:hover { border-color: var(--faint); color: var(--text); }
+}
 .achip .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* the file equivalent of the pile: one chip with an edge behind it */
 .achip.more { position: relative; isolation: isolate; margin: 0 4px 4px 0; }
@@ -2790,7 +2929,9 @@ body:has(> .lightbox) .sbar:not([data-over="lightbox"]) { display: none; }
   border-radius: 50%; z-index: 5;
   box-shadow: 0 1px 2px rgba(0,0,0,.06), 0 6px 18px -8px rgba(0,0,0,.25);
 }
-.backpill:hover { color: var(--text); border-color: var(--faint); }
+@media (hover: hover) {
+  .backpill:hover { color: var(--text); border-color: var(--faint); }
+}
 .backpill svg {
   width: 15px; height: 15px; fill: none; stroke: currentColor;
   stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
@@ -2800,6 +2941,20 @@ body:has(> .lightbox) .sbar:not([data-over="lightbox"]) { display: none; }
    instead of above the composer. It clears the row, whose frost is the only
    glass in the column. */
 .chrome-toppill { top: calc(var(--topbar-h) + 12px); bottom: auto; }
+
+@media (max-width: 639px) {
+  /* A phone header gives its width to the conversation name: the folder tag
+     is the workspace panel's job there, and the title takes what that frees. */
+  .chat > .top .chrome-wd-tag { display: none; }
+  .chat > .top { gap: 6px; }
+  .top h1 { max-width: none; flex: 0 1 auto; }
+  /* The jump-up pill leaves the card titles alone and rides above the composer
+     beside the jump-down pill. */
+  .chrome-toppill {
+    top: auto; bottom: calc(var(--lift, 96px) + 12px);
+    left: auto; right: calc(14px + var(--safe-right)); transform: none;
+  }
+}
 
 /* mid-turn narration: what the agent said on the way, set between the process
    lines and the answer. It used to sit a step under the reply and a step over
@@ -2819,7 +2974,9 @@ body:has(> .lightbox) .sbar:not([data-over="lightbox"]) { display: none; }
   color: var(--faint); border: 0; border-radius: 7px; padding: 0;
   transition: color .12s, background .12s;
 }
-.acts button:hover { color: var(--text); background: var(--surface); }
+@media (hover: hover) {
+  .acts button:hover { color: var(--text); background: var(--surface); }
+}
 .acts button svg {
   width: 15px; height: 15px; fill: none; stroke: currentColor;
   stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round;
@@ -2839,11 +2996,15 @@ body:has(> .lightbox) .sbar:not([data-over="lightbox"]) { display: none; }
 /* Both places a footer can sit: under the card, and -- when the card holds
    more than one turn -- between two turns inside it. */
 .turn > .ansfoot, .msg.ai > .ansfoot { opacity: 0; transition: opacity .12s; }
-.turn:hover > .ansfoot, .turn:focus-within > .ansfoot,
-.turn:hover .msg.ai > .ansfoot, .turn:focus-within .msg.ai > .ansfoot { opacity: 1; }
+.turn:focus-within > .ansfoot, .turn:focus-within .msg.ai > .ansfoot { opacity: 1; }
+@media (hover: hover) {
+  .turn:hover > .ansfoot, .turn:hover .msg.ai > .ansfoot { opacity: 1; }
+}
 .answer .acts, .answer .turnmeta { opacity: 0; transition: opacity .12s; }
-.answer:hover .acts, .answer:hover .turnmeta,
 .answer:focus-within .acts, .answer:focus-within .turnmeta { opacity: 1; }
+@media (hover: hover) {
+  .answer:hover .acts, .answer:hover .turnmeta { opacity: 1; }
+}
 /* Any control can carry its label in a hover pill instead of on the row: set
    data-tip and the row stays icons only. .tipdn prefers the pill below, for
    controls docked against the top of the window.
@@ -2894,7 +3055,9 @@ body:has(> .lightbox) .sbar:not([data-over="lightbox"]) { display: none; }
   display: grid; place-items: center; padding: 0; border-radius: 5px;
   color: var(--faint); transition: color .12s, background .12s;
 }
-.icb:hover { color: var(--text); background: var(--raised); }
+@media (hover: hover) {
+  .icb:hover { color: var(--text); background: var(--raised); }
+}
 .icb:disabled { opacity: .4; cursor: default; }
 .icb svg {
   width: 13px; height: 13px; fill: none; stroke: currentColor;
@@ -2925,7 +3088,9 @@ body:has(> .lightbox) .sbar:not([data-over="lightbox"]) { display: none; }
 /* The actions a failed row can offer. Plain text so the row stays a line:
    a bordered button would rebuild the card one corner at a time. */
 .tnote .rt, .tnote .transcript-note-more { flex: none; color: inherit; opacity: .75; text-decoration: underline; text-underline-offset: 2px; }
-.tnote .rt:hover, .tnote .transcript-note-more:hover { opacity: 1; }
+@media (hover: hover) {
+  .tnote .rt:hover, .tnote .transcript-note-more:hover { opacity: 1; }
+}
 /* An opened row is a grid (text, toggle, Retry, slack), not a wrapping flex
    line: its text is nowrap, so under flex-wrap it took a line to itself whenever
    it and the actions did not fit, and the toggle just clicked dropped below it.
@@ -3072,7 +3237,9 @@ body:has(> .lightbox) .sbar:not([data-over="lightbox"]) { display: none; }
   transition: color .12s, background .12s;
 }
 .cbhd .cbcp { position: static; }
-.cbcp:hover { color: var(--text); background: color-mix(in oklab, var(--ink) 55%, transparent); }
+@media (hover: hover) {
+  .cbcp:hover { color: var(--text); background: color-mix(in oklab, var(--ink) 55%, transparent); }
+}
 .cbcp .ck { display: none; }
 .cbcp.ok { opacity: 1; color: var(--moss); background: none; }
 .cbcp.ok .ic { display: none; }
@@ -3095,9 +3262,11 @@ body:has(> .lightbox) .sbar:not([data-over="lightbox"]) { display: none; }
 :root {
   --pthico: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2.2"><path d="M7 2.5h7L19 8v13.5H5V2.5z"/><path d="M13.5 2.5V8H19"/></svg>');
 }
-.prose code.pth:hover {
-  background: color-mix(in oklab, var(--amber) 26%, var(--amber-dp));
-  border-color: color-mix(in oklab, var(--amber) 55%, transparent);
+@media (hover: hover) {
+  .prose code.pth:hover {
+    background: color-mix(in oklab, var(--amber) 26%, var(--amber-dp));
+    border-color: color-mix(in oklab, var(--amber) 55%, transparent);
+  }
 }
 .prose code.pth:focus-visible { outline: 1px solid var(--focus-warm); outline-offset: -1px; }
 /* The deliverable chip: a linked FILE wearing the author's words. It keeps the
@@ -3130,9 +3299,11 @@ body:has(> .lightbox) .sbar:not([data-over="lightbox"]) { display: none; }
   flex: none; font-family: var(--mono); font-size: 10.5px; color: var(--faint);
   max-width: 12em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.prose .artf:hover {
-  background: color-mix(in oklab, var(--amber) 14%, transparent);
-  border-color: color-mix(in oklab, var(--amber) 48%, transparent);
+@media (hover: hover) {
+  .prose .artf:hover {
+    background: color-mix(in oklab, var(--amber) 14%, transparent);
+    border-color: color-mix(in oklab, var(--amber) 48%, transparent);
+  }
 }
 .prose .artf:focus-visible { outline: 1px solid var(--focus-warm); outline-offset: -1px; }
 /* Web links are blue -- the one colour every reader already parses as "goes
@@ -3142,7 +3313,9 @@ body:has(> .lightbox) .sbar:not([data-over="lightbox"]) { display: none; }
   text-decoration-thickness: 1px; text-underline-offset: 2.5px;
   text-decoration-color: color-mix(in oklab, var(--link) 45%, transparent);
 }
-.prose a:hover { text-decoration-color: var(--link); }
+@media (hover: hover) {
+  .prose a:hover { text-decoration-color: var(--link); }
+}
 /* The design's table (Figma: Raven / AssistantMessage, the table variant): one
    half-pixel rule boxing it at a 12px radius and dividing every cell, a head
    row on the page's grey, and 40px rows of 14/26 text in a reply (--md-dense). The cells wrap --
@@ -3225,7 +3398,8 @@ body:has(> .lightbox) .sbar:not([data-over="lightbox"]) { display: none; }
    mask on .scroll, which spends the same --lift that is measured from here.
    Only the card takes pointer events; the gutter around it still belongs to
    the page. */
-.dock { position: absolute; left: 0; right: 0; bottom: var(--dock-gutter); padding: 0 36px 0 36px;
+.dock { position: absolute; left: 0; right: 0; bottom: var(--dock-foot);
+  padding: 0 calc(36px + var(--safe-right)) 0 calc(36px + var(--safe-left));
   z-index: 5; pointer-events: none; }
 /* Below the card, not inside it: a legal-ish caption printed on the glass
    would read as part of the reader's own draft.
@@ -3276,8 +3450,10 @@ body:has(> .lightbox) .sbar:not([data-over="lightbox"]) { display: none; }
   content: ''; width: 32px; height: 3px; border-radius: 999px;
   background: var(--composer-line); transition: background .12s ease;
 }
-.chrome-composer-grip:hover::before, .chrome-composer-grip[data-drag="true"]::before,
-.chrome-composer-grip:focus-visible::before { background: var(--composer-ph); }
+.chrome-composer-grip[data-drag="true"]::before, .chrome-composer-grip:focus-visible::before { background: var(--composer-ph); }
+@media (hover: hover) {
+  .chrome-composer-grip:hover::before { background: var(--composer-ph); }
+}
 .chrome-composer-grip:focus-visible { outline: none; }
 @media (prefers-reduced-motion: reduce) { .chrome-composer-grip::before { transition: none; } }
 
@@ -3391,7 +3567,9 @@ body:has(> .lightbox) .sbar:not([data-over="lightbox"]) { display: none; }
 }
 /* SubagentOrbs sets --ov-open: the full spread, or less where the row would
    otherwise end before the stack does. */
-.cp-orbs:hover { --ov: var(--ov-open, -4.5px); }
+@media (hover: hover) {
+  .cp-orbs:hover { --ov: var(--ov-open, -4.5px); }
+}
 .cp-orb {
   position: relative; flex: none; width: var(--d); height: var(--d);
   transition: width .28s cubic-bezier(.3, .7, .4, 1), opacity .2s ease, scale .28s cubic-bezier(.3, .7, .4, 1);
@@ -3407,7 +3585,9 @@ body:has(> .lightbox) .sbar:not([data-over="lightbox"]) { display: none; }
 .cp-orb:nth-child(3) { z-index: 4; }
 .cp-orb:nth-child(4) { z-index: 3; }
 .cp-orb:nth-child(5) { z-index: 2; }
-.cp-orb:hover { z-index: 9; }
+@media (hover: hover) {
+  .cp-orb:hover { z-index: 9; }
+}
 .cp-orb[data-enter], .cp-orb[data-leave] { width: max(0px, var(--ov)); opacity: 0; scale: .4; }
 .cp-ball {
   position: absolute; inset: 0; border-radius: 50%; display: grid; place-items: center; overflow: hidden;
@@ -3499,8 +3679,12 @@ textarea:focus, textarea:focus-visible,
   font-size: 13px; line-height: 18px; color: var(--composer-ink);
 }
 .dock-in .att:not(.img) .nm { max-width: 100px; }
-.dock-in .att:not(.img):hover .cp-ik > svg { visibility: hidden; }
-.dock-in .att:not(.img):hover .cp-ik .rm { display: grid; }
+@media (hover: hover) {
+  .dock-in .att:not(.img):hover .cp-ik > svg { visibility: hidden; }
+}
+@media (hover: hover) {
+  .dock-in .att:not(.img):hover .cp-ik .rm { display: grid; }
+}
 .att {
   display: inline-flex; align-items: center; gap: 7px; max-width: 260px;
   background: var(--surface); border: 1px solid var(--line-soft); border-radius: 8px;
@@ -3509,7 +3693,9 @@ textarea:focus, textarea:focus-visible,
 .att .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .att .sz { font-family: var(--mono); font-size: 10.5px; color: var(--faint); flex: none; }
 .att .rm { color: var(--faint); padding: 2px 4px; border-radius: 5px; line-height: 1; flex: none; }
-.att .rm:hover { color: var(--clay); background: var(--raised); }
+@media (hover: hover) {
+  .att .rm:hover { color: var(--clay); background: var(--raised); }
+}
 .att.up { opacity: .55; }
 /* a staged image is shown, not named: the thumbnail IS the chip, with the
    remove button floating over its corner. Every thumbnail is the same square
@@ -3518,13 +3704,18 @@ textarea:focus, textarea:focus-visible,
 .att.img { position: relative; padding: 0; border: 0; background: none; width: 64px; height: 64px; }
 .att.img img { display: block; width: 100%; height: 100%; object-fit: cover;
   border-radius: 8px; border: 1px solid var(--line-soft); cursor: zoom-in; }
-.att.img img:hover { border-color: var(--faint); }
+@media (hover: hover) {
+  .att.img img:hover { border-color: var(--faint); }
+}
 .att.img .rm {
   position: absolute; top: 3px; right: 3px; padding: 1px 4px; border-radius: 6px;
   background: color-mix(in oklab, var(--ink) 72%, transparent); color: var(--text);
   opacity: 0; transition: opacity .12s;
 }
-.att.img:hover .rm, .att.img .rm:focus-visible { opacity: 1; }
+.att.img .rm:focus-visible { opacity: 1; }
+@media (hover: hover) {
+  .att.img:hover .rm { opacity: 1; }
+}
 /* The action row hangs 5px outside its card. Every column that hosts it gives
    that overhang a gutter -- .col's 36px sides, .satx's 16px, and the task
    record's own 5px (features/tasks/styles.css) -- so a wider hang has to widen
@@ -3539,8 +3730,13 @@ textarea:focus, textarea:focus-visible,
   flex: none; color: var(--faint); padding: 5px; border-radius: 7px; line-height: 1;
   opacity: .7; transition: opacity .15s, color .15s;
 }
-.dock-in:focus-within .tool-btn, .tool-btn:hover { opacity: 1; }
-.tool-btn:hover { color: var(--text); background: var(--raised); }
+.dock-in:focus-within .tool-btn { opacity: 1; }
+@media (hover: hover) {
+  .tool-btn:hover { opacity: 1; }
+}
+@media (hover: hover) {
+  .tool-btn:hover { color: var(--text); background: var(--raised); }
+}
 /* Send, in the design's four states (Figma: Raven / SendButton): a grey disc
    while there is nothing to send, an ink one once there is, and the same ink
    disc holding a spinner while the turn is on its way and a stop square once
@@ -3605,8 +3801,13 @@ textarea:focus, textarea:focus-visible,
    hairline as a border, so a section's ground meets the edge without
    covering it. */
 .under .chrome-seg .chip { height: auto; border-radius: 0; padding: 0 10px; gap: 6px; color: var(--rail-ink); }
-.under .chrome-seg .chip:hover, .under .chrome-seg .chip[aria-expanded="true"] {
+.under .chrome-seg .chip[aria-expanded="true"] {
   border-radius: 0; background: color-mix(in oklab, var(--text) 5%, transparent);
+}
+@media (hover: hover) {
+  .under .chrome-seg .chip:hover {
+    border-radius: 0; background: color-mix(in oklab, var(--text) 5%, transparent);
+  }
 }
 .under .chrome-seg > .chrome-anch:first-child > .chip { border-radius: 999px 0 0 999px; }
 .under .chrome-seg > .chrome-anch:last-child > .chip,
@@ -3630,7 +3831,10 @@ textarea:focus, textarea:focus-visible,
 /* The "+" (src/chrome/PlusMenu.tsx): a 32px round target; open, its cross turns
    into a close mark. */
 .plus { flex: none; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; color: var(--muted); }
-.plus:hover, .plus[aria-expanded="true"] { color: var(--composer-ink); background: var(--composer-hover); }
+.plus[aria-expanded="true"] { color: var(--composer-ink); background: var(--composer-hover); }
+@media (hover: hover) {
+  .plus:hover { color: var(--composer-ink); background: var(--composer-hover); }
+}
 .plus svg { width: 18px; height: 18px; transition: transform .15s ease; }
 .plus[aria-expanded="true"] svg { transform: rotate(45deg); }
 @media (prefers-reduced-motion: reduce) { .plus svg { transition: none; } }
@@ -3642,15 +3846,26 @@ textarea:focus, textarea:focus-visible,
   font-family: var(--sans); font-size: var(--fs-ctl); height: 30px; padding: 0 12px; gap: 6px;
   border-radius: 12px; color: var(--rail-quiet);
 }
-.under .chip:hover, .under .chip[aria-expanded="true"] {
+.under .chip[aria-expanded="true"] {
   color: var(--rail-ink); background: var(--composer-hover); border-radius: 100px;
+}
+@media (hover: hover) {
+  .under .chip:hover {
+    color: var(--rail-ink); background: var(--composer-hover); border-radius: 100px;
+  }
 }
 /* The one chip with a warning to carry keeps its colour through the resting and
    hover inks above: the shape alone does not say "no brakes". */
-.under .chip.risk, .under .chip.risk:hover, .under .chip.risk[aria-expanded="true"] { color: var(--clay); }
+.under .chip.risk, .under .chip.risk[aria-expanded="true"] { color: var(--clay); }
+@media (hover: hover) {
+  .under .chip.risk:hover { color: var(--clay); }
+}
 .under .chip .pico { width: 12px; height: 12px; }
 .under .chip.model { color: var(--composer-ink); font-weight: 400; }
-.under .chip.model:hover, .under .chip.model[aria-expanded="true"] { color: var(--composer-ink); }
+.under .chip.model[aria-expanded="true"] { color: var(--composer-ink); }
+@media (hover: hover) {
+  .under .chip.model:hover { color: var(--composer-ink); }
+}
 .under .chip.model :is(.provider-icon, .chrome-model-logo-slot) { width: 16px; height: 16px; flex: none; }
 .under .chip.model .chrome-model-caret { display: grid; flex: none; color: var(--rail-quiet); }
 .tries { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
@@ -3659,9 +3874,13 @@ textarea:focus, textarea:focus-visible,
   font-size: 12.5px; color: var(--muted); background: var(--ink); box-shadow: var(--elev);
   transition: color .14s ease, border-color .14s ease, transform .14s ease, box-shadow .14s ease;
 }
-.try:hover { color: var(--text); border-color: var(--faint); transform: translateY(-1px); box-shadow: var(--elev-up); }
+@media (hover: hover) {
+  .try:hover { color: var(--text); border-color: var(--faint); transform: translateY(-1px); box-shadow: var(--elev-up); }
+}
 @media (prefers-reduced-motion: reduce) { .try, .try:hover { transform: none; transition: none; } }
-.try:hover { border-color: var(--faint); color: var(--text); }
+@media (hover: hover) {
+  .try:hover { border-color: var(--faint); color: var(--text); }
+}
 .meter { font-family: var(--mono); font-size: 11px; color: var(--faint);
   font-variant-numeric: tabular-nums; white-space: nowrap; margin-left: auto;
   min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -3726,14 +3945,18 @@ textarea:focus, textarea:focus-visible,
 .model-picker-right {overflow-y:auto; padding:8px 8px 12px}
 .model-picker-prov {display:flex; align-items:center; gap:8px; width:100%; text-align:left; font:inherit; font-size:13.5px;
   background:none; border:0; color:var(--text); padding:7px 10px; border-radius:8px; cursor:pointer}
-.model-picker-prov:hover {background:var(--surface)}
+@media (hover: hover) {
+  .model-picker-prov:hover {background:var(--surface)}
+}
 .model-picker-prov[aria-current="true"] {background:var(--raised); font-weight:600}
 .model-picker-prov .model-picker-name {min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
 .model-picker-prov .model-picker-count {margin-left:auto; color:var(--faint); font-size:12.5px; font-variant-numeric:tabular-nums}
 .model-picker-prov .model-picker-dot {width:5px; height:5px; border-radius:99px; background:var(--amber); flex:0 0 5px}
 .model-picker-model {display:flex; align-items:center; gap:10px; width:100%; text-align:left; font-family:var(--mono); font-size:13px;
   background:none; border:0; color:var(--text); padding:7px 10px; border-radius:8px; cursor:pointer}
-.model-picker-model:hover {background:var(--surface)}
+@media (hover: hover) {
+  .model-picker-model:hover {background:var(--surface)}
+}
 .model-picker-model .model-picker-tick {margin-left:auto; color:var(--warm); font-size:14px}
 .model-picker-model .model-picker-win {margin-left:auto; color:var(--faint); font-size:11.5px; font-family:var(--sans)}
 .model-picker-model .model-picker-tick + .model-picker-win {margin-left:8px}
@@ -3744,7 +3967,9 @@ textarea:focus, textarea:focus-visible,
 .model-picker-model[disabled] {opacity:.4; cursor:not-allowed}
 .model-picker-model.model-picker-add {color:var(--gold)}
 .model-picker-search .model-picker-back {font:inherit; font-size:12.5px; border:0; background:none; color:var(--muted); cursor:pointer; padding:2px 6px; border-radius:6px}
-.model-picker-search .model-picker-back:hover {color:var(--text); background:var(--raised)}
+@media (hover: hover) {
+  .model-picker-search .model-picker-back:hover {color:var(--text); background:var(--raised)}
+}
 .model-picker-search .model-picker-title {font-family:var(--disp); font-weight:600; font-size:13.5px}
 .model-picker-search .model-picker-title:empty {display:none}
 .model-picker-search .model-picker-title + svg {margin-left:6px}
@@ -3795,7 +4020,9 @@ textarea:focus, textarea:focus-visible,
 }
 /* The row that unfolds a group: an action in the list's own voice, muted. */
 .mpick .model-more .nm { color: var(--faint); font-family: var(--sans); font-size: 12px; }
-.mpick .row:hover { background: color-mix(in oklab, var(--text) 7%, transparent); }
+@media (hover: hover) {
+  .mpick .row:hover { background: color-mix(in oklab, var(--text) 7%, transparent); }
+}
 .mpick .row .nm { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; }
 .mpick .row .nm > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mpick .row .ct, .mpick .model-group-hd .ct { font-size: 11px; color: var(--faint); flex: none;
@@ -3824,7 +4051,9 @@ textarea:focus, textarea:focus-visible,
 .mpick .model-tier-help { display: inline-grid; place-items: center; width: 16px; height: 16px; margin-left: 1px;
   border-radius: 50%; color: var(--faint); cursor: help; }
 .mpick .model-tier-help svg { width: 13px; height: 13px; }
-.mpick .model-tier-help:hover { color: var(--text); }
+@media (hover: hover) {
+  .mpick .model-tier-help:hover { color: var(--text); }
+}
 /* The rungs wrap rather than overflow: the shipped catalogue is three, but a
    deployment may declare more, and a 340px row cannot promise to hold them
    in one line. */
@@ -3844,7 +4073,9 @@ textarea:focus, textarea:focus-visible,
 .mpick .foot { border-top: 1px solid var(--line-soft); padding: 7px 12px;
   display: flex; justify-content: space-between; align-items: center; }
 .mpick .foot button { font-size: 11.5px; color: var(--amber); }
-.mpick .foot button:hover { text-decoration: underline; }
+@media (hover: hover) {
+  .mpick .foot button:hover { text-decoration: underline; }
+}
 .mpick .foot .hint { font-family: var(--mono); font-size: 10.5px; color: var(--faint); }
 
 .pop {
@@ -3879,12 +4110,16 @@ textarea:focus, textarea:focus-visible,
 .srow .d { color: var(--faint); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pop .hd .lab { flex: 1; }
 .pop .hd button { font-size: 11.5px; color: var(--amber); }
-.pop .hd button:hover { text-decoration: underline; }
+@media (hover: hover) {
+  .pop .hd button:hover { text-decoration: underline; }
+}
 .prow {
   display: flex; align-items: center; gap: 9px; padding: 6px 8px; border-radius: 7px;
   font-size: 13px; width: 100%; text-align: left;
 }
-.prow:hover { background: color-mix(in oklab, var(--text) 7%, transparent); }
+@media (hover: hover) {
+  .prow:hover { background: color-mix(in oklab, var(--text) 7%, transparent); }
+}
 .prow .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .prow .st { font-family: var(--mono); font-size: 10.5px; color: var(--faint); }
 
@@ -3925,7 +4160,9 @@ textarea:focus, textarea:focus-visible,
 .chat[data-readonly] #wdTag { display: none; }
 .chat[data-readonly] #moreBtn { display: none; }
 .chat[data-readonly] .top h1 { cursor: default; }
-.chat[data-readonly] .top h1:hover { background: none; }
+@media (hover: hover) {
+  .chat[data-readonly] .top h1:hover { background: none; }
+}
 /* The trajectory view (features/trajectory/). The scroller is parked, not
    removed: out of the flow at the size it had, invisible and deaf to the
    pointer, so its scroll position survives and the transcript keeps streaming
@@ -4069,8 +4306,8 @@ html[data-traj] #trajHost > * { position: relative; z-index: 1 }
 /* The right inset matches the chat header's, so the panel toggle lands on the
    same pixel column whether it is the one in this row or the one in the chat
    header. */
-.ws-top { flex: none; display: flex; align-items: center; gap: 8px; min-height: 54px;
-  padding: 7px 20px 7px 9px; position: relative; z-index: 2; }
+.ws-top { flex: none; display: flex; align-items: center; gap: 8px; min-height: calc(54px + var(--safe-top));
+  padding: calc(7px + var(--safe-top)) calc(20px + var(--safe-right)) 7px calc(9px + var(--safe-left)); position: relative; z-index: 2; }
 /* Same fade as the chat header, in the panel's own ground colour. */
 .ws-top::after {
   content: ''; position: absolute; left: 0; right: 0; top: 100%; height: 24px;
@@ -4090,7 +4327,9 @@ html[data-traj] #trajHost > * { position: relative; z-index: 1 }
 .wseg button { display: flex; align-items: center; gap: 5px; border: 0; background: none;
   cursor: pointer; color: var(--muted); font: inherit; font-size: 12.5px;
   padding: 5px 7px; border-radius: 7px; }
-.wseg button:hover { background: var(--raised); color: var(--text); }
+@media (hover: hover) {
+  .wseg button:hover { background: var(--raised); color: var(--text); }
+}
 .wseg button[aria-selected="true"] { background: var(--raised); color: var(--text); }
 .wseg button svg { width: 15px; height: 15px; flex: none; }
 .wseg .lb { display: none; }
@@ -4112,15 +4351,22 @@ html[data-traj] #trajHost > * { position: relative; z-index: 1 }
 .chg { border-bottom: 1px solid var(--line-soft); }
 .chghd { display: flex; align-items: center; gap: 8px; padding: 7px 12px; cursor: pointer;
   min-width: 0; width: 100%; border: 0; background: none; font: inherit; text-align: left; }
-.chghd:hover { background: var(--raised); }
+@media (hover: hover) {
+  .chghd:hover { background: var(--raised); }
+}
 .chghd:focus-visible { outline: 1px solid var(--focus-warm); outline-offset: -1px; }
 /* Reserved, not injected on hover: appearing space would nudge the counts
    sideways every time the pointer crossed a row. */
 .chgm { flex: none; width: 20px; height: 20px; margin-left: -2px; border-radius: 5px;
   display: grid; place-items: center; font-size: 13px; line-height: 1;
   color: var(--faint); visibility: hidden; }
-.chg:hover .chgm, .chgm:focus-visible { visibility: visible; }
-.chgm:hover { background: var(--line); color: var(--text); }
+.chgm:focus-visible { visibility: visible; }
+@media (hover: hover) {
+  .chg:hover .chgm { visibility: visible; }
+}
+@media (hover: hover) {
+  .chgm:hover { background: var(--line); color: var(--text); }
+}
 .chgc { flex: none; width: 17px; height: 17px; border-radius: 4px; display: grid; place-items: center;
   font-family: var(--mono); font-size: 9.5px; line-height: 1; font-style: normal; }
 .chgc.edit { color: var(--amber); background: color-mix(in oklab, var(--amber) 15%, transparent); }
@@ -4170,7 +4416,9 @@ html[data-traj] #trajHost > * { position: relative; z-index: 1 }
 .diff .gap { color: var(--faint); cursor: pointer; padding: 1px 12px 1px 28px; font-size: 10.5px;
   border-top: 1px dashed var(--line-soft); border-bottom: 1px dashed var(--line-soft);
   border-left: 0; border-right: 0; background: none; font-family: var(--mono); width: 100%; text-align: left; }
-.diff .gap:hover { background: var(--raised); color: var(--muted); }
+@media (hover: hover) {
+  .diff .gap:hover { background: var(--raised); color: var(--muted); }
+}
 /* Separate hunks: without a rule, two edits to one file read as one
    continuous stretch of code that was never actually contiguous. */
 .diff .hsep { height: 0; margin: 5px 0; border-top: 1px dashed var(--line); }
@@ -4192,7 +4440,9 @@ html[data-traj] #trajHost > * { position: relative; z-index: 1 }
   padding: 6px 7px 6px 10px; border: 1px solid transparent; border-bottom: 0;
   border-radius: 8px 8px 0 0; font-size: 11.5px; color: var(--muted); cursor: default;
 }
-.btab:hover { background: var(--raised); color: var(--text); }
+@media (hover: hover) {
+  .btab:hover { background: var(--raised); color: var(--text); }
+}
 .btab[aria-current="true"] {
   background: var(--ink); border-color: var(--focus-warm); color: var(--text);
 }
@@ -4206,8 +4456,13 @@ html[data-traj] #trajHost > * { position: relative; z-index: 1 }
   flex: none; width: 15px; height: 15px; display: grid; place-items: center;
   border-radius: 4px; color: var(--faint); font-size: 12px; line-height: 1; visibility: hidden;
 }
-.btab:hover .bx, .btab[aria-current="true"] .bx { visibility: visible; }
-.btab .bx:hover { background: var(--line); color: var(--text); }
+.btab[aria-current="true"] .bx { visibility: visible; }
+@media (hover: hover) {
+  .btab:hover .bx { visibility: visible; }
+}
+@media (hover: hover) {
+  .btab .bx:hover { background: var(--line); color: var(--text); }
+}
 .btab .ld { width: 10px; height: 10px; flex: none; border-radius: 50%;
   border: 1.5px solid var(--line); border-top-color: var(--amber); animation: bspin .8s linear infinite; }
 @keyframes bspin { to { transform: rotate(360deg); } }
@@ -4216,7 +4471,9 @@ html[data-traj] #trajHost > * { position: relative; z-index: 1 }
   flex: none; width: 24px; height: 24px; display: grid; place-items: center; align-self: center;
   border-radius: 6px; color: var(--muted); font-size: 15px; line-height: 1;
 }
-.btab-new:hover { background: var(--raised); color: var(--text); }
+@media (hover: hover) {
+  .btab-new:hover { background: var(--raised); color: var(--text); }
+}
 
 .bbar { display: flex; align-items: center; gap: 6px; padding: 7px 8px;
   border-bottom: 1px solid var(--line-soft); background: var(--ink); position: relative; }
@@ -4284,13 +4541,17 @@ html[data-traj] #trajHost > * { position: relative; z-index: 1 }
 .urow { display: flex; align-items: center; gap: 9px; padding: 8px 12px; min-width: 0; width: 100%;
   border: 0; border-bottom: 1px solid var(--line-soft); background: none; font: inherit;
   text-align: left; cursor: pointer; }
-.urow:hover { background: var(--raised); }
+@media (hover: hover) {
+  .urow:hover { background: var(--raised); }
+}
 .urow > svg { width: 14px; height: 14px; flex: none; color: var(--faint); }
 .urow .u { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-size: 12.5px; color: var(--text); }
 .urow .u small { display: block; font-family: var(--mono); font-size: 10px; color: var(--faint); }
 .urow .ext { flex: none; opacity: 0; color: var(--muted); }
-.urow:hover .ext { opacity: 1; }
+@media (hover: hover) {
+  .urow:hover .ext { opacity: 1; }
+}
 
 /* ── launcher: what the panel shows before anything has happened.
       A pane that reads "nothing here" 90% of the time trains people to
@@ -4303,7 +4564,9 @@ html[data-traj] #trajHost > * { position: relative; z-index: 1 }
 .salist { padding: 8px 8px 12px; display: flex; flex-direction: column; gap: 2px; }
 .sarow { display: flex; align-items: center; gap: 9px; padding: 9px 10px;
   border-radius: 9px; cursor: pointer; }
-.sarow:hover { background: var(--surface); }
+@media (hover: hover) {
+  .sarow:hover { background: var(--surface); }
+}
 .sarow .bd { flex: 1; min-width: 0; }
 .sarow .nm { font-size: 13px; color: var(--text); overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap; }
@@ -4332,7 +4595,9 @@ html[data-traj] #trajHost > * { position: relative; z-index: 1 }
    different left edges depending on which finished. */
 .sarow > .dot { margin: 0 2px; }
 .sarow .chev { color: var(--faint); font-size: 15px; flex: none; }
-.sarow:hover .chev { color: var(--text); }
+@media (hover: hover) {
+  .sarow:hover .chev { color: var(--text); }
+}
 .sahd { display: flex; flex-direction: column; gap: 10px; align-items: flex-start;
   padding: 10px 12px 12px; border-bottom: 1px solid var(--line-soft); }
 .sahd .trow { display: flex; align-items: center; gap: 8px; min-width: 0; width: 100%; }
@@ -4393,7 +4658,9 @@ html[data-traj] #trajHost > * { position: relative; z-index: 1 }
 .lcard { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left;
   padding: 10px 12px; margin-bottom: 7px; border: 1px solid var(--line); border-radius: 9px;
   background: var(--ink); cursor: pointer; font: inherit; }
-.lcard:hover { background: var(--raised); border-color: var(--faint); }
+@media (hover: hover) {
+  .lcard:hover { background: var(--raised); border-color: var(--faint); }
+}
 .lcard svg { width: 16px; height: 16px; color: var(--muted); flex: none; }
 .lcard .t { flex: 1; min-width: 0; font-size: 12.5px; color: var(--text); }
 .lcard .t small { display: block; font-size: 10.5px; color: var(--faint); }
@@ -4410,7 +4677,9 @@ html[data-traj] #trajHost > * { position: relative; z-index: 1 }
 .fbar .nm b { font-weight: 500; color: var(--text); }
 .fbar .nm i { font-style: normal; color: var(--faint); }
 .fbar .fcopy { flex: none; width: 22px; height: 22px; color: var(--faint); display: grid; place-items: center; border-radius: 6px; }
-.fbar .fcopy:hover { color: var(--text); background: var(--raised); }
+@media (hover: hover) {
+  .fbar .fcopy:hover { color: var(--text); background: var(--raised); }
+}
 .fbar .fcopy svg { width: 12px; height: 12px; }
 .fbar .fsp { flex: 1; min-width: 8px; }
 .code { font-family: var(--mono); font-size: 11.5px; line-height: 1.7; padding: 8px 0 20px; }
@@ -4423,7 +4692,9 @@ html[data-traj] #trajHost > * { position: relative; z-index: 1 }
 .code .ln.r { background: color-mix(in oklab, var(--clay) 13%, transparent); }
 .code .ln.r > span { color: var(--clay); }
 .code .ln.click { cursor: pointer; }
-.code .ln.click:hover { background: var(--raised); }
+@media (hover: hover) {
+  .code .ln.click:hover { background: var(--raised); }
+}
 /* A .diff/.patch file, coloured by its first character -- the one format whose
    lines carry their own meaning. Same palette as the changes tab. */
 .code .ln.dadd { background: color-mix(in oklab, var(--moss) 12%, transparent); }
@@ -4445,7 +4716,9 @@ html[data-traj] #trajHost > * { position: relative; z-index: 1 }
 .jsonv summary::before { content: "\203A"; color: var(--faint); font-size: 12px;
   display: inline-block; transition: transform .12s; transform: translateY(-.5px); }
 .jsonv .jnode[open] > summary::before { transform: rotate(90deg) translateX(-.5px); }
-.jsonv summary:hover { background: var(--raised); }
+@media (hover: hover) {
+  .jsonv summary:hover { background: var(--raised); }
+}
 .jsonv .jkids { padding-left: 17px; border-left: 1px solid var(--line-soft); margin-left: 8px; }
 /* Shut, the count IS the content; open, it would repeat what is below it. */
 .jsonv .jn { color: var(--faint); font-size: 10.5px; padding: 0 3px; }
@@ -4569,7 +4842,9 @@ html[data-traj] #trajHost > * { position: relative; z-index: 1 }
   background: var(--surface); border-radius: 7px; padding: 9px 11px; max-height: 190px; overflow: auto; }
 details summary { cursor: pointer; font-family: var(--mono); font-size: 11px; color: var(--faint);
   letter-spacing: .1em; text-transform: uppercase; }
-details summary:hover { color: var(--text); }
+@media (hover: hover) {
+  details summary:hover { color: var(--text); }
+}
 details[open] summary { margin-bottom: 8px; }
 
 /* ═══ full-page modules (capabilities / settings) ═══════════════════ */
@@ -4606,11 +4881,13 @@ details[open] summary { margin-bottom: 8px; }
 /* The strip stays for breathing room, but its title is gone: the hero right
    below already says it bigger. It is shorter than the title row's 33px, so
    that row starts near the top of the page. */
-.page > header { height: 20px; }
+.page > header { height: calc(20px + var(--safe-top)); padding-top: var(--safe-top); }
 .page > header h2 { display: none; }
 .back { display: inline-flex; align-items: center; gap: 7px; color: var(--muted); font-size: 13px;
   padding: 5px 9px 5px 6px; border-radius: 7px; }
-.back:hover { color: var(--text); background: var(--surface); }
+@media (hover: hover) {
+  .back:hover { color: var(--text); background: var(--surface); }
+}
 /* scrollbar-gutter keeps the column width steady when content grows past the
    fold — without it every skeleton→data swap nudged the whole grid sideways
    by a scrollbar's width. */
@@ -4632,7 +4909,9 @@ details[open] summary { margin-bottom: 8px; }
 .tabs button {
   padding: 5px 13px; border-radius: 7px; font-size: 13.5px; color: var(--muted);
 }
-.tabs button:hover { background: var(--surface); color: var(--text); }
+@media (hover: hover) {
+  .tabs button:hover { background: var(--surface); color: var(--text); }
+}
 .tabs button[aria-selected="true"] { background: var(--raised); color: var(--text); font-weight: 600; }
 
 .trow {
@@ -4663,7 +4942,9 @@ details[open] summary { margin-bottom: 8px; }
   border: 1px solid var(--line); border-radius: 999px; padding: 5px 12px;
   font-size: 12.5px; color: var(--muted);
 }
-.pill:hover { border-color: var(--faint); color: var(--text); }
+@media (hover: hover) {
+  .pill:hover { border-color: var(--faint); color: var(--text); }
+}
 .pill[aria-pressed="true"] {
   background: var(--amber-dp); border-color: transparent; color: var(--text); font-weight: 600;
 }
@@ -4678,7 +4959,9 @@ details[open] summary { margin-bottom: 8px; }
   padding: 16px 16px 12px; display: flex; flex-direction: column; gap: 10px; min-width: 0;
   transition: transform .28s cubic-bezier(.22, .61, .36, 1), box-shadow .28s cubic-bezier(.22, .61, .36, 1);
 }
-.hubcard:hover { transform: translateY(-1px); box-shadow: var(--elev-up); }
+@media (hover: hover) {
+  .hubcard:hover { transform: translateY(-1px); box-shadow: var(--elev-up); }
+}
 .hubcard:focus-visible { outline: 2px solid var(--focus-warm); outline-offset: -1px; }
 @media (prefers-reduced-motion: reduce) {
   .hubcard { transition: none; }
@@ -4714,7 +4997,9 @@ details[open] summary { margin-bottom: 8px; }
 .hubpage button[disabled] { opacity: .4; pointer-events: none; }
 /* Loading placeholders: same card shell, shimmering blocks where text goes. */
 .hubcard.skel { pointer-events: none; }
-.hubcard.skel:hover { transform: none; box-shadow: var(--elev); }
+@media (hover: hover) {
+  .hubcard.skel:hover { transform: none; box-shadow: var(--elev); }
+}
 /* Rail placeholder rows: shown by live boot instead of the demo seed, so a
    refresh never flashes mock sessions before the real list lands. */
 /* Same height as a row carrying text -- one line box plus the row's own
@@ -4725,7 +5010,9 @@ details[open] summary { margin-bottom: 8px; }
   min-height: calc(1.65em + 10px);
   min-height: calc(1lh + 10px);
 }
-.sess.skel:hover { background: none; }
+@media (hover: hover) {
+  .sess.skel:hover { background: none; }
+}
 /* A translucent wash rather than named surfaces: this primitive is used on
    three different grounds now, and --surface/--raised only read against the
    white card it was written for. On the rail the bar's base WAS the rail's own
@@ -4776,7 +5063,9 @@ details[open] summary { margin-bottom: 8px; }
   font: inherit; font-size: 16px; font-weight: 600; color: var(--muted);
   transition: color .15s ease;
 }
-.hub-head-tab:hover { color: var(--text); }
+@media (hover: hover) {
+  .hub-head-tab:hover { color: var(--text); }
+}
 .hub-head-tab[aria-selected="true"] { color: var(--text); cursor: default; }
 .hub-head-tab[aria-selected="true"]::after {
   content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; border-radius: 2px; background: var(--focus-warm);
@@ -4866,7 +5155,9 @@ details[open] summary { margin-bottom: 8px; }
   padding: 5px 12px; border: 1px solid var(--line); border-radius: 8px;
   font-size: 12px; color: var(--muted); white-space: nowrap;
 }
-.pminstbtn:hover { color: var(--text); background: var(--raised); }
+@media (hover: hover) {
+  .pminstbtn:hover { color: var(--text); background: var(--raised); }
+}
 .pmbdg {
   min-width: 15px; height: 15px; border-radius: 8px; background: var(--clay); color: var(--ink-on-accent);
   font-size: 10px; font-weight: 600; display: inline-flex; align-items: center;
@@ -4949,7 +5240,9 @@ details[open] summary { margin-bottom: 8px; }
   cursor: pointer; transition: background .12s;
 }
 .chrow + .chrow { border-top: 1px solid var(--line); }
-.chrow:hover { background: var(--raised); }
+@media (hover: hover) {
+  .chrow:hover { background: var(--raised); }
+}
 .chrow:focus-visible { outline: 1px solid var(--focus-warm); outline-offset: -1px; }
 .chrow > .bd { flex: 1; min-width: 0; }
 .chrow .nm { display: flex; align-items: center; gap: 7px; min-width: 0; }
@@ -4987,14 +5280,18 @@ details[open] summary { margin-bottom: 8px; }
   font-family: var(--mono); font-size: 11px; letter-spacing: .12em; text-transform: uppercase;
   color: var(--faint); transition: color .12s;
 }
-.sugrp > .hd .gfold:hover { color: var(--text); }
+@media (hover: hover) {
+  .sugrp > .hd .gfold:hover { color: var(--text); }
+}
 .sulist { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--ink); }
 .surow {
   display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 0 12px;
   padding: 10px 14px; cursor: pointer; transition: background .12s; text-align: left;
 }
 .surow + .surow { border-top: 1px solid var(--line); }
-.surow:hover { background: var(--raised); }
+@media (hover: hover) {
+  .surow:hover { background: var(--raised); }
+}
 .surow:focus-visible { outline: 1px solid var(--focus-warm); outline-offset: -1px; }
 .surow[aria-current="true"] { background: var(--raised); box-shadow: inset 2px 0 0 var(--focus-warm); }
 /* A row that cannot run wears the mark on its edge, not as a red wash: the
@@ -5032,7 +5329,9 @@ details[open] summary { margin-bottom: 8px; }
 .surow.notile > .sufoot2 { grid-column: 1; }
 .surow > .sufoot2 .rl { display: inline-flex; align-items: center; gap: 6px; cursor: pointer;
   background: none; border: 0; padding: 0; font: inherit; color: var(--muted); max-width: 100%; }
-.surow > .sufoot2 .rl:hover { color: var(--text); }
+@media (hover: hover) {
+  .surow > .sufoot2 .rl:hover { color: var(--text); }
+}
 .surow > .sufoot2 .rl .st.ok { color: var(--moss); }
 .surow > .sufoot2 .rl .st.bad { color: var(--clay); }
 .surow > .sufoot2 .rl .nt { color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -5041,7 +5340,9 @@ details[open] summary { margin-bottom: 8px; }
 .tabbar { display: flex; gap: 2px; margin-top: 16px; border-bottom: 1px solid var(--line); }
 .tabbar button { appearance: none; background: none; border: 0; border-bottom: 2px solid transparent;
   margin-bottom: -1px; padding: 8px 11px; font: inherit; font-size: 13px; color: var(--muted); cursor: pointer; }
-.tabbar button:hover { color: var(--text); }
+@media (hover: hover) {
+  .tabbar button:hover { color: var(--text); }
+}
 .tabbar button[aria-selected="true"] { color: var(--text); border-bottom-color: var(--focus-warm); font-weight: 600; }
 .tabbar button .n { margin-left: 7px; font-family: var(--mono); font-size: 10.5px; color: var(--faint);
   font-variant-numeric: tabular-nums; }
@@ -5093,7 +5394,9 @@ details[open] summary { margin-bottom: 8px; }
   cursor: pointer; transition: transform .28s cubic-bezier(.22, .61, .36, 1), box-shadow .28s cubic-bezier(.22, .61, .36, 1);
   text-align: left; width: 100%; align-items: start;
 }
-.card:hover { transform: translateY(-1px); box-shadow: var(--elev-up); }
+@media (hover: hover) {
+  .card:hover { transform: translateY(-1px); box-shadow: var(--elev-up); }
+}
 @media (prefers-reduced-motion: reduce) { .card, .card:hover { transform: none; transition: none; } }
 .card.attn { border-left: 2px solid var(--gold); }
 .card.dead { border-left: 2px solid var(--clay); }
@@ -5140,16 +5443,24 @@ details[open] summary { margin-bottom: 8px; }
 /* The floor is the longest word in the language, and neither value fits the
    other: 68 holds the Chinese words, Disconnect needs 96. */
 :root[data-lang="en"] .mini { min-width: 96px; }
-.mini:hover:not(:disabled) { border-color: var(--muted); background: var(--surface); }
+@media (hover: hover) {
+  .mini:hover:not(:disabled) { border-color: var(--muted); background: var(--surface); }
+}
 .mini.go { background: var(--text); border-color: var(--text); color: var(--ink); }
-.mini.go:hover:not(:disabled) { background: var(--text); filter: brightness(1.18); }
+@media (hover: hover) {
+  .mini.go:hover:not(:disabled) { background: var(--text); filter: brightness(1.18); }
+}
 /* Primary market action: quiet gold outline that turns solid only under its
    own pointer -- the card and the button are separate hit zones. */
 .mini.gold { border-color: color-mix(in oklab, var(--gold) 42%, transparent); color: var(--gold); font-weight: 600; }
-.mini.gold:hover { background: var(--gold); border-color: var(--gold); color: var(--ink); }
+@media (hover: hover) {
+  .mini.gold:hover { background: var(--gold); border-color: var(--gold); color: var(--ink); }
+}
 .mini[disabled], .mini:disabled { opacity: .4; pointer-events: none; cursor: default; }
 .mini.ghost { background: none; border-color: var(--line); color: var(--muted); }
-.mini.ghost:hover { color: var(--text); border-color: var(--faint); }
+@media (hover: hover) {
+  .mini.ghost:hover { color: var(--text); border-color: var(--faint); }
+}
 /* The one thing left to do. Raised when a key saves onto an empty model list:
    the provider is connected, nothing looks wrong, and it still lends the picker
    nothing -- so the button that fixes that stops being ghost-quiet and says so.
@@ -5161,7 +5472,9 @@ details[open] summary { margin-bottom: 8px; }
   border-color: var(--amber); color: var(--amber); font-weight: 600;
   animation: nudge-pulse 1.1s ease-out 3;
 }
-.mini.nudge:hover { background: var(--amber); border-color: var(--amber); color: var(--ink); }
+@media (hover: hover) {
+  .mini.nudge:hover { background: var(--amber); border-color: var(--amber); color: var(--ink); }
+}
 @keyframes nudge-pulse {
   0%   { box-shadow: 0 0 0 0 color-mix(in oklab, var(--amber) 55%, transparent); }
   70%  { box-shadow: 0 0 0 6px color-mix(in oklab, var(--amber) 0%, transparent); }
@@ -5217,12 +5530,14 @@ details[open] summary { margin-bottom: 8px; }
 /* capability detail: a floating sheet centered over the page. The scrim owns
    the click-away; the panel settles in with a short lift, never a slide. */
 .detail {
-  position: fixed; inset: 0; z-index: var(--z-detail); display: flex;
+  position: absolute; inset: 0; z-index: var(--z-detail); display: flex;
   align-items: center; justify-content: center; padding: 4vh 18px;
   background: var(--scrim-detail);
-  opacity: 0; pointer-events: none; transition: opacity .22s ease;
+  visibility: hidden; opacity: 0; pointer-events: none;
+  transition: opacity .22s ease, visibility 0s linear .22s;
 }
-.detail[data-open="true"] { opacity: 1; pointer-events: auto; }
+.detail[data-open="true"] { visibility: visible; opacity: 1; pointer-events: auto;
+  transition: opacity .22s ease, visibility 0s; }
 .detail .dpanel {
   width: min(600px, 94vw); max-height: min(78vh, 740px); min-height: 0;
   display: flex; flex-direction: column; overflow: hidden; position: relative;
@@ -5281,7 +5596,9 @@ details[open] summary { margin-bottom: 8px; }
   display: grid; place-items: center; color: var(--muted);
   transition: background .13s ease, color .13s ease;
 }
-.dx:hover { background: var(--raised); color: var(--text); }
+@media (hover: hover) {
+  .dx:hover { background: var(--raised); color: var(--text); }
+}
 .kv { display: grid; grid-template-columns: 74px 1fr; gap: 6px 10px; font-size: 12.5px; }
 .kv dt { color: var(--faint); font-family: var(--mono); font-size: 11px; }
 .kv dd { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
@@ -5304,8 +5621,10 @@ details[open] summary { margin-bottom: 8px; }
 .mini.danger, .mini.ghost.danger {
   color: var(--clay); border-color: color-mix(in oklab, var(--clay) 35%, transparent);
 }
-.mini.danger:hover, .mini.ghost.danger:hover {
-  background: color-mix(in oklab, var(--clay) 8%, transparent); border-color: var(--clay); color: var(--clay);
+@media (hover: hover) {
+  .mini.danger:hover, .mini.ghost.danger:hover {
+    background: color-mix(in oklab, var(--clay) 8%, transparent); border-color: var(--clay); color: var(--clay);
+  }
 }
 
 /* settings — a dialog with its own two panes: the nav and the panel scroll
@@ -5378,7 +5697,9 @@ details[open] summary { margin-bottom: 8px; }
 }
 .smodal .mini:not(.go, .ghost, .danger):not(:disabled) { border-color: var(--set-control); }
 :root[data-lang="en"] .smodal .mini { min-width: 88px; }
-.smodal .mini:hover:not(:disabled) { border-color: var(--set-accent); background: var(--set-paper-2); }
+@media (hover: hover) {
+  .smodal .mini:hover:not(:disabled) { border-color: var(--set-accent); background: var(--set-paper-2); }
+}
 .smodal .mini.ghost { background: none; color: var(--set-muted); }
 .smodal .mini.danger { color: var(--clay); border-color: var(--clay); }
 /* The primary verb, filled: creating a schedule is the one the dialog has.
@@ -5387,8 +5708,10 @@ details[open] summary { margin-bottom: 8px; }
 .smodal .mini.go {
   background: var(--set-go); border-color: var(--set-go); color: var(--set-go-ink); font-weight: 500;
 }
-.smodal .mini.go:hover:not(:disabled) {
-  filter: brightness(1.18); border-color: var(--set-go); background: var(--set-go);
+@media (hover: hover) {
+  .smodal .mini.go:hover:not(:disabled) {
+    filter: brightness(1.18); border-color: var(--set-go); background: var(--set-go);
+  }
 }
 .snav .brandrow { display: flex; align-items: center; height: 58px; padding: 0 18px; }
 .snav .wm { font-size: 16px; font-weight: 600; color: var(--set-ink); }
@@ -5406,7 +5729,9 @@ details[open] summary { margin-bottom: 8px; }
   appearance: none; display: grid; place-items: center; width: 34px; height: 34px;
   padding: 0; background: transparent; border: 0; color: var(--set-ink-2); flex: none;
 }
-#setClose:hover { color: var(--set-accent); }
+@media (hover: hover) {
+  #setClose:hover { color: var(--set-accent); }
+}
 #setClose:focus-visible { outline: 2px solid var(--set-accent); outline-offset: -2px; }
 #setClose svg { width: 16px; height: 16px; }
 .spanels { overflow-y: auto; min-height: 0; padding: 18px max(20px, var(--set-scroll-gutter)) 26px 20px; }
@@ -5482,7 +5807,9 @@ details[open] summary { margin-bottom: 8px; }
   display: grid; place-items: center;
   border: 1px solid var(--line); background: var(--paper); color: var(--muted); cursor: pointer;
 }
-.two-pane-add:hover { background: var(--raised); color: var(--text); }
+@media (hover: hover) {
+  .two-pane-add:hover { background: var(--raised); color: var(--text); }
+}
 .two-pane-add svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
 .two-pane-list {
   /* The gutter the list pads by and the card below steps in by: one value, so
@@ -5522,7 +5849,9 @@ details[open] summary { margin-bottom: 8px; }
    ground a picked row paints, so a bar in it would be invisible at rest and
    visible only as the shimmer swept past. */
 .two-pane-wait { display: flex; flex-direction: column; gap: 1px; }
-.two-pane-wait .two-pane-row:hover { background: none; }
+@media (hover: hover) {
+  .two-pane-wait .two-pane-row:hover { background: none; }
+}
 .two-pane-wait .two-pane-hit { cursor: default; }
 .two-pane-wbar {
   display: block; border-radius: 5px;
@@ -5535,7 +5864,9 @@ details[open] summary { margin-bottom: 8px; }
 @keyframes two-pane-wshine { from { background-position: 100% 0; } to { background-position: -100% 0; } }
 @media (prefers-reduced-motion: reduce) { .two-pane-wbar { animation: none; } }
 .two-pane-row { display: flex; align-items: center; gap: 4px; min-width: 0; border-radius: 8px; }
-.two-pane-row:hover { background: var(--surface); }
+@media (hover: hover) {
+  .two-pane-row:hover { background: var(--surface); }
+}
 /* The selected row is marked by the list's card, which slides onto it -- so
    the row itself paints nothing: a card of its own under the sliding one
    would show as a second mark, and the selection would blink instead of
@@ -5544,7 +5875,9 @@ details[open] summary { margin-bottom: 8px; }
    and a row in a list is not a section). */
 .two-pane-row[aria-current="true"] { background: none; }
 /* The card is the mark; a tint under it would only muddy it. */
-.two-pane-row[aria-current="true"]:hover { background: none; }
+@media (hover: hover) {
+  .two-pane-row[aria-current="true"]:hover { background: none; }
+}
 .two-pane-hit {
   flex: 1; min-width: 0; display: flex; align-items: center; gap: 9px;
   font: inherit; text-align: left; padding: 8px 9px; border-radius: 8px; color: var(--text);
@@ -5662,7 +5995,9 @@ details[open] summary { margin-bottom: 8px; }
   display: grid; gap: 4px; align-content: start; color: var(--text);
   transition: border-color .12s, background .12s;
 }
-.spick .pk:hover { background: var(--surface); }
+@media (hover: hover) {
+  .spick .pk:hover { background: var(--surface); }
+}
 .spick .pk[aria-pressed="true"] { border-color: var(--focus-warm); background: var(--amber-dp); }
 .spick .pk .n { font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
 .spick .pk .n .tick { width: 13px; height: 13px; margin-left: auto; color: var(--warm); flex: none;
@@ -5676,7 +6011,9 @@ details[open] summary { margin-bottom: 8px; }
 .sgm { display: inline-flex; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; width: max-content; }
 .sgm .pk { padding: 7px 15px; font-size: 12.5px; color: var(--muted); transition: background .12s, color .12s; }
 .sgm .pk + .pk { border-left: 1px solid var(--line); }
-.sgm .pk:hover[aria-pressed="false"] { background: var(--surface); }
+@media (hover: hover) {
+  .sgm .pk:hover[aria-pressed="false"] { background: var(--surface); }
+}
 .sgm .pk[aria-pressed="true"] { background: var(--amber-dp); color: var(--text); font-weight: 600; }
 
 /* about: identity line, then everything else in one diagnostics card */
@@ -5871,7 +6208,9 @@ input[type="text"]:focus, input[type="password"]:focus, select:focus {
   background: var(--paper); color: var(--text);
   font: inherit; font-size: 13px; text-align: left; cursor: pointer;
 }
-.select:hover { background: var(--surface); }
+@media (hover: hover) {
+  .select:hover { background: var(--surface); }
+}
 .select:focus-visible { outline: 2px solid var(--focus-warm); outline-offset: -1px; border-color: transparent; }
 .select-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .select-ch { flex: none; color: var(--faint); font-size: 11px; }
@@ -5887,7 +6226,9 @@ input[type="text"]:focus, input[type="password"]:focus, select:focus {
   padding: 6px 9px; border: 0; border-radius: 7px; background: none;
   color: var(--text); font: inherit; font-size: 13px; text-align: left; cursor: pointer;
 }
-.select-opt:hover { background: var(--surface); }
+@media (hover: hover) {
+  .select-opt:hover { background: var(--surface); }
+}
 .select-opt:focus-visible { outline: 2px solid var(--focus-warm); outline-offset: -2px; }
 .select-opt[data-active="true"] {
   background: color-mix(in srgb, var(--focus-warm) 8%, var(--paper));
@@ -5917,7 +6258,9 @@ input[type="text"]:focus, input[type="password"]:focus, select:focus {
   display: inline-flex; align-items: center; gap: 5px; margin-top: 9px;
   font-size: 13px; color: var(--link); text-decoration: none; border-radius: 5px;
 }
-.exlink:hover { text-decoration: underline; }
+@media (hover: hover) {
+  .exlink:hover { text-decoration: underline; }
+}
 .exlink:focus-visible { outline: 2px solid var(--focus-warm); outline-offset: -1px; }
 .exlink svg {
   width: 13px; height: 13px; fill: none; stroke: currentColor;
@@ -5928,7 +6271,9 @@ input[type="text"]:focus, input[type="password"]:focus, select:focus {
   padding: 3px 0; margin: 0 0 10px; display: inline-flex; align-items: center; gap: 7px;
   cursor: pointer; border-radius: 6px;
 }
-.foldcap:hover { color: var(--text); }
+@media (hover: hover) {
+  .foldcap:hover { color: var(--text); }
+}
 .foldcap:focus-visible { outline: 2px solid var(--focus-warm); outline-offset: -1px; }
 .foldcap svg {
   width: 11px; height: 11px; fill: none; stroke: currentColor;
@@ -5948,7 +6293,9 @@ input[type="range"] { accent-color: var(--amber); width: 190px; }
   padding: 0 12px; font-size: 13px; color: var(--muted);
   border-radius: 5px; white-space: nowrap;
 }
-.seg button:hover { color: var(--text); }
+@media (hover: hover) {
+  .seg button:hover { color: var(--text); }
+}
 .seg button[aria-pressed="true"] {
   background: var(--paper); color: var(--text); font-weight: 500;
   box-shadow: 0 1px 2px rgba(0, 0, 0, .06), 0 0 0 1px rgba(0, 0, 0, .03);
@@ -5963,7 +6310,9 @@ input[type="range"] { accent-color: var(--amber); width: 190px; }
   box-shadow: var(--elev); padding: 15px 16px 12px;
   transition: border-color .15s ease, box-shadow .15s ease;
 }
-.cronjob:hover { border-color: var(--faint); box-shadow: var(--elev-up); }
+@media (hover: hover) {
+  .cronjob:hover { border-color: var(--faint); box-shadow: var(--elev-up); }
+}
 .cronjob.bad { border-left: 2px solid var(--clay); }
 .cronjob .nm { display: flex; align-items: center; gap: 9px; min-width: 0;
   font-family: var(--mono); font-size: 13.5px; font-weight: 600; }
@@ -5991,7 +6340,9 @@ input[type="range"] { accent-color: var(--amber); width: 190px; }
   font-size: 11.5px; color: var(--muted); transition: background .15s ease;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.memsrcbtn:hover:not(:disabled) { background: var(--raised); }
+@media (hover: hover) {
+  .memsrcbtn:hover:not(:disabled) { background: var(--raised); }
+}
 .memsrcbtn[aria-pressed="true"] { background: var(--paper); box-shadow: inset 0 0 0 1px var(--line-soft); color: var(--text); }
 .memsrcbtn:disabled { opacity: .45; cursor: default; }
 /* "Change key" under the title row: a link, not a second control. */
@@ -6000,7 +6351,9 @@ input[type="range"] { accent-color: var(--amber); width: 190px; }
   border: 0; background: none; font: inherit; font-size: 11.5px;
   color: var(--faint); text-decoration: underline; text-underline-offset: 2px; cursor: pointer;
 }
-.memchange:hover { color: var(--muted); }
+@media (hover: hover) {
+  .memchange:hover { color: var(--muted); }
+}
 .memerr { color: var(--clay); }
 /* The cloud backend with no key: one panel, one field, one link. The column it
    replaces was the store's error frame, which blamed the service for a step
@@ -6128,7 +6481,9 @@ input[type="range"] { accent-color: var(--amber); width: 190px; }
   display: grid; place-items: center; width: 22px; height: 22px; padding: 0;
   border: 0; border-radius: 6px; background: none; color: var(--faint); cursor: pointer;
 }
-.keyfield .peek:hover { background: var(--raised); color: var(--text); }
+@media (hover: hover) {
+  .keyfield .peek:hover { background: var(--raised); color: var(--text); }
+}
 .keyfield .peek svg { width: 15px; height: 15px; fill: none; stroke: currentColor;
   stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
 /* Lit while the key is readable, so the state is legible without hovering for
@@ -6148,8 +6503,13 @@ input[type="range"] { accent-color: var(--amber); width: 190px; }
   border: 0; border-radius: 6px; background: none; color: var(--faint); cursor: pointer;
   opacity: 0; transition: opacity .12s, background .12s, color .12s;
 }
-.hostfield:hover .hcopy, .hostfield:focus-within .hcopy { opacity: 1; }
-.hostfield .hcopy:hover { background: var(--raised); color: var(--text); }
+.hostfield:focus-within .hcopy { opacity: 1; }
+@media (hover: hover) {
+  .hostfield:hover .hcopy { opacity: 1; }
+}
+@media (hover: hover) {
+  .hostfield .hcopy:hover { background: var(--raised); color: var(--text); }
+}
 .hostfield .hcopy svg { width: 15px; height: 15px; fill: none; stroke: currentColor;
   stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 
@@ -6185,7 +6545,9 @@ input[type="range"] { accent-color: var(--amber); width: 190px; }
 .mrfilter { flex: none; display: inline-grid; place-items: center; width: 28px; height: 28px;
   padding: 0; border: 1px solid var(--line-soft); border-radius: 8px; background: none;
   color: var(--muted); cursor: pointer; }
-.mrfilter:hover { color: var(--text); background: color-mix(in oklab, var(--text) 6%, transparent); }
+@media (hover: hover) {
+  .mrfilter:hover { color: var(--text); background: color-mix(in oklab, var(--text) 6%, transparent); }
+}
 .mrfilter svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.7;
   stroke-linecap: round; stroke-linejoin: round; }
 /* A narrowed rail says so on the control that narrowed it -- otherwise the
@@ -6198,7 +6560,9 @@ input[type="range"] { accent-color: var(--amber); width: 190px; }
   padding: 8px 9px; border: 0; border-radius: 8px; background: none; cursor: pointer;
   font: inherit; font-size: 13px; color: var(--text);
 }
-.mrow:hover { background: color-mix(in oklab, var(--text) 6%, transparent); }
+@media (hover: hover) {
+  .mrow:hover { background: color-mix(in oklab, var(--text) 6%, transparent); }
+}
 .mrow[aria-current="true"] { background: var(--surface); font-weight: 600; }
 .mrow .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mrow .provider-icon { width: 20px; height: 20px; }
@@ -6214,7 +6578,9 @@ input[type="range"] { accent-color: var(--amber); width: 190px; }
 .mrow.gh .cv { flex: none; width: 8px; color: var(--faint); font-size: 11px; line-height: 1;
   text-align: center; transition: transform .15s ease; }
 .mrow.gh[aria-expanded="false"] .cv { transform: rotate(-90deg); }
-.mrow.gh:hover .cv { color: var(--text); }
+@media (hover: hover) {
+  .mrow.gh:hover .cv { color: var(--text); }
+}
 .mrow.gh .gc { flex: none; font-family: var(--mono); font-size: 10px; color: var(--faint); }
 .mgsub { display: grid; gap: 2px; margin-left: 13px; padding-left: 9px;
   border-left: 1px solid var(--line-soft); }
@@ -6232,12 +6598,16 @@ input[type="range"] { accent-color: var(--amber); width: 190px; }
 .mhead { display: flex; align-items: center; gap: 10px; }
 .mhead .t { font-size: 13px; font-weight: 600; }
 .mdocs { font-size: 11.5px; color: var(--amber); text-decoration: none; }
-.mdocs:hover { text-decoration: underline; text-underline-offset: 3px; }
+@media (hover: hover) {
+  .mdocs:hover { text-decoration: underline; text-underline-offset: 3px; }
+}
 /* The icon form: same link, drawn instead of written. Faint until pointed at,
    like the capability icons -- it annotates the heading rather than competing
    with it. */
 .mdocs.icon { display: inline-flex; color: var(--faint); }
-.mdocs.icon:hover { color: var(--amber); text-decoration: none; }
+@media (hover: hover) {
+  .mdocs.icon:hover { color: var(--amber); text-decoration: none; }
+}
 .mdocs.icon svg { width: 15px; height: 15px; fill: none; stroke: currentColor;
   stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
 .mbtns { margin-left: auto; display: flex; gap: 6px; }
@@ -6248,13 +6618,17 @@ input[type="range"] { accent-color: var(--amber); width: 190px; }
    A row rather than a chip because a chip has nowhere to put an icon row. */
 .mlist { display: grid; gap: 2px; }
 .mitem { display: flex; align-items: center; gap: 9px; padding: 7px 8px; border-radius: 8px; }
-.mitem:hover { background: color-mix(in oklab, var(--text) 5%, transparent); }
+@media (hover: hover) {
+  .mitem:hover { background: color-mix(in oklab, var(--text) 5%, transparent); }
+}
 .mitem .provider-icon { width: 18px; height: 18px; }
 .mitem .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-size: 12.5px; }
 .mitem .rm { flex: none; width: 20px; height: 20px; border: 0; border-radius: 6px; background: none;
   color: var(--faint); font-size: 15px; line-height: 1; cursor: pointer; }
-.mitem .rm:hover { background: var(--raised); color: var(--clay); }
+@media (hover: hover) {
+  .mitem .rm:hover { background: var(--raised); color: var(--clay); }
+}
 
 /* ── add-model drawer ───────────────────────────────────────────────────
    Over the settings dialog, from the right: adding a model is a detour from
@@ -6278,7 +6652,9 @@ input[type="range"] { accent-color: var(--amber); width: 190px; }
   white-space: nowrap; font-size: 11.5px; color: var(--faint); }
 .mdrawer header .icb { flex: none; border: 0; background: none; color: var(--faint); cursor: pointer;
   font-size: 13px; line-height: 1; padding: 4px 6px; border-radius: 6px; }
-.mdrawer header .icb:hover { background: var(--raised); color: var(--text); }
+@media (hover: hover) {
+  .mdrawer header .icb:hover { background: var(--raised); color: var(--text); }
+}
 .mdrawer .body { flex: 1; min-height: 0; overflow-y: auto; padding: 16px 18px 20px;
   display: grid; gap: 16px; align-content: start; }
 .mdrawer .fld { display: grid; gap: 6px; }
@@ -6293,7 +6669,9 @@ input[type="range"] { accent-color: var(--amber); width: 190px; }
   font: inherit; font-size: 12px; color: var(--muted); cursor: pointer;
 }
 .mtog .model-tag { width: 14px; height: 14px; color: inherit; }
-button.mtog:hover:not([disabled]) { border-color: var(--faint); color: var(--text); }
+@media (hover: hover) {
+  button.mtog:hover:not([disabled]) { border-color: var(--faint); color: var(--text); }
+}
 /* Closed rather than merely empty: an embedding model that also called tools
    would be a state the form let a person build and the icon row then drew. */
 button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
@@ -6317,7 +6695,9 @@ button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
 .mplat { display: grid; gap: 2px; }
 .mplatrow { display: flex; align-items: center; gap: 9px; padding: 6px 4px;
   border-radius: 8px; cursor: pointer; font-size: 13px; }
-.mplatrow:hover { background: color-mix(in oklab, var(--text) 6%, transparent); }
+@media (hover: hover) {
+  .mplatrow:hover { background: color-mix(in oklab, var(--text) 6%, transparent); }
+}
 .mplatrow input { flex: none; margin: 0; accent-color: var(--moss); cursor: pointer; }
 .mplatrow .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mplatrow .mdocs { margin-left: auto; flex: none; }
@@ -6327,7 +6707,9 @@ button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
   border: 1px solid transparent; background: none; font: inherit; font-size: 11.5px;
   color: var(--muted); cursor: pointer;
 }
-.mkind:hover { background: color-mix(in oklab, var(--text) 6%, transparent); }
+@media (hover: hover) {
+  .mkind:hover { background: color-mix(in oklab, var(--text) 6%, transparent); }
+}
 .mkind[aria-pressed="true"] { border-color: var(--focus-warm); background: var(--surface); color: var(--text); }
 .mkind .model-tag { width: 13px; height: 13px; color: inherit; }
 .mkind i { font-style: normal; font-family: var(--mono); font-size: 10px; color: var(--faint); }
@@ -6338,10 +6720,14 @@ button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
 .mgroup { display: flex; align-items: center; gap: 4px; padding: 10px 8px 4px; }
 .mgroup .gt { flex: 1; min-width: 0; display: flex; align-items: center; gap: 7px; padding: 2px 4px;
   border: 0; border-radius: 6px; background: none; font: inherit; text-align: left; cursor: pointer; }
-.mgroup .gt:hover { background: color-mix(in oklab, var(--text) 6%, transparent); }
+@media (hover: hover) {
+  .mgroup .gt:hover { background: color-mix(in oklab, var(--text) 6%, transparent); }
+}
 .mgroup .cv { flex: none; color: var(--faint); font-size: 11px; line-height: 1;
   transition: transform .15s ease; }
-.mgroup .gt:hover .cv { color: var(--text); }
+@media (hover: hover) {
+  .mgroup .gt:hover .cv { color: var(--text); }
+}
 .mgroup .gt[aria-expanded="false"] .cv { transform: rotate(-90deg); }
 .mgroup .gn { font-size: 11px; font-weight: 600; letter-spacing: .04em; color: var(--muted); }
 .mgroup .gc { font-family: var(--mono); font-size: 10px; color: var(--faint); }
@@ -6349,7 +6735,9 @@ button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
    all of a gateway's BAAI embedders, none of its voice models. */
 .mgroup .ga { flex: none; width: 22px; height: 22px; border: 0; border-radius: 6px; background: none;
   color: var(--faint); font-size: 14px; line-height: 1; cursor: pointer; }
-.mgroup .ga:hover:not([disabled]) { background: var(--raised); color: var(--text); }
+@media (hover: hover) {
+  .mgroup .ga:hover:not([disabled]) { background: var(--raised); color: var(--text); }
+}
 .mgroup .ga[disabled] { opacity: .3; cursor: not-allowed; }
 .mgroup + .mitem { border-top: 1px solid var(--line-soft); padding-top: 8px; }
 @media (prefers-reduced-motion: reduce) { .mgroup .cv { transition: none; } }
@@ -6394,7 +6782,9 @@ button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
 /* A card being configured takes the whole row: a credential form crammed into
    one grid cell wraps its own labels into confetti. */
 .grid > .card.editing { grid-column: 1 / -1; cursor: default; }
-.card.editing:hover { transform: none; }
+@media (hover: hover) {
+  .card.editing:hover { transform: none; }
+}
 .card.editing .pform { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
 /* Un-inherit the card's own top-right control slot: this ctl is the form's
    submit row, and it belongs after the last field. */
@@ -6424,13 +6814,17 @@ button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
   border-radius: 999px; padding: 2px 5px 2px 9px;
 }
 .chipm button { color: var(--faint); font-size: 10px; line-height: 1; padding: 2px 3px; border-radius: 4px; }
-.chipm button:hover { color: var(--clay); background: var(--raised); }
+@media (hover: hover) {
+  .chipm button:hover { color: var(--clay); background: var(--raised); }
+}
 .foldrow {
   display: block; width: 100%; text-align: left; font-size: 12.5px; color: var(--muted);
   padding: 9px 15px; border: 1px solid var(--line-soft); border-top: 0;
   border-radius: 0 0 10px 10px; background: var(--ink);
 }
-.foldrow:hover { background: var(--surface); color: var(--text); }
+@media (hover: hover) {
+  .foldrow:hover { background: var(--surface); color: var(--text); }
+}
 .fset:has(+ .foldrow) { border-radius: 10px 10px 0 0; }
 .pickm { gap: 8px; padding: 6px 11px; }
 .pickm .car { color: var(--faint); font-size: 10px; }
@@ -6494,16 +6888,23 @@ button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
 .csheet .ic svg { width: 13px; height: 13px;
   stroke-linecap: round; stroke-linejoin: round; transition: transform .15s; }
 .csheet[data-fold="true"] .ic .cv { transform: rotate(180deg); }
-.csheet .ic:hover { color: var(--text); background: var(--raised); }
+@media (hover: hover) {
+  .csheet .ic:hover { color: var(--text); background: var(--raised); }
+}
 .csheet .body { display: grid; gap: 4px; margin-top: 8px; }
 .csheet .opt { display: flex; gap: 10px; align-items: center; width: 100%; text-align: left;
   padding: 8px 10px; border: 0; border-radius: 8px; background: var(--surface);
   cursor: pointer; font: inherit; font-size: 13px; color: var(--text); }
-.csheet .opt:hover, .csheet .opt:focus-visible { background: var(--raised); outline: 0; }
+.csheet .opt:focus-visible { background: var(--raised); outline: 0; }
+@media (hover: hover) {
+  .csheet .opt:hover { background: var(--raised); outline: 0; }
+}
 .csheet .n { font-family: var(--mono); font-size: 10.5px; color: var(--faint); flex: none;
   width: 17px; height: 17px; border-radius: 5px; background: var(--raised);
   display: grid; place-items: center; }
-.csheet .opt:hover .n { background: var(--ink); }
+@media (hover: hover) {
+  .csheet .opt:hover .n { background: var(--ink); }
+}
 .csheet .other { padding: 8px 10px; border-radius: 8px; background: var(--surface);
   display: flex; align-items: center; gap: 10px; }
 .csheet .other input { flex: 1; min-width: 0; border: 0; background: none;
@@ -6556,16 +6957,23 @@ button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
   width: auto; flex: none; gap: 6px; height: 30px; padding: 0 12px;
   border: 1px solid var(--line); border-radius: 8px; background: var(--ink); font-size: 13px;
 }
-.csheet.perm .cp-acts .opt:hover {
-  border-color: var(--muted); background: var(--surface);
+@media (hover: hover) {
+  .csheet.perm .cp-acts .opt:hover {
+    border-color: var(--muted); background: var(--surface);
+  }
 }
 .csheet.perm .cp-acts .opt:focus-visible {
   border-color: var(--focus-warm); background: var(--surface);
 }
 .csheet.perm .cp-acts .opt:first-child { margin-right: auto; }
 .csheet.perm .cp-acts .opt:last-child { background: var(--black); border-color: var(--black); color: var(--ink); }
-.csheet.perm .cp-acts .opt:last-child:hover, .csheet.perm .cp-acts .opt:last-child:focus-visible {
+.csheet.perm .cp-acts .opt:last-child:focus-visible {
   background: var(--black); filter: brightness(1.18);
+}
+@media (hover: hover) {
+  .csheet.perm .cp-acts .opt:last-child:hover {
+    background: var(--black); filter: brightness(1.18);
+  }
 }
 
 /* The export wizard's dialog (src/App.tsx's ExportVeil): about the settings
@@ -6583,7 +6991,7 @@ button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
 
 /* The page behind is dimmed and blurred the way the settings dialog's is
    (.setveil), not blacked out. */
-.veil { position: fixed; inset: 0; background: var(--scrim-soft); backdrop-filter: blur(3px);
+.veil { position: absolute; inset: 0; background: var(--scrim-soft); backdrop-filter: blur(3px);
   display: grid; place-items: center; z-index: var(--z-veil);
   /* Kept in the layout and hidden with visibility, so a close leaves rather
      than cuts and the blur behind it fades with it. `display` would drop the
@@ -6611,7 +7019,9 @@ button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
 .veil .sheet .body { padding: 8px 20px 0; line-height: 1.6; }
 .veil .sheet footer { padding: 20px 20px 18px; gap: 8px; }
 .veil .btn { padding: 6px 14px; border-radius: 8px; color: var(--text); background: var(--surface); }
-.veil .btn:not(.key, .bad):hover { background: var(--raised); }
+@media (hover: hover) {
+  .veil .btn:not(.key, .bad):hover { background: var(--raised); }
+}
 
 /* ---- the search dialog ------------------------------------------------
    The page's second use of the veil: a card at the top of the window rather
@@ -6633,15 +7043,19 @@ button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
   background: none; font-size: 14px; color: var(--text); }
 .chrome-find-field input::placeholder { color: var(--faint); }
 .chrome-find-clr { color: var(--faint); padding: 2px 4px; border-radius: 4px; }
-.chrome-find-clr:hover { color: var(--text); }
+@media (hover: hover) {
+  .chrome-find-clr:hover { color: var(--text); }
+}
 .chrome-find-count { padding: 8px 16px; font-size: 11px; color: var(--faint);
   background: var(--surface); border-bottom: 1px solid var(--line-soft); }
 .chrome-find-list { max-height: min(26rem, 60vh); overflow: auto; }
 .chrome-find-hit { display: block; width: 100%; padding: 12px 16px; text-align: left;
   border-bottom: 1px solid var(--line-soft); }
 .chrome-find-hit:last-child { border-bottom: 0; }
-.chrome-find-hit:hover,
 .chrome-find-hit[aria-selected="true"] { background: color-mix(in srgb, var(--warm) 12%, transparent); }
+@media (hover: hover) {
+  .chrome-find-hit:hover { background: color-mix(in srgb, var(--warm) 12%, transparent); }
+}
 .chrome-find-title { display: block; font-size: 13.5px; color: var(--text); }
 .chrome-find-excerpt { display: block; margin-top: 2px; font-size: 12px; color: var(--muted);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -6718,7 +7132,9 @@ button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
   font-family: var(--mono); font-size: var(--xs, 10.5px); letter-spacing: .1em;
   text-transform: uppercase; color: var(--faint);
 }
-.sucap:hover { color: var(--muted); }
+@media (hover: hover) {
+  .sucap:hover { color: var(--muted); }
+}
 .sucap svg {
   width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 2.2;
   stroke-linecap: round; stroke-linejoin: round; transition: transform .16s ease;
@@ -6753,14 +7169,16 @@ button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
 .qrsay { font-size: 12.5px; color: var(--muted); text-align: center; max-width: 30ch; }
 .qrsay.ok { color: var(--moss); }
 .btn { border: 1px solid var(--line); border-radius: 7px; padding: 7px 15px; font-size: 13px; }
-.btn:hover { border-color: var(--faint); }
+@media (hover: hover) {
+  .btn:hover { border-color: var(--faint); }
+}
 .btn.key { background: var(--text); border-color: var(--text); font-weight: 600; color: var(--ink); }
 /* Waiting on an answer: the send button's grey (.go:disabled) under an ink the
    label survives in -- the send tokens dress an icon, this one dresses a word. */
 .btn.key:disabled { background: var(--send-off); border-color: var(--send-off); color: var(--muted); cursor: default; }
 .btn.bad { background: var(--clay); border-color: var(--clay); color: var(--ink-on-accent); font-weight: 600; }
 
-.toasts { position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%);
+.toasts { position: fixed; bottom: calc(22px + var(--tabbar-total) + var(--safe-bottom)); left: 50%; transform: translateX(-50%);
   z-index: var(--z-toast); display: grid; gap: 8px; justify-items: center; pointer-events: none; }
 .toast {
   pointer-events: auto; display: flex; align-items: center; gap: 12px;
@@ -6771,9 +7189,11 @@ button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
 @keyframes toast-in { from { opacity: 0; transform: translateY(12px) scale(.96); } }
 .toast .t { color: var(--text); }
 .toast button { color: var(--amber); font-size: 12.5px; white-space: nowrap; }
-.toast button:hover { text-decoration: underline; }
+@media (hover: hover) {
+  .toast button:hover { text-decoration: underline; }
+}
 
-.pal { position: fixed; inset: 0; z-index: var(--z-palette); background: var(--scrim-mid); display: none; }
+.pal { position: absolute; inset: 0; z-index: var(--z-palette); background: var(--scrim-mid); display: none; }
 .pal[data-open="true"] { display: block; }
 .palbox {
   width: min(560px, 92vw); margin: 12vh auto 0; background: var(--surface);
@@ -6818,7 +7238,9 @@ button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
 @media (prefers-reduced-motion: reduce) { .menu { transition: none; } }
 .menu button { display: flex; width: 100%; text-align: left; padding: 6.5px 11px;
   border-radius: 8px; font-size: 13px; color: var(--text); gap: 8px; }
-.menu button:hover { background: color-mix(in oklab, var(--text) 7%, transparent); }
+@media (hover: hover) {
+  .menu button:hover { background: color-mix(in oklab, var(--text) 7%, transparent); }
+}
 .menu button.bad { color: var(--clay); }
 /* A menu of choices rather than actions: the one in force is ticked, in the
    gutter the other rows leave empty, so the rows still line up. */
@@ -6942,7 +7364,7 @@ body:has(#onb:not([hidden])) .mpick { z-index: calc(var(--z-onboarding) + 1); }
    edge. Measured on the running page at 1920x989, the two sat 14px apart -- the
    desk 14px lower -- because one side read 8 and the card sat at 22. */
 .desk-ready .ws { position: relative; z-index: 5; width: auto; min-width: 0; overflow: visible;
-  margin: 8px 8px var(--dock-gutter) 0; pointer-events: none; background: transparent; border: 0;
+  margin: 8px 8px 8px 0; margin-bottom: var(--dock-foot); pointer-events: none; background: transparent; border: 0;
   border-radius: 0; box-shadow: none; }
 .desk-ready .ws:has(.desk-grid[data-solo="true"]) { position: fixed; inset: 0; width: auto; margin: 0;
   z-index: var(--z-desk-full); }
@@ -6954,7 +7376,7 @@ body:has(#onb:not([hidden])) .mpick { z-index: calc(var(--z-onboarding) + 1); }
    column is sized from a button at its foot rather than from anywhere along
    its left edge. */
 .desk-ready .chat #wsGrip {
-  top: auto; bottom: var(--dock-gutter); right: -18px;
+  top: auto; bottom: var(--dock-foot); right: -18px;
   width: 18px; height: 18px; cursor: ew-resize; touch-action: none;
 }
 .desk-ready .chat #wsGrip::after {
@@ -7055,6 +7477,7 @@ body:has(#onb:not([hidden])) .mpick { z-index: calc(var(--z-onboarding) + 1); }
 #deskHost { --desk-anchor-width: 0px; --desk-launcher-size: 34px; --desk-launcher-edge: 16px;
   --desk-palette-gap: 12px; --desk-launcher-center: 26px;
   position: fixed; inset: 0; z-index: var(--z-desk); pointer-events: none; }
+#deskHost:empty { visibility: hidden; }
 /* The desk hangs off the workspace's left edge while the workspace is a column
    beside the chat -- but a fullscreen pane IS the window, and then there is no
    column to hang off. Written as an exclusion rather than as a second rule
@@ -7085,7 +7508,9 @@ body:has(.app[data-page="on"]) #deskHost { display: none; }
   transition: background .16s ease, color .16s ease; }
 .desk-follow-toggle:has(.desk-live, .desk-ask) { padding-right: 10px; }
 .desk-follow-toggle[aria-expanded="true"] { color: var(--text); background: var(--raised); }
-.desk-follow-toggle:hover { color: var(--text); background: var(--raised); }
+@media (hover: hover) {
+  .desk-follow-toggle:hover { color: var(--text); background: var(--raised); }
+}
 .desk-follow-toggle svg { stroke-linecap: round; stroke-linejoin: round; }
 .desk-live { display: inline-flex; align-items: center; gap: 6px; color: var(--text); }
 .desk-pulse { position: relative; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--sky); }
@@ -7192,7 +7617,9 @@ body:has(.chat[data-readonly]) .desk-palette[data-anchored="true"]::before { rig
   justify-content: center; gap: 6px; border: 0; border-radius: 15px; padding: 0 10px 0 9px; background: transparent;
   color: var(--muted); font: 500 12px var(--sans); white-space: nowrap; cursor: pointer;
   transition: background .14s ease, color .14s ease; }
-.desk-tabs button:hover { color: var(--text); background: var(--hover); }
+@media (hover: hover) {
+  .desk-tabs button:hover { color: var(--text); background: var(--hover); }
+}
 .desk-tabs button[aria-selected="true"] { background: var(--text); color: var(--ink); }
 .desk-tabs button svg { width: 15px; height: 15px; flex: none; stroke-linecap: round; stroke-linejoin: round; }
 .desk-tabs button .lb { font-weight: 600; }
@@ -7227,7 +7654,9 @@ body:has(.chat[data-readonly]) .desk-palette[data-anchored="true"]::before { rig
 .desk-palette[data-tab="tasks"] .desk-body { background: var(--desk-board); }
 .desk-palette .tkboard { background: none; }
 .desk-palette[data-tab="tasks"] .desk-drag { border-bottom-color: var(--line); }
-.desk-palette[data-tab="tasks"] .salist.tasks .sarow:hover { background: var(--raised); }
+@media (hover: hover) {
+  .desk-palette[data-tab="tasks"] .salist.tasks .sarow:hover { background: var(--raised); }
+}
 /* The size handle sits on whichever edge is FREE, which anchored is the left
    one: the right edge is pinned under the capsule and hard against the
    window's own gutter, so a corner there is both the hardest place on screen
@@ -7248,7 +7677,9 @@ body:has(.chat[data-readonly]) .desk-palette[data-anchored="true"]::before { rig
 .desk-row { min-width: 0; width: 100%; height: 30px; display: flex; align-items: center; gap: 8px;
   border: 0; border-radius: 0; padding: 0 7px; background: transparent; color: var(--text);
   text-align: left; font: 400 11.5px var(--sans); cursor: pointer; }
-.desk-row:hover { background: var(--surface); }
+@media (hover: hover) {
+  .desk-row:hover { background: var(--surface); }
+}
 .desk-row .desk-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .desk-row .desk-name b { font-weight: 500; }
 .desk-row .chgs { display: flex; gap: 5px; flex: none; font-family: var(--mono); font-size: 10.5px; }
@@ -7315,20 +7746,28 @@ body:has(.chat[data-readonly]) .desk-palette[data-anchored="true"]::before { rig
 .desk-dl { position: absolute; top: 50%; right: 9px; transform: translateY(-50%);
   display: grid; place-items: center; width: 24px; height: 24px; border-radius: 6px;
   color: var(--muted); transition: color .12s, background .12s; }
-.desk-dl:hover { color: var(--text); background: var(--surface); }
+@media (hover: hover) {
+  .desk-dl:hover { color: var(--text); background: var(--surface); }
+}
 
 .agent-roster { padding: 0; gap: 0; }
 .agent-group { min-width: 0; }
 .agent-head { width: 100%; height: 28px; display: flex; align-items: center; gap: 8px; padding: 0 7px 0 10px;
   min-width: 0; border: 0; background: transparent; color: inherit; text-align: left; cursor: pointer; }
-.agent-head:hover { background: var(--surface); }
+@media (hover: hover) {
+  .agent-head:hover { background: var(--surface); }
+}
 .agent-head:disabled { cursor: default; }
-.agent-head:disabled:hover { background: transparent; }
+@media (hover: hover) {
+  .agent-head:disabled:hover { background: transparent; }
+}
 .agent-head b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; }
 .agent-fold { width: 8px; height: 14px; margin-right: -4px; display: grid; place-items: center; flex: none;
   color: var(--faint); transform: rotate(-90deg); transition: transform .12s ease, color .12s ease; }
 .agent-fold[data-empty="true"] { visibility: hidden; }
-.agent-head:hover .agent-fold { color: var(--muted); }
+@media (hover: hover) {
+  .agent-head:hover .agent-fold { color: var(--muted); }
+}
 .agent-fold[data-open="true"] { transform: rotate(0); }
 .agent-fold svg { width: 12px; height: 12px; stroke-linecap: round; stroke-linejoin: round; }
 /* One slot, two things in it: a brand mark for a row with a preset behind it,
@@ -7407,13 +7846,21 @@ body:has(.chat[data-readonly]) .desk-palette[data-anchored="true"]::before { rig
 .agent-new { width: 20px; height: 20px; margin-right: 5px; display: grid; place-items: center; flex: none;
   border: 0; border-radius: 4px; background: transparent; color: var(--faint); cursor: pointer;
   transition: background .12s ease, color .12s ease; }
-.agent-headrow:hover .agent-new { color: var(--muted); }
-.agent-new:hover { background: var(--surface); color: var(--text); }
+@media (hover: hover) {
+  .agent-headrow:hover .agent-new { color: var(--muted); }
+}
+@media (hover: hover) {
+  .agent-new:hover { background: var(--surface); color: var(--text); }
+}
 .agent-new:disabled { cursor: default; }
 /* The spinner is the only sign the click landed, so it must not also brighten
    or dim as the pointer wanders across the row. */
-.agent-new:disabled, .agent-new:disabled:hover, .agent-headrow:hover .agent-new:disabled {
+.agent-new:disabled {
   background: transparent; color: var(--faint); }
+@media (hover: hover) {
+  .agent-new:disabled:hover, .agent-headrow:hover .agent-new:disabled {
+    background: transparent; color: var(--faint); }
+}
 .agent-new svg { width: 14px; height: 14px; stroke-linecap: round; }
 .agent-newfail { margin: 0 7px 4px 28px; color: var(--clay); font: 9.5px/1.5 var(--mono); }
 /* Standing, like `.agent-new` on the head above it and for the same reason.
@@ -7422,8 +7869,12 @@ body:has(.chat[data-readonly]) .desk-palette[data-anchored="true"]::before { rig
 .inst-retire { width: 18px; height: 18px; flex: none; display: grid; place-items: center;
   border: 0; border-radius: 4px; background: transparent; color: var(--faint); cursor: pointer;
   opacity: .45; transition: opacity .12s ease, background .12s ease, color .12s ease; }
-.sarow:hover .inst-retire { opacity: 1; color: var(--muted); }
-.inst-retire:hover { background: var(--surface); color: var(--text); }
+@media (hover: hover) {
+  .sarow:hover .inst-retire { opacity: 1; color: var(--muted); }
+}
+@media (hover: hover) {
+  .inst-retire:hover { background: var(--surface); color: var(--text); }
+}
 .inst-retire:focus-visible { opacity: 1; }
 .inst-retire svg { width: 12px; height: 12px; stroke-linecap: round; }
 .agent-instances { margin-left: 18px; padding-left: 0; border-left: 1px solid var(--line-soft); }
@@ -7516,7 +7967,9 @@ body:has(.chat[data-readonly]) .desk-palette[data-anchored="true"]::before { rig
   display: block; line-height: 22px; }
 .desk-pane > header .pane-imode:not(.auto) { color: var(--text); background: var(--raised);
   box-shadow: inset 0 0 0 1px var(--line-soft); }
-.desk-pane > header button:hover { color: var(--text); background: var(--hover); }
+@media (hover: hover) {
+  .desk-pane > header button:hover { color: var(--text); background: var(--hover); }
+}
 
 /* The pane's one header (components/PaneHead.tsx): glyph or the way back, the
    name -- led by its parent's when a part of something is up -- with a muted
@@ -7534,7 +7987,9 @@ body:has(.chat[data-readonly]) .desk-palette[data-anchored="true"]::before { rig
 .pane-head .pane-head-crumb { width: auto; height: auto; flex: 0 3 auto; min-width: 2em; max-width: 45%; display: block;
   padding: 0; border-radius: 0; font-size: 13px; line-height: 18px; color: var(--muted);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pane-head .pane-head-crumb:hover { color: var(--text); background: none; }
+@media (hover: hover) {
+  .pane-head .pane-head-crumb:hover { color: var(--text); background: none; }
+}
 .pane-head-sep { flex: none; color: var(--faint); }
 .pane-head-meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   color: var(--faint); font: 11px/15px var(--sans); }
@@ -7546,7 +8001,9 @@ body:has(.chat[data-readonly]) .desk-palette[data-anchored="true"]::before { rig
   background: var(--surface); }
 .pane-head-seg > button[role="tab"] { width: auto; height: 24px; padding: 0 9px; border-radius: 6px; display: block;
   font-size: 12px; line-height: 24px; color: var(--muted); }
-.pane-head-seg > button[role="tab"]:hover { color: var(--text); background: none; }
+@media (hover: hover) {
+  .pane-head-seg > button[role="tab"]:hover { color: var(--text); background: none; }
+}
 .pane-head-seg > button[role="tab"][aria-selected="true"] { color: var(--text); background: var(--raised);
   box-shadow: 0 1px 2px var(--ring); }
 /* A docked pane is often a third of the window. There the way back is the
@@ -7674,9 +8131,15 @@ body:has(.chat[data-readonly]) .desk-palette[data-anchored="true"]::before { rig
    visible seam undraggable. */
 .desk-grid.n2 .desk-divider.row.left { width: 100%; }
 .desk-divider.row.right { left: var(--desk-col); right: 0; top: var(--desk-right-row); }
-.desk-divider:hover::after { content: ''; position: absolute; border-radius: 999px; background: var(--faint); opacity: .35; }
-.desk-divider.column:hover::after { width: 2px; height: 38px; left: 3px; top: calc(50% - 19px); }
-.desk-divider.row:hover::after { height: 2px; width: 38px; left: calc(50% - 19px); top: 3px; }
+@media (hover: hover) {
+  .desk-divider:hover::after { content: ''; position: absolute; border-radius: 999px; background: var(--faint); opacity: .35; }
+}
+@media (hover: hover) {
+  .desk-divider.column:hover::after { width: 2px; height: 38px; left: 3px; top: calc(50% - 19px); }
+}
+@media (hover: hover) {
+  .desk-divider.row:hover::after { height: 2px; width: 38px; left: calc(50% - 19px); top: 3px; }
+}
 
 @media (max-width: 1040px) {
   .desk-grid { --desk-gap: 5px; --desk-half-gap: 2.5px; }
@@ -7745,17 +8208,22 @@ body:has(.chat[data-readonly]) .desk-palette[data-anchored="true"]::before { rig
   cursor: pointer; border: 0; background: none; padding: 8px 10px;
   color: inherit; font: inherit;
 }
-.kbrow:hover { background: var(--surface); }
+@media (hover: hover) {
+  .kbrow:hover { background: var(--surface); }
+}
 /* The menu is there when the row is pointed at, when it is the open one, and
    while its own menu is up -- so it does not vanish under the cursor that is
    using it. A column of dots down an untouched list is noise. */
 .kbrow .kbops { position: absolute; right: 6px; opacity: 0; }
-.kbrow:hover .kbops,
-.kbrow[aria-current] .kbops,
-.kbrow .kbops:focus-within,
-.kbrow .kbops:has([aria-expanded="true"]) { opacity: 1; }
+.kbrow[aria-current] .kbops, .kbrow .kbops:focus-within, .kbrow .kbops:has([aria-expanded="true"]) { opacity: 1; }
+@media (hover: hover) {
+  .kbrow:hover .kbops { opacity: 1; }
+}
 /* Left of the menu, or a long name runs under it. */
-.kbrow:hover .kbopenb, .kbrow[aria-current] .kbopenb { padding-right: 34px; }
+.kbrow[aria-current] .kbopenb { padding-right: 34px; }
+@media (hover: hover) {
+  .kbrow:hover .kbopenb { padding-right: 34px; }
+}
 /* A glyph beside each entry, at the size the label reads at. The label stays
    on one line: "Delete Knowledge Base" wrapped in the rail's width, and a
    two-line menu entry reads as two entries. */
@@ -7813,7 +8281,9 @@ body:has(.chat[data-readonly]) .desk-palette[data-anchored="true"]::before { rig
    is on the one that cannot be undone. */
 .kbsub.kbpicked .who { font-weight: 600; color: var(--text); }
 .kbsub.kbpicked .mini.danger { color: var(--clay); }
-.kbsub.kbpicked .mini.danger:hover:not(:disabled) { border-color: var(--clay); }
+@media (hover: hover) {
+  .kbsub.kbpicked .mini.danger:hover:not(:disabled) { border-color: var(--clay); }
+}
 .kbtable .th {
   font-size: 11.5px; color: var(--muted); font-weight: 600;
   padding: 0 6px 8px; border-bottom: 1px solid var(--line-soft);
@@ -7839,14 +8309,16 @@ body:has(.chat[data-readonly]) .desk-palette[data-anchored="true"]::before { rig
   text-align: left; background: none; border: 0; border-radius: 7px;
   padding: 8px 10px; font: 12.5px var(--sans); color: var(--text); cursor: pointer;
 }
-.kbmenu .mi:hover:not(:disabled) { background: var(--surface); }
+@media (hover: hover) {
+  .kbmenu .mi:hover:not(:disabled) { background: var(--surface); }
+}
 .kbmenu .mi:disabled { color: var(--faint); cursor: default; }
 .kbmenu .mi.danger { color: var(--clay); }
 
 /* The create dialog. Its own overlay rather than the settings modal: this
    island is mounted on its own and has no access to that one. */
 .kbmodal {
-  position: fixed; inset: 0; z-index: var(--z-veil); display: grid; place-items: center;
+  position: absolute; inset: 0; z-index: var(--z-veil); display: grid; place-items: center;
   background: var(--scrim-mid); padding: 20px;
 }
 .kbdlg {
@@ -7935,7 +8407,9 @@ body:has(.chat[data-readonly]) .desk-palette[data-anchored="true"]::before { rig
   flex: none; width: 14px; height: 14px; border-radius: 50%; border: 1px solid var(--line);
   color: var(--faint); font: 600 9.5px/12px var(--serif); text-align: center; cursor: help;
 }
-.kbhelp:hover { color: var(--text); border-color: var(--muted); outline: none; }
+@media (hover: hover) {
+  .kbhelp:hover { color: var(--text); border-color: var(--muted); outline: none; }
+}
 .kbhelp:focus { color: var(--text); border-color: var(--focus-warm); outline: none; }
 /* What the model is, not a way to change it: the store is sized to its width
    when the base is made. */
@@ -7978,7 +8452,9 @@ body:has(.chat[data-readonly]) .desk-palette[data-anchored="true"]::before { rig
   background: var(--surface); border: 1px solid var(--line); border-radius: 9px;
   padding: 9px 12px; color: var(--muted); font: 13px var(--sans); cursor: pointer;
 }
-.kbpick:hover { border-color: var(--muted); }
+@media (hover: hover) {
+  .kbpick:hover { border-color: var(--muted); }
+}
 .kbprocm { left: 0; right: 0; top: calc(100% + 5px); min-width: 250px; padding: 5px; }
 /* Nothing is selectable yet, so every row reads as unavailable rather than as
    a choice that would be ignored. */
@@ -8014,7 +8490,9 @@ body:has(.chat[data-readonly]) .desk-palette[data-anchored="true"]::before { rig
   background: none; border: 0; cursor: pointer; padding: 4px 6px;
   color: var(--faint); font-size: 15px; line-height: 1; border-radius: 7px;
 }
-.kbpast:hover { color: var(--text); background: var(--surface); }
+@media (hover: hover) {
+  .kbpast:hover { color: var(--text); background: var(--surface); }
+}
 .kbaskf .kbmenu { top: calc(100% + 4px); left: 0; right: auto; min-width: 240px; max-width: 100%; }
 .kbaskf .kbmenu .mi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* The count first and heaviest: it is the answer to what the reader pressed. */
@@ -8043,7 +8521,9 @@ body:has(.chat[data-readonly]) .desk-palette[data-anchored="true"]::before { rig
 .kbhitsc { color: var(--amber); }
 .kbhitrk { flex: none; font-size: 11.5px; color: var(--muted); }
 .kbhitcv { flex: none; color: var(--faint); font-size: 12px; }
-.kbhithd:hover { background: var(--raised); border-radius: 10px; }
+@media (hover: hover) {
+  .kbhithd:hover { background: var(--raised); border-radius: 10px; }
+}
 /* The chunk as it was embedded, whitespace and all: this panel exists to show
    what the index actually holds, and reflowing it would show something else. */
 .kbhittx {
@@ -8062,7 +8542,9 @@ body:has(.chat[data-readonly]) .desk-palette[data-anchored="true"]::before { rig
    what the file is before it is read, so it keeps its width whatever the name
    does. */
 .kbopen > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.kbopen:hover { color: var(--amber); }
+@media (hover: hover) {
+  .kbopen:hover { color: var(--amber); }
+}
 .kbico {
   flex: none; width: 15px; height: 15px; color: var(--faint);
   fill: none; stroke: currentColor; stroke-width: 1.5;
@@ -8090,7 +8572,9 @@ body:has(.chat[data-readonly]) .desk-palette[data-anchored="true"]::before { rig
   flex: none; background: none; border: 0; cursor: pointer; padding: 2px 6px;
   color: var(--muted); font-size: 16px; line-height: 1; border-radius: 7px;
 }
-.kbback:hover { color: var(--text); background: var(--surface); }
+@media (hover: hover) {
+  .kbback:hover { color: var(--text); background: var(--surface); }
+}
 /* Where a captured page came from, beside its name: one line, truncated, and
    never pushing the name it belongs to off the header. */
 .kbfrom {
@@ -8134,7 +8618,9 @@ body:has(.chat[data-readonly]) .desk-palette[data-anchored="true"]::before { rig
   padding: 15px 16px 14px; display: flex; flex-direction: column; gap: 11px; min-width: 0;
   transition: transform .26s cubic-bezier(.22, .61, .36, 1), box-shadow .26s cubic-bezier(.22, .61, .36, 1);
 }
-.pbcard:hover { transform: translateY(-1px); box-shadow: var(--elev-up); }
+@media (hover: hover) {
+  .pbcard:hover { transform: translateY(-1px); box-shadow: var(--elev-up); }
+}
 .pbcard:focus-visible { outline: 2px solid var(--focus-warm); outline-offset: -1px; }
 @media (prefers-reduced-motion: reduce) {
   .pbcard { transition: none; }
@@ -8142,7 +8628,9 @@ body:has(.chat[data-readonly]) .desk-palette[data-anchored="true"]::before { rig
 }
 /* An unreadable file is a card that says why, and does not pretend to open. */
 .pbcard.bad { border-left: 2px solid var(--clay); cursor: default; }
-.pbcard.bad:hover { transform: none; box-shadow: var(--elev); }
+@media (hover: hover) {
+  .pbcard.bad:hover { transform: none; box-shadow: var(--elev); }
+}
 .pbcard.off { opacity: .62; }
 .pbcard.skel { pointer-events: none; gap: 9px; }
 .pbtop { display: flex; align-items: center; gap: 10px; min-width: 0; flex: none; }
@@ -8214,7 +8702,9 @@ body:has(.chat[data-readonly]) .desk-palette[data-anchored="true"]::before { rig
   border-bottom: 2px solid transparent; margin-bottom: -1px;
 }
 .pbtab[aria-selected="true"] { color: var(--text); font-weight: 600; border-bottom-color: var(--focus-warm); }
-.pbtab:hover { color: var(--text); }
+@media (hover: hover) {
+  .pbtab:hover { color: var(--text); }
+}
 .pbtab:focus-visible { outline: 2px solid var(--focus-warm); outline-offset: -1px; }
 .pbsec { margin-bottom: 30px; }
 .pbsec > h2 { margin: 0 0 12px; font-size: var(--step-0); font-weight: 600; }
@@ -8260,7 +8750,9 @@ body:has(.chat[data-readonly]) .desk-palette[data-anchored="true"]::before { rig
 }
 .gzb { width: 22px; height: 22px; font-size: 13px; }
 .gzpct { min-width: 44px; height: 22px; font-size: 10.5px; }
-.gzb:hover, .gzpct:hover { background: var(--surface); color: var(--text); }
+@media (hover: hover) {
+  .gzb:hover, .gzpct:hover { background: var(--surface); color: var(--text); }
+}
 /* A prompt-mode playbook has no graph to pan: what fills the same slot is a
    page of text, so it keeps the frame and none of the canvas. */
 .pbprose {
@@ -8285,7 +8777,9 @@ body:has(.chat[data-readonly]) .desk-palette[data-anchored="true"]::before { rig
   display: flex; flex-direction: column; justify-content: center; gap: 4px;
   transition: border-color .16s ease, box-shadow .16s ease;
 }
-.pbnode:hover { border-color: var(--faint); transform: translateY(-1px); }
+@media (hover: hover) {
+  .pbnode:hover { border-color: var(--faint); transform: translateY(-1px); }
+}
 .pbnode[data-picked] {
   outline: 2px solid var(--focus-warm); outline-offset: -2px;
   box-shadow: var(--elev-up); transform: translateY(-1px);
@@ -8523,7 +9017,9 @@ body:has(.chat[data-readonly]) .desk-palette[data-anchored="true"]::before { rig
 .tkbody { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
 .tkx { flex: none; background: none; border: 0; font-size: 16px; line-height: 1;
   color: var(--faint); cursor: pointer; padding: 0 2px; }
-.tkx:hover { color: var(--text); }
+@media (hover: hover) {
+  .tkx:hover { color: var(--text); }
+}
 .tkcs { font-size: 12.5px; color: var(--muted); margin-top: -6px; }
 .tkkv { display: grid; grid-template-columns: max-content 1fr; gap: 6px 18px; margin: 2px 0 0; }
 .tkkv dt { font-family: var(--mono); font-size: 11.5px; color: var(--faint); }
@@ -8607,7 +9103,9 @@ body:has(.chat[data-readonly]) .desk-palette[data-anchored="true"]::before { rig
 .wchip { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--text);
   line-height: 1.6; background: var(--surface); border: 1px solid transparent; border-radius: 8px;
   padding: 4px 10px; cursor: pointer; }
-.wchip:hover { background: var(--raised); }
+@media (hover: hover) {
+  .wchip:hover { background: var(--raised); }
+}
 .wchip:focus-visible { outline: 1.5px solid var(--focus-warm); outline-offset: -1px; }
 /* Every output chip leads with a small faint glyph, the way the prototype's
    `.wchip svg` does -- a written file's document icon, a change's diff icon. */
@@ -8643,7 +9141,9 @@ html[data-traj] .desk-follow-toggle { display: none }
   font: 600 11px/1 var(--mono); letter-spacing: .04em; padding: 7px 10px; border-radius: 99px;
   background: var(--text); color: var(--ink); border: 0; cursor: pointer; opacity: .55;
   transition: opacity .14s ease; }
-.mtune-fab:hover { opacity: 1; }
+@media (hover: hover) {
+  .mtune-fab:hover { opacity: 1; }
+}
 .mtune { width: min(292px, calc(100% - 28px)); max-height: min(45dvh, 620px);
   display: flex; flex-direction: column; border-radius: 12px; overflow: hidden;
   background: var(--ink); color: var(--text); border: 1px solid var(--line);
@@ -8653,7 +9153,9 @@ html[data-traj] .desk-follow-toggle { display: none }
 .mtune-speed { display: flex; gap: 2px; margin-left: auto; }
 .mtune button { font: inherit; color: inherit; background: none; border: 1px solid var(--line); border-radius: 6px;
   padding: 3px 8px; cursor: pointer; }
-.mtune button:hover { background: var(--raised); }
+@media (hover: hover) {
+  .mtune button:hover { background: var(--raised); }
+}
 .mtune-speed button[aria-pressed="true"] { background: var(--text); color: var(--ink); border-color: var(--text); }
 .mtune-x { border: 0 !important; padding: 2px 6px !important; font-size: 15px !important; }
 .mtune-tabs { display: flex; gap: 2px; padding: 6px 8px 0; border-bottom: 1px solid var(--line-soft); }
@@ -8678,3 +9180,138 @@ html[data-traj] .desk-follow-toggle { display: none }
 .mtune-settle { margin: 0; padding: 2px 0 0; color: var(--muted); font-size: 10.5px; }
 .mtune-ft { display: flex; gap: 6px; padding: 8px 10px; border-top: 1px solid var(--line-soft); }
 .mtune-ft button:last-child { margin-left: auto; }
+
+/* ── touch screens ─────────────────────────────────────────────────────
+   Phones and tablets have no hover: controls a pointer used to reveal stay
+   visible, rows keep the room those controls take, and the pressed state a
+   tap leaves stands in for hover. Typing fields grow to 16px so iOS Safari
+   does not zoom the page under a focus. */
+@media (hover: none) {
+  .turn > .ansfoot, .msg.ai > .ansfoot,
+  .answer .acts, .answer .turnmeta,
+  .grp .grp-go,
+  .kbrow .kbops,
+  .urow .ext,
+  .hostfield .hcopy,
+  .att.img .rm,
+  .msg.ai:not(:has(.say:not(:empty), .cot:not([hidden]), .wrow:not([hidden]), .answer)) .think.live > .cv { opacity: 1; }
+  .kbrow .kbopenb { padding-right: 34px; }
+  .chgm, .btab .bx { visibility: visible; }
+  button:active:not(:disabled),
+  [role="button"]:active,
+  a[href]:active,
+  summary:active,
+  .sess:active { opacity: .68; }
+  .find input,
+  .qrow input,
+  .dock-in textarea,
+  .model-picker-search input,
+  .mpick .find input,
+  .cfind input,
+  .sufield > input, .sufield > textarea,
+  .adv input,
+  .two-pane-search input,
+  input[type="text"], input[type="password"], select,
+  .agf textarea,
+  .csheet .other input,
+  .chrome-find-field input,
+  .palbox input,
+  .sess .ren { font-size: 16px; }
+}
+
+@media (pointer: coarse) {
+  .list .sess { height: 44px; }
+  .sess .quick button { width: 44px; height: 44px; }
+  .navi { height: 44px; }
+  .rail-foot .me { height: 44px; }
+  .list .grp { height: 40px; }
+  .grp .grp-go { padding: 8px 10px; font-size: 12px; }
+  .ghost-ic { width: 40px; height: 40px; }
+  .chrome-capsule { height: 44px; border-radius: 22px; padding: 2px; }
+  .chrome-capsule .ghost-ic { width: 40px; height: 40px; }
+  .chrome-viewsw .ghost-ic { width: 40px; height: 36px; }
+  .plus { width: 40px; height: 40px; }
+  .under .go { width: 40px; height: 40px; }
+  .chip { min-height: 32px; padding: 4px 10px; }
+  .dx { width: 40px; height: 40px; }
+}
+
+/* ── phone tab bar ─────────────────────────────────────────────────────
+   The strip at the foot of a phone: the five main views, one tap away from
+   the thumb. It folds to a capsule on the current view while the page is
+   scrolled down (chrome/PhoneTabs.tsx drives the fold) and opens on the
+   first upward scroll or a tap. */
+.chrome-tabs { display: none; }
+@media (max-width: 639px) {
+  .chrome-tabs {
+    position: fixed; left: calc(12px + var(--safe-left)); right: calc(12px + var(--safe-right));
+    bottom: calc(12px + var(--safe-bottom)); height: 56px; padding: 4px;
+    z-index: var(--z-tabbar);
+    display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; align-items: stretch;
+    border-radius: 999px; background: none;
+  }
+  .chrome-tabs::before {
+    content: ""; position: absolute; inset: 0; z-index: 0; border-radius: 999px;
+    background: color-mix(in oklab, var(--surface) 82%, transparent);
+    -webkit-backdrop-filter: blur(18px) saturate(1.4); backdrop-filter: blur(18px) saturate(1.4);
+    border: 1px solid color-mix(in oklab, var(--line) 70%, transparent);
+    box-shadow: 0 6px 24px -10px rgba(0, 0, 0, .28), 0 1px 2px rgba(0, 0, 0, .06);
+    transition: left 280ms ease-out, right 280ms ease-out, top 280ms ease-out, bottom 280ms ease-out, border-radius 280ms ease-out;
+  }
+  .chrome-tab-ind {
+    position: absolute; top: 4px; bottom: 4px; left: 4px; z-index: 1;
+    width: calc((100% - 8px) / 5); border-radius: 999px;
+    background: color-mix(in oklab, var(--ink) 78%, transparent);
+    box-shadow: 0 1px 2px var(--ring-2);
+    transform: translateX(calc(var(--chrome-tab-i, 0) * 100%));
+    transition: transform 320ms ease-out, opacity 100ms ease;
+  }
+  .chrome-tabs[data-empty="true"] .chrome-tab-ind { opacity: 0; }
+  .chrome-tab {
+    position: relative; z-index: 2; display: flex; flex-direction: column; align-items: center;
+    justify-content: center; gap: 2px; min-width: 0; padding: 0 2px;
+    color: var(--muted); font-size: 11px; line-height: 1;
+    opacity: 1; transition: opacity 140ms ease 160ms, color 160ms ease;
+  }
+  .chrome-tab-ico { display: grid; place-items: center; width: 20px; height: 20px; }
+  .chrome-tab-ico svg { width: 20px; height: 20px; }
+  .chrome-tab-lb { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chrome-tab[aria-current="page"] { color: var(--text); font-weight: 600; }
+  .chrome-tabs[data-folded="true"] {
+    pointer-events: none; left: 50%; right: auto; width: 148px; margin-left: -74px;
+    height: 40px; padding: 0; display: block;
+  }
+  .chrome-tabs[data-folded="true"]::before {
+    left: 0; right: 0; top: 0; bottom: 0;
+  }
+  .chrome-tabs[data-folded="true"] .chrome-tab-ind { opacity: 0; }
+  .chrome-tabs[data-folded="true"] .chrome-tab {
+    opacity: 0; pointer-events: none; transition: opacity 100ms ease;
+  }
+  .chrome-tabs[data-folded="true"] .chrome-tab[aria-current="page"] {
+    position: absolute; left: 50%; top: 0; height: 40px; transform: translateX(-50%);
+    flex-direction: row; gap: 6px; padding: 0 12px; opacity: 1; pointer-events: auto;
+    transition: opacity 140ms ease 160ms; white-space: nowrap;
+  }
+  html[data-rail="on"] .chrome-tabs { visibility: hidden; }
+  .page .work { padding-bottom: calc(12px + var(--tabbar-total) + var(--safe-bottom)); }
+  @media (display-mode: standalone) {
+    .chrome-tabs { left: calc(21px + var(--safe-left)); right: calc(21px + var(--safe-right));
+      bottom: calc(21px + var(--safe-bottom)); height: 62px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .chrome-tabs, .chrome-tabs::before, .chrome-tab, .chrome-tab-ind { transition: none; }
+  }
+}
+
+/* The phone header at touch sizes: compact controls leave the conversation
+   name its room beside the 40px rail toggle. */
+@media (max-width: 639px) and (pointer: coarse) {
+  .chat > .top { padding-right: calc(10px + var(--safe-right)); gap: 4px; }
+  .app[data-rail="off"] .top { padding-left: calc(var(--edge) + 53px + var(--safe-left)); }
+  .chrome-capsule { height: 40px; border-radius: 20px; }
+  .chrome-capsule .ghost-ic { width: 34px; height: 34px; }
+  .chrome-viewsw .ghost-ic { width: 34px; height: 30px; }
+  .chrome-capsule > #moreBtn, .chrome-viewsw + .desk-follow-toggle { margin-left: 6px; }
+  .chrome-capsule > #moreBtn::before, .chrome-viewsw + .desk-follow-toggle::before { top: 6px; bottom: 6px; }
+}

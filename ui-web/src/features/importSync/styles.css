@@ -9,7 +9,9 @@
 .importSync-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 0; border: 0;
   background: none; color: inherit; font: inherit; text-align: left; cursor: default; }
 .importSync-main:not(:disabled) { cursor: pointer; }
-.importSync-main:not(:disabled):hover .importSync-nm { color: var(--text); }
+@media (hover: hover) {
+  .importSync-main:not(:disabled):hover .importSync-nm { color: var(--text); }
+}
 .importSync-main:focus-visible { outline: 2px solid var(--focus-warm); outline-offset: -1px; border-radius: 4px; }
 .importSync-led { width: 6px; height: 6px; border-radius: 50%; background: var(--amber); flex: none; }
 .importSync-scan .importSync-led, .importSync-run .importSync-led, .importSync-wrap .importSync-led {
@@ -22,7 +24,9 @@
 .importSync-warn .importSync-pc { color: var(--clay); font-weight: 600; }
 .importSync-x { flex: none; width: 18px; height: 18px; display: grid; place-items: center; padding: 0; border: 0;
   border-radius: 5px; background: none; color: var(--faint); cursor: pointer; }
-.importSync-x:hover { color: var(--text); background: var(--raised); }
+@media (hover: hover) {
+  .importSync-x:hover { color: var(--text); background: var(--raised); }
+}
 .importSync-x svg { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 1.8; }
 .importSync-bar { height: 3px; border-radius: 99px; background: var(--raised); overflow: hidden; }
 .importSync-bar i { display: block; height: 100%; background: var(--amber); transition: width .3s; }

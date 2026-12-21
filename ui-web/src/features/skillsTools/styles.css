@@ -150,7 +150,9 @@
   transition: background .14s ease, color .14s ease, box-shadow .14s ease;
 }
 .skillsTools-segtab svg { width: 14px; height: 14px; flex: none; opacity: .78; }
-.skillsTools-segtab:hover { color: var(--text); }
+@media (hover: hover) {
+  .skillsTools-segtab:hover { color: var(--text); }
+}
 .skillsTools-segtab[aria-selected="true"] {
   background: var(--seg-on); color: var(--text);
   box-shadow: 0 1px 3px rgba(30, 24, 16, .10), 0 0 0 1px var(--ring);
@@ -252,21 +254,29 @@
   display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
   transition: border-color .14s ease, background .14s ease, filter .14s ease;
 }
-.skillsTools-btn:hover:not(:disabled) { border-color: var(--amber); }
+@media (hover: hover) {
+  .skillsTools-btn:hover:not(:disabled) { border-color: var(--amber); }
+}
 .skillsTools-btn:focus-visible { outline: 2px solid var(--focus-warm); outline-offset: -1px; }
 .skillsTools-btn:disabled { opacity: .55; cursor: not-allowed; }
 .skillsTools-btn-primary {
   background: var(--set-go); border-color: var(--set-go); color: var(--set-go-ink);
 }
-.skillsTools-btn-primary:hover:not(:disabled) { filter: brightness(1.1); border-color: var(--set-go); }
+@media (hover: hover) {
+  .skillsTools-btn-primary:hover:not(:disabled) { filter: brightness(1.1); border-color: var(--set-go); }
+}
 .skillsTools-btn-ghost { background: transparent; border-color: transparent; color: var(--muted); }
-.skillsTools-btn-ghost:hover:not(:disabled) { background: var(--raised); border-color: transparent; color: var(--text); }
+@media (hover: hover) {
+  .skillsTools-btn-ghost:hover:not(:disabled) { background: var(--raised); border-color: transparent; color: var(--text); }
+}
 .skillsTools-btn-danger {
   background: transparent; color: var(--clay);
   border-color: color-mix(in srgb, var(--clay) 35%, transparent);
 }
-.skillsTools-btn-danger:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--clay) 9%, transparent); border-color: var(--clay);
+@media (hover: hover) {
+  .skillsTools-btn-danger:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--clay) 9%, transparent); border-color: var(--clay);
+  }
 }
 
 .skillsTools-srch {
@@ -312,7 +322,9 @@
   background: transparent; color: var(--muted); font: inherit; font-size: 12.5px;
   cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
 }
-.skillsTools-filter-pill:hover { color: var(--text); }
+@media (hover: hover) {
+  .skillsTools-filter-pill:hover { color: var(--text); }
+}
 .skillsTools-filter-pill[aria-pressed="true"] {
   background: var(--seg-on); color: var(--text); font-weight: 600;
   box-shadow: 0 1px 2px rgba(0, 0, 0, .06);
@@ -446,7 +458,9 @@
   color: var(--text); font: inherit; cursor: pointer;
   display: flex; align-items: center; gap: 9px; text-align: left;
 }
-.skillsTools-proj-prow:hover { background: var(--surface); }
+@media (hover: hover) {
+  .skillsTools-proj-prow:hover { background: var(--surface); }
+}
 .skillsTools-proj-prow-active { background: var(--st-tray); }
 .skillsTools-proj-prow svg { flex: none; color: var(--faint); }
 .skillsTools-proj-pmeta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
@@ -467,7 +481,9 @@
   background: var(--paper); color: var(--muted); cursor: pointer; flex: none;
   display: grid; place-items: center;
 }
-.skillsTools-proj-navbtn:hover:not(:disabled) { border-color: var(--amber); color: var(--text); }
+@media (hover: hover) {
+  .skillsTools-proj-navbtn:hover:not(:disabled) { border-color: var(--amber); color: var(--text); }
+}
 .skillsTools-proj-navbtn:disabled { opacity: .4; cursor: not-allowed; }
 .skillsTools-proj-binput {
   flex: 1; min-width: 0; height: 28px; padding: 0 8px; border-radius: 7px;
@@ -486,7 +502,9 @@
   color: var(--text); font: inherit; font-size: 12.5px; cursor: pointer;
   display: flex; align-items: center; gap: 8px; text-align: left;
 }
-.skillsTools-proj-brow:hover { background: var(--surface); }
+@media (hover: hover) {
+  .skillsTools-proj-brow:hover { background: var(--surface); }
+}
 .skillsTools-proj-brow-off { opacity: .5; }
 .skillsTools-proj-bname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .skillsTools-proj-bnote { padding: 10px 8px; font-size: 12px; color: var(--faint); text-align: center; }
@@ -516,7 +534,9 @@
   background: var(--paper); color: var(--text); font: inherit; font-size: 12px; font-weight: 500;
   display: inline-flex; align-items: center; gap: 5px; cursor: pointer;
 }
-.skillsTools-proj-chip:hover { border-color: var(--st-tile-teal-fg); color: var(--st-tile-teal-fg); }
+@media (hover: hover) {
+  .skillsTools-proj-chip:hover { border-color: var(--st-tile-teal-fg); color: var(--st-tile-teal-fg); }
+}
 
 /* ── Two-Tone Bento Tray Cards (Skills, MCP, Plugins) ───────────── */
 
@@ -539,9 +559,11 @@
   display: flex; flex-direction: column; cursor: pointer;
   transition: transform .15s ease, box-shadow .15s ease, border-color .15s ease;
 }
-.skillsTools-tray-card:hover {
-  transform: translateY(-1.5px); border-color: var(--st-card-hover);
-  box-shadow: var(--elev-up);
+@media (hover: hover) {
+  .skillsTools-tray-card:hover {
+    transform: translateY(-1.5px); border-color: var(--st-card-hover);
+    box-shadow: var(--elev-up);
+  }
 }
 .skillsTools-tray-card:focus-visible { outline: 2px solid var(--focus-warm); outline-offset: -1px; }
 .skillsTools-is-off { opacity: .66; }
@@ -595,8 +617,9 @@ button.skillsTools-cname:focus-visible { outline: 2px solid var(--focus-warm); o
   display: inline-flex; align-items: center; gap: 3px; flex: none;
   font-weight: 500; color: var(--muted);
 }
-.skillsTools-tray-card:hover .skillsTools-foot-cue,
-.skillsTools-cfg-card:hover .skillsTools-foot-cue { color: var(--text); }
+@media (hover: hover) {
+  .skillsTools-tray-card:hover .skillsTools-foot-cue, .skillsTools-cfg-card:hover .skillsTools-foot-cue { color: var(--text); }
+}
 
 /* ── Tools Bento Configurable Grid + Switch Matrix ──────────────── */
 
@@ -616,8 +639,10 @@ button.skillsTools-cname:focus-visible { outline: 2px solid var(--focus-warm); o
   padding: 13px 14px 12px; display: flex; flex-direction: column; gap: 9px;
   cursor: pointer; transition: border-color .14s ease, box-shadow .14s ease, transform .14s ease;
 }
-.skillsTools-cfg-card:hover {
-  border-color: var(--warm); box-shadow: var(--elev); transform: translateY(-1px);
+@media (hover: hover) {
+  .skillsTools-cfg-card:hover {
+    border-color: var(--warm); box-shadow: var(--elev); transform: translateY(-1px);
+  }
 }
 .skillsTools-cfg-card:focus-visible { outline: 2px solid var(--focus-warm); outline-offset: -1px; }
 .skillsTools-cfg-card[data-needs="true"] {
@@ -651,7 +676,9 @@ button.skillsTools-cname:focus-visible { outline: 2px solid var(--focus-warm); o
   background: transparent; font: inherit; font-size: 12.5px; color: var(--muted);
   cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
 }
-.skillsTools-chip-btn:hover { color: var(--text); }
+@media (hover: hover) {
+  .skillsTools-chip-btn:hover { color: var(--text); }
+}
 .skillsTools-chip-btn[aria-pressed="true"] {
   background: var(--seg-on); color: var(--text); font-weight: 600; border-color: var(--focus-warm);
   box-shadow: 0 1px 2px rgba(0, 0, 0, .04);
@@ -700,7 +727,9 @@ button.skillsTools-cname:focus-visible { outline: 2px solid var(--focus-warm); o
   background: rgba(255, 255, 255, .10); color: inherit; cursor: pointer;
   display: grid; place-items: center;
 }
-.skillsTools-cmdcopy:hover { background: rgba(255, 255, 255, .18); }
+@media (hover: hover) {
+  .skillsTools-cmdcopy:hover { background: rgba(255, 255, 255, .18); }
+}
 .skillsTools-pkg-swrow { display: inline-flex; align-items: center; gap: 9px; color: var(--text); font-weight: 500; }
 .skillsTools-pkg-src { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 
@@ -800,7 +829,9 @@ button.skillsTools-cname:focus-visible { outline: 2px solid var(--focus-warm); o
   display: inline-flex; align-items: center; gap: 4px;
   font-size: 12px; font-weight: 500; color: var(--amber); text-decoration: none;
 }
-.skillsTools-keylink:hover { text-decoration: underline; }
+@media (hover: hover) {
+  .skillsTools-keylink:hover { text-decoration: underline; }
+}
 .skillsTools-dinput-row { display: flex; align-items: center; gap: 8px; }
 .skillsTools-dinput-row .keyfield { flex: 1; min-width: 0; }
 .skillsTools-din {
@@ -834,7 +865,9 @@ button.skillsTools-cname:focus-visible { outline: 2px solid var(--focus-warm); o
   border: 0; background: none; color: inherit; cursor: pointer;
   display: flex; align-items: center; gap: 8px; text-align: left;
 }
-.skillsTools-mpill-btn:hover { background: var(--surface); }
+@media (hover: hover) {
+  .skillsTools-mpill-btn:hover { background: var(--surface); }
+}
 .skillsTools-mpill .skillsTools-mpill-btn:focus-visible { outline: none; box-shadow: none; }
 .skillsTools-mpill:has(:focus-visible) {
   outline: 2px solid var(--focus-warm); outline-offset: -1px; border-color: transparent;
@@ -846,7 +879,9 @@ button.skillsTools-cname:focus-visible { outline: 2px solid var(--focus-warm); o
   width: 32px; height: 100%; border: 0; border-left: 1px solid var(--line-soft);
   background: none; color: var(--faint); cursor: pointer; font-size: 15px; flex: none;
 }
-.skillsTools-mpill-x:hover { color: var(--clay); background: var(--st-tray-bad-bg); }
+@media (hover: hover) {
+  .skillsTools-mpill-x:hover { color: var(--clay); background: var(--st-tray-bad-bg); }
+}
 .skillsTools-mpill .skillsTools-mpill-x:focus-visible {
   outline: 2px solid var(--focus-warm); outline-offset: -4px; color: var(--clay);
 }
@@ -863,7 +898,9 @@ button.skillsTools-cname:focus-visible { outline: 2px solid var(--focus-warm); o
   width: 22px; height: 22px; border: 0; border-radius: 5px; background: transparent;
   color: var(--faint); cursor: pointer; display: grid; place-items: center;
 }
-.skillsTools-fbtn:hover { background: var(--raised); color: var(--text); }
+@media (hover: hover) {
+  .skillsTools-fbtn:hover { background: var(--raised); color: var(--text); }
+}
 .skillsTools-skmeta { font-size: 12px; color: var(--faint); }
 .skillsTools-mdwait { display: flex; flex-direction: column; gap: 10px; padding: 8px 0; }
 .skillsTools-md {
@@ -896,3 +933,7 @@ button.skillsTools-cname:focus-visible { outline: 2px solid var(--focus-warm); o
 .skillsTools-switch-sub { font-size: 12px; color: var(--faint); margin-top: 2px; }
 .skillsTools-srv-st { margin-left: 8px; font-size: 12px; color: var(--faint); }
 .skillsTools-srv-err { display: block; margin-top: 2px; font-size: 11.5px; color: var(--clay); }
+
+@media (hover: none) {
+  .skillsTools-srch input { font-size: 16px; }
+}

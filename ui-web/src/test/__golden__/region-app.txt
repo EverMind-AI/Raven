@@ -241,3 +241,39 @@ div.app
                 rect
                 path
         div#wsBody.ws-body
+  nav#chromeTabs.chrome-tabs[data-empty=false][data-folded=false]
+    span.chrome-tab-ind
+    button.chrome-tab
+      span.chrome-tab-ico
+        svg
+          path
+          path
+      span.chrome-tab-lb
+    button.chrome-tab
+      span.chrome-tab-ico
+        svg
+          g
+            path
+            path
+            path
+            path
+      span.chrome-tab-lb
+    button.chrome-tab
+      span.chrome-tab-ico
+        svg
+          path
+          path
+          path
+      span.chrome-tab-lb
+    button.chrome-tab
+      span.chrome-tab-ico
+        svg
+          path
+          path
+      span.chrome-tab-lb
+    button.chrome-tab
+      span.chrome-tab-ico
+        svg
+          path
+          path
+      span.chrome-tab-lb

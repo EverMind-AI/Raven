@@ -138,3 +138,30 @@ def test_a_copy_that_stays_held_fails_the_build_before_the_page_changes(
         build._write_page(tmp_path, "<html>new</html>")
     assert (tmp_path / "index.html").read_text(encoding="utf-8") == "<html>old</html>"
     assert gzip.decompress(copy.read_bytes()) == b"<html>old</html>"
+
+
+def test_the_service_worker_names_its_cache_after_the_page(
+    build: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rebuild gets a new cache name, so the worker's activate step drops the old one."""
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "sw.js").write_text("const V = '__BUILD__'\n", encoding="utf-8")
+    monkeypatch.setattr(build, "ROOT", tmp_path)
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    build._write_sw(dist, "<html>one</html>")
+    first = (dist / "sw.js").read_text(encoding="utf-8")
+    assert "__BUILD__" not in first
+    build._write_sw(dist, "<html>two</html>")
+    second = (dist / "sw.js").read_text(encoding="utf-8")
+    assert first != second
+
+
+def test_no_worker_script_means_no_worker_written(
+    build: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(build, "ROOT", tmp_path)
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    build._write_sw(dist, "<html>one</html>")
+    assert not (dist / "sw.js").exists()

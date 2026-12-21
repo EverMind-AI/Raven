@@ -458,7 +458,8 @@ describe('the header band', () => {
   it('gives the row height back as padding, so the resting frame does not move', () => {
     styled()
     const row = getComputedStyle(top()).height
-    expect(row).toBe('52px')
+    /* The row is 52px plus the top safe-area inset an installed phone page reserves. */
+    expect(row).toBe('calc(52px + env(safe-area-inset-top, 0px))')
     const scroll = getComputedStyle(el('scroll'))
     expect(scroll.paddingTop).toBe(row)
     /* The frost is the title bar itself, so scrollIntoView clears that same

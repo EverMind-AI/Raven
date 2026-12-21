@@ -3717,6 +3717,14 @@
       "en": "Connectors",
       "zh": "连接"
     },
+    "gui.nav.chat": {
+      "en": "Chat",
+      "zh": "对话"
+    },
+    "gui.nav.tabs": {
+      "en": "Views",
+      "zh": "视图"
+    },
     "gui.hub.agents": {
       "en": "Agents",
       "zh": "智能体"

@@ -16,7 +16,9 @@
   font: inherit; font-size: 13px; color: var(--muted); cursor: pointer;
   display: inline-flex; align-items: center; gap: 5px;
 }
-.su-tab:hover { color: var(--text); }
+@media (hover: hover) {
+  .su-tab:hover { color: var(--text); }
+}
 .su-tab[aria-selected="true"] { background: var(--raised); color: var(--text); font-weight: 500; }
 .su-tab:focus-visible { outline: 2px solid var(--focus-warm); outline-offset: -2px; }
 .su-tn { font-size: 11.5px; color: var(--faint); font-weight: 400; font-variant-numeric: tabular-nums; }
@@ -50,9 +52,11 @@
   background: var(--paper); border: 1px solid var(--line); border-radius: 12px;
   color: inherit; cursor: pointer; transition: box-shadow .15s ease, border-color .15s ease;
 }
-.su-card:hover {
-  border-color: color-mix(in oklab, var(--line) 60%, var(--muted));
-  box-shadow: 0 4px 14px rgba(0, 0, 0, .06);
+@media (hover: hover) {
+  .su-card:hover {
+    border-color: color-mix(in oklab, var(--line) 60%, var(--muted));
+    box-shadow: 0 4px 14px rgba(0, 0, 0, .06);
+  }
 }
 .su-card[aria-current="true"] {
   border-color: var(--focus-warm);
@@ -86,7 +90,9 @@
   display: grid; place-items: center;
 }
 .su-cbtn svg { width: 14px; height: 14px; }
-.su-cbtn:hover { color: var(--text); background: color-mix(in oklab, var(--raised) 70%, var(--line)); }
+@media (hover: hover) {
+  .su-cbtn:hover { color: var(--text); background: color-mix(in oklab, var(--raised) 70%, var(--line)); }
+}
 .su-cbtn:focus-visible { outline: 2px solid var(--focus-warm); outline-offset: -1px; }
 
 /* The wait: bars where a card's parts go, at the sizes they take. */
@@ -140,7 +146,9 @@
   font-size: 13px; color: var(--text); outline: 0;
   transition: border-color .12s ease, box-shadow .12s ease;
 }
-.su-sheet .sufield > input:hover { border-color: color-mix(in oklab, var(--line) 50%, var(--muted)); }
+@media (hover: hover) {
+  .su-sheet .sufield > input:hover { border-color: color-mix(in oklab, var(--line) 50%, var(--muted)); }
+}
 .su-sheet .sufield > input:focus { border-color: var(--focus-warm); background: var(--paper); }
 .su-sheet .sugsub { font-size: 12px; font-weight: 600; color: var(--muted); }
 .su-sheet .sucap { font-family: inherit; font-size: 12px; letter-spacing: 0; text-transform: none; color: var(--muted); }
@@ -153,7 +161,9 @@
   color: var(--muted); font-size: 12.5px; line-height: 1.5; text-decoration: none;
   transition: border-color .15s ease;
 }
-.su-guide:hover { border-color: var(--line); }
+@media (hover: hover) {
+  .su-guide:hover { border-color: var(--line); }
+}
 .su-guide-t { flex: 1; min-width: 0; }
 .su-guide-go { flex: none; display: inline-flex; align-items: center; gap: 3px; color: var(--text); font-weight: 500; }
 .su-guide-go svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
@@ -167,7 +177,9 @@
 /* Backing out: a word at the far end, not a second button beside the verb. */
 .su-sheet > .sufoot .mini.su-off { min-width: 0; padding: 0 10px; margin-left: -10px; border-color: transparent; background: none; color: var(--muted); }
 :root[data-lang="en"] .su-sheet > .sufoot .mini.su-off { min-width: 0; }
-.su-sheet > .sufoot .mini.su-off:hover:not(:disabled) { color: var(--clay); background: color-mix(in oklab, var(--clay) 7%, transparent); }
+@media (hover: hover) {
+  .su-sheet > .sufoot .mini.su-off:hover:not(:disabled) { color: var(--clay); background: color-mix(in oklab, var(--clay) 7%, transparent); }
+}
 
 /* Scanning: the code's place on the left, drawn before there is a code, and
    the three steps beside it. */
@@ -192,4 +204,10 @@
    disabled one keeps that ink and takes the page's disabled fade, as the
    agent sheet's does, rather than turning a grey of its own. */
 .su-sheet > .sufoot .mini.key { background: var(--text); border-color: var(--text); color: var(--ink); }
-.su-sheet > .sufoot .mini.key:hover:not(:disabled) { filter: brightness(1.18); }
+@media (hover: hover) {
+  .su-sheet > .sufoot .mini.key:hover:not(:disabled) { filter: brightness(1.18); }
+}
+
+@media (hover: none) {
+  .su-sheet .sufield > input { font-size: 16px; }
+}

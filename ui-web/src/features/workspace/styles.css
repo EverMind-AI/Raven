@@ -247,7 +247,9 @@
   overflow-wrap: anywhere; text-decoration: none;
 }
 .workspace-md-nested { padding-inline-start: 20px; font-size: 12px; }
-.workspace-md-links a:hover { background: var(--raised); }
+@media (hover: hover) {
+  .workspace-md-links a:hover { background: var(--raised); }
+}
 .workspace-md-links a[aria-current="location"] {
   background: color-mix(in oklab, var(--gold) 16%, var(--paper));
   color: var(--gold); font-weight: 650;

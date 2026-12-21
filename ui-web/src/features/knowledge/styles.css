@@ -59,9 +59,11 @@
   cursor: pointer;
 }
 
-.knowledge-tabs button:hover {
-  background: var(--raised);
-  color: var(--text);
+@media (hover: hover) {
+  .knowledge-tabs button:hover {
+    background: var(--raised);
+    color: var(--text);
+  }
 }
 
 /* Selected is one flat step of colour, not a box: the row of tabs is already
@@ -95,8 +97,10 @@
   background: var(--ink);
 }
 
-.knowledge-card:hover {
-  box-shadow: var(--elev);
+@media (hover: hover) {
+  .knowledge-card:hover {
+    box-shadow: var(--elev);
+  }
 }
 
 /* A pinned card is marked on its leading edge rather than tinted: the tint
@@ -145,10 +149,11 @@
   cursor: pointer;
 }
 
-.knowledge-star:hover,
-.knowledge-dots:hover {
-  background: var(--raised);
-  color: var(--text);
+@media (hover: hover) {
+  .knowledge-star:hover, .knowledge-dots:hover {
+    background: var(--raised);
+    color: var(--text);
+  }
 }
 
 .knowledge-star svg,
@@ -233,8 +238,10 @@
   cursor: pointer;
 }
 
-.knowledge-menu button:hover {
-  background: var(--raised);
+@media (hover: hover) {
+  .knowledge-menu button:hover {
+    background: var(--raised);
+  }
 }
 
 .knowledge-danger {
@@ -370,9 +377,11 @@
   cursor: pointer;
 }
 
-.knowledge-crumb:hover {
-  background: var(--raised);
-  color: var(--text);
+@media (hover: hover) {
+  .knowledge-crumb:hover {
+    background: var(--raised);
+    color: var(--text);
+  }
 }
 
 .knowledge-switch {
@@ -416,9 +425,11 @@
   cursor: pointer;
 }
 
-.knowledge-views button:hover {
-  background: var(--raised);
-  color: var(--text);
+@media (hover: hover) {
+  .knowledge-views button:hover {
+    background: var(--raised);
+    color: var(--text);
+  }
 }
 
 .knowledge-views button.knowledge-cur {
@@ -477,8 +488,10 @@
   background: var(--ink);
 }
 
-.knowledge-doccard:hover {
-  box-shadow: var(--elev);
+@media (hover: hover) {
+  .knowledge-doccard:hover {
+    box-shadow: var(--elev);
+  }
 }
 
 .knowledge-doccard h3 {
@@ -636,12 +649,11 @@
   cursor: pointer;
 }
 
-.knowledge-fadd:hover,
-.knowledge-fhide:hover,
-.knowledge-fshow:hover,
-.knowledge-add:hover {
-  background: var(--raised);
-  color: var(--text);
+@media (hover: hover) {
+  .knowledge-fadd:hover, .knowledge-fhide:hover, .knowledge-fshow:hover, .knowledge-add:hover {
+    background: var(--raised);
+    color: var(--text);
+  }
 }
 
 /* The folded-away panel leaves one control behind, so the column can come
@@ -659,8 +671,10 @@
   padding-right: 4px;
 }
 
-.knowledge-frow:hover {
-  background: var(--raised);
+@media (hover: hover) {
+  .knowledge-frow:hover {
+    background: var(--raised);
+  }
 }
 
 .knowledge-frow.knowledge-cur {
@@ -716,8 +730,10 @@
   cursor: pointer;
 }
 
-.knowledge-fdots:hover {
-  color: var(--text);
+@media (hover: hover) {
+  .knowledge-fdots:hover {
+    color: var(--text);
+  }
 }
 
 /* One level, and the indent is the whole of what says so. */
@@ -806,8 +822,10 @@
   cursor: pointer;
 }
 
-.knowledge-movelist button:hover {
-  background: var(--raised);
+@media (hover: hover) {
+  .knowledge-movelist button:hover {
+    background: var(--raised);
+  }
 }
 
 .knowledge-movelist button.knowledge-cur {
@@ -1029,9 +1047,11 @@
   cursor: pointer;
 }
 
-.knowledge-seg button:hover {
-  background: var(--raised);
-  color: var(--text);
+@media (hover: hover) {
+  .knowledge-seg button:hover {
+    background: var(--raised);
+    color: var(--text);
+  }
 }
 
 .knowledge-seg button.knowledge-cur {
@@ -1369,9 +1389,11 @@
   cursor: pointer;
 }
 
-.knowledge-gear:hover {
-  background: var(--raised);
-  color: var(--text);
+@media (hover: hover) {
+  .knowledge-gear:hover {
+    background: var(--raised);
+    color: var(--text);
+  }
 }
 
 .knowledge-gear svg {
@@ -1392,4 +1414,8 @@
   cursor: help;
   text-decoration: underline dotted;
   text-underline-offset: 3px;
+}
+
+@media (hover: none) {
+  .knowledge-sheet input, .knowledge-sheet textarea, .knowledge-chunkedit textarea { font-size: 16px; }
 }

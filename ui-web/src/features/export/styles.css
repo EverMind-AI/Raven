@@ -34,7 +34,9 @@
 .export-step[data-state="done"] .export-dot { border-color: var(--moss); color: var(--moss); }
 .export-x { flex: none; width: 28px; height: 28px; display: grid; place-items: center; border: 0; border-radius: 7px;
   background: none; color: var(--muted); cursor: pointer; }
-.export-x:hover { color: var(--text); background: var(--hover); }
+@media (hover: hover) {
+  .export-x:hover { color: var(--text); background: var(--hover); }
+}
 .export-x:focus-visible { outline: 2px solid var(--focus-warm); outline-offset: -1px; }
 
 .export-main { flex: 1; min-height: 0; overflow-y: auto; padding: 16px 22px 20px; }
@@ -50,9 +52,13 @@
 .export-btn:focus-visible { outline: 2px solid var(--focus-warm); outline-offset: -1px; }
 .export-btn:disabled { opacity: .4; cursor: not-allowed; }
 .export-primary { border: 1px solid var(--amber); background: var(--amber); color: var(--ink-on-amber); font-weight: 600; }
-.export-primary:not(:disabled):hover { filter: brightness(1.05); }
+@media (hover: hover) {
+  .export-primary:not(:disabled):hover { filter: brightness(1.05); }
+}
 .export-ghost { border: 1px solid var(--line); background: none; color: var(--muted); }
-.export-ghost:not(:disabled):hover { color: var(--text); border-color: var(--amber); }
+@media (hover: hover) {
+  .export-ghost:not(:disabled):hover { color: var(--text); border-color: var(--amber); }
+}
 
 /* the turn picker */
 .export-turns { display: flex; flex-direction: column; }
@@ -62,9 +68,13 @@
 .export-count { color: var(--muted); font-size: 12.5px; font-weight: 400; }
 .export-list { margin: 0; padding: 0; list-style: none; }
 .export-turn { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 8px; cursor: pointer; }
-.export-turn:hover { background: var(--hover); }
+@media (hover: hover) {
+  .export-turn:hover { background: var(--hover); }
+}
 .export-turn[data-off] { cursor: default; color: var(--faint); }
-.export-turn[data-off]:hover { background: none; }
+@media (hover: hover) {
+  .export-turn[data-off]:hover { background: none; }
+}
 .export-turn[data-bad] { background: color-mix(in oklab, var(--clay) 7%, transparent); }
 .export-num { flex: none; min-width: 52px; font-weight: 600; }
 .export-when { flex: none; color: var(--muted); font-family: var(--mono); font-size: 12px; }
@@ -174,4 +184,8 @@
   .export-decide .two-pane { grid-template-columns: 1fr; grid-template-rows: minmax(0, 45%) minmax(0, 1fr);
     min-height: 520px; }
   .export-decide .two-pane-side { border-right: 0; border-bottom: 1px solid var(--line-soft); }
+}
+
+@media (hover: none) {
+  .export-app .export-name, .export-app .export-select { font-size: 16px; }
 }

@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client'
 import { App } from './App'
 import { boot } from './app/boot'
 import { installComposerPalette } from './app/install'
+import { installServiceWorker } from './app/pwa'
 import { dropNoJs, markStart } from './app/splash'
 import * as panes from './chrome/behaviour/panes'
 import * as scrollbars from './chrome/behaviour/scrollbars'
@@ -15,10 +16,13 @@ import * as dagRun from './features/dag/mount'
 import { DeskApp } from './features/desk/DeskApp'
 import * as desk from './features/desk/store'
 import { MANIFESTS } from './features/manifests'
+import { open as openMemory } from './features/memory/store'
 import { ModelApp } from './features/model/ModelPicker'
 import * as rail from './features/rail/store'
 import * as settingsChrome from './features/settings/wire'
+import { open as openSkillsTools } from './features/skillsTools/store'
 import * as subagents from './features/subagents/store'
+import * as boards from './features/tasks/boards'
 import { previewRequestOf } from './features/workspace/preview'
 import * as workspace from './features/workspace/store'
 import { WorkspaceApp } from './features/workspace/WorkspacePage'
@@ -27,10 +31,13 @@ import * as session from './lib/session'
 import { chooseTransport } from './rpc/chooseTransport'
 import { setGateway } from './rpc/gateway'
 import { installGlobalListeners } from './state/globalListeners'
+import * as hub from './state/hub'
 import * as langEffects from './state/lang/effects'
+import * as page from './state/page'
 import { pageOf } from './state/pages'
 import * as portals from './state/portals'
 import { watchNarrow as watchRailFold } from './state/rail'
+import { switchToDraft } from './state/session/registry'
 import * as sheets from './state/sheetRack'
 import * as ws from './state/ws'
 import { setWsPane } from './state/wsPane'
@@ -209,6 +216,23 @@ function bootPage(): void {
      the code highlighter, and the first listing to close should not have to
      build it (lib/highlight.ts). */
   warmHighlighter()
+  /* A home-screen shortcut opens this page with ?view=<name>; the manifest's
+     four shortcuts name the views below. */
+  openRequestedView()
+  installServiceWorker()
+}
+
+/* Which view a manifest shortcut asked for, if the address names one. */
+function openRequestedView(): void {
+  const view = new URLSearchParams(location.search).get('view')
+  if (!view) return
+  if (view === 'new') {
+    page.show(null)
+    switchToDraft()
+  } else if (view === 'connections') hub.open()
+  else if (view === 'skills') void openSkillsTools()
+  else if (view === 'memory') openMemory()
+  else if (view === 'tasks') boards.openBoards()
 }
 
 /* A file preview window shows one file and nothing else. The page's own
