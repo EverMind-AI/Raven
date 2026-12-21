@@ -172,7 +172,39 @@ def _without_inherited_role_name(source: Mapping[str, str]) -> dict[str, str]:
 
     inherited = dict(source)
     inherited.pop(SUBAGENT_NAME_ENV_VAR, None)
+    for managed in (managed_agent_bin(), managed_native_bin()):
+        if managed.is_dir():
+            path = inherited.get("PATH", "")
+            if str(managed) not in path.split(os.pathsep):
+                inherited["PATH"] = path + os.pathsep + str(managed) if path else str(managed)
     return inherited
+
+
+def managed_agent_prefix():
+    """The user-owned npm target for this Raven home; querying it creates nothing."""
+    from raven.home import raven_home
+
+    return raven_home() / "tools" / "npm"
+
+
+def managed_agent_bin():
+    """The platform's executable directory inside the managed npm prefix."""
+    prefix = managed_agent_prefix()
+    return prefix if _on_windows() else prefix / "bin"
+
+
+def managed_native_bin():
+    """The native executable links appended after the user's existing launch PATH."""
+    from raven.home import raven_home
+
+    return raven_home() / "tools" / "native" / "bin"
+
+
+def captured_login_env() -> dict[str, str] | None:
+    """Read the last launch environment without starting a login shell."""
+    if _LOGIN_ENV is not None:
+        return _without_inherited_role_name(_LOGIN_ENV)
+    return _without_inherited_role_name(os.environ) if _LOGIN_ENV_FAILED else None
 
 
 def login_shell_env() -> dict[str, str]:
@@ -253,7 +285,7 @@ def _remember_launch_path(env: Mapping[str, str]) -> None:
     """
     from raven.config import login_path
 
-    login_path.remember(env.get("PATH", ""))
+    login_path.remember(_without_inherited_role_name(env).get("PATH", ""))
 
 
 def _capture_now(*, consequence: str) -> dict[str, str] | None:

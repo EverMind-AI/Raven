@@ -32,6 +32,7 @@ addition/removal on either side).
 from __future__ import annotations
 
 import json
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
@@ -99,6 +100,7 @@ def _normalize_oas_type(
     preserved as ``{"object_name": Name, ...expanded...}`` so the test can
     detect when the wrong type is referenced.
     """
+    node, _was_nullable = _strip_null_anyof(node)
     if "$ref" in node:
         ref_name = node["$ref"].split("/")[-1]
         if ref_name in _ANY_REFS:
@@ -138,7 +140,9 @@ def _normalize_oas_type(
             out["properties"] = {
                 pname: _normalize_oas_type(psub, schema, _seen) for pname, psub in node["properties"].items()
             }
-            out["required"] = sorted(node.get("required", []))
+            out["required"] = sorted(
+                name for name in node.get("required", []) if not _strip_null_anyof(node["properties"][name])[1]
+            )
         if "additionalProperties" in node:
             ap = node["additionalProperties"]
             if isinstance(ap, dict):
@@ -341,6 +345,97 @@ def _check_result_drift(method_name: str, method: dict[str, Any], schema: dict[s
         assert oas_props[name] == pyd_props[name], (
             f"drift in {method_name}.result.{name}: schema={oas_props[name]} vs pydantic={pyd_props[name]}"
         )
+
+
+def _check_installation_payload_parity(schema: dict[str, Any], state: str | None) -> None:
+    """Check required-nullable fields on both sides without the drift check's normalization."""
+    import jsonschema
+    from pydantic import ValidationError
+
+    from raven.rpc.models import SubagentsInstallResult
+
+    operation = None
+    if state is not None:
+        operation = {
+            "id": "attempt",
+            "state": state,
+            "phase": "detect" if state == "succeeded" else "install",
+            "detail": "candidate state",
+            "error_code": None,
+            "retryable": False,
+            "started_at_ms": 1,
+            "finished_at_ms": 2 if state in ("succeeded", "failed") else None,
+        }
+    payload = {
+        "started": state in ("queued", "running"),
+        "installation": {
+            "availability": "blocked" if state is None else "auto",
+            "reason": "execution_unavailable" if state is None else "",
+            "method": None,
+            "candidate_version": None,
+            "prepared": None,
+            "operation": operation,
+        },
+    }
+    method = next(method for method in schema["methods"] if method["name"] == "subagents.install")
+    published = {**method["result"]["schema"], "components": schema["components"]}
+    validator = jsonschema.Draft202012Validator(published)
+    SubagentsInstallResult.model_validate(payload, strict=True)
+    validator.validate(payload)
+    paths = [(), ("installation",)]
+    if operation is not None:
+        paths.append(("installation", "operation"))
+    invalid = []
+    for path in paths:
+        source = payload
+        for key in path:
+            source = source[key]
+        for field in source:
+            missing = deepcopy(payload)
+            target = missing
+            for key in path:
+                target = target[key]
+            del target[field]
+            invalid.append(missing)
+    for field, value in (("prepared", "unknown"), ("operation", False), ("candidate_version", 12)):
+        wrong = deepcopy(payload)
+        wrong["installation"][field] = value
+        invalid.append(wrong)
+    if operation is not None:
+        for field, value in (("state", "stopped"), ("started_at_ms", "1"), ("retryable", "false")):
+            wrong = deepcopy(payload)
+            wrong["installation"]["operation"][field] = value
+            invalid.append(wrong)
+    for bad in invalid:
+        with pytest.raises(ValidationError):
+            SubagentsInstallResult.model_validate(bad, strict=True)
+        assert not validator.is_valid(bad), "published schema accepted an invalid or incomplete installation result"
+
+
+@pytest.mark.parametrize("state", [None, "queued", "running", "succeeded", "failed"])
+def test_installation_contract_checks_complete_payloads_and_every_required_field(schema, state) -> None:
+    _check_installation_payload_parity(schema, state)
+
+
+def test_installation_contract_detects_removing_a_required_nullable_field(schema) -> None:
+    changed = deepcopy(schema)
+    changed["components"]["schemas"]["SubagentInstallation"]["required"].remove("operation")
+    with pytest.raises(AssertionError):
+        _check_installation_payload_parity(changed, None)
+
+
+@pytest.mark.parametrize("mutation", ["type", "required", "nested_required"])
+def test_installation_drift_check_still_rejects_type_and_nonnullable_required_changes(schema, mutation) -> None:
+    changed = deepcopy(schema)
+    method = next(method for method in changed["methods"] if method["name"] == "subagents.install")
+    if mutation == "type":
+        method["result"]["schema"]["properties"]["started"]["type"] = "string"
+    elif mutation == "required":
+        method["result"]["schema"]["required"].remove("started")
+    else:
+        changed["components"]["schemas"]["SubagentInstallation"]["required"].remove("availability")
+    with pytest.raises(AssertionError):
+        _check_result_drift("subagents.install", method, changed)
 
 
 # Three explicit smoke tests called out in the implementation brief.  These

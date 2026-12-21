@@ -721,17 +721,18 @@ def _npx_install(
     installs of the same specs on two machines do not write over each other. An
     exact version is installed once. Anything else -- a range, a tag, a bare
     name -- is brought up to date at each launch (``npm update``), as npx asks
-    the registry each time what it means now; when that fails, the install
-    made before still starts. Launches of the same specs take turns.
+    the registry each time what it means now. An untouched cached target may
+    survive a failure before mutation; an in-place failure taints the tree.
+    Launches of the same specs take turns.
 
     An install that was killed leaves a directory that looks installed and is
-    not, so a marker file says whether the last run of npm finished: an
-    install without one is done again. The lock is held by the process that
-    installs, and a stale one -- left by a Raven that died -- is broken, so an
-    npm this Raven started is never run beside another one.
+    not, so completion requires a success marker and no pending transaction.
+    The worker owns manifest preparation, cache reuse, npm and publication
+    under the downloader's lock; the caller's compatibility lock cannot
+    release a live downloader when Raven dies.
     """
     key = hashlib.sha256("\n".join(sorted(request.specs)).encode("utf-8")).hexdigest()[:16]
-    prefix = (cache_root if cache_root is not None else _default_cache_root()) / key
+    prefix = ((cache_root if cache_root is not None else _default_cache_root()) / key).resolve()
     manifest = {"private": True, "dependencies": {name: version or "latest" for name, version in request.packages}}
     # Another launch of the same specs may be installing here. The wait is
     # bounded by the caller's own budget: past it the launch starts as it was
@@ -740,36 +741,38 @@ def _npx_install(
     if deadline is not None:
         lock_timeout = max(0.0, min(lock_timeout, deadline - time.monotonic()))
     with _exclusive(prefix / ".lock", lock_timeout):
-        written = _read_json(prefix / "package.json")
-        if written != manifest:
-            (prefix / "package.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-        installed = (
-            written == manifest
-            and (prefix / ".installed").is_file()
-            and all((prefix / "node_modules" / name / "package.json").is_file() for name, _ in request.packages)
-        )
-        if installed and all(_EXACT_VERSION.fullmatch(version) for _, version in request.packages):
-            return prefix
-        # An npm of a Raven that died is still installing here: this lock is
-        # free, that npm is not. Wait for it rather than run a second one over
-        # the same directory.
+        # Compatibility with downloads an older Raven started without the worker.
         _await_orphan(prefix, deadline)
-        installed = (
-            written == manifest
-            and (prefix / ".installed").is_file()
-            and all((prefix / "node_modules" / name / "package.json").is_file() for name, _ in request.packages)
-        )
-        if installed and all(_EXACT_VERSION.fullmatch(version) for _, version in request.packages):
-            return prefix
         if deadline is not None and time.monotonic() >= deadline:
-            # The budget is spent: the launch starts as it was configured
-            # rather than hold the answer back, and the install made before
-            # still starts.
-            return prefix if installed else None
-        if _npm_install(prefix, "update" if installed else "install", env, deadline):
-            (prefix / ".installed").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+            return None
+        exact = all(_EXACT_VERSION.fullmatch(version) for _, version in request.packages)
+        if _npm_install(prefix, "install", env, deadline, manifest, exact):
             return prefix
-        return prefix if installed else None
+        from raven.utils.install_process import resource_busy
+
+        return prefix if not resource_busy(prefix / ".download.lock") and _mirror_complete(prefix, manifest) else None
+
+
+def _mirror_complete(prefix: Path, manifest: dict) -> bool:
+    from raven.utils.install_process import target_complete
+
+    return (prefix / ".installed").is_file() and target_complete(_mirror_target(prefix, manifest))
+
+
+def _mirror_target(prefix: Path, manifest: dict) -> dict:
+    from raven.utils.install_components import adapter_components
+
+    components = {name: adapter_components(f"{name}@{version}") for name, version in manifest["dependencies"].items()}
+    target = {
+        "manifest": str(prefix / "package.json"),
+        "project": manifest,
+        "packages": [str(prefix / "node_modules" / name / "package.json") for name in manifest["dependencies"]],
+        "pending_file": str(prefix / ".download.pending"),
+        "resource": str(prefix / ".download.lock"),
+    }
+    if any(components.values()) or manifest["dependencies"].get("pi-acp") == "0.0.36":
+        target.update(package_components=components, boundary=str(prefix), repair_tree=str(prefix / "node_modules"))
+    return target
 
 
 def _await_orphan(prefix: Path, deadline: float | None) -> None:
@@ -806,7 +809,14 @@ def _default_cache_root() -> Path:
     return raven_home() / "cache" / "npx"
 
 
-def _npm_install(prefix: Path, verb: str, env: Mapping[str, str], deadline: float | None) -> bool:
+def _npm_install(
+    prefix: Path,
+    verb: str,
+    env: Mapping[str, str],
+    deadline: float | None,
+    manifest: dict | None = None,
+    reuse_complete: bool = False,
+) -> bool:
     """Run ``npm <verb>`` in ``prefix`` against the mirror; whether it finished.
 
     The registry goes on the command line of this npm alone, which ends with
@@ -814,6 +824,8 @@ def _npm_install(prefix: Path, verb: str, env: Mapping[str, str], deadline: floa
     children too: on Windows the npm found is a .cmd, and the node it starts
     would outlive cmd.exe.
     """
+    from raven.utils.install_process import start_install_process
+
     npm = shutil.which("npm", path=env.get("PATH") or os.environ.get("PATH", os.defpath))
     if npm is None:
         return False
@@ -821,37 +833,25 @@ def _npm_install(prefix: Path, verb: str, env: Mapping[str, str], deadline: floa
     if deadline is not None:
         timeout = min(timeout, max(0.0, deadline - time.monotonic()))
     try:
-        proc = subprocess.Popen(
+        validation = _mirror_target(prefix, manifest) if manifest is not None else None
+        job = start_install_process(
             [npm, verb, "--registry", NPM_REGISTRY, "--no-audit", "--no-fund"],
-            cwd=prefix,
+            cwd=str(prefix),
+            resource=prefix / ".download.lock",
             env=dict(env),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            start_new_session=os.name != "nt",
-            creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+            validation=validation,
+            complete_file=prefix / ".installed" if manifest is not None else None,
+            reuse_complete=reuse_complete,
+            timeout=timeout,
         )
     except OSError as exc:
         logger.warning("npm could not be started in {}: {}", prefix, exc)
         return False
-    pid_file = prefix / "install.pid"
-    with contextlib.suppress(OSError):
-        pid_file.write_text(str(proc.pid), encoding="utf-8")
-    try:
-        out, _ = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        _end_group(proc)
-        proc.communicate()
-        logger.warning("npm {} in {} did not finish in {:.0f}s", verb, prefix, timeout)
-        return False
-    finally:
-        with contextlib.suppress(OSError):
-            pid_file.unlink()
-    if proc.returncode != 0:
-        said = out.decode("utf-8", "replace").strip()[-800:]
-        logger.warning("npm {} in {} failed (exit {}): {}", verb, prefix, proc.returncode, said)
-        return False
-    return True
+    job.process.wait()
+    result = job.status()
+    if result.get("returncode") != 0:
+        logger.warning("npm {} in {} failed: {}", verb, prefix, result.get("detail", "worker failed"))
+    return result.get("returncode") == 0
 
 
 def _end_group(proc: subprocess.Popen) -> None:

@@ -648,7 +648,22 @@ class _Installs:
         self.running = 0
         self.overlapped = False
 
-    def __call__(self, prefix: Path, verb: str, _env: object, deadline: float | None = None) -> bool:
+    def __call__(
+        self,
+        prefix: Path,
+        verb: str,
+        _env: object,
+        deadline: float | None = None,
+        manifest: dict | None = None,
+        reuse_complete: bool = False,
+    ) -> bool:
+        if manifest is not None and reuse_complete and mirrors._mirror_complete(prefix, manifest):
+            return True
+        if manifest is not None:
+            verb = "update" if mirrors._mirror_complete(prefix, manifest) else "install"
+            (prefix / ".download.pending").write_text("incomplete", encoding="utf-8")
+            (prefix / "package.json").write_text(json.dumps(manifest), encoding="utf-8")
+        requested = manifest
         self.runs.append((prefix, verb))
         self.running += 1
         self.overlapped |= self.running > 1
@@ -666,6 +681,9 @@ class _Installs:
                     (package / relative).parent.mkdir(parents=True, exist_ok=True)
                     (package / relative).write_text(text, encoding="utf-8")
                     (package / relative).chmod(0o755 if self.executable else 0o644)
+            if requested is not None:
+                (prefix / ".installed").write_text(json.dumps(requested), encoding="utf-8")
+                (prefix / ".download.pending").unlink(missing_ok=True)
             return True
         finally:
             self.running -= 1
@@ -842,12 +860,15 @@ class TestNpxLaunches:
 
         assert [verb for _prefix, verb in installs.runs] == ["install", "update"]
 
-    def test_a_failed_update_starts_the_install_made_before(self, network, installs, project, tmp_path) -> None:
+    def test_a_failed_in_place_update_cannot_reuse_the_old_completion_marker(
+        self, network, installs, project, tmp_path
+    ) -> None:
         argv = ["npx", "-y", "@acme/agent"]
         first = mirrors.package_launch(argv, self._env(tmp_path), str(project))
         installs.fails = True
 
-        assert mirrors.package_launch(argv, self._env(tmp_path), str(project)) == first != argv
+        assert first != argv
+        assert mirrors.package_launch(argv, self._env(tmp_path), str(project)) == argv
 
     def test_a_failed_install_starts_npx_as_configured(self, network, installs, project, tmp_path) -> None:
         installs.fails = True

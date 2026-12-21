@@ -807,6 +807,12 @@ async def test_on_windows_an_acp_server_that_is_a_batch_file_starts_from_the_chi
     entry = tmp_path / "npm-cache" / "_npx" / npx_fetch.cache_key("@scope/server")
     entry.mkdir(parents=True)
     (entry / "package.json").write_text("{}")
+    package = entry / "node_modules" / "@scope" / "server"
+    package.mkdir(parents=True)
+    (package / "package.json").write_text(
+        json.dumps({"name": "@scope/server", "version": "1.0.0", "bin": {"server": "cli.js"}})
+    )
+    (package / "cli.js").write_text("// Fake cached server entry.\n")
     monkeypatch.setattr(backend_env, "_on_windows", lambda: True)
     monkeypatch.setattr(backend_env, "login_shell_env", lambda: {"PATH": str(npx.parent)})
     started: list[tuple[str, ...]] = []
@@ -869,3 +875,29 @@ def test_on_windows_a_directory_named_program_resolves_in_the_childs_cwd(
     assert backend_env.resolve_program(["./absent-agent"], {"PATH": "/x"}, cwd=str(row)) == [
         str(row / "absent-agent.exe")
     ]
+
+
+def test_managed_agent_path_is_a_fallback_in_the_current_raven_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path / "one"))
+    monkeypatch.setattr(backend_env, "_on_windows", lambda: False)
+    monkeypatch.setattr(backend_env, "_LOGIN_ENV", {"PATH": "/user/bin"})
+    managed = backend_env.managed_agent_bin()
+    assert backend_env.login_shell_env()["PATH"] == "/user/bin"
+    managed.mkdir(parents=True)
+    assert backend_env.login_shell_env()["PATH"] == f"/user/bin{os.pathsep}{managed}"
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path / "two"))
+    assert backend_env.login_shell_env()["PATH"] == "/user/bin"
+
+
+def test_windows_managed_executables_use_the_prefix_itself(tmp_path, monkeypatch):
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    monkeypatch.setattr(backend_env, "_on_windows", lambda: True)
+    assert backend_env.managed_agent_bin() == tmp_path / "tools" / "npm"
+
+
+def test_explicit_entry_path_keeps_priority_over_the_managed_fallback(tmp_path, monkeypatch):
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    backend_env.managed_agent_bin().mkdir(parents=True)
+    monkeypatch.setattr(backend_env, "_LOGIN_ENV", {"PATH": "/user/bin"})
+    effective = {**backend_env.login_shell_env(), "PATH": "/explicit/bin"}
+    assert effective["PATH"] == "/explicit/bin"

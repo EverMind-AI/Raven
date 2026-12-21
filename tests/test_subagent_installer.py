@@ -1,0 +1,829 @@
+"""Installation candidate coverage, exclusions and complete runtime version intervals."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+
+from raven.agent.subagent.installer import INSTALL_RECIPES, installation_status, matches_launch
+from raven.agent.subagent.mirasim_presets import MIRASIM_PRESETS
+from raven.agent.subagent.presets import THIRD_PARTY_SUBAGENT_PRESETS, third_party_subagent_preset
+
+
+def test_recipes_cover_every_local_preset_and_no_other_agent() -> None:
+    local = set(THIRD_PARTY_SUBAGENT_PRESETS) - set(MIRASIM_PRESETS) - {"mirothinker"}
+    assert len(local) == 16
+    assert set(INSTALL_RECIPES) == local
+    for key, recipe in INSTALL_RECIPES.items():
+        assert recipe.preset == key
+        assert recipe.sources and all(source.startswith("https://") for source in recipe.sources)
+        assert recipe.executable
+        assert recipe.candidate_platforms and recipe.candidate_architectures
+        assert recipe.ignore_scripts or recipe.scripts
+        if recipe.method == "native":
+            assert recipe.candidate_version in {"1.0.6", "1.5.32", "3.11.1"}
+            assert recipe.blockers
+        else:
+            assert recipe.package and recipe.candidate_version
+
+
+@pytest.mark.parametrize("preset", sorted(INSTALL_RECIPES))
+def test_unimplemented_execution_never_claims_to_have_started_or_prepared_an_agent(preset: str) -> None:
+    status = installation_status(preset)
+    assert status["availability"] == "blocked"
+    assert status["reason"] == "execution_unavailable"
+    assert status["prepared"] is None
+    assert status["operation"] is None
+
+
+@pytest.mark.parametrize("preset", [*MIRASIM_PRESETS, "mirothinker", "custom-agent", None])
+def test_excluded_agents_have_no_executable_installation_target(preset: str | None) -> None:
+    status = installation_status(preset)
+    assert status["availability"] == "excluded"
+    assert status["method"] is None
+    assert status["candidate_version"] is None
+
+
+def test_remote_and_raven_owned_rows_cannot_borrow_a_local_installation_recipe() -> None:
+    assert installation_status("qwen_code", machine="box")["reason"] == "remote_machine"
+    assert installation_status("qwen_code", own=True)["reason"] == "raven_agent"
+
+
+@pytest.mark.parametrize(
+    ("preset", "version", "accepted"),
+    [
+        ("qwen_code", (21, 9, 0), False),
+        ("qwen_code", (22, 0, 0), True),
+        ("minimax_code", (22, 18, 9), False),
+        ("minimax_code", (22, 19, 0), True),
+        ("minimax_code", (23, 9, 0), False),
+        ("minimax_code", (24, 1, 0), False),
+        ("minimax_code", (24, 2, 0), True),
+        ("minimax_code", (26, 9, 0), True),
+        ("minimax_code", (27, 0, 0), False),
+        ("dsh", (24, 22, 2), False),
+        ("dsh", (24, 22, 3), True),
+        ("dsh", (25, 0, 0), False),
+        ("dsh", (26, 13, 0), False),
+        ("dsh", (26, 13, 1), True),
+        ("openclaw", (24, 15, 9), False),
+        ("openclaw", (24, 16, 0), True),
+        ("openclaw", (25, 9, 0), False),
+        ("openclaw", (26, 1, 0), True),
+        ("kimi_code", (24, 14, 9), False),
+        ("kimi_code", (24, 15, 0), True),
+        ("qoder", (20, 8, 9), False),
+        ("qoder", (20, 9, 0), True),
+    ],
+)
+def test_runtime_ranges_preserve_unions_upper_bounds_and_documented_floors(preset, version, accepted) -> None:
+    assert INSTALL_RECIPES[preset].accepts_node(version) is accepted
+
+
+def test_an_undeclared_runtime_is_unknown_instead_of_accepted() -> None:
+    assert INSTALL_RECIPES["hermes"].accepts_node((18, 0, 0)) is None
+
+
+def test_pi_requires_its_external_cli_and_the_preset_adapter() -> None:
+    recipe = INSTALL_RECIPES["pi"]
+    assert recipe.package == "@earendil-works/pi-coding-agent"
+    assert recipe.executable == "pi"
+    assert recipe.adapter == "pi-acp@0.0.36"
+
+
+@pytest.mark.parametrize("preset", sorted(INSTALL_RECIPES))
+def test_renaming_a_canonical_row_preserves_its_target(preset):
+    row = third_party_subagent_preset(preset)
+    row["name"] = "my renamed agent"
+    assert matches_launch(SimpleNamespace(**row))
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"command": "npx -y @agentclientprotocol/claude-agent-acp@0.81.1"},
+        {"command": "custom-agent acp"},
+        {"cwd": "/custom/project"},
+        {"env": {"CODEX_PATH": "/custom/codex"}},
+        {"machine": "box"},
+        {"kind": "cli"},
+    ],
+)
+def test_an_actual_entry_cannot_borrow_another_installations_prepared_verdict(change):
+    row = third_party_subagent_preset("claude_code")
+    cfg = SimpleNamespace(**{**row, **change})
+    assert not matches_launch(cfg)
+    assert installation_status("claude_code", configuration=cfg)["prepared"] is None
+    assert installation_status("claude_code", configuration=cfg)["reason"] == "launch_mismatch"
+
+
+async def test_overlapping_web_generations_only_close_the_last_service_owner():
+    from raven.agent.subagent.installer import InstallationService
+
+    closed = []
+
+    class Observed(InstallationService):
+        async def close(self):
+            closed.append(True)
+
+    service = Observed()
+    old, new = object(), object()
+    service.attach(old)
+    service.attach(new)
+    await service.detach(old)
+    assert not closed
+    await service.detach(new)
+    assert closed == [True]
+
+
+async def test_shutdown_before_a_queued_attempt_starts_still_records_interruption():
+    from raven.agent.subagent.installer import InstallationService, _acceptance_key
+
+    service = InstallationService(accepted_targets=frozenset({_acceptance_key("qwen_code")}))
+    await service.start("qwen_code")
+    await service.close()
+    operation = service.status("qwen_code")["operation"]
+    assert operation["state"] == "failed"
+    assert operation["error_code"] == "interrupted"
+    assert operation["finished_at_ms"] is not None
+
+
+def _write_target(target):
+    import json
+    from pathlib import Path
+
+    package = Path(target["manifest"]).parent
+    package.mkdir(parents=True, exist_ok=True)
+    metadata = {"name": target["name"], "version": target["version"], "bin": {"adapter": "entry.js"}}
+    (package / "package.json").write_text(json.dumps(metadata))
+    (package / "entry.js").write_text("fixture")
+    for relative in target.get("files", []):
+        path = package / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("fixture")
+
+    def components(owner, rows):
+        for row in rows:
+            child = owner / "node_modules" / row["name"]
+            child.mkdir(parents=True, exist_ok=True)
+            (child / "package.json").write_text(
+                json.dumps({"name": row.get("identity", row["name"]), "version": row["version"]})
+            )
+            for relative in row.get("files", []) + row.get("executables", []):
+                path = child / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("fixture")
+                path.chmod(0o755)
+            components(child, row.get("components", []))
+
+    components(package, target.get("components", []))
+    if target.get("entry_manifest"):
+        Path(target["entry_manifest"]).write_text("{}")
+    if target.get("executable"):
+        executable = Path(target["executable"])
+        executable.parent.mkdir(parents=True, exist_ok=True)
+        executable.write_text("#!/bin/sh\nexit 0\n")
+        executable.chmod(0o755)
+
+
+@pytest.fixture
+def recipes_env(tmp_path, monkeypatch):
+    import os
+    import subprocess
+    from pathlib import Path
+
+    from raven.acp_client import npx_fetch
+    from raven.agent.subagent import installer
+    from raven.agent.subagent.backends import env as agent_env
+    from raven.utils import mirrors
+
+    if os.name == "nt":
+        pytest.skip("POSIX fake executables; native Windows lifecycle acceptance remains pending")
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    for name in ["node", "npm", "npx"]:
+        path = bindir / name
+        path.write_text("#!/bin/sh\nexit 97\n")
+        path.chmod(0o755)
+    home = tmp_path / "raven"
+    home.mkdir()
+    shell = {"HOME": str(tmp_path), "PATH": f"{bindir}:/usr/bin:/bin", "npm_config_cache": str(tmp_path / "cache")}
+    monkeypatch.setenv("RAVEN_HOME", str(home))
+    monkeypatch.setattr(agent_env, "_LOGIN_ENV", shell)
+    monkeypatch.setattr(agent_env, "refresh_login_shell_env", lambda: True)
+    versions = {"node": "v26.13.1", "npm": "10.9.9", "pi": "1.10.0"}
+    queries = []
+
+    def version(argv, **kwargs):
+        assert argv[1:] == ["--version"]
+        name = Path(argv[0]).name
+        assert name in versions
+        queries.append(name)
+        return subprocess.CompletedProcess(argv, 0, versions[name] + "\n", "")
+
+    monkeypatch.setattr(installer.subprocess, "run", version)
+    installs = []
+
+    def install(argv, **kwargs):
+        installs.append((argv, kwargs))
+        if kwargs["validation"]["name"] == "@xai-official/grok":
+            _write_official_grok_layout(kwargs["validation"], kwargs["env"]["GROK_HOME"])
+        else:
+            _write_target(kwargs["validation"])
+        return SimpleNamespace(
+            process=SimpleNamespace(poll=lambda: 0, wait=lambda timeout: 0),
+            status=lambda: {"returncode": 0, "state": "succeeded", "detail": "fixture"},
+            stop=lambda: None,
+        )
+
+    monkeypatch.setattr(installer, "start_install_process", install)
+    adapters = []
+    targets = {}
+
+    async def mirror(command, env, cwd):
+        return command
+
+    async def fetched(name, command, **kwargs):
+        spec = npx_fetch.fetchable_package(command)
+        adapters.append(spec)
+        target = npx_fetch._npx_target(tmp_path / "cache" / "_npx" / npx_fetch.cache_key(spec), spec)
+        _write_target(target)
+        targets[spec] = target
+
+    def cached(command, **kwargs):
+        spec = npx_fetch.fetchable_package(command)
+        return {"complete": True, "target": targets[spec]}
+
+    monkeypatch.setattr(mirrors, "package_launch_async", mirror)
+    monkeypatch.setattr(npx_fetch, "ensure_fetched", fetched)
+    monkeypatch.setattr(npx_fetch, "cache_status", cached)
+    accepted = frozenset(installer._acceptance_key(k) for k, r in INSTALL_RECIPES.items() if r.method != "native")
+    service = installer.InstallationService(accepted_targets=accepted)
+    return SimpleNamespace(
+        service=service,
+        shell=shell,
+        installs=installs,
+        adapters=adapters,
+        targets=targets,
+        versions=versions,
+        queries=queries,
+        bindir=bindir,
+        home=home,
+    )
+
+
+async def _finished(env, preset):
+    import asyncio
+
+    await asyncio.gather(*(attempt.task for attempt in env.service.attempts.values() if attempt.task))
+    return env.service.status(preset)
+
+
+@pytest.mark.parametrize("preset", [k for k, r in INSTALL_RECIPES.items() if r.method != "native"])
+async def test_each_non_native_recipe_prepares_its_actual_stages_without_connecting(recipes_env, preset):
+    env = recipes_env
+    await env.service.start(preset)
+    status = await _finished(env, preset)
+    assert status["operation"]["state"] == "succeeded", status
+    assert status["prepared"] is True
+    recipe = INSTALL_RECIPES[preset]
+    if recipe.method == "npx":
+        assert not env.installs
+        assert env.adapters == [f"{recipe.package}@{recipe.candidate_version}"]
+    elif recipe.adapter:
+        assert len(env.installs) == 1
+        assert env.adapters == [recipe.adapter]
+    else:
+        assert len(env.installs) == 1
+        assert not env.adapters
+    assert set(env.queries) <= {"node", "npm"}
+    assert all(call[1]["env"]["npm_config_engine_strict"] == "true" for call in env.installs)
+
+
+async def test_existing_compatible_user_pi_is_preserved_and_only_the_adapter_is_prepared(recipes_env):
+    env = recipes_env
+    pi = env.bindir / "pi"
+    pi.write_text("#!/bin/sh\nexit 97\n")
+    pi.chmod(0o755)
+    before = pi.read_bytes()
+    env.versions["pi"] = "0.99.0"
+    await env.service.start("pi")
+    status = await _finished(env, "pi")
+    assert status["prepared"] is True, status
+    assert not env.installs
+    assert env.adapters == ["pi-acp@0.0.36"]
+    assert pi.read_bytes() == before
+    pi.unlink()
+    assert env.service.status("pi")["prepared"] is False
+
+
+async def test_old_user_pi_is_not_upgraded_or_replaced(recipes_env):
+    env = recipes_env
+    pi = env.bindir / "pi"
+    pi.write_text("#!/bin/sh\nexit 97\n")
+    pi.chmod(0o755)
+    env.versions["pi"] = "0.98.9"
+    await env.service.start("pi")
+    status = await _finished(env, "pi")
+    assert status["operation"]["error_code"] == "version_conflict"
+    assert not env.installs and not env.adapters
+
+
+@pytest.mark.parametrize("preset", ["claude_code", "codex"])
+async def test_an_adapter_does_not_remain_prepared_when_its_real_runtime_disappears(recipes_env, preset):
+    from pathlib import Path
+
+    env = recipes_env
+    await env.service.start(preset)
+    assert (await _finished(env, preset))["prepared"] is True
+    target = next(iter(env.targets.values()))
+    first = target["components"][0]
+    package = Path(target["manifest"]).parent / "node_modules" / first["name"]
+    (package / "package.json").unlink()
+    assert env.service.status(preset)["prepared"] is False
+
+
+@pytest.mark.parametrize("preset", ["claude_code", "codex", "pi"])
+async def test_direct_adapter_install_captures_a_cold_launch_environment(recipes_env, monkeypatch, preset):
+    from raven.agent.subagent.backends import env as agent_env
+
+    shell = dict(agent_env._LOGIN_ENV)
+    captures = []
+
+    def capture(**kwargs):
+        captures.append(kwargs)
+        return shell
+
+    monkeypatch.setattr(agent_env, "_LOGIN_ENV", None)
+    monkeypatch.setattr(agent_env, "_LOGIN_ENV_FAILED", False)
+    monkeypatch.setattr(agent_env, "_capture_now", capture)
+    assert recipes_env.service.status(preset)["reason"] == "cache_identity_unproven"
+    assert (await recipes_env.service.start(preset))["started"] is True
+    assert (await _finished(recipes_env, preset))["prepared"] is True
+    assert len(captures) == 1
+
+
+@pytest.mark.parametrize("target", ["custom", "unaccepted"])
+async def test_cold_environment_capture_does_not_bypass_install_guards(recipes_env, monkeypatch, target):
+    from raven.agent.subagent.backends import env as agent_env
+    from raven.agent.subagent.installer import InstallationService
+
+    monkeypatch.setattr(agent_env, "_LOGIN_ENV", None)
+    monkeypatch.setattr(agent_env, "_LOGIN_ENV_FAILED", False)
+    monkeypatch.setattr(agent_env, "_capture_now", lambda **_: pytest.fail("blocked target must not capture a shell"))
+    if target == "custom":
+        service = recipes_env.service
+        rows = (SimpleNamespace(preset="pi", kind="acp", command="custom", cwd=None, env={}, machine=None),)
+    else:
+        service = InstallationService()
+        rows = ()
+    assert (await service.start("pi", configurations=rows))["started"] is False
+    assert not service.attempts
+
+
+@pytest.mark.parametrize("libc", [("musl", "1.2.5"), ("glibc", "2.38"), ("glibc", "2.40")])
+def test_acceptance_does_not_spread_to_a_different_linux_abi(monkeypatch, libc):
+    from raven.agent.subagent import installer
+
+    monkeypatch.setattr(installer, "_target_key", lambda preset: (preset, "linux", "x64"))
+    monkeypatch.setattr(installer.platform, "libc_ver", lambda: ("glibc", "2.39"))
+    accepted = installer._acceptance_key("qwen_code")
+    service = installer.InstallationService(accepted_targets=frozenset({accepted}))
+    assert service.status("qwen_code")["availability"] == "auto"
+    monkeypatch.setattr(installer.platform, "libc_ver", lambda: libc)
+    assert service.status("qwen_code")["reason"] == "execution_unavailable"
+
+
+def test_native_acceptance_is_bound_to_the_selected_publisher_bytes(monkeypatch):
+    from raven.agent.subagent import installer
+
+    asset = SimpleNamespace(algorithm="sha256", digest="a" * 64)
+    monkeypatch.setattr(installer, "_native_candidate", lambda _: asset)
+    accepted = installer._acceptance_key("antigravity")
+    service = installer.InstallationService(accepted_targets=frozenset({accepted}))
+    assert service.status("antigravity")["availability"] == "auto"
+    asset.digest = "b" * 64
+    assert service.status("antigravity")["reason"] == "execution_unavailable"
+
+
+def test_legacy_platform_only_acceptance_cannot_enable_execution():
+    from raven.agent.subagent import installer
+
+    service = installer.InstallationService(accepted_targets=frozenset({installer._target_key("qwen_code")}))
+    assert service.status("qwen_code")["reason"] == "execution_unavailable"
+
+
+@pytest.mark.parametrize(
+    ("runtime_version", "native_version", "accepted"),
+    [
+        ("0.177.4", "0.177.4", True),
+        ("0.177.3", "0.177.3", False),
+        ("0.177.5", "0.177.5", False),
+        ("0.177.4", "0.177.3", False),
+        ("0.177.3", "0.177.4", False),
+        ("0.177.5", "0.177.4", False),
+    ],
+)
+def test_codex_runtime_requires_the_accepted_patch_in_both_package_layers(
+    tmp_path, runtime_version, native_version, accepted
+):
+    import json
+
+    from raven.utils.install_components import adapter_components
+    from raven.utils.install_process import target_complete
+
+    components = adapter_components("@agentclientprotocol/codex-acp@2.14.1")
+    assert components[0]["version"] == "0.177.4"
+    target = {
+        "manifest": str(tmp_path / "adapter/package.json"),
+        "name": "@agentclientprotocol/codex-acp",
+        "version": "2.14.1",
+        "components": components,
+        "executable": str(tmp_path / "bin/codex-acp"),
+    }
+    _write_target(target)
+    runtime = tmp_path / "adapter/node_modules/@openai/codex"
+    native = runtime / "node_modules" / components[0]["components"][0]["name"]
+    suffix = components[0]["components"][0]["version"].removeprefix("0.177.4")
+    for directory, version in ((runtime, runtime_version), (native, native_version + suffix)):
+        manifest = directory / "package.json"
+        metadata = json.loads(manifest.read_text())
+        metadata["version"] = version
+        manifest.write_text(json.dumps(metadata))
+    assert target_complete(target) is accepted
+
+
+@pytest.mark.parametrize("npm", [(10, 9, 9), (11, 16, 0), (12, 2, 3)])
+def test_script_policy_is_explicit_without_changing_shared_configuration(npm):
+    from raven.agent.subagent.installer import _install_environment
+
+    incoming = {
+        "PATH": "/fixture",
+        "npm_config_ignore_scripts": "false",
+        "npm_config_dangerously_allow_all_scripts": "true",
+    }
+    for name in ["kimi_code", "qoder", "pi", "claude_code", "codex"]:
+        result = _install_environment(INSTALL_RECIPES[name], incoming, npm)
+        assert result["npm_config_ignore_scripts"] == "true"
+        assert "npm_config_dangerously_allow_all_scripts" not in result
+    allowed = _install_environment(INSTALL_RECIPES["opencode"], incoming, npm)
+    assert allowed["npm_config_ignore_scripts"] == "false"
+    if npm >= (11, 16, 0):
+        assert allowed["npm_config_allow_scripts"] == "opencode-ai"
+        assert allowed["npm_config_strict_allow_scripts"] == "true"
+    assert incoming["npm_config_ignore_scripts"] == "false"
+
+
+@pytest.mark.parametrize(
+    ("npm", "node", "expected"),
+    [
+        ((10, 9, 9), (18, 16, 9), False),
+        ((10, 9, 9), (18, 17, 0), True),
+        ((11, 16, 0), (20, 16, 9), False),
+        ((11, 16, 0), (20, 17, 0), True),
+        ((11, 16, 0), (21, 9, 0), False),
+        ((11, 16, 0), (22, 8, 9), False),
+        ((11, 16, 0), (22, 9, 0), True),
+        ((12, 2, 3), (22, 22, 1), False),
+        ((12, 2, 3), (22, 22, 2), True),
+        ((12, 2, 3), (23, 9, 0), False),
+        ((12, 2, 3), (24, 14, 9), False),
+        ((12, 2, 3), (24, 15, 0), True),
+        ((12, 2, 3), (25, 9, 0), False),
+        ((12, 2, 3), (26, 0, 0), True),
+        ((13, 0, 0), (26, 0, 0), False),
+    ],
+)
+def test_npm_own_runtime_intervals_are_checked_independently(npm, node, expected):
+    from raven.agent.subagent.installer import _npm_accepts_node
+
+    assert _npm_accepts_node(npm, node) is expected
+
+
+@pytest.mark.parametrize(
+    ("message", "code"),
+    [
+        ("npm error EBADENGINE", "runtime_incompatible"),
+        ("npm error EACCES", "permission_denied"),
+        ("npm error ENOSPC", "disk_full"),
+        ("npm error ENOTFOUND", "network"),
+        ("npm error ESTRICTALLOWSCRIPTS", "script_policy"),
+    ],
+)
+def test_adapter_errors_have_the_same_classification_as_npm_steps(message, code):
+    from raven.agent.subagent.installer import _failure_detail
+
+    assert _failure_detail(RuntimeError(message)).startswith(code + ":")
+
+
+async def test_pi_partial_adapter_failure_is_retryable_without_reinstalling_the_preserved_body(
+    recipes_env, monkeypatch
+):
+    from raven.acp_client import npx_fetch
+
+    env = recipes_env
+    pi = env.bindir / "pi"
+    pi.write_text("fixture")
+    pi.chmod(0o755)
+    original = npx_fetch.ensure_fetched
+
+    async def failed(*args, **kwargs):
+        raise RuntimeError("npm error ENOSPC")
+
+    monkeypatch.setattr(npx_fetch, "ensure_fetched", failed)
+    await env.service.start("pi")
+    status = await _finished(env, "pi")
+    assert status["prepared"] is False
+    assert status["operation"]["error_code"] == "disk_full"
+    assert status["operation"]["retryable"]
+    monkeypatch.setattr(npx_fetch, "ensure_fetched", original)
+    await env.service.start("pi")
+    assert (await _finished(env, "pi"))["prepared"] is True
+    assert not env.installs
+
+
+async def test_a_canonical_preparation_cannot_mark_an_old_pin_or_custom_entry_as_prepared(recipes_env):
+    env = recipes_env
+    await env.service.start("claude_code")
+    assert (await _finished(env, "claude_code"))["prepared"] is True
+    canonical = third_party_subagent_preset("claude_code")
+    for change in [
+        {"command": "npx -y @agentclientprotocol/claude-agent-acp@0.81.1"},
+        {"command": "custom acp"},
+        {"env": {"SDK_PATH": "/custom"}},
+        {"cwd": "/custom"},
+    ]:
+        cfg = SimpleNamespace(**{**canonical, **change})
+        status = env.service.status("claude_code", configuration=cfg)
+        assert status["availability"] == "blocked"
+        assert status["prepared"] is None
+        assert status["operation"] is None
+        started = await env.service.start("claude_code", configurations=(cfg,))
+        assert started["started"] is False
+    assert len(env.adapters) == 1
+
+
+async def test_explicit_path_can_reuse_external_pi_without_requiring_the_managed_bin(recipes_env):
+    env = recipes_env
+    pi = env.bindir / "pi"
+    pi.write_text("fixture")
+    pi.chmod(0o755)
+    cfg = SimpleNamespace(**{**third_party_subagent_preset("pi"), "env": {"PATH": env.shell["PATH"]}})
+    await env.service.start("pi", configurations=(cfg,))
+    assert (await _finished(env, "pi"))["prepared"] is True
+    assert not env.installs
+
+
+@pytest.mark.parametrize(
+    ("system", "arch", "preset", "libc"),
+    [
+        ("linux", "riscv64", "qwen_code", ("glibc", "2.39")),
+        ("win32", "arm64", "qoder", ("", "")),
+        ("linux", "x64", "grok", ("musl", "1.2.5")),
+        ("linux", "x64", "grok", ("glibc", "2.27")),
+    ],
+)
+def test_known_unsupported_platforms_fail_before_any_installer(system, arch, preset, libc, monkeypatch):
+    from raven.agent.subagent import installer
+
+    monkeypatch.setattr(installer, "_target_key", lambda _: (preset, system, arch))
+    monkeypatch.setattr(installer.platform, "libc_ver", lambda: libc)
+    with pytest.raises(ValueError, match="platform_unsupported"):
+        installer._platform_preflight(INSTALL_RECIPES[preset])
+
+
+async def test_another_cache_writer_prevents_prepared_even_before_it_marks_pending(recipes_env):
+    from pathlib import Path
+
+    import portalocker
+
+    env = recipes_env
+    await env.service.start("claude_code")
+    assert (await _finished(env, "claude_code"))["prepared"] is True
+    resource = Path(next(iter(env.targets.values()))["resource"])
+    resource.parent.mkdir(parents=True, exist_ok=True)
+    with resource.open("a+b") as handle:
+        portalocker.lock(handle, portalocker.LOCK_EX | portalocker.LOCK_NB)
+        assert env.service.status("claude_code")["prepared"] is False
+    assert env.service.status("claude_code")["prepared"] is True
+
+
+@pytest.mark.parametrize(
+    ("node", "glibc", "accepted"),
+    [
+        ((22, 19, 0), "2.28", False),
+        ((22, 19, 0), "2.29", True),
+        ((24, 2, 0), "2.29", True),
+        ((25, 0, 0), "2.33", False),
+        ((25, 0, 0), "2.34", True),
+        ((26, 1, 0), "2.33", False),
+        ((26, 1, 0), "2.34", True),
+    ],
+)
+def test_minimax_sqlite_prebuild_requirements_depend_on_the_node_abi(node, glibc, accepted, monkeypatch):
+    from raven.agent.subagent import installer
+
+    monkeypatch.setattr(installer.os.sys, "platform", "linux")
+    monkeypatch.setattr(installer.platform, "libc_ver", lambda: ("glibc", glibc))
+    if accepted:
+        installer._runtime_preflight(INSTALL_RECIPES["minimax_code"], node)
+    else:
+        with pytest.raises(ValueError, match="platform_unverified"):
+            installer._runtime_preflight(INSTALL_RECIPES["minimax_code"], node)
+
+
+async def test_status_handles_an_inaccessible_resource_lock_without_running_a_program(recipes_env, monkeypatch):
+    from raven.agent.subagent import installer
+
+    env = recipes_env
+    await env.service.start("qwen_code")
+    assert (await _finished(env, "qwen_code"))["prepared"] is True
+    before = len(env.queries)
+
+    def denied(_):
+        raise PermissionError("fixture lock cannot be read")
+
+    monkeypatch.setattr(installer, "resource_busy", denied)
+    assert env.service.status("qwen_code")["prepared"] is None
+    assert len(env.queries) == before
+
+
+def _write_official_grok_layout(target, grok_home):
+    import json
+    from pathlib import Path
+
+    from raven.agent.subagent.installer import _target_key
+
+    """Model published paths independently of the validation descriptor."""
+    package = Path(target["manifest"]).parent
+    package.mkdir(parents=True, exist_ok=True)
+    (package / "package.json").write_text(
+        json.dumps({"name": "@xai-official/grok", "version": "1.0.112", "bin": {"grok": "bin/grok"}})
+    )
+    bindir = package / "bin"
+    bindir.mkdir(exist_ok=True)
+    (bindir / "grok-bootstrap.js").write_text("inert bootstrap fixture")
+    native = bindir / "grok-native"
+    native.write_text("#!/bin/sh\nexit 97\n")
+    native.chmod(0o755)
+    (bindir / "grok").symlink_to("grok-native")
+    _, system, arch = _target_key("grok")
+    optional = package / "node_modules" / f"@xai-official/grok-{system}-{arch}"
+    (optional / "bin").mkdir(parents=True)
+    (optional / "package.json").write_text(
+        json.dumps({"name": f"@xai-official/grok-{system}-{arch}", "version": "1.0.112"})
+    )
+    (optional / "bin/grok.br").write_bytes(b"inert compressed-input fixture")
+    native_home = Path(grok_home) / "bin"
+    native_home.mkdir(parents=True, exist_ok=True)
+    produced = native_home / "grok-1.0.112"
+    produced.write_text("#!/bin/sh\nexit 97\n")
+    produced.chmod(0o755)
+    (native_home / "grok").symlink_to(produced.name)
+    entry = Path(target["executable"])
+    entry.parent.mkdir(parents=True, exist_ok=True)
+    entry.symlink_to(bindir / "grok")
+    assert not (optional / "bin/grok").exists()
+
+
+@pytest.mark.parametrize("cache", [None, "cache", "../cache", "~/cache"])
+@pytest.mark.parametrize("preset", ["claude_code", "codex", "pi"])
+async def test_adapter_preparation_refuses_workspace_dependent_cache_before_download(recipes_env, cache, preset):
+    env = recipes_env
+    if cache is None:
+        env.shell.pop("npm_config_cache")
+    else:
+        env.shell["npm_config_cache"] = cache
+    status = env.service.status(preset)
+    assert status["availability"] == "blocked"
+    assert status["reason"] == "cache_identity_unproven"
+    result = await env.service.start(preset)
+    assert result["started"] is False
+    assert result["installation"]["operation"] is None
+    assert not env.adapters and not env.installs and not env.queries
+
+
+async def test_cache_identity_is_rechecked_without_a_version_process(recipes_env, tmp_path):
+    env = recipes_env
+    await env.service.start("claude_code")
+    assert (await _finished(env, "claude_code"))["prepared"] is True
+    before = len(env.queries)
+    env.shell["npm_config_cache"] = "cache"
+    status = env.service.status("claude_code")
+    assert status["prepared"] is None
+    assert status["availability"] == "blocked"
+    env.shell["npm_config_cache"] = str(tmp_path / "different-absolute-cache")
+    assert env.service.status("claude_code")["prepared"] is None
+    assert len(env.queries) == before
+
+
+@pytest.mark.parametrize("role", ["node", "npm", "npx"])
+@pytest.mark.parametrize("explicit", [False, True])
+async def test_new_path_priority_invalidates_preparation_without_running_versions(
+    recipes_env, tmp_path, role, explicit
+):
+    env = recipes_env
+    await env.service.start("claude_code")
+    assert (await _finished(env, "claude_code"))["prepared"] is True
+    original = env.bindir / role
+    previous = original.read_bytes()
+    another = tmp_path / "alternate"
+    another.mkdir()
+    executable = another / role
+    executable.write_text("#!/bin/sh\necho v18.0.0\n")
+    executable.chmod(0o755)
+    path = str(another) + ":" + env.shell["PATH"]
+    cfg = None
+    if explicit:
+        cfg = SimpleNamespace(**{**third_party_subagent_preset("claude_code"), "env": {"PATH": path}})
+    else:
+        env.shell["PATH"] = path
+    before = len(env.queries)
+    status = env.service.status("claude_code", configuration=cfg)
+    assert status["prepared"] is None
+    assert status["reason"] == "runtime_changed"
+    assert original.read_bytes() == previous
+    assert len(env.queries) == before
+
+
+@pytest.mark.parametrize("role", ["node", "npm", "npx"])
+async def test_removed_or_replaced_selected_runtime_is_read_only_unknown(recipes_env, role):
+    env = recipes_env
+    await env.service.start("claude_code")
+    assert (await _finished(env, "claude_code"))["prepared"] is True
+    executable = env.bindir / role
+    before = len(env.queries)
+    executable.unlink()
+    assert env.service.status("claude_code")["prepared"] is None
+    executable.write_text("#!/bin/sh\necho modified fixture runtime\n")
+    executable.chmod(0o755)
+    assert env.service.status("claude_code")["prepared"] is None
+    assert len(env.queries) == before
+
+
+async def test_official_grok_layout_needs_extracted_outputs_not_a_fake_raw_optional_file(recipes_env):
+    from pathlib import Path
+
+    from raven.agent.subagent.installer import _npm_target
+    from raven.utils.install_process import target_complete
+
+    env = recipes_env
+    await env.service.start("grok")
+    status = await _finished(env, "grok")
+    assert status["prepared"] is True, status
+    target = _npm_target(INSTALL_RECIPES["grok"])
+    package = Path(target["manifest"]).parent
+    optional = next((package / "node_modules/@xai-official").iterdir())
+    assert (optional / "bin/grok.br").is_file()
+    assert not (optional / "bin/grok").exists()
+    extracted = package / "bin/grok-native"
+    extracted.unlink()
+    assert not target_complete(target)
+    (optional / "bin/grok").write_text("inventing this file must not make the target prepared")
+    (optional / "bin/grok").chmod(0o755)
+    assert not target_complete(target)
+    extracted.symlink_to("grok-native")
+    assert not target_complete(target)
+
+
+@pytest.mark.parametrize("system", ["linux", "darwin", "win32"])
+@pytest.mark.parametrize("arch", ["x64", "arm64"])
+def test_grok_input_paths_match_the_published_platform_package_lists(system, arch, monkeypatch):
+    from raven.utils import install_components
+
+    monkeypatch.setattr(install_components.sys, "platform", system)
+    monkeypatch.setattr(install_components.platform, "machine", lambda: arch)
+    rows = install_components.native_components("grok", "1.0.112")
+    suffix = ".exe" if system == "win32" else ""
+    assert rows == [
+        {"name": f"@xai-official/grok-{system}-{arch}", "version": "1.0.112", "files": [f"bin/grok{suffix}.br"]}
+    ]
+
+
+def test_grok_windows_stays_unverified_until_launcher_home_alignment_is_accepted(monkeypatch):
+    from raven.agent.subagent import installer
+
+    monkeypatch.setattr(installer, "_target_key", lambda _: ("grok", "win32", "x64"))
+    service = installer.InstallationService(accepted_targets=frozenset({installer._acceptance_key("grok")}))
+    status = service.status("grok")
+    assert status["availability"] == "blocked"
+    assert status["reason"] == "platform_unverified"
+
+
+async def test_runtime_file_replacement_is_detected_even_with_preserved_size_and_timestamp(recipes_env):
+    import os
+
+    env = recipes_env
+    await env.service.start("claude_code")
+    assert (await _finished(env, "claude_code"))["prepared"] is True
+    program = env.bindir / "node"
+    previous = program.stat()
+    replacement = env.bindir / "replacement-node"
+    replacement.write_bytes(program.read_bytes())
+    replacement.chmod(0o755)
+    os.utime(replacement, ns=(previous.st_atime_ns, previous.st_mtime_ns))
+    replacement.replace(program)
+    before = len(env.queries)
+    assert env.service.status("claude_code")["prepared"] is None
+    assert len(env.queries) == before

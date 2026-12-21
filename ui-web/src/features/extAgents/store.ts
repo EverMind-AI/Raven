@@ -6,8 +6,9 @@ import { ds } from '../../state/sources'
 import { makeStore } from '../../state/store'
 import { show as toast } from '../../state/toast'
 import { familyOf } from './catalogue'
+import { canInstall, installationRunning, localInstallation } from './installation'
 import * as machines from './machines'
-import { isFound, remedyOf, runsAgent, sectionOf, stageOf } from './source'
+import { hasInstallationService, isFound, remedyOf, remeasures, runsAgent, sectionOf, stageOf } from './source'
 
 import type { ExtAgentActArgs, ExtAgentOp, ExtAgentRow, ExtAgentsSource, PresetChoice, Remedy } from './types'
 
@@ -82,6 +83,8 @@ export interface ExtAgentsState {
      a toast that is gone before the reader looks up. Cleared by the next
      write on the same row, whichever way that one goes. */
   failed: Record<string, Failure>
+  installRequests: string[]
+  installErrors: Record<string, string>
   /* The model-menu re-reads in flight, by row name, and the last that failed
      with the server's reason. A read, not a write the reader asked for: it
      patches the one row's menu in place instead of replacing the roster from a
@@ -175,6 +178,8 @@ const store = makeStore<ExtAgentsState>({
   loading: false,
   joining: {},
   failed: {},
+  installRequests: [],
+  installErrors: {},
   menusBusy: [],
   menusFailed: {},
   drafts: {},
@@ -215,6 +220,15 @@ let stopGraceMs = STOP_GRACE_MS
 /* Test seam: the value back to its first, and the two waits above set short
    for a case that cannot wait minutes. */
 export function _resetForTests(waits: { ceilingMs?: number; graceMs?: number } = {}): void {
+  resetInstallationPoll()
+  checkedInstallations.clear()
+  installWrites.clear()
+  uncertainInstallations.clear()
+  installationSource = undefined
+  installationSession = undefined
+  installationEvidence.clear()
+  publishedProbes.clear()
+  probeReads = 0
   store._resetForTests()
   connectCeilingMs = waits.ceilingMs ?? CONNECT_CEILING_MS
   stopGraceMs = waits.graceMs ?? STOP_GRACE_MS
@@ -309,21 +323,32 @@ function keepingFreshMenus(rows: ExtAgentRow[], read: number): ExtAgentRow[] {
 
 async function read(probe: boolean, rescan: boolean, quiet: boolean): Promise<void> {
   const seq = ++reads
+  const installs = new Map(installWrites)
+  const src = source()
+  const session = src.installationSession?.()
+  const probeRead = probe ? ++probeReads : 0
   set({ loading: true })
   try {
-    const rows = await source().load(probe, rescan)
+    const rows = await src.load(probe, rescan)
     /* A read that started earlier and landed after a newer one is stale: its
        rows are the roster as it stood before that newer answer. The newer read
        owns the table, and it is the one that clears `loading`. */
     if (seq !== reads) return
+    if (src !== source() || session !== src.installationSession?.()) {
+      set({ loading: false })
+      return
+    }
+    acceptInstallationSession(src, session)
     /* A probe re-measures every row, so a menu note left by an earlier read is
        news about a measurement this listing has just replaced. */
+    const listing = mergeListing(rows, seq, installs, probeRead)
     set({
-      rows: keepingFreshMenus(rows, seq),
-      epoch: get().epoch + 1,
+      rows: listing.rows,
+      epoch: get().epoch + (listing.staleProbe ? 0 : 1),
       loading: false,
       ...(probe ? { menusFailed: {} } : {}),
     })
+    watchInstallations()
   } catch (e) {
     if (seq !== reads) return
     set({ loading: false })
@@ -332,6 +357,205 @@ async function read(probe: boolean, rescan: boolean, quiet: boolean): Promise<vo
        with the error frame verbatim, and `String()` on that object is
        "[object Object]" -- not a hard-to-read reason but no reason at all. */
     toast(t('gui.agent.failed', { detail: failure(e) }))
+  }
+}
+
+function mergeListing(rows: ExtAgentRow[], seq: number, writes: Map<string, number>, probeRead: number): {
+  rows: ExtAgentRow[]; staleProbe: boolean
+} {
+  const current = new Map(get().rows.map(row => [row.name, row]))
+  const menus = keepingFreshMenus(rows, seq)
+  let preserved = false
+  let staleProbe = false
+  const installed = menus.map(row => {
+    const prev = current.get(row.name)
+    let merged = row
+    if (prev && prev.preset === row.preset && prev.machine === row.machine &&
+      installationEvidence.has(row.name) &&
+      (writes.get(row.name) !== installWrites.get(row.name) || olderInstallation(prev, row))) {
+      preserved = true
+      merged = { ...merged, installation: prev.installation }
+    }
+    if (prev && prev.preset === row.preset && prev.machine === row.machine &&
+      (publishedProbes.get(row.name) ?? 0) > probeRead) {
+      staleProbe ||= probeRead > 0
+      if (prev.probe_status !== row.probe_status || prev.probe_detail !== row.probe_detail ||
+        prev.probe_missing !== row.probe_missing || prev.upgrade_to !== row.upgrade_to) {
+        preserved = true
+        merged = { ...merged, ...probeFields(prev) }
+      }
+    } else if (probeRead > 0) {
+      publishedProbes.set(row.name, probeRead)
+    }
+    installationEvidence.add(row.name)
+    return merged
+  })
+  return { rows: preserved ? installed : menus, staleProbe }
+}
+
+const INSTALL_POLL_MS = 1500
+let installationTimer: ReturnType<typeof setTimeout> | undefined
+let installationGeneration = 0
+let installationPolling = false
+const checkedInstallations = new Set<string>()
+const checkingInstallations = new Set<string>()
+const installWrites = new Map<string, number>()
+const uncertainInstallations = new Set<string>()
+let installationSource: ExtAgentsSource | undefined
+let installationSession: number | undefined
+const installationEvidence = new Set<string>()
+let probeReads = 0
+const publishedProbes = new Map<string, number>()
+
+function acceptInstallationSession(src: ExtAgentsSource, session: number | undefined): void {
+  if (installationSource === src && installationSession === session) return
+  installationSource = src
+  installationSession = session
+  installationEvidence.clear()
+  checkedInstallations.clear()
+  checkingInstallations.clear()
+  publishedProbes.clear()
+}
+
+function probeFields(row: ExtAgentRow): Pick<ExtAgentRow, 'probe_status' | 'probe_detail' | 'probe_missing' | 'upgrade_to'> {
+  return { probe_status: row.probe_status, probe_detail: row.probe_detail,
+    probe_missing: row.probe_missing, upgrade_to: row.upgrade_to }
+}
+
+function olderInstallation(prev: ExtAgentRow, fresh: ExtAgentRow): boolean {
+  const before = prev.installation?.operation
+  const after = fresh.installation?.operation
+  return !!before && !!after && (after.started_at_ms < before.started_at_ms ||
+    (before.id === after.id && ((before.state === 'running' && after.state === 'queued') ||
+      ((before.state === 'succeeded' || before.state === 'failed') && (after.state === 'queued' || after.state === 'running')))))
+}
+
+function resetInstallationPoll(): void {
+  clearTimeout(installationTimer)
+  installationTimer = undefined
+  installationGeneration++
+  installationPolling = false
+  checkingInstallations.clear()
+}
+
+function installationRows(rows: ExtAgentRow[], writes: Map<string, number>, src: ExtAgentsSource, session: number | undefined): void {
+  acceptInstallationSession(src, session)
+  const byName = new Map(rows.map(row => [row.name, row]))
+  const errors = { ...get().installErrors }
+  set({ rows: get().rows.map(row => {
+    const fresh = byName.get(row.name)
+    if (!fresh || fresh.preset !== row.preset || fresh.machine !== row.machine ||
+      fresh.kind !== row.kind || writes.get(row.name) !== installWrites.get(row.name)) return row
+    const next = fresh.installation?.operation
+    if (installationEvidence.has(row.name) && olderInstallation(row, fresh)) return row
+    installationEvidence.add(row.name)
+    if (next) delete errors[row.name]
+    return { ...row, installation: fresh.installation }
+  }), installErrors: errors })
+}
+
+function terminalInstallations(): ExtAgentRow[] {
+  return get().rows.filter(row => {
+    const op = row.installation?.operation
+    return localInstallation(row) && op && (op.state === 'succeeded' || op.state === 'failed') &&
+      !checkedInstallations.has(op.id) && !checkingInstallations.has(op.id)
+  })
+}
+
+function watchInstallations(): void {
+  if (installationTimer !== undefined || installationPolling) return
+  if (!get().rows.some(installationRunning) && !terminalInstallations().length && !uncertainInstallations.size) return
+  installationTimer = setTimeout(() => {
+    installationTimer = undefined
+    void pollInstallations()
+  }, INSTALL_POLL_MS)
+}
+
+async function pollInstallations(): Promise<void> {
+  const generation = installationGeneration
+  const src = source()
+  const session = src.installationSession?.()
+  const writes = new Map(installWrites)
+  installationPolling = true
+  try {
+    const rows = await src.load(false)
+    if (generation !== installationGeneration || src !== source() || session !== src.installationSession?.()) return
+    installationRows(rows, writes, src, session)
+    for (const name of uncertainInstallations) {
+      if (writes.get(name) === installWrites.get(name)) uncertainInstallations.delete(name)
+    }
+    const terminals = terminalInstallations()
+    const ids = terminals.map(row => row.installation!.operation!.id)
+    if (ids.length) {
+      for (const id of ids) checkingInstallations.add(id)
+      try {
+        const probeRead = ++probeReads
+        const detected = await src.load(true, true)
+        if (generation !== installationGeneration || src !== source() || session !== src.installationSession?.()) return
+        const requested = new Map(terminals.map(row => [row.name, row.installation!.operation!.id]))
+        const fresh = new Map(detected.map(row => [row.name, row]))
+        set({ rows: get().rows.map(row => {
+          const next = fresh.get(row.name)
+          const id = requested.get(row.name)
+          if (!id || !next || row.preset !== next.preset || row.machine !== next.machine ||
+            row.installation?.operation?.id !== id || next.installation?.operation?.id !== id ||
+            installWrites.get(row.name) !== writes.get(row.name)) return row
+          if ((publishedProbes.get(row.name) ?? 0) > probeRead) return row
+          publishedProbes.set(row.name, probeRead)
+          return { ...row, ...probeFields(next) }
+        }) })
+        installationRows(detected, writes, src, session)
+        for (const id of ids) checkedInstallations.add(id)
+      } finally {
+        if (generation === installationGeneration && src === source() && session === src.installationSession?.()) {
+          for (const id of ids) checkingInstallations.delete(id)
+        }
+      }
+    }
+  } catch {
+    // A lost reply says nothing about the worker; the next read recovers its operation.
+  } finally {
+    if (generation === installationGeneration) {
+      installationPolling = false
+      watchInstallations()
+    }
+  }
+}
+
+/** Refresh after a new handshake without remounting an open form. */
+export async function resumeInstallations(): Promise<void> {
+  resetInstallationPoll()
+  set({ installRequests: [] })
+  await pollInstallations()
+}
+
+/** Start or retry installation without changing configuration or connecting. */
+export async function installAgent(row: ExtAgentRow): Promise<void> {
+  const current = get().rows.find(item => item.name === row.name && item.preset === row.preset)
+  const src = source()
+  if (!current || !canInstall(current) || !src.install || get().installRequests.includes(row.name) ||
+    get().joining[row.name] || get().testing.includes(row.name) || whereOf(row.name).machine) return
+  const generation = installationGeneration
+  const session = src.installationSession?.()
+  installWrites.set(row.name, (installWrites.get(row.name) ?? 0) + 1)
+  set({ installRequests: [...get().installRequests, row.name],
+    installErrors: Object.fromEntries(Object.entries(get().installErrors).filter(([name]) => name !== row.name)) })
+  try {
+    const result = await src.install(current)
+    if (generation !== installationGeneration || src !== source() || session !== src.installationSession?.()) return
+    installationRows([{ ...current, installation: result.installation }], new Map(installWrites), src, session)
+  } catch (err) {
+    if (generation !== installationGeneration || src !== source() || session !== src.installationSession?.()) return
+    set({ installErrors: { ...get().installErrors, [row.name]: failure(err) } })
+    if (hasInstallationService(current)) {
+      uncertainInstallations.add(row.name)
+      if (!installationPolling) void pollInstallations()
+    }
+  } finally {
+    if (generation === installationGeneration && src === source()) {
+      set({ installRequests: get().installRequests.filter(name => name !== row.name) })
+      watchInstallations()
+    }
   }
 }
 
@@ -391,6 +615,10 @@ export async function run(
      `freshMenus`): a handshake that answered before this started is not fresher
      than the listing fetched after it. */
   const seq = ++reads
+  const src = source()
+  const session = src.installationSession?.()
+  const installs = new Map(installWrites)
+  let probeRead = row && remeasures(op, row, args || {}) ? ++probeReads : 0
   let failedWith: Refused | null = null
   /* A rename moves the open sheet, but only once the rows that carry the new
      name are here: the sheet is resolved by looking the name up in rows, so
@@ -401,7 +629,7 @@ export async function run(
   let renamed = ''
   let gen = ++started
   try {
-    rows = await source().act(op, row as ExtAgentRow, args || {})
+    rows = await src.act(op, row as ExtAgentRow, args || {})
     if (row && args?.new_name && args.new_name !== row.name) renamed = args.new_name
   } catch (e) {
     const remedy = remedyFrom(e)
@@ -413,15 +641,23 @@ export async function run(
        rows from before the others landed -- rows connected meanwhile read as
        connectable again. It is also how a refused model pick leaves a menu the
        row has since moved off, since rows are re-measured behind the page. */
-    rows = await source().load(false).catch(() => get().rows)
+    probeRead = 0
+    rows = await src.load(false).catch(() => get().rows)
     if (!opts.quiet) toast(t('gui.agent.failed', { detail: failedWith.detail }))
   }
   while (landed > gen) {
     gen = ++started
-    rows = await source().load(true).catch(() => get().rows)
+    probeRead = ++probeReads
+    rows = await src.load(true).catch(() => get().rows)
+  }
+  if (src !== source() || session !== src.installationSession?.()) {
+    await load(false)
+    return failedWith
   }
   landed = gen
-  const next: Partial<ExtAgentsState> = { rows: keepingFreshMenus(rows, seq), epoch: get().epoch + 1 }
+  acceptInstallationSession(src, session)
+  const listing = mergeListing(rows, seq, installs, probeRead)
+  const next: Partial<ExtAgentsState> = { rows: listing.rows, epoch: get().epoch + (listing.staleProbe ? 0 : 1) }
   if (renamed && get().sheet === row?.name) next.sheet = renamed
   /* The row now holds the model, so the waiting pick has done its job. Left
      behind, it came back when the member was disconnected and folded into the
@@ -440,6 +676,7 @@ export async function run(
   if (seq === reads) next.loading = false
   set(next)
   if (get().sheet && !rows.some((x) => x.name === get().sheet)) closeSheet()
+  watchInstallations()
   watchBuilds(rows)
   return failedWith
 }

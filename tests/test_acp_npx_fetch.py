@@ -68,8 +68,19 @@ if fetching:
     time.sleep(float(os.environ.get("FAKE_NPX_DELAY", "0")))
     entry = os.environ["FAKE_NPX_ENTRY"]
     os.makedirs(entry, exist_ok=True)
+    spec = next(a.split('=', 1)[1] for a in argv if a.startswith('--package='))
+    name, version = spec.rsplit('@', 1)
+    package = os.path.join(entry, 'node_modules', name)
+    os.makedirs(package, exist_ok=True)
+    with open(os.path.join(package, 'package.json'), 'w') as metadata:
+        json.dump({'name': name, 'version': version, 'bin': {'adapter':'index.js'}}, metadata)
+    with open(os.path.join(package, 'index.js'), 'w') as binary:
+        binary.write('// Local fake adapter entry.\\n')
     with open(os.path.join(entry, "package.json"), "w") as package_json:
         package_json.write("{}")
+    if os.environ.get("FAKE_NPX_POST_FAIL"):
+        sys.stderr.write("npm error code EACCES\\n")
+        sys.exit(254)
     with open(os.environ["FAKE_NPX_LOG"], "a") as log:
         log.write(json.dumps({"finished": True}) + "\\n")
     sys.exit(0)
@@ -78,6 +89,18 @@ os.execv(sys.executable, [sys.executable, os.environ["FAKE_NPX_STUB"]])
 """
 
 needs_posix = pytest.mark.skipif(sys.platform == "win32", reason="the stand-in npx is a POSIX shell script")
+
+
+def _cached_entry(entry: Path) -> None:
+    package = entry / "node_modules" / "@agentclientprotocol" / "claude-agent-acp"
+    package.mkdir(parents=True, exist_ok=True)
+    (package / "package.json").write_text(
+        json.dumps(
+            {"name": "@agentclientprotocol/claude-agent-acp", "version": "0.81.1", "bin": {"adapter": "index.js"}}
+        )
+    )
+    (package / "index.js").write_text("// Local fake adapter entry.\n")
+    (entry / "package.json").write_text("{}")
 
 
 @pytest.fixture
@@ -202,11 +225,82 @@ def test_the_cache_key_is_the_one_npx_names_its_entry_with() -> None:
 @needs_posix
 async def test_a_package_npx_already_holds_is_not_fetched_again(stand_in: SimpleNamespace) -> None:
     stand_in.entry.mkdir(parents=True)
-    (stand_in.entry / "package.json").write_text("{}")
+    _cached_entry(stand_in.entry)
 
     await npx_fetch.ensure_fetched("Claude Code", ["npx", "-y", _SPEC], env=stand_in.env, cwd=stand_in.cwd)
 
     assert _calls(stand_in.log) == []
+
+
+@needs_posix
+async def test_a_residual_root_manifest_does_not_mean_the_adapter_is_prepared(stand_in):
+    stand_in.entry.mkdir(parents=True)
+    (stand_in.entry / "package.json").write_text("{}")
+    assert not npx_fetch.cache_status(["npx", "-y", _SPEC], env=stand_in.env, cwd=stand_in.cwd)["complete"]
+    await npx_fetch.ensure_fetched("adapter", ["npx", "-y", _SPEC], env=stand_in.env, cwd=stand_in.cwd)
+    assert len(_fetches(stand_in.log)) == 1
+    assert npx_fetch.cache_status(["npx", "-y", _SPEC], env=stand_in.env, cwd=stand_in.cwd)["complete"]
+    assert json.loads((stand_in.entry / "package.json").read_text()) == {}
+
+
+@needs_posix
+async def test_a_failed_fetch_cannot_promote_a_residual_manifest_and_missing_bins_are_repaired(stand_in):
+    _cached_entry(stand_in.entry)
+    binary = stand_in.entry / "node_modules/@agentclientprotocol/claude-agent-acp/index.js"
+    binary.unlink()
+    env = {
+        **stand_in.env,
+        "FAKE_NPX_FETCH": "fail",
+        "FAKE_NPX_STDERR": "npm error code EACCES\n",
+        "RAVEN_NO_MIRROR": "1",
+    }
+    with pytest.raises(AcpConnectionError):
+        await npx_fetch.ensure_fetched("adapter", ["npx", "-y", _SPEC], env=env, cwd=stand_in.cwd)
+    assert not npx_fetch.cache_status(["npx", "-y", _SPEC], env=stand_in.env, cwd=stand_in.cwd)["complete"]
+    await npx_fetch.ensure_fetched("adapter", ["npx", "-y", _SPEC], env=stand_in.env, cwd=stand_in.cwd)
+    assert binary.is_file()
+    assert len(_fetches(stand_in.log)) == 2
+
+
+@needs_posix
+async def test_a_failed_writer_leaves_even_present_package_files_unprepared_until_repaired(stand_in):
+    env = {**stand_in.env, "FAKE_NPX_POST_FAIL": "1", "RAVEN_NO_MIRROR": "1"}
+    with pytest.raises(AcpConnectionError):
+        await npx_fetch.ensure_fetched("adapter", ["npx", "-y", _SPEC], env=env, cwd=stand_in.cwd)
+    assert (stand_in.entry / "node_modules/@agentclientprotocol/claude-agent-acp/index.js").is_file()
+    assert not npx_fetch.cache_status(["npx", "-y", _SPEC], env=stand_in.env, cwd=stand_in.cwd)["complete"]
+    await npx_fetch.ensure_fetched("adapter", ["npx", "-y", _SPEC], env=stand_in.env, cwd=stand_in.cwd)
+    assert npx_fetch.cache_status(["npx", "-y", _SPEC], env=stand_in.env, cwd=stand_in.cwd)["complete"]
+    assert len(_fetches(stand_in.log)) == 2
+
+
+@needs_posix
+async def test_a_complete_entry_with_an_active_writer_cannot_skip_coordination(stand_in):
+    import portalocker
+
+    _cached_entry(stand_in.entry)
+    anchor = stand_in.entry.parents[1] / "_raven_locks" / f"{_KEY}.lock"
+    anchor.parent.mkdir()
+    with anchor.open("a+b") as lock:
+        portalocker.lock(lock, portalocker.LOCK_EX)
+        status = npx_fetch.cache_status(["npx", "-y", _SPEC], env=stand_in.env, cwd=stand_in.cwd)
+        assert status["running"] and not status["complete"]
+        waiter = asyncio.create_task(
+            npx_fetch.ensure_fetched("adapter", ["npx", "-y", _SPEC], env=stand_in.env, cwd=stand_in.cwd)
+        )
+        await asyncio.sleep(0.2)
+        assert not waiter.done()
+    await asyncio.wait_for(waiter, timeout=10)
+    assert not _fetches(stand_in.log)
+
+
+def test_cache_paths_use_the_launch_directory_and_its_environment_home(tmp_path):
+    project = tmp_path / "project"
+    assert npx_fetch._npm_cache_root({"npm_config_cache": "cache"}, str(project)) == project / "cache"
+    assert (
+        npx_fetch._npm_cache_root({"npm_config_cache": "~/cache", "HOME": str(tmp_path / "other")}, str(project))
+        == tmp_path / "other/cache"
+    )
 
 
 @needs_posix
@@ -217,7 +311,7 @@ async def test_without_the_variable_npm_is_asked_where_its_cache_is(stand_in: Si
     npm.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> {shlex.quote(str(tmp_path / "npm.log"))}\necho {said}\n')
     npm.chmod(0o755)
     (said / "_npx" / _KEY).mkdir(parents=True)
-    (said / "_npx" / _KEY / "package.json").write_text("{}")
+    _cached_entry(said / "_npx" / _KEY)
 
     await npx_fetch.ensure_fetched("Claude Code", ["npx", "-y", _SPEC], env={}, cwd=stand_in.cwd)
 
@@ -229,7 +323,7 @@ async def test_without_the_variable_npm_is_asked_where_its_cache_is(stand_in: Si
 async def test_without_npm_the_cache_is_the_platform_default(stand_in: SimpleNamespace) -> None:
     entry = stand_in.home / ".npm" / "_npx" / _KEY
     entry.mkdir(parents=True)
-    (entry / "package.json").write_text("{}")
+    _cached_entry(entry)
 
     await npx_fetch.ensure_fetched(
         "Claude Code", ["npx", "-y", _SPEC], env={"PATH": str(stand_in.bin_dir)}, cwd=stand_in.cwd
@@ -245,7 +339,7 @@ async def test_an_npm_that_cannot_say_leaves_the_platform_default(stand_in: Simp
     npm.chmod(0o755)
     entry = stand_in.home / ".npm" / "_npx" / _KEY
     entry.mkdir(parents=True)
-    (entry / "package.json").write_text("{}")
+    _cached_entry(entry)
 
     await npx_fetch.ensure_fetched("Claude Code", ["npx", "-y", _SPEC], env={}, cwd=stand_in.cwd)
 
@@ -262,16 +356,15 @@ async def test_a_command_that_cannot_be_parsed_is_left_to_the_launch_that_report
 
 
 @needs_posix
-async def test_a_cache_that_cannot_be_looked_into_is_fetched_rather_than_failing_the_launch(
+async def test_an_inaccessible_cache_cannot_fall_back_to_an_unlocked_download(
     stand_in: SimpleNamespace, tmp_path: Path
 ) -> None:
-    """What stops the look -- here a name past the file system's limit, for a user a root-owned
-    cache -- is npm's to report, in its own words, when the fetch runs into it."""
+    """The downloader must hold the cache lock even when npm might otherwise start."""
     env = {"npm_config_cache": str(tmp_path / ("x" * 300))}
 
-    await npx_fetch.ensure_fetched("Claude Code", ["npx", "-y", _SPEC], env=env, cwd=stand_in.cwd)
-
-    assert len(_fetches(stand_in.log)) == 1
+    with pytest.raises(AcpConnectionError, match="cannot start"):
+        await npx_fetch.ensure_fetched("Claude Code", ["npx", "-y", _SPEC], env=env, cwd=stand_in.cwd)
+    assert not _fetches(stand_in.log)
 
 
 @needs_posix

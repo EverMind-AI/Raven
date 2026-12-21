@@ -4573,3 +4573,164 @@ describe('the machines module', () => {
     expect(sheetActs()).toEqual(['gui.agent.recheck'])
   })
 })
+
+describe('one-click installation', () => {
+  const metadata = (state?: 'queued' | 'running' | 'succeeded' | 'failed'): NonNullable<ExtAgentRow['installation']> => ({
+    availability: 'auto', reason: '', method: 'npm', candidate_version: '0.30.5', prepared: state === 'succeeded',
+    operation: state ? { id: 'install-ui', state, phase: 'install', detail: `Worker ${state}`, retryable: state === 'failed',
+      error_code: state === 'failed' ? 'install_failed' : null, started_at_ms: 1,
+      finished_at_ms: state === 'succeeded' || state === 'failed' ? 2 : null } : null,
+  })
+
+  it.each(['claude_code', 'codex', 'opencode', 'hermes', 'openclaw', 'minimax_code', 'dsh', 'antigravity',
+    'github_copilot', 'qwen_code', 'codebuddy', 'qoder', 'grok', 'kimi_code', 'kiro', 'pi'].flatMap(preset =>
+    [false, true].map(needs_auth => ({ preset, needs_auth }))))(
+    'installs $preset independently of authentication and preserves original connection controls ($needs_auth)', async ({ preset, needs_auth }) => {
+    const r = row({ name: preset, preset, configured: false, enabled: false,
+      probe_status: 'missing', installation: metadata() })
+    const start = vi.fn(async () => ({ started: true, installation: metadata('queued') }))
+    const f = install([r], { install: start })
+    await mount()
+    expect(controlOf(r.name)).toBe('gui.plug.install')
+    await click(buttonOf(r.name))
+    expect(start).toHaveBeenCalledTimes(1)
+    expect(f.acts).toEqual([])
+    expect(controlOf(r.name)).toBe('gui.ws.agent_que')
+    expect(buttonOf(r.name)?.disabled).toBe(true)
+    r.installation = metadata('succeeded')
+    r.probe_status = 'attention'
+    r.needs_auth = needs_auth
+    await act(async () => { await store.resumeInstallations() })
+    expect(rowNamed(r.name).textContent).toContain('gui.plug.installed_title')
+    expect(f.acts).toEqual([])
+    expect(f.confirms).toEqual([])
+    if (needs_auth) {
+      await act(async () => { await store.load(false) })
+      expect(controlOf(r.name)).toBe('gui.agent.unauthorized')
+      expect(rowNamed(r.name).textContent).toContain('gui.plug.installed_title')
+      await openSheet(r.name)
+      expect(sheetActs()).toEqual(['gui.agent.test_label'])
+      expect(f.acts).toEqual([])
+    } else {
+      expect(controlOf(r.name)).toBe('gui.agent.connect')
+      expect(buttonOf(r.name)?.className).toBe('extAgents-cbtn')
+      await click(buttonOf(r.name))
+      expect(f.acts.map(([op]) => op)).toEqual(['connect'])
+    }
+  })
+
+  it('keeps the original Qoder login refusal, Retry, Raven handoff and Model after automatic installation', async () => {
+    const r = row({ name: 'Qoder', preset: 'qoder', configured: false, enabled: false,
+      probe_status: 'missing', model_source: 'agent', installation: metadata() })
+    const start = vi.fn(async () => ({ started: true, installation: metadata('queued') }))
+    const connectAttempt = vi.fn(async () => { throw { data: {
+      detail: 'Authentication is required. (auth methods: qodercli-login)',
+      remedy: { kind: 'sign_in', command: 'qodercli' },
+    } } })
+    install([r], { install: start, act: connectAttempt })
+    await mount()
+    await click(buttonOf(r.name))
+    expect(start).toHaveBeenCalledTimes(1)
+    expect(connectAttempt).not.toHaveBeenCalled()
+    r.installation = metadata('succeeded')
+    r.probe_status = 'attention'
+    await act(async () => { await store.resumeInstallations() })
+    expect(controlOf(r.name)).toBe('gui.agent.connect')
+    expect(connectAttempt).not.toHaveBeenCalled()
+    await click(buttonOf(r.name))
+    expect(connectAttempt).toHaveBeenCalledTimes(1)
+    expect(controlOf(r.name)).toBe('gui.retry')
+    expect(footOf(r.name)).toEqual({ k: 'gui.agent.st_connect_bad', r: 'gui.agent.why_sign_in' })
+    await openSheet(r.name)
+    expect(sheetActs()).toEqual(['gui.retry'])
+    expect(sheet()!.querySelector('.extAgents-note-ask')).not.toBeNull()
+    expect(sheet()!.querySelector('.extAgents-pm')?.textContent).toBe('gui.agent.model_managed')
+    expect(sheet()!.textContent).not.toContain('gui.plug.installed_title')
+    expect(store.get().rows[0]!.installation?.operation?.state).toBe('succeeded')
+    expect(store.get().rows[0]!.installation?.prepared).toBe(true)
+    await click(sheet()!.querySelector('.extAgents-act button'))
+    expect(connectAttempt).toHaveBeenCalledTimes(2)
+    expect(start).toHaveBeenCalledTimes(1)
+  })
+
+  it('offers a real Retry from the failed sheet without falling into Connect', async () => {
+    const r = row({ name: 'qwen_code', preset: 'qwen_code', configured: false, enabled: false,
+      probe_status: 'missing', installation: metadata('failed') })
+    const running = metadata('running')
+    running.operation!.id = 'install-retry'
+    running.operation!.started_at_ms = 3
+    const start = vi.fn(async () => ({ started: true, installation: running }))
+    const f = install([r], { install: start })
+    await mount()
+    await openSheet(r.name)
+    expect(sheetActs()).toEqual(['gui.retry'])
+    expect(sheet()?.textContent).toContain('Worker failed')
+    await click(sheet()!.querySelector('.extAgents-act button'))
+    expect(start).toHaveBeenCalledTimes(1)
+    expect(sheetActs()).toEqual(['gui.agent.installing'])
+    expect(f.acts).toEqual([])
+  })
+
+  it('repairs an enabled row while preserving the live form across polling and terminal detection', async () => {
+    const r = row({ name: 'qwen_code', preset: 'qwen_code', probe_status: 'missing', installation: metadata() })
+    const start = vi.fn(async () => ({ started: true, installation: metadata('running') }))
+    const f = install([r], { install: start })
+    await mount()
+    await openSheet(r.name)
+    await typeInto(sheetTextarea(), 'Unsaved input')
+    const field = sheetTextarea()!
+    const epoch = store.get().epoch
+    await click(sheet()!.querySelector('.extAgents-act button'))
+    expect(start).toHaveBeenCalledTimes(1)
+    r.installation = metadata('succeeded')
+    r.probe_status = 'attention'
+    await act(async () => { await store.resumeInstallations() })
+    expect(sheetTextarea()).toBe(field)
+    expect(field.value).toBe('Unsaved input')
+    expect(store.get().epoch).toBe(epoch)
+    expect(store.get().rows[0]).toMatchObject({ configured: true, enabled: true })
+    expect(f.acts).toEqual([])
+  })
+
+  it('retains manual instructions for blocked platforms without calling the installer', async () => {
+    const r = row({ name: 'qwen_code', preset: 'qwen_code', configured: false, enabled: false,
+      probe_status: 'missing', installation: { ...metadata(), availability: 'blocked', reason: 'platform_unverified' } })
+    const start = vi.fn()
+    install([r], { install: start })
+    await mount()
+    expect(controlOf(r.name)).toBe('gui.agent.go_install')
+    await click(buttonOf(r.name))
+    expect(sheet()?.querySelector('.extAgents-inst')).not.toBeNull()
+    expect(sheetActs()).toEqual(['gui.agent.recheck'])
+    expect(start).not.toHaveBeenCalled()
+  })
+
+  it.each(['ready', 'attention'])('retains Connect for a pre-existing npm CLI reported as %s', async status => {
+    const r = row({ name: 'qwen_code', preset: 'qwen_code', configured: false, enabled: false,
+      probe_status: status, installation: { ...metadata(), prepared: null } })
+    const start = vi.fn()
+    const f = install([r], { install: start })
+    await mount()
+    expect(controlOf(r.name)).toBe('gui.agent.connect')
+    await openSheet(r.name)
+    expect(sheetActs()).toEqual(['gui.agent.connect'])
+    await click(sheet()!.querySelector('.extAgents-act button'))
+    expect(f.acts.map(([op]) => op)).toEqual(['connect'])
+    expect(start).not.toHaveBeenCalled()
+  })
+
+  it.each(['npx', 'repair', 'pi'] as const)('retains Install for %s despite an available executable', async kind => {
+    const r = row({ name: kind === 'pi' ? 'pi' : kind === 'npx' ? 'codex' : 'qwen_code', preset: kind === 'pi' ? 'pi' : kind === 'npx' ? 'codex' : 'qwen_code',
+      configured: false, enabled: false, probe_status: 'attention',
+      installation: { ...metadata(), method: kind === 'npx' ? 'npx' : 'npm', prepared: kind === 'npx' || kind === 'pi' ? null : false } })
+    const start = vi.fn(async () => ({ started: true, installation: metadata('running') }))
+    const f = install([r], { install: start })
+    await mount()
+    expect(controlOf(r.name)).toBe('gui.plug.install')
+    await openSheet(r.name)
+    expect(sheetActs()).toEqual(['gui.plug.install'])
+    await click(sheet()!.querySelector('.extAgents-act button'))
+    expect(start).toHaveBeenCalledTimes(1)
+    expect(f.acts).toEqual([])
+  })
+})

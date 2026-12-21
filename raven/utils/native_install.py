@@ -1,0 +1,514 @@
+"""Install pinned native payloads without executing vendor installers or Agent code."""
+
+from __future__ import annotations
+
+import gzip
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+import struct
+import sys
+import tarfile
+import tempfile
+import urllib.parse
+import urllib.request
+import uuid
+import zipfile
+from pathlib import Path, PurePosixPath
+from typing import Any, BinaryIO
+
+_CHUNK = 65536
+_MEMBERS = 200000
+
+
+def _json(path: Path) -> dict[str, Any]:
+    if path.stat().st_size > 1024 * 1024:
+        raise ValueError("native_manifest_invalid: oversized manifest")
+    value = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(value, dict):
+        raise ValueError("native_manifest_invalid: expected an object")
+    return value
+
+
+def _identity(path: Path) -> list[int]:
+    value = path.stat()
+    return [value.st_dev, value.st_ino, value.st_mtime_ns, value.st_size]
+
+
+def _relative(name: str) -> str:
+    if not name or "\x00" in name or "\\" in name or ":" in name or name.startswith("/"):
+        raise ValueError("unsafe_archive: absolute or ambiguous member path")
+    parts = PurePosixPath(name).parts
+    if ".." in parts or len(name) > 4096 or any(len(part) > 255 for part in parts):
+        raise ValueError("unsafe_archive: member path escapes or exceeds limits")
+    return "/".join(parts)
+
+
+def _inside(root: Path, relative: str) -> Path:
+    path = root / _relative(relative)
+    if not path.resolve().is_relative_to(root.resolve()):
+        raise ValueError("unsafe_archive: path leaves the payload")
+    return path
+
+
+class _Redirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        before, after = urllib.parse.urlsplit(req.full_url), urllib.parse.urlsplit(newurl)
+        if (
+            after.username
+            or after.password
+            or (after.scheme, after.hostname, after.port or 443) != (before.scheme, before.hostname, before.port or 443)
+        ):
+            raise ValueError("download_source: redirect leaves the pinned HTTPS origin")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _open(url: str):
+    return urllib.request.build_opener(_Redirect()).open(
+        urllib.request.Request(url, headers={"User-Agent": "Raven-native-installer"}), timeout=30
+    )
+
+
+def download(asset: dict[str, Any], destination: Path, *, opener=None) -> None:
+    """Stream bounded bytes and verify the fixed publisher digest before extraction."""
+    url = urllib.parse.urlsplit(asset["url"])
+    if url.scheme != "https" or not url.hostname or url.username or url.password or url.query or url.fragment:
+        raise ValueError("download_source: a pinned public HTTPS URL is required")
+    algorithm = asset["algorithm"]
+    length = {"sha256": 64, "sha512": 128}.get(algorithm)
+    if length is None or not re.fullmatch(f"[0-9a-f]{{{length}}}", asset["digest"]):
+        raise ValueError("download_digest: invalid pinned digest")
+    maximum = asset["max_download"]
+    if not isinstance(maximum, int) or not 0 < maximum <= 2 * 1024**3:
+        raise ValueError("download_limit: invalid archive size limit")
+    digest, total = hashlib.new(algorithm), 0
+    with (opener or _open)(asset["url"]) as response, destination.open("xb") as output:
+        final = urllib.parse.urlsplit(response.geturl())
+        if (
+            final.scheme != "https"
+            or final.hostname != url.hostname
+            or (final.port or 443) != (url.port or 443)
+            or final.username
+            or final.password
+        ):
+            raise ValueError("download_source: unexpected final origin")
+        declared = response.headers.get("Content-Length")
+        if declared is not None and (not declared.isdigit() or int(declared) > maximum):
+            raise ValueError("download_limit: declared body exceeds the limit")
+        while chunk := response.read(_CHUNK):
+            total += len(chunk)
+            if total > maximum:
+                raise ValueError("download_limit: body exceeds the limit")
+            output.write(chunk)
+            digest.update(chunk)
+        output.flush()
+        os.fsync(output.fileno())
+    if (
+        not total
+        or (asset.get("size") is not None and total != asset["size"])
+        or (declared is not None and total != int(declared))
+    ):
+        raise ValueError("download_size: truncated or unexpected body")
+    if digest.hexdigest() != asset["digest"]:
+        raise ValueError("checksum_mismatch: payload does not match its publisher pin")
+
+
+def _zip_limits(stream: BinaryIO) -> None:
+    # Share the consumer's end-record selection before it allocates ZipInfo objects.
+    try:
+        end = zipfile._EndRecData(stream)
+    except (OSError, struct.error, zipfile.BadZipFile) as exc:
+        raise ValueError("unsafe_archive: invalid ZIP end record") from exc
+    if end is None:
+        raise ValueError("unsafe_archive: missing ZIP directory")
+    signature, disk, start_disk, disk_count, count, directory_size, central_offset, comment_size, _, end_at = end
+    stream.seek(0, 2)
+    if end_at + 22 + comment_size != stream.tell() or disk or start_disk:
+        raise ValueError("unsafe_archive: unsupported ZIP disk or trailer layout")
+    if disk_count != count:
+        raise ValueError("unsafe_archive: ZIP directory count mismatch")
+    directory_end = end_at
+    stream.seek(max(0, end_at - 20))
+    locator = stream.read(20)
+    if locator[:4] == b"PK\x06\x07":
+        _, locator_disk, record_at, disks = struct.unpack("<4sLQL", locator)
+        directory_end -= 76
+        if signature != b"PK\x06\x06" or locator_disk or disks != 1 or record_at != directory_end or directory_end < 0:
+            raise ValueError("unsafe_archive: unsupported ZIP64 locator")
+        stream.seek(record_at)
+        record = stream.read(56)
+        if len(record) != 56 or record[:4] != b"PK\x06\x06" or struct.unpack_from("<Q", record, 4)[0] != 44:
+            raise ValueError("unsafe_archive: unsupported ZIP64 extensions")
+    elif signature == b"PK\x06\x06":
+        raise ValueError("unsafe_archive: missing ZIP64 locator")
+    if count > _MEMBERS or directory_size > 64 * 1024**2:
+        raise ValueError("unsafe_archive: ZIP directory exceeds limits")
+    if central_offset < 0 or central_offset + directory_size != directory_end:
+        raise ValueError("unsafe_archive: unsupported ZIP directory range")
+    stream.seek(central_offset)
+    remaining, actual = directory_size, 0
+    while remaining:
+        header = stream.read(46)
+        if len(header) != 46 or header[:4] != b"PK\x01\x02":
+            raise ValueError("unsafe_archive: malformed ZIP directory")
+        name, extra, comment = struct.unpack_from("<HHH", header, 28)
+        amount = 46 + name + extra + comment
+        actual += 1
+        if amount > remaining or actual > _MEMBERS or name > 4096:
+            raise ValueError("unsafe_archive: ZIP directory member limit")
+        stream.seek(name + extra + comment, 1)
+        remaining -= amount
+    if actual != count:
+        raise ValueError("unsafe_archive: ZIP directory count mismatch")
+
+
+def _pax(body: bytes) -> dict[str, str]:
+    values = {}
+    while body:
+        split = body.find(b" ")
+        if split < 1 or split > 6 or not body[:split].isdigit():
+            raise ValueError("unsafe_archive: malformed extended tar record")
+        size = int(body[:split])
+        if not split + 3 < size <= len(body) or body[size - 1 : size] != b"\n":
+            raise ValueError("unsafe_archive: invalid extended record length")
+        text = body[split + 1 : size - 1].decode("utf-8")
+        if "=" not in text:
+            raise ValueError("unsafe_archive: invalid extended property")
+        key, value = text.split("=", 1)
+        if "sparse" in key.lower():
+            raise ValueError("unsafe_archive: sparse entries are not supported")
+        if key in ("path", "linkpath", "size"):
+            if len(value) > 4096:
+                raise ValueError("unsafe_archive: extended property exceeds limits")
+            values[key] = value
+        body = body[size:]
+    return values
+
+
+class _Section:
+    def __init__(self, stream, size: int):
+        self.stream, self.remaining = stream, size
+
+    def read(self, size: int) -> bytes:
+        chunk = self.stream.read(min(size, self.remaining))
+        self.remaining -= len(chunk)
+        return chunk
+
+
+def extract(asset: dict[str, Any], archive: Path, destination: Path) -> None:
+    """Extract regular files and explicitly permitted internal links into a private tree."""
+    destination.mkdir()
+    prefix = asset.get("strip_prefix", "")
+    prefix = _relative(prefix).rstrip("/") + "/" if prefix else ""
+    maximum = asset["max_expanded"]
+    if not isinstance(maximum, int) or not 0 < maximum <= 4 * 1024**3:
+        raise ValueError("unsafe_archive: invalid expanded size limit")
+    seen, links = set(), []
+    expanded = count = 0
+
+    def member(name, kind, size, mode, source=None, link=None):
+        nonlocal expanded, count
+        normalized = _relative(name)
+        if not normalized:
+            return
+        count += 1
+        expanded += size
+        if count > _MEMBERS or expanded > maximum or size < 0 or normalized in seen:
+            raise ValueError("unsafe_archive: duplicate member or resource limit")
+        seen.add(normalized)
+        if kind not in ("file", "dir", "link"):
+            raise ValueError("unsafe_archive: unsupported member type")
+        if prefix and not normalized.startswith(prefix):
+            return
+        relative = normalized[len(prefix) :] if prefix else normalized
+        if not relative:
+            return
+        output = _inside(destination, relative)
+        if kind == "dir":
+            output.mkdir(parents=True, exist_ok=True)
+            return
+        if kind == "link":
+            if not asset.get("links") or size > 4096:
+                raise ValueError("unsafe_archive: links are not permitted")
+            target = link if link is not None else source.read(4097).decode("utf-8")
+            if not target or target.startswith("/") or "\\" in target or ":" in target or "\x00" in target:
+                raise ValueError("unsafe_archive: invalid symbolic link")
+            parts = list(PurePosixPath(relative).parent.parts)
+            for piece in PurePosixPath(target).parts:
+                if piece == "..":
+                    if not parts:
+                        raise ValueError("unsafe_archive: symbolic link escapes payload")
+                    parts.pop()
+                elif piece != ".":
+                    parts.append(piece)
+            links.append((output, target))
+            return
+        output.parent.mkdir(parents=True, exist_ok=True)
+        copied = 0
+        with output.open("xb") as stream:
+            while chunk := source.read(_CHUNK):
+                copied += len(chunk)
+                if copied > size:
+                    raise ValueError("unsafe_archive: member exceeds its declared size")
+                stream.write(chunk)
+        if copied != size:
+            raise ValueError("unsafe_archive: truncated member")
+        output.chmod(0o755 if mode & 0o111 else 0o644)
+
+    if asset["format"] == "raw":
+        with archive.open("rb") as source:
+            member(asset["entry"], "file", archive.stat().st_size, 0o755, source)
+    elif asset["format"] == "zip":
+        with archive.open("rb") as stream:
+            _zip_limits(stream)
+            with zipfile.ZipFile(stream) as zipped:
+                for row in zipped.infolist():
+                    mode = row.external_attr >> 16
+                    kind = "dir" if row.is_dir() else "link" if stat.S_ISLNK(mode) else "file"
+                    if row.flag_bits & 1 or (stat.S_IFMT(mode) not in (0, stat.S_IFREG, stat.S_IFDIR, stat.S_IFLNK)):
+                        raise ValueError("unsafe_archive: encrypted or special ZIP member")
+                    with zipped.open(row) as source:
+                        member(row.filename, kind, row.file_size, mode, source)
+    elif asset["format"] == "tar.gz":
+        _untar(archive, member, maximum)
+    else:
+        raise ValueError("unsafe_archive: unsupported distribution format")
+    for output, target in links:
+        if not output.parent.resolve().is_relative_to(destination.resolve()) or not (
+            output.parent / target
+        ).resolve().is_relative_to(destination.resolve()):
+            raise ValueError("unsafe_archive: symbolic-link chain leaves payload")
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.symlink_to(target)
+    for output, _ in links:
+        if not output.resolve().is_relative_to(destination.resolve()):
+            raise ValueError("unsafe_archive: symbolic link leaves payload")
+
+
+def _untar(archive: Path, member, maximum: int) -> None:
+    with gzip.open(archive, "rb") as tar:
+        pax, headers, metadata_size = {}, 0, 0
+        while True:
+            header = tar.read(512)
+            if not header:
+                raise ValueError("unsafe_archive: truncated tar terminator")
+            if header == bytes(512):
+                padding = 0
+                while trailing := tar.read(_CHUNK):
+                    padding += len(trailing)
+                    if trailing.strip(b"\0") or padding > 1024 * 1024:
+                        raise ValueError("unsafe_archive: invalid tar trailer")
+                break
+            if len(header) != 512:
+                raise ValueError("unsafe_archive: truncated tar header")
+            row = tarfile.TarInfo.frombuf(header, "utf-8", "strict")
+            headers += 1
+            if headers > _MEMBERS:
+                raise ValueError("unsafe_archive: tar header limit")
+            if row.type in (tarfile.XHDTYPE, tarfile.XGLTYPE):
+                if not 0 <= row.size <= 65536:
+                    raise ValueError("unsafe_archive: extended tar metadata exceeds limits")
+                metadata_size += row.size
+                if metadata_size > min(maximum, 64 * 1024**2):
+                    raise ValueError("unsafe_archive: extended metadata total exceeds limits")
+                body = tar.read(row.size)
+                if len(body) != row.size or len(tar.read((-row.size) % 512)) != (-row.size) % 512:
+                    raise ValueError("unsafe_archive: truncated extended tar metadata")
+                values = _pax(body)
+                if row.type == tarfile.XGLTYPE and any(key in values for key in ("path", "linkpath", "size")):
+                    raise ValueError("unsafe_archive: global path overrides are not allowed")
+                if row.type == tarfile.XHDTYPE:
+                    pax.update(values)
+                continue
+            if "path" in pax:
+                row.name = pax["path"]
+            if "linkpath" in pax:
+                row.linkname = pax["linkpath"]
+            if "size" in pax:
+                if not pax["size"].isdigit():
+                    raise ValueError("unsafe_archive: invalid extended size")
+                row.size = int(pax["size"])
+            pax = {}
+            if row.type not in (tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE, tarfile.SYMTYPE):
+                raise ValueError("unsafe_archive: extended or special tar member is not permitted")
+            if not row.isfile() and row.size:
+                raise ValueError("unsafe_archive: non-file tar member has a body")
+            section = _Section(tar, row.size)
+            member(
+                row.name,
+                "file" if row.isfile() else "dir" if row.isdir() else "link",
+                row.size,
+                row.mode,
+                section,
+                row.linkname,
+            )
+            while section.remaining:
+                if not section.read(_CHUNK):
+                    raise ValueError("unsafe_archive: truncated skipped tar member")
+            if len(tar.read((-row.size) % 512)) != (-row.size) % 512:
+                raise ValueError("unsafe_archive: truncated tar padding")
+
+
+def _critical(asset: dict[str, Any], generation: Path) -> Path:
+    entry = _inside(generation, asset["entry"])
+    for name in (asset["entry"], *asset.get("required", [])):
+        path = _inside(generation, name)
+        if not path.is_file() or not path.stat().st_size:
+            raise ValueError("native_entry_missing: required payload file is absent")
+    if not os.access(entry, os.X_OK):
+        raise ValueError("native_permission: entry is not executable")
+    if asset["preset"] == "hermes":
+        manifest = _json(generation / "manifest.json")
+        runtime = manifest["runtime"]
+        if runtime["commands"]["hermes"] != "bin/hermes" or manifest["target"] != "darwin-arm64":
+            raise ValueError("native_manifest_invalid: unexpected Hermes runtime contract")
+        python = _inside(generation, runtime["storePython"])
+        if (
+            not python.is_file()
+            or not os.access(python, os.X_OK)
+            or not _inside(generation, runtime["sitePackages"]).is_dir()
+        ):
+            raise ValueError("native_entry_missing: Hermes interpreter/dependencies are incomplete")
+        if not _inside(generation, runtime["sitePackages"] + "/acp/__init__.py").is_file():
+            raise ValueError("native_entry_missing: Hermes ACP extra is absent from the payload")
+    return entry
+
+
+def ready(root: Path, asset: dict[str, Any], alias: Path) -> bool:
+    """Inspect a published generation and its actual launch link without executing it."""
+    try:
+        record = _json(root / "install.json")
+        if record["name"] != asset["preset"] or record["version"] != asset["version"] or record["native"] != asset:
+            return False
+        if not re.fullmatch(r"g-[a-f0-9]{32}", record["generation"]):
+            return False
+        generation = _inside(root, "generations/" + record["generation"])
+        if (root / "current").resolve() != generation.resolve():
+            return False
+        entry = _critical(asset, generation)
+        if _json(generation / ".raven-native.json") != record:
+            return False
+        return alias.is_symlink() and alias.resolve() == entry.resolve() and _identity(entry) == record["identity"]
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+        return False
+
+
+def entry_changed(root: Path, asset: dict[str, Any]) -> bool:
+    """Do not mistake a changed/self-updated native entry for permission to downgrade."""
+    try:
+        record = _json(root / "install.json")
+        if record.get("native") != asset or not re.fullmatch(r"g-[a-f0-9]{32}", record.get("generation", "")):
+            return False
+        entry = _inside(root, "generations/" + record["generation"] + "/" + asset["entry"])
+        return entry.is_file() and _identity(entry) != record["identity"]
+    except (OSError, ValueError, KeyError, RuntimeError):
+        return False
+
+
+def install(asset: dict[str, Any], root: Path, alias: Path, *, opener=None) -> None:
+    """Publish only validated immutable generations; never invoke a vendor script."""
+    if os.name == "nt":
+        raise ValueError("platform_unverified: native Windows activation is not accepted")
+    root.mkdir(parents=True, exist_ok=True)
+    if root.is_symlink() or alias.parent.is_symlink():
+        raise ValueError("native_conflict: managed directories must not be redirected")
+    expected = root / "current" / asset["entry"]
+    if os.path.lexists(alias) and (
+        not alias.is_symlink() or os.path.abspath(os.path.join(alias.parent, os.readlink(alias))) != str(expected)
+    ):
+        raise ValueError("existing_installation: managed entry is owned by another installation")
+    index = root / "install.json"
+    if index.exists():
+        record = _json(index)
+        if (
+            record.get("name") != asset["preset"]
+            or record.get("version") != asset["version"]
+            or record.get("native") != asset
+        ):
+            raise ValueError("version_conflict: existing native installation will not be replaced")
+    if entry_changed(root, asset):
+        raise ValueError("version_conflict: native entry changed after installation; it will not be downgraded")
+    current = root / "current"
+    generations = root / "generations"
+    if os.path.lexists(generations) and (generations.is_symlink() or not generations.is_dir()):
+        raise ValueError("native_conflict: generation storage is redirected")
+    if os.path.lexists(current):
+        if not current.is_symlink() or not current.resolve().is_relative_to(generations.resolve()):
+            raise ValueError("native_conflict: current generation is not managed")
+        try:
+            prior = _json(current / ".raven-native.json")
+        except (OSError, ValueError) as exc:
+            raise ValueError("native_conflict: current generation has no ownership record") from exc
+        if prior.get("native") != asset:
+            raise ValueError("version_conflict: current generation belongs to different pinned bytes")
+        try:
+            intact = _identity(_critical(asset, current.resolve())) == prior.get("identity")
+        except (OSError, ValueError, KeyError, RuntimeError):
+            intact = False
+        if intact:
+            pending = root / (".receipt-" + uuid.uuid4().hex)
+            pending.write_text(json.dumps(prior), encoding="utf-8")
+            os.replace(pending, index)
+            alias.parent.mkdir(parents=True, exist_ok=True)
+            if not os.path.lexists(alias):
+                alias.symlink_to(expected)
+            if ready(root, asset, alias):
+                return
+    needed = asset["max_download"] + asset["max_expanded"]
+    if shutil.disk_usage(root).free < needed:
+        raise ValueError("disk_full: insufficient space for the bounded native transaction")
+    generations = root / "generations"
+    generations.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".native-stage-", dir=root) as temporary:
+        stage = Path(temporary)
+        archive, payload = stage / "download", stage / "payload"
+        download(asset, archive, opener=opener)
+        extract(asset, archive, payload)
+        selected = _inside(payload, asset["entry"])
+        if selected.is_file():
+            selected.chmod(0o755)
+        entry = _critical(asset, payload)
+        record = {
+            "name": asset["preset"],
+            "version": asset["version"],
+            "native": asset,
+            "generation": "g-" + uuid.uuid4().hex,
+            "identity": _identity(entry),
+        }
+        if os.path.lexists(root / "current") and (
+            not (root / "current").is_symlink()
+            or not (root / "current").resolve().is_relative_to(generations.resolve())
+        ):
+            raise ValueError("native_conflict: current generation is not managed")
+        if os.path.lexists(payload / ".raven-native.json"):
+            raise ValueError("unsafe_archive: payload contains a reserved ownership record")
+        (payload / ".raven-native.json").write_text(json.dumps(record), encoding="utf-8")
+        payload.rename(generations / record["generation"])
+        link = stage / "current"
+        link.symlink_to("generations/" + record["generation"])
+        os.replace(link, root / "current")
+        pending = stage / "install.json"
+        pending.write_text(json.dumps(record), encoding="utf-8")
+        os.replace(pending, index)
+        alias.parent.mkdir(parents=True, exist_ok=True)
+        if not os.path.lexists(alias):
+            alias.symlink_to(expected)
+    if not ready(root, asset, alias):
+        raise ValueError("native_entry_missing: published entry failed verification")
+
+
+def main() -> int:
+    try:
+        spec = json.loads(sys.argv[1])
+        install(spec["asset"], Path(spec["root"]), Path(spec["alias"]))
+        return 0
+    except (OSError, ValueError, KeyError, RuntimeError, zipfile.BadZipFile, tarfile.TarError) as exc:
+        sys.stderr.write(str(exc))
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

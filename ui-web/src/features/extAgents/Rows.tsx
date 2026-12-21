@@ -20,6 +20,7 @@ import { ago } from '../../lib/ago'
 import { ask as confirmAsk } from '../../state/confirm'
 import { catalogueCards, familyOf, isOwnRow, shortOf } from './catalogue'
 import { healthOf, kindOf, ledClass, pendingLabel, refusedWrite, shownOf } from './health'
+import { installationView } from './installation'
 import { stageOf } from './source'
 import * as store from './store'
 
@@ -282,9 +283,42 @@ export function connect(row: ExtAgentRow): void {
   void store.connectRow(row)
 }
 
+export function InstallControl({ row, s, card = false }: {
+  row: ExtAgentRow; s: ExtAgentsState; card?: boolean
+}): JSX.Element | null {
+  const view = installationView(row, s)
+  if (!view?.action || store.whereOf(row.name).machine) return null
+  const label = view.busy ? view.label : view.failed ? t('gui.retry') : t('gui.plug.install')
+  return (
+    <button aria-label={label} title={label} type="button"
+      className={card ? 'extAgents-cbtn' : 'mini go'}
+      disabled={view.busy || !!s.joining[row.name] || s.testing.includes(row.name)}
+      onClick={() => void store.installAgent(row)}>
+      {view.busy ? <Spin /> : card ? <Glyph d={view.failed ? RETRY : DOWNLOAD} /> : null}
+      {card ? null : label}
+    </button>
+  )
+}
+
+export function InstallStatus({ row, s, compact = false }: {
+  row: ExtAgentRow; s: ExtAgentsState; compact?: boolean
+}): JSX.Element | null {
+  const view = installationView(row, s)
+  if (!view?.label) return null
+  if (compact) return <Foot v={{ label: view.label, why: view.detail, raw: view.detail, remedy: null,
+    act: t('gui.retry'), onAct: () => void store.installAgent(row), busy: view.busy, quiet: !view.busy && !view.failed }} />
+  return (
+    <div className={'extAgents-probe extAgents-install' + (view.failed ? ' extAgents-probe-bad' : '')} role={view.failed ? 'alert' : 'status'}>
+      {view.busy ? <Spin /> : null}{view.label}
+      {view.detail ? <div className="extAgents-about">{view.detail}</div> : null}
+    </div>
+  )
+}
+
 /* The one control a row carries. Exactly one, or none for the built-in loop,
    which is always on and has nothing to do. */
 function RowControl({ row, s, shown }: { row: ExtAgentRow; s: ExtAgentsState; shown: Shown }): JSX.Element | null {
+  if (installationView(row, s)?.action && !store.whereOf(row.name).machine) return <InstallControl row={row} s={s} />
   if (shown === 'pending') return <span className="extAgents-state">{t(pendingLabel(row, s))}</span>
   if (shown === 'failed') {
     return (
@@ -335,6 +369,7 @@ function AgentRow({
   const shown = shownOf(row, s)
   const health = healthOf(row, s)
   const open = onOpen ? (): void => onOpen(row) : undefined
+  const installing = installationView(row, s)
   const verdict = verdictOf(row, s, shown, !!open)
   return (
     <div
@@ -360,7 +395,7 @@ function AgentRow({
           <span className="extAgents-t">{row.name}</span>
           <MachineTag row={row} />
         </div>
-        {shown === 'pending' ? (
+        {installing?.label ? <InstallStatus row={row} s={s} compact /> : shown === 'pending' ? (
           <div className="extAgents-one extAgents-one-work">
             <Spin />
             {t(pendingLabel(row, s))}
@@ -388,7 +423,7 @@ const DOWNLOAD = 'M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19h14'
    card is in the same place: connect, install, and after a refusal the retry;
    on a connected agent whose last test failed, the retest. A card still to
    connect keeps its connect over a retest, since connecting tests it anyway. */
-function CardControl({ row, shown, verdict }: { row: ExtAgentRow; shown: Shown; verdict: Verdict | null }): JSX.Element | null {
+function CardControl({ row, s, shown, verdict }: { row: ExtAgentRow; s: ExtAgentsState; shown: Shown; verdict: Verdict | null }): JSX.Element | null {
   const iconButton = (label: string, d: string, onClick: () => void, cls = ''): JSX.Element => (
     <button
       aria-label={label}
@@ -400,6 +435,7 @@ function CardControl({ row, shown, verdict }: { row: ExtAgentRow; shown: Shown; 
       <Glyph d={d} />
     </button>
   )
+  if (installationView(row, s)?.action && !store.whereOf(row.name).machine) return <InstallControl row={row} s={s} card />
   if (shown === 'failed' && verdict) return iconButton(verdict.act, RETRY, verdict.onAct)
   if (shown === 'missing') return iconButton(t('gui.agent.go_install'), DOWNLOAD, () => store.sheetOpen(row))
   if (shown === 'on' && verdict && !verdict.busy && !verdict.quiet) return iconButton(verdict.act, RETRY, verdict.onAct)
@@ -440,7 +476,7 @@ function AgentCard({ row, s }: { row: ExtAgentRow; s: ExtAgentsState }): JSX.Ele
           <Led health={health} shown={shown} />
         </div>
         <div className="extAgents-ctl" onClick={(e) => e.stopPropagation()}>
-          <CardControl row={row} shown={shown} verdict={verdict} />
+          <CardControl row={row} s={s} shown={shown} verdict={verdict} />
         </div>
       </div>
       <div className="extAgents-one">
@@ -448,7 +484,7 @@ function AgentCard({ row, s }: { row: ExtAgentRow; s: ExtAgentsState }): JSX.Ele
         {oneLine(row)}
       </div>
       <div className="extAgents-foot-slot">
-        <Foot v={verdict} />
+        {installationView(row, s)?.label ? <InstallStatus row={row} s={s} compact /> : <Foot v={verdict} />}
       </div>
     </div>
   )

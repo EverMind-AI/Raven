@@ -1,0 +1,1043 @@
+"""Local installation candidates, guarded execution and independent preparation state."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import time
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from types import MappingProxyType
+from typing import Any, Literal
+
+from raven.agent.subagent.backends.env import (
+    captured_login_env,
+    login_shell_env,
+    managed_agent_bin,
+    managed_agent_prefix,
+    managed_native_bin,
+    resolve_program,
+)
+from raven.home import raven_home
+from raven.utils.commands import command_argv
+from raven.utils.install_process import (
+    InstallProcess,
+    resource_busy,
+    start_install_process,
+    target_complete,
+    target_identity_matches,
+)
+
+Version = tuple[int, int, int]
+InstallMethod = Literal["npm", "npx", "native"]
+
+
+@dataclass(frozen=True)
+class NodeRange:
+    """One inclusive lower and exclusive upper bound on a stable Node.js version."""
+
+    minimum: Version
+    maximum: Version | None = None
+
+    def accepts(self, version: Version) -> bool:
+        return version >= self.minimum and (self.maximum is None or version < self.maximum)
+
+
+@dataclass(frozen=True)
+class InstallRecipe:
+    """A reviewed installation candidate, with outstanding platform acceptance gates."""
+
+    preset: str
+    method: InstallMethod
+    package: str | None
+    candidate_version: str | None
+    executable: str
+    node_requirement: str | None
+    node_ranges: tuple[NodeRange, ...]
+    sources: tuple[str, ...]
+    requirements: tuple[str, ...] = ()
+    blockers: tuple[str, ...] = ()
+    candidate_platforms: tuple[str, ...] = ("darwin", "linux", "win32")
+    candidate_architectures: tuple[str, ...] = ("x64", "arm64")
+    adapter: str | None = None
+    scripts: tuple[str, ...] = ()
+    ignore_scripts: bool = True
+
+    def accepts_node(self, version: Version) -> bool | None:
+        if not self.node_ranges:
+            return None
+        return any(bound.accepts(version) for bound in self.node_ranges)
+
+
+_RECIPES = (
+    InstallRecipe(
+        "claude_code",
+        "npx",
+        "@agentclientprotocol/claude-agent-acp",
+        "0.117.1",
+        "claude-agent-acp",
+        ">=22",
+        (NodeRange((22, 0, 0)),),
+        ("https://github.com/agentclientprotocol/claude-agent-acp",),
+        requirements=("Prepare the preset's adapter and SDK runtime, not a separate global Claude CLI.",),
+        blockers=("Real adapter/SDK native runtime acceptance remains required on each platform.",),
+    ),
+    InstallRecipe(
+        "codex",
+        "npx",
+        "@agentclientprotocol/codex-acp",
+        "2.14.1",
+        "codex-acp",
+        ">=20",
+        (NodeRange((20, 0, 0)),),
+        ("https://github.com/agentclientprotocol/codex-acp",),
+        requirements=("The adapter depends on @openai/codex; record its resolved version.",),
+        blockers=("Accept the reviewed Codex 0.177.4 runtime per platform; a different resolved patch needs review.",),
+    ),
+    InstallRecipe(
+        "opencode",
+        "npm",
+        "opencode-ai",
+        "1.18.25",
+        "opencode",
+        ">=20",
+        (NodeRange((20, 0, 0)),),
+        ("https://opencode.ai/v1/docs/", "https://opencode.ai/docs/"),
+        scripts=("opencode-ai",),
+        ignore_scripts=False,
+        requirements=("Preserve an existing OpenCode installation and its chosen release series.",),
+        blockers=(
+            "Accept the V1 candidate before enabling it; V2 uses @opencode/cli.",
+            "Windows V2 requires a standalone asset rather than a package manager.",
+        ),
+    ),
+    InstallRecipe(
+        "hermes",
+        "native",
+        None,
+        "1.0.6",
+        "hermes",
+        None,
+        (),
+        (
+            "https://hermesagent.com/docs/getting-started/installation",
+            "https://hermesagent.com/docs/user-guide/features/acp",
+        ),
+        requirements=(
+            "Use only the reviewed relocatable bundle CLI payload with packaged Python and ACP.",
+            "Existing Bash and Git are required; no source bootstrap, onboarding or services are run.",
+        ),
+        blockers=("Linux AppImage, Windows MSIX and real signed macOS payload startup remain unaccepted.",),
+    ),
+    InstallRecipe(
+        "openclaw",
+        "npm",
+        "openclaw",
+        "2026.12.13",
+        "openclaw",
+        ">=24.16.0 <25 || >=26.1.0",
+        (NodeRange((24, 16, 0), (25, 0, 0)), NodeRange((26, 1, 0))),
+        ("https://docs.openclaw.ai/install", "https://docs.openclaw.ai/install/node"),
+        scripts=("openclaw", "@lydell/node-pty", "better-sqlite3", "sharp", "esbuild"),
+        ignore_scripts=False,
+        requirements=(
+            "Select lifecycle-script approval flags for the installed npm version.",
+            "Check runtime SQLite compatibility; do not onboard or start the gateway.",
+        ),
+    ),
+    InstallRecipe(
+        "minimax_code",
+        "npm",
+        "@minimax-ai/code",
+        "0.8.8",
+        "mcode",
+        ">=22.19 <23 || >=24.2 <27",
+        (NodeRange((22, 19, 0), (23, 0, 0)), NodeRange((24, 2, 0), (27, 0, 0))),
+        ("https://github.com/MiniMax-AI/minimax-code/blob/main/docs/installation.md",),
+        scripts=("@minimax-ai/code", "better-sqlite3", "@vscode/ripgrep"),
+        ignore_scripts=False,
+        requirements=(
+            "Keep optional dependencies and required code/better-sqlite3 install scripts.",
+            "The documented Node 24 runtime needs 24.2 or later; check native SQLite artifacts.",
+        ),
+        blockers=("Validate native Windows installation and any required compiler toolchain.",),
+    ),
+    InstallRecipe(
+        "dsh",
+        "npm",
+        "@deepseek-ai/dsh",
+        "0.3.0-rc.3",
+        "dsh",
+        "^24.22.3 || >=26.13.1",
+        (NodeRange((24, 22, 3), (25, 0, 0)), NodeRange((26, 13, 1))),
+        ("https://github.com/deepseek-ai/deepseek-harness", "https://registry.npmjs.org/@deepseek-ai/dsh/0.3.0-rc.3"),
+        scripts=("koffi", "@deepseek-ai/node-addon-system"),
+        ignore_scripts=False,
+        requirements=("Preserve the dsh --profile acp launch shape.",),
+        blockers=("Approve the release-candidate channel and validate native dependencies per platform.",),
+    ),
+    InstallRecipe(
+        "antigravity",
+        "native",
+        None,
+        "1.5.32",
+        "agy",
+        None,
+        (),
+        ("https://antigravity.google/docs/getting-started/?tab=cli",),
+        requirements=("Extract fixed publisher bytes without calling agy install or changing shell profiles.",),
+        blockers=("Native Windows activation, system-library floors and real startup remain unverified.",),
+    ),
+    InstallRecipe(
+        "github_copilot",
+        "npm",
+        "@github/copilot",
+        "1.0.128",
+        "copilot",
+        ">=22",
+        (NodeRange((22, 0, 0)),),
+        ("https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli",),
+        requirements=("Allow required package lifecycle scripts; authorization remains separate.",),
+    ),
+    InstallRecipe(
+        "qwen_code",
+        "npm",
+        "@qwen-code/qwen-code",
+        "0.30.5",
+        "qwen",
+        ">=22.0.0",
+        (NodeRange((22, 0, 0)),),
+        ("https://github.com/QwenLM/qwen-code",),
+    ),
+    InstallRecipe(
+        "codebuddy",
+        "npm",
+        "@tencent-ai/codebuddy-code",
+        "2.191.3",
+        "codebuddy",
+        ">=18.20",
+        (NodeRange((18, 20, 0)),),
+        ("https://www.codebuddy.ai/docs/cli/installation", "https://www.codebuddy.ai/docs/cli/acp"),
+        blockers=("Verify the candidate's runtime requirements and ACP working-directory behavior.",),
+    ),
+    InstallRecipe(
+        "qoder",
+        "npm",
+        "@qoder-ai/qodercli",
+        "1.1.114",
+        "qodercli",
+        ">=20.9.0",
+        (NodeRange((20, 9, 0)),),
+        ("https://docs.qoder.com/cli/installation",),
+        requirements=("Use the npm compatibility package that publishes qodercli as well as qoder.",),
+        blockers=("Native installer qodercli compatibility is unverified; Windows ARM64 is unsupported.",),
+    ),
+    InstallRecipe(
+        "grok",
+        "npm",
+        "@xai-official/grok",
+        "1.0.112",
+        "grok",
+        ">=20",
+        (NodeRange((20, 0, 0)),),
+        ("https://docs.x.ai/build/overview", "https://unpkg.com/@xai-official/grok@1.0.112/bin/postinstall.js"),
+        scripts=("@xai-official/grok",),
+        ignore_scripts=False,
+        requirements=("Enable required postinstall scripts; Linux requires glibc >=2.28, not musl.",),
+    ),
+    InstallRecipe(
+        "kimi_code",
+        "npm",
+        "@moonshot-ai/kimi-code",
+        "2.10.1",
+        "kimi",
+        ">=24.15.0",
+        (NodeRange((24, 15, 0)),),
+        (
+            "https://www.kimi.com/code/docs/en/kimi-code-cli/guides/getting-started.html",
+            "https://registry.npmjs.org/@moonshot-ai/kimi-code/2.10.1",
+        ),
+        requirements=("Install the current distribution, not the legacy Python kimi-cli.",),
+        blockers=("Verify Windows terminal dependencies and non-interactive failure paths.",),
+    ),
+    InstallRecipe(
+        "kiro",
+        "native",
+        None,
+        "3.11.1",
+        "kiro-cli",
+        None,
+        (),
+        ("https://kiro.dev/docs/getting-started/installation/", "https://cli.kiro.dev/install.ps1"),
+        requirements=(
+            "Use the fixed ZIP payload; do not execute install.sh, MSI, desktop setup or update.",
+            "GNU Linux needs glibc >=2.34 on x64 or >=2.39 on ARM64; reviewed musl fallback is available.",
+        ),
+        blockers=("Native Windows ownership, dynamic libraries and CLI v3 migration/Connect require acceptance.",),
+    ),
+    InstallRecipe(
+        "pi",
+        "npm",
+        "@earendil-works/pi-coding-agent",
+        "1.10.0",
+        "pi",
+        ">=22.19.0",
+        (NodeRange((22, 19, 0)),),
+        (
+            "https://docs.pi.dev/latest/quickstart",
+            "https://github.com/svkozak/pi-acp/blob/v0.0.36/src/pi-rpc/process.ts",
+        ),
+        requirements=(
+            "Install the external Pi CLI before preparing the pinned adapter.",
+            "Pi must satisfy the adapter's >=0.99.0 floor; its npm install permits --ignore-scripts.",
+        ),
+        blockers=("Real nested Pi/adapter launch acceptance remains required on each platform.",),
+        adapter="pi-acp@0.0.36",
+    ),
+)
+
+INSTALL_RECIPES = MappingProxyType({recipe.preset: recipe for recipe in _RECIPES})
+
+
+def installation_status(
+    preset: str | None, *, machine: str | None = None, own: bool = False, configuration: Any = None
+) -> dict[str, Any]:
+    """Report installation capability separately from availability and authentication."""
+    recipe = INSTALL_RECIPES.get(preset or "")
+    reason = "execution_unavailable"
+    if machine:
+        reason = "remote_machine"
+    elif own:
+        reason = "raven_agent"
+    elif preset == "mirothinker" or (preset or "").startswith("mirasim_"):
+        reason = "excluded_preset"
+    elif recipe is None:
+        reason = "unknown_preset"
+    elif configuration is not None and not matches_launch(configuration):
+        reason = "launch_mismatch"
+    excluded = reason not in ("execution_unavailable", "launch_mismatch")
+    return {
+        "availability": "excluded" if excluded else "blocked",
+        "reason": reason,
+        "method": recipe.method if recipe and not excluded else None,
+        "candidate_version": recipe.candidate_version if recipe and not excluded else None,
+        "prepared": None,
+        "operation": None,
+    }
+
+
+def matches_launch(cfg: Any) -> bool:
+    """Only canonical execution fields may share a canonical installation verdict."""
+    from raven.agent.subagent.presets import third_party_subagent_preset
+
+    preset = getattr(cfg, "preset", None)
+    if preset not in INSTALL_RECIPES or getattr(cfg, "machine", None) or getattr(cfg, "cwd", None):
+        return False
+    canonical = third_party_subagent_preset(preset)
+    try:
+        if getattr(cfg, "kind", None) != canonical["kind"]:
+            return False
+        if command_argv(getattr(cfg, "command", "") or "") != command_argv(canonical["command"]):
+            return False
+    except ValueError:
+        return False
+    custom_env = dict(getattr(cfg, "env", None) or {})
+    custom_env.pop("PATH", None)
+    return custom_env == canonical.get("env", {})
+
+
+def _target_key(preset: str) -> tuple[str, str, str]:
+    arch = {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64"}.get(
+        platform.machine().lower(), platform.machine().lower()
+    )
+    return preset, os.sys.platform, arch
+
+
+def _acceptance_key(preset: str) -> tuple[str, str, str, str]:
+    """Keep accepted execution specific to the host ABI and selected native bytes."""
+    target = _target_key(preset)
+    libc, version = platform.libc_ver() if target[1] == "linux" else ("", "")
+    variant = f"{libc or 'unknown'}@{version or 'unknown'}" if target[1] == "linux" else ""
+    recipe = INSTALL_RECIPES.get(preset)
+    if recipe is not None and recipe.method == "native":
+        try:
+            asset = _native_candidate(recipe)
+        except ValueError:
+            variant += ":native-unavailable"
+        else:
+            variant += f":{asset.algorithm}:{asset.digest}"
+    return (*target, variant)
+
+
+@dataclass
+class _Attempt:
+    operation: dict[str, Any]
+    task: asyncio.Task | None = None
+    process: InstallProcess | None = None
+    prepared: bool | None = None
+    targets: list[dict[str, Any]] = field(default_factory=list)
+    entry: str | None = None
+    runtime: dict[str, tuple[int, int, int, int]] = field(default_factory=dict)
+    programs: dict[str, str] = field(default_factory=dict)
+    cache_environment: dict[str, str] = field(default_factory=dict)
+    cache_root: Path | None = None
+
+
+@dataclass
+class InstallationService:
+    """An in-memory coordinator; unaccepted platform tuples never execute an installer."""
+
+    accepted_targets: frozenset[tuple[str, str, str, str]] = frozenset()
+    timeout: float = 600
+    attempts: dict[tuple[str, str], _Attempt] = field(default_factory=dict)
+    _owners: set[object] = field(default_factory=set, repr=False)
+
+    def attach(self, owner: object) -> None:
+        """Keep generation swaps from retiring a service still used by another web host."""
+        self._owners.add(owner)
+
+    async def detach(self, owner: object) -> None:
+        self._owners.discard(owner)
+        if not self._owners:
+            await self.close()
+
+    def _key(self, preset: str) -> tuple[str, str]:
+        return str(raven_home().resolve()), preset
+
+    def status(
+        self, preset: str | None, *, configuration: Any = None, machine: str | None = None, own: bool = False
+    ) -> dict[str, Any]:
+        status = installation_status(preset, configuration=configuration, machine=machine, own=own)
+        if status["availability"] == "excluded" or status["reason"] == "launch_mismatch":
+            return status
+        if _acceptance_key(preset) not in self.accepted_targets:
+            return status
+        status.update(availability="auto", reason="")
+        recipe = INSTALL_RECIPES[preset]
+        try:
+            _platform_preflight(recipe)
+        except ValueError as exc:
+            status.update(availability="blocked", reason=str(exc).split(":", 1)[0])
+        cached = captured_login_env()
+        effective = {**(cached or {}), **(getattr(configuration, "env", None) or {})}
+        current_cache = None
+        if recipe.method == "npx" or recipe.adapter:
+            try:
+                current_cache = _adapter_cache(effective)
+            except ValueError:
+                status.update(availability="blocked", reason="cache_identity_unproven")
+        attempt = self.attempts.get(self._key(preset))
+        if attempt is not None:
+            prepared = attempt.prepared
+            if prepared:
+                try:
+                    prepared = bool(attempt.targets) and all(
+                        target_complete(target) and not resource_busy(Path(target["resource"]))
+                        for target in attempt.targets
+                    )
+                except OSError:
+                    prepared = None
+                if not effective.get("PATH"):
+                    prepared = None
+                elif not _same_programs(attempt, effective):
+                    status.update(reason="runtime_changed")
+                    prepared = None
+                elif attempt.cache_root is not None and (
+                    status["availability"] == "blocked" or current_cache != attempt.cache_root
+                ):
+                    status.update(availability="blocked", reason="cache_identity_unproven")
+                    prepared = None
+                elif attempt.entry and (
+                    not Path(attempt.entry).is_file() or (os.name != "nt" and not os.access(attempt.entry, os.X_OK))
+                ):
+                    prepared = False
+                elif (
+                    attempt.entry
+                    and shutil.which(INSTALL_RECIPES[preset].executable, path=effective["PATH"]) != attempt.entry
+                ):
+                    status.update(availability="blocked", reason="path_conflict")
+                    prepared = None
+                elif prepared and any(
+                    _file_identity(Path(path)) != identity for path, identity in attempt.runtime.items()
+                ):
+                    prepared = None
+                elif prepared and _cache_environment(effective) != attempt.cache_environment:
+                    prepared = None
+            if recipe.method == "native" and attempt.targets and attempt.prepared:
+                from raven.utils.native_install import entry_changed
+
+                target = attempt.targets[0]
+                if entry_changed(Path(target["native_root"]), target["native"]):
+                    status.update(availability="blocked", reason="native_entry_changed")
+                    prepared = None
+            status.update(operation=dict(attempt.operation), prepared=prepared)
+        return status
+
+    async def start(self, preset: str, *, configurations: tuple[Any, ...] = ()) -> dict[str, Any]:
+        status = self.status(preset)
+        if status["reason"] == "cache_identity_unproven" and captured_login_env() is None:
+            local = [cfg for cfg in configurations if not getattr(cfg, "machine", None)]
+            if all(matches_launch(cfg) for cfg in local):
+                # A direct install can precede the page probe that first captures the launch environment.
+                await asyncio.to_thread(login_shell_env)
+                status = self.status(preset)
+        if status["availability"] != "auto":
+            return {"started": False, "installation": status}
+        local = [cfg for cfg in configurations if not getattr(cfg, "machine", None)]
+        if any(not matches_launch(cfg) for cfg in local):
+            status.update(availability="blocked", reason="launch_mismatch")
+            return {"started": False, "installation": status}
+        key = self._key(preset)
+        previous = self.attempts.get(key)
+        if previous and previous.task and not previous.task.done():
+            return {"started": False, "installation": self.status(preset)}
+        attempt = _Attempt(
+            {
+                "id": uuid.uuid4().hex,
+                "state": "queued",
+                "phase": "preflight",
+                "detail": "checking installation prerequisites",
+                "error_code": None,
+                "retryable": False,
+                "started_at_ms": int(time.time() * 1000),
+                "finished_at_ms": None,
+            }
+        )
+        self.attempts[key] = attempt
+        attempt.task = asyncio.create_task(self._run(INSTALL_RECIPES[preset], attempt, local))
+        return {"started": True, "installation": self.status(preset)}
+
+    async def _run(self, recipe: InstallRecipe, attempt: _Attempt, configurations: list[Any]) -> None:
+        op = attempt.operation
+        try:
+            if recipe.method == "native":
+                await self._install_native(recipe, attempt, configurations)
+                return
+            if not recipe.package or not recipe.candidate_version:
+                raise ValueError("recipe_pending: native installation needs its separate acceptance checks")
+            _platform_preflight(recipe)
+            env = dict(await asyncio.to_thread(login_shell_env))
+            if recipe.method == "npx" or recipe.adapter:
+                attempt.cache_root = _adapter_cache(env)
+            explicit = {
+                str(cfg.env["PATH"]) for cfg in configurations if getattr(cfg, "env", None) and "PATH" in cfg.env
+            }
+            if len(explicit) > 1:
+                raise ValueError("path_conflict: local rows use different explicit PATH values")
+            if explicit:
+                env["PATH"] = next(iter(explicit))
+            elif str(managed_agent_bin()) not in env.get("PATH", "").split(os.pathsep):
+                env["PATH"] = env.get("PATH", "") + os.pathsep + str(managed_agent_bin())
+            if any(not part or not Path(part).is_absolute() for part in env["PATH"].split(os.pathsep)):
+                raise ValueError(
+                    "path_unreachable: relative PATH entries cannot identify an installation runtime safely"
+                )
+            node, npm = shutil.which("node", path=env["PATH"]), shutil.which("npm", path=env["PATH"])
+            if not node or not npm:
+                raise ValueError("dependency_missing: Node.js and npm must already be available")
+            version = await asyncio.to_thread(_program_version, node, env)
+            if recipe.accepts_node(version) is not True:
+                raise ValueError(
+                    "runtime_incompatible: the selected Node.js does not satisfy the reviewed runtime range"
+                )
+            _runtime_preflight(recipe, version)
+            npm_version = await asyncio.to_thread(_program_version, npm, env)
+            if not _npm_accepts_node(npm_version, version):
+                raise ValueError("runtime_incompatible: Node.js does not satisfy the selected npm runtime range")
+            env = _install_environment(recipe, env, npm_version)
+            attempt.runtime[node] = _file_identity(Path(node))
+            attempt.runtime[npm] = _file_identity(Path(npm))
+            attempt.programs.update(node=node, npm=npm)
+            attempt.prepared = False
+            attempt.cache_environment = _cache_environment(env)
+            if recipe.adapter:
+                found = shutil.which(recipe.executable, path=env["PATH"])
+                if found:
+                    if await asyncio.to_thread(_program_version, found, env) < (0, 99, 0):
+                        raise ValueError(
+                            "version_conflict: existing Pi is older than the adapter floor and will not be replaced"
+                        )
+                    attempt.entry = found
+                    attempt.runtime[found] = _file_identity(Path(found))
+                else:
+                    await self._install_npm(recipe, attempt, env)
+                await self._prepare_adapter(recipe.adapter, attempt, env)
+            elif recipe.method == "npx":
+                await self._prepare_adapter(f"{recipe.package}@{recipe.candidate_version}", attempt, env)
+            else:
+                await self._install_npm(recipe, attempt, env)
+            op.update(phase="detect", detail="checking the installed runtime components")
+            from raven.agent.subagent.backends.env import refresh_login_shell_env
+
+            await asyncio.to_thread(refresh_login_shell_env)
+            current = {**dict(await asyncio.to_thread(login_shell_env)), **({"PATH": env["PATH"]} if explicit else {})}
+            if attempt.cache_root is not None and _adapter_cache(current) != attempt.cache_root:
+                raise ValueError("cache_identity_unproven: npm cache changed during preparation")
+            if not _same_programs(attempt, current):
+                raise ValueError("runtime_changed: the refreshed PATH selects a different Node/npm/npx runtime")
+            if attempt.entry and shutil.which(recipe.executable, path=current.get("PATH")) != attempt.entry:
+                raise ValueError("path_conflict: refreshed launch environment resolves a different executable")
+            if not attempt.targets or not all(target_complete(target) for target in attempt.targets):
+                raise ValueError("target_missing: expected runtime components are incomplete")
+            attempt.prepared = True
+            op.update(state="succeeded", detail="installation target prepared")
+
+        except asyncio.CancelledError:
+            if attempt.process is not None:
+                attempt.process.stop()
+                await asyncio.to_thread(attempt.process.process.wait, timeout=15)
+            op.update(state="failed", detail="installation was interrupted", error_code="interrupted", retryable=True)
+            raise
+        except Exception as exc:  # noqa: BLE001 - every background attempt must reach a terminal state
+            from raven.security.redact import redact
+
+            detail = redact(_failure_detail(exc), truncated=True)
+            op.update(state="failed", detail=detail, error_code=detail.split(":", 1)[0], retryable=True)
+        finally:
+            op["finished_at_ms"] = int(time.time() * 1000)
+
+    async def _install_npm(self, recipe: InstallRecipe, attempt: _Attempt, env: dict[str, str]) -> None:
+        if str(managed_agent_bin()) not in env["PATH"].split(os.pathsep):
+            raise ValueError("path_unreachable: explicit PATH excludes the managed installation")
+        npm = shutil.which("npm", path=env["PATH"])
+        if npm is None:
+            raise ValueError("dependency_missing: npm is no longer available")
+        prefix = managed_agent_prefix()
+        validation = _npm_target(recipe)
+        validation.update(reject_conflict=True, command=recipe.executable)
+        executable = Path(validation["executable"])
+        found = shutil.which(recipe.executable, path=env["PATH"])
+        if found and Path(found).absolute() != executable.absolute():
+            raise ValueError("existing_installation: another executable has PATH priority; it will not be overwritten")
+        if found and not target_identity_matches(validation):
+            raise ValueError(
+                "version_conflict: the existing managed entry is not this candidate; it will not be overwritten"
+            )
+        resource = prefix / ".installation.lock"
+        stamp = (
+            prefix
+            / ".receipts"
+            / (hashlib.sha256(f"{recipe.package}@{recipe.candidate_version}".encode()).hexdigest() + ".json")
+        )
+        argv = resolve_program(
+            [
+                npm,
+                "install",
+                "--global",
+                "--prefix",
+                str(prefix),
+                f"{recipe.package}@{recipe.candidate_version}",
+                "--no-audit",
+                "--no-fund",
+            ],
+            env,
+            batch_files=True,
+        )
+        attempt.operation.update(state="running", phase="install", detail="installing the reviewed package")
+        await self._execute(argv, attempt, env, validation, resource, stamp)
+        attempt.targets.append(validation)
+        attempt.entry = str(executable)
+
+    async def _execute(
+        self,
+        argv: list[str],
+        attempt: _Attempt,
+        env: dict[str, str],
+        validation: dict[str, Any],
+        resource: Path,
+        stamp: Path,
+    ) -> None:
+        spawning = asyncio.create_task(
+            asyncio.to_thread(
+                start_install_process,
+                argv,
+                env=env,
+                cwd=str(raven_home()),
+                resource=resource,
+                complete_file=stamp,
+                validation=validation,
+                timeout=self.timeout,
+            )
+        )
+        try:
+            attempt.process = await asyncio.shield(spawning)
+        except asyncio.CancelledError:
+            attempt.process = await spawning
+            raise
+        while attempt.process.process.poll() is None:
+            progress = attempt.process.status()
+            attempt.operation.update(
+                state="queued" if progress["state"] == "queued" else "running", detail=progress["detail"]
+            )
+            await asyncio.sleep(0.05)
+        result = attempt.process.status()
+        if result.get("returncode") != 0:
+            detail = result.get("detail", "installation worker failed")
+            if result.get("returncode") == 124:
+                detail = "timeout: " + detail
+            raise ValueError(_failure_detail(RuntimeError(detail)))
+
+    async def _install_native(self, recipe: InstallRecipe, attempt: _Attempt, configurations: list[Any]) -> None:
+        from dataclasses import asdict
+
+        from raven.utils import native_install
+
+        asset = _native_candidate(recipe)
+        env = dict(await asyncio.to_thread(login_shell_env))
+        explicit = {str(cfg.env["PATH"]) for cfg in configurations if getattr(cfg, "env", None) and "PATH" in cfg.env}
+        if len(explicit) > 1:
+            raise ValueError("path_conflict: local rows use different explicit PATH values")
+        native_bin = managed_native_bin().absolute()
+        if explicit:
+            env["PATH"] = next(iter(explicit))
+            if str(native_bin) not in env["PATH"].split(os.pathsep):
+                raise ValueError("path_unreachable: explicit PATH excludes native managed entries")
+        elif str(native_bin) not in env.get("PATH", "").split(os.pathsep):
+            env["PATH"] = env.get("PATH", "") + os.pathsep + str(native_bin)
+        if recipe.preset == "hermes" and (
+            not shutil.which("bash", path=env["PATH"]) or not shutil.which("git", path=env["PATH"])
+        ):
+            raise ValueError("dependency_missing: Hermes bundle needs existing bash and Git; neither will be installed")
+        root = raven_home().absolute() / "tools" / "native" / recipe.preset
+        alias = native_bin / recipe.executable
+        if not root.resolve().is_relative_to(raven_home().resolve()) or not native_bin.resolve().is_relative_to(
+            raven_home().resolve()
+        ):
+            raise ValueError("path_conflict: native managed directories leave Raven home")
+        if any(
+            path.is_symlink()
+            for path in (
+                root,
+                root / ".installation.lock",
+                root / ".pending",
+                root / "install.json",
+                root / "generations",
+            )
+        ):
+            raise ValueError("path_conflict: native control paths must not be redirected")
+        found = shutil.which(recipe.executable, path=env.get("PATH"))
+        if found and Path(found).absolute() != alias:
+            raise ValueError("existing_installation: native entry has an external PATH owner")
+        native_bin.mkdir(parents=True, exist_ok=True)
+        if not os.access(native_bin, os.W_OK | os.X_OK):
+            raise ValueError("permission_denied: native executable directory is not writable")
+        pin = json.loads(json.dumps(asdict(asset)))
+        target = {
+            "manifest": str(root / "install.json"),
+            "name": recipe.preset,
+            "version": asset.version,
+            "executable": str(alias),
+            "command": recipe.executable,
+            "reject_conflict": True,
+            "native_root": str(root),
+            "native": pin,
+            "resource": str(root / ".installation.lock"),
+            "pending_file": str(root / ".pending"),
+        }
+        attempt.prepared = False
+        attempt.operation.update(
+            state="running", phase="install", detail="downloading and validating the pinned native payload"
+        )
+        attempt.cache_environment = _cache_environment(env)
+        request = json.dumps({"asset": pin, "root": str(root), "alias": str(alias)})
+        await self._execute(
+            [sys.executable, "-I", str(Path(native_install.__file__).resolve()), request],
+            attempt,
+            env,
+            target,
+            Path(target["resource"]),
+            root / ".complete.json",
+        )
+        attempt.targets.append(target)
+        attempt.entry = str(alias)
+        attempt.operation.update(phase="detect", detail="checking the native launch entry")
+        from raven.agent.subagent.backends.env import refresh_login_shell_env
+
+        await asyncio.to_thread(refresh_login_shell_env)
+        current = {**dict(await asyncio.to_thread(login_shell_env)), **({"PATH": env["PATH"]} if explicit else {})}
+        if not target_complete(target) or shutil.which(recipe.executable, path=current.get("PATH")) != str(alias):
+            raise ValueError("path_conflict: prepared native entry is not the actual launch entry")
+        attempt.prepared = True
+        attempt.operation.update(state="succeeded", detail="native installation target prepared")
+
+    async def _prepare_adapter(self, spec: str, attempt: _Attempt, env: dict[str, str]) -> None:
+        from raven.acp_client import npx_fetch
+        from raven.utils import mirrors
+
+        npx = shutil.which("npx", path=env["PATH"])
+        if not npx:
+            raise ValueError("dependency_missing: npx must already be available")
+        _adapter_cache(env)
+        attempt.programs["npx"] = npx
+        attempt.runtime[npx] = _file_identity(Path(npx))
+        command = ["npx", "-y", spec]
+        raven_home().mkdir(parents=True, exist_ok=True)
+        cwd = str(raven_home())
+        attempt.operation.update(
+            state="running", phase="install", detail="preparing the pinned adapter and its runtime"
+        )
+        launch = await mirrors.package_launch_async(command, env, cwd)
+        await npx_fetch.ensure_fetched(spec, launch, env=env, cwd=cwd)
+        if npx_fetch.fetchable_package(launch):
+            status = await asyncio.to_thread(npx_fetch.cache_status, launch, env=env, cwd=cwd)
+            if not status["complete"] or status["target"] is None:
+                raise ValueError("target_missing: adapter download has not completed")
+            target = status["target"]
+        else:
+            target = _mirror_adapter_target(launch, spec)
+        if not target or not target_complete(target):
+            raise ValueError("target_missing: actual adapter runtime components are incomplete")
+        attempt.targets.append(target)
+
+    async def close(self) -> None:
+        tasks = [attempt.task for attempt in self.attempts.values() if attempt.task and not attempt.task.done()]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        for attempt in self.attempts.values():
+            if attempt.operation["state"] in ("queued", "running") and (not attempt.task or attempt.task.done()):
+                attempt.operation.update(
+                    state="failed",
+                    error_code="interrupted",
+                    detail="installation was interrupted",
+                    retryable=True,
+                    finished_at_ms=int(time.time() * 1000),
+                )
+
+
+def _file_identity(path: Path) -> tuple[int, int, int, int]:
+    try:
+        stat = path.stat()
+        return stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size
+    except OSError:
+        return 0, 0, 0, 0
+
+
+def _same_programs(attempt: _Attempt, env: dict[str, str]) -> bool:
+    return all(
+        shutil.which(role, path=env.get("PATH")) == selected
+        and _file_identity(Path(selected)) == attempt.runtime[selected]
+        for role, selected in attempt.programs.items()
+    )
+
+
+def _adapter_cache(env: dict[str, str]) -> Path:
+    """Automatic preparation requires a cache independent of the eventual workspace."""
+    values = {value for key, value in env.items() if key.lower() == "npm_config_cache"}
+    if len(values) != 1 or not next(iter(values), "") or not Path(next(iter(values))).is_absolute():
+        raise ValueError("cache_identity_unproven: adapter preparation needs an existing absolute npm_config_cache")
+    try:
+        return Path(next(iter(values))).resolve()
+    except (OSError, RuntimeError) as exc:
+        raise ValueError("cache_identity_unproven: npm cache cannot be resolved") from exc
+
+
+def _cache_environment(env: dict[str, str]) -> dict[str, str]:
+    return {
+        key.lower(): value
+        for key, value in env.items()
+        if key.lower() in ("npm_config_cache", "home", "userprofile", "localappdata")
+    }
+
+
+def _program_version(program: str, env: dict[str, str]) -> Version:
+    done = subprocess.run(
+        resolve_program([program, "--version"], env, batch_files=True),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+        stdin=subprocess.DEVNULL,
+    )
+    found = re.search(r"(?:^|\s)v?(\d+)\.(\d+)\.(\d+)\s*$", done.stdout if isinstance(done.stdout, str) else "")
+    if done.returncode or not found:
+        raise ValueError("dependency_version: an existing runtime did not report a stable version")
+    return int(found[1]), int(found[2]), int(found[3])
+
+
+def _platform_preflight(recipe: InstallRecipe) -> None:
+    if recipe.method == "native":
+        _native_candidate(recipe)
+        return
+    _, system, arch = _target_key(recipe.preset)
+    if system not in recipe.candidate_platforms or arch not in recipe.candidate_architectures:
+        raise ValueError("platform_unsupported: no candidate artifact for this operating system or architecture")
+    if recipe.preset == "qoder" and (system, arch) == ("win32", "arm64"):
+        raise ValueError("platform_unsupported: the reviewed Qoder candidate does not support Windows ARM64")
+    if recipe.preset == "grok" and system == "win32":
+        raise ValueError("platform_unverified: Grok Windows launcher/home alignment needs native acceptance")
+    if recipe.preset == "grok" and system == "linux":
+        libc, version = platform.libc_ver()
+        digits = tuple(map(int, re.findall(r"\d+", version)[:2]))
+        if libc != "glibc" or digits < (2, 28):
+            raise ValueError("platform_unsupported: Grok requires Linux glibc >=2.28")
+
+
+def _native_candidate(recipe: InstallRecipe):
+    from raven.agent.subagent.native_assets import native_asset
+
+    _, system, arch = _target_key(recipe.preset)
+    libc, version = platform.libc_ver() if system == "linux" else ("", "")
+    if system == "darwin":
+        mac = tuple(map(int, re.findall(r"\d+", platform.mac_ver()[0])[:2]))
+        if mac < (13, 0):
+            raise ValueError("platform_unverified: native macOS policy requires macOS 13 or newer")
+    return native_asset(recipe.preset, system, arch, libc, tuple(map(int, re.findall(r"\d+", version)[:2])))
+
+
+def _runtime_preflight(recipe: InstallRecipe, node: Version) -> None:
+    if recipe.preset == "minimax_code" and os.sys.platform == "linux":
+        libc, version = platform.libc_ver()
+        minimum = (2, 34) if node[0] in (25, 26) else (2, 29)
+        found = tuple(map(int, re.findall(r"\d+", version)[:2]))
+        if libc != "glibc" or found < minimum:
+            raise ValueError(
+                "platform_unverified: the reviewed MiniMax SQLite prebuild requires glibc "
+                + ".".join(map(str, minimum))
+            )
+
+
+def _npm_accepts_node(npm: Version, node: Version) -> bool:
+    if npm[0] == 12:
+        return (22, 22, 2) <= node < (23, 0, 0) or (24, 15, 0) <= node < (25, 0, 0) or node >= (26, 0, 0)
+    if npm[0] == 11:
+        return (20, 17, 0) <= node < (21, 0, 0) or node >= (22, 9, 0)
+    if npm[0] == 10:
+        return (18, 17, 0) <= node < (19, 0, 0) or node >= (20, 0, 0)
+    return npm[0] == 9 and node >= (18, 0, 0)
+
+
+def _failure_detail(exc: Exception) -> str:
+    text = str(exc)
+    if isinstance(exc, TimeoutError):
+        return "timeout: installation preparation timed out"
+    if re.match(r"^[a-z][a-z_]+:", text):
+        return text
+    code = (
+        "permission_denied"
+        if "EACCES" in text or "Permission denied" in text
+        else (
+            "disk_full"
+            if "ENOSPC" in text or "No space left on device" in text
+            else "runtime_incompatible"
+            if "EBADENGINE" in text
+            else "script_policy"
+            if "ALLOWSCRIPTS" in text
+            else "network"
+            if any(word in text for word in ("ENOTFOUND", "ECONN", "ETIMEDOUT", "CERT_"))
+            else "install_failed"
+        )
+    )
+    return code + ": " + text
+
+
+def _install_environment(recipe: InstallRecipe, env: dict[str, str], npm: Version) -> dict[str, str]:
+    if npm[0] not in (9, 10, 11, 12):
+        raise ValueError("dependency_version: this npm major has no reviewed installation policy")
+    policy = {
+        "npm_config_ignore_scripts",
+        "npm_config_allow_scripts",
+        "npm_config_dangerously_allow_all_scripts",
+        "npm_config_strict_allow_scripts",
+        "npm_config_omit",
+    }
+    result = {key: value for key, value in env.items() if key.lower().replace("-", "_") not in policy}
+    result.update(
+        npm_config_ignore_scripts="true" if recipe.ignore_scripts else "false",
+        npm_config_engine_strict="true",
+        npm_config_include="optional",
+        npm_config_yes="true",
+        npm_config_update_notifier="false",
+        npm_config_audit="false",
+        npm_config_fund="false",
+    )
+    if not recipe.ignore_scripts and npm >= (11, 16, 0):
+        result.update(npm_config_allow_scripts=",".join(recipe.scripts), npm_config_strict_allow_scripts="true")
+    if recipe.preset == "openclaw":
+        for key in ("OPENCLAW_UPDATE_IN_PROGRESS", "OPENCLAW_PACKAGE_BUN_LAUNCHER"):
+            result.pop(key, None)
+    if recipe.preset == "grok":
+        result.update(GROK_HOME=str(managed_agent_prefix() / "grok-runtime"), GROK_INSTALL_COMPLETIONS="0")
+    return result
+
+
+def _mirror_adapter_target(launch: list[str], spec: str) -> dict[str, Any] | None:
+    from raven.utils.mirrors import _mirror_target
+
+    name, _, version = spec.rpartition("@")
+    for argument in launch:
+        if not Path(argument).is_absolute():
+            continue
+        for parent in Path(argument).parents:
+            manifest = parent / "package.json"
+            if not target_identity_matches({"manifest": str(manifest), "name": name, "version": version}):
+                continue
+            modules = next((path for path in parent.parents if path.name == "node_modules"), None)
+            if modules is None:
+                return None
+            prefix = modules.parent
+            return _mirror_target(prefix, {"private": True, "dependencies": {name: version}})
+    return None
+
+
+def _npm_target(recipe: InstallRecipe) -> dict[str, Any]:
+    from raven.utils.install_components import native_components
+
+    prefix = managed_agent_prefix()
+    package = prefix / ("node_modules" if os.name == "nt" else "lib/node_modules") / (recipe.package or "")
+    executable = managed_agent_bin() / (recipe.executable + (".cmd" if os.name == "nt" else ""))
+    target = {
+        "manifest": str(package / "package.json"),
+        "name": recipe.package or "",
+        "version": recipe.candidate_version or "",
+        "executable": str(executable),
+        "resource": str(prefix / ".installation.lock"),
+        "boundary": str(prefix),
+        "components": native_components(recipe.preset, recipe.candidate_version or ""),
+        "files": {
+            "qwen_code": ["cli-entry.js", "cli.js"],
+            "kimi_code": ["dist/main.mjs"],
+            "qoder": ["bundle/qodercli.js", "bundle/qoder-npm-dispatcher.cjs"],
+            "opencode": ["bin/opencode.exe"],
+            "openclaw": ["openclaw.mjs"],
+            "minimax_code": ["cli.js"],
+            "dsh": ["lib/bin.js"],
+            "github_copilot": ["npm-loader.js"],
+            "codebuddy": ["bin/codebuddy"],
+            "grok": ["bin/grok"],
+            "pi": ["dist/bundle/cli.js"],
+        }.get(recipe.preset, []),
+        "pending_file": str(
+            prefix
+            / ".receipts"
+            / (hashlib.sha256(f"{recipe.package}@{recipe.candidate_version}".encode()).hexdigest() + ".pending")
+        ),
+    }
+
+    if recipe.preset == "grok":
+        windows = os.name == "nt"
+        suffix = ".exe" if windows else ""
+        native_home = prefix / "grok-runtime" / "bin"
+        target["executables"] = [
+            str(native_home / f"grok-{recipe.candidate_version}{suffix}"),
+            str(native_home / f"grok{suffix}"),
+        ]
+        if not windows:
+            target["executables"].append(str(package / "bin/grok-native"))
+            target["resolved_entry"] = str(package / "bin/grok-native")
+        else:
+            target["files"].append("bin/grok-bootstrap.js")
+    return target
+
+
+INSTALLATIONS = InstallationService()
