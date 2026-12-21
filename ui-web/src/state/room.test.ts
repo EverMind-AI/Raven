@@ -164,4 +164,55 @@ describe('the overlay room', () => {
     box(inTop, { top: 10, left: 580, width: 24, height: 24 })
     expect(overlayRoom(inTop).top).toBe(OVERLAY_EDGE)
   })
+
+  it('keeps a module page control clear of the visible PageBar and exempts controls in it', () => {
+    viewport(1000, 800)
+    document.body.innerHTML =
+      '<div class="page" data-open="true"><header></header>' +
+      '<div class="work"><div class="wrap"><div class="page-bar"><button id="barBtn"></button></div></div></div>' +
+      '<button id="bodyBtn"></button></div>'
+    const page = document.querySelector('.page') as HTMLElement
+    const strip = page.querySelector('header') as HTMLElement
+    const bar = page.querySelector('.page-bar') as HTMLElement
+    const barBtn = document.getElementById('barBtn') as HTMLElement
+    const bodyBtn = document.getElementById('bodyBtn') as HTMLElement
+    box(page, { top: 0, left: 0, width: 1000, height: 800 })
+    box(strip, { top: 0, left: 0, width: 1000, height: 20 })
+    box(bar, { top: 44, left: 26, width: 948, height: 33 })
+    box(barBtn, { top: 50, left: 40, width: 60, height: 24 })
+    box(bodyBtn, { top: 120, left: 300, width: 32, height: 32 })
+    expect(overlayRoom(bodyBtn).top).toBe(77 + OVERLAY_EDGE)
+    expect(overlayRoom({ top: 120, left: 300, right: 332, bottom: 152 }).top).toBe(77 + OVERLAY_EDGE)
+    expect(overlayRoom(barBtn).top).toBe(20 + OVERLAY_EDGE)
+  })
+
+  it('keeps a standalone preview and a desk pane clear of their visible headers', () => {
+    viewport(1000, 800)
+    document.body.innerHTML =
+      '<div class="workspace-preview"><header class="workspace-preview-head"><button id="previewBtn"></button></header>' +
+      '<div class="workspace-preview-body"><button id="previewBody"></button></div></div>'
+    const previewHead = document.querySelector('.workspace-preview-head') as HTMLElement
+    const previewBtn = document.getElementById('previewBtn') as HTMLElement
+    const previewBody = document.getElementById('previewBody') as HTMLElement
+    box(previewHead, { top: 0, left: 0, width: 1000, height: 52 })
+    box(previewBtn, { top: 14, left: 900, width: 24, height: 24 })
+    box(previewBody, { top: 120, left: 300, width: 32, height: 32 })
+    expect(overlayRoom(previewBody).top).toBe(52 + OVERLAY_EDGE)
+    expect(overlayRoom(previewBtn).top).toBe(OVERLAY_EDGE)
+
+    document.body.innerHTML =
+      '<section class="desk-pane"><header><span class="pane-head"><button id="paneBtn"></button></span></header>' +
+      '<div class="desk-pane-body"><button id="paneBody"></button></div></section>'
+    const pane = document.querySelector('.desk-pane') as HTMLElement
+    const paneHead = pane.querySelector('header') as HTMLElement
+    const paneBtn = document.getElementById('paneBtn') as HTMLElement
+    const paneBody = document.getElementById('paneBody') as HTMLElement
+    box(pane, { top: 100, left: 40, width: 500, height: 400 })
+    box(paneHead, { top: 100, left: 40, width: 500, height: 48 })
+    box(paneBtn, { top: 110, left: 60, width: 24, height: 24 })
+    box(paneBody, { top: 300, left: 60, width: 32, height: 32 })
+    expect(overlayRoom(paneBody).top).toBe(148 + OVERLAY_EDGE)
+    expect(overlayRoom({ top: 300, left: 60, right: 92, bottom: 332 }).top).toBe(148 + OVERLAY_EDGE)
+    expect(overlayRoom(paneBtn).top).toBe(OVERLAY_EDGE)
+  })
 })

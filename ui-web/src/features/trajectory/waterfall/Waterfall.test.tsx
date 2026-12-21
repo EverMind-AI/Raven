@@ -4,6 +4,8 @@
  * tested in model.test.ts; what is tested here is that the page uses it. */
 
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
+// @ts-expect-error Vitest provides Node built-ins without adding Node types to the browser bundle.
+import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import * as turn from '../../../features/composer/turn'
@@ -1481,6 +1483,44 @@ describe('a turn’s summary on hover', () => {
       expect(tip.style.maxHeight).toBe('168px')
       expect(Number.parseFloat(tip.style.left)).toBe(16)
       expect(Number.parseFloat(tip.style.top)).toBe(16)
+      expect(tip.dataset.scroll).toBe('true')
+      expect(tip.tabIndex).toBe(0)
+      act(() => { fireEvent.pointerLeave(turnRow) })
+    } finally {
+      Reflect.deleteProperty(document.documentElement, 'clientWidth')
+      Reflect.deleteProperty(document.documentElement, 'clientHeight')
+    }
+  })
+
+  it('lets a clipped turn breakdown scroll and focus so its last row stays readable', async () => {
+    await draw([
+      E('llm', 0, { operation_start: at2(0), operation_end: at2(15) }),
+      E('run', 15, { kind: 'tool.output', span_name: 'tool.call', slot: 'tool.output', operation_start: at2(15), operation_end: at2(40), meta: { tool: 'bash' } }),
+      E('end', 49, { kind: 'turn.output', span_name: 'session.turn', slot: 'turn.output', operation_start: at2(50), operation_end: at2(50) }),
+    ])
+    const turnRow = document.querySelector<HTMLElement>('[data-row="turn"]')!
+    Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 280 })
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 200 })
+    try {
+      act(() => { fireEvent.pointerEnter(turnRow) })
+      const tip = document.querySelector<HTMLElement>('.trajectory-wf-tip')!
+      Object.defineProperty(tip, 'offsetWidth', { configurable: true, value: 262 })
+      Object.defineProperty(tip, 'offsetHeight', { configurable: true, value: 220 })
+      Object.defineProperty(tip, 'scrollHeight', { configurable: true, value: 220 })
+      Object.defineProperty(tip, 'clientHeight', { configurable: true, value: 168 })
+      act(() => { window.dispatchEvent(new Event('resize')) })
+      expect(tip.dataset.scroll).toBe('true')
+      expect(tip.tabIndex).toBe(0)
+      const last = [...tip.querySelectorAll<HTMLElement>('[data-part]')].at(-1)!
+      expect(last.getAttribute('data-part')).toBe('waiting')
+      expect(last.textContent).toContain('gui.trajectory.tip.waiting')
+      expect(tip.scrollHeight - tip.clientHeight).toBe(52)
+      act(() => { tip.focus() })
+      expect(document.activeElement).toBe(tip)
+      const sheet = readFileSync('src/features/trajectory/styles.css', 'utf8') as string
+      expect(sheet).toMatch(/\.trajectory-wf-tip\[data-scroll="true"\]\s*\{[^}]*pointer-events:\s*auto/)
+      expect(sheet).toMatch(/\.trajectory-wf-tip\[data-scroll="true"\]\s*\{[^}]*overflow-y:\s*auto/)
+      expect(sheet).toMatch(/\.trajectory-wf-tip\[data-scroll="true"\]\s*\{[^}]*overscroll-behavior:\s*contain/)
       act(() => { fireEvent.pointerLeave(turnRow) })
     } finally {
       Reflect.deleteProperty(document.documentElement, 'clientWidth')

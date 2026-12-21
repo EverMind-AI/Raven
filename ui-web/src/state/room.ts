@@ -5,9 +5,12 @@
  * bottom -- the composer and the sheets stacked over it, whose top the column
  * publishes as `--lift` (features/composer/store.ts). Inside the workspace
  * panel it is less the panel's own pinned header (`.ws > .ws-top`). Inside a
- * module page it is less the page's own header. Modal layers cover the bars, so
- * a trigger inside a veil -- or a measured box while a veil is open -- stays on
- * the window's own bounds.
+ * module page it is less the page's own header strip and its visible PageBar
+ * (`.page-bar`). Inside a desk pane it is less the pane's header
+ * (`.desk-pane > header`), and a standalone file preview is less its header
+ * (`.workspace-preview-head`). Modal layers cover the bars, so a trigger
+ * inside a veil -- or a measured box while a veil is open -- stays on the
+ * window's own bounds.
  *
  * A popover hung off a bar also stays inside the room horizontally: fitPopover
  * caps it to the room width and shifts its inline left edge relative to the
@@ -50,17 +53,23 @@ interface Screen {
   readonly page: HTMLElement | null
   readonly veil: HTMLElement | null
   readonly ws: HTMLElement | null
+  readonly bars: readonly HTMLElement[]
+  readonly preview: HTMLElement | null
+  readonly panes: readonly HTMLElement[]
 }
 
 function screen(): Screen {
   const roots = [...document.querySelectorAll<HTMLElement>(
-    '.chat, .ws, .page[data-open="true"], .veil[data-open="true"]',
+    '.chat, .ws, .page[data-open="true"], .veil[data-open="true"], .page-bar, .workspace-preview-head, .desk-pane',
   )]
   return {
     chat: roots.find((el) => el.matches('.chat')) ?? null,
     page: roots.find((el) => el.matches('.page[data-open="true"]')) ?? null,
     veil: roots.find((el) => el.matches('.veil[data-open="true"]')) ?? null,
     ws: roots.find((el) => el.matches('.ws')) ?? null,
+    bars: roots.filter((el) => el.matches('.page-bar')),
+    preview: roots.find((el) => el.matches('.workspace-preview-head')) ?? null,
+    panes: roots.filter((el) => el.matches('.desk-pane')),
   }
 }
 
@@ -69,6 +78,30 @@ function screen(): Screen {
    control; a Box anchor is a measured rect, so the bar still applies to it. */
 function inBar(anchor: Anchor | null | undefined, selector: string): boolean {
   return anchor instanceof Element && !!anchor.closest(selector)
+}
+
+function belowBar(
+  top: number,
+  bar: HTMLElement | null,
+  anchor: Anchor | null | undefined,
+  selector: string,
+): number {
+  if (!bar || !shown(bar) || inBar(anchor, selector)) return top
+  return Math.max(top, bar.getBoundingClientRect().bottom)
+}
+
+/* The desk pane a trigger belongs to: the pane itself for a control inside
+   it, or the pane whose box holds a measured anchor. */
+function paneOf(anchor: Anchor | null | undefined, panes: readonly HTMLElement[]): HTMLElement | null {
+  if (anchor instanceof Element) return anchor.closest<HTMLElement>('.desk-pane')
+  if (!anchor) return null
+  for (const pane of panes) {
+    if (!shown(pane)) continue
+    const box = pane.getBoundingClientRect()
+    if (anchor.top >= box.top && anchor.bottom <= box.bottom + 1
+      && anchor.left >= box.left && anchor.right <= box.right + 1) return pane
+  }
+  return null
 }
 
 /* Which column the anchor belongs to: the chat (which has the header and the
@@ -125,17 +158,25 @@ export function visibleBounds(anchor?: Anchor | null): Box {
       ? anchor.closest<HTMLElement>('.page')
       : dom.page
     if (page) {
-      const head = child(page, 'header')
-      if (head && shown(head) && !inBar(anchor, '.page > header')) top = Math.max(top, head.getBoundingClientRect().bottom)
+      top = belowBar(top, child(page, 'header'), anchor, '.page > header')
+      for (const bar of dom.bars) {
+        if (bar.closest('.page') !== page) continue
+        top = belowBar(top, bar, anchor, '.page-bar')
+      }
     }
   } else if (col === 'ws') {
     const ws = anchor instanceof Element
       ? anchor.closest<HTMLElement>('.ws')
       : dom.ws
     if (ws && shown(ws)) {
-      const head = child(ws, '.ws-top')
-      if (head && shown(head) && !inBar(anchor, '.ws > .ws-top')) top = Math.max(top, head.getBoundingClientRect().bottom)
+      top = belowBar(top, child(ws, '.ws-top'), anchor, '.ws > .ws-top')
     }
+  }
+  const veiled = !!dom.veil || (anchor instanceof Element && !!anchor.closest('.veil'))
+  if (!veiled) {
+    top = belowBar(top, dom.preview, anchor, '.workspace-preview-head')
+    const pane = paneOf(anchor, dom.panes)
+    if (pane) top = belowBar(top, child(pane, 'header'), anchor, '.desk-pane > header')
   }
   return { top, bottom, left: 0, right: vw }
 }

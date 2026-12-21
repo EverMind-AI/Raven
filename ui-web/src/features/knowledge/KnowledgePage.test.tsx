@@ -1506,6 +1506,54 @@ describe('the knowledge page', () => {
     expect(top + 4 + img.getBoundingClientRect().height).toBeLessThanOrEqual(140 - 16)
   })
 
+  it('keeps the enlarged crop within the 38vw and 76vh design caps on a desktop viewport', async () => {
+    docs = [doc({ id: 'd1' })]
+    chunks = [chunk({ chunk_index: 0, has_crop: true })]
+    Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 1440 })
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 900 })
+    const innerWidth = Object.getOwnPropertyDescriptor(window, 'innerWidth')
+    const innerHeight = Object.getOwnPropertyDescriptor(window, 'innerHeight')
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 900 })
+    try {
+      await mount([base({ id: 'a' })], true)
+      await open()
+      await openDoc()
+
+      const boxOf = (el: Element, top: number, left: number, width: number, height: number): void => {
+        const rect = {
+          top, left, width, height, right: left + width, bottom: top + height, x: left, y: top,
+          toJSON: () => ({}),
+        } as DOMRect
+        el.getBoundingClientRect = (): DOMRect => rect
+        el.getClientRects = () => [rect] as unknown as DOMRectList
+      }
+      boxOf(document.querySelector('.page > header') as HTMLElement, 0, 0, 1440, 20)
+      const wrap = document.querySelector('.knowledge-cropwrap') as HTMLElement
+      boxOf(wrap, 300, 600, 120, 72)
+      await act(async () => {
+        fireEvent.mouseEnter(wrap)
+      })
+      const big = document.querySelector('.knowledge-cropbig') as HTMLElement
+      const img = big.querySelector('img') as HTMLImageElement
+      /* The room is 1408x848, so the stylesheet's 38vw and 76vh caps win:
+         547.2x684 for the wrapper, and 8px less for the image inside it. */
+      expect(parseFloat(big.style.maxWidth)).toBeCloseTo(547.2, 3)
+      expect(parseFloat(big.style.maxHeight)).toBeCloseTo(684, 3)
+      expect(parseFloat(img.style.maxWidth)).toBeCloseTo(539.2, 3)
+      expect(parseFloat(img.style.maxHeight)).toBeCloseTo(676, 3)
+      expect(parseFloat(img.style.maxWidth)).toBeLessThanOrEqual(1440 * 0.38)
+      expect(parseFloat(img.style.maxHeight)).toBeLessThanOrEqual(900 * 0.76)
+    } finally {
+      if (innerWidth) Object.defineProperty(window, 'innerWidth', innerWidth)
+      else Reflect.deleteProperty(window, 'innerWidth')
+      if (innerHeight) Object.defineProperty(window, 'innerHeight', innerHeight)
+      else Reflect.deleteProperty(window, 'innerHeight')
+      Reflect.deleteProperty(document.documentElement, 'clientWidth')
+      Reflect.deleteProperty(document.documentElement, 'clientHeight')
+    }
+  })
+
   it('draws the file as its own pages, not as a frame', async () => {
     docs = [doc({ id: 'd1', source: 'handbook.pdf' })]
     sheets = [
