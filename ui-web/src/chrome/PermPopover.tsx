@@ -12,7 +12,7 @@
  * WHERE this renders is the one thing it does not decide. It is a child of the
  * chip's anchor (`.chrome-anch`, src/chrome/Dock.tsx), hung by the stylesheet off the
  * top edge of the session segment the chip sits in, with its right edge
- * clamped into the room by lib/popover.ts -- which is what lets every row
+ * clamped into the room by state/room.ts -- which is what lets every row
  * carry a plain onClick: the tree never leaves the container React delegates
  * from.
  *
@@ -35,9 +35,9 @@
 import { useRef, useSyncExternalStore } from 'react'
 
 import { t } from '../i18n/t'
-import { usePopoverFit } from '../lib/popover'
 import * as lang from '../state/lang'
 import * as perm from '../state/perm'
+import { usePopoverFit } from '../state/room'
 import { PermGlyph } from './PermGlyph'
 
 import type { JSX } from 'react'

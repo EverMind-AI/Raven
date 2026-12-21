@@ -8,7 +8,7 @@
  *
  * It stands where the "+" menu stands and for the same reason: a child of the
  * chip's anchor, hung off the chip's top edge by the stylesheet, with its
- * horizontal edge clamped to the room by lib/popover.ts. Nothing here reaches
+ * horizontal edge clamped to the room by state/room.ts. Nothing here reaches
  * for an element, and every row carries a plain onClick because the tree never
  * leaves the container React delegates from.
  *
@@ -23,8 +23,8 @@ import { useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import { TipWrap } from '../components/TipWrap'
 import { composing } from '../features/composer/store'
 import { t } from '../i18n/t'
-import { usePopoverFit } from '../lib/popover'
 import * as lang from '../state/lang'
+import { usePopoverFit } from '../state/room'
 import * as wd from '../state/workdir'
 
 import type { DirListing } from '../features/workspace/types'

@@ -7,7 +7,7 @@
  * state the page is in.
  *
  * The menu is a child of the anchor wrapper around the button (`.chrome-anch`), and
- * stays one: the stylesheet hangs it off the button's top edge and lib/popover.ts
+ * stays one: the stylesheet hangs it off the button's top edge and state/room.ts
  * clamps its horizontal edge to the overlay room, and every row carries a plain
  * onClick because the tree never leaves the container React delegates from. The
  * verbs the rows run are the composer island's (features/composer/mount.tsx),
@@ -20,9 +20,9 @@ import { useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import { Icon } from '../components/Icon'
 import * as composer from '../features/composer/mount'
 import { t } from '../i18n/t'
-import { usePopoverFit } from '../lib/popover'
 import * as lang from '../state/lang'
 import * as plus from '../state/plus'
+import { usePopoverFit } from '../state/room'
 
 import type { JSX } from 'react'
 

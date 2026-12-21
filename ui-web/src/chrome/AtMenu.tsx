@@ -12,16 +12,16 @@
  *
  * The button and the menu share one anchor (`.chrome-anch`), the way the "+"
  * and the chips beside it do, so the stylesheet hangs the menu off the
- * button's top edge and lib/popover.ts keeps its horizontal edge inside the
+ * button's top edge and state/room.ts keeps its horizontal edge inside the
  * room.
  */
 
 import { useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 
 import { t } from '../i18n/t'
-import { usePopoverFit } from '../lib/popover'
 import * as lang from '../state/lang'
 import * as mentions from '../state/mentions'
+import { usePopoverFit } from '../state/room'
 import * as wd from '../state/workdir'
 import { FOLDER, WorkdirPopover } from './WorkdirPopover'
 
