@@ -46,8 +46,8 @@ claimed. Existing compatible warm Connect caches retain separate regression test
 
 | Agent | Linux x64 glibc | Linux ARM64 glibc | Linux x64 musl | Linux ARM64 musl | macOS x64 | macOS ARM64 | Windows x64 | Windows ARM64 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Claude Code | P | N | H | H | H | N | N | H |
-| Codex | P | N | H | H | H | N | N | H |
+| Claude Code | P | N | H | H | H | N | P (Node 22) | H |
+| Codex | P | N | H | H | H | N | P (Node 22) | H |
 | OpenCode | P | N | H | H | H | N | N | H |
 | Hermes | R | R | H/R | H/R | H/R | N | R | H/R |
 | OpenClaw | P | N | H | H | H | N | N | H |
@@ -63,9 +63,12 @@ claimed. Existing compatible warm Connect caches retain separate regression test
 | Kiro | P | N | H | H | H | N | R | H/R |
 | Pi | P | N | H | H | H | N | N | H |
 
-The native Windows CI launch check exercises Claude/Codex only. Its own exact
-head and result must be inspected before changing these cells. Inert npm and
-process-tree tests cannot turn an SDK or Agent cell into `P`.
+Native Windows CI and independent evidence review now confirm actual Claude/Codex
+preparation and the original ACP launch/initialize segment on Windows AMD64,
+Python 3.13.17, Node 22.24.0/npm 10.9.9. The retained merge/head source hashes were
+matched independently. No login/session/model request was sent. This supplies no
+Node 26 Windows result and no other Agent's Windows pass. Inert npm and process-tree
+tests cannot turn an SDK or Agent cell into `P`.
 
 ## Platform decisions requiring review
 

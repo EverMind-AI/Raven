@@ -29,6 +29,222 @@ def test_recipes_cover_every_local_preset_and_no_other_agent() -> None:
             assert recipe.package and recipe.candidate_version
 
 
+def test_physical_acceptance_workflow_covers_every_candidate_and_native_runner():
+    from pathlib import Path
+
+    import yaml
+
+    from tests.integration.test_agent_install_real_candidates import RUNNERS
+
+    workflow = yaml.safe_load(Path(".github/workflows/agent-install-acceptance.yml").read_text())
+    matrix = workflow["jobs"]["candidates"]["strategy"]["matrix"]
+    assert set(matrix["preset"]) == set(INSTALL_RECIPES)
+    assert set(matrix["os"]) == set(RUNNERS)
+    assert workflow["permissions"] == {"contents": "read"}
+    assert workflow["jobs"]["candidates"]["strategy"]["fail-fast"] is False
+    assert workflow["concurrency"]["cancel-in-progress"] is False
+    assert all("runner." not in value for value in workflow["jobs"]["candidates"]["env"].values())
+
+
+def test_acceptance_environment_does_not_forward_credentials_or_user_configuration(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from tests.integration.install_environment import isolated_environment
+
+    secrets = (
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "GITHUB_TOKEN",
+        "SSH_AUTH_SOCK",
+        "RAVEN_CONFIG_FILE",
+        "NODE_OPTIONS",
+    )
+    for key in secrets:
+        monkeypatch.setenv(key, "fixture-secret")
+    monkeypatch.setenv("HTTPS_PROXY", "http://fixture:secret@example.invalid")
+    env, context = isolated_environment(tmp_path, monkeypatch)
+    assert not set(secrets) & (set(env) | set(context))
+    assert "HTTPS_PROXY" not in env
+    for key in (
+        "HOME",
+        "USERPROFILE",
+        "RAVEN_HOME",
+        "npm_config_cache",
+        "npm_config_userconfig",
+        "npm_config_globalconfig",
+    ):
+        assert Path(env[key]).is_relative_to(tmp_path)
+    assert Path(env["SSL_CERT_FILE"]).is_file()
+
+
+@pytest.mark.parametrize("condition", ["native", "node_arch", "node_version"])
+def test_acceptance_host_requires_the_selected_native_architecture_and_runtime(monkeypatch, condition):
+    import json
+    import subprocess
+
+    from tests.integration import install_environment
+
+    monkeypatch.setattr(install_environment, "sys", SimpleNamespace(platform="linux", version="3.12.13 fixture"))
+    monkeypatch.setattr(install_environment.platform, "machine", lambda: "aarch64")
+    monkeypatch.setattr(install_environment.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(install_environment.platform, "platform", lambda: "Linux fixture")
+    monkeypatch.setattr(install_environment.shutil, "which", lambda *args, **kwargs: "/fixture/node")
+    data = {
+        "platform": "linux",
+        "arch": "x64" if condition == "node_arch" else "arm64",
+        "version": "v22.24.0" if condition == "node_version" else "v26.13.1",
+        "abi": "fixture",
+    }
+    monkeypatch.setattr(
+        install_environment.subprocess,
+        "run",
+        lambda *args, **kwargs: subprocess.CompletedProcess([], 0, json.dumps(data), ""),
+    )
+    if condition == "native":
+        assert install_environment.native_host_identity({"PATH": "/fixture"}, "ubuntu-24.04-arm")["node"] == data
+    else:
+        with pytest.raises(ValueError):
+            install_environment.native_host_identity({"PATH": "/fixture"}, "ubuntu-24.04-arm")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "missing",
+        "stale",
+        "blocked",
+        "corrupt",
+        "source_hash",
+        "native_profile",
+        "warm_missing",
+        "sdk_prompt",
+        "sdk_sparse",
+        "sdk_source_hash",
+        "sdk_native_profile",
+        "sdk_version",
+        "nested_operation",
+        "sdk_nested_initialize",
+    ],
+)
+def test_matrix_summary_refuses_missing_stale_blocked_or_prompt_evidence(tmp_path, monkeypatch, change):
+    import json
+
+    from tests.integration.install_environment import NATIVE_RUNNERS, source_snapshot
+    from tests.integration.test_agent_install_real_candidates import RUNNERS, summarize
+
+    monkeypatch.setenv("RAVEN_ACCEPT_SOURCE_SHA", "current-head")
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    sources = source_snapshot()
+    for runner in RUNNERS:
+        system, arch = NATIVE_RUNNERS[runner]
+        identity = {
+            "python_platform": system,
+            "arch": arch,
+            "python": "3.12.13",
+            "node": {"platform": system, "arch": arch, "version": "v26.13.1"},
+        }
+        for preset in INSTALL_RECIPES:
+            case = tmp_path / runner / preset
+            case.mkdir(parents=True)
+            data = {"preset": preset, "head": "current-head", "runner_label": runner, "outcome": "prepared"}
+            data.update(
+                configuration_unchanged=True,
+                installation={"prepared": True, "operation": {"state": "succeeded"}},
+                duplicate_request={"started": False},
+                after_probe={"status": "attention"},
+                warm_repeat={"prepared": True, "operation": {"state": "succeeded"}},
+                targets=[{"manifest": "fixture"}],
+                manifests={"fixture": {"sha256": "0" * 64}},
+                source_hash_mode="sha256_text_lf",
+                source_hashes=sources,
+                native_host=identity,
+                warm_reused=True,
+                targets_valid_after_warm=True,
+                warm_worker={"state": "succeeded", "returncode": 0, "detail": "installation target already complete"},
+                warm_manifest_hashes={"fixture": "0" * 64},
+                configuration_before={"raven": "0" * 64, "npm_user": "0" * 64, "npm_global": "0" * 64},
+                configuration_after={"raven": "0" * 64, "npm_user": "0" * 64, "npm_global": "0" * 64},
+            )
+            (case / f"{preset}.json").write_text(json.dumps(data))
+        sdk = tmp_path / runner / "codex/sdk"
+        sdk.mkdir()
+        for preset in ("claude_code", "codex"):
+            recipe = INSTALL_RECIPES[preset]
+            name = "@anthropic-ai/claude-agent-sdk" if preset == "claude_code" else "@openai/codex"
+            version = "0.3.341" if preset == "claude_code" else "0.177.4"
+            native = f"{name}-{system}-{arch}" if preset == "claude_code" else name
+            native_version = version if preset == "claude_code" else f"{version}-{system}-{arch}"
+            manifests = {
+                str(i): {"name": package, "version": value, "sha256": "0" * 64}
+                for i, (package, value) in enumerate(
+                    ((recipe.package, recipe.candidate_version), (name, version), (native, native_version))
+                )
+            }
+            (sdk / f"{preset}.json").write_text(
+                json.dumps(
+                    {
+                        "preset": preset,
+                        "head": "current-head",
+                        "runner_label": runner,
+                        "sent_methods": ["initialize"],
+                        "outcome": "prepared_and_original_launch_initialize_passed",
+                        "source_hash_mode": "sha256_text_lf",
+                        "source_hashes": sources,
+                        "native_host": identity,
+                        "installation": {"prepared": True, "operation": {"state": "succeeded"}},
+                        "initialize": {"protocolVersion": 1},
+                        "configuration_unchanged": True,
+                        "configuration_before": {"raven": None, "npm_user": "0" * 64, "npm_global": "0" * 64},
+                        "configuration_after": {"raven": None, "npm_user": "0" * 64, "npm_global": "0" * 64},
+                        "target_validation_after_initialize": True,
+                        "targets": [{}],
+                        "resolved_manifests": manifests,
+                    }
+                )
+            )
+    assert summarize(tmp_path, matrix=True) == 0
+    target = tmp_path / RUNNERS[0] / "qwen_code/qwen_code.json"
+    if change == "missing":
+        target.unlink()
+    elif change == "corrupt":
+        target.write_text("{")
+    elif change.startswith("sdk_"):
+        target = tmp_path / RUNNERS[0] / "codex/sdk/codex.json"
+        data = json.loads(target.read_text())
+        if change == "sdk_prompt":
+            data["sent_methods"].append("session/prompt")
+        elif change == "sdk_sparse":
+            data = {key: data[key] for key in ("preset", "head", "runner_label", "sent_methods", "outcome")}
+        elif change == "sdk_source_hash":
+            data["source_hashes"]["tests/integration/test_agent_install_real_adapters.py"] = "f" * 64
+        elif change == "sdk_native_profile":
+            data["native_host"]["python"] = "3.12.1"
+        elif change == "sdk_nested_initialize":
+            data["initialize"] = ["unexpected"]
+        else:
+            data["resolved_manifests"]["2"]["version"] = "0.177.5-linux-x64"
+        target.write_text(json.dumps(data))
+    else:
+        data = json.loads(target.read_text())
+        if change == "source_hash":
+            data["source_hashes"]["raven/agent/subagent/installer.py"] = "f" * 64
+        elif change == "native_profile":
+            data["native_host"]["node"]["arch"] = "arm64"
+        elif change == "warm_missing":
+            data["warm_reused"] = False
+        elif change == "nested_operation":
+            data["installation"]["operation"] = ["unexpected"]
+        else:
+            data["head" if change == "stale" else "outcome"] = "old-head" if change == "stale" else "blocked"
+        target.write_text(json.dumps(data))
+    assert summarize(tmp_path, matrix=True) == 1
+    summary = json.loads((tmp_path / "summary.json").read_text())
+    assert summary["all_required_checks_passed"] is False
+    assert summary["all_selected_prepared"] is change.startswith("sdk_")
+    assert summary["release_approved"] is False
+    assert len(summary["rows"]) == 64
+
+
 @pytest.mark.parametrize("preset", sorted(INSTALL_RECIPES))
 def test_unimplemented_execution_never_claims_to_have_started_or_prepared_an_agent(preset: str) -> None:
     status = installation_status(preset)

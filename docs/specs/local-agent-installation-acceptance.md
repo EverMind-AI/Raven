@@ -5,6 +5,29 @@ the complete sixteen-Agent/eight-tuple matrix and remaining blockers, see
 [platform acceptance](local-agent-installation-platforms.md). Older Node-limited
 plan rows below are historical eligibility notes, not current test outcomes.
 
+## Physical-host workflow
+
+The `Agent installation acceptance` workflow is explicitly activated by adding the
+`agent-install-acceptance` PR label after source/plan review. It runs only for a
+public same-repository PR and checks out the exact labeled head. The label
+authorizes that head only: subsequent pushes do not trigger new real downloads.
+After another reviewed change, remove and re-add the label to test the new head.
+
+All sixteen presets run as separate jobs on four fixed standard runner classes:
+Linux x64/ARM64 glibc, macOS ARM64 and Windows x64. Each job has fresh process/home,
+cache and payload storage, avoiding sixteen retained trees on one 14 GB runner.
+The frozen default dev group and dev extra use Python 3.12.13, with an actual
+native-import smoke check; Node is pinned to 26.13.1. No all-extras environment,
+larger/paid runner, system-dependency installer or shared workstation is used.
+
+Preparation records and the two SDK initialize records use separate paths.
+Only bounded JSON/hash/diagnostic evidence is retained, for seven days; downloaded
+payloads stay in ephemeral runners and are not uploaded. The strict aggregate
+requires all 64 actual preparation cells and eight SDK initialize records at the
+same source head. Missing, stale, skipped, blocked and failed cases never count
+as passing. A preparation pass is not a general Agent startup or authenticated
+Model response. Independent release approval is separate from this aggregate.
+
 ## Scope and release gates
 
 This plan covers all sixteen local third-party presets in the installation

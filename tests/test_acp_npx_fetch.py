@@ -26,6 +26,25 @@ from raven.utils import mirrors
 
 _STUB = Path(__file__).with_name("acp_stub_server.py")
 
+
+def test_connect_waits_on_an_existing_installation_anchor_without_creating_one(tmp_path):
+    anchor = tmp_path / "private-cache/resource.lock"
+    assert npx_fetch._installation_busy(anchor) is False
+    assert not anchor.parent.exists()
+    with mirrors._exclusive(anchor, 0):
+        assert npx_fetch._installation_busy(anchor) is True
+    assert npx_fetch._installation_busy(anchor) is False
+
+
+@pytest.mark.parametrize("value", ["~", "~/npm", "~\\npm"])
+def test_home_relative_cache_uses_only_the_child_home(tmp_path, value):
+    with pytest.raises(ValueError, match="launch environment has no home"):
+        npx_fetch._absolute_cache(value, {}, str(tmp_path))
+    home = tmp_path / "child-home"
+    key = "USERPROFILE" if os.name == "nt" else "HOME"
+    assert npx_fetch._absolute_cache(value, {key: str(home)}, str(tmp_path)) == (home if value == "~" else home / "npm")
+
+
 # What npm names the npx cache entry of this spec, read off a real `npx -y` of
 # it (npm 11.18.0, 2026-10-23): the entry is `<cache>/_npx/<key>`.
 _SPEC = "@agentclientprotocol/claude-agent-acp@0.81.1"
