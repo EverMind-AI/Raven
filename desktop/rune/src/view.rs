@@ -1492,7 +1492,7 @@ fn transcript(state: &State) -> El {
         .label(crate::i18n::localize("Conversation".into()))
         .grow(1.0)
         .min_h(0.0)
-        .w_full()
+        .min_w(0.0)
         .items_center()
         .scroll(ScrollSpec { stick_bottom: true });
     if state.entries.is_empty() {
@@ -1533,10 +1533,261 @@ fn transcript(state: &State) -> El {
                     |s: &State, i| Cow::Owned(s.entries[i].id.to_string()),
                     message,
                 )
-                .virtual_rows_version(state.revision),
+                .virtual_rows_version(state.revision)
+                .on_visible_rows(|s: &mut State, range: std::ops::Range<usize>| {
+                    if s.entry_window == range {
+                        return false;
+                    }
+                    s.entry_window = range;
+                    true
+                }),
         );
     }
     viewport
+}
+
+/// The reading line, as a share of the transcript's height: the last
+/// question at or above it is the turn being read.
+const TURN_NAV_READ_LINE: f32 = 0.35;
+/// How far under the transcript's top a mark lands the question it names.
+const TURN_NAV_LEAD: f32 = 16.0;
+/// How much of a question a mark's accessible name carries.
+const TURN_NAV_NAME_MAX: usize = 200;
+
+/// The entries that opened a turn, in the order the transcript holds them:
+/// the questions the nav's marks stand for. A bubble typed into a turn
+/// already under way opens no turn and gets no mark.
+fn turn_marks(entries: &[Entry]) -> Vec<(usize, &Entry)> {
+    entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry.opens_turn())
+        .collect()
+}
+
+/// What a turn was about, on one line: the question; for a turn nobody
+/// typed, what set it off; for a question that was only files, their names.
+fn turn_nav_said(entry: &Entry) -> String {
+    let (body, attachments) = split_attachments(&entry.text);
+    let said = body.split_whitespace().collect::<Vec<_>>().join(" ");
+    if !said.is_empty() {
+        return said;
+    }
+    if let Some(turn) = entry.runtime.as_ref() {
+        return crate::i18n::localize(runtime_origin_title(&turn.origin).to_owned());
+    }
+    if let Some(delivery) = entry.delivery.as_ref()
+        && !delivery.label.trim().is_empty()
+    {
+        return delivery
+            .label
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+    }
+    attachments
+        .iter()
+        .filter_map(|path| path.rsplit(['/', '\\']).next())
+        .filter(|name| !name.is_empty())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// How long ago a question was asked, in the largest unit that is not zero.
+fn turn_nav_ago(when: &Moment, now: &Moment) -> String {
+    let minutes = now.minutes_since(when);
+    if minutes < 1 {
+        return crate::i18n::tr("just now");
+    }
+    if minutes < 60 {
+        return crate::i18n::fill("{n}m ago", &[("n", &minutes.to_string())]);
+    }
+    let hours = minutes / 60;
+    if hours < 24 {
+        return crate::i18n::fill("{n}h ago", &[("n", &hours.to_string())]);
+    }
+    crate::i18n::fill("{n}d ago", &[("n", &(hours / 24).to_string())])
+}
+
+/// Which turn is being read: the last whose question sits at or above the
+/// reading line, the first while none is, and the last once the reader is at
+/// the bottom, where a short final turn may never reach the line.
+fn reading_turn(above: &[bool], at_end: bool) -> Option<usize> {
+    if above.is_empty() {
+        return None;
+    }
+    if at_end {
+        return Some(above.len() - 1);
+    }
+    let mut at = 0;
+    for (index, is_above) in above.iter().enumerate() {
+        if *is_above {
+            at = index;
+        }
+    }
+    Some(at)
+}
+
+/// The strip of marks beside the transcript, one per turn: where the reader
+/// is in a long conversation, and the way to any turn. A mark is the turn's
+/// opening question and nothing else. Pointing at one raises a card with
+/// the turn's number, how long ago it was asked and what was asked; a press
+/// brings the question to the top of the transcript.
+fn turn_nav(state: &State, cx: &mut Cx<State>) -> El {
+    let marks = turn_marks(&state.entries);
+    if marks.len() < 2 {
+        return el();
+    }
+    let view = cx.window_layout("conversation");
+    let line = view.map(|rect| rect[1] + rect[3] * TURN_NAV_READ_LINE);
+    let above: Vec<bool> = marks
+        .iter()
+        .map(|(index, entry)| {
+            let key = entry.id.to_string();
+            match line {
+                Some(line) => match cx.window_layout_with(&key, move |rect| rect[1] <= line) {
+                    Some(above) => above,
+                    None => *index < state.entry_window.start,
+                },
+                None => *index < state.entry_window.start,
+            }
+        })
+        .collect();
+    let at_end = match (view, state.entries.last()) {
+        (Some(rect), Some(last)) => {
+            let key = last.id.to_string();
+            cx.window_layout_with(&key, move |row| row[1] + row[3] <= rect[1] + rect[3] + 1.0)
+                .unwrap_or(false)
+        }
+        _ => false,
+    };
+    let reading = reading_turn(&above, at_end);
+    let mut list = col().key("turn-nav-list").gap(0.0).items_end();
+    if let Some(rect) = view {
+        list = list
+            .max_h((rect[3] - 24.0).max(0.0))
+            .scroll(ScrollSpec::default());
+    }
+    for (turn_index, (_, entry)) in marks.iter().enumerate() {
+        let id = entry.id;
+        let reading_here = reading == Some(turn_index);
+        let hovered = state.turn_nav_hover == Some(id);
+        let bar_w = if reading_here || hovered { 16.0 } else { 8.0 };
+        let bar_ink = if reading_here {
+            color(GOLD)
+        } else if hovered {
+            color(MUTED)
+        } else {
+            color(MUTED).alpha(0.4)
+        };
+        let turn_name = crate::i18n::fill("Turn {n}", &[("n", &(turn_index + 1).to_string())]);
+        let mut said = turn_nav_said(entry);
+        if said.chars().count() > TURN_NAV_NAME_MAX {
+            said = said.chars().take(TURN_NAV_NAME_MAX).collect::<String>() + "...";
+        }
+        let aria = format!("{turn_name}: {said}");
+        let entry_key = entry.id.to_string();
+        let mut mark = row()
+            .key(format!("turn-nav-mark-{id}"))
+            .role("button")
+            .label(aria)
+            .focusable(true);
+        if reading_here {
+            mark = mark.current(rune::Current::True);
+        }
+        list = list.child(
+            mark.w(22.0)
+                .h(10.0)
+                .justify_end()
+                .center_y()
+                .cursor(rune::Cursor::Pointer)
+                .child(
+                    el().key(format!("turn-nav-bar-{id}"))
+                        .w(bar_w)
+                        .h(2.0)
+                        .radius(1.0)
+                        .fill(bar_ink),
+                )
+                .on_hover_change(move |s: &mut State, over, _tx: &mut rune::Tx| {
+                    s.set_turn_nav_hover(id, over);
+                })
+                .on_focus_change(move |s: &mut State, focused, _tx: &mut rune::Tx| {
+                    s.set_turn_nav_hover(id, focused);
+                })
+                .on_press(move |_s: &mut State, tx: &mut rune::Tx| {
+                    tx.release_stick_bottom("conversation");
+                    tx.scroll_key_to(entry_key.clone(), TURN_NAV_LEAD);
+                }),
+        );
+    }
+    col()
+        .key("turn-nav")
+        .role("navigation")
+        .label(crate::i18n::tr("Turns"))
+        .w(22.0)
+        .h_full()
+        .py(12.0)
+        .items_end()
+        .justify_center()
+        .child(list)
+}
+
+/// The card a mark raises: the turn's number, how long ago it was asked,
+/// and what was asked, hung to the left of the mark it belongs to.
+fn turn_nav_tip_layer(state: &State, light: bool) -> Vec<El> {
+    let mut layer = Vec::new();
+    let Some(id) = state.turn_nav_hover else {
+        return layer;
+    };
+    let marks = turn_marks(&state.entries);
+    if marks.len() < 2 {
+        return layer;
+    }
+    let Some(index) = marks.iter().position(|(_, entry)| entry.id == id) else {
+        return layer;
+    };
+    let (_, entry) = marks[index];
+    let label = crate::i18n::fill("Turn {n}", &[("n", &(index + 1).to_string())]);
+    let now = crate::clock::now();
+    let when = match entry.when {
+        Some(when) => format!("{label} · {}", turn_nav_ago(&when, &now)),
+        None => label.clone(),
+    };
+    let tip = col()
+        .key("turn-nav-tip")
+        .gap(3.0)
+        .max_w(280.0)
+        .px(12.0)
+        .py(9.0)
+        .child(
+            text(when)
+                .font(TextStyle::new(11.0, 500.0).mono().lh(16.0))
+                .color(color(MUTED)),
+        )
+        .child(
+            text(turn_nav_said(entry))
+                .font(TextStyle::new(13.0, 450.0).lh(19.0))
+                .color(color(TEXT))
+                .wrap_anywhere()
+                .max_lines(3),
+        );
+    let mut kit = Kit::neutral(!light);
+    kit.popover_escape = true;
+    rune_kit::Popover::new("turn-nav-tip")
+        .anchor_key(format!("turn-nav-mark-{id}"))
+        .open(true)
+        .placement(rune_kit::Placement::Left)
+        .gutter(6.0)
+        .min_width(0.0)
+        .max_width(280.0)
+        .padding(0.0)
+        .surface_fill(color(BASE))
+        .label(label)
+        .non_blocking_dismiss(true)
+        .on_close(move |s: &mut State| s.set_turn_nav_hover(id, false))
+        .child(tip)
+        .build_overlay(&kit, &mut layer);
+    layer
 }
 
 fn approval(state: &State, pending: &Approval) -> El {
@@ -2707,15 +2958,21 @@ fn notice_entry_card(entry: &crate::app::Entry) -> El {
 
 /// The chip over a turn the runtime opened: what opened it, and for a
 /// schedule the expression that fired it.
-fn runtime_chip(turn: &crate::app::RuntimeTurn) -> El {
-    let title = match turn.origin.as_str() {
+/// The name a runtime origin wears on the chip, and on the card of a turn
+/// the runtime opened.
+fn runtime_origin_title(origin: &str) -> &str {
+    match origin {
         "cron" => "Scheduled",
         "heartbeat" => "Heartbeat",
         "sentinel" => "Sentinel",
         "subagent" => "Sub-agent report",
         "dispatch" => "From Raven",
         other => other,
-    };
+    }
+}
+
+fn runtime_chip(turn: &crate::app::RuntimeTurn) -> El {
+    let title = runtime_origin_title(&turn.origin);
     let mut chip = row()
         .key(format!("runtime-chip-{}", turn.id))
         .gap(6.0)
@@ -3370,6 +3627,118 @@ mod ctx_tests {
         };
         let cells = ctx_cells(Some(&parts), 100_001, 200_000);
         assert_eq!(cells.iter().filter(|cell| **cell == "skills").count(), 1);
+    }
+}
+
+#[cfg(test)]
+mod turn_nav_tests {
+    use super::{reading_turn, turn_nav_ago, turn_nav_said};
+    use crate::app::{Entry, Role, RuntimeTurn};
+    use crate::clock::Moment;
+
+    fn entry(role: Role, text: &str) -> Entry {
+        Entry {
+            id: 1,
+            role,
+            text: text.to_owned(),
+            tool: None,
+            delivery: None,
+            artifact: None,
+            runtime: None,
+            notice: None,
+            fold: None,
+            when: None,
+            mid_turn: false,
+        }
+    }
+
+    #[test]
+    fn the_reading_turn_is_the_last_question_above_the_line() {
+        assert_eq!(reading_turn(&[true, true, false, false], false), Some(1));
+        assert_eq!(reading_turn(&[false, false], false), Some(0));
+        assert_eq!(reading_turn(&[], false), None);
+    }
+
+    #[test]
+    fn at_the_bottom_the_last_turn_is_the_one_being_read() {
+        assert_eq!(reading_turn(&[true, true, false], true), Some(2));
+    }
+
+    #[test]
+    fn a_question_reads_as_one_line_without_its_attachment_markers() {
+        let question = entry(
+            Role::User,
+            "Review  the release\nchecks.\n[Attachment: notes.md (path: /tmp/notes.md)]",
+        );
+        assert_eq!(turn_nav_said(&question), "Review the release checks.");
+    }
+
+    #[test]
+    fn a_question_of_only_files_names_them() {
+        let question = entry(
+            Role::User,
+            "[Attachment: notes.md (path: /tmp/notes.md)]\n[Attachment: list.md (path: /tmp/list.md)]",
+        );
+        assert_eq!(turn_nav_said(&question), "notes.md, list.md");
+    }
+
+    #[test]
+    fn a_turn_nobody_typed_says_what_set_it_off() {
+        crate::i18n::set_language("en");
+        let mut question = entry(Role::User, "");
+        question.runtime = Some(RuntimeTurn {
+            id: 1,
+            origin: "cron".into(),
+            note: "every 5m".into(),
+        });
+        assert_eq!(turn_nav_said(&question), "Scheduled");
+    }
+
+    #[test]
+    fn how_long_ago_climbs_minutes_hours_days() {
+        crate::i18n::set_language("en");
+        let now = Moment {
+            year: 2026,
+            month: 12,
+            day: 21,
+            hour: 12,
+            minute: 0,
+        };
+        assert_eq!(turn_nav_ago(&now, &now), "just now");
+        assert_eq!(
+            turn_nav_ago(
+                &Moment {
+                    hour: 11,
+                    minute: 30,
+                    ..now
+                },
+                &now
+            ),
+            "30m ago"
+        );
+        assert_eq!(
+            turn_nav_ago(
+                &Moment {
+                    hour: 10,
+                    minute: 0,
+                    ..now
+                },
+                &now
+            ),
+            "2h ago"
+        );
+        assert_eq!(
+            turn_nav_ago(
+                &Moment {
+                    day: 19,
+                    hour: 12,
+                    minute: 0,
+                    ..now
+                },
+                &now
+            ),
+            "2d ago"
+        );
     }
 }
 
@@ -6300,14 +6669,15 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
         layer.extend(ctx_menu_layer(state, light));
         // So does the context card, above the chip that opened it.
         layer.extend(context_card_layer(state, light));
-        main_window(state)
+        layer.extend(turn_nav_tip_layer(state, light));
+        main_window(state, cx)
     };
     rune_kit::root(page, layer)
 }
 
 /// The window a conversation lives in: the rail, the transcript and the
 /// composer.
-fn main_window(state: &State) -> El {
+fn main_window(state: &State, cx: &mut Cx<State>) -> El {
     let title = state.selected.as_ref().map_or("Sessions", Session::label);
     let mut heading = row().gap(10.0).center_y();
     heading = heading.child(label(title, 16.0, 620.0, TEXT).shrink().truncate());
@@ -6368,6 +6738,10 @@ fn main_window(state: &State) -> El {
         ));
     }
     header = header.child(header_actions);
+    let mut conversation = row().w_full().grow(1.0).min_h(0.0);
+    if turn_marks(&state.entries).len() >= 2 {
+        conversation = conversation.child(el().w(22.0));
+    }
     let mut main = col()
         .role("main")
         .h_full()
@@ -6375,7 +6749,11 @@ fn main_window(state: &State) -> El {
         .min_w(0.0)
         .items_center()
         .child(header)
-        .child(transcript(state));
+        .child(
+            conversation
+                .child(transcript(state))
+                .child(turn_nav(state, cx)),
+        );
     if state.running || state.waiting_for_subagents() {
         main = main.child(live_meter(state));
     }
