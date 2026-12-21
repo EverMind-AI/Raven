@@ -40,6 +40,11 @@ const store = makeStore<Tip>({ host: null, text: null })
    pointer moved inside one button. */
 let pointed: HTMLElement | null = null
 let focused: HTMLElement | null = null
+/* `focused` is the element carrying `data-tip`; when a wrapper such as
+   TipWrap or a labelled row owns the label, that element cannot take focus.
+   This is the element that actually received focus, for returning focus and
+   measuring Tab order. */
+let focusControl: HTMLElement | null = null
 let byPointer = true
 /* Focus the pointer raised -- the control was already pointed at when focus
    arrived -- belongs to that pointer visit; keyboard focus has no pointer to
@@ -67,6 +72,12 @@ function clearLeave(): void {
   if (leaveTimer === null) return
   clearTimeout(leaveTimer)
   leaveTimer = null
+}
+
+function clearFocus(): void {
+  focused = null
+  focusControl = null
+  focusFromPointer = false
 }
 
 /* A clipped wrapped pill can be entered and scrolled, so leaving the control
@@ -131,7 +142,7 @@ function onScreen(el: HTMLElement): boolean {
 /* The control the pill is about: whichever claim spoke last, falling back to
    the other when the first has scrolled out of sight. */
 function shown(): HTMLElement | null {
-  if (!usable(focused)) focused = null
+  if (!usable(focused)) { focused = null; focusControl = null }
   if (!usable(pointed)) pointed = null
   const first = byPointer ? pointed ?? focused : focused ?? pointed
   if (!first) return null
@@ -288,6 +299,10 @@ function tipTarget(target: EventTarget | null): HTMLElement | null {
   return el?.closest ? el.closest<HTMLElement>('[data-tip]') : null
 }
 
+function canFocus(el: HTMLElement): boolean {
+  return el.tabIndex >= 0 && !el.matches(':disabled') && !el.closest('[inert]')
+}
+
 /** The pointer entering anything: the pill follows whatever declares a label,
  * and lets go of the label it left. */
 export function follow(event: Event): void {
@@ -307,10 +322,7 @@ export function follow(event: Event): void {
     leaveTimer = setTimeout(() => {
       leaveTimer = null
       if (!pointed) return
-      if (focusFromPointer) {
-        focused = null
-        focusFromPointer = false
-      }
+      if (focusFromPointer) clearFocus()
       dropPointer()
     }, 200)
     return
@@ -320,7 +332,7 @@ export function follow(event: Event): void {
   /* A focus the pointer raised leaves with the pointer: the control did not
      ask to be read without one, and a claim left behind would hang the pill
      over whatever the pointer moved to. */
-  if (focusFromPointer && next !== focused) { focused = null; focusFromPointer = false }
+  if (focusFromPointer && next !== focused) clearFocus()
   place()
 }
 
@@ -354,14 +366,24 @@ export function focus(event: Event): void {
     if (owner) {
       focused = owner
       byPointer = false
+      if (!focusControl?.isConnected || (focusControl !== owner && !owner.contains(focusControl))) {
+        focusControl = canFocus(owner) ? owner : null
+      }
+    } else {
+      focusControl = null
     }
     focusFromPointer = false
     place()
     return
   }
   const next = tipTarget(event.target)
-  if (next === focused) return
+  const control = event.target instanceof HTMLElement ? event.target : null
+  if (next === focused) {
+    focusControl = next ? control : null
+    return
+  }
   focused = next
+  focusControl = next ? control : null
   byPointer = false
   focusFromPointer = !!next && pointed === next
   place()
@@ -375,15 +397,13 @@ export function blur(event: Event): void {
   const to = (event as FocusEvent).relatedTarget
   if (inPill(target)) {
     if (inPill(to)) return
-    focused = null
-    focusFromPointer = false
+    clearFocus()
     place()
     return
   }
   if (!focused || !focused.contains(target)) return
   if (inPill(to)) return
-  focused = null
-  focusFromPointer = false
+  clearFocus()
   place()
 }
 
@@ -391,7 +411,7 @@ const TAB_STOPS = 'a[href], button, input, select, textarea, summary, [contented
 
 function tabbable(el: HTMLElement, pill: HTMLElement): boolean {
   if (el === pill || pill.contains(el)) return false
-  if (el.tabIndex < 0 || el.matches(':disabled') || el.closest('[inert]')) return false
+  if (!canFocus(el)) return false
   const style = getComputedStyle(el)
   if (style.display === 'none' || style.visibility === 'hidden') return false
   const rect = el.getBoundingClientRect()
@@ -404,10 +424,9 @@ function tabStops(pill: HTMLElement): HTMLElement[] {
 
 function leavePill(target: HTMLElement | null, suppressTargetLabel: boolean): void {
   const pill = get().host
-  focused = null
+  clearFocus()
   pointed = null
   byPointer = true
-  focusFromPointer = false
   lower()
   if (!target) {
     pill?.blur()
@@ -415,12 +434,16 @@ function leavePill(target: HTMLElement | null, suppressTargetLabel: boolean): vo
   }
   target.focus({ preventScroll: true })
   if (suppressTargetLabel) {
-    focused = null
+    clearFocus()
     pointed = null
     byPointer = true
-    focusFromPointer = false
     lower()
   }
+}
+
+function activeControl(): HTMLElement | null {
+  if (focusControl?.isConnected) return focusControl
+  return focused && focused.isConnected && canFocus(focused) ? focused : null
 }
 
 /* A clipped label is a scroll region the keyboard can reach: from the focused
@@ -439,24 +462,24 @@ export function keyboard(event: KeyboardEvent): void {
     if (event.key === 'Escape') {
       event.preventDefault()
       event.stopImmediatePropagation()
-      leavePill(focused?.isConnected ? focused : null, true)
+      leavePill(activeControl(), true)
       return
     }
     if (event.key !== 'Tab') return
-    const owner = focused?.isConnected ? focused : null
+    const control = activeControl()
     const stops = tabStops(pill)
-    const at = owner ? stops.indexOf(owner) : -1
-    let target: HTMLElement | null = owner
+    const at = control ? stops.indexOf(control) : -1
+    let target: HTMLElement | null = control
     if (stops.length) {
       if (at >= 0) {
         const step = event.shiftKey ? -1 : 1
-        target = stops[(at + step + stops.length) % stops.length] ?? owner
+        target = stops[(at + step + stops.length) % stops.length] ?? control
       } else {
-        target = (event.shiftKey ? stops[stops.length - 1] : stops[0]) ?? owner
+        target = (event.shiftKey ? stops[stops.length - 1] : stops[0]) ?? control
       }
     }
     event.preventDefault()
-    leavePill(target, target === null || target === owner)
+    leavePill(target, target === null || target === control)
     return
   }
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
@@ -466,6 +489,7 @@ export function keyboard(event: KeyboardEvent): void {
   if (!el || !(event.target instanceof Node) || !el.contains(event.target)) return
   if (shown() !== el) return
   event.preventDefault()
+  if (event.target instanceof HTMLElement) focusControl = event.target
   pill.focus({ preventScroll: true })
 }
 
@@ -477,7 +501,10 @@ export function keyboard(event: KeyboardEvent): void {
 export function watch(): void {
   new MutationObserver((records) => {
     let gone = false
-    if (focused && !focused.isConnected) { focused = null; focusFromPointer = false; gone = true }
+    if ((focused && !focused.isConnected) || (focusControl && !focusControl.isConnected)) {
+      clearFocus()
+      gone = true
+    }
     if (pointed && !pointed.isConnected) { pointed = null; gone = true }
     if (gone) { place(); return }
     if (records.some((record) => record.type === 'attributes') && (focused || pointed)) place()
@@ -490,6 +517,7 @@ export function _resetForTests(): void {
   clearLeave()
   pointed = null
   focused = null
+  focusControl = null
   byPointer = true
   focusFromPointer = false
   pointerAt = null

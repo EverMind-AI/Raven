@@ -10,6 +10,7 @@ import { cleanup, render } from '@testing-library/react'
 import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { TipWrap } from '../components/TipWrap'
 import * as escapeOrder from '../state/escapeOrder'
 import { installEscapeOrder } from '../state/globalListeners'
 import { _resetForTests as resetLayers } from '../state/portals'
@@ -818,6 +819,134 @@ describe('the hover pill', () => {
     tip.dispatchEvent(tab)
     expect(tab.defaultPrevented).toBe(true)
     expect(document.activeElement).toBe(after)
+  })
+
+  it('closes a clipped TipWrap pill on Escape and restores the control inside it', () => {
+    setup()
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 120 })
+    render(
+      <TipWrap tip="A raw error that runs far past a short window" wrap>
+        <button type="button">Replay</button>
+      </TipWrap>,
+    )
+    const holder = document.querySelector('.tip-wrap') as HTMLElement
+    const btn = holder.querySelector('button') as HTMLElement
+    box(holder, { top: 10, left: 100 })
+    box(btn, { top: 10, left: 100 })
+    const tip = pill()
+    box(tip, { top: 0, left: 0, height: 200, width: 140 })
+
+    btn.focus()
+    expect(document.activeElement).toBe(btn)
+    expect(tip.dataset.on).toBe('true')
+    expect(tip.dataset.scroll).toBe('true')
+    expect(tip.tabIndex).toBe(0)
+
+    btn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+    expect(document.activeElement).toBe(tip)
+
+    const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    tip.dispatchEvent(esc)
+    expect(esc.defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(btn)
+    expect(tip.dataset.on).toBe('false')
+    expect(tip.hasAttribute('tabindex')).toBe(false)
+  })
+
+  it('moves Tab and Shift+Tab out of a clipped TipWrap pill to the stops beside its control', () => {
+    setup()
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 120 })
+    const before = document.createElement('button')
+    document.body.appendChild(before)
+    box(before, { top: 10, left: 10 })
+    render(
+      <TipWrap tip="A raw error that runs far past a short window" wrap>
+        <button type="button">Replay</button>
+      </TipWrap>,
+    )
+    const holder = document.querySelector('.tip-wrap') as HTMLElement
+    const btn = holder.querySelector('button') as HTMLElement
+    box(holder, { top: 10, left: 100 })
+    box(btn, { top: 10, left: 100 })
+    const after = document.createElement('button')
+    document.body.appendChild(after)
+    box(after, { top: 10, left: 200 })
+    const tip = pill()
+    box(tip, { top: 0, left: 0, height: 200, width: 140 })
+
+    btn.focus()
+    btn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+    expect(document.activeElement).toBe(tip)
+    const forward = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    tip.dispatchEvent(forward)
+    expect(forward.defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(after)
+    expect(tip.dataset.on).toBe('false')
+
+    btn.focus()
+    btn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+    expect(document.activeElement).toBe(tip)
+    const backward = new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true })
+    tip.dispatchEvent(backward)
+    expect(backward.defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(before)
+    expect(tip.dataset.on).toBe('false')
+  })
+
+  it('closes a clipped ancestor data-tip pill on Escape and restores its focused control', () => {
+    setup()
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 120 })
+    const note = document.createElement('div')
+    note.className = 'tnote in'
+    note.dataset.tip = 'A raw error that runs far past a short window'
+    note.setAttribute('data-tip-wrap', '')
+    const more = document.createElement('button')
+    more.type = 'button'
+    more.textContent = 'Expand'
+    note.appendChild(more)
+    document.body.appendChild(note)
+    box(note, { top: 10, left: 100 })
+    box(more, { top: 10, left: 100 })
+    const tip = pill()
+    box(tip, { top: 0, left: 0, height: 200, width: 140 })
+
+    more.focus()
+    expect(tip.dataset.scroll).toBe('true')
+    more.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+    expect(document.activeElement).toBe(tip)
+
+    const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    tip.dispatchEvent(esc)
+    expect(esc.defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(more)
+    expect(tip.dataset.on).toBe('false')
+  })
+
+  it('lets go of a focused wrapper label when the control inside it is removed', () => {
+    setup()
+    watch()
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 120 })
+    const holder = document.createElement('span')
+    holder.className = 'tip-wrap'
+    holder.dataset.tip = 'A raw error that runs far past a short window'
+    holder.setAttribute('data-tip-wrap', '')
+    const btn = document.createElement('button')
+    btn.type = 'button'
+    holder.appendChild(btn)
+    document.body.appendChild(holder)
+    box(holder, { top: 10, left: 100 })
+    box(btn, { top: 10, left: 100 })
+    box(pill(), { top: 0, left: 0, height: 200, width: 140 })
+
+    btn.focus()
+    expect(pill().dataset.on).toBe('true')
+    btn.remove()
+    return new Promise<void>((done) => {
+      queueMicrotask(() => {
+        expect(pill().dataset.on).toBe('false')
+        done()
+      })
+    })
   })
 
   it('starts the next clipped label at the top after the last one was scrolled', () => {
