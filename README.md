@@ -392,23 +392,23 @@ integrations into one open-source ecosystem.
 <td>Longitudinal evaluation of agent self-evolution, transfer efficiency, error avoidance, and skill use.</td>
 </tr>
 <tr>
-<th colspan="2"><a href="https://github.com/EverMind-AI/plugins">Integrations</a></th>
+<th colspan="2"><a href="https://github.com/EverMind-AI/EverOS/tree/main/plugins">Integrations</a></th>
 </tr>
 <tr>
 <td><strong><a href="https://docs.openclaw.ai">OpenClaw</a></strong></td>
-<td><a href="https://github.com/EverMind-AI/plugins/tree/main/openclaw">OpenClaw plugin</a> for automatic recall, capture, and session-memory lifecycle management.</td>
+<td><a href="https://github.com/EverMind-AI/EverOS/tree/main/plugins/openclaw">OpenClaw plugin</a> for automatic recall, capture, and session-memory lifecycle management.</td>
 </tr>
 <tr>
 <td><strong><a href="https://github.com/NousResearch/hermes-agent">Hermes Agent</a></strong></td>
-<td><a href="https://github.com/EverMind-AI/plugins/tree/main/hermes">Hermes plugin</a> for persistent memory across Hermes sessions.</td>
+<td><a href="https://github.com/EverMind-AI/EverOS/tree/main/plugins/hermes">Hermes plugin</a> for persistent memory across Hermes sessions.</td>
 </tr>
 <tr>
 <td><strong><a href="https://github.com/deepseek-ai/DeepSeek-Harness">DeepSeek Harness</a></strong></td>
-<td><a href="https://github.com/EverMind-AI/plugins/tree/main/dsh">DSH plugin</a> for memory-aware DeepSeek Harness agents.</td>
+<td><a href="https://github.com/EverMind-AI/EverOS/tree/main/plugins/dsh">DSH plugin</a> for memory-aware DeepSeek Harness agents.</td>
 </tr>
 <tr>
 <td><strong><a href="https://dify.ai">Dify</a></strong></td>
-<td><a href="https://github.com/EverMind-AI/plugins/tree/main/dify">Self-hosted</a> and <a href="https://github.com/EverMind-AI/plugins/tree/main/dify_cloud">cloud</a> tools for explicit memory search and storage in workflows and agents.</td>
+<td><a href="https://github.com/EverMind-AI/EverOS/tree/main/plugins/dify">Self-hosted</a> and <a href="https://github.com/EverMind-AI/EverOS/tree/main/plugins/dify_cloud">cloud</a> tools for explicit memory search and storage in workflows and agents.</td>
 </tr>
 </table>
 
