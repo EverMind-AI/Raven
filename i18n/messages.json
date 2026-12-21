@@ -15647,6 +15647,16 @@
     "Opened {file}.": "已打开 {file}。",
     "Uninstalled {name}.": "已卸载 {name}。",
     "That skill name cannot be removed.": "这个技能名称不能用于卸载。",
-    "That file is not inside the skill's folder.": "该文件不在技能目录内。"
+    "That file is not inside the skill's folder.": "该文件不在技能目录内。",
+    "Browse folders...": "浏览文件夹…",
+    "Home": "主目录",
+    "Up": "上一级",
+    "Use this folder": "使用此目录",
+    "This folder cannot be selected": "该目录不可选择",
+    "No subfolders": "没有子目录",
+    "Loading folders...": "正在加载目录…",
+    "Choose project folder": "选择项目目录",
+    "Drives": "磁盘",
+    "Folder path": "目录路径"
   }
 }

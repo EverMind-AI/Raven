@@ -13,12 +13,13 @@ use crate::protocol::{
     BrowserTab, BugReportDecision, BugReportItemResult, BugReportProbe, BugReportProblem,
     BugReportStatus, ChannelRow, ClarifyRequest, ConfirmRequest, CredentialRequest, CronJob,
     CtxParts, DagDoneFile, DagRunRow, DagRunSnapshot, DagStartedNode, Decision, Deliverable,
-    EverosRoles, ExtAgentRow, ExtSkill, ExtTool, FsEntry, ImportCurrent, ImportPhase, ImportScan,
-    ImportStatus, KnowledgeBase, KnowledgeDocument, KnowledgeHit, KnowledgeStatus, McpServer,
-    MemoryItem, MemoryStats, ModelOptions, ProjectSkillsReply, ProviderModels, SearchHit, Session,
-    SessionModeOption, SessionOrigin, SettingsUsage, SkillDetail, StoredMessage, SubagentCall,
-    SubagentContext, TaskBoards, TaskNode, TaskRow, TrajectoryDetail, TrajectoryEntry,
-    TrajectoryExportStatus, TrajectoryState, TrajectoryTurn, TurnEvent, WireToolCall,
+    EverosRoles, ExtAgentRow, ExtSkill, ExtTool, FsDirsReply, FsEntry, ImportCurrent, ImportPhase,
+    ImportScan, ImportStatus, KnowledgeBase, KnowledgeDocument, KnowledgeHit, KnowledgeStatus,
+    McpServer, MemoryItem, MemoryStats, ModelOptions, ProjectSkillsReply, ProviderModels,
+    SearchHit, Session, SessionModeOption, SessionOrigin, SettingsUsage, SkillDetail,
+    StoredMessage, SubagentCall, SubagentContext, TaskBoards, TaskNode, TaskRow, TrajectoryDetail,
+    TrajectoryEntry, TrajectoryExportStatus, TrajectoryState, TrajectoryTurn, TurnEvent,
+    WireToolCall,
 };
 
 #[derive(Clone, Copy)]
@@ -1407,6 +1408,9 @@ pub enum Action {
     LoadProjectSkills {
         dir: String,
     },
+    LoadProjectDirs {
+        path: Option<String>,
+    },
     InspectSkill {
         name: String,
         project_dir: Option<String>,
@@ -1812,6 +1816,8 @@ pub enum Update {
     },
     ProjectSkills(Box<ProjectSkillsReply>),
     ProjectSkillsFailed(String),
+    ProjectDirs(Box<FsDirsReply>),
+    ProjectDirsFailed(String),
     ExtStatus(String),
     McpAuth {
         name: String,
@@ -2642,6 +2648,11 @@ pub struct State {
     pub project_busy: bool,
     pub project_error: Option<String>,
     pub project_menu_open: bool,
+    pub project_browser_open: bool,
+    pub project_browser: Option<FsDirsReply>,
+    pub project_browser_busy: bool,
+    pub project_browser_error: Option<String>,
+    pub project_path_input: TextEdit,
     pub ext_tools: Vec<ExtTool>,
     pub ext_mcp: Vec<McpServer>,
     pub ext_disabled_tools: Vec<String>,
@@ -2989,6 +3000,11 @@ impl Default for State {
             project_busy: false,
             project_error: None,
             project_menu_open: false,
+            project_browser_open: false,
+            project_browser: None,
+            project_browser_busy: false,
+            project_browser_error: None,
+            project_path_input: TextEdit::new(""),
             ext_tools: Vec::new(),
             ext_mcp: Vec::new(),
             ext_disabled_tools: Vec::new(),
@@ -5015,6 +5031,8 @@ impl State {
         self.extagents_open = false;
         self.trajectory_open = false;
         self.project_menu_open = false;
+        self.project_browser_open = false;
+        self.project_browser_error = None;
         self.load_ext();
         if let Some(dir) = self.effective_project_dir() {
             self.load_project_skills(&dir);
@@ -5027,6 +5045,9 @@ impl State {
         self.ext_busy = false;
         self.project_busy = false;
         self.project_menu_open = false;
+        self.project_browser_open = false;
+        self.project_browser_busy = false;
+        self.project_browser_error = None;
         self.ext_auth_urls.clear();
     }
 
@@ -5060,6 +5081,9 @@ impl State {
     /// folder when `dir` is empty.
     pub fn select_project_dir(&mut self, dir: Option<String>) {
         self.project_menu_open = false;
+        self.project_browser_open = false;
+        self.project_browser = None;
+        self.project_browser_error = None;
         self.project_dir = dir.and_then(|dir| {
             let trimmed = dir.trim().to_owned();
             (!trimmed.is_empty()).then_some(trimmed)
@@ -5073,6 +5097,64 @@ impl State {
 
     pub fn toggle_project_menu(&mut self) {
         self.project_menu_open = !self.project_menu_open;
+        if !self.project_menu_open {
+            self.project_browser_open = false;
+            self.project_browser_error = None;
+        }
+    }
+
+    /// Open the folder browser at the folder the reader is looking at, or
+    /// at the home folder when none is chosen yet.
+    pub fn open_project_browser(&mut self) {
+        self.project_menu_open = true;
+        self.project_browser_open = true;
+        self.project_browser_error = None;
+        let start = self
+            .project_dir
+            .clone()
+            .or_else(|| self.effective_project_dir());
+        self.browse_project_dir(start);
+    }
+
+    /// Leave the browser and go back to the recent-folder menu.
+    pub fn back_project_menu(&mut self) {
+        self.project_browser_open = false;
+        self.project_browser_busy = false;
+        self.project_browser_error = None;
+    }
+
+    /// Walk one directory of the folder browser; `None` asks for the home
+    /// folder.
+    pub fn browse_project_dir(&mut self, path: Option<String>) {
+        if self.project_browser_busy {
+            return;
+        }
+        self.project_browser_error = None;
+        self.project_browser_busy = true;
+        if !self.dispatch(Action::LoadProjectDirs { path }) {
+            self.project_browser_busy = false;
+        }
+    }
+
+    /// Walk to the path typed into the folder browser.
+    pub fn go_project_path(&mut self) {
+        let typed = self.project_path_input.text.trim().to_owned();
+        if typed.is_empty() {
+            return;
+        }
+        self.browse_project_dir(Some(typed));
+    }
+
+    /// Use the directory the folder browser is standing in.
+    pub fn use_project_folder(&mut self) {
+        let Some(listing) = self.project_browser.as_ref() else {
+            return;
+        };
+        if !listing.ok {
+            return;
+        }
+        let path = listing.path.clone();
+        self.select_project_dir(Some(path));
     }
 
     fn load_project_skills(&mut self, dir: &str) {
@@ -7963,6 +8045,7 @@ impl State {
                 self.upgrade_busy = false;
                 self.ext_busy = false;
                 self.project_busy = false;
+                self.project_browser_busy = false;
                 self.ext_packages_busy = false;
                 self.skill_detail_busy = false;
                 self.skill_uninstall_busy = false;
@@ -8543,6 +8626,16 @@ impl State {
             Update::ProjectSkillsFailed(message) => {
                 self.project_error = Some(message);
                 self.project_busy = false;
+            }
+            Update::ProjectDirs(reply) => {
+                self.project_path_input = TextEdit::new(reply.path.clone());
+                self.project_browser = Some(*reply);
+                self.project_browser_busy = false;
+                self.project_browser_error = None;
+            }
+            Update::ProjectDirsFailed(message) => {
+                self.project_browser_error = Some(message);
+                self.project_browser_busy = false;
             }
             Update::ExtStatus(message) => {
                 self.ext_status = Some(message);
@@ -12476,6 +12569,95 @@ mod skills_state_tests {
         assert!(actions.try_recv().is_err(), "the traversal is refused");
         assert!(!state.skill_uninstall_busy);
         assert!(state.error.is_some());
+    }
+
+    fn listing(path: &str, ok: bool) -> FsDirsReply {
+        FsDirsReply {
+            path: path.into(),
+            parent: Some("/home".into()),
+            home: "/home/me".into(),
+            ok,
+            roots: Vec::new(),
+            entries: vec![crate::protocol::FsDirEntry {
+                name: "work".into(),
+                path: format!("{path}/work"),
+                ok: true,
+            }],
+        }
+    }
+
+    #[test]
+    fn the_folder_browser_asks_for_the_home_folder_first() {
+        let mut state = State::default();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.open_project_browser();
+        let action = actions.try_recv().expect("the listing is asked for");
+        let Action::LoadProjectDirs { path } = action else {
+            panic!("the action lists folders");
+        };
+        assert!(path.is_none());
+        assert!(state.project_menu_open);
+        assert!(state.project_browser_open);
+        assert!(state.project_browser_busy);
+        state.apply(
+            Update::ProjectDirs(Box::new(listing("/home/me", true))),
+            &mut Tx::default(),
+        );
+        assert_eq!(state.project_path_input.text, "/home/me");
+        assert!(!state.project_browser_busy);
+        assert!(state.project_browser.is_some());
+    }
+
+    #[test]
+    fn using_the_browsed_folder_picks_it_and_loads_its_skills() {
+        let mut state = State::default();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.project_browser = Some(listing("/home/me/work", true));
+        state.project_menu_open = true;
+        state.project_browser_open = true;
+        state.use_project_folder();
+        assert_eq!(state.project_dir.as_deref(), Some("/home/me/work"));
+        assert!(!state.project_menu_open);
+        assert!(!state.project_browser_open);
+        let action = actions
+            .try_recv()
+            .expect("the project skills are asked for");
+        let Action::LoadProjectSkills { dir } = action else {
+            panic!("the action loads project skills");
+        };
+        assert_eq!(dir, "/home/me/work");
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_chosen_is_not_used() {
+        let mut state = State::default();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.project_browser = Some(listing("/home/me", false));
+        state.use_project_folder();
+        assert!(state.project_dir.is_none());
+        assert!(actions.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_failed_listing_stays_in_the_browser_with_its_error() {
+        let mut state = State::default();
+        state.project_browser_open = true;
+        state.project_browser_busy = true;
+        state.apply(
+            Update::ProjectDirsFailed("not a directory: /nope".into()),
+            &mut Tx::default(),
+        );
+        assert!(!state.project_browser_busy);
+        assert_eq!(
+            state.project_browser_error.as_deref(),
+            Some("not a directory: /nope")
+        );
+        state.back_project_menu();
+        assert!(!state.project_browser_open);
+        assert!(state.project_browser_error.is_none());
     }
 }
 #[cfg(test)]

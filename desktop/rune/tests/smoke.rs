@@ -351,3 +351,51 @@ fn a_turn_nav_mark_brings_its_question_to_the_top() {
     );
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn the_project_folder_browser_opens_from_the_skills_page() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-browse-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the browser directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("browse.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "skills"}, {"t": 0.40, "type": "tap", "key": "skill-project-choose"}]}"#,
+    )
+    .expect("write the browser script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.80".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted browser run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the browser tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the browser tree is valid JSON");
+    let keys = tree_keys(&tree);
+    for key in [
+        "skills-page",
+        "skill-project-empty",
+        "skill-project-choose",
+        "skill-project-browser",
+        "skill-project-browser-nav",
+        "skill-project-home",
+        "skill-project-up",
+        "skill-project-path",
+        "skill-project-back",
+        "skill-project-use",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the browser tree has no {key}: {keys:?}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
