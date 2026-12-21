@@ -1830,6 +1830,21 @@ pub struct SettingsGet {
     pub skill_hub_on: bool,
     #[serde(default = "default_true")]
     pub project_skills_on: bool,
+    #[serde(default)]
+    pub picture_search: Option<PictureSearch>,
+}
+
+/// Whether the deck engine's picture search has a working vendor, as the
+/// gateway resolves it: absent from older gateways, which must not read as
+/// broken.
+#[derive(Clone, Default, Deserialize)]
+pub struct PictureSearch {
+    #[serde(default)]
+    pub vendor: String,
+    #[serde(default)]
+    pub ready: bool,
+    #[serde(default)]
+    pub fallback: bool,
 }
 
 #[derive(Clone, Default, Deserialize)]

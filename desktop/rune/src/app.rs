@@ -15,11 +15,11 @@ use crate::protocol::{
     CtxParts, DagDoneFile, DagRunRow, DagRunSnapshot, DagStartedNode, Decision, Deliverable,
     EverosRoles, ExtAgentRow, ExtSkill, ExtTool, FsDirsReply, FsEntry, ImportCurrent, ImportPhase,
     ImportScan, ImportStatus, KnowledgeBase, KnowledgeDocument, KnowledgeHit, KnowledgeStatus,
-    McpServer, MemoryItem, MemoryStats, ModelOptions, PlughubDetailReply, ProjectSkillsReply,
-    ProviderModels, SearchHit, Session, SessionModeOption, SessionOrigin, SettingsUsage,
-    SkillDetail, StoredMessage, SubagentCall, SubagentContext, TaskBoards, TaskNode, TaskRow,
-    TrajectoryDetail, TrajectoryEntry, TrajectoryExportStatus, TrajectoryState, TrajectoryTurn,
-    TurnEvent, WireToolCall,
+    McpServer, MemoryItem, MemoryStats, ModelOptions, PictureSearch, PlughubDetailReply,
+    ProjectSkillsReply, ProviderModels, SearchHit, Session, SessionModeOption, SessionOrigin,
+    SettingsUsage, SkillDetail, StoredMessage, SubagentCall, SubagentContext, TaskBoards, TaskNode,
+    TaskRow, TrajectoryDetail, TrajectoryEntry, TrajectoryExportStatus, TrajectoryState,
+    TrajectoryTurn, TurnEvent, WireToolCall,
 };
 
 #[derive(Clone, Copy)]
@@ -1002,6 +1002,241 @@ pub fn disabled_tools(raw: &Map<String, Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The tools the web vendor pickers list, in the order the page shows them.
+const WEB_SEARCH_VENDORS: [&str; 11] = [
+    "serper",
+    "anysearch",
+    "serpapi",
+    "tavily",
+    "exa",
+    "brave",
+    "firecrawl",
+    "serply",
+    "keenable",
+    "deepseek",
+    "sofya",
+];
+const WEB_FETCH_VENDORS: [&str; 8] = [
+    "jina",
+    "anysearch",
+    "tavily",
+    "exa",
+    "firecrawl",
+    "keenable",
+    "deepseek",
+    "sofya",
+];
+
+pub(crate) fn web_vendor_choices(tool: &str) -> &'static [&'static str] {
+    if tool == "web_search" {
+        &WEB_SEARCH_VENDORS
+    } else {
+        &WEB_FETCH_VENDORS
+    }
+}
+
+pub(crate) fn web_vendor_fallback(tool: &str) -> &'static str {
+    if tool == "web_search" {
+        "serper"
+    } else {
+        "jina"
+    }
+}
+
+pub(crate) fn web_vendor_label(vendor: &str) -> &str {
+    match vendor {
+        "serper" => "Serper",
+        "anysearch" => "AnySearch",
+        "serpapi" => "SerpApi",
+        "jina" => "Jina Reader",
+        "tavily" => "Tavily",
+        "exa" => "Exa",
+        "brave" => "Brave Search",
+        "firecrawl" => "Firecrawl",
+        "serply" => "Serply",
+        "keenable" => "Keenable",
+        "deepseek" => "DeepSeek",
+        "sofya" => "Sofya",
+        other => other,
+    }
+}
+
+pub(crate) fn web_vendor_url(vendor: &str) -> Option<&'static str> {
+    Some(match vendor {
+        "serper" => "https://serper.dev",
+        "anysearch" => "https://anysearch.com",
+        "serpapi" => "https://serpapi.com",
+        "jina" => "https://jina.ai/reader",
+        "tavily" => "https://tavily.com",
+        "exa" => "https://exa.ai",
+        "brave" => "https://brave.com/search/api",
+        "firecrawl" => "https://firecrawl.dev",
+        "serply" => "https://serply.io",
+        "keenable" => "https://keenable.ai",
+        "deepseek" => "https://platform.deepseek.com/api_keys",
+        "sofya" => "https://sofya.co/dashboard",
+        _ => return None,
+    })
+}
+
+/// The search vendors whose pictures the deck engine can place.
+pub(crate) fn web_vendor_serves_pictures(vendor: &str) -> bool {
+    matches!(
+        vendor,
+        "serper" | "serpapi" | "brave" | "firecrawl" | "serply"
+    )
+}
+
+pub(crate) fn web_vendor(state: &State, tool: &str) -> String {
+    let path = if tool == "web_search" {
+        "tools.web.search.provider"
+    } else {
+        "tools.web.fetch.provider"
+    };
+    let configured = config_text(&state.settings_raw, path);
+    if configured.is_empty() {
+        web_vendor_fallback(tool).to_owned()
+    } else {
+        configured
+    }
+}
+
+pub(crate) fn web_vendor_key_path(vendor: &str) -> String {
+    format!("tools.web.providers.{vendor}.apiKey")
+}
+
+/// The pre-vendor key leaf the runtime still reads for the two original
+/// vendors: a key there counts as set, and clearing retires it too.
+pub(crate) fn web_legacy_key_path(tool: &str, vendor: &str) -> Option<&'static str> {
+    match (tool, vendor) {
+        ("web_search", "serper") => Some("tools.web.search.apiKey"),
+        ("web_fetch", "jina") => Some("tools.web.jinaApiKey"),
+        _ => None,
+    }
+}
+
+/// Whether a web tool's vendor key sits in its own slot (or legacy leaf).
+pub(crate) fn web_key_on_file(state: &State, tool: &str) -> bool {
+    let vendor = web_vendor(state, tool);
+    !config_text(&state.settings_raw, &web_vendor_key_path(&vendor)).is_empty()
+        || web_legacy_key_path(tool, &vendor)
+            .is_some_and(|path| !config_text(&state.settings_raw, path).is_empty())
+}
+
+fn obj_text(obj: &Map<String, Value>, camel: &str, snake: &str) -> String {
+    obj.get(camel)
+        .or_else(|| obj.get(snake))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned()
+}
+
+/// The key and base a provider section resolves to: the first endpoint
+/// carrying a key, else the first endpoint, else the flat fields.
+fn resolved_provider_connection(section: &Map<String, Value>) -> (String, String) {
+    let flat_base = obj_text(section, "apiBase", "api_base");
+    if let Some(endpoints) = section.get("endpoints").and_then(Value::as_array) {
+        let entries: Vec<&Map<String, Value>> =
+            endpoints.iter().filter_map(Value::as_object).collect();
+        if !entries.is_empty() {
+            let chosen = entries
+                .iter()
+                .find(|entry| !obj_text(entry, "apiKey", "api_key").is_empty())
+                .copied()
+                .unwrap_or(entries[0]);
+            let base = {
+                let own = obj_text(chosen, "apiBase", "api_base");
+                if own.is_empty() { flat_base } else { own }
+            };
+            return (base, obj_text(chosen, "apiKey", "api_key"));
+        }
+    }
+    if let Some(keys) = section
+        .get("apiKeyList")
+        .or_else(|| section.get("api_key_list"))
+        .and_then(Value::as_array)
+        && let Some(first) = keys
+            .iter()
+            .filter_map(Value::as_str)
+            .find(|key| !key.is_empty())
+    {
+        return (flat_base, first.to_owned());
+    }
+    (flat_base, obj_text(section, "apiKey", "api_key"))
+}
+
+fn host_of(base: &str) -> String {
+    let after = base.split("://").nth(1).unwrap_or(base);
+    let authority = after.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = authority.rsplit('@').next().unwrap_or(authority);
+    authority
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase()
+}
+
+/// The LLM provider key a web vendor borrows when its own slot is empty:
+/// only DeepSeek does, and only while its provider still points at its own
+/// host (a key issued for another base lends nothing).
+pub(crate) fn web_borrowed_key(raw: &Map<String, Value>, vendor: &str) -> String {
+    if vendor != "deepseek" {
+        return String::new();
+    }
+    let Some(section) = config_value(raw, "providers.deepseek").and_then(Value::as_object) else {
+        return String::new();
+    };
+    let (base, key) = resolved_provider_connection(section);
+    if !base.is_empty() && host_of(&base) != "api.deepseek.com" {
+        return String::new();
+    }
+    key
+}
+
+pub(crate) fn web_key_ready(state: &State, tool: &str) -> bool {
+    let vendor = web_vendor(state, tool);
+    let keyless = if tool == "web_search" {
+        vendor == "keenable"
+    } else {
+        vendor == "jina" || vendor == "keenable"
+    };
+    if keyless {
+        return true;
+    }
+    web_key_on_file(state, tool) || !web_borrowed_key(&state.settings_raw, &vendor).is_empty()
+}
+
+/// The role a media tool runs on, and nothing for any other tool.
+pub(crate) fn tool_role_of(tool: &str) -> Option<&'static str> {
+    match tool {
+        "image_generate" => Some("image"),
+        "text_to_speech" => Some("speech"),
+        "video_generate" => Some("video"),
+        "understand_media" => Some("multimodal"),
+        _ => None,
+    }
+}
+
+/// Why a tool cannot run as configured: an empty string when nothing blocks
+/// it, otherwise the missing key or model.
+pub(crate) fn tool_blocker(state: &State, tool: &str) -> &'static str {
+    if tool == "web_search" || tool == "web_fetch" {
+        return if web_key_ready(state, tool) {
+            ""
+        } else {
+            "key"
+        };
+    }
+    if let Some(role) = tool_role_of(tool) {
+        return if role_value(state, role).is_some() {
+            ""
+        } else {
+            "model"
+        };
+    }
+    ""
+}
+
 pub fn media_selection(
     raw: &Map<String, Value>,
     kind: &str,
@@ -1378,6 +1613,14 @@ pub enum Action {
         name: String,
         enabled: bool,
         disabled: Vec<String>,
+    },
+    SetWebVendor {
+        tool: String,
+        vendor: String,
+    },
+    SetWebKeys {
+        writes: Vec<(String, String)>,
+        cleared: bool,
     },
     ToggleMcp {
         name: String,
@@ -1823,6 +2066,7 @@ pub enum Update {
         skills: Vec<ExtSkill>,
         skill_hub_on: bool,
         project_skills_on: bool,
+        picture_search: Option<PictureSearch>,
     },
     ProjectSkills(Box<ProjectSkillsReply>),
     ProjectSkillsFailed(String),
@@ -1836,6 +2080,7 @@ pub enum Update {
     McpDetail(Box<PlughubDetailReply>),
     McpDetailUnavailable,
     McpFieldSaved,
+    WebKeySaved,
     Packages {
         packages: Vec<AgentPluginRow>,
         problems: Vec<AgentPluginPathProblem>,
@@ -2795,6 +3040,12 @@ pub struct State {
     pub ext_package_problems: Vec<AgentPluginPathProblem>,
     pub ext_packages_busy: bool,
     pub ext_skills: Vec<ExtSkill>,
+    pub tool_search: TextEdit,
+    pub tool_group: String,
+    pub tool_detail_open: bool,
+    pub tool_detail_name: String,
+    pub web_key_input: TextEdit,
+    pub picture_search: Option<PictureSearch>,
     pub workspace_open: bool,
     pub workspace_root: Option<String>,
     pub workspace_path: String,
@@ -3152,6 +3403,12 @@ impl Default for State {
             ext_package_problems: Vec::new(),
             ext_packages_busy: false,
             ext_skills: Vec::new(),
+            tool_search: TextEdit::new(""),
+            tool_group: "all".into(),
+            tool_detail_open: false,
+            tool_detail_name: String::new(),
+            web_key_input: TextEdit::new(""),
+            picture_search: None,
             workspace_open: false,
             workspace_root: None,
             workspace_path: String::new(),
@@ -5170,6 +5427,10 @@ impl State {
         self.project_menu_open = false;
         self.project_browser_open = false;
         self.project_browser_error = None;
+        self.tool_detail_open = false;
+        self.tool_detail_name.clear();
+        self.web_key_input = TextEdit::new("");
+        self.role_picker = None;
         self.load_ext();
         if let Some(dir) = self.effective_project_dir() {
             self.load_project_skills(&dir);
@@ -5190,6 +5451,10 @@ impl State {
         self.mcp_detail_name.clear();
         self.mcp_detail = None;
         self.mcp_field_inputs.clear();
+        self.tool_detail_open = false;
+        self.tool_detail_name.clear();
+        self.web_key_input = TextEdit::new("");
+        self.role_picker = None;
         self.ext_auth_urls.clear();
     }
 
@@ -5533,6 +5798,87 @@ impl State {
             name: name.to_owned(),
             enabled,
             disabled,
+        });
+    }
+
+    /// Open a tool's configuration page: its switch, its description, and
+    /// the vendor, key or model role it runs on.
+    pub fn open_tool_detail(&mut self, name: &str) {
+        self.tool_detail_open = true;
+        self.tool_detail_name = name.to_owned();
+        self.web_key_input = TextEdit::new("");
+        self.role_picker = None;
+        if tool_role_of(name).is_some() {
+            self.reload_roles();
+        }
+    }
+
+    pub fn close_tool_detail(&mut self) {
+        self.tool_detail_open = false;
+        self.tool_detail_name.clear();
+        self.web_key_input = TextEdit::new("");
+        self.role_picker = None;
+    }
+
+    pub fn set_tool_group(&mut self, group: &str) {
+        self.tool_group = group.to_owned();
+    }
+
+    /// Choose the vendor a web tool runs on.
+    pub fn submit_web_vendor(&mut self, tool: &str, vendor: &str) {
+        if self.ext_busy {
+            return;
+        }
+        self.ext_status = Some("Saving vendor...".into());
+        self.ext_busy = self.dispatch(Action::SetWebVendor {
+            tool: tool.to_owned(),
+            vendor: vendor.to_owned(),
+        });
+        if self.ext_busy {
+            self.web_key_input = TextEdit::new("");
+        }
+    }
+
+    /// Save or clear the current vendor's API key for a web tool.
+    pub fn submit_web_key(&mut self, tool: &str, clear: bool) {
+        if self.ext_busy {
+            return;
+        }
+        let vendor = web_vendor(self, tool);
+        let value = if clear {
+            String::new()
+        } else {
+            self.web_key_input.text.trim().to_owned()
+        };
+        if !clear && value.is_empty() {
+            self.ext_status = Some("Enter the key first.".into());
+            return;
+        }
+        let mut writes = Vec::new();
+        if clear {
+            let own = web_vendor_key_path(&vendor);
+            if !config_text(&self.settings_raw, &own).is_empty() {
+                writes.push((own, String::new()));
+            }
+            if let Some(legacy) = web_legacy_key_path(tool, &vendor)
+                && !config_text(&self.settings_raw, legacy).is_empty()
+            {
+                writes.push((legacy.to_owned(), String::new()));
+            }
+            if writes.is_empty() {
+                return;
+            }
+        } else {
+            writes.push((web_vendor_key_path(&vendor), value));
+        }
+        self.ext_status = Some(if clear {
+            "Clearing the key...".into()
+        } else {
+            "Saving the key...".into()
+        });
+        self.ext_busy = self.dispatch(Action::SetWebKeys {
+            writes,
+            cleared: clear,
         });
     }
 
@@ -8840,6 +9186,7 @@ impl State {
                 skills,
                 skill_hub_on,
                 project_skills_on,
+                picture_search,
             } => {
                 self.ext_tools = tools;
                 self.ext_mcp = mcp;
@@ -8847,6 +9194,7 @@ impl State {
                 self.ext_skills = skills;
                 self.skill_hub_on = skill_hub_on;
                 self.project_skills_on = project_skills_on;
+                self.picture_search = picture_search;
                 self.ext_busy = false;
             }
             Update::ProjectSkills(reply) => {
@@ -8918,6 +9266,10 @@ impl State {
                 for input in &mut self.mcp_field_inputs {
                     *input = TextEdit::new("");
                 }
+                self.ext_busy = false;
+            }
+            Update::WebKeySaved => {
+                self.web_key_input = TextEdit::new("");
                 self.ext_busy = false;
             }
             Update::Workspace {
@@ -10242,6 +10594,32 @@ impl State {
             auth: Some("oauth".into()),
             credentialed: Some(true),
         }];
+        self.ext_tools = vec![
+            ExtTool {
+                name: "web_search".into(),
+                description: "Search the web.".into(),
+                enabled: true,
+                mcp_server: None,
+                needs: None,
+                builtin: Some(false),
+            },
+            ExtTool {
+                name: "image_generate".into(),
+                description: "Generate an image from a prompt.".into(),
+                enabled: true,
+                mcp_server: None,
+                needs: None,
+                builtin: Some(false),
+            },
+            ExtTool {
+                name: "read_file".into(),
+                description: "Read a file from the workspace.".into(),
+                enabled: true,
+                mcp_server: None,
+                needs: None,
+                builtin: Some(false),
+            },
+        ];
     }
 }
 
@@ -13064,6 +13442,158 @@ mod mcp_detail_tests {
             panic!("the action revokes MCP auth");
         };
         assert_eq!(name, "docs");
+    }
+}
+#[cfg(test)]
+mod tools_tests {
+    use super::*;
+
+    fn state_with(settings: Value) -> State {
+        let mut state = State::default();
+        state.settings_raw = serde_json::from_value(settings).expect("settings parse");
+        state
+    }
+
+    #[test]
+    fn the_default_web_vendors_are_serper_and_jina() {
+        let state = State::default();
+        assert_eq!(web_vendor(&state, "web_search"), "serper");
+        assert_eq!(web_vendor(&state, "web_fetch"), "jina");
+        assert!(!web_key_ready(&state, "web_search"));
+        assert!(web_key_ready(&state, "web_fetch"));
+    }
+
+    #[test]
+    fn a_saved_key_or_a_keyless_vendor_readies_a_web_tool() {
+        let keyless = state_with(json!({
+            "tools": {"web": {"search": {"provider": "keenable"}}}
+        }));
+        assert!(web_key_ready(&keyless, "web_search"));
+
+        let keyed = state_with(json!({
+            "tools": {"web": {"search": {"provider": "tavily"}, "providers": {"tavily": {"apiKey": "tv"}}}}
+        }));
+        assert!(web_key_ready(&keyed, "web_search"));
+
+        let legacy = state_with(json!({
+            "tools": {"web": {"search": {"provider": "serper", "apiKey": "old"}}}
+        }));
+        assert!(web_key_on_file(&legacy, "web_search"));
+        assert!(web_key_ready(&legacy, "web_search"));
+
+        let borrowed = state_with(json!({
+            "tools": {"web": {"search": {"provider": "deepseek"}}},
+            "providers": {"deepseek": {"apiKey": "ds"}}
+        }));
+        assert!(web_key_ready(&borrowed, "web_search"));
+
+        let foreign = state_with(json!({
+            "tools": {"web": {"search": {"provider": "deepseek"}}},
+            "providers": {"deepseek": {"apiKey": "ds", "apiBase": "https://proxy.example/v1"}}
+        }));
+        assert!(!web_key_ready(&foreign, "web_search"));
+    }
+
+    #[test]
+    fn choosing_a_vendor_writes_the_provider_setting() {
+        let mut state = State::default();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.submit_web_vendor("web_search", "tavily");
+        let action = actions.try_recv().expect("the vendor write is dispatched");
+        let Action::SetWebVendor { tool, vendor } = action else {
+            panic!("the action chooses a web vendor");
+        };
+        assert_eq!(tool, "web_search");
+        assert_eq!(vendor, "tavily");
+        assert!(state.ext_busy);
+    }
+
+    #[test]
+    fn saving_a_key_writes_the_slot_and_clearing_retires_legacy() {
+        let mut state = state_with(json!({
+            "tools": {"web": {"search": {"provider": "serper", "apiKey": "old"}}}
+        }));
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.web_key_input = TextEdit::new("  fresh  ");
+        state.submit_web_key("web_search", false);
+        let action = actions.try_recv().expect("the key write is dispatched");
+        let Action::SetWebKeys { writes, cleared } = action else {
+            panic!("the action saves a web key");
+        };
+        assert!(!cleared);
+        assert_eq!(
+            writes,
+            vec![(
+                "tools.web.providers.serper.apiKey".to_owned(),
+                "fresh".to_owned()
+            )]
+        );
+        state.ext_busy = false;
+        state.settings_raw = serde_json::from_value(json!({
+            "tools": {
+                "web": {
+                    "search": {"provider": "serper", "apiKey": "old"},
+                    "providers": {"serper": {"apiKey": "fresh"}}
+                }
+            }
+        }))
+        .expect("settings parse");
+        state.submit_web_key("web_search", true);
+        let action = actions.try_recv().expect("the clear is dispatched");
+        let Action::SetWebKeys { writes, cleared } = action else {
+            panic!("the action clears a web key");
+        };
+        assert!(cleared);
+        assert!(writes.iter().any(|(key, value)| {
+            key == "tools.web.providers.serper.apiKey" && value.is_empty()
+        }));
+        assert!(
+            writes
+                .iter()
+                .any(|(key, value)| { key == "tools.web.search.apiKey" && value.is_empty() })
+        );
+    }
+
+    #[test]
+    fn the_vendor_tables_name_their_labels_and_key_pages() {
+        assert!(web_vendor_choices("web_search").contains(&"deepseek"));
+        assert!(!web_vendor_choices("web_fetch").contains(&"serper"));
+        assert_eq!(web_vendor_label("jina"), "Jina Reader");
+        assert_eq!(web_vendor_label("other"), "other");
+        assert_eq!(web_vendor_url("serper"), Some("https://serper.dev"));
+        assert!(web_vendor_serves_pictures("serper"));
+        assert!(!web_vendor_serves_pictures("tavily"));
+    }
+
+    #[test]
+    fn tool_blockers_read_web_keys_and_media_roles() {
+        let state = State::default();
+        assert_eq!(tool_blocker(&state, "web_search"), "key");
+        assert_eq!(tool_blocker(&state, "image_generate"), "model");
+        assert_eq!(tool_blocker(&state, "read_file"), "");
+        assert_eq!(tool_role_of("text_to_speech"), Some("speech"));
+        assert_eq!(tool_role_of("read_file"), None);
+
+        let mut media = state;
+        media.settings_raw = serde_json::from_value(json!({
+            "tools": {"media": {"image": {"model": "img-1", "provider": ""}}}
+        }))
+        .expect("settings parse");
+        assert_eq!(tool_blocker(&media, "image_generate"), "");
+    }
+
+    #[test]
+    fn opening_a_tool_detail_prepares_and_clears_its_page() {
+        let mut state = State::default();
+        state.open_tool_detail("web_search");
+        assert!(state.tool_detail_open);
+        assert_eq!(state.tool_detail_name, "web_search");
+        assert!(state.web_key_input.text.is_empty());
+        state.close_tool_detail();
+        assert!(!state.tool_detail_open);
+        assert!(state.tool_detail_name.is_empty());
     }
 }
 #[cfg(test)]
