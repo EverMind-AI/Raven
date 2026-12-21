@@ -884,6 +884,14 @@ def test_managed_agent_path_is_a_fallback_in_the_current_raven_home(tmp_path, mo
     managed = backend_env.managed_agent_bin()
     assert backend_env.login_shell_env()["PATH"] == "/user/bin"
     managed.mkdir(parents=True)
+    assert backend_env.login_shell_env()["PATH"] == "/user/bin"
+    executable = managed / "qwen"
+    executable.write_text("inert installed fixture")
+    receipts = backend_env.managed_agent_prefix() / ".receipts"
+    receipts.mkdir()
+    (receipts / "qwen.json").write_text(
+        __import__("json").dumps({"name": "@qwen-code/qwen-code", "version": "0.30.5", "executable": str(executable)})
+    )
     assert backend_env.login_shell_env()["PATH"] == f"/user/bin{os.pathsep}{managed}"
     monkeypatch.setenv("RAVEN_HOME", str(tmp_path / "two"))
     assert backend_env.login_shell_env()["PATH"] == "/user/bin"
@@ -893,6 +901,55 @@ def test_windows_managed_executables_use_the_prefix_itself(tmp_path, monkeypatch
     monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
     monkeypatch.setattr(backend_env, "_on_windows", lambda: True)
     assert backend_env.managed_agent_bin() == tmp_path / "tools" / "npm"
+
+
+def test_corrupt_installation_receipts_leave_the_original_path_usable(tmp_path, monkeypatch):
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    monkeypatch.setattr(backend_env, "_LOGIN_ENV", {"PATH": "/user/bin"})
+    receipts = backend_env.managed_agent_prefix() / ".receipts"
+    receipts.mkdir(parents=True)
+    (receipts / "broken.json").write_text('{"executable":[],"name":"bad"}')
+    native = backend_env.managed_native_bin().parent / "incomplete"
+    native.mkdir(parents=True)
+    (native / "install.json").write_text('{"native":"invalid"}')
+    assert backend_env.login_shell_env()["PATH"] == "/user/bin"
+
+
+def test_native_path_is_published_only_after_an_installation_receipt(tmp_path, monkeypatch):
+    import json
+
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    monkeypatch.setattr(backend_env, "_LOGIN_ENV", {"PATH": "/user/bin"})
+    bad = backend_env.managed_native_bin().parent / "a-invalid"
+    bad.mkdir(parents=True)
+    (bad / "install.json").write_text('{"native":"invalid"}')
+    root = backend_env.managed_native_bin().parent / "kiro"
+    entry = root / "generations/g-fixture/bin/kiro-cli"
+    entry.parent.mkdir(parents=True)
+    entry.write_text("inert native fixture")
+    binary = backend_env.managed_native_bin()
+    binary.mkdir()
+    try:
+        (root / "current").symlink_to(entry.parent.parent, target_is_directory=True)
+        (binary / "kiro-cli").symlink_to(root / "current/bin/kiro-cli")
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Windows account has no symbolic-link privilege")
+        raise
+    receipt = root / "install.json"
+    original_glob = Path.glob
+
+    def ordered_receipts(path, pattern):
+        if path == binary.parent and pattern == "*/install.json":
+            return iter((bad / "install.json", receipt))
+        return original_glob(path, pattern)
+
+    monkeypatch.setattr(Path, "glob", ordered_receipts)
+    assert backend_env.login_shell_env()["PATH"] == "/user/bin"
+    receipt.write_text(json.dumps({"name": "kiro", "version": "3.11.1", "native": {"entry": "bin/kiro-cli"}}))
+    assert backend_env.login_shell_env()["PATH"] == f"/user/bin{os.pathsep}{binary}"
+    receipt.unlink()
+    assert backend_env.login_shell_env()["PATH"] == "/user/bin"
 
 
 def test_explicit_entry_path_keeps_priority_over_the_managed_fallback(tmp_path, monkeypatch):

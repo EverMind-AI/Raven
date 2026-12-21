@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -55,6 +56,52 @@ def test_completed_worker_reports_utf8_without_a_traceback(local_child, tmp_path
         said = output.read().decode("utf-8")
     assert "local installer output: \ufffd" in said
     assert "UnicodeEncodeError" not in said and "Traceback" not in said
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX inherited-lock orphan ownership")
+def test_a_download_keeps_its_output_reader_after_the_requesting_worker_dies(tmp_path):
+    script = tmp_path / "writer.py"
+    script.write_text("""import pathlib,sys,time
+root=pathlib.Path(__file__).parent
+(root/'ready').touch()
+for _ in range(30):
+    sys.stdout.buffer.write(b'x'*8192)
+    sys.stdout.buffer.flush()
+    time.sleep(.03)
+(root/'complete').touch()
+""")
+    resource = tmp_path / "cache.lock"
+    job = install_process.start_install_process(
+        [sys.executable, str(script)], env=dict(os.environ), cwd=str(tmp_path), resource=resource
+    )
+    deadline = time.monotonic() + 15
+    while not (tmp_path / "ready").exists():
+        assert job.process.poll() is None and time.monotonic() < deadline
+        time.sleep(0.01)
+    job.process.kill()
+    job.process.wait(timeout=5)
+    assert install_process.resource_busy(resource)
+    while not (tmp_path / "complete").exists() or install_process.resource_busy(resource):
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX supervisor owns the live process group")
+def test_successful_installation_also_reaps_its_leftover_descendants(tmp_path):
+    script = tmp_path / "launcher.py"
+    script.write_text("""import pathlib,subprocess,sys
+child=subprocess.Popen([sys.executable,'-c','import time;time.sleep(120)'])
+pathlib.Path(__file__).with_name('descendant.pid').write_text(str(child.pid))
+""")
+    job = install_process.start_install_process(
+        [sys.executable, str(script)], env=dict(os.environ), cwd=str(tmp_path), resource=tmp_path / "cache.lock"
+    )
+    assert job.process.wait(timeout=20) == 0
+    assert job.status()["state"] == "succeeded"
+    pid = (tmp_path / "descendant.pid").read_text()
+    state = subprocess.run(["ps", "-o", "stat=", "-p", pid], capture_output=True, text=True, timeout=5).stdout.strip()
+    assert not state or state.startswith("Z"), state
+    assert not install_process.resource_busy(tmp_path / "cache.lock")
 
 
 @pytest.mark.parametrize("sink", ["legacy_encoding", "broken_pipe"])
@@ -109,6 +156,35 @@ def test_a_permanent_terminal_receipt_error_returns_a_failure(local_child, tmp_p
     assert install_process._worker(path) == 1
     process = SimpleNamespace(poll=lambda: 1, returncode=1)
     assert install_process.InstallProcess(process, tmp_path).status()["state"] == "failed"
+
+
+def test_cleanup_error_does_not_skip_the_lock_release_or_terminal_receipt(local_child, tmp_path, monkeypatch):
+    spec = {
+        **local_child,
+        "resource": str(local_child["resource"]),
+        "complete_file": None,
+        "timeout": 20,
+        "validation": None,
+        "reuse_complete": True,
+    }
+    path = tmp_path / "spec.json"
+    path.write_text(json.dumps(spec))
+    finish = install_process._finish_installer
+    calls = []
+
+    def failed_once(proc, job):
+        calls.append(proc)
+        if len(calls) == 1:
+            raise OSError("local fixture refuses the first cleanup")
+        return finish(proc, job)
+
+    monkeypatch.setattr(install_process, "_finish_installer", failed_once)
+    monkeypatch.setattr(install_process.signal, "signal", lambda *_: None)
+    assert install_process._worker(path) == 1
+    result = json.loads((tmp_path / "result.json").read_text())
+    assert result["state"] == "failed" and "cleanup" in result["detail"]
+    assert len(calls) == 2
+    assert not install_process.resource_busy(local_child["resource"])
 
 
 def test_mirror_worker_cold_warm_update_and_repair_are_one_transaction(tmp_path, monkeypatch):

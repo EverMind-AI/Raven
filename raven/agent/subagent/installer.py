@@ -364,7 +364,12 @@ def _target_key(preset: str) -> tuple[str, str, str]:
 def _acceptance_key(preset: str) -> tuple[str, str, str, str]:
     """Keep accepted execution specific to the host ABI and selected native bytes."""
     target = _target_key(preset)
-    libc, version = platform.libc_ver() if target[1] == "linux" else ("", "")
+    from raven.utils.install_components import platform_libc
+
+    try:
+        libc, version = platform_libc() if target[1] == "linux" else ("", "")
+    except ValueError:
+        libc, version = "unknown", "unknown"
     variant = f"{libc or 'unknown'}@{version or 'unknown'}" if target[1] == "linux" else ""
     recipe = INSTALL_RECIPES.get(preset)
     if recipe is not None and recipe.method == "native":
@@ -435,6 +440,24 @@ class InstallationService:
             except ValueError:
                 status.update(availability="blocked", reason="cache_identity_unproven")
         attempt = self.attempts.get(self._key(preset))
+        if attempt is None and current_cache is not None:
+            from raven.acp_client.npx_fetch import cache_key
+            from raven.agent.subagent.adapter_install import mirror_target, npx_target
+            from raven.utils import mirrors
+
+            spec = recipe.adapter or f"{recipe.package}@{recipe.candidate_version}"
+            name, _, version = spec.rpartition("@")
+            mirror = mirrors._default_cache_root() / hashlib.sha256(spec.encode()).hexdigest()[:16]
+            try:
+                present = target_complete(npx_target(current_cache / "_npx" / cache_key(spec), spec)) or (
+                    (mirror / ".installed").is_file()
+                    and target_complete(mirror_target(mirror, {"private": True, "dependencies": {name: version}}))
+                )
+                body = not recipe.adapter or bool(shutil.which(recipe.executable, path=effective.get("PATH")))
+                if present and body:
+                    status["prepared"] = True
+            except (OSError, ValueError, RuntimeError):
+                pass
         if attempt is not None:
             prepared = attempt.prepared
             if prepared:
@@ -481,6 +504,8 @@ class InstallationService:
         return status
 
     async def start(self, preset: str, *, configurations: tuple[Any, ...] = ()) -> dict[str, Any]:
+        if configurations and all(getattr(cfg, "machine", None) for cfg in configurations):
+            return {"started": False, "installation": self.status(preset, machine=configurations[0].machine)}
         status = self.status(preset)
         if status["reason"] == "cache_identity_unproven" and captured_login_env() is None:
             local = [cfg for cfg in configurations if not getattr(cfg, "machine", None)]
@@ -628,6 +653,11 @@ class InstallationService:
             / ".receipts"
             / (hashlib.sha256(f"{recipe.package}@{recipe.candidate_version}".encode()).hexdigest() + ".json")
         )
+        for controlled in (prefix, Path(validation["manifest"]), resource, stamp, stamp.with_suffix(".partial")):
+            _control_path(controlled, raven_home())
+        _control_path(executable, raven_home(), leaf_link=True)
+        if not executable.resolve().is_relative_to(prefix.resolve()):
+            raise ValueError("path_conflict: managed executable leaves the installation prefix")
         argv = resolve_program(
             [
                 npm,
@@ -773,30 +803,69 @@ class InstallationService:
 
     async def _prepare_adapter(self, spec: str, attempt: _Attempt, env: dict[str, str]) -> None:
         from raven.acp_client import npx_fetch
+        from raven.agent.subagent.adapter_install import mirror_target, npx_target
         from raven.utils import mirrors
+        from raven.utils.install_components import component_version_conflict
 
         npx = shutil.which("npx", path=env["PATH"])
-        if not npx:
-            raise ValueError("dependency_missing: npx must already be available")
-        _adapter_cache(env)
+        npm = shutil.which("npm", path=env["PATH"])
+        if not npx or not npm:
+            raise ValueError("dependency_missing: npm and npx must already be available")
+        cache = _adapter_cache(env)
         attempt.programs["npx"] = npx
         attempt.runtime[npx] = _file_identity(Path(npx))
-        command = ["npx", "-y", spec]
         raven_home().mkdir(parents=True, exist_ok=True)
         cwd = str(raven_home())
         attempt.operation.update(
             state="running", phase="install", detail="preparing the pinned adapter and its runtime"
         )
-        launch = await mirrors.package_launch_async(command, env, cwd)
-        await npx_fetch.ensure_fetched(spec, launch, env=env, cwd=cwd)
-        if npx_fetch.fetchable_package(launch):
-            status = await asyncio.to_thread(npx_fetch.cache_status, launch, env=env, cwd=cwd)
-            if not status["complete"] or status["target"] is None:
-                raise ValueError("target_missing: adapter download has not completed")
-            target = status["target"]
+        selected = await asyncio.to_thread(mirrors.npm_registry_env, env, cwd)
+        name, _, version = spec.rpartition("@")
+        if selected:
+            key = hashlib.sha256(spec.encode()).hexdigest()[:16]
+            prefix = mirrors._default_cache_root() / key
+            target = mirror_target(prefix, {"private": True, "dependencies": {name: version}})
+            stamp = prefix / ".installed"
         else:
-            target = _mirror_adapter_target(launch, spec)
-        if not target or not target_complete(target):
+            prefix = cache / "_npx" / npx_fetch.cache_key(spec)
+            target = npx_target(prefix, spec)
+            stamp = prefix / "package.json"
+        boundary = raven_home() if selected else cache
+        for key in ("manifest", "resource", "pending_file", "entry_manifest"):
+            if target.get(key):
+                _control_path(Path(target[key]), boundary)
+        _control_path(stamp, boundary)
+        basic = dict(target)
+        for target_field in ("components", "package_components", "pending_file"):
+            basic.pop(target_field, None)
+        if target_complete(basic):
+            owner = Path(target["manifest"]).parent
+            conflict = component_version_conflict(owner, target.get("components", []), prefix)
+            for package, components in target.get("package_components", {}).items():
+                conflict |= component_version_conflict(prefix / "node_modules" / package, components, prefix)
+            if conflict:
+                raise ValueError("version_conflict: an existing adapter runtime is outside the reviewed candidate")
+            if target_complete({key: value for key, value in target.items() if key != "pending_file"}):
+                target.pop("repair_tree", None)
+        argv = resolve_program(
+            [
+                npm,
+                "install",
+                "--prefix",
+                str(prefix),
+                "--global=false",
+                "--save=true",
+                "--save-exact",
+                "--package-lock-only=false",
+                "--dry-run=false",
+                "--include=optional",
+                spec,
+            ],
+            {**env, **selected},
+            batch_files=True,
+        )
+        await self._execute(argv, attempt, {**env, **selected}, target, Path(target["resource"]), stamp)
+        if not target_complete(target):
             raise ValueError("target_missing: actual adapter runtime components are incomplete")
         attempt.targets.append(target)
 
@@ -815,6 +884,24 @@ class InstallationService:
                     retryable=True,
                     finished_at_ms=int(time.time() * 1000),
                 )
+
+
+def _control_path(path: Path, root: Path, *, leaf_link: bool = False) -> None:
+    try:
+        relative = path.absolute().relative_to(root.absolute())
+        if not path.resolve().is_relative_to(root.resolve()):
+            raise ValueError("controlled path leaves its owner")
+        current = root
+        for index, part in enumerate(relative.parts):
+            current = current / part
+            if current.is_symlink():
+                if leaf_link and index == len(relative.parts) - 1:
+                    continue
+                raise ValueError("controlled path is redirected")
+            if current.is_file() and current.stat().st_nlink != 1:
+                raise ValueError("controlled file has another owner link")
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ValueError("path_conflict: managed installation control path is not owned") from exc
 
 
 def _file_identity(path: Path) -> tuple[int, int, int, int]:
@@ -884,7 +971,9 @@ def _platform_preflight(recipe: InstallRecipe) -> None:
     if recipe.preset == "grok" and system == "win32":
         raise ValueError("platform_unverified: Grok Windows launcher/home alignment needs native acceptance")
     if recipe.preset == "grok" and system == "linux":
-        libc, version = platform.libc_ver()
+        from raven.utils.install_components import platform_libc
+
+        libc, version = platform_libc()
         digits = tuple(map(int, re.findall(r"\d+", version)[:2]))
         if libc != "glibc" or digits < (2, 28):
             raise ValueError("platform_unsupported: Grok requires Linux glibc >=2.28")
@@ -894,7 +983,9 @@ def _native_candidate(recipe: InstallRecipe):
     from raven.agent.subagent.native_assets import native_asset
 
     _, system, arch = _target_key(recipe.preset)
-    libc, version = platform.libc_ver() if system == "linux" else ("", "")
+    from raven.utils.install_components import platform_libc
+
+    libc, version = platform_libc() if system == "linux" else ("", "")
     if system == "darwin":
         mac = tuple(map(int, re.findall(r"\d+", platform.mac_ver()[0])[:2]))
         if mac < (13, 0):
@@ -904,7 +995,9 @@ def _native_candidate(recipe: InstallRecipe):
 
 def _runtime_preflight(recipe: InstallRecipe, node: Version) -> None:
     if recipe.preset == "minimax_code" and os.sys.platform == "linux":
-        libc, version = platform.libc_ver()
+        from raven.utils.install_components import platform_libc
+
+        libc, version = platform_libc()
         minimum = (2, 34) if node[0] in (25, 26) else (2, 29)
         found = tuple(map(int, re.findall(r"\d+", version)[:2]))
         if libc != "glibc" or found < minimum:
@@ -979,7 +1072,7 @@ def _install_environment(recipe: InstallRecipe, env: dict[str, str], npm: Versio
 
 
 def _mirror_adapter_target(launch: list[str], spec: str) -> dict[str, Any] | None:
-    from raven.utils.mirrors import _mirror_target
+    from raven.agent.subagent.adapter_install import mirror_target
 
     name, _, version = spec.rpartition("@")
     for argument in launch:
@@ -993,7 +1086,7 @@ def _mirror_adapter_target(launch: list[str], spec: str) -> dict[str, Any] | Non
             if modules is None:
                 return None
             prefix = modules.parent
-            return _mirror_target(prefix, {"private": True, "dependencies": {name: version}})
+            return mirror_target(prefix, {"private": True, "dependencies": {name: version}})
     return None
 
 

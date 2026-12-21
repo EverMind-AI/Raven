@@ -305,12 +305,15 @@ export function InstallStatus({ row, s, compact = false }: {
 }): JSX.Element | null {
   const view = installationView(row, s)
   if (!view?.label) return null
-  if (compact) return <Foot v={{ label: view.label, why: view.detail, raw: view.detail, remedy: null,
+  if (compact) return <Foot v={{ label: view.label, why: view.detail, raw: view.raw, remedy: null,
     act: t('gui.retry'), onAct: () => void store.installAgent(row), busy: view.busy, quiet: !view.busy && !view.failed }} />
   return (
     <div className={'extAgents-probe extAgents-install' + (view.failed ? ' extAgents-probe-bad' : '')} role={view.failed ? 'alert' : 'status'}>
       {view.busy ? <Spin /> : null}{view.label}
       {view.detail ? <div className="extAgents-about">{view.detail}</div> : null}
+      {view.failed && view.raw ? <details className="extAgents-note-raw">
+        <summary>{t('gui.agent.fix_raw')}</summary><pre>{view.raw}</pre>
+      </details> : null}
     </div>
   )
 }

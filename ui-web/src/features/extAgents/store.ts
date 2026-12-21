@@ -397,6 +397,7 @@ const INSTALL_POLL_MS = 1500
 let installationTimer: ReturnType<typeof setTimeout> | undefined
 let installationGeneration = 0
 let installationPolling = false
+let installationFailures = 0
 const checkedInstallations = new Set<string>()
 const checkingInstallations = new Set<string>()
 const installWrites = new Map<string, number>()
@@ -435,6 +436,7 @@ function resetInstallationPoll(): void {
   installationTimer = undefined
   installationGeneration++
   installationPolling = false
+  installationFailures = 0
   checkingInstallations.clear()
 }
 
@@ -468,7 +470,7 @@ function watchInstallations(): void {
   installationTimer = setTimeout(() => {
     installationTimer = undefined
     void pollInstallations()
-  }, INSTALL_POLL_MS)
+  }, Math.min(30_000, INSTALL_POLL_MS * 2 ** installationFailures))
 }
 
 async function pollInstallations(): Promise<void> {
@@ -512,8 +514,12 @@ async function pollInstallations(): Promise<void> {
         }
       }
     }
+    installationFailures = 0
   } catch {
     // A lost reply says nothing about the worker; the next read recovers its operation.
+    if (generation === installationGeneration && src === source() && session === src.installationSession?.()) {
+      installationFailures = Math.min(installationFailures + 1, 5)
+    }
   } finally {
     if (generation === installationGeneration) {
       installationPolling = false
@@ -543,6 +549,9 @@ export async function installAgent(row: ExtAgentRow): Promise<void> {
   try {
     const result = await src.install(current)
     if (generation !== installationGeneration || src !== source() || session !== src.installationSession?.()) return
+    installationFailures = 0
+    clearTimeout(installationTimer)
+    installationTimer = undefined
     installationRows([{ ...current, installation: result.installation }], new Map(installWrites), src, session)
   } catch (err) {
     if (generation !== installationGeneration || src !== source() || session !== src.installationSession?.()) return

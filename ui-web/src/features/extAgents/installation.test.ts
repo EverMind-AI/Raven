@@ -28,6 +28,14 @@ function installation(op: SubagentInstallOperation | null = null): SubagentInsta
     prepared: op?.state === 'succeeded', operation: op }
 }
 
+it('uses localized installation status and keeps server diagnostics as raw details', () => {
+  const item = row({ installation: installation(operation('failed')) })
+  const view = installationView(item, store.get())!
+  expect(view.label).not.toBe('Worker failed')
+  expect(view.detail).toBe('')
+  expect(view.raw).toBe('Worker failed')
+})
+
 function row(over: Partial<ExtAgentRow> = {}): ExtAgentRow {
   return { name: 'qwen_code', preset: 'qwen_code', kind: 'acp', configured: false, enabled: false,
     probe_status: 'missing', probe_detail: 'qwen absent', description: '', has_api_key: false,
@@ -37,8 +45,9 @@ function row(over: Partial<ExtAgentRow> = {}): ExtAgentRow {
 
 function deferred<T>() {
   let resolve!: (value: T) => void
-  const promise = new Promise<T>(done => { resolve = done })
-  return { promise, resolve }
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail })
+  return { promise, resolve, reject }
 }
 
 function fixture(initial = row()) {
@@ -69,6 +78,13 @@ afterEach(() => {
 })
 
 describe('installation source and availability', () => {
+  it('preserves the original Connect control for a configured npx Agent without a known repair', () => {
+    const installed = row({ configured: true, enabled: true, probe_status: 'ready',
+      installation: { ...installation(), method: 'npx', prepared: null } })
+    fixture(installed)
+    expect(canInstall(installed)).toBe(false)
+    expect(canInstall({ ...installed, installation: { ...installed.installation!, prepared: false } })).toBe(true)
+  })
   it('sends only the canonical preset and never connects, lists, authenticates or tests', async () => {
     const transport = new FixtureTransport({})
     const call = vi.fn().mockResolvedValue({ started: true, installation: installation(operation('queued')) })
@@ -222,6 +238,46 @@ describe('installation lifecycle', () => {
     expect(store.get().rows[0]!.installation?.operation?.state).toBe('running')
     await store.resumeInstallations()
     expect(store.get().rows[0]!.installation?.operation?.state).toBe('running')
+  })
+
+  it('backs off persistent installation read errors and resets after recovery', async () => {
+    const f = fixture(row({ installation: installation(operation('running')) }))
+    await store.resumeInstallations()
+    f.load.mockClear()
+    f.load.mockRejectedValue(new Error('Offline'))
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(f.load).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(f.load).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(f.load).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(5999)
+    expect(f.load).toHaveBeenCalledTimes(2)
+    f.load.mockResolvedValue([row({ installation: installation(operation('running')) })])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(f.load).toHaveBeenCalledTimes(3)
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(f.load).toHaveBeenCalledTimes(4)
+  })
+
+  it('does not let a stale rejected poll change the recovered session backoff', async () => {
+    const f = fixture(row({ installation: installation(operation('running')) }))
+    await store.resumeInstallations()
+    const stale = deferred<ExtAgentRow[]>()
+    f.load.mockReturnValueOnce(stale.promise)
+    vi.advanceTimersByTime(1500)
+    await Promise.resolve()
+    await store.resumeInstallations()
+    f.load.mockClear()
+    stale.reject(new Error('Old session went away'))
+    await vi.advanceTimersByTimeAsync(0)
+    f.load.mockRejectedValueOnce(new Error('Current read failed'))
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(f.load).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(2999)
+    expect(f.load).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(f.load).toHaveBeenCalledTimes(2)
   })
 
   it('discovers a running operation on reopen and ignores stale polling after recovery', async () => {

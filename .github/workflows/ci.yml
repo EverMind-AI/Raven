@@ -170,6 +170,13 @@ jobs:
           tests/integration/test_install_process_real_process.py -m integration
           -q -n 0 --tb=short --cov=raven --cov-branch --cov-append --cov-report=
 
+      - name: Check repair with real npm and an inert loopback package
+        if: matrix.shard == '1/4'
+        run: >-
+          uv run --frozen --python ${{ matrix.python }} --no-sync pytest
+          tests/integration/test_agent_install_real_npm.py -m integration
+          -q -n 0 --tb=short --cov=raven --cov-branch --cov-append --cov-report=
+
       - name: Name the data file after the shard
         run: mv .coverage .coverage.shard-${{ strategy.job-index }}
 
@@ -489,6 +496,13 @@ jobs:
         run: >-
           uv run --frozen --python 3.13 --no-sync pytest
           tests/integration/test_install_process_real_process.py -m integration
+          -q -n 0 --tb=short
+
+      - name: Check installer repair with native npm
+        if: ${{ !cancelled() }}
+        run: >-
+          uv run --frozen --python 3.13 --no-sync pytest
+          tests/integration/test_agent_install_real_npm.py -m integration
           -q -n 0 --tb=short
 
       - name: Test conditional DAG paths

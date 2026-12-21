@@ -65,7 +65,7 @@ class JobObject:
             raise _win_error()
         limits = _ExtendedLimits()
         # No breakaway: a job object's permission is all-or-nothing for the
-        # tree, and Git for Windows spends it on every native child it starts
+        # tree, and Git for Windows spends it on every native child it starts.
         # Handed-off work must be started by the host, outside this job.
         limits.BasicLimitInformation.LimitFlags = _KILL_ON_JOB_CLOSE
         if not self._api.SetInformationJobObject(

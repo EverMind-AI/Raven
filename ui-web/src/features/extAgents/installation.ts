@@ -25,11 +25,12 @@ export const installationRunning = (row: ExtAgentRow): boolean =>
 export const canInstall = (row: ExtAgentRow): boolean =>
   localInstallation(row) && has('subagents.install') && row.installation?.availability === 'auto' &&
   row.installation.prepared !== true && !installationRunning(row) &&
+  (!(row.configured || row.enabled) || row.installation.prepared === false || row.probe_status === 'missing') &&
   (row.installation.method === 'npx' || row.preset === 'pi' || row.installation.prepared === false || row.probe_status === 'missing') &&
   (row.installation.operation?.state !== 'failed' || row.installation.operation.retryable)
 
 export function installationView(row: ExtAgentRow, s: ExtAgentsState): {
-  busy: boolean; action: boolean; label: string; detail: string; failed: boolean
+  busy: boolean; action: boolean; label: string; detail: string; raw: string; failed: boolean
 } | null {
   if (!localInstallation(row)) return null
   const op = row.installation?.operation
@@ -43,7 +44,7 @@ export function installationView(row: ExtAgentRow, s: ExtAgentsState): {
     : failed ? t('gui.fail')
       : op?.state === 'succeeded' && row.installation?.prepared === true && !connectionState ? t('gui.plug.installed_title') : ''
   return {
-    busy, failed, label, detail: error || op?.detail || '',
+    busy, failed, label, detail: '', raw: error || op?.detail || '',
     action: busy || canInstall(row),
   }
 }

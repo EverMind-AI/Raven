@@ -20,6 +20,7 @@ from raven.acp_client import client as acp_client
 from raven.acp_client import leftovers, npx_fetch
 from raven.acp_client.pool import AcpConnectionPool
 from raven.acp_client.protocol import AcpConnectionError
+from raven.agent.subagent import adapter_install
 from raven.agent.subagent.backends import env as backends_env
 from raven.utils import mirrors
 
@@ -29,6 +30,62 @@ _STUB = Path(__file__).with_name("acp_stub_server.py")
 # it (npm 11.18.0, 2026-10-23): the entry is `<cache>/_npx/<key>`.
 _SPEC = "@agentclientprotocol/claude-agent-acp@0.81.1"
 _KEY = "5794dd75a801d955"
+
+
+@pytest.mark.parametrize(
+    "spec,runtime",
+    [
+        ("@agentclientprotocol/claude-agent-acp@0.117.1", "0.3.341"),
+        ("@agentclientprotocol/codex-acp@2.14.1", "0.177.3"),
+        ("@agentclientprotocol/codex-acp@2.14.1", "0.177.4"),
+        ("@agentclientprotocol/codex-acp@2.14.1", "0.177.5"),
+    ],
+)
+async def test_warm_connect_does_not_apply_installation_component_pins(tmp_path, monkeypatch, spec, runtime):
+    cache = tmp_path / "cache"
+    entry = cache / "_npx" / npx_fetch.cache_key(spec)
+    name, version = spec.rsplit("@", 1)
+    package = entry / "node_modules" / name
+    package.mkdir(parents=True)
+    (entry / "package.json").write_text("{}")
+    (package / "package.json").write_text(json.dumps({"name": name, "version": version, "bin": "entry.js"}))
+    (package / "entry.js").write_text("inert cached adapter")
+    (package / "runtime-version").write_text(runtime)
+    original = {path.relative_to(cache): path.read_bytes() for path in cache.rglob("*") if path.is_file()}
+    monkeypatch.setattr(npx_fetch, "_fetch_env", lambda env: dict(env))
+
+    async def forbidden(*args, **kwargs):
+        pytest.fail("a warm Connect must not download or rebuild an installation")
+
+    monkeypatch.setattr(npx_fetch, "_fetch", forbidden)
+    monkeypatch.setattr(mirrors, "package_launch_async", forbidden)
+    for _ in range(2):
+        await npx_fetch.ensure_fetched(
+            "cached", ["npx", "-y", spec], env={"npm_config_cache": str(cache)}, cwd=str(tmp_path)
+        )
+    assert {path.relative_to(cache): path.read_bytes() for path in cache.rglob("*") if path.is_file()} == original
+    assert not (cache / "_raven_locks").exists()
+
+
+def test_cache_resolution_is_memoized_per_environment_directory_and_configuration(tmp_path, monkeypatch):
+    calls = []
+    npx_fetch._cache_roots.clear()
+    env = {"PATH": "fixture", "HOME": str(tmp_path / "home")}
+
+    def asked(environment, cwd):
+        calls.append(cwd)
+        return tmp_path / "cache"
+
+    monkeypatch.setattr(npx_fetch, "_ask_npm_for_its_cache", asked)
+    project = tmp_path / "project"
+    project.mkdir()
+    for _ in range(3):
+        assert npx_fetch._npm_cache_root(env, str(project)) == tmp_path / "cache"
+    assert calls == [str(project)]
+    (project / ".npmrc").write_text("cache=changed-cache")
+    npx_fetch._npm_cache_root(env, str(project))
+    assert len(calls) == 2
+
 
 # npm 11.18.0's own words for an exact-version spec whose entry holds the
 # package but no package.json, as printed by a second `npx -y` of it.
@@ -233,45 +290,35 @@ async def test_a_package_npx_already_holds_is_not_fetched_again(stand_in: Simple
 
 
 @needs_posix
-async def test_a_residual_root_manifest_does_not_mean_the_adapter_is_prepared(stand_in):
+async def test_a_residual_manifest_does_not_borrow_an_installation_prepared_verdict(stand_in):
     stand_in.entry.mkdir(parents=True)
     (stand_in.entry / "package.json").write_text("{}")
-    assert not npx_fetch.cache_status(["npx", "-y", _SPEC], env=stand_in.env, cwd=stand_in.cwd)["complete"]
+    assert not adapter_install.cache_status(["npx", "-y", _SPEC], env=stand_in.env, cwd=stand_in.cwd)["complete"]
     await npx_fetch.ensure_fetched("adapter", ["npx", "-y", _SPEC], env=stand_in.env, cwd=stand_in.cwd)
-    assert len(_fetches(stand_in.log)) == 1
-    assert npx_fetch.cache_status(["npx", "-y", _SPEC], env=stand_in.env, cwd=stand_in.cwd)["complete"]
+    assert not _fetches(stand_in.log)
+    assert not adapter_install.cache_status(["npx", "-y", _SPEC], env=stand_in.env, cwd=stand_in.cwd)["complete"]
     assert json.loads((stand_in.entry / "package.json").read_text()) == {}
 
 
 @needs_posix
-async def test_a_failed_fetch_cannot_promote_a_residual_manifest_and_missing_bins_are_repaired(stand_in):
+async def test_connect_does_not_replace_an_existing_cache_to_apply_installation_repair(stand_in):
     _cached_entry(stand_in.entry)
     binary = stand_in.entry / "node_modules/@agentclientprotocol/claude-agent-acp/index.js"
     binary.unlink()
-    env = {
-        **stand_in.env,
-        "FAKE_NPX_FETCH": "fail",
-        "FAKE_NPX_STDERR": "npm error code EACCES\n",
-        "RAVEN_NO_MIRROR": "1",
-    }
-    with pytest.raises(AcpConnectionError):
-        await npx_fetch.ensure_fetched("adapter", ["npx", "-y", _SPEC], env=env, cwd=stand_in.cwd)
-    assert not npx_fetch.cache_status(["npx", "-y", _SPEC], env=stand_in.env, cwd=stand_in.cwd)["complete"]
     await npx_fetch.ensure_fetched("adapter", ["npx", "-y", _SPEC], env=stand_in.env, cwd=stand_in.cwd)
-    assert binary.is_file()
-    assert len(_fetches(stand_in.log)) == 2
+    assert not _fetches(stand_in.log)
+    assert not binary.exists()
+    assert not adapter_install.cache_status(["npx", "-y", _SPEC], env=stand_in.env, cwd=stand_in.cwd)["complete"]
 
 
 @needs_posix
-async def test_a_failed_writer_leaves_even_present_package_files_unprepared_until_repaired(stand_in):
+async def test_failed_ordinary_prefetch_reports_its_error_without_creating_installation_state(stand_in):
     env = {**stand_in.env, "FAKE_NPX_POST_FAIL": "1", "RAVEN_NO_MIRROR": "1"}
     with pytest.raises(AcpConnectionError):
         await npx_fetch.ensure_fetched("adapter", ["npx", "-y", _SPEC], env=env, cwd=stand_in.cwd)
     assert (stand_in.entry / "node_modules/@agentclientprotocol/claude-agent-acp/index.js").is_file()
-    assert not npx_fetch.cache_status(["npx", "-y", _SPEC], env=stand_in.env, cwd=stand_in.cwd)["complete"]
-    await npx_fetch.ensure_fetched("adapter", ["npx", "-y", _SPEC], env=stand_in.env, cwd=stand_in.cwd)
-    assert npx_fetch.cache_status(["npx", "-y", _SPEC], env=stand_in.env, cwd=stand_in.cwd)["complete"]
-    assert len(_fetches(stand_in.log)) == 2
+    assert not (stand_in.entry.parents[1] / "_raven_locks").exists()
+    assert len(_fetches(stand_in.log)) == 1
 
 
 @needs_posix
@@ -283,7 +330,7 @@ async def test_a_complete_entry_with_an_active_writer_cannot_skip_coordination(s
     anchor.parent.mkdir()
     with anchor.open("a+b") as lock:
         portalocker.lock(lock, portalocker.LOCK_EX)
-        status = npx_fetch.cache_status(["npx", "-y", _SPEC], env=stand_in.env, cwd=stand_in.cwd)
+        status = adapter_install.cache_status(["npx", "-y", _SPEC], env=stand_in.env, cwd=stand_in.cwd)
         assert status["running"] and not status["complete"]
         waiter = asyncio.create_task(
             npx_fetch.ensure_fetched("adapter", ["npx", "-y", _SPEC], env=stand_in.env, cwd=stand_in.cwd)
@@ -356,18 +403,6 @@ async def test_a_command_that_cannot_be_parsed_is_left_to_the_launch_that_report
     await npx_fetch.ensure_fetched("Claude Code", f"npx -y '{_SPEC}", env=stand_in.env, cwd=stand_in.cwd)
 
     assert _calls(stand_in.log) == []
-
-
-@needs_posix
-async def test_an_inaccessible_cache_cannot_fall_back_to_an_unlocked_download(
-    stand_in: SimpleNamespace, tmp_path: Path
-) -> None:
-    """The downloader must hold the cache lock even when npm might otherwise start."""
-    env = {"npm_config_cache": str(tmp_path / ("x" * 300))}
-
-    with pytest.raises(AcpConnectionError, match="cannot start"):
-        await npx_fetch.ensure_fetched("Claude Code", ["npx", "-y", _SPEC], env=env, cwd=stand_in.cwd)
-    assert not _fetches(stand_in.log)
 
 
 @needs_posix

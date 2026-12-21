@@ -21,6 +21,73 @@ import portalocker
 _TAIL_BYTES = 65536
 
 
+_POSIX_OWNER = """import json, os, pathlib, signal, subprocess, sys, threading
+status, lock = pathlib.Path(sys.argv[1]), int(sys.argv[2])
+if sys.stdin.buffer.read(1) != b'1':
+    raise SystemExit(1)
+released = threading.Event()
+tail = bytearray()
+def stop():
+    if sys.stdin.buffer.read(1) == b'1':
+        os.killpg(0, signal.SIGKILL)
+    released.set()
+try:
+    child = subprocess.Popen(sys.argv[3:], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, pass_fds=(lock,))
+    def drain():
+        while chunk := child.stdout.read(8192):
+            tail.extend(chunk)
+            del tail[:-65536]
+    reader = threading.Thread(target=drain, daemon=True)
+    reader.start()
+    threading.Thread(target=stop, daemon=True).start()
+    code = child.wait()
+    reader.join(2)
+    try:
+        sys.stdout.buffer.write(bytes(tail[-65536:]))
+        sys.stdout.buffer.flush()
+    except OSError:
+        pass
+    pending = status.with_suffix('.partial')
+    pending.write_text(json.dumps(code))
+    os.replace(pending, status)
+    released.wait()
+finally:
+    os.killpg(0, signal.SIGKILL)
+"""
+
+
+def _installer_code(proc: subprocess.Popen[bytes], status: Path) -> int | None:
+    if os.name == "nt":
+        return proc.poll()
+    try:
+        return int(json.loads(status.read_text(encoding="utf-8")))
+    except FileNotFoundError:
+        if proc.poll() is not None:
+            raise OSError("installation supervisor exited without publishing the installer result") from None
+        return None
+
+
+def _finish_installer(proc: subprocess.Popen[bytes], job: Any) -> None:
+    if os.name == "nt":
+        try:
+            if job is not None:
+                job.close()
+        finally:
+            if proc.poll() is None:
+                proc.wait(timeout=5)
+        return
+    if proc.stdin is not None and not proc.stdin.closed:
+        try:
+            proc.stdin.write(b"1")
+            proc.stdin.flush()
+        except OSError:
+            pass
+        finally:
+            proc.stdin.close()
+    proc.wait(timeout=5)
+
+
 @dataclass
 class InstallProcess:
     """A detached lock owner; its receipt is progress, not a recoverable task queue."""
@@ -167,6 +234,19 @@ def _write_detail(detail: str) -> None:
 
 
 def _worker(path: Path) -> int:
+    try:
+        return _worker_owned(path)
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
+        detail = _scrub(f"installation_initialization: {exc}")
+        try:
+            _receipt(path.parent, state="failed", returncode=1, detail=detail)
+        except OSError:
+            pass
+        _write_detail(detail)
+        return 1
+
+
+def _worker_owned(path: Path) -> int:
     spec = json.loads(path.read_text(encoding="utf-8"))
     directory = path.parent
     deadline = time.monotonic() + spec["timeout"] if spec["timeout"] is not None else None
@@ -174,11 +254,14 @@ def _worker(path: Path) -> int:
     if hasattr(signal, "SIGTERM"):
         signal.signal(signal.SIGTERM, lambda *_: stopped.set())
     tail = bytearray()
-    handle = open(spec["resource"], "a+b")
-    proc = None
+    handle = None
+    completed = False
+    status_file = directory / "installer-exit.json"
+    proc: subprocess.Popen[bytes] | None = None
     job = None
     code, detail = 1, "installation did not start"
     try:
+        handle = open(spec["resource"], "a+b")
         _receipt(directory, state="queued", returncode=None, detail="waiting for the installation resource")
         while True:
             if stopped.is_set() or (directory / "stop").exists():
@@ -238,6 +321,7 @@ def _worker(path: Path) -> int:
             pending = manifest.with_suffix(".partial")
             pending.write_text(json.dumps(validation["project"]), encoding="utf-8")
             _replace(pending, manifest)
+        status_file.unlink(missing_ok=True)
         kwargs: dict[str, Any] = {}
         if os.name == "nt":
             from raven.utils.windows_job import JobObject
@@ -248,21 +332,22 @@ def _worker(path: Path) -> int:
             argv = [sys.executable, "-I", "-c", gate, *spec["argv"]]
             kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
         else:
-            argv = spec["argv"]
-            # Closing the worker cannot release a lock its live installer inherited.
+            # A live owner terminates its own group; a reaped installer PID is never signalled.
+            argv = [sys.executable, "-I", "-c", _POSIX_OWNER, str(status_file), str(handle.fileno()), *spec["argv"]]
             kwargs.update(pass_fds=(handle.fileno(),), start_new_session=True)
         proc = subprocess.Popen(
             argv,
             cwd=spec["cwd"],
-            stdin=subprocess.PIPE if job else subprocess.DEVNULL,
+            stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             **kwargs,
         )
         if job is not None:
             job.assign(proc.pid)
-            proc.stdin.write(b"1")
-            proc.stdin.flush()
+        proc.stdin.write(b"1")
+        proc.stdin.flush()
+        if job is not None:
             proc.stdin.close()
         _receipt(directory, state="running", returncode=None, detail="installing", pid=proc.pid)
 
@@ -273,13 +358,15 @@ def _worker(path: Path) -> int:
 
         reader = threading.Thread(target=drain, daemon=True)
         reader.start()
-        while proc.poll() is None:
+        while (result := _installer_code(proc, status_file)) is None:
             if stopped.is_set() or (directory / "stop").exists():
                 raise InterruptedError("installation was stopped")
             if deadline is not None and time.monotonic() >= deadline:
                 raise TimeoutError("installation timed out")
             time.sleep(0.05)
-        code = proc.wait()
+        code = result
+        _finish_installer(proc, job)
+        completed = True
         reader.join(2)
         detail = _scrub(tail.decode("utf-8", errors="replace"))
         check = dict(spec["validation"]) if spec["validation"] is not None else None
@@ -300,26 +387,14 @@ def _worker(path: Path) -> int:
         detail = _scrub(str(exc))
         code = 124 if isinstance(exc, TimeoutError) else 1
     finally:
-        if proc is not None:
-            if job is not None:
-                if proc.stdin is not None and not proc.stdin.closed:
-                    try:
-                        proc.stdin.close()
-                    except OSError:
-                        pass
-                job.close()
-            else:
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-            if proc.poll() is None:
-                try:
-                    proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait()
-        handle.close()
+        try:
+            if proc is not None and not completed:
+                _finish_installer(proc, job)
+        except (OSError, subprocess.SubprocessError) as exc:
+            code, detail = 1, _scrub(f"installation_cleanup: {exc}")
+        finally:
+            if handle is not None:
+                handle.close()
     try:
         _receipt(directory, state="succeeded" if code == 0 else "failed", returncode=code, detail=detail)
     except OSError as exc:
@@ -370,10 +445,13 @@ def target_complete(target: dict[str, Any] | None) -> bool:
                     return False
                 bins = package.get("bin")
                 entries = [bins] if isinstance(bins, str) else list(bins.values()) if isinstance(bins, dict) else []
+                if not entries:
+                    return False
                 root = Path(path).parent.resolve()
                 if any(
                     not isinstance(entry, str)
                     or not (root / entry).is_file()
+                    or not (root / entry).stat().st_size
                     or not (root / entry).resolve().is_relative_to(root)
                     for entry in entries
                 ):
@@ -413,7 +491,7 @@ def target_complete(target: dict[str, Any] | None) -> bool:
                 and all(
                     isinstance(entry, str)
                     and (package / entry).is_file()
-                    and (not target.get("repair_tree") or (package / entry).stat().st_size > 0)
+                    and (package / entry).stat().st_size > 0
                     and (package / entry).resolve().is_relative_to(package.resolve())
                     for entry in entries
                 )

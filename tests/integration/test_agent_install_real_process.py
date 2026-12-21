@@ -14,9 +14,10 @@ from pathlib import Path
 
 import pytest
 
-from raven.agent.subagent import installer
+from raven.agent.subagent import adapter_install, installer
 from raven.agent.subagent.backends import env as agent_env
 from raven.utils.install_process import resource_busy, start_install_process
+from tests.integration import install_fixtures
 
 pytestmark = [pytest.mark.integration, pytest.mark.skipif(os.name == "nt", reason="POSIX lock inheritance proof")]
 
@@ -444,9 +445,9 @@ def test_mirror_transaction_survives_backend_or_worker_death_without_another_wri
     env["DELAY"] = "1"
     root = str(Path(__file__).resolve().parents[2])
     code = (
-        "import os,sys; from pathlib import Path; from raven.utils import mirrors; "
+        "import os,sys; from pathlib import Path; from raven.utils import mirrors; from tests.integration import install_fixtures; "
         "r=mirrors._npx_request(['@local/adapter@1.0.0']); "
-        "mirrors._npx_install(r,dict(os.environ),None,Path(sys.argv[1]))"
+        "install_fixtures.install(r,dict(os.environ),None,Path(sys.argv[1]))"
     )
     parent = subprocess.Popen(
         [sys.executable, "-c", code, str(cache)],
@@ -470,9 +471,9 @@ def test_mirror_transaction_survives_backend_or_worker_death_without_another_wri
             worker_pid = int(stat[3])
             os.kill(worker_pid, signal.SIGKILL)
             parent.wait(timeout=5)
-        assert resource_busy(prefix / ".download.lock")
+        assert resource_busy(prefix / ".lock")
         request = mirrors._npx_request(["@local/adapter@1.0.0"])
-        assert mirrors._npx_install(request, env, None, cache) == prefix
+        assert install_fixtures.install(request, env, None, cache) == prefix
         calls = [json.loads(line) for line in log.read_text().splitlines()]
         # If the worker dies, its child finishes without a receipt, so the next writer may repair sequentially.
         assert not any(call.get("overlap") for call in calls)
@@ -489,16 +490,18 @@ def test_mirror_exact_cache_reuses_and_failed_in_place_update_requires_repair(mi
 
     cache, log, env = mirror
     exact = mirrors._npx_request(["@local/adapter@1.0.0"])
-    prefix = mirrors._npx_install(exact, env, None, cache)
-    assert mirrors._npx_install(exact, env, None, cache) == prefix
+    prefix = install_fixtures.install(exact, env, None, cache)
+    assert install_fixtures.install(exact, env, None, cache) == prefix
     assert len(log.read_text().splitlines()) == 1
     tagged = mirrors._npx_request(["@local/adapter@latest"])
-    tagged_prefix = mirrors._npx_install(tagged, env, None, cache)
-    assert mirrors._npx_install(tagged, {**env, "PATH": str(tmp_path / "missing-bin")}, None, cache) == tagged_prefix
+    tagged_prefix = install_fixtures.install(tagged, env, None, cache)
+    assert (
+        install_fixtures.install(tagged, {**env, "PATH": str(tmp_path / "missing-bin")}, None, cache) == tagged_prefix
+    )
     assert not (tagged_prefix / ".download.pending").exists()
-    assert mirrors._npx_install(tagged, {**env, "MIRROR_FAIL": "1"}, None, cache) is None
-    assert not mirrors._mirror_complete(tagged_prefix, {"private": True, "dependencies": {"@local/adapter": "latest"}})
-    assert mirrors._npx_install(tagged, env, None, cache) == tagged_prefix
+    assert install_fixtures.install(tagged, {**env, "MIRROR_FAIL": "1"}, None, cache) is None
+    assert not install_fixtures.complete(tagged_prefix, {"private": True, "dependencies": {"@local/adapter": "latest"}})
+    assert install_fixtures.install(tagged, env, None, cache) == tagged_prefix
     calls = [json.loads(line) for line in log.read_text().splitlines()]
     assert [call["verb"] for call in calls] == ["install", "install", "update", "install"]
 
@@ -508,10 +511,10 @@ def test_mirror_write_then_failure_cannot_reuse_a_broken_dependency_tree(mirror,
 
     cache, _, env = mirror
     request = mirrors._npx_request(["@local/adapter@latest"])
-    prefix = mirrors._npx_install(request, env, None, cache)
+    prefix = install_fixtures.install(request, env, None, cache)
     mutated = tmp_path / "mutated"
     assert (
-        mirrors._npx_install(
+        install_fixtures.install(
             request, {**env, "MIRROR_MUTATE": "1", "MUTATION_MARKER": str(mutated), "MIRROR_FAIL": "1"}, None, cache
         )
         is None
@@ -519,12 +522,12 @@ def test_mirror_write_then_failure_cannot_reuse_a_broken_dependency_tree(mirror,
     assert mutated.exists()
     assert (prefix / ".installed").exists()
     assert (prefix / ".download.pending").exists()
-    assert not mirrors._mirror_complete(prefix, {"private": True, "dependencies": {"@local/adapter": "latest"}})
+    assert not install_fixtures.complete(prefix, {"private": True, "dependencies": {"@local/adapter": "latest"}})
     node = shutil.which("node")
     if node:
         cli = prefix / "node_modules/@local/adapter/cli.js"
         assert subprocess.run([node, str(cli)], capture_output=True).returncode != 0
-    assert mirrors._npx_install(request, env, None, cache) == prefix
+    assert install_fixtures.install(request, env, None, cache) == prefix
     assert not (prefix / ".download.pending").exists()
     if node:
         assert subprocess.run([node, str(cli)], capture_output=True).returncode == 0
@@ -536,12 +539,12 @@ def test_mirror_write_then_crash_keeps_taint_until_a_locked_repair(mirror, tmp_p
 
     cache, log, env = mirror
     request = mirrors._npx_request(["@local/adapter@latest"])
-    prefix = mirrors._npx_install(request, env, None, cache)
+    prefix = install_fixtures.install(request, env, None, cache)
     mutated = tmp_path / "mutated"
     root = str(Path(__file__).resolve().parents[2])
     code = (
-        "import os,sys; from pathlib import Path; from raven.utils import mirrors; "
-        "r=mirrors._npx_request(['@local/adapter@latest']); mirrors._npx_install(r,dict(os.environ),None,Path(sys.argv[1]))"
+        "import os,sys; from pathlib import Path; from raven.utils import mirrors; from tests.integration import install_fixtures; "
+        "r=mirrors._npx_request(['@local/adapter@latest']); install_fixtures.install(r,dict(os.environ),None,Path(sys.argv[1]))"
     )
     childenv = {
         **env,
@@ -567,9 +570,9 @@ def test_mirror_write_then_crash_keeps_taint_until_a_locked_repair(mirror, tmp_p
             owner = int(Path(f"/proc/{receipt['pid']}/stat").read_text().split()[3])
             os.kill(owner, signal.SIGKILL)
         parent.wait(timeout=5)
-        assert resource_busy(prefix / ".download.lock")
-        assert not mirrors._mirror_complete(prefix, {"private": True, "dependencies": {"@local/adapter": "latest"}})
-        assert mirrors._npx_install(request, env, None, cache) == prefix
+        assert resource_busy(prefix / ".lock")
+        assert not install_fixtures.complete(prefix, {"private": True, "dependencies": {"@local/adapter": "latest"}})
+        assert install_fixtures.install(request, env, None, cache) == prefix
         assert not (prefix / ".download.pending").exists()
         calls = [json.loads(line) for line in log.read_text().splitlines()]
         assert len(calls) == 3
@@ -613,9 +616,12 @@ def test_different_backend_directories_share_one_launch_relative_npx_cache(tmp_p
         "RAVEN_NO_MIRROR": "1",
     }
     code = (
-        "import os,sys,asyncio; from raven.agent.subagent.backends import env; "
-        "from raven.acp_client.npx_fetch import ensure_fetched; env._LOGIN_ENV=dict(os.environ); "
-        "asyncio.run(ensure_fetched('local',['npx','-y','@local/adapter@1.0.0'],env={'npm_config_cache':'cache'},cwd=sys.argv[1]))"
+        "import os,sys; from pathlib import Path; from raven.acp_client.npx_fetch import _npm_cache_root,cache_key; "
+        "from raven.agent.subagent.adapter_install import npx_target; from raven.utils.install_process import start_install_process; "
+        "spec='@local/adapter@1.0.0'; env=dict(os.environ); root=_npm_cache_root({'npm_config_cache':'cache'},sys.argv[1]); "
+        "env['npm_config_cache']=str(root); target=npx_target(root/'_npx'/cache_key(spec),spec); "
+        "job=start_install_process(['npx','--package='+spec,'--','node','-e','0'],env=env,cwd=sys.argv[1],resource=Path(target['resource']),complete_file=Path(target['entry_manifest']),validation=target); "
+        "sys.exit(job.process.wait(timeout=15))"
     )
     parents = []
     try:
@@ -677,11 +683,12 @@ finally:
 
 @pytest.fixture
 def runtime_cache(tmp_path):
-    from raven.acp_client.npx_fetch import _npx_target, cache_key
+    from raven.acp_client.npx_fetch import cache_key
+    from raven.agent.subagent.adapter_install import npx_target
 
     spec = "@agentclientprotocol/claude-agent-acp@0.117.1"
     entry = tmp_path / "cache" / "_npx" / cache_key(spec)
-    target = _npx_target(entry, spec)
+    target = npx_target(entry, spec)
     package = Path(target["manifest"]).parent
     package.mkdir(parents=True, exist_ok=True)
     (package / "package.json").write_text(
@@ -771,9 +778,11 @@ elif sys.argv[1:]==['config','get','cache']:
     settings=dict(line.split('=',1) for line in file.read_text().splitlines() if '=' in line) if file.exists() else {}
     print(settings.get('cache',str(pathlib.Path(os.environ['HOME'])/'.npm')))
 else:
-    raise SystemExit('This fake npm cannot install anything')
+    import runpy
+    sys.argv=FAKE_ARGUMENTS
+    runpy.run_path(sys.argv[0],run_name='__main__')
 """
-    (bindir / "npm").write_text(f"#!{sys.executable}\n" + npm)
+    (bindir / "npm").write_text(f"#!{sys.executable}\n" + npm.replace("FAKE_ARGUMENTS", repr(spec["argv"][1:])))
     (bindir / "npx").write_text(
         f'#!{sys.executable}\nimport runpy,sys\nsys.argv={spec["argv"][1:]!r}\nrunpy.run_path(sys.argv[0],run_name="__main__")\n'
     )
@@ -796,8 +805,9 @@ else:
         return command
 
     monkeypatch.setattr(mirrors, "package_launch_async", passthrough)
+    monkeypatch.setattr(mirrors, "npm_registry_env", lambda *args: {})
     service = installer.InstallationService(
-        accepted_targets=frozenset({installer._acceptance_key("claude_code")}), timeout=0.2
+        accepted_targets=frozenset({installer._acceptance_key("claude_code")}), timeout=2
     )
     env = SimpleNamespace(service=service, shell=shell, home=home, log=log, spec=spec, jobs=[], tmp_path=tmp_path)
     yield env
@@ -811,7 +821,7 @@ else:
 
 @pytest.mark.parametrize("source", ["npx", "mirror_thread"])
 @pytest.mark.parametrize("fails", [False, True])
-async def test_slow_shared_adapter_job_remains_running_and_deduplicated_until_its_real_terminal(
+async def test_owned_adapter_download_remains_running_and_deduplicated_until_its_real_terminal(
     slow_adapter, monkeypatch, source, fails
 ):
     from raven.utils import mirrors
@@ -821,18 +831,13 @@ async def test_slow_shared_adapter_job_remains_running_and_deduplicated_until_it
         env.shell["WRITE_THEN_FAIL"] = "1"
     if source == "mirror_thread":
 
-        def select(command, environment, cwd):
-            job = start_install_process(**{**env.spec, "env": environment, "timeout": None})
-            env.jobs.append(job)
-            code = job.process.wait(timeout=10)
-            if code:
-                raise ValueError("install_failed: local fake mirror downloader failed")
-            return command
+        def select(*args):
+            import time
 
-        async def mirror(command, environment, cwd):
-            return await asyncio.to_thread(select, command, environment, cwd)
+            time.sleep(0.1)
+            return {}
 
-        monkeypatch.setattr(mirrors, "package_launch_async", mirror)
+        monkeypatch.setattr(mirrors, "npm_registry_env", select)
     first = await env.service.start("claude_code")
     await asyncio.to_thread(wait_until, lambda: env.log.exists())
     await asyncio.sleep(0.3)
@@ -862,7 +867,6 @@ async def test_slow_shared_adapter_job_remains_running_and_deduplicated_until_it
 
 @pytest.mark.parametrize("kind", ["relative_environment", "project_config"])
 async def test_workspace_cache_disagreement_is_blocked_instead_of_claimed_prepared(slow_adapter, kind):
-    from raven.acp_client import npx_fetch
 
     env = slow_adapter
     workspace = env.tmp_path / "scratch/workspace"
@@ -873,10 +877,10 @@ async def test_workspace_cache_disagreement_is_blocked_instead_of_claimed_prepar
         env.shell.pop("npm_config_cache")
         (env.home / ".npmrc").write_text("cache=./install-cache\n")
         (workspace / ".npmrc").write_text("cache=./workspace-cache\n")
-    install = npx_fetch.cache_status(
+    install = adapter_install.cache_status(
         ["npx", "-y", "@agentclientprotocol/claude-agent-acp@0.117.1"], env=env.shell, cwd=str(env.home)
     )
-    launch = npx_fetch.cache_status(
+    launch = adapter_install.cache_status(
         ["npx", "-y", "@agentclientprotocol/claude-agent-acp@0.117.1"], env=env.shell, cwd=str(workspace)
     )
     assert install["entry"] != launch["entry"]
@@ -889,7 +893,6 @@ async def test_workspace_cache_disagreement_is_blocked_instead_of_claimed_prepar
 
 
 async def test_explicit_absolute_cache_remains_the_actual_launch_cache_across_project_configuration(slow_adapter):
-    from raven.acp_client import npx_fetch
 
     env = slow_adapter
     workspace = env.tmp_path / "scratch/workspace"
@@ -900,8 +903,8 @@ async def test_explicit_absolute_cache_remains_the_actual_launch_cache_across_pr
     await asyncio.wait_for(env.service.attempts[env.service._key("claude_code")].task, timeout=10)
     assert env.service.status("claude_code")["prepared"] is True
     command = ["npx", "-y", "@agentclientprotocol/claude-agent-acp@0.117.1"]
-    install = npx_fetch.cache_status(command, env=env.shell, cwd=str(env.home))
-    launch = npx_fetch.cache_status(command, env=env.shell, cwd=str(workspace))
+    install = adapter_install.cache_status(command, env=env.shell, cwd=str(env.home))
+    launch = adapter_install.cache_status(command, env=env.shell, cwd=str(workspace))
     assert install["entry"] == launch["entry"]
     assert install["complete"] and launch["complete"]
 

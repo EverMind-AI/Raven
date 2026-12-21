@@ -49,6 +49,7 @@ PATH it reads.
 
 from __future__ import annotations
 
+import json
 import ntpath
 import os
 import shutil
@@ -56,6 +57,7 @@ import subprocess
 import sys
 import threading
 from collections.abc import Mapping
+from pathlib import Path
 
 from loguru import logger
 
@@ -172,12 +174,72 @@ def _without_inherited_role_name(source: Mapping[str, str]) -> dict[str, str]:
 
     inherited = dict(source)
     inherited.pop(SUBAGENT_NAME_ENV_VAR, None)
-    for managed in (managed_agent_bin(), managed_native_bin()):
+    for managed in _installed_bins():
         if managed.is_dir():
             path = inherited.get("PATH", "")
             if str(managed) not in path.split(os.pathsep):
                 inherited["PATH"] = path + os.pathsep + str(managed) if path else str(managed)
     return inherited
+
+
+def _receipt(path: Path) -> dict:
+    try:
+        if path.is_symlink() or path.stat().st_size > 65536:
+            return {}
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _installed_bins():
+    prefix = managed_agent_prefix()
+    home = prefix.parent.parent.resolve()
+    try:
+        if (
+            prefix.resolve().is_relative_to(home)
+            and not prefix.is_symlink()
+            and not (prefix / ".receipts").is_symlink()
+        ):
+            for receipt in (prefix / ".receipts").glob("*.json"):
+                data = _receipt(receipt)
+                if not isinstance(data.get("executable"), str):
+                    continue
+                entry = Path(data["executable"])
+                if (
+                    data.get("name")
+                    and data.get("version")
+                    and entry.is_file()
+                    and entry.resolve().is_relative_to(prefix.resolve())
+                ):
+                    yield managed_agent_bin()
+                    break
+        native = managed_native_bin().parent
+        if not native.resolve().is_relative_to(home) or managed_native_bin().is_symlink():
+            return
+        for receipt in native.glob("*/install.json"):
+            if not receipt.parent.resolve().is_relative_to(native.resolve()):
+                continue
+            data = _receipt(receipt)
+            asset = data.get("native")
+            if not isinstance(asset, dict):
+                continue
+            relative = asset.get("entry")
+            if not isinstance(relative, str):
+                continue
+            entry = receipt.parent / "current" / relative
+            if (
+                entry.is_file()
+                and entry.resolve().is_relative_to(receipt.parent.resolve())
+                and any(
+                    alias.is_symlink() and alias.resolve() == entry.resolve()
+                    for alias in managed_native_bin().iterdir()
+                )
+            ):
+                yield managed_native_bin()
+                break
+    except (OSError, ValueError, TypeError, RuntimeError, AttributeError):
+        return
 
 
 def managed_agent_prefix():

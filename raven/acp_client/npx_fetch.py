@@ -43,7 +43,6 @@ from raven.acp_client import leftovers
 from raven.acp_client.protocol import AcpConnectionError
 from raven.utils import mirrors
 from raven.utils.commands import command_argv
-from raven.utils.install_process import resource_busy, start_install_process, target_complete
 
 _NPX_NAMES = frozenset({"npx", "npx.cmd", "npx.exe"})
 _YES = frozenset({"-y", "--yes"})
@@ -108,6 +107,7 @@ _POLL_S = 0.1
 _NPM_CONFIG_TIMEOUT_S = 15.0
 _STDERR_TAIL = 400
 
+_cache_roots: dict[tuple, Path | None] = {}
 _fetches: dict[str, asyncio.Task[None]] = {}
 
 
@@ -200,7 +200,11 @@ async def ensure_fetched(
     fetch_env = await asyncio.to_thread(_fetch_env, env)
     root = await asyncio.to_thread(_npm_cache_root, fetch_env, cwd)
     entry = root / "_npx" / cache_key(spec) if root is not None else None
-    if entry is not None and _complete(entry, spec) and not resource_busy(_resource(root, spec)):
+    if root is not None:
+        anchor = root / "_raven_locks" / f"{cache_key(spec)}.lock"
+        while await asyncio.to_thread(_installation_busy, anchor):
+            await asyncio.sleep(_POLL_S)
+    if entry is not None and _complete(entry):
         return
     decided = await mirrors.package_launch_async(argv, fetch_env, cwd)
     if fetchable_package(decided) is None:
@@ -216,49 +220,24 @@ async def ensure_fetched(
     await asyncio.shield(job)
 
 
-def _npx_target(entry: Path, spec: str) -> dict:
-    from raven.utils.install_components import adapter_components
-
-    name, separator, version = spec.rpartition("@")
-    if not separator or not name:
-        name, version = spec, ""
-    exact = version if re.fullmatch(r"\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?", version) else None
-    target = {
-        "manifest": str(entry / "node_modules" / name / "package.json"),
-        "name": name,
-        "version": exact,
-        "require_bins": True,
-        "entry_manifest": str(entry / "package.json"),
-        "pending_file": str(entry.parents[1] / "_raven_locks" / f"{cache_key(spec)}.pending"),
-        "resource": str(_resource(entry.parents[1], spec)),
-    }
-    components = adapter_components(spec)
-    if components or spec == "pi-acp@0.0.36":
-        target.update(components=components, boundary=str(entry), repair_tree=str(entry / "node_modules"))
-    return target
+def _installation_busy(anchor: Path) -> bool:
+    try:
+        if not anchor.is_file():
+            return False
+        with mirrors._exclusive(anchor, 0):
+            return False
+    except TimeoutError:
+        return True
+    except OSError:
+        return False
 
 
-def _resource(root: Path, spec: str) -> Path:
-    return root / "_raven_locks" / f"{cache_key(spec)}.lock"
-
-
-def _complete(entry: Path, spec: str) -> bool:
-    return target_complete(_npx_target(entry, spec))
-
-
-def cache_status(command: str | Sequence[str], *, env: Mapping[str, str] | None, cwd: str | None) -> dict:
-    """Read the actual launch cache and shared downloader lock without fetching a package."""
-    argv = command_argv(command) if isinstance(command, str) else list(command)
-    spec = fetchable_package(argv)
-    root = _npm_cache_root(_fetch_env(env), cwd) if spec else None
-    entry = root / "_npx" / cache_key(spec) if root is not None and spec else None
-    busy = resource_busy(_resource(root, spec)) if entry else False
-    return {
-        "entry": entry,
-        "target": _npx_target(entry, spec) if entry is not None and spec else None,
-        "complete": _complete(entry, spec) and not busy if entry else False,
-        "running": busy,
-    }
+def _complete(entry: Path) -> bool:
+    """Whether ``entry`` holds its ``package.json``. One that cannot be looked into is fetched, and npm says why."""
+    try:
+        return (entry / "package.json").is_file()
+    except OSError:
+        return False
 
 
 def _forget(key: str, job: asyncio.Task[None]) -> None:
@@ -284,8 +263,40 @@ def _npm_cache_root(env: Mapping[str, str], cwd: str | None = None) -> Path | No
     settings = {key.lower(): value for key, value in env.items() if key.lower().startswith("npm_config_")}
     if settings.get("npm_config_cache"):
         return _absolute_cache(settings["npm_config_cache"], env, cwd)
-    root = _ask_npm_for_its_cache(env, cwd) or _default_cache_root(env)
-    return _absolute_cache(str(root), env, cwd) if root is not None else None
+    directory = Path(cwd or os.getcwd()).resolve()
+    home = Path(env.get("USERPROFILE") or env.get("HOME") or "~")
+    configs = [directory / ".npmrc", Path(settings.get("npm_config_userconfig") or str(home / ".npmrc"))]
+    configs.extend(parent / ".npmrc" for parent in directory.parents)
+    if settings.get("npm_config_globalconfig"):
+        configs.append(Path(settings["npm_config_globalconfig"]))
+    npm = shutil.which("npm", path=env.get("PATH"))
+    if npm:
+        configs.append(Path(npm).resolve())
+    configs.extend(
+        [Path("/etc/npmrc"), home / ".config/npm/npmrc"]
+        if os.name != "nt"
+        else [Path(env.get("APPDATA", str(home))) / "npm/etc/npmrc"]
+    )
+    stamps = []
+    for path in configs:
+        try:
+            stat = path.stat()
+            stamps.append((str(path), stat.st_mtime_ns, stat.st_size))
+        except OSError:
+            stamps.append((str(path), None, None))
+    relevant = tuple(
+        sorted(
+            (key, value)
+            for key, value in env.items()
+            if key.upper() in {"PATH", "HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "XDG_CONFIG_HOME"}
+            or key.lower().startswith("npm_config_")
+        )
+    )
+    memo = (relevant, str(directory), tuple(stamps))
+    if memo not in _cache_roots:
+        root = _ask_npm_for_its_cache(env, str(directory)) or _default_cache_root(env)
+        _cache_roots[memo] = _absolute_cache(str(root), env, str(directory)) if root is not None else None
+    return _cache_roots[memo]
 
 
 def _absolute_cache(value: str, env: Mapping[str, str], cwd: str | None) -> Path:
@@ -408,31 +419,24 @@ def _mirror_retry(
 
 
 def _spawn(argv: list[str], env: dict[str, str], cwd: str | None, log: IO[bytes]) -> subprocess.Popen[bytes]:
-    if shutil.which(argv[0], path=env.get("PATH")) is None:
-        raise FileNotFoundError(f"program does not exist: {argv[0]}")
-    spec = next(word.removeprefix("--package=") for word in argv if word.startswith("--package="))
-    root = _npm_cache_root(env, cwd)
-    if root is None:
-        raise OSError("cannot determine the npm cache for a locked download")
-    locked_env = {key: value for key, value in env.items() if key.lower() != "npm_config_cache"}
-    locked_env["npm_config_cache"] = str(root)
-    job = start_install_process(
+    windows = sys.platform == "win32"
+    return subprocess.Popen(
         argv,
-        env=locked_env,
+        stdin=subprocess.DEVNULL,
+        stdout=log,
+        stderr=log,
+        env=env,
         cwd=cwd,
-        resource=_resource(root, spec),
-        complete_file=root / "_npx" / cache_key(spec) / "package.json",
-        validation=_npx_target(root / "_npx" / cache_key(spec), spec),
-        timeout=None,
-        output=log,
+        start_new_session=not windows,
+        creationflags=subprocess.CREATE_NEW_PROCESS_GROUP | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        if windows
+        else 0,
     )
-    return job.process
 
 
 __all__ = [
     "IncompleteEntry",
     "cache_key",
-    "cache_status",
     "ensure_fetched",
     "fetch_failure_code",
     "fetchable_package",
