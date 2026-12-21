@@ -920,7 +920,12 @@ async def native_service(tmp_path, monkeypatch, request):
     from raven.agent.subagent.native_assets import NATIVE_ASSETS
 
     preset = getattr(request, "param", "antigravity")
-    original = next(row for row in NATIVE_ASSETS if row.preset == preset)
+    target = {
+        "antigravity": ("linux", "x64", "glibc"),
+        "kiro": ("linux", "x64", "glibc"),
+        "hermes": ("darwin", "arm64", ""),
+    }[preset]
+    original = next(row for row in NATIVE_ASSETS if row.preset == preset and (row.system, row.arch, row.libc) == target)
     entry = {"antigravity": "antigravity", "kiro": "kirocli/bin/kiro-cli", "hermes": "bin/hermes"}[preset]
     prefix = "Hermes Agent.app/Contents/Resources/agent-payload/" if preset == "hermes" else ""
     rows = [

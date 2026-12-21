@@ -5,7 +5,7 @@ prerequisites and production enablement. It covers all sixteen local presets.
 Mira, MiroThinker, custom/remote Agents and Model/provider reuse are excluded.
 No cell is approved merely by changing `accepted_targets`.
 
-## Current evidence
+## Initial retained evidence
 
 The 2026-12-21 developer runs used Linux x64, glibc 2.39, Python 3.12,
 and private Node 26.13.1/npm 11.20.0. All installs used the real service/worker
@@ -33,7 +33,7 @@ model response. A deliberately offline launch immediately after npm-only
 preparation lacked npm's full-metadata cache; offline use of that new cache is not
 claimed. Existing compatible warm Connect caches retain separate regression tests.
 
-## Execution matrix
+## Initial retained execution matrix
 
 - `P`: the developer preparation/detection checks above passed; independent
   release acceptance and production enablement are still pending.
@@ -70,13 +70,66 @@ matched independently. No login/session/model request was sent. This supplies no
 Node 26 Windows result and no other Agent's Windows pass. Inert npm and process-tree
 tests cannot turn an SDK or Agent cell into `P`.
 
+## Source-bound four-host cohort
+
+The [second physical cohort](https://github.com/EverMind-AI/Raven/actions/runs/50847088809)
+completed all 64 cells. Independent evidence review verified the retained artifact
+inventories, all 136 raw JSON hashes and eighteen source hashes against that run's
+frozen source. Preparation, static re-detection, overlapping-request deduplication
+and warm reuse passed in 59 cells; five native-route cells were blocked. The eight
+separate Claude/Codex original launch/initialize checks passed. The cohort as a
+whole did not pass, and production targets remain empty.
+
+Here `P` means those preparation checks passed in this specific cohort, and `R`
+means the cohort's frozen source had no reviewed usable native route. Neither
+means authentication, a model response or production acceptance.
+
+| Agent | Linux x64 glibc | Linux ARM64 glibc | macOS ARM64 | Windows x64 |
+| --- | --- | --- | --- | --- |
+| Claude Code | P | P | P | P |
+| Codex | P | P | P | P |
+| OpenCode | P | P | P | P |
+| Hermes | R | R | P | R |
+| OpenClaw | P | P | P | P |
+| MiniMax Code | P | P | P | P |
+| DSH | P | P | P | P |
+| Antigravity | P | P | P | R |
+| GitHub Copilot | P | P | P | P |
+| Qwen Code | P | P | P | P |
+| CodeBuddy | P | P | P | P |
+| Qoder | P | P | P | P |
+| Grok | P | P | P | P |
+| Kimi Code | P | P | P | P |
+| Kiro | P | P | P | R |
+| Pi | P | P | P | P |
+
+The profile used Python 3.12.13, Node 26.13.1/npm 11.20.0, and one disabled
+canonical configuration with explicit private PATH across real environment
+refresh, detection and launch. Linux used glibc 2.39. Windows ran as administrator;
+these are not nonadministrator results or proof for arbitrary default PATHs.
+The older matrix above retains its original, narrower source and runtime scope.
+
+Windows Grok preparation and actual same-version repair passed with its private
+vendor configuration preserved. Its additional original-launch gate did not pass:
+initialize returned protocol1 and `_meta.agentVersion=1.0.112`, but the harness
+expected `agentInfo.version` and stopped before native-image/hash and final-state
+capture. The later corrected version reader requires new source-bound evidence;
+it cannot retroactively pass this cohort.
+
+A later Windows x64 Antigravity candidate now publishes the fixed raw 1.6.1
+executable without invoking vendor setup, changing shared PATH or registering a
+service. Code review and controlled fixtures do not replace its pending real
+preparation, owned-image/digest and original initialize checks. This candidate
+does not change the historical Antigravity `R` above or open a production tuple.
+Hermes Linux/Windows and Kiro Windows still lack accepted private routes.
+
 ## Platform decisions requiring review
 
 - [Qoder's official requirements](https://docs.qoder.com/cli/installation)
   exclude Windows ARM64. Its npm wrapper's existence does not remove that limit.
 - [Grok's official requirements](https://docs.grok.com/build/overview)
-  exclude musl. The current Raven Windows recipe also lacks proven managed-home
-  alignment; this is a separate route issue, not proof Windows is unsupported.
+  exclude musl. Windows preparation and repair now have separate evidence above;
+  its complete original-launch proof is still pending, not officially unsupported.
 - The frozen [lancedb 0.34.0 distribution metadata](https://pypi.org/pypi/lancedb/0.34.0/json)
   contains macOS ARM64, Linux glibc x64/ARM64 and Windows x64 wheels, with no sdist.
   No native Intel macOS, Windows ARM64 or musl wheel exists in that release.
@@ -87,11 +140,11 @@ tests cannot turn an SDK or Agent cell into `P`.
   Linux AppImage and Windows MSIX/source alternatives need a separately reviewed
   extraction/runtime path; they are not complete by linking to manual instructions.
 - [Antigravity](https://antigravity.google/docs/getting-started/?tab=cli)
-  and [Kiro](https://kiro.dev/docs/cli/installation/)
-  Windows product availability does not prove that the pinned Raven route can
-  publish a contained executable without installer actions or shared changes.
-  Those routes remain incomplete. The fixed Kiro 3.11.1 index has no Windows
-  ARM64 artifact; this does not establish a permanent product-wide exclusion.
+  Windows has a fixed raw candidate awaiting physical acceptance.
+  [Kiro](https://kiro.dev/docs/cli/installation/) Windows publishes MSI assets;
+  no private, non-registering Raven extraction/runtime route has been accepted.
+  The fixed Kiro 3.11.1 index has no Windows ARM64 artifact; this does not establish
+  a permanent product-wide exclusion.
 
 Reviewer confirmation is required for vendor-unsupported exceptions and the
 applicable Raven host boundary. Missing routes, missing host environments,
