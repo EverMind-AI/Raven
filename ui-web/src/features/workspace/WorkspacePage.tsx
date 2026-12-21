@@ -129,6 +129,7 @@ function ChgRow({ c }: { c: WsChange }): JSX.Element {
     c.auto = false
     store.redraw()
   }
+  const kindTip = t('gui.ws.chip.' + c.kind + '_t')
   return (
     <div className={'chg' + (c.flash ? ' flash' : '')}>
       <div
@@ -136,6 +137,7 @@ function ChgRow({ c }: { c: WsChange }): JSX.Element {
         role="button"
         tabIndex={0}
         aria-expanded={c.open}
+        aria-description={`${kindTip} ${c.key}`}
         onClick={toggle}
         onKeyDown={(e) => {
           if (e.key !== 'Enter' && e.key !== ' ') return
@@ -144,8 +146,8 @@ function ChgRow({ c }: { c: WsChange }): JSX.Element {
         }}
         ref={ctxRef(() => chgItems(c))}
       >
-        <i className={'chgc ' + c.kind} data-tip={t('gui.ws.chip.' + c.kind + '_t')} aria-description={t('gui.ws.chip.' + c.kind + '_t')}>{t('gui.ws.chip.' + c.kind)}</i>
-        <span className="chgp" data-tip={c.key} aria-description={c.key}>
+        <i className={'chgc ' + c.kind} data-tip={kindTip}>{t('gui.ws.chip.' + c.kind)}</i>
+        <span className="chgp" data-tip={c.key}>
           {c.dir ? <span className="dir">{c.dir}</span> : null}
           {c.name}
         </span>

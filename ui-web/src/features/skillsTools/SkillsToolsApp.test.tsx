@@ -401,6 +401,24 @@ describe('SkillsToolsApp', () => {
     expect(chip.getAttribute('aria-description')).toBe('/work/raven')
   })
 
+  it('leaves Escape aimed at a clipped tooltip to the tooltip, not the picker', async () => {
+    setup()
+    await mountPage('skills')
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.skills.project_choose')) })
+    const tip = document.createElement('div')
+    tip.className = 'tipp'
+    tip.tabIndex = 0
+    document.body.appendChild(tip)
+    tip.focus()
+    const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    await act(async () => { tip.dispatchEvent(esc) })
+    expect(esc.defaultPrevented).toBe(false)
+    expect(document.querySelector('.skillsTools-proj-pop')).not.toBeNull()
+    tip.remove()
+    await act(async () => { fireEvent.keyDown(document, { key: 'Escape' }) })
+    expect(document.querySelector('.skillsTools-proj-pop')).toBeNull()
+  })
+
   it('closes the project picker when a shortcut opens search or settings', async () => {
     setup()
     await mountPage('skills')

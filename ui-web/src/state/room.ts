@@ -47,8 +47,8 @@ function child(el: HTMLElement, selector: string): HTMLElement | null {
   return null
 }
 
-/* The page regions the room is read from, looked up once per call. */
-interface Screen {
+/* The page regions the room is read from, looked up once per measurement pass. */
+export interface Screen {
   readonly chat: HTMLElement | null
   readonly page: HTMLElement | null
   readonly veil: HTMLElement | null
@@ -58,7 +58,8 @@ interface Screen {
   readonly panes: readonly HTMLElement[]
 }
 
-function screen(): Screen {
+/** Reads the page regions once; callers measuring several anchors reuse it. */
+export function screen(): Screen {
   const roots = [...document.querySelectorAll<HTMLElement>(
     '.chat, .ws, .page[data-open="true"], .veil[data-open="true"], .page-bar, .workspace-preview-head, .desk-pane',
   )]
@@ -134,14 +135,13 @@ function column(anchor: Anchor | null | undefined, dom: Screen): 'chat' | 'page'
  * stay on screen. No inset, so a visibility check can use it as it stands.
  * Only an Element anchor is exempt from the bar it stands in; a Box anchor
  * always keeps the bar insets. */
-export function visibleBounds(anchor?: Anchor | null): Box {
+export function visibleBounds(anchor?: Anchor | null, dom: Screen = screen()): Box {
   /* clientWidth excludes the scrollbar, which is what an overlay has to stay
      inside; happy-dom reports 0 for it, and falls back to the window there. */
   const vw = document.documentElement.clientWidth || window.innerWidth
   const vh = document.documentElement.clientHeight || window.innerHeight
   let top = 0
   let bottom = vh
-  const dom = screen()
   const col = column(anchor, dom)
   if (col === 'chat') {
     const chat = dom.chat
@@ -181,15 +181,19 @@ export function visibleBounds(anchor?: Anchor | null): Box {
   return { top, bottom, left: 0, right: vw }
 }
 
-/** The box an overlay is allowed to sit in: visibleBounds() less the edge. */
-export function overlayRoom(anchor?: Anchor | null): Box {
-  const b = visibleBounds(anchor)
+/** The box an overlay is allowed to sit in: the visible bounds less the edge. */
+export function roomOf(b: Box): Box {
   return {
     top: b.top + OVERLAY_EDGE,
     bottom: Math.max(b.top + OVERLAY_EDGE, b.bottom - OVERLAY_EDGE),
     left: OVERLAY_EDGE,
     right: Math.max(OVERLAY_EDGE, b.right - OVERLAY_EDGE),
   }
+}
+
+/** The box an overlay is allowed to sit in: visibleBounds() less the edge. */
+export function overlayRoom(anchor?: Anchor | null): Box {
+  return roomOf(visibleBounds(anchor))
 }
 
 /** Which edge of its containing block a composer popover lines up with. */

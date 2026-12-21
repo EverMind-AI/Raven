@@ -103,7 +103,7 @@ function Card({ base }: { base: KbBase }): JSX.Element {
     >
       <div className="knowledge-head">
         <BookGlyph />
-        <h3 data-tip={base.name} aria-description={base.name}>{base.name}</h3>
+        <h3 data-tip={base.name}>{base.name}</h3>
         <button
           className={`knowledge-star${base.starred ? ' knowledge-on' : ''}`}
           aria-pressed={base.starred}
@@ -685,7 +685,7 @@ function DocCard({ doc }: { doc: KbDoc }): JSX.Element {
     <article className="knowledge-doccard" onClick={() => store.openDoc(doc)}>
       <div className="knowledge-head">
         <FileGlyph doc={doc} />
-        <h3 data-tip={doc.source} aria-description={doc.source}>{doc.source}</h3>
+        <h3 data-tip={doc.source}>{doc.source}</h3>
         <DocDots doc={doc} />
       </div>
       <footer className="knowledge-foot">

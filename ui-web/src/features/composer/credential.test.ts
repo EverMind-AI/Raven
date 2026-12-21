@@ -194,6 +194,29 @@ describe('the credential card', () => {
     expect(h.skipped).toBe(1)
   })
 
+  it.each(['workspace-md-pop', 'workspace-md-menu', 'trajectory-wf-tip'])(
+    'leaves Escape aimed at %s to that layer, not the card',
+    async (className) => {
+      const h = handlers()
+      openCredential(REQ, h)
+      const layer = document.createElement('div')
+      layer.className = className
+      layer.tabIndex = 0
+      document.body.appendChild(layer)
+      layer.focus()
+      const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+      layer.dispatchEvent(esc)
+      await tick()
+      expect(esc.defaultPrevented).toBe(false)
+      expect(h.skipped).toBe(0)
+      expect(sheets().length).toBe(1)
+      layer.remove()
+      key('Escape')
+      await tick()
+      expect(h.skipped).toBe(1)
+    },
+  )
+
   it('draws one card per request, and credential.closed takes exactly that one down', () => {
     openCredential(REQ, handlers())
     openCredential(REQ, handlers())

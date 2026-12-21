@@ -8019,6 +8019,8 @@ body:has(.chat[data-readonly]) .desk-palette[data-anchored="true"]::before { rig
 .pane-head-line { min-width: 0; display: flex; align-items: baseline; gap: 6px; white-space: nowrap; }
 .pane-head-title { flex: 0 1 auto; min-width: 3em; overflow: hidden; text-overflow: ellipsis;
   font-size: 13px; line-height: 18px; font-weight: 500; color: var(--text); }
+/* Read by a screen reader and drawn nowhere: the full name behind a shortened title. */
+.pane-head-sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .pane-head .pane-head-crumb { width: auto; height: auto; flex: 0 3 auto; min-width: 2em; max-width: 45%; display: block;
   padding: 0; border-radius: 0; font-size: 13px; line-height: 18px; color: var(--muted);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

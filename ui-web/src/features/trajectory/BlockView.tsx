@@ -14,7 +14,7 @@
  * pages let go to stay in the window -- it says so before and after.
  */
 
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 
 import { t } from '../../i18n/t'
 import { copy } from '../../lib/clipboard'
@@ -173,6 +173,7 @@ function RelationValue({ item, rows }: { item: KvItem; rows: KvItem[] }): JSX.El
 }
 
 export function KeyValuesView({ items, blockId }: { items: unknown[]; blockId: string }): JSX.Element {
+  const keyId = 'trajectory-kv-' + useId().replace(/[^\w-]/g, '')
   const rows = items.filter(isObj) as unknown as KvItem[]
   if (!rows.length) return <p className="trajectory-v-none">{t('gui.trajectory.details.empty_list')}</p>
   return (
@@ -183,13 +184,15 @@ export function KeyValuesView({ items, blockId }: { items: unknown[]; blockId: s
         }
         const label = blockId === 'timing' ? timingLabelKey(item.key) : null
         const source = typeof item.source === 'string' ? SOURCE_KEYS[item.source] : undefined
+        const describedBy = `${keyId}-${i}`
         return (
           <div key={`${item.key}-${i}`} className="trajectory-kv-row">
-            <dt className="trajectory-kv-k" data-tip={item.key} aria-description={item.key}>{label ? t(label) : item.key}</dt>
+            <dt className="trajectory-kv-k" data-tip={item.key} aria-describedby={describedBy}>{label ? t(label) : item.key}</dt>
             <dd className="trajectory-kv-v">
               {blockId === 'relations' ? <RelationValue item={item} rows={rows} /> : <KvValue item={item} blockId={blockId} />}
               {source ? <span className="trajectory-kv-src">{t(source)}</span> : null}
             </dd>
+            <span id={describedBy} className="trajectory-sr">{item.key}</span>
           </div>
         )
       })}

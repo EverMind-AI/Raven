@@ -184,7 +184,12 @@ describe('the renderers', () => {
     const keys = [...document.querySelectorAll('.trajectory-kv-k')].map((k) => k.textContent)
     /* A key with a catalogue label reads as the label; one without reads as itself. */
     expect(keys).toEqual(['gui.trajectory.timing.duration', 'timing_basis', 'tool.duration_ms'])
-    expect([...document.querySelectorAll('.trajectory-kv-k')].map((k) => k.getAttribute('aria-description')))
+    const described = [...document.querySelectorAll('.trajectory-kv-k')].map((k) => {
+      expect(k.hasAttribute('aria-description')).toBe(false)
+      return document.getElementById(k.getAttribute('aria-describedby') ?? '')?.textContent
+    })
+    expect(described).toEqual(['duration_ms', 'timing_basis', 'tool.duration_ms'])
+    expect([...document.querySelectorAll('.trajectory-kv .trajectory-sr')].map((s) => s.textContent))
       .toEqual(['duration_ms', 'timing_basis', 'tool.duration_ms'])
     expect(document.body.textContent).toContain('65000 ms (1m 5s)')
     expect(document.body.textContent).toContain('gui.trajectory.basis.span_full')

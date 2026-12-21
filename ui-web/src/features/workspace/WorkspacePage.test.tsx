@@ -868,7 +868,9 @@ describe('workspace island', () => {
 
     const nm = document.querySelector('.chgp') as HTMLElement
     expect(nm.dataset.tip).toBe('/repo/src/app.py')
-    expect(nm.getAttribute('aria-description')).toBe('/repo/src/app.py')
+    expect(nm.hasAttribute('aria-description')).toBe(false)
+    const hd = document.querySelector('.chghd') as HTMLElement
+    expect(hd.getAttribute('aria-description')).toBe('gui.ws.chip.edit_t /repo/src/app.py')
   })
 
   it('renders a markdown file through the bundle renderer, not a shell verb', async () => {

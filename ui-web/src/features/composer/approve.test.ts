@@ -197,6 +197,27 @@ describe('the approval sheet', () => {
     expect(said).toEqual(['deny'])
   })
 
+  it.each(['workspace-md-pop', 'workspace-md-menu', 'trajectory-wf-tip'])(
+    'leaves Escape aimed at %s to that layer, not the sheet',
+    (className) => {
+      const said: string[] = []
+      open('a', () => said.push('allow'), () => said.push('deny'))
+      const layer = document.createElement('div')
+      layer.className = className
+      layer.tabIndex = 0
+      document.body.appendChild(layer)
+      layer.focus()
+      const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+      layer.dispatchEvent(esc)
+      expect(esc.defaultPrevented).toBe(false)
+      expect(said).toEqual([])
+      expect(sheets().length).toBe(1)
+      layer.remove()
+      key('Escape')
+      expect(said).toEqual(['deny'])
+    },
+  )
+
   it('reads Escape and Cmd+Enter as answers, and a digit as nothing', () => {
     const said: string[] = []
     open('a', () => said.push('allow'), () => said.push('deny'))
@@ -804,6 +825,26 @@ describe('the permission approval sheet', () => {
     key('Escape')
     expect(said.map(([choice]) => choice)).toEqual(['deny'])
   })
+
+  it.each(['workspace-md-pop', 'workspace-md-menu', 'trajectory-wf-tip'])(
+    'leaves Escape aimed at %s to that layer, not the gate',
+    (className) => {
+      openApproval(base, handlers())
+      const layer = document.createElement('div')
+      layer.className = className
+      layer.tabIndex = 0
+      document.body.appendChild(layer)
+      layer.focus()
+      const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+      layer.dispatchEvent(esc)
+      expect(esc.defaultPrevented).toBe(false)
+      expect(said).toEqual([])
+      expect(sheets()).toHaveLength(1)
+      layer.remove()
+      key('Escape')
+      expect(said.map(([choice]) => choice)).toEqual(['deny'])
+    },
+  )
 
   /* With no rule to save, the broader grant is the conversation's, and the
      chord follows it rather than doing nothing. */
