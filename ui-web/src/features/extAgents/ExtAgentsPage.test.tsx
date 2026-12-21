@@ -4671,13 +4671,13 @@ describe('one-click installation', () => {
     expect(f.acts).toEqual([])
   })
 
-  it.each(['qwen_code', 'codex'])('returns an external %s owner refusal to the original Connect and sign-in flow', async preset => {
+  it.each(['qwen_code', 'codex'].flatMap(preset => ['existing_installation', 'path_unreachable'].map(code => [preset, code])))('returns a %s %s refusal to the original Connect and sign-in flow', async (preset, error_code) => {
     const r = row({ name: preset, preset, configured: false, enabled: false,
       probe_status: 'missing', model_source: 'agent', installation: metadata() })
     const refused = metadata('failed')
     refused.prepared = null
     refused.method = preset === 'codex' ? 'npx' : 'npm'
-    refused.operation!.error_code = 'existing_installation'
+    refused.operation!.error_code = error_code
     refused.operation!.retryable = false
     const start = vi.fn(async () => {
       r.probe_status = 'attention'
@@ -4706,6 +4706,44 @@ describe('one-click installation', () => {
     await click(sheet()!.querySelector('.extAgents-act button'))
     expect(connectAttempt).toHaveBeenCalledTimes(2)
     expect(start).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['qwen_code', 'codex', 'pi'])('retains the original %s controls across a temporarily busy installation resource', async preset => {
+    const r = row({ name: preset, preset, configured: false, enabled: false,
+      probe_status: 'attention', model_source: 'agent', installation: metadata('succeeded') })
+    r.installation!.method = preset === 'codex' ? 'npx' : 'npm'
+    const start = vi.fn()
+    const f = install([r], { install: start })
+    await mount()
+    expect(controlOf(r.name)).toBe('gui.agent.connect')
+    r.installation = { ...r.installation!, prepared: null }
+    await act(async () => { await store.load(false, true) })
+    expect(controlOf(r.name)).toBe('gui.agent.connect')
+    await openSheet(r.name)
+    expect(sheetActs()).toEqual(['gui.agent.connect'])
+    expect(sheet()!.querySelector('.extAgents-pm')?.textContent).toBe('gui.agent.model_managed')
+    await click(sheet()!.querySelector('.extAgents-act button'))
+    expect(f.acts.map(([op]) => op)).toEqual(['connect'])
+    expect(start).not.toHaveBeenCalled()
+  })
+
+  it.each(['qwen_code', 'codex'])('does not replace configured %s controls while installation verification is unknown', async preset => {
+    const r = row({ name: preset, preset, configured: true, enabled: true,
+      probe_status: 'ready', model_source: 'agent', installation: metadata('succeeded') })
+    r.installation!.method = preset === 'codex' ? 'npx' : 'npm'
+    const start = vi.fn()
+    install([r], { install: start })
+    await mount()
+    const originalControl = controlOf(r.name)
+    const originalFooter = footOf(r.name)
+    r.installation = { ...r.installation!, prepared: null }
+    await act(async () => { await store.load(false, true) })
+    expect(controlOf(r.name)).toBe(originalControl)
+    expect(footOf(r.name)).toEqual(originalFooter)
+    await openSheet(r.name)
+    expect(sheetActs()).not.toContain('gui.plug.install')
+    expect(sheet()!.querySelector('.extAgents-pm')?.textContent).toBe('gui.agent.model_managed')
+    expect(start).not.toHaveBeenCalled()
   })
 
   it('repairs an enabled row while preserving the live form across polling and terminal detection', async () => {

@@ -463,9 +463,12 @@ class InstallationService:
             name, _, version = spec.rpartition("@")
             mirror = mirrors._default_cache_root() / hashlib.sha256(spec.encode()).hexdigest()[:16]
             try:
-                present = target_complete(npx_target(current_cache / "_npx" / cache_key(spec), spec)) or (
+                standard = npx_target(current_cache / "_npx" / cache_key(spec), spec)
+                mirrored = mirror_target(mirror, {"private": True, "dependencies": {name: version}})
+                present = (not resource_busy(Path(standard["resource"])) and target_complete(standard)) or (
                     (mirror / ".installed").is_file()
-                    and target_complete(mirror_target(mirror, {"private": True, "dependencies": {name: version}}))
+                    and not resource_busy(Path(mirrored["resource"]))
+                    and target_complete(mirrored)
                 )
                 body = not recipe.adapter or bool(shutil.which(recipe.executable, path=effective.get("PATH")))
                 if present and body:
@@ -476,10 +479,14 @@ class InstallationService:
             prepared = attempt.prepared
             if prepared:
                 try:
-                    prepared = bool(attempt.targets) and all(
-                        target_complete(target) and not resource_busy(Path(target["resource"]))
-                        for target in attempt.targets
-                    )
+                    uncertain = any(resource_busy(Path(target["resource"])) for target in attempt.targets)
+                except OSError:
+                    uncertain = True
+                if uncertain:
+                    status.update(operation=dict(attempt.operation), prepared=None)
+                    return status
+                try:
+                    prepared = bool(attempt.targets) and all(target_complete(target) for target in attempt.targets)
                 except OSError:
                     prepared = None
                 if not effective.get("PATH"):
@@ -641,7 +648,7 @@ class InstallationService:
 
             detail = redact(_failure_detail(exc), truncated=True)
             code = detail.split(":", 1)[0]
-            refused = code in {"existing_installation", "version_conflict"} and not attempt.targets
+            refused = code in {"existing_installation", "version_conflict", "path_unreachable"} and not attempt.targets
             if refused:
                 attempt.prepared = None
             op.update(state="failed", detail=detail, error_code=code, retryable=not refused)
@@ -713,6 +720,8 @@ class InstallationService:
         resource: Path,
         stamp: Path,
     ) -> None:
+        argv = resolve_program(argv, env, batch_files=True, cwd=str(raven_home()))
+        _validate_installation_argv(argv)
         spawning = asyncio.create_task(
             asyncio.to_thread(
                 start_install_process,
@@ -973,8 +982,10 @@ def _cache_environment(env: dict[str, str]) -> dict[str, str]:
 
 
 def _program_version(program: str, env: dict[str, str]) -> Version:
+    argv = resolve_program([program, "--version"], env, batch_files=True)
+    _validate_installation_argv(argv)
     done = subprocess.run(
-        resolve_program([program, "--version"], env, batch_files=True),
+        argv,
         env=env,
         capture_output=True,
         text=True,
@@ -986,6 +997,14 @@ def _program_version(program: str, env: dict[str, str]) -> Version:
     if done.returncode or not found:
         raise ValueError("dependency_version: an existing runtime did not report a stable version")
     return int(found[1]), int(found[2]), int(found[3])
+
+
+def _validate_installation_argv(argv: list[str]) -> None:
+    if os.name == "nt" and argv and Path(argv[0]).suffix.lower() in {".cmd", ".bat"}:
+        if any(character in value for value in argv for character in "&^%|<>!()"):
+            raise ValueError(
+                "path_unreachable: this Windows batch runtime cannot safely use the selected installation path"
+            )
 
 
 def _platform_preflight(recipe: InstallRecipe) -> None:

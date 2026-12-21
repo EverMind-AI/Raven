@@ -161,7 +161,10 @@ def windows_process_images(client) -> list[dict]:
     api.CloseHandle.restype = ctypes.c_int
     ids = ProcessIds()
     if not api.QueryInformationJobObject(handle, 3, ctypes.byref(ids), ctypes.sizeof(ids), None):
-        raise ctypes.WinError(ctypes.get_last_error())
+        error = ctypes.get_last_error()
+        if error == 234:
+            raise ValueError("The ACP job exceeds the bounded image observation budget")
+        raise ctypes.WinError(error)
     if ids.count > 128 or ids.assigned > 128:
         raise ValueError("The ACP job exceeds the bounded image observation budget")
     images = []

@@ -148,7 +148,7 @@ describe('installation source and availability', () => {
 })
 
 describe('completed installation presentation', () => {
-  it.each(['existing_installation', 'version_conflict'])('returns an installed owner refusal %s to Connect', error_code => {
+  it.each(['existing_installation', 'version_conflict', 'path_unreachable'])('returns an installed refusal %s to Connect', error_code => {
     const current = row({ probe_status: 'attention', installation: {
       ...installation(operation('failed')), prepared: null,
       operation: { ...operation('failed'), error_code, retryable: false },
@@ -158,6 +158,19 @@ describe('completed installation presentation', () => {
     expect(installationView(current, store.get())?.label).toBe('')
     expect(installationView(current, store.get())?.action).toBe(false)
     expect(canInstall({ ...current, probe_status: 'missing' })).toBe(true)
+  })
+
+  it.each(['codex', 'pi'])('keeps an installed %s connectable while completion is temporarily unknown', preset => {
+    const current = row({ name: preset, preset, configured: false, enabled: false, probe_status: 'attention',
+      installation: { ...installation(operation('succeeded')), method: preset === 'codex' ? 'npx' : 'npm', prepared: null } })
+    fixture(current)
+    expect(canInstall(current)).toBe(false)
+    expect(installationView(current, store.get())).toMatchObject({ action: false, failed: false })
+    expect(canInstall({ ...current, installation: { ...current.installation!, prepared: false } })).toBe(true)
+    expect(canInstall({ ...current, probe_status: 'missing' })).toBe(true)
+    expect(canInstall({ ...current, installation: { ...current.installation!, operation: null } })).toBe(true)
+    const running = { ...current, installation: { ...current.installation!, operation: operation('running') } }
+    expect(installationView(running, store.get())).toMatchObject({ busy: true, action: true })
   })
 
   it('keeps a genuine managed repair failure visible even with an older connection result', () => {

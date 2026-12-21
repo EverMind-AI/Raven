@@ -34,6 +34,21 @@ when successful receipts and actual entries exist. Merely creating a directory,
 a failed installation or malformed receipt does not change launch PATH. An explicit
 row PATH keeps its meaning. Queries create nothing and load no installer dependency.
 
+A busy installation resource makes an earlier prepared result unknown, not broken.
+It does not replace an existing Agent's Connect controls with repair. Once the
+resource is idle, an actually missing entry or component still requires repair.
+
+For Windows batch-based runtimes, explicit installation conservatively refuses
+argv containing cmd metacharacters (`&`, `^`, `%`, `|`, `<`, `>`, `!`, `(`, `)`).
+This includes the resolved batch launcher, managed prefix and adapter cache paths.
+Normal spaces and Unicode are retained. An unsupported batch invocation is
+refused before that command starts; earlier safe runtime checks or private
+directory setup may already have occurred. This is a declared limitation, not
+general cmd escaping support. Native executable and POSIX argv are unchanged.
+No automatic relocation, shared environment change or change to ordinary Connect
+is introduced. A refusal before any completed target remains unknown/nonretryable;
+a genuinely partial Pi body/adapter installation still reports repairable failure.
+
 ## Candidates
 
 The table describes recipes and prerequisites, not platform acceptance. Source

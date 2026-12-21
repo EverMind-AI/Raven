@@ -142,6 +142,29 @@ def test_acceptance_runtime_diagnostics_keep_role_failures_without_exposing_envi
     assert "fixture-private" not in str(result)
 
 
+@pytest.mark.parametrize("error,exception", [(234, ValueError), (5, OSError)])
+def test_windows_image_observer_distinguishes_budget_and_other_api_errors(monkeypatch, error, exception):
+    import ctypes
+    from unittest.mock import Mock
+
+    from tests.integration import install_environment
+
+    api = SimpleNamespace(
+        **{
+            name: Mock(return_value=0)
+            for name in ("QueryInformationJobObject", "OpenProcess", "QueryFullProcessImageNameW", "CloseHandle")
+        }
+    )
+    monkeypatch.setattr(install_environment, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *args, **kwargs: api, raising=False)
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: error, raising=False)
+    monkeypatch.setattr(ctypes, "WinError", lambda code: OSError(f"Windows fixture error {code}"), raising=False)
+    client = SimpleNamespace(_endpoint=SimpleNamespace(_job=SimpleNamespace(_handle=123)))
+    with pytest.raises(exception):
+        install_environment.windows_process_images(client)
+    api.OpenProcess.assert_not_called()
+
+
 @pytest.mark.parametrize("condition", ["native", "node_arch", "node_version"])
 def test_acceptance_host_requires_the_selected_native_architecture_and_runtime(monkeypatch, condition):
     import json
@@ -1296,8 +1319,169 @@ async def test_another_cache_writer_prevents_prepared_even_before_it_marks_pendi
     resource.parent.mkdir(parents=True, exist_ok=True)
     with resource.open("a+b") as handle:
         portalocker.lock(handle, portalocker.LOCK_EX | portalocker.LOCK_NB)
-        assert env.service.status("claude_code")["prepared"] is False
+        assert env.service.status("claude_code")["prepared"] is None
     assert env.service.status("claude_code")["prepared"] is True
+
+
+@pytest.mark.parametrize("missing", [False, True])
+async def test_shared_prefix_writer_is_unknown_until_idle_not_a_healthy_agent_repair(recipes_env, missing):
+    from pathlib import Path
+
+    import portalocker
+
+    env = recipes_env
+    for preset in ("qwen_code", "codebuddy"):
+        await env.service.start(preset)
+        assert (await _finished(env, preset))["prepared"] is True
+    attempt = env.service.attempts[env.service._key("qwen_code")]
+    other = env.service.attempts[env.service._key("codebuddy")]
+    resource = Path(attempt.targets[0]["resource"])
+    assert str(resource) == other.targets[0]["resource"]
+    entry = Path(attempt.entry)
+    retained = entry.with_name(entry.name + ".retained")
+    before = len(env.queries)
+    with resource.open("a+b") as handle:
+        portalocker.lock(handle, portalocker.LOCK_EX | portalocker.LOCK_NB)
+        if missing:
+            entry.rename(retained)
+        for preset in ("qwen_code", "codebuddy"):
+            status = env.service.status(preset)
+            assert status["prepared"] is None
+            assert status["operation"]["state"] == "succeeded"
+    assert env.service.status("qwen_code")["prepared"] is (not missing)
+    assert env.service.status("codebuddy")["prepared"] is True
+    if missing:
+        retained.rename(entry)
+        assert env.service.status("qwen_code")["prepared"] is True
+    assert len(env.queries) == before
+
+
+async def test_cache_inspection_without_a_local_attempt_does_not_trust_an_active_writer(recipes_env):
+    from pathlib import Path
+
+    import portalocker
+
+    env = recipes_env
+    await env.service.start("claude_code")
+    assert (await _finished(env, "claude_code"))["prepared"] is True
+    attempt = env.service.attempts.pop(env.service._key("claude_code"))
+    assert env.service.status("claude_code")["prepared"] is True
+    resource = Path(attempt.targets[0]["resource"])
+    resource.parent.mkdir(parents=True, exist_ok=True)
+    with resource.open("a+b") as handle:
+        portalocker.lock(handle, portalocker.LOCK_EX | portalocker.LOCK_NB)
+        status = env.service.status("claude_code")
+        assert status["prepared"] is None and status["operation"] is None
+    assert env.service.status("claude_code")["prepared"] is True
+
+
+def test_mirror_inspection_without_an_attempt_is_unknown_while_the_mirror_writer_is_active(
+    recipes_env, tmp_path, monkeypatch
+):
+    import hashlib
+    import json
+
+    import portalocker
+
+    from raven.utils import mirrors
+
+    spec = "@agentclientprotocol/claude-agent-acp@0.117.1"
+    prefix = tmp_path / "mirror" / hashlib.sha256(spec.encode()).hexdigest()[:16]
+    manifest = {"private": True, "dependencies": {"@agentclientprotocol/claude-agent-acp": "0.117.1"}}
+    _write_target(adapter_install.npx_target(prefix, spec))
+    (prefix / "package.json").write_text(json.dumps(manifest))
+    (prefix / ".installed").write_text("fixture")
+    monkeypatch.setattr(mirrors, "_default_cache_root", lambda: tmp_path / "mirror")
+    assert recipes_env.service.status("claude_code")["prepared"] is True
+    with (prefix / ".lock").open("a+b") as handle:
+        portalocker.lock(handle, portalocker.LOCK_EX | portalocker.LOCK_NB)
+        status = recipes_env.service.status("claude_code")
+        assert status["prepared"] is None and status["operation"] is None
+    assert recipes_env.service.status("claude_code")["prepared"] is True
+    assert not recipes_env.installs and not recipes_env.adapters and not recipes_env.queries
+
+
+@pytest.mark.parametrize("character", list("&^%|<>!()"))
+@pytest.mark.parametrize("suffix", [".cmd", ".CMD", ".bat", ".BAT"])
+def test_windows_batch_installation_guard_refuses_unsupported_arguments_without_execution(
+    monkeypatch, character, suffix
+):
+    from raven.agent.subagent import installer
+
+    monkeypatch.setattr(installer, "os", SimpleNamespace(name="nt"))
+    with pytest.raises(ValueError, match="path_unreachable"):
+        installer._validate_installation_argv(
+            [f"C:/Node/npm{suffix}", "install", "--prefix", f"C:/private/{character}/cache"]
+        )
+    with pytest.raises(ValueError, match="path_unreachable"):
+        installer._validate_installation_argv([f"C:/Node/{character}/npm{suffix}", "--version"])
+
+
+@pytest.mark.parametrize(
+    "system,program", [("posix", "/usr/bin/npm"), ("nt", "C:/Node/npm.exe"), ("nt", "C:/Node/npm.cmd")]
+)
+def test_batch_installation_guard_preserves_native_and_normal_space_arguments(monkeypatch, system, program):
+    from raven.agent.subagent import installer
+
+    monkeypatch.setattr(installer, "os", SimpleNamespace(name=system))
+    prefix = "C:/private/normal space/cache" if program.endswith(".cmd") else "C:/private/&%/cache"
+    installer._validate_installation_argv([program, "install", "--prefix", prefix])
+    installer._validate_installation_argv([program, "install", "--prefix", "C:/private/\u2603 unicode/cache"])
+
+
+async def test_resolved_batch_guard_runs_before_worker_or_version_process(monkeypatch, tmp_path):
+    from unittest.mock import Mock
+
+    from raven.agent.subagent import installer
+
+    monkeypatch.setattr(installer, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(installer, "resolve_program", lambda *args, **kwargs: ["C:/unsupported/%/npm.CMD", "--version"])
+    process = Mock(side_effect=AssertionError("A refused runtime must not start a process"))
+    monkeypatch.setattr(installer.subprocess, "run", process)
+    monkeypatch.setattr(installer, "start_install_process", process)
+    with pytest.raises(ValueError, match="path_unreachable"):
+        installer._program_version("npm", {})
+    service = installer.InstallationService()
+    with pytest.raises(ValueError, match="path_unreachable"):
+        await service._execute(["npm", "install"], None, {}, {}, tmp_path / "lock", tmp_path / "receipt")
+    process.assert_not_called()
+
+
+async def test_partial_pi_target_still_retries_after_an_adapter_path_refusal(recipes_env, monkeypatch):
+    env = recipes_env
+    original = env.service._execute
+
+    async def refuse(argv, attempt, environment, validation, resource, stamp):
+        if validation.get("name") == "pi-acp":
+            raise ValueError("path_unreachable: unsupported private adapter path")
+        await original(argv, attempt, environment, validation, resource, stamp)
+
+    monkeypatch.setattr(env.service, "_execute", refuse)
+    await env.service.start("pi")
+    failed = await _finished(env, "pi")
+    assert len(env.installs) == 1
+    assert failed["prepared"] is False
+    assert failed["operation"]["retryable"] is True
+    assert failed["operation"]["error_code"] == "path_unreachable"
+    monkeypatch.setattr(env.service, "_execute", original)
+    await env.service.start("pi")
+    assert (await _finished(env, "pi"))["prepared"] is True
+    assert len(env.installs) == 1
+
+
+async def test_an_installation_path_refusal_without_completed_targets_preserves_connect(recipes_env, monkeypatch):
+    env = recipes_env
+
+    async def refuse(*args, **kwargs):
+        raise ValueError("path_unreachable: unsupported Windows batch path")
+
+    monkeypatch.setattr(env.service, "_execute", refuse)
+    await env.service.start("qwen_code")
+    status = await _finished(env, "qwen_code")
+    assert status["prepared"] is None
+    assert status["operation"]["error_code"] == "path_unreachable"
+    assert status["operation"]["retryable"] is False
+    assert not env.installs and not env.adapters
 
 
 @pytest.mark.parametrize(
