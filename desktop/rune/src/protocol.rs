@@ -2083,6 +2083,32 @@ pub struct TurnUsage {
     pub context_used: u64,
     #[serde(default)]
     pub context_max: u64,
+    /// The window divided, when the engine measured the request it sent.
+    #[serde(default)]
+    pub context_parts: Option<CtxParts>,
+}
+
+/// The window divided: tokens by part. The tools key is the tool prompt, the
+/// schemas sent beside the messages; the traffic the turn spent on the calls
+/// is its own key.
+#[derive(Deserialize, Default, Clone, Copy)]
+pub struct CtxParts {
+    #[serde(default)]
+    pub system: u64,
+    #[serde(default)]
+    pub reasoning: u64,
+    #[serde(default)]
+    pub tools: u64,
+    #[serde(default)]
+    pub tool_calls: u64,
+    #[serde(default)]
+    pub conversation: u64,
+    #[serde(default)]
+    pub files: u64,
+    #[serde(default)]
+    pub memory: u64,
+    #[serde(default)]
+    pub skills: u64,
 }
 
 #[derive(Deserialize)]

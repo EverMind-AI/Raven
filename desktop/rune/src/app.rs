@@ -11,10 +11,10 @@ use crate::protocol::{
     AgentPluginPathProblem, AgentPluginRow, Approval, BrowserConsoleLine, BrowserRef, BrowserState,
     BrowserTab, BugReportDecision, BugReportItemResult, BugReportProbe, BugReportProblem,
     BugReportStatus, ChannelRow, ClarifyRequest, ConfirmRequest, CredentialRequest, CronJob,
-    DagDoneFile, DagRunRow, DagRunSnapshot, DagStartedNode, Decision, Deliverable, EverosRoles,
-    ExtAgentRow, ExtSkill, ExtTool, FsEntry, ImportCurrent, ImportPhase, ImportScan, ImportStatus,
-    KnowledgeBase, KnowledgeDocument, KnowledgeHit, KnowledgeStatus, McpServer, MemoryItem,
-    MemoryStats, ModelOptions, ProviderModels, SearchHit, Session, SessionModeOption,
+    CtxParts, DagDoneFile, DagRunRow, DagRunSnapshot, DagStartedNode, Decision, Deliverable,
+    EverosRoles, ExtAgentRow, ExtSkill, ExtTool, FsEntry, ImportCurrent, ImportPhase, ImportScan,
+    ImportStatus, KnowledgeBase, KnowledgeDocument, KnowledgeHit, KnowledgeStatus, McpServer,
+    MemoryItem, MemoryStats, ModelOptions, ProviderModels, SearchHit, Session, SessionModeOption,
     SessionOrigin, SettingsUsage, SkillDetail, SkillInfo, StoredMessage, SubagentCall,
     SubagentContext, TaskBoards, TaskNode, TaskRow, TrajectoryDetail, TrajectoryEntry,
     TrajectoryExportStatus, TrajectoryState, TrajectoryTurn, TurnEvent, WireToolCall,
@@ -2425,6 +2425,10 @@ pub struct State {
     /// The context window the last turn filled, and the window it had.
     pub context_used: u64,
     pub context_max: u64,
+    /// The window divided, when the engine measured the request it sent.
+    pub context_parts: Option<CtxParts>,
+    /// Whether the card the ring opens is up.
+    pub context_menu_open: bool,
     pub turn_started: Option<f64>,
     pub turn_verb_seed: u64,
     pub task_rows: Vec<TaskRow>,
@@ -2766,6 +2770,8 @@ impl Default for State {
             permission_busy: false,
             context_used: 0,
             context_max: 0,
+            context_parts: None,
+            context_menu_open: false,
             turn_started: None,
             turn_verb_seed: 0,
             task_rows: Vec::new(),
@@ -5401,11 +5407,25 @@ impl State {
         pct.clamp(0.0, 100.0) as u32
     }
 
+    /// Open or close the card the ring opens: the window, and what is
+    /// filling it. The bar shows one card at a time, so opening this shuts
+    /// the tiers and the other way round.
+    pub fn toggle_context_menu(&mut self) {
+        self.context_menu_open = !self.context_menu_open;
+        self.permission_menu_open = false;
+    }
+
+    /// Close the card the ring opens: a press outside it, or Escape.
+    pub fn close_context_menu(&mut self) {
+        self.context_menu_open = false;
+    }
+
     /// Open or close the menu of tiers. The tier in force is already known:
     /// the engine reads it live and the chip says it, so the menu has
     /// nothing to ask for.
     pub fn toggle_permission_menu(&mut self) {
         self.permission_menu_open = !self.permission_menu_open;
+        self.context_menu_open = false;
     }
 
     /// Choose a tier. The chip moves only once the gateway has taken the
@@ -8558,6 +8578,8 @@ impl State {
                 if changed {
                     self.context_used = 0;
                     self.context_max = 0;
+                    self.context_parts = None;
+                    self.context_menu_open = false;
                     self.trajectory_export_job = None;
                     self.trajectory_export_status = None;
                     self.trajectory_export_notice = None;
@@ -9354,6 +9376,7 @@ impl State {
                 if let Some(usage) = usage {
                     self.context_used = usage.context_used;
                     self.context_max = usage.context_max;
+                    self.context_parts = usage.context_parts;
                 }
                 self.finish_turn();
                 self.fold_turn();
@@ -11984,6 +12007,11 @@ mod context_tests {
         state.selected = Some(Session::new("session-a".into(), "A"));
         state.context_used = 156_000;
         state.context_max = 200_000;
+        state.context_parts = Some(CtxParts {
+            system: 40_000,
+            ..CtxParts::default()
+        });
+        state.context_menu_open = true;
         state.apply(
             Update::Opened {
                 session: Session::new("session-b".into(), "B"),
@@ -11993,6 +12021,39 @@ mod context_tests {
             &mut Tx::default(),
         );
         assert_eq!(state.context_pct(), 0);
+        assert!(state.context_parts.is_none());
+        assert!(!state.context_menu_open);
+    }
+
+    #[test]
+    fn a_turn_that_divided_the_window_leaves_the_parts_behind() {
+        let mut state = State::default();
+        state.event(TurnEvent::Complete {
+            turn_id: "turn-1".into(),
+            target: None,
+            usage: Some(TurnUsage {
+                context_used: 100_000,
+                context_max: 200_000,
+                context_parts: Some(CtxParts {
+                    system: 40_000,
+                    conversation: 60_000,
+                    ..CtxParts::default()
+                }),
+            }),
+        });
+        let parts = state.context_parts.expect("the parts are behind");
+        assert_eq!(parts.system, 40_000);
+        assert_eq!(parts.conversation, 60_000);
+    }
+
+    #[test]
+    fn the_card_and_the_tiers_are_one_at_a_time() {
+        let mut state = State::default();
+        state.toggle_context_menu();
+        assert!(state.context_menu_open);
+        state.toggle_permission_menu();
+        assert!(!state.context_menu_open);
+        assert!(state.permission_menu_open);
     }
 
     #[test]
@@ -12004,6 +12065,7 @@ mod context_tests {
             usage: Some(TurnUsage {
                 context_used: 1_756,
                 context_max: 200_000,
+                context_parts: None,
             }),
         });
         assert_eq!(state.context_used, 1_756);
