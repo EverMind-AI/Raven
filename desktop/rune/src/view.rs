@@ -11,8 +11,8 @@ use rune_kit::{Kit, Markdown};
 
 use crate::app::{
     ASK_CLIP_LINES, Action, Connection, DATE_GAP_MINUTES, DeskChange, DeskPane, DeskPaneKind,
-    Entry, ImportRowKind, PERMISSION_TIERS, Role, RoleValue, SettingsTab, SkillsTab, State,
-    SubagentOrb, Theme, ask_is_clipped, chat_context_pin, chat_effort, chat_iter_cap,
+    Entry, ImportRowKind, PERMISSION_TIERS, Role, RoleValue, SettingsTab, SkillFilter, SkillsTab,
+    State, SubagentOrb, Theme, ask_is_clipped, chat_context_pin, chat_effort, chat_iter_cap,
     role_clearable, role_everos_missing, role_everos_section, role_follows_chat, role_kind,
     role_locked, role_media_kind, role_name, role_offered_models, role_optional,
     role_provider_name, role_providers, role_use, role_value, role_visible, split_attachments,
@@ -22,9 +22,9 @@ use crate::icons;
 use crate::protocol::{
     AgentPluginRow, AgentPluginServer, Approval, BrowserRef, BrowserTab, BugReportItem, ChannelRow,
     ClarifyRequest, ConfirmRequest, CredentialRequest, CronJob, CtxParts, DagRunRow,
-    DagSnapshotNode, Decision, Deliverable, ExtAgentRow, ExtTool, KnowledgeBase, KnowledgeDocument,
-    KnowledgeHit, McpServer, MemoryItem, ProviderModels, SearchHit, Session, SessionOrigin,
-    SkillInfo, SubagentCall, SubagentMessage, TaskBoardCard, TrajectoryBlockDescriptor,
+    DagSnapshotNode, Decision, Deliverable, ExtAgentRow, ExtSkill, ExtTool, KnowledgeBase,
+    KnowledgeDocument, KnowledgeHit, McpServer, MemoryItem, ProviderModels, SearchHit, Session,
+    SessionOrigin, SubagentCall, SubagentMessage, TaskBoardCard, TrajectoryBlockDescriptor,
     TrajectoryEntry, TrajectoryTurn, UsageModel, UsageTotals,
 };
 
@@ -3739,6 +3739,45 @@ mod turn_nav_tests {
             ),
             "2d ago"
         );
+    }
+}
+
+#[cfg(test)]
+mod skills_tests {
+    use super::{ExtSkill, skill_list_count, skill_matches};
+
+    fn skill(name: &str, description: &str, source: &str, blocked: bool) -> ExtSkill {
+        ExtSkill {
+            name: name.into(),
+            description: description.into(),
+            source: source.into(),
+            always: false,
+            hub: false,
+            hub_id: String::new(),
+            blocked,
+        }
+    }
+
+    #[test]
+    fn a_skill_matches_by_name_or_description_ignoring_case() {
+        let pdf = skill(
+            "pdf-review",
+            "Read a PDF and summarise what it says.",
+            "workspace",
+            false,
+        );
+        assert!(skill_matches("", &pdf));
+        assert!(skill_matches("PDF", &pdf));
+        assert!(skill_matches("summar", &pdf));
+        assert!(!skill_matches("vision", &pdf));
+    }
+
+    #[test]
+    fn the_count_says_when_only_some_are_on() {
+        let on = skill("a", "", "builtin", false);
+        let off = skill("b", "", "builtin", true);
+        assert_eq!(skill_list_count(&[&on, &off]), "1 of 2 on");
+        assert_eq!(skill_list_count(&[&on]), "1");
     }
 }
 
@@ -10504,38 +10543,210 @@ fn about_page(state: &State) -> El {
     panel.child(line("Repository", "https://github.com/EverMind-AI/Raven"))
 }
 
-fn skill_row(state: &State, skill: &SkillInfo) -> El {
-    let name = skill.name.clone();
-    let pinned = skill.pinned;
-    let facts = state.ext_skills.get(&name);
-    let blocked = facts.is_some_and(|fact| fact.blocked);
-    let open_name = name.clone();
-    let mut title = row()
-        .gap(8.0)
-        .child(
-            label(skill.name.as_str(), 13.5, 600.0, GOLD)
-                .key(&format!("skill-open-{name}"))
-                .on_press(move |s: &mut State| s.open_skill_detail(&open_name)),
+/// A small switch, as the skill cards wear: a gold track when on, a quiet
+/// rail when off, and the knob on the side that says which.
+fn switch_control(
+    key: &str,
+    on: bool,
+    label_text: &str,
+    enabled: bool,
+    action: impl Fn(&mut State) + 'static,
+) -> El {
+    let name = crate::i18n::localize(label_text.to_owned());
+    let mut track = row()
+        .key(key)
+        .role("switch")
+        .label(name.as_str())
+        .checked(on)
+        .focusable(enabled)
+        .disabled(!enabled)
+        .w(34.0)
+        .h(20.0)
+        .px(3.0)
+        .center_y()
+        .radius(10.0)
+        .fill(color(if on { GOLD } else { RULE }));
+    track = if on {
+        track.justify_end()
+    } else {
+        track.justify_start()
+    };
+    track = track.child(el().w(14.0).h(14.0).radius(7.0).fill(color(BASE)));
+    if enabled {
+        track.on_press(action)
+    } else {
+        track
+    }
+}
+
+/// Whether a skill answers the search box: the name or the description
+/// holds the typed words, ignoring case.
+fn skill_matches(query: &str, skill: &ExtSkill) -> bool {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return true;
+    }
+    skill.name.to_lowercase().contains(&query) || skill.description.to_lowercase().contains(&query)
+}
+
+/// How many skills of a scope are on, and the whole count, the way the web
+/// cards count a filtered list: a bare number while every one is on.
+fn skill_list_count(skills: &[&ExtSkill]) -> String {
+    let on = skills.iter().filter(|skill| !skill.blocked).count();
+    let total = skills.len();
+    if on == total {
+        total.to_string()
+    } else {
+        crate::i18n::fill(
+            "{on} of {total} on",
+            &[("on", &on.to_string()), ("total", &total.to_string())],
         )
-        .child(label(skill.source.as_str(), 11.0, 450.0, MUTED));
-    if facts.is_some_and(|fact| fact.hub) {
-        title = title.child(label("Skill Hub", 11.0, 500.0, GOLD));
     }
-    if facts.is_some_and(|fact| fact.always) {
-        title = title.child(label("Injected every turn", 11.0, 500.0, MUTED));
+}
+
+/// The colour a scope wears: gold for what Raven ships, green for what the
+/// reader added, dusty blue for what a project folder holds.
+fn skill_scope_ink(scope: &str) -> &'static str {
+    match scope {
+        "builtin" => GOLD,
+        "project" => CTX_FILES,
+        _ => GREEN,
     }
-    if pinned {
-        title = title.child(label("pinned", 11.0, 500.0, GOLD));
-    }
-    title = title.child(label(
-        if blocked { "Off" } else { "Active" },
-        11.0,
-        500.0,
-        if blocked { MUTED } else { GREEN },
-    ));
-    let block_name = name.clone();
-    let pin_name = name.clone();
+}
+
+fn skill_scope_dot(scope: &str) -> El {
+    el().size(7.0, 7.0)
+        .radius(2.0)
+        .fill(color(skill_scope_ink(scope)))
+}
+
+fn skill_tag(text_val: &str, ink: &str) -> El {
     row()
+        .px(6.0)
+        .py(1.0)
+        .radius(5.0)
+        .fill(color(ink).alpha(0.14))
+        .child(label(text_val.to_owned(), 10.5, 550.0, ink))
+}
+
+fn skill_filter_pill(
+    key: &str,
+    label_text: &str,
+    count: &str,
+    selected: bool,
+    action: impl Fn(&mut State) + 'static,
+) -> El {
+    let name = crate::i18n::localize(label_text.to_owned());
+    row()
+        .key(key)
+        .role("button")
+        .label(format!("{name} {count}"))
+        .focusable(true)
+        .h(30.0)
+        .px(10.0)
+        .gap(6.0)
+        .center()
+        .radius(15.0)
+        .fill(color(if selected { WASH } else { PANEL }))
+        .border_sides([1.0; 4], color(if selected { GOLD } else { RULE }))
+        .hover_fill(color("#332b21"))
+        .child(label(
+            name.as_str(),
+            12.0,
+            600.0,
+            if selected { TEXT } else { MUTED },
+        ))
+        .child(label(
+            count,
+            11.5,
+            600.0,
+            if selected { GOLD } else { MUTED },
+        ))
+        .on_press(action)
+}
+
+/// One skill's card: its name and tags, the description under them, and
+/// the switch that turns it off or on. A project skill hangs under the
+/// folder it came from and carries its own open target.
+fn skill_card(state: &State, skill: &ExtSkill, project_dir: Option<&str>) -> El {
+    let name = skill.name.clone();
+    let blocked = skill.blocked;
+    let project_owned = project_dir.map(str::to_owned);
+    let open_name = name.clone();
+    let open_project = project_owned.clone();
+    let in_project = project_dir.is_some();
+    let scope = if in_project {
+        "project"
+    } else if skill.source == "builtin" {
+        "builtin"
+    } else {
+        "global"
+    };
+    let card_key = if in_project {
+        format!("skill-card-project-{name}")
+    } else {
+        format!("skill-card-{name}")
+    };
+    let open_key = if in_project {
+        format!("skill-open-project-{name}")
+    } else {
+        format!("skill-open-{name}")
+    };
+    let switch_key = if in_project {
+        format!("skill-switch-project-{name}")
+    } else {
+        format!("skill-switch-{name}")
+    };
+    let block_name = name.clone();
+    let block_project = project_owned;
+    let mut toggle = switch_control(
+        &switch_key,
+        !blocked,
+        &name,
+        !state.ext_busy,
+        move |s: &mut State| {
+            s.set_skill_blocked(&block_name, !blocked, block_project.as_deref());
+        },
+    );
+    if in_project {
+        toggle = toggle.help(crate::i18n::tr(
+            "Blocks this name in every scope, other projects included",
+        ));
+    }
+    let mut body = col().grow(1.0).min_w(0.0).gap(3.0).child(
+        row()
+            .gap(8.0)
+            .center_y()
+            .child(
+                label(name.as_str(), 13.5, 600.0, GOLD)
+                    .key(&open_key)
+                    .on_press(move |s: &mut State| {
+                        s.open_skill_detail(&open_name, open_project.as_deref());
+                    }),
+            )
+            .child(label(
+                if blocked { "Off" } else { "Active" },
+                11.0,
+                500.0,
+                if blocked { MUTED } else { GREEN },
+            )),
+    );
+    let mut tags = row().gap(6.0).center_y();
+    if skill.hub {
+        tags = tags.child(skill_tag("Skill Hub", GOLD));
+    }
+    if skill.always {
+        tags = tags.child(skill_tag(&crate::i18n::tr("Injected every turn"), MUTED));
+    }
+    if in_project {
+        tags = tags.child(skill_tag(".agents/skills", CTX_FILES));
+    }
+    if skill.hub || skill.always || in_project {
+        body = body.child(tags);
+    }
+    body = body.child(label(skill.description.as_str(), 12.0, 450.0, MUTED).wrap_anywhere());
+    row()
+        .key(card_key)
         .w_full()
         .center_y()
         .gap(10.0)
@@ -10545,30 +10756,161 @@ fn skill_row(state: &State, skill: &SkillInfo) -> El {
         .fill(color(PANEL))
         .border_sides([1.0; 4], color(RULE))
         .child(
+            row()
+                .gap(9.0)
+                .center_y()
+                .child(
+                    col()
+                        .size(26.0, 26.0)
+                        .center()
+                        .radius(7.0)
+                        .fill(color(skill_scope_ink(scope)).alpha(0.14))
+                        .child(glyph(&icons::CUBE, 14.0, skill_scope_ink(scope))),
+                )
+                .child(body),
+        )
+        .child(toggle)
+}
+
+fn skill_section(
+    key: &str,
+    scope: &str,
+    title_text: &'static str,
+    sub_text: &'static str,
+    count: &str,
+    children: Vec<El>,
+) -> El {
+    let mut section = col().key(key).w_full().gap(8.0).child(
+        row()
+            .w_full()
+            .center_y()
+            .gap(8.0)
+            .child(skill_scope_dot(scope))
+            .child(label(crate::i18n::tr(title_text), 13.0, 600.0, TEXT))
+            .child(label(count, 11.5, 500.0, MUTED))
+            .child(label(crate::i18n::tr(sub_text), 11.0, 450.0, MUTED)),
+    );
+    for child in children {
+        section = section.child(child);
+    }
+    section
+}
+
+fn skill_hub_card(state: &State) -> El {
+    let turn_on = !state.skill_hub_on;
+    row()
+        .key("skill-hub-card")
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(10.0)
+        .padding(14.0)
+        .radius(10.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .child(
+            col()
+                .size(30.0, 30.0)
+                .center()
+                .radius(8.0)
+                .fill(color(GOLD).alpha(0.14))
+                .child(glyph(&icons::CUBE, 16.0, GOLD)),
+        )
+        .child(
             col()
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(3.0)
-                .child(title)
-                .child(label(skill.description.as_str(), 12.0, 450.0, MUTED).wrap_anywhere()),
+                .child(
+                    row()
+                        .gap(6.0)
+                        .center_y()
+                        .child(label("Skill Hub", 12.0, 600.0, GOLD))
+                        .child(skill_tag(&crate::i18n::tr("110k+ community skills"), GOLD)),
+                )
+                .child(
+                    label(
+                        crate::i18n::tr("Use 110k+ skills from EverMind Skill Hub"),
+                        14.0,
+                        600.0,
+                        TEXT,
+                    )
+                    .wrap_anywhere(),
+                )
+                .child(
+                    label(
+                        crate::i18n::tr(
+                            "While on, Raven automatically searches skills in EverMind Skill Hub.",
+                        ),
+                        11.5,
+                        450.0,
+                        MUTED,
+                    )
+                    .wrap_anywhere(),
+                ),
+        )
+        .child(switch_control(
+            "skill-hub-switch",
+            state.skill_hub_on,
+            "Skill Hub",
+            !state.ext_busy,
+            move |s: &mut State| s.set_skill_hub(turn_on),
+        ))
+}
+
+fn skill_stat_cell(scope: &str, value: &str, title_text: &'static str) -> El {
+    col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(2.0)
+        .child(label(value, 20.0, 650.0, TEXT))
+        .child(
+            row()
+                .gap(5.0)
+                .center_y()
+                .child(skill_scope_dot(scope))
+                .child(label(crate::i18n::tr(title_text), 11.0, 500.0, MUTED)),
+        )
+}
+
+fn skill_summary_card(
+    builtin: usize,
+    global: usize,
+    project: Option<usize>,
+    enabled: usize,
+    total: usize,
+) -> El {
+    let project_value = project
+        .map(|count| count.to_string())
+        .unwrap_or_else(|| "—".into());
+    col()
+        .key("skill-summary-card")
+        .w(300.0)
+        .padding(14.0)
+        .gap(9.0)
+        .radius(10.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .justify_between()
+                .child(
+                    row()
+                        .gap(6.0)
+                        .center_y()
+                        .child(el().size(7.0, 7.0).radius(4.0).fill(color(GREEN)))
+                        .child(label("Active", 12.0, 600.0, TEXT)),
+                )
+                .child(label(format!("{enabled} / {total}"), 12.0, 600.0, MUTED)),
         )
         .child(
             row()
+                .w_full()
                 .gap(8.0)
-                .child(button(
-                    &format!("skill-block-{name}"),
-                    if blocked { "Unblock" } else { "Block" },
-                    false,
-                    !state.ext_busy,
-                    move |s: &mut State| s.set_skill_blocked(&block_name, !blocked),
-                ))
-                .child(button(
-                    &format!("skill-{name}"),
-                    if pinned { "Unpin" } else { "Pin" },
-                    false,
-                    !state.skills_busy,
-                    move |s: &mut State| s.toggle_skill(&pin_name, !pinned),
-                )),
+                .child(skill_stat_cell("builtin", &builtin.to_string(), "Built-in"))
+                .child(skill_stat_cell("global", &global.to_string(), "Global"))
+                .child(skill_stat_cell("project", &project_value, "Project")),
         )
 }
 
@@ -10697,9 +11039,6 @@ fn skills_page(state: &State) -> El {
     if let Some(status) = &state.ext_status {
         panel = panel.child(label(status.as_str(), 12.5, 500.0, MUTED));
     }
-    if let Some(status) = &state.skills_status {
-        panel = panel.child(label(status.as_str(), 12.5, 500.0, MUTED));
-    }
     panel
 }
 
@@ -10738,33 +11077,390 @@ fn skills_tab_row(state: &State) -> El {
         ))
 }
 
-fn skills_list(state: &State) -> El {
+fn project_folder_menu(state: &State) -> El {
     let mut list = col()
+        .key("skill-project-menu")
+        .w_full()
+        .gap(4.0)
+        .padding(8.0)
+        .radius(8.0)
+        .fill(color(BASE))
+        .border_sides([1.0; 4], color(RULE));
+    let mut dirs: Vec<String> = Vec::new();
+    if let Some(session) = state.selected.as_ref()
+        && let Some(dir) = session
+            .workdir
+            .as_deref()
+            .map(str::trim)
+            .filter(|dir| !dir.is_empty())
+    {
+        dirs.push(dir.to_owned());
+    }
+    for dir in state.recent_workdirs() {
+        if !dirs.iter().any(|seen| seen == &dir) {
+            dirs.push(dir);
+        }
+    }
+    if dirs.is_empty() {
+        return list.child(label("No recent project folders.", 11.5, 450.0, MUTED));
+    }
+    let current = state.effective_project_dir();
+    for (index, dir) in dirs.iter().enumerate() {
+        let choose = dir.clone();
+        let chosen = current.as_deref() == Some(dir.as_str());
+        list = list.child(
+            row()
+                .key(format!("skill-project-pick-{index}"))
+                .role("button")
+                .label(dir.clone())
+                .focusable(!state.project_busy)
+                .disabled(state.project_busy)
+                .w_full()
+                .center_y()
+                .gap(8.0)
+                .px(8.0)
+                .py(5.0)
+                .radius(6.0)
+                .hover_fill(color(WASH))
+                .child(glyph(
+                    &icons::FOLDER,
+                    12.0,
+                    if chosen { GOLD } else { MUTED },
+                ))
+                .child(
+                    label(
+                        workdir_base(dir),
+                        12.0,
+                        550.0,
+                        if chosen { TEXT } else { MUTED },
+                    )
+                    .truncate(),
+                )
+                .on_press(move |s: &mut State| s.select_project_dir(Some(choose.clone()))),
+        );
+    }
+    list
+}
+
+fn project_section(state: &State, dir: Option<&str>, rows: &[&ExtSkill], query: &str) -> El {
+    let count = if dir.is_some() {
+        skill_list_count(rows)
+    } else {
+        "—".into()
+    };
+    let mut children: Vec<El> = Vec::new();
+    if let Some(dir) = dir {
+        let turn_on = !state.project_skills_on;
+        let bar = row()
+            .key("skill-project-bar")
+            .w_full()
+            .center_y()
+            .gap(9.0)
+            .padding(10.0)
+            .radius(8.0)
+            .fill(color(PANEL))
+            .border_sides([1.0; 4], color(RULE))
+            .child(glyph(&icons::FOLDER, 14.0, CTX_FILES))
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .child(label(workdir_base(dir), 13.0, 600.0, TEXT).truncate())
+                    .child(label(dir.to_owned(), 11.0, 450.0, MUTED).truncate()),
+            )
+            .child(
+                switch_control(
+                    "skill-project-switch",
+                    state.project_skills_on,
+                    "Project skills",
+                    !state.ext_busy,
+                    move |s: &mut State| s.set_project_skills(turn_on),
+                )
+                .help(crate::i18n::tr("Applies to every project")),
+            )
+            .child(button(
+                "skill-project-change",
+                "Change folder",
+                false,
+                !state.project_busy,
+                State::toggle_project_menu,
+            ));
+        children.push(bar);
+        if state.project_menu_open {
+            children.push(project_folder_menu(state));
+        }
+        if let Some(error) = &state.project_error {
+            children.push(label(error.as_str(), 12.0, 500.0, ERROR).wrap_anywhere());
+        } else if state.project_busy {
+            children.push(label(crate::i18n::tr("Loading..."), 12.0, 450.0, MUTED));
+        } else if state.project_reply.is_some() {
+            if rows.is_empty() {
+                let message = if query.trim().is_empty() {
+                    crate::i18n::tr("No project skills found under .agents/skills for this folder")
+                } else {
+                    crate::i18n::tr("No matching skill")
+                };
+                children.push(label(message, 12.0, 450.0, MUTED).wrap_anywhere());
+            } else {
+                for skill in rows {
+                    children.push(skill_card(state, skill, Some(dir)));
+                }
+            }
+        } else {
+            children.push(label(
+                crate::i18n::tr("No project skills loaded."),
+                12.0,
+                450.0,
+                MUTED,
+            ));
+        }
+    } else {
+        let has_recent = !state.recent_workdirs().is_empty()
+            || state
+                .selected
+                .as_ref()
+                .and_then(|session| session.workdir.as_deref())
+                .is_some_and(|dir| !dir.trim().is_empty());
+        let empty = col()
+            .key("skill-project-empty")
+            .w_full()
+            .gap(6.0)
+            .padding(16.0)
+            .radius(8.0)
+            .fill(color(PANEL))
+            .border_sides([1.0; 4], color(RULE))
+            .child(glyph(&icons::FOLDER, 20.0, MUTED))
+            .child(label("Select a project directory", 13.5, 600.0, TEXT))
+            .child(
+                label(
+                    crate::i18n::tr(
+                        "Pick a local project folder to inspect and toggle skills under its .agents/skills directory.",
+                    ),
+                    12.0,
+                    450.0,
+                    MUTED,
+                )
+                .wrap_anywhere(),
+            )
+            .child(button(
+                "skill-project-change",
+                "Change folder",
+                false,
+                has_recent && !state.project_busy,
+                State::toggle_project_menu,
+            ));
+        children.push(empty);
+        if state.project_menu_open {
+            children.push(project_folder_menu(state));
+        }
+    }
+    skill_section(
+        "skill-section-project",
+        "project",
+        "Project",
+        "From the selected project's .agents/skills",
+        &count,
+        children,
+    )
+}
+
+fn skills_list(state: &State) -> El {
+    let mut page = col()
         .key("skills-list")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
-        .gap(6.0);
-    let Some(skills) = &state.skills else {
-        return list.child(label(
-            if state.skills_busy {
-                "Loading skills..."
-            } else {
-                "No skills loaded."
-            },
-            14.0,
-            500.0,
-            MUTED,
-        ));
+        .gap(12.0);
+    let dir = state.effective_project_dir();
+    let builtin_all: Vec<&ExtSkill> = state
+        .ext_skills
+        .iter()
+        .filter(|skill| skill.source == "builtin")
+        .collect();
+    let global_all: Vec<&ExtSkill> = state
+        .ext_skills
+        .iter()
+        .filter(|skill| skill.source != "builtin")
+        .collect();
+    let project_all: Vec<&ExtSkill> = state
+        .project_reply
+        .as_ref()
+        .map(|reply| reply.project_skills.iter().collect())
+        .unwrap_or_default();
+    let total_all = builtin_all.len() + global_all.len() + project_all.len();
+    let enabled_all = builtin_all.iter().filter(|skill| !skill.blocked).count()
+        + global_all.iter().filter(|skill| !skill.blocked).count()
+        + if state.project_skills_on {
+            project_all.iter().filter(|skill| !skill.blocked).count()
+        } else {
+            0
+        };
+    page = page.child(row().w_full().gap(12.0).child(skill_hub_card(state)).child(
+        skill_summary_card(
+            builtin_all.len(),
+            global_all.len(),
+            dir.as_ref().map(|_| project_all.len()),
+            enabled_all,
+            total_all,
+        ),
+    ));
+    let project_count_text = if dir.is_some() {
+        skill_list_count(&project_all)
+    } else {
+        "—".into()
     };
-    if skills.is_empty() {
-        list = list.child(label("No skills installed.", 13.0, 500.0, MUTED));
+    let filters = row()
+        .key("skill-filters")
+        .role("group")
+        .label(crate::i18n::tr("Filter skills by scope"))
+        .gap(6.0)
+        .child(skill_filter_pill(
+            "skill-filter-all",
+            "All",
+            &total_all.to_string(),
+            state.skill_filter == SkillFilter::All,
+            |s: &mut State| s.set_skill_filter(SkillFilter::All),
+        ))
+        .child(skill_filter_pill(
+            "skill-filter-builtin",
+            "Built-in",
+            &builtin_all.len().to_string(),
+            state.skill_filter == SkillFilter::Builtin,
+            |s: &mut State| s.set_skill_filter(SkillFilter::Builtin),
+        ))
+        .child(skill_filter_pill(
+            "skill-filter-global",
+            "Global",
+            &global_all.len().to_string(),
+            state.skill_filter == SkillFilter::Global,
+            |s: &mut State| s.set_skill_filter(SkillFilter::Global),
+        ))
+        .child(skill_filter_pill(
+            "skill-filter-project",
+            "Project",
+            &project_count_text,
+            state.skill_filter == SkillFilter::Project,
+            |s: &mut State| s.set_skill_filter(SkillFilter::Project),
+        ));
+    let search = text_input(&state.skill_search, TextStyle::new(13.0, 450.0).lh(19.0))
+        .key("skill-search")
+        .label(crate::i18n::localize("Search skills".into()))
+        .w(240.0)
+        .h(32.0)
+        .px(9.0)
+        .color(color(TEXT))
+        .placeholder(crate::i18n::localize("Search skills".into()), color(MUTED))
+        .on_edit(|s: &mut State| &mut s.skill_search);
+    let prompt = crate::i18n::tr(
+        "Help me find a skill on Skill Hub and install it. My requirements are as follows:",
+    );
+    let add = row()
+        .key("skill-add")
+        .role("button")
+        .label(crate::i18n::tr("Add skill"))
+        .focusable(true)
+        .h(32.0)
+        .px(11.0)
+        .gap(6.0)
+        .center()
+        .radius(7.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .hover_fill(color("#332b21"))
+        .child(glyph(&icons::PLUS, 12.0, TEXT))
+        .child(label(crate::i18n::tr("Add skill"), 12.5, 600.0, TEXT))
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+            s.add_skill_prompt(&prompt);
+            tx.focus("composer", true);
+        });
+    page = page.child(
+        row()
+            .w_full()
+            .center_y()
+            .gap(10.0)
+            .child(filters)
+            .child(el().grow(1.0))
+            .child(search)
+            .child(add),
+    );
+    let query = state.skill_search.text.trim().to_lowercase();
+    let builtin: Vec<&ExtSkill> = builtin_all
+        .iter()
+        .copied()
+        .filter(|skill| skill_matches(&query, skill))
+        .collect();
+    let global: Vec<&ExtSkill> = global_all
+        .iter()
+        .copied()
+        .filter(|skill| skill_matches(&query, skill))
+        .collect();
+    let project_rows: Vec<&ExtSkill> = project_all
+        .iter()
+        .copied()
+        .filter(|skill| skill_matches(&query, skill))
+        .collect();
+    let show_builtin = matches!(state.skill_filter, SkillFilter::All | SkillFilter::Builtin);
+    let show_global = matches!(state.skill_filter, SkillFilter::All | SkillFilter::Global);
+    let show_project = matches!(state.skill_filter, SkillFilter::All | SkillFilter::Project);
+    if show_builtin && !builtin.is_empty() {
+        let cards = builtin
+            .iter()
+            .map(|skill| skill_card(state, skill, None))
+            .collect();
+        page = page.child(skill_section(
+            "skill-section-builtin",
+            "builtin",
+            "Built-in",
+            "Included with Raven",
+            &skill_list_count(&builtin),
+            cards,
+        ));
     }
-    for skill in skills {
-        list = list.child(skill_row(state, skill));
+    if show_global && !global.is_empty() {
+        let cards = global
+            .iter()
+            .map(|skill| skill_card(state, skill, None))
+            .collect();
+        page = page.child(skill_section(
+            "skill-section-global",
+            "global",
+            "Global",
+            "Available across all conversations",
+            &skill_list_count(&global),
+            cards,
+        ));
     }
-    list
+    if show_project
+        && (query.is_empty()
+            || !project_rows.is_empty()
+            || state.skill_filter == SkillFilter::Project)
+    {
+        page = page.child(project_section(
+            state,
+            dir.as_deref(),
+            &project_rows,
+            &query,
+        ));
+    }
+    let no_hit = !query.is_empty()
+        && (!show_builtin || builtin.is_empty())
+        && (!show_global || global.is_empty())
+        && (!show_project || project_rows.is_empty());
+    if no_hit {
+        page = page.child(
+            col()
+                .key("skill-no-match")
+                .w_full()
+                .padding(16.0)
+                .radius(8.0)
+                .fill(color(PANEL))
+                .border_sides([1.0; 4], color(RULE))
+                .child(label("No matching skill", 13.0, 500.0, MUTED)),
+        );
+    }
+    page
 }
 
 fn tools_list(state: &State) -> El {

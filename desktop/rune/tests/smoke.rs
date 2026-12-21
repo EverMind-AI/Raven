@@ -13,7 +13,7 @@ use raven_rune::App;
 /// The checkpoints the script is checked at, the keys each one must show,
 /// and the keys it must not show. The times are the same ones the script
 /// uses, so the trees line up with the taps that precede them.
-const CHECKPOINTS: [(&str, &[&str], &[&str]); 22] = [
+const CHECKPOINTS: [(&str, &[&str], &[&str]); 23] = [
     (
         "0.22",
         &[
@@ -107,7 +107,31 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 22] = [
     ("4.05", &["raven-window", "session-rail"], &[]),
     (
         "4.27",
-        &["skills-page", "skills-tab-skills", "skills-list"],
+        &[
+            "skills-page",
+            "skills-tab-skills",
+            "skills-list",
+            "skill-hub-card",
+            "skill-hub-switch",
+            "skill-summary-card",
+            "skill-filters",
+            "skill-filter-all",
+            "skill-filter-builtin",
+            "skill-filter-global",
+            "skill-filter-project",
+            "skill-search",
+            "skill-add",
+            "skill-section-builtin",
+            "skill-card-note-taking",
+            "skill-open-note-taking",
+            "skill-switch-note-taking",
+            "skill-section-global",
+            "skill-card-pdf-review",
+            "skill-open-pdf-review",
+            "skill-switch-pdf-review",
+            "skill-section-project",
+            "skill-project-empty",
+        ],
         &[],
     ),
     ("4.47", &["skill-detail-page", "skill-detail-close"], &[]),
@@ -122,6 +146,21 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 22] = [
         "5.27",
         &["skills-page", "skills-tab-plugins", "plugins-list"],
         &[],
+    ),
+    (
+        "5.56",
+        &[
+            "skills-page",
+            "skills-list",
+            "skill-filter-global",
+            "skill-section-global",
+            "skill-card-pdf-review",
+        ],
+        &[
+            "skill-card-note-taking",
+            "skill-section-builtin",
+            "skill-section-project",
+        ],
     ),
     ("6.42", &["tasks-page", "tasks-close"], &[]),
     ("8.02", &["dag-page", "dag-close"], &[]),

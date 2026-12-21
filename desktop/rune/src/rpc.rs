@@ -17,10 +17,10 @@ use crate::protocol::{
     EverosRoles, ExtAgentRows, ExtList, FsList, FsRead, FsUpload, ImportRun, ImportScan,
     ImportStatus, ImportStop, InputHistoryList, KnowledgeBases, KnowledgeDocuments,
     KnowledgeSearch, KnowledgeStatus, MemoryList, MemoryStats, ModelCheckKey, ModelDisconnect,
-    ModelOptions, ModelSaveKey, OauthLoginReply, PlugReply, Push, Sent, Session, SessionBranch,
-    SessionCleared, SessionCompressed, SessionDelete, SessionEffortReply, SessionExport,
-    SessionKnowledge, SessionList, SessionModeReply, SessionOpen, SessionPinned, SessionSearch,
-    SessionTitle, SettingsGet, SettingsSet, SettingsUsage, SetupStatus, SkillDetail, SkillList,
+    ModelOptions, ModelSaveKey, OauthLoginReply, PlugReply, ProjectSkillsReply, Push, Sent,
+    Session, SessionBranch, SessionCleared, SessionCompressed, SessionDelete, SessionEffortReply,
+    SessionExport, SessionKnowledge, SessionList, SessionModeReply, SessionOpen, SessionPinned,
+    SessionSearch, SessionTitle, SettingsGet, SettingsSet, SettingsUsage, SetupStatus, SkillDetail,
     SubagentContext, SubagentList, Subscription, SystemUpgrade, SystemVersion, TaskBoards,
     TaskList, TrajectoryDetail, TrajectoryExportJob, TrajectoryExportStatus, TrajectoryList,
     TrajectoryState, TrajectoryTurns,
@@ -66,13 +66,6 @@ impl Failure {
                 code: -32008,
             } => {
                 "That provider has no usable key yet. Add one in Settings before switching models."
-                    .into()
-            }
-            Self::Rejected {
-                method: "skill.list" | "skill.pin" | "skill.unpin",
-                code: -32601,
-            } => {
-                "Skills are not available in this gateway. Enable the skills plugin and reopen this page."
                     .into()
             }
             Self::Rejected {
@@ -534,12 +527,6 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
         Ok(())
     }
 
-    async fn load_skills(&mut self) -> Result<()> {
-        let reply: SkillList = self.rpc.call("skill.list", json!({})).await?;
-        (self.notify)(Update::Skills(reply.skills));
-        Ok(())
-    }
-
     /// The Agent Plugin packages the host can see.
     async fn load_packages(&mut self) -> Result<()> {
         let reply: AgentPluginList = self.rpc.call("agent_plugins.list", json!({})).await?;
@@ -554,20 +541,44 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
     /// talks to, with the tools the reader switched off read from the config.
     async fn load_ext(&mut self) -> Result<()> {
         let ext: ExtList = self.rpc.call("ext.list", json!({})).await?;
-        let disabled = match self
+        let (disabled, skill_hub_on, project_skills_on) = match self
             .rpc
             .call::<SettingsGet>("settings.get", json!({}))
             .await
         {
-            Ok(reply) => disabled_tools(&reply.settings),
-            Err(_) => Vec::new(),
+            Ok(reply) => (
+                disabled_tools(&reply.settings),
+                reply.skill_hub_on,
+                reply.project_skills_on,
+            ),
+            Err(_) => (Vec::new(), false, true),
         };
         (self.notify)(Update::Ext {
             tools: ext.tools,
             mcp: ext.mcp,
             disabled_tools: disabled,
             skills: ext.skills,
+            skill_hub_on,
+            project_skills_on,
         });
+        Ok(())
+    }
+
+    async fn load_project_skills(&mut self, dir: &str) -> Result<()> {
+        match self
+            .rpc
+            .call::<ProjectSkillsReply>(
+                "skills.manage",
+                json!({"action": "project_list", "project_dir": dir}),
+            )
+            .await
+        {
+            Ok(reply) => (self.notify)(Update::ProjectSkills(Box::new(reply))),
+            Err(error @ Failure::Rejected { .. }) => {
+                (self.notify)(Update::ProjectSkillsFailed(error.message()));
+            }
+            Err(error) => return Err(error),
+        }
         Ok(())
     }
 
@@ -1628,7 +1639,6 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     reply.from_version, reply.to_version, reply.status
                 )));
             }
-            Action::LoadSkills => self.load_skills().await?,
             Action::LoadExt => self.load_ext().await?,
             Action::ToggleTool {
                 name,
@@ -1681,21 +1691,78 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 self.load_ext().await?;
             }
             Action::LoadPackages => self.load_packages().await?,
-            Action::InspectSkill { name } => {
-                let reply: SkillDetail = self
-                    .rpc
-                    .call("skills.manage", json!({"action": "inspect", "query": name}))
-                    .await?;
+            Action::LoadProjectSkills { dir } => self.load_project_skills(&dir).await?,
+            Action::InspectSkill { name, project_dir } => {
+                let mut params = json!({"action": "inspect", "query": name});
+                if let Some(dir) = project_dir {
+                    params["project_dir"] = json!(dir);
+                }
+                let reply: SkillDetail = self.rpc.call("skills.manage", params).await?;
                 (self.notify)(Update::SkillDetail(reply));
             }
-            Action::SetSkillBlocked { name, blocked } => {
+            Action::SetSkillBlocked {
+                name,
+                blocked,
+                project_dir,
+            } => {
                 let action = if blocked { "block" } else { "unblock" };
                 let _: Value = self
                     .rpc
                     .call("skills.manage", json!({"action": action, "query": name}))
                     .await?;
+                (self.notify)(Update::ExtStatus(if blocked {
+                    format!("Blocked {name}.")
+                } else {
+                    format!("Unblocked {name}.")
+                }));
                 self.load_ext().await?;
-                self.load_skills().await?;
+                if let Some(dir) = project_dir {
+                    self.load_project_skills(&dir).await?;
+                }
+            }
+            Action::SetSkillHub { enabled } => {
+                let reply: SettingsSet = self
+                    .rpc
+                    .call(
+                        "settings.set",
+                        json!({"key": "skillForge.router.hub.enabled", "value": enabled}),
+                    )
+                    .await?;
+                self.load_ext().await?;
+                let message = if reply.applied {
+                    if enabled {
+                        "Skill Hub search is on.".to_owned()
+                    } else {
+                        "Skill Hub search is off.".to_owned()
+                    }
+                } else {
+                    reply
+                        .warning
+                        .unwrap_or_else(|| "The gateway did not apply the change.".into())
+                };
+                (self.notify)(Update::ExtStatus(message));
+            }
+            Action::SetProjectSkills { enabled } => {
+                let reply: SettingsSet = self
+                    .rpc
+                    .call(
+                        "settings.set",
+                        json!({"key": "skillForge.projectSkills.enabled", "value": enabled}),
+                    )
+                    .await?;
+                self.load_ext().await?;
+                let message = if reply.applied {
+                    if enabled {
+                        "Project skills are on.".to_owned()
+                    } else {
+                        "Project skills are off.".to_owned()
+                    }
+                } else {
+                    reply
+                        .warning
+                        .unwrap_or_else(|| "The gateway did not apply the change.".into())
+                };
+                (self.notify)(Update::ExtStatus(message));
             }
             Action::SetPackageMcp { name, enabled } => {
                 let _: Value = self
@@ -1706,16 +1773,6 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     )
                     .await?;
                 self.load_packages().await?;
-            }
-            Action::PinSkill { name, pinned } => {
-                let method = if pinned { "skill.pin" } else { "skill.unpin" };
-                let _: Value = self.rpc.call(method, json!({"skill_name": name})).await?;
-                (self.notify)(Update::SkillsStatus(if pinned {
-                    "Skill pinned.".into()
-                } else {
-                    "Skill unpinned.".into()
-                }));
-                self.load_skills().await?;
             }
             Action::LoadWorkspace { path } => {
                 let session = self.current.as_ref().map(|entry| entry.id.clone());

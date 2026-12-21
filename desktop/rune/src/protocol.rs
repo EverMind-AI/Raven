@@ -1548,25 +1548,6 @@ pub struct FsRead {
     pub size: u64,
 }
 
-#[derive(Clone, Deserialize)]
-pub struct SkillInfo {
-    pub name: String,
-    #[serde(default)]
-    pub source: String,
-    #[serde(default)]
-    pub pinned: bool,
-    #[serde(default)]
-    pub description: String,
-    #[serde(default)]
-    pub tags: Vec<String>,
-}
-
-#[derive(Deserialize)]
-pub struct SkillList {
-    #[serde(default)]
-    pub skills: Vec<SkillInfo>,
-}
-
 /// One skill's metadata, as the inspector answers it: where it lives and the
 /// body of its SKILL.md.
 #[derive(Deserialize, Default)]
@@ -1622,6 +1603,18 @@ pub struct ExtSkill {
     pub hub_id: String,
     #[serde(default)]
     pub blocked: bool,
+}
+
+/// The project skills found under a chosen folder's `.agents/skills`, and
+/// whether the runtime offers project skills at all.
+#[derive(Deserialize)]
+pub struct ProjectSkillsReply {
+    #[serde(default)]
+    pub project_dir: String,
+    #[serde(default = "default_true")]
+    pub project_skills_enabled: bool,
+    #[serde(default)]
+    pub project_skills: Vec<ExtSkill>,
 }
 
 #[derive(Deserialize)]
@@ -1764,6 +1757,10 @@ pub struct SettingsGet {
     pub settings: Map<String, Value>,
     #[serde(default)]
     pub context_window_tokens: Option<u64>,
+    #[serde(default)]
+    pub skill_hub_on: bool,
+    #[serde(default = "default_true")]
+    pub project_skills_on: bool,
 }
 
 #[derive(Clone, Default, Deserialize)]
