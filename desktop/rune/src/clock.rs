@@ -109,6 +109,91 @@ pub fn stamp(when: &Moment, now: &Moment) -> String {
     }
 }
 
+/// When a moment reads beside a row: the clock today, a word for the last two
+/// days, and only the date beyond that.
+pub fn when_text(when: &Moment, now: &Moment) -> String {
+    if when.same_day(now) {
+        return format!("{:02}:{:02}", when.hour, when.minute);
+    }
+    let days = now.days_since(when);
+    if days == 1 {
+        return crate::i18n::tr("Yesterday");
+    }
+    if days == 2 {
+        return crate::i18n::tr("2 days ago");
+    }
+    if when.year == now.year {
+        format!("{:02}-{:02}", when.month, when.day)
+    } else {
+        format!("{}-{:02}-{:02}", when.year, when.month, when.day)
+    }
+}
+
+/// The moment a Unix timestamp (in seconds, fractions allowed) falls on, on
+/// the reader's own clock.
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+#[allow(unsafe_code)]
+pub fn from_epoch(seconds: f64) -> Option<Moment> {
+    if !seconds.is_finite() {
+        return None;
+    }
+    let stamp = seconds as libc::time_t;
+    let mut broken: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::localtime_r(&stamp, &mut broken) }.is_null() {
+        return None;
+    }
+    Some(Moment {
+        year: broken.tm_year as i32 + 1900,
+        month: broken.tm_mon as u32 + 1,
+        day: broken.tm_mday as u32,
+        hour: broken.tm_hour as u32,
+        minute: broken.tm_min as u32,
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn from_epoch(seconds: f64) -> Option<Moment> {
+    if !seconds.is_finite() {
+        return None;
+    }
+    let date = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(seconds * 1000.0));
+    Some(Moment {
+        year: date.get_full_year() as i32,
+        month: date.get_month() as u32 + 1,
+        day: date.get_date() as u32,
+        hour: date.get_hours() as u32,
+        minute: date.get_minutes() as u32,
+    })
+}
+
+#[cfg(not(any(unix, target_arch = "wasm32")))]
+pub fn from_epoch(seconds: f64) -> Option<Moment> {
+    if !seconds.is_finite() {
+        return None;
+    }
+    let whole = seconds.floor() as i64;
+    let days = whole.div_euclid(86_400);
+    let rest = whole.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    Some(Moment {
+        year,
+        month,
+        day,
+        hour: (rest / 3_600) as u32,
+        minute: ((rest % 3_600) / 60) as u32,
+    })
+}
+
+/// A Unix timestamp read beside a row, or nothing when none was measured.
+pub fn when_label(epoch_s: f64, now: &Moment) -> String {
+    if !epoch_s.is_finite() || epoch_s <= 0.0 {
+        return String::new();
+    }
+    from_epoch(epoch_s)
+        .map(|when| when_text(&when, now))
+        .unwrap_or_default()
+}
+
 #[cfg(target_arch = "wasm32")]
 fn browser_now() -> Moment {
     let date = js_sys::Date::new_0();
@@ -263,5 +348,24 @@ mod tests {
             stamp(&moment(2025, 10, 29, 9, 28), &now),
             "2025-10-29 09:28"
         );
+    }
+
+    #[test]
+    fn a_moment_beside_a_row_reads_as_a_clock_word_or_date() {
+        crate::i18n::set_language("en");
+        let now = moment(2026, 12, 22, 12, 0);
+        assert_eq!(when_text(&moment(2026, 12, 22, 9, 5), &now), "09:05");
+        assert_eq!(when_text(&moment(2026, 12, 21, 9, 5), &now), "Yesterday");
+        assert_eq!(when_text(&moment(2026, 12, 20, 9, 5), &now), "2 days ago");
+        assert_eq!(when_text(&moment(2026, 12, 10, 9, 5), &now), "12-10");
+        assert_eq!(when_text(&moment(2025, 12, 10, 9, 5), &now), "2025-12-10");
+    }
+
+    #[test]
+    fn a_timestamp_becomes_a_moment_and_an_empty_one_says_nothing() {
+        assert!(from_epoch(1_700_000_000.0).is_some());
+        assert!(from_epoch(f64::NAN).is_none());
+        let now = moment(2026, 12, 22, 12, 0);
+        assert_eq!(when_label(0.0, &now), "");
     }
 }

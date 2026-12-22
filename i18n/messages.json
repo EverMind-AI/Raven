@@ -15724,6 +15724,15 @@
     "Copied the import command.": "已复制导入命令。",
     "Packages that follow the Agent Plugins format bring skills and MCP servers. List a package's folder in agentPlugins.packages to see it here.": "这里列出遵循 Agent Plugins 协议的插件包，它们可以带来技能和 MCP 服务。把包所在的目录写进 agentPlugins.packages，就能在这里看到。",
     "Details": "详情",
-    "This package is not installed.": "这个插件包还没有安装。"
+    "This package is not installed.": "这个插件包还没有安装。",
+    "2 days ago": "前天",
+    "Auto-archive": "自动归档",
+    "Sessions with no new message for {n} days": "超过 {n} 天没有新消息的会话",
+    "Auto-archive is on.": "自动归档已开启。",
+    "Auto-archive is off.": "自动归档已关闭。",
+    "Enabling auto-archive...": "正在开启自动归档…",
+    "Disabling auto-archive...": "正在关闭自动归档…",
+    "Show in file manager": "在文件管理器中显示",
+    "No archived sessions yet": "还没有归档的会话"
   }
 }

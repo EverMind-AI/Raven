@@ -1583,6 +1583,33 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 self.load_import().await?;
             }
             Action::LoadArchive => self.load_archive().await?,
+            Action::SetAutoArchive { enabled } => {
+                let value = if enabled { json!(30) } else { Value::Null };
+                let reply: SettingsSet = self
+                    .rpc
+                    .call(
+                        "settings.set",
+                        json!({"key": "sessions.autoArchiveAfterDays", "value": value}),
+                    )
+                    .await?;
+                self.load_settings_info().await?;
+                self.load_archive().await?;
+                self.refresh().await?;
+                (self.notify)(Update::ArchiveStatus(if reply.applied {
+                    if enabled {
+                        "Auto-archive is on.".to_owned()
+                    } else {
+                        "Auto-archive is off.".to_owned()
+                    }
+                } else {
+                    reply
+                        .warning
+                        .unwrap_or_else(|| "The gateway did not apply the change.".into())
+                }));
+            }
+            Action::RevealPlace { place } => {
+                let _: Value = self.rpc.call("fs.reveal", json!({"place": place})).await?;
+            }
             Action::RestoreSession { id } => {
                 let _: Value = self
                     .rpc
