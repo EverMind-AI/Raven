@@ -11,13 +11,13 @@ use rune_kit::{Kit, Markdown};
 
 use crate::app::{
     ASK_CLIP_LINES, Action, Connection, DATE_GAP_MINUTES, DeskChange, DeskPane, DeskPaneKind,
-    Entry, ImportRowKind, PERMISSION_TIERS, Role, RoleValue, SettingsTab, SkillFilter, SkillsTab,
-    State, SubagentOrb, Theme, ask_is_clipped, chat_context_pin, chat_effort, chat_iter_cap,
-    role_clearable, role_everos_missing, role_everos_section, role_follows_chat, role_kind,
-    role_locked, role_media_kind, role_name, role_offered_models, role_optional,
-    role_provider_name, role_providers, role_use, role_value, role_visible, split_attachments,
-    tool_blocker, tool_role_of, web_borrowed_key, web_key_on_file, web_vendor, web_vendor_choices,
-    web_vendor_label, web_vendor_serves_pictures, web_vendor_url,
+    Entry, ImportRowKind, KnowledgeAddKind, PERMISSION_TIERS, Role, RoleValue, SettingsTab,
+    SkillFilter, SkillsTab, State, SubagentOrb, Theme, ask_is_clipped, chat_context_pin,
+    chat_effort, chat_iter_cap, role_clearable, role_everos_missing, role_everos_section,
+    role_follows_chat, role_kind, role_locked, role_media_kind, role_name, role_offered_models,
+    role_optional, role_provider_name, role_providers, role_use, role_value, role_visible,
+    split_attachments, tool_blocker, tool_role_of, web_borrowed_key, web_key_on_file, web_vendor,
+    web_vendor_choices, web_vendor_label, web_vendor_serves_pictures, web_vendor_url,
 };
 use crate::clock::Moment;
 use crate::icons;
@@ -14968,7 +14968,7 @@ fn knowledge_base_row(state: &State, base: &KnowledgeBase) -> El {
     item
 }
 
-fn knowledge_doc_row(doc: &KnowledgeDocument) -> El {
+fn knowledge_doc_row(state: &State, doc: &KnowledgeDocument) -> El {
     let ink = if doc.status == "indexed" {
         GREEN
     } else if doc.status == "failed" {
@@ -14976,7 +14976,13 @@ fn knowledge_doc_row(doc: &KnowledgeDocument) -> El {
     } else {
         MUTED
     };
+    let reindex_key = format!("knowledge-doc-reindex-{}", doc.id);
+    let delete_key = format!("knowledge-doc-delete-{}", doc.id);
+    let doc_id = doc.id.clone();
+    let doc_for_delete = doc.id.clone();
+    let busy = state.knowledge_busy;
     let mut panel = col()
+        .key(format!("knowledge-doc-{}", doc.id))
         .w_full()
         .padding(9.0)
         .gap(2.0)
@@ -14993,7 +14999,13 @@ fn knowledge_doc_row(doc: &KnowledgeDocument) -> El {
                         .grow(1.0)
                         .truncate(),
                 )
-                .child(label(doc.status.as_str(), 10.5, 600.0, ink)),
+                .child(label(doc.status.as_str(), 10.5, 600.0, ink))
+                .child(caption_button(&reindex_key, "Rebuild", !busy, move |s| {
+                    s.reindex_knowledge_doc(&doc_id);
+                }))
+                .child(caption_button(&delete_key, "Delete", !busy, move |s| {
+                    s.ask_delete_knowledge_doc(&doc_for_delete);
+                })),
         )
         .child(label(
             format!(
@@ -15006,6 +15018,37 @@ fn knowledge_doc_row(doc: &KnowledgeDocument) -> El {
             450.0,
             MUTED,
         ));
+    if state.knowledge_doc_delete.as_deref() == Some(doc.id.as_str()) {
+        let cancel_key = format!("knowledge-doc-delete-cancel-{}", doc.id);
+        let confirm_key = format!("knowledge-doc-delete-confirm-{}", doc.id);
+        panel = panel.child(
+            row()
+                .key(format!("knowledge-doc-delete-confirm-row-{}", doc.id))
+                .w_full()
+                .center_y()
+                .gap(6.0)
+                .pt(4.0)
+                .child(
+                    label("Delete this document?", 11.5, 500.0, TEXT)
+                        .grow(1.0)
+                        .truncate(),
+                )
+                .child(button(
+                    &cancel_key,
+                    "Cancel",
+                    false,
+                    !busy,
+                    State::cancel_delete_knowledge_doc,
+                ))
+                .child(button(
+                    &confirm_key,
+                    "Delete",
+                    true,
+                    !busy,
+                    State::confirm_delete_knowledge_doc,
+                )),
+        );
+    }
     if !doc.error.is_empty() {
         panel = panel.child(label(doc.error.as_str(), 11.0, 450.0, ERROR).wrap_anywhere());
     }
@@ -15013,6 +15056,174 @@ fn knowledge_doc_row(doc: &KnowledgeDocument) -> El {
         panel = panel.child(label(doc.warning.as_str(), 11.0, 450.0, MUTED).wrap_anywhere());
     }
     panel
+}
+
+fn knowledge_create_form(state: &State) -> El {
+    let can_create = !state.knowledge_new_name.text.trim().is_empty() && !state.knowledge_busy;
+    let name = text_input(&state.knowledge_new_name, TextStyle::new(12.5, 450.0))
+        .key("knowledge-new-name")
+        .label(crate::i18n::localize("Name".into()))
+        .w(220.0)
+        .h(32.0)
+        .px(9.0)
+        .color(color(TEXT))
+        .placeholder(crate::i18n::localize("Name".into()), color(MUTED))
+        .on_edit(|s: &mut State| &mut s.knowledge_new_name)
+        .on_submit(|s: &mut State, _| s.create_knowledge_base());
+    let desc = text_input(&state.knowledge_new_desc, TextStyle::new(12.5, 450.0))
+        .key("knowledge-new-desc")
+        .label(crate::i18n::localize("Description".into()))
+        .grow(1.0)
+        .min_w(0.0)
+        .h(32.0)
+        .px(9.0)
+        .color(color(TEXT))
+        .placeholder(crate::i18n::localize("Description".into()), color(MUTED))
+        .on_edit(|s: &mut State| &mut s.knowledge_new_desc)
+        .on_submit(|s: &mut State, _| s.create_knowledge_base());
+    col()
+        .key("knowledge-create-form")
+        .w_full()
+        .padding(12.0)
+        .gap(8.0)
+        .radius(8.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .child(label("New knowledge base", 13.0, 600.0, TEXT))
+        .child(row().w_full().gap(8.0).center_y().child(name).child(desc))
+        .child(
+            row()
+                .gap(8.0)
+                .center_y()
+                .child(switch_control(
+                    "knowledge-new-noembed",
+                    state.knowledge_new_no_embed,
+                    "Create without an embedding model",
+                    !state.knowledge_busy,
+                    State::toggle_knowledge_no_embed,
+                ))
+                .child(label(
+                    "Create without an embedding model",
+                    12.0,
+                    500.0,
+                    MUTED,
+                )),
+        )
+        .child(
+            row()
+                .gap(8.0)
+                .child(button(
+                    "knowledge-create-submit",
+                    "Create",
+                    true,
+                    can_create,
+                    State::create_knowledge_base,
+                ))
+                .child(button(
+                    "knowledge-create-cancel",
+                    "Cancel",
+                    false,
+                    true,
+                    State::close_knowledge_create,
+                )),
+        )
+}
+
+fn knowledge_add_note_form(state: &State) -> El {
+    let can_add = !state.knowledge_note_title.text.trim().is_empty()
+        && !state.knowledge_note_text.text.trim().is_empty()
+        && !state.knowledge_busy;
+    let title = text_input(&state.knowledge_note_title, TextStyle::new(12.5, 450.0))
+        .key("knowledge-note-title")
+        .label(crate::i18n::localize("Title".into()))
+        .w(200.0)
+        .h(32.0)
+        .px(9.0)
+        .color(color(TEXT))
+        .placeholder(crate::i18n::localize("Title".into()), color(MUTED))
+        .on_edit(|s: &mut State| &mut s.knowledge_note_title)
+        .on_submit(|s: &mut State, _| s.submit_knowledge_note());
+    let body = text_input(&state.knowledge_note_text, TextStyle::new(12.5, 450.0))
+        .key("knowledge-note-text")
+        .label(crate::i18n::localize("Note text".into()))
+        .grow(1.0)
+        .min_w(0.0)
+        .h(32.0)
+        .px(9.0)
+        .color(color(TEXT))
+        .placeholder(crate::i18n::localize("Note text".into()), color(MUTED))
+        .on_edit(|s: &mut State| &mut s.knowledge_note_text)
+        .on_submit(|s: &mut State, _| s.submit_knowledge_note());
+    col()
+        .key("knowledge-note-form")
+        .w_full()
+        .padding(10.0)
+        .gap(8.0)
+        .radius(8.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .child(label("Add note", 12.5, 600.0, TEXT))
+        .child(row().w_full().gap(8.0).center_y().child(title).child(body))
+        .child(
+            row()
+                .gap(8.0)
+                .child(button(
+                    "knowledge-note-submit",
+                    "Add",
+                    true,
+                    can_add,
+                    State::submit_knowledge_note,
+                ))
+                .child(button(
+                    "knowledge-note-cancel",
+                    "Cancel",
+                    false,
+                    true,
+                    State::close_knowledge_add,
+                )),
+        )
+}
+
+fn knowledge_add_url_form(state: &State) -> El {
+    let can_add = !state.knowledge_url.text.trim().is_empty() && !state.knowledge_busy;
+    let url = text_input(&state.knowledge_url, TextStyle::new(12.5, 450.0))
+        .key("knowledge-url")
+        .label(crate::i18n::localize("URL".into()))
+        .w_full()
+        .h(32.0)
+        .px(9.0)
+        .color(color(TEXT))
+        .placeholder("https://example.com/page", color(MUTED))
+        .on_edit(|s: &mut State| &mut s.knowledge_url)
+        .on_submit(|s: &mut State, _| s.submit_knowledge_url());
+    col()
+        .key("knowledge-url-form")
+        .w_full()
+        .padding(10.0)
+        .gap(8.0)
+        .radius(8.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .child(label("Add URL", 12.5, 600.0, TEXT))
+        .child(url)
+        .child(
+            row()
+                .gap(8.0)
+                .child(button(
+                    "knowledge-url-submit",
+                    "Add",
+                    true,
+                    can_add,
+                    State::submit_knowledge_url,
+                ))
+                .child(button(
+                    "knowledge-url-cancel",
+                    "Cancel",
+                    false,
+                    true,
+                    State::close_knowledge_add,
+                )),
+        )
 }
 
 fn knowledge_hit_row(hit: &KnowledgeHit) -> El {
@@ -15057,14 +15268,26 @@ fn knowledge_page(state: &State) -> El {
             .center_y()
             .justify_between()
             .child(label("Knowledge", 24.0, 650.0, TEXT))
-            .child(icon_button(
-                "knowledge-close",
-                &icons::CLOSE,
-                "Close",
-                false,
-                true,
-                State::close_knowledge,
-            )),
+            .child(
+                row()
+                    .gap(8.0)
+                    .center_y()
+                    .child(button(
+                        "knowledge-new-base",
+                        "New base",
+                        false,
+                        !state.knowledge_busy,
+                        State::open_knowledge_create,
+                    ))
+                    .child(icon_button(
+                        "knowledge-close",
+                        &icons::CLOSE,
+                        "Close",
+                        false,
+                        true,
+                        State::close_knowledge,
+                    )),
+            ),
     );
     if let Some(error) = &state.error {
         panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
@@ -15083,6 +15306,9 @@ fn knowledge_page(state: &State) -> El {
             450.0,
             MUTED,
         ));
+    }
+    if state.knowledge_base_create_open {
+        panel = panel.child(knowledge_create_form(state));
     }
     let Some(bases) = &state.knowledge_bases else {
         return panel.child(label(
@@ -15114,15 +15340,80 @@ fn knowledge_page(state: &State) -> El {
         .and_then(|id| bases.iter().find(|base| base.id == id))
     {
         Some(base) => {
-            let mut detail = col()
-                .w_full()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(8.0)
-                .child(label(base.name.as_str(), 16.0, 620.0, TEXT).truncate());
+            let mut head = row().w_full().center_y().gap(8.0).child(
+                label(base.name.as_str(), 16.0, 620.0, TEXT)
+                    .grow(1.0)
+                    .truncate(),
+            );
+            if state.knowledge_base_delete.as_deref() == Some(base.id.as_str()) {
+                let title = crate::i18n::fill("Delete {name}?", &[("name", base.name.as_str())]);
+                head = head.child(
+                    row()
+                        .key("knowledge-base-delete-confirm")
+                        .gap(6.0)
+                        .center_y()
+                        .child(label(title.as_str(), 12.0, 600.0, TEXT))
+                        .child(label(
+                            "This removes its documents and chunks.",
+                            11.5,
+                            450.0,
+                            MUTED,
+                        ))
+                        .child(button(
+                            "knowledge-base-delete-cancel",
+                            "Cancel",
+                            false,
+                            !state.knowledge_busy,
+                            State::cancel_delete_knowledge_base,
+                        ))
+                        .child(button(
+                            "knowledge-base-delete-sure",
+                            "Delete",
+                            true,
+                            !state.knowledge_busy,
+                            State::confirm_delete_knowledge_base,
+                        )),
+                );
+            } else {
+                head = head.child(button(
+                    "knowledge-base-delete",
+                    "Delete base",
+                    false,
+                    !state.knowledge_busy,
+                    State::ask_delete_knowledge_base,
+                ));
+            }
+            let mut detail = col().w_full().grow(1.0).min_w(0.0).gap(8.0).child(head);
             if !base.description.is_empty() {
                 detail = detail
                     .child(label(base.description.as_str(), 12.0, 450.0, MUTED).wrap_anywhere());
+            }
+            detail = detail.child(
+                row()
+                    .gap(8.0)
+                    .child(button(
+                        "knowledge-add-note",
+                        "Add note",
+                        false,
+                        !state.knowledge_busy,
+                        |s: &mut State| s.open_knowledge_add(KnowledgeAddKind::Note),
+                    ))
+                    .child(button(
+                        "knowledge-add-url",
+                        "Add URL",
+                        false,
+                        !state.knowledge_busy,
+                        |s: &mut State| s.open_knowledge_add(KnowledgeAddKind::Url),
+                    )),
+            );
+            match state.knowledge_add_kind {
+                Some(KnowledgeAddKind::Note) => {
+                    detail = detail.child(knowledge_add_note_form(state));
+                }
+                Some(KnowledgeAddKind::Url) => {
+                    detail = detail.child(knowledge_add_url_form(state));
+                }
+                None => {}
             }
             let mut search = text_input(&state.knowledge_query, TextStyle::new(12.5, 450.0))
                 .key("knowledge-search")
@@ -15181,7 +15472,7 @@ fn knowledge_page(state: &State) -> El {
                             ));
                         }
                         for doc in docs {
-                            content = content.child(knowledge_doc_row(doc));
+                            content = content.child(knowledge_doc_row(state, doc));
                         }
                     }
                     None => {
