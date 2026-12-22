@@ -9245,18 +9245,7 @@ fn archive_page(state: &State) -> El {
         panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
     }
     panel = panel.child(label("Archive", 15.0, 600.0, MUTED));
-    let Some(sessions) = &state.archive else {
-        return panel.child(label(
-            if state.archive_busy {
-                "Loading archived sessions..."
-            } else {
-                "No archived sessions loaded."
-            },
-            14.0,
-            500.0,
-            MUTED,
-        ));
-    };
+    let now = crate::clock::now();
     let mut list = col()
         .key("archive-list")
         .w_full()
@@ -9264,46 +9253,68 @@ fn archive_page(state: &State) -> El {
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .gap(6.0);
-    if sessions.is_empty() {
-        list = list.child(label("No archived sessions.", 13.0, 500.0, MUTED));
-    }
-    for session in sessions {
-        let id = session.id.clone();
-        let restore = id.clone();
-        let delete = id.clone();
-        list = list.child(
-            row()
-                .w_full()
-                .center_y()
-                .gap(10.0)
-                .px(10.0)
-                .py(8.0)
-                .radius(8.0)
-                .fill(color(PANEL))
-                .border_sides([1.0; 4], color(RULE))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(2.0)
-                        .child(label(session.label(), 13.0, 550.0, TEXT).truncate())
-                        .child(label(session.id.as_str(), 11.0, 450.0, MUTED).truncate()),
-                )
-                .child(button(
-                    &format!("archive-restore-{id}"),
-                    "Restore",
-                    false,
-                    !state.archive_busy,
-                    move |s: &mut State| s.restore_session(&restore),
-                ))
-                .child(button(
-                    &format!("archive-delete-{id}"),
-                    "Delete",
-                    false,
-                    !state.archive_busy,
-                    move |s: &mut State| s.ask_delete_archive(&delete),
-                )),
-        );
+    match &state.archive {
+        None => {
+            list = list.child(label(
+                if state.archive_busy {
+                    "Loading archived sessions..."
+                } else {
+                    "No archived sessions loaded."
+                },
+                14.0,
+                500.0,
+                MUTED,
+            ));
+        }
+        Some(sessions) if sessions.is_empty() => {
+            list = list.child(label("No archived sessions yet", 13.0, 500.0, MUTED));
+        }
+        Some(sessions) => {
+            for session in sessions {
+                let id = session.id.clone();
+                let restore = id.clone();
+                let delete = id.clone();
+                let when = crate::clock::when_label(session.updated_at, &now);
+                let detail = if when.is_empty() {
+                    session.id.clone()
+                } else {
+                    when
+                };
+                list = list.child(
+                    row()
+                        .w_full()
+                        .center_y()
+                        .gap(10.0)
+                        .px(10.0)
+                        .py(8.0)
+                        .radius(8.0)
+                        .fill(color(PANEL))
+                        .border_sides([1.0; 4], color(RULE))
+                        .child(
+                            col()
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .gap(2.0)
+                                .child(label(session.label(), 13.0, 550.0, TEXT).truncate())
+                                .child(label(detail.as_str(), 11.0, 450.0, MUTED).truncate()),
+                        )
+                        .child(button(
+                            &format!("archive-restore-{id}"),
+                            "Restore",
+                            false,
+                            !state.archive_busy,
+                            move |s: &mut State| s.restore_session(&restore),
+                        ))
+                        .child(button(
+                            &format!("archive-delete-{id}"),
+                            "Delete",
+                            false,
+                            !state.archive_busy,
+                            move |s: &mut State| s.ask_delete_archive(&delete),
+                        )),
+                );
+            }
+        }
     }
     panel = panel.child(list);
     if let Some(id) = &state.archive_confirm {
@@ -9351,6 +9362,43 @@ fn archive_page(state: &State) -> El {
                 ),
         );
     }
+    let auto_on = crate::app::auto_archive_on(&state.settings_raw);
+    let switch_label = crate::i18n::tr("Auto-archive");
+    panel = panel.child(
+        row()
+            .key("archive-auto-row")
+            .w_full()
+            .center_y()
+            .justify_between()
+            .gap(10.0)
+            .padding(10.0)
+            .radius(8.0)
+            .fill(color(PANEL))
+            .border_sides([1.0; 4], color(RULE))
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .child(label("Auto-archive", 13.0, 600.0, TEXT))
+                    .child(label(
+                        crate::i18n::fill(
+                            "Sessions with no new message for {n} days",
+                            &[("n", "30")],
+                        ),
+                        11.5,
+                        450.0,
+                        MUTED,
+                    )),
+            )
+            .child(switch_control(
+                "archive-auto-switch",
+                auto_on,
+                &switch_label,
+                !state.archive_busy,
+                move |s: &mut State| s.set_auto_archive(!auto_on),
+            )),
+    );
     if let Some(status) = &state.archive_status {
         panel = panel.child(label(status.as_str(), 12.5, 500.0, MUTED));
     }
@@ -10584,12 +10632,68 @@ fn about_page(state: &State) -> El {
     }
     panel = panel.child(row().w_full().h(1.0).fill(color(RULE)));
     if let Some(config) = &state.about_config_path {
-        panel = panel.child(line("Config", config.as_str()));
+        panel = panel.child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(10.0)
+                .child(label("Config", 13.0, 600.0, TEXT))
+                .child(
+                    label(config.as_str(), 13.0, 450.0, MUTED)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .wrap_anywhere(),
+                )
+                .child(button(
+                    "about-reveal-config",
+                    "Show in file manager",
+                    false,
+                    true,
+                    |s: &mut State| s.reveal_place("config"),
+                )),
+        );
     }
     if let Some(workspace) = &state.about_workspace {
-        panel = panel.child(line("Storage", workspace.as_str()));
+        panel = panel.child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(10.0)
+                .child(label("Storage", 13.0, 600.0, TEXT))
+                .child(
+                    label(workspace.as_str(), 13.0, 450.0, MUTED)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .wrap_anywhere(),
+                )
+                .child(button(
+                    "about-reveal-workspace",
+                    "Show in file manager",
+                    false,
+                    true,
+                    |s: &mut State| s.reveal_place("workspace"),
+                )),
+        );
     }
-    panel.child(line("Repository", "https://github.com/EverMind-AI/Raven"))
+    let repo = "https://github.com/EverMind-AI/Raven";
+    panel.child(
+        row()
+            .w_full()
+            .center_y()
+            .gap(10.0)
+            .child(label("Repository", 13.0, 600.0, TEXT))
+            .child(
+                row()
+                    .key("about-open-repo")
+                    .role("button")
+                    .label(repo)
+                    .focusable(true)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .child(label(repo, 13.0, 450.0, GOLD).wrap_anywhere())
+                    .on_press(move |s: &mut State, tx: &mut rune::Tx| s.open_link(repo, tx)),
+            ),
+    )
 }
 
 /// A small switch, as the skill cards wear: a gold track when on, a quiet

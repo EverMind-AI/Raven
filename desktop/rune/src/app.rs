@@ -1003,6 +1003,13 @@ pub fn disabled_tools(raw: &Map<String, Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Whether the automatic archiving of old conversations is switched on.
+pub(crate) fn auto_archive_on(raw: &Map<String, Value>) -> bool {
+    config_value(raw, "sessions.autoArchiveAfterDays")
+        .and_then(Value::as_f64)
+        .is_some_and(|days| days > 0.0)
+}
+
 /// The tools the web vendor pickers list, in the order the page shows them.
 const WEB_SEARCH_VENDORS: [&str; 11] = [
     "serper",
@@ -1599,6 +1606,12 @@ pub enum Action {
         id: String,
     },
     LoadArchive,
+    SetAutoArchive {
+        enabled: bool,
+    },
+    RevealPlace {
+        place: String,
+    },
     RestoreSession {
         id: String,
     },
@@ -4967,6 +4980,26 @@ impl State {
 
     pub fn cancel_delete_archive(&mut self) {
         self.archive_confirm = None;
+    }
+
+    /// Turn the automatic archiving of old conversations on or off.
+    pub fn set_auto_archive(&mut self, enabled: bool) {
+        if self.archive_busy {
+            return;
+        }
+        self.archive_status = Some(if enabled {
+            "Enabling auto-archive...".into()
+        } else {
+            "Disabling auto-archive...".into()
+        });
+        self.archive_busy = self.dispatch(Action::SetAutoArchive { enabled });
+    }
+
+    /// Show one of Raven's own locations in the host's file manager.
+    pub fn reveal_place(&mut self, place: &str) {
+        let _ = self.dispatch(Action::RevealPlace {
+            place: place.to_owned(),
+        });
     }
 
     pub fn export_trajectory(&mut self) {
@@ -10677,6 +10710,9 @@ impl State {
                 problems: Vec::new(),
             },
         }];
+        self.version = Some(("1.5.0".into(), "1.5.0".into(), "1.0".into()));
+        self.about_config_path = Some("~/.raven/config.json".into());
+        self.about_workspace = Some("~/.raven/workspace".into());
     }
 }
 
@@ -13676,6 +13712,52 @@ mod tools_tests {
         state.close_plugin_detail();
         assert!(!state.plugin_detail_open);
         assert!(state.plugin_detail_name.is_empty());
+    }
+}
+#[cfg(test)]
+mod settings_polish_tests {
+    use super::*;
+
+    #[test]
+    fn auto_archive_on_reads_the_days_setting() {
+        let raw: Map<String, Value> = serde_json::from_value(json!({
+            "sessions": {"autoArchiveAfterDays": 30}
+        }))
+        .expect("settings parse");
+        assert!(auto_archive_on(&raw));
+        let off: Map<String, Value> = serde_json::from_value(json!({
+            "sessions": {"autoArchiveAfterDays": null}
+        }))
+        .expect("settings parse");
+        assert!(!auto_archive_on(&off));
+        assert!(!auto_archive_on(&Map::new()));
+    }
+
+    #[test]
+    fn auto_archive_switch_dispatches_the_setting() {
+        let mut state = State::default();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.set_auto_archive(true);
+        let action = actions.try_recv().expect("the switch is dispatched");
+        let Action::SetAutoArchive { enabled } = action else {
+            panic!("the action sets auto-archive");
+        };
+        assert!(enabled);
+        assert!(state.archive_busy);
+    }
+
+    #[test]
+    fn revealing_a_place_dispatches_the_reveal() {
+        let mut state = State::default();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.reveal_place("config");
+        let action = actions.try_recv().expect("the reveal is dispatched");
+        let Action::RevealPlace { place } = action else {
+            panic!("the action reveals a place");
+        };
+        assert_eq!(place, "config");
     }
 }
 #[cfg(test)]
