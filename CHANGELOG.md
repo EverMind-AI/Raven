@@ -543,6 +543,11 @@ All notable changes to Raven are documented here.
 
 ### Fixed
 
+- Corrupted or non-UTF-8 ChatGPT `auth.json` files no longer raise an unhandled
+  `UnicodeDecodeError` in `raven.providers.chatgpt_token._read_auth_file`:
+  `stored_credentials()`, `clear_abandoned_device_code()`, and
+  `access_token_and_account()` now treat them as missing credentials.
+
 - Proactive compaction no longer replaces parallel `read_file` images with
   placeholders before the model has seen them. The proactive prune keeps the
   newest configured tool exchanges whole

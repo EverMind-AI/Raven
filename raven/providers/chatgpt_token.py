@@ -39,7 +39,7 @@ def auth_file() -> Path:
 def _read_auth_file() -> dict[str, Any] | None:
     try:
         data = json.loads(auth_file().read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return None
 
     return data if isinstance(data, dict) else None

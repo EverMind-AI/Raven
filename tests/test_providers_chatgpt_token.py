@@ -211,3 +211,15 @@ def test_a_stamp_alone_is_not_a_credential(token_dir: Path) -> None:
     _write(token_dir, {"device_code_requested_at": 1.0})
 
     assert chatgpt_token.stored_credentials() is None
+
+
+def test_non_utf8_auth_file_is_treated_as_missing_credential(token_dir: Path) -> None:
+    auth = token_dir / "auth.json"
+    raw = b"\x80\x81\xff"
+    auth.write_bytes(raw)
+
+    assert chatgpt_token.stored_credentials() is None
+    assert chatgpt_token.clear_abandoned_device_code() is False
+    assert auth.read_bytes() == raw
+    with pytest.raises(RuntimeError, match="provider login openai-codex"):
+        chatgpt_token.access_token_and_account()
