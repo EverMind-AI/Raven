@@ -660,6 +660,45 @@ def test_provider_login_openai_codex_says_so_when_it_would_do_nothing(
     assert opened_urls == [], "a browser tab was opened for a sign-in that did not happen"
 
 
+def test_provider_login_openai_codex_moves_a_non_utf8_auth_file_before_litellm_reads_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    opened_urls: list[str],
+) -> None:
+    """The missing-credential error sends the user here. LiteLLM's
+    ``Authenticator._read_auth_file`` only catches ``OSError``,
+    ``JSONDecodeError`` and ``ValidationError``, so the same non-UTF-8 bytes
+    abort the device flow unless they are no longer at ``auth.json`` when the
+    driver opens it.
+    """
+    from litellm.llms.chatgpt.authenticator import Authenticator
+
+    token_dir = tmp_path / "chatgpt"
+    token_dir.mkdir()
+    auth = token_dir / "auth.json"
+    raw = b"\x80\x81\xff"
+    auth.write_bytes(raw)
+    monkeypatch.setenv("CHATGPT_TOKEN_DIR", str(token_dir))
+
+    seen: list[object] = []
+    real_read = Authenticator._read_auth_file
+
+    def get_access_token(self) -> str:
+        seen.append(real_read(self))
+        return "fresh-token"
+
+    monkeypatch.setattr(Authenticator, "get_access_token", get_access_token)
+
+    result = runner.invoke(app, ["provider", "login", "openai-codex"])
+
+    assert result.exit_code == 0, result.stdout
+    assert seen == [None], "LiteLLM still opened the unreadable auth file"
+    assert not auth.exists()
+    assert (token_dir / "auth.json.unreadable").read_bytes() == raw
+    assert "Authenticated with OpenAI Codex" in result.stdout
+    assert opened_urls == ["https://auth.openai.com/codex/device"]
+
+
 def test_provider_login_openai_codex_signs_in_over_a_credential_that_stopped_working(
     monkeypatch: pytest.MonkeyPatch,
     opened_urls: list[str],

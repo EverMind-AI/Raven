@@ -219,7 +219,10 @@ def test_non_utf8_auth_file_is_treated_as_missing_credential(token_dir: Path) ->
     auth.write_bytes(raw)
 
     assert chatgpt_token.stored_credentials() is None
+    # False: there was no device code. The bytes still leave the path, because
+    # both sign-in paths call this before LiteLLM opens the file.
     assert chatgpt_token.clear_abandoned_device_code() is False
-    assert auth.read_bytes() == raw
+    assert not auth.exists()
+    assert (token_dir / "auth.json.unreadable").read_bytes() == raw
     with pytest.raises(RuntimeError, match="provider login openai-codex"):
         chatgpt_token.access_token_and_account()
