@@ -1773,6 +1773,17 @@ pub enum Action {
         document_id: String,
         name: String,
     },
+    SaveKnowledgeSettings {
+        base_id: String,
+        name: String,
+        description: String,
+        top_k: u64,
+        chunk_size: u64,
+        chunk_overlap: u64,
+        table_context_size: u64,
+        image_context_size: u64,
+        separator: String,
+    },
     LoadSubagents,
     LoadSubagentContext {
         id: String,
@@ -2415,6 +2426,20 @@ pub(crate) fn knowledge_url_allowed(url: &str) -> bool {
         && host
             .chars()
             .all(|ch| !ch.is_whitespace() && !ch.is_control())
+}
+
+/// Escapes line breaks so a one-line separator field can show them.
+pub(crate) fn knowledge_separator_escape(raw: &str) -> String {
+    raw.replace('\n', "\\n").replace('\t', "\\t")
+}
+
+pub(crate) fn knowledge_separator_unescape(text: &str) -> String {
+    text.replace("\\n", "\n").replace("\\t", "\t")
+}
+
+fn knowledge_setting_count(text: &str, min: u64, max: u64) -> Option<u64> {
+    let value: u64 = text.trim().parse().ok()?;
+    (min..=max).contains(&value).then_some(value)
 }
 
 /// Whether a name the page asks to remove is a plain skill name: no path
@@ -3193,6 +3218,15 @@ pub struct State {
     pub knowledge_new_desc: TextEdit,
     pub knowledge_new_no_embed: bool,
     pub knowledge_base_delete: Option<String>,
+    pub knowledge_settings_open: bool,
+    pub knowledge_set_name: TextEdit,
+    pub knowledge_set_desc: TextEdit,
+    pub knowledge_set_top_k: TextEdit,
+    pub knowledge_set_chunk_size: TextEdit,
+    pub knowledge_set_chunk_overlap: TextEdit,
+    pub knowledge_set_table: TextEdit,
+    pub knowledge_set_image: TextEdit,
+    pub knowledge_set_separator: TextEdit,
     pub knowledge_folders: Option<Vec<KnowledgeFolder>>,
     pub knowledge_folder: String,
     pub knowledge_tree_open: bool,
@@ -3577,6 +3611,15 @@ impl Default for State {
             knowledge_new_desc: TextEdit::new(""),
             knowledge_new_no_embed: false,
             knowledge_base_delete: None,
+            knowledge_settings_open: false,
+            knowledge_set_name: TextEdit::new(""),
+            knowledge_set_desc: TextEdit::new(""),
+            knowledge_set_top_k: TextEdit::new(""),
+            knowledge_set_chunk_size: TextEdit::new(""),
+            knowledge_set_chunk_overlap: TextEdit::new(""),
+            knowledge_set_table: TextEdit::new(""),
+            knowledge_set_image: TextEdit::new(""),
+            knowledge_set_separator: TextEdit::new(""),
             knowledge_folders: None,
             knowledge_folder: String::new(),
             knowledge_tree_open: true,
@@ -6606,6 +6649,7 @@ impl State {
         self.knowledge_move_doc = None;
         self.knowledge_move_naming = false;
         self.knowledge_move_folder_name = TextEdit::new("");
+        self.knowledge_settings_open = false;
         self.knowledge_busy = self.dispatch(Action::LoadKnowledgeDocs {
             base_id: id.to_owned(),
         });
@@ -6851,6 +6895,75 @@ impl State {
             base_id,
             document_id,
             name,
+        });
+    }
+
+    pub fn open_knowledge_settings(&mut self) {
+        let Some(base) = self
+            .knowledge_base
+            .as_deref()
+            .and_then(|id| {
+                self.knowledge_bases
+                    .as_ref()?
+                    .iter()
+                    .find(|base| base.id == id)
+            })
+            .cloned()
+        else {
+            return;
+        };
+        self.knowledge_settings_open = true;
+        self.knowledge_base_delete = None;
+        self.knowledge_set_name = TextEdit::new(base.name);
+        self.knowledge_set_desc = TextEdit::new(base.description);
+        self.knowledge_set_top_k = TextEdit::new(base.top_k.to_string());
+        self.knowledge_set_chunk_size = TextEdit::new(base.chunk_size.to_string());
+        self.knowledge_set_chunk_overlap = TextEdit::new(base.chunk_overlap.to_string());
+        self.knowledge_set_table = TextEdit::new(base.table_context_size.to_string());
+        self.knowledge_set_image = TextEdit::new(base.image_context_size.to_string());
+        self.knowledge_set_separator = TextEdit::new(knowledge_separator_escape(&base.separator));
+        self.error = None;
+    }
+
+    pub fn close_knowledge_settings(&mut self) {
+        self.knowledge_settings_open = false;
+    }
+
+    pub fn save_knowledge_settings(&mut self) {
+        let Some(base_id) = self.knowledge_base.clone() else {
+            return;
+        };
+        let name = self.knowledge_set_name.text.trim().to_owned();
+        if name.is_empty() {
+            self.error = Some("Enter a name for the base.".into());
+            return;
+        }
+        let (Some(top_k), Some(chunk_size), Some(chunk_overlap), Some(table), Some(image)) = (
+            knowledge_setting_count(&self.knowledge_set_top_k.text, 1, 50),
+            knowledge_setting_count(&self.knowledge_set_chunk_size.text, 64, 8192),
+            knowledge_setting_count(&self.knowledge_set_chunk_overlap.text, 0, 8192),
+            knowledge_setting_count(&self.knowledge_set_table.text, 0, 2048),
+            knowledge_setting_count(&self.knowledge_set_image.text, 0, 2048),
+        ) else {
+            self.error = Some("Enter whole numbers within the allowed range.".into());
+            return;
+        };
+        if chunk_overlap >= chunk_size {
+            self.error = Some("Chunk overlap must be smaller than the chunk size.".into());
+            return;
+        }
+        let description = self.knowledge_set_desc.text.trim().to_owned();
+        let separator = knowledge_separator_unescape(&self.knowledge_set_separator.text);
+        self.knowledge_busy = self.dispatch(Action::SaveKnowledgeSettings {
+            base_id,
+            name,
+            description,
+            top_k,
+            chunk_size,
+            chunk_overlap,
+            table_context_size: table,
+            image_context_size: image,
+            separator,
         });
     }
 
@@ -9836,6 +9949,15 @@ impl State {
                 }
                 self.knowledge_bases = Some(bases);
                 self.knowledge_busy = false;
+                self.knowledge_settings_open = false;
+                self.knowledge_set_name = TextEdit::new("");
+                self.knowledge_set_desc = TextEdit::new("");
+                self.knowledge_set_top_k = TextEdit::new("");
+                self.knowledge_set_chunk_size = TextEdit::new("");
+                self.knowledge_set_chunk_overlap = TextEdit::new("");
+                self.knowledge_set_table = TextEdit::new("");
+                self.knowledge_set_image = TextEdit::new("");
+                self.knowledge_set_separator = TextEdit::new("");
             }
             Update::SessionKnowledge { bases } => {
                 self.knowledge_pick = bases;
@@ -11176,6 +11298,13 @@ impl State {
             description: "Notes and specs for the release checklist.".into(),
             documents: 1,
             chunks: 2,
+            embedding_model: "bge-m3".into(),
+            top_k: 6,
+            separator: "\n\n".into(),
+            chunk_size: 2048,
+            chunk_overlap: 215,
+            table_context_size: 64,
+            image_context_size: 64,
         }]);
         self.knowledge_base = Some("demo".into());
         self.knowledge_folders = Some(vec![KnowledgeFolder {
@@ -14443,6 +14572,13 @@ mod knowledge_manage_tests {
             description: String::new(),
             documents: 0,
             chunks: 0,
+            embedding_model: "bge-m3".into(),
+            top_k: 6,
+            separator: "\n\n".into(),
+            chunk_size: 2048,
+            chunk_overlap: 215,
+            table_context_size: 64,
+            image_context_size: 64,
         }
     }
 
@@ -14763,6 +14899,103 @@ mod knowledge_manage_tests {
             panic!("expected a document load");
         };
         assert_eq!(base_id, "kb-b");
+    }
+
+    #[test]
+    fn opening_base_settings_seeds_the_fields_and_escapes_the_separator() {
+        let mut state = State::default();
+        let mut alpha = base("kb-a", "Alpha");
+        alpha.description = "Notes".into();
+        alpha.chunk_size = 1024;
+        alpha.chunk_overlap = 128;
+        alpha.table_context_size = 32;
+        alpha.image_context_size = 48;
+        alpha.separator = "\n\n".into();
+        state.knowledge_bases = Some(vec![alpha]);
+        state.knowledge_base = Some("kb-a".into());
+        state.open_knowledge_settings();
+        assert!(state.knowledge_settings_open);
+        assert_eq!(state.knowledge_set_name.text, "Alpha");
+        assert_eq!(state.knowledge_set_desc.text, "Notes");
+        assert_eq!(state.knowledge_set_top_k.text, "6");
+        assert_eq!(state.knowledge_set_chunk_size.text, "1024");
+        assert_eq!(state.knowledge_set_chunk_overlap.text, "128");
+        assert_eq!(state.knowledge_set_table.text, "32");
+        assert_eq!(state.knowledge_set_image.text, "48");
+        assert_eq!(state.knowledge_set_separator.text, "\\n\\n");
+    }
+
+    #[test]
+    fn saving_base_settings_validates_and_dispatches() {
+        let (mut state, mut actions) = wired();
+        state.knowledge_bases = Some(vec![base("kb-a", "Alpha")]);
+        state.knowledge_base = Some("kb-a".into());
+        state.open_knowledge_settings();
+        state.knowledge_set_top_k.text = "0".into();
+        state.save_knowledge_settings();
+        assert_eq!(
+            state.error.as_deref(),
+            Some("Enter whole numbers within the allowed range.")
+        );
+        assert!(actions.try_recv().is_err());
+
+        state.knowledge_set_top_k.text = "10".into();
+        state.knowledge_set_chunk_size.text = "512".into();
+        state.knowledge_set_chunk_overlap.text = "512".into();
+        state.save_knowledge_settings();
+        assert_eq!(
+            state.error.as_deref(),
+            Some("Chunk overlap must be smaller than the chunk size.")
+        );
+        assert!(actions.try_recv().is_err());
+
+        state.knowledge_set_name.text = " Renamed ".into();
+        state.knowledge_set_desc.text = " New desc ".into();
+        state.knowledge_set_chunk_size.text = "1024".into();
+        state.knowledge_set_chunk_overlap.text = "100".into();
+        state.knowledge_set_table.text = "32".into();
+        state.knowledge_set_image.text = "48".into();
+        state.knowledge_set_separator.text = "\\n---\\n".into();
+        state.save_knowledge_settings();
+        let Action::SaveKnowledgeSettings {
+            base_id,
+            name,
+            description,
+            top_k,
+            chunk_size,
+            chunk_overlap,
+            table_context_size,
+            image_context_size,
+            separator,
+        } = actions.try_recv().expect("the settings are requested")
+        else {
+            panic!("expected a settings save");
+        };
+        assert_eq!(base_id, "kb-a");
+        assert_eq!(name, "Renamed");
+        assert_eq!(description, "New desc");
+        assert_eq!(top_k, 10);
+        assert_eq!(chunk_size, 1024);
+        assert_eq!(chunk_overlap, 100);
+        assert_eq!(table_context_size, 32);
+        assert_eq!(image_context_size, 48);
+        assert_eq!(separator, "\n---\n");
+        assert!(state.knowledge_busy);
+    }
+
+    #[test]
+    fn reloading_bases_closes_the_settings_form() {
+        let mut state = State::default();
+        state.knowledge_bases = Some(vec![base("kb-a", "Alpha")]);
+        state.knowledge_base = Some("kb-a".into());
+        state.open_knowledge_settings();
+        state.apply(
+            Update::KnowledgeBases(vec![base("kb-a", "Renamed")]),
+            &mut Tx::default(),
+        );
+        assert!(!state.knowledge_settings_open);
+        assert!(state.knowledge_set_name.text.is_empty());
+        assert!(state.knowledge_set_top_k.text.is_empty());
     }
 }
 
