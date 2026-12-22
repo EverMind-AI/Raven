@@ -8862,33 +8862,80 @@ fn usage_page(state: &State) -> El {
                 .child(button(
                     "usage-1",
                     "Today",
-                    state.usage_days == 1,
+                    !state.usage_custom && state.usage_days == 1,
                     !state.usage_busy,
                     |s| s.set_usage_days(1),
                 ))
                 .child(button(
                     "usage-7",
                     "7 days",
-                    state.usage_days == 7,
+                    !state.usage_custom && state.usage_days == 7,
                     !state.usage_busy,
                     |s| s.set_usage_days(7),
                 ))
                 .child(button(
                     "usage-30",
                     "30 days",
-                    state.usage_days == 30,
+                    !state.usage_custom && state.usage_days == 30,
                     !state.usage_busy,
                     |s| s.set_usage_days(30),
                 ))
                 .child(button(
                     "usage-90",
                     "90 days",
-                    state.usage_days == 90,
+                    !state.usage_custom && state.usage_days == 90,
                     !state.usage_busy,
                     |s| s.set_usage_days(90),
+                ))
+                .child(button(
+                    "usage-custom",
+                    "Custom",
+                    state.usage_custom,
+                    !state.usage_busy,
+                    State::select_usage_custom,
                 )),
         );
     panel = panel.child(ranges);
+    if state.usage_custom {
+        let from_input = text_input(&state.usage_from, TextStyle::new(12.5, 450.0).lh(18.0))
+            .key("usage-from")
+            .label(crate::i18n::localize("From date".into()))
+            .w(140.0)
+            .h(32.0)
+            .px(8.0)
+            .color(color(TEXT))
+            .placeholder("YYYY-MM-DD", color(MUTED))
+            .on_edit(|s: &mut State| &mut s.usage_from)
+            .on_submit(|s: &mut State, _| s.apply_usage_range());
+        let to_input = text_input(&state.usage_to, TextStyle::new(12.5, 450.0).lh(18.0))
+            .key("usage-to")
+            .label(crate::i18n::localize("To date".into()))
+            .w(140.0)
+            .h(32.0)
+            .px(8.0)
+            .color(color(TEXT))
+            .placeholder("YYYY-MM-DD", color(MUTED))
+            .on_edit(|s: &mut State| &mut s.usage_to)
+            .on_submit(|s: &mut State, _| s.apply_usage_range());
+        panel = panel.child(
+            row()
+                .key("usage-custom-range")
+                .w_full()
+                .center_y()
+                .gap(8.0)
+                .child(label("From date", 12.0, 500.0, MUTED))
+                .child(from_input)
+                .child(label("To date", 12.0, 500.0, MUTED))
+                .child(to_input)
+                .child(button(
+                    "usage-apply",
+                    "Apply",
+                    true,
+                    !state.usage_busy,
+                    State::apply_usage_range,
+                )),
+        );
+    }
     let Some(usage) = &state.usage else {
         return panel.child(label(
             if state.usage_busy {
@@ -8903,6 +8950,25 @@ fn usage_page(state: &State) -> El {
     };
     let total = &usage.llm.total;
     let priced = total.calls > total.cost_missing_calls;
+    if total.calls == 0 && usage.tools.counts.is_empty() {
+        return panel.child(
+            col()
+                .key("usage-empty")
+                .w_full()
+                .gap(4.0)
+                .padding(16.0)
+                .radius(8.0)
+                .fill(color(PANEL))
+                .border_sides([1.0; 4], color(RULE))
+                .child(label("No usage in this range.", 13.0, 500.0, MUTED))
+                .child(label(
+                    format!("{} to {}", usage.from, usage.to),
+                    11.5,
+                    450.0,
+                    MUTED,
+                )),
+        );
+    }
     let mut tiles = row()
         .w_full()
         .gap(10.0)
@@ -8927,6 +8993,37 @@ fn usage_page(state: &State) -> El {
             MUTED,
         ))
         .child(tiles);
+    if priced && !usage.daily.is_empty() {
+        let max = usage
+            .daily
+            .iter()
+            .filter_map(|day| day.cost_usd)
+            .fold(0.01_f64, f64::max);
+        let mut bars = row()
+            .key("usage-bars")
+            .w_full()
+            .h(100.0)
+            .gap(2.0)
+            .items_end();
+        for day in &usage.daily {
+            let value = day.cost_usd.unwrap_or(0.0).max(0.0);
+            let height = (value / max * 82.0).round().max(2.0) as f32;
+            let ink = if value > 0.0 { GOLD } else { RULE };
+            bars = bars.child(
+                col().grow(1.0).min_w(0.0).h_full().justify_end().child(
+                    el().key(format!("usage-bar-{}", day.date))
+                        .w_full()
+                        .h(height)
+                        .radius(2.0)
+                        .fill(color(ink))
+                        .help(format!("{} · {}", day.date, money(Some(value)))),
+                ),
+            );
+        }
+        content = content
+            .child(label("Daily cost", 13.0, 600.0, MUTED))
+            .child(bars);
+    }
     if usage.llm.models.is_empty() {
         content = content.child(label("No usage in this range.", 13.0, 500.0, MUTED));
     } else {

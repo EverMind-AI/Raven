@@ -13,7 +13,7 @@ use raven_rune::App;
 /// The checkpoints the script is checked at, the keys each one must show,
 /// and the keys it must not show. The times are the same ones the script
 /// uses, so the trees line up with the taps that precede them.
-const CHECKPOINTS: [(&str, &[&str], &[&str]); 24] = [
+const CHECKPOINTS: [(&str, &[&str], &[&str]); 25] = [
     (
         "0.22",
         &[
@@ -99,6 +99,11 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 24] = [
     (
         "1.02",
         &["settings-shell", "settings-nav", "settings-nav-general"],
+        &[],
+    ),
+    (
+        "1.52",
+        &["settings-usage-page", "usage-1", "usage-custom"],
         &[],
     ),
     (

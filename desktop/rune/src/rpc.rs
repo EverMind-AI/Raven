@@ -1010,6 +1010,19 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     .await?;
                 (self.notify)(Update::Usage(usage));
             }
+            Action::LoadUsageRange { from, to } => {
+                match self
+                    .rpc
+                    .call::<SettingsUsage>("settings.usage", json!({"from": from, "to": to}))
+                    .await
+                {
+                    Ok(usage) => (self.notify)(Update::Usage(usage)),
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::Failed(error.message()));
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
             Action::LoadCron => self.load_cron().await?,
             Action::SetCronEnabled { id, enabled } => {
                 let reply: CronEnabled = self

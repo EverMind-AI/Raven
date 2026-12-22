@@ -15733,6 +15733,12 @@
     "Enabling auto-archive...": "正在开启自动归档…",
     "Disabling auto-archive...": "正在关闭自动归档…",
     "Show in file manager": "在文件管理器中显示",
-    "No archived sessions yet": "还没有归档的会话"
+    "No archived sessions yet": "还没有归档的会话",
+    "Custom": "自定义",
+    "From date": "开始日期",
+    "To date": "结束日期",
+    "Apply": "应用",
+    "Daily cost": "每日费用",
+    "Enter both dates as YYYY-MM-DD.": "请按 YYYY-MM-DD 格式填写起止日期。"
   }
 }
