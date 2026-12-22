@@ -14978,8 +14978,10 @@ fn knowledge_doc_row(state: &State, doc: &KnowledgeDocument) -> El {
     };
     let reindex_key = format!("knowledge-doc-reindex-{}", doc.id);
     let delete_key = format!("knowledge-doc-delete-{}", doc.id);
+    let move_key = format!("knowledge-doc-move-{}", doc.id);
     let doc_id = doc.id.clone();
     let doc_for_delete = doc.id.clone();
+    let doc_for_move = doc.id.clone();
     let busy = state.knowledge_busy;
     let mut panel = col()
         .key(format!("knowledge-doc-{}", doc.id))
@@ -15000,6 +15002,9 @@ fn knowledge_doc_row(state: &State, doc: &KnowledgeDocument) -> El {
                         .truncate(),
                 )
                 .child(label(doc.status.as_str(), 10.5, 600.0, ink))
+                .child(caption_button(&move_key, "Move", !busy, move |s| {
+                    s.open_knowledge_move(&doc_for_move);
+                }))
                 .child(caption_button(&reindex_key, "Rebuild", !busy, move |s| {
                     s.reindex_knowledge_doc(&doc_id);
                 }))
@@ -15226,6 +15231,270 @@ fn knowledge_add_url_form(state: &State) -> El {
         )
 }
 
+fn knowledge_folder_row(state: &State, id: &str, name: &str, count: u64, selected: bool) -> El {
+    let key = if id.is_empty() {
+        "knowledge-folder-root".to_owned()
+    } else {
+        format!("knowledge-folder-{id}")
+    };
+    let target = id.to_owned();
+    let weight = if selected { 600.0 } else { 450.0 };
+    let ink = if selected { TEXT } else { MUTED };
+    let pick = row()
+        .grow(1.0)
+        .min_w(0.0)
+        .h(30.0)
+        .center_y()
+        .gap(6.0)
+        .px(6.0)
+        .radius(6.0)
+        .hover_fill(color(WASH))
+        .child(
+            label(name.to_owned(), 12.0, weight, ink)
+                .grow(1.0)
+                .truncate(),
+        )
+        .child(label(count.to_string(), 10.5, 500.0, MUTED))
+        .on_press(move |s: &mut State| s.select_knowledge_folder(&target));
+    let mut item = row()
+        .key(key)
+        .w_full()
+        .center_y()
+        .gap(2.0)
+        .radius(6.0)
+        .fill(if selected {
+            color(WASH)
+        } else {
+            Color::TRANSPARENT
+        })
+        .child(pick);
+    if !id.is_empty() {
+        let delete_key = format!("knowledge-folder-delete-{id}");
+        let folder_id = id.to_owned();
+        item = item.child(caption_button(
+            &delete_key,
+            "Delete",
+            !state.knowledge_busy,
+            move |s: &mut State| s.delete_knowledge_folder(&folder_id),
+        ));
+    }
+    item
+}
+
+fn knowledge_folder_tree(state: &State) -> El {
+    let busy = state.knowledge_busy;
+    let mut tree = col()
+        .key("knowledge-folders")
+        .w(190.0)
+        .h_full()
+        .min_h(0.0)
+        .gap(4.0)
+        .scroll(ScrollSpec::default());
+    tree = tree.child(
+        row()
+            .w_full()
+            .center_y()
+            .gap(6.0)
+            .child(label("Folders", 12.0, 600.0, MUTED).grow(1.0))
+            .child(caption_button(
+                "knowledge-folder-new",
+                "New folder",
+                !busy,
+                State::start_knowledge_folder_naming,
+            ))
+            .child(caption_button(
+                "knowledge-folder-hide",
+                "Hide folders",
+                true,
+                State::toggle_knowledge_tree,
+            )),
+    );
+    if state.knowledge_folder_naming {
+        let can_add = !state.knowledge_folder_name.text.trim().is_empty() && !busy;
+        let input = text_input(&state.knowledge_folder_name, TextStyle::new(12.0, 450.0))
+            .key("knowledge-folder-name")
+            .label(crate::i18n::localize("Folder name".into()))
+            .w_full()
+            .h(30.0)
+            .px(8.0)
+            .color(color(TEXT))
+            .placeholder(crate::i18n::localize("Folder name".into()), color(MUTED))
+            .on_edit(|s: &mut State| &mut s.knowledge_folder_name)
+            .on_submit(|s: &mut State, _| s.submit_knowledge_folder());
+        tree = tree.child(input).child(
+            row()
+                .gap(6.0)
+                .child(button(
+                    "knowledge-folder-create",
+                    "Add",
+                    true,
+                    can_add,
+                    State::submit_knowledge_folder,
+                ))
+                .child(button(
+                    "knowledge-folder-cancel",
+                    "Cancel",
+                    false,
+                    true,
+                    State::cancel_knowledge_folder_naming,
+                )),
+        );
+    }
+    let root_count = state.knowledge_docs.as_ref().map_or(0, |docs| {
+        docs.iter().filter(|doc| doc.folder_id.is_empty()).count() as u64
+    });
+    tree = tree.child(knowledge_folder_row(
+        state,
+        "",
+        "Root",
+        root_count,
+        state.knowledge_folder.is_empty(),
+    ));
+    if let Some(folders) = &state.knowledge_folders {
+        for folder in folders {
+            tree = tree.child(knowledge_folder_row(
+                state,
+                &folder.id,
+                &folder.name,
+                folder.documents,
+                state.knowledge_folder == folder.id,
+            ));
+        }
+    }
+    tree
+}
+
+fn knowledge_move_option(state: &State, id: &str, name: &str, current: bool) -> El {
+    let target = id.to_owned();
+    let mut item = row()
+        .key(format!("knowledge-move-{id}"))
+        .role("button")
+        .label(name.to_owned())
+        .focusable(!state.knowledge_busy)
+        .disabled(state.knowledge_busy)
+        .w_full()
+        .h(28.0)
+        .px(8.0)
+        .center_y()
+        .gap(6.0)
+        .radius(5.0)
+        .fill(if current {
+            color(WASH)
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover_fill(color(WASH))
+        .child(
+            label(
+                name.to_owned(),
+                12.0,
+                if current { 600.0 } else { 450.0 },
+                if current { GOLD } else { TEXT },
+            )
+            .grow(1.0)
+            .truncate(),
+        );
+    if current {
+        item = item.child(label("Current", 10.5, 600.0, GOLD));
+    }
+    if state.knowledge_busy {
+        item
+    } else {
+        item.on_press(move |s: &mut State| s.submit_knowledge_move(&target))
+    }
+}
+
+fn knowledge_move_sheet(state: &State) -> Option<El> {
+    let doc_id = state.knowledge_move_doc.as_deref()?;
+    let doc = state
+        .knowledge_docs
+        .as_ref()?
+        .iter()
+        .find(|doc| doc.id == doc_id)?;
+    let busy = state.knowledge_busy;
+    let mut sheet = col()
+        .key("knowledge-move-sheet")
+        .w_full()
+        .padding(10.0)
+        .gap(6.0)
+        .radius(8.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(8.0)
+                .child(label("Move document", 12.5, 600.0, TEXT).grow(1.0))
+                .child(caption_button(
+                    "knowledge-move-cancel",
+                    "Cancel",
+                    true,
+                    State::close_knowledge_move,
+                )),
+        );
+    let mut list = col().w_full().gap(2.0);
+    list = list.child(knowledge_move_option(
+        state,
+        "root",
+        "Root",
+        doc.folder_id.is_empty(),
+    ));
+    if let Some(folders) = &state.knowledge_folders {
+        for folder in folders {
+            list = list.child(knowledge_move_option(
+                state,
+                &folder.id,
+                &folder.name,
+                doc.folder_id == folder.id,
+            ));
+        }
+    }
+    sheet = sheet.child(list);
+    if state.knowledge_move_naming {
+        let can_create = !state.knowledge_move_folder_name.text.trim().is_empty() && !busy;
+        let input = text_input(
+            &state.knowledge_move_folder_name,
+            TextStyle::new(12.0, 450.0),
+        )
+        .key("knowledge-move-folder-name")
+        .label(crate::i18n::localize("Folder name".into()))
+        .w_full()
+        .h(30.0)
+        .px(8.0)
+        .color(color(TEXT))
+        .placeholder(crate::i18n::localize("Folder name".into()), color(MUTED))
+        .on_edit(|s: &mut State| &mut s.knowledge_move_folder_name)
+        .on_submit(|s: &mut State, _| s.submit_knowledge_move_folder());
+        sheet = sheet.child(input).child(
+            row()
+                .gap(6.0)
+                .child(button(
+                    "knowledge-move-folder-create",
+                    "Create and move",
+                    true,
+                    can_create,
+                    State::submit_knowledge_move_folder,
+                ))
+                .child(button(
+                    "knowledge-move-folder-cancel",
+                    "Cancel",
+                    false,
+                    true,
+                    State::close_knowledge_move,
+                )),
+        );
+    } else {
+        sheet = sheet.child(caption_button(
+            "knowledge-move-new-folder",
+            "New folder",
+            !busy,
+            State::start_knowledge_move_naming,
+        ));
+    }
+    Some(sheet)
+}
+
 fn knowledge_hit_row(hit: &KnowledgeHit) -> El {
     col()
         .w_full()
@@ -15383,7 +15652,13 @@ fn knowledge_page(state: &State) -> El {
                     State::ask_delete_knowledge_base,
                 ));
             }
-            let mut detail = col().w_full().grow(1.0).min_w(0.0).gap(8.0).child(head);
+            let mut detail = col()
+                .w_full()
+                .grow(1.0)
+                .min_w(0.0)
+                .min_h(0.0)
+                .gap(8.0)
+                .child(head);
             if !base.description.is_empty() {
                 detail = detail
                     .child(label(base.description.as_str(), 12.0, 450.0, MUTED).wrap_anywhere());
@@ -15404,6 +15679,17 @@ fn knowledge_page(state: &State) -> El {
                         false,
                         !state.knowledge_busy,
                         |s: &mut State| s.open_knowledge_add(KnowledgeAddKind::Url),
+                    ))
+                    .child(button(
+                        "knowledge-folders-toggle",
+                        if state.knowledge_tree_open {
+                            "Hide folders"
+                        } else {
+                            "Folders"
+                        },
+                        false,
+                        true,
+                        State::toggle_knowledge_tree,
                     )),
             );
             match state.knowledge_add_kind {
@@ -15414,6 +15700,9 @@ fn knowledge_page(state: &State) -> El {
                     detail = detail.child(knowledge_add_url_form(state));
                 }
                 None => {}
+            }
+            if let Some(sheet) = knowledge_move_sheet(state) {
+                detail = detail.child(sheet);
             }
             let mut search = text_input(&state.knowledge_query, TextStyle::new(12.5, 450.0))
                 .key("knowledge-search")
@@ -15435,6 +15724,7 @@ fn knowledge_page(state: &State) -> El {
             let mut content = col()
                 .w_full()
                 .grow(1.0)
+                .min_w(0.0)
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
                 .gap(5.0);
@@ -15454,24 +15744,38 @@ fn knowledge_page(state: &State) -> El {
             } else {
                 match &state.knowledge_docs {
                     Some(docs) => {
+                        let shown: Vec<&KnowledgeDocument> = docs
+                            .iter()
+                            .filter(|doc| {
+                                if state.knowledge_folder.is_empty() {
+                                    doc.folder_id.is_empty()
+                                } else {
+                                    doc.folder_id == state.knowledge_folder
+                                }
+                            })
+                            .collect();
                         content = content.child(label(
                             crate::i18n::fill(
                                 "{count} documents",
-                                &[("count", &docs.len().to_string())],
+                                &[("count", &shown.len().to_string())],
                             ),
                             12.0,
                             500.0,
                             MUTED,
                         ));
-                        if docs.is_empty() {
+                        if shown.is_empty() {
                             content = content.child(label(
-                                "No documents in this base.",
+                                if docs.is_empty() {
+                                    "No documents in this base."
+                                } else {
+                                    "No documents in this folder."
+                                },
                                 12.0,
                                 450.0,
                                 MUTED,
                             ));
                         }
-                        for doc in docs {
+                        for doc in shown {
                             content = content.child(knowledge_doc_row(state, doc));
                         }
                     }
@@ -15489,7 +15793,14 @@ fn knowledge_page(state: &State) -> El {
                     }
                 }
             }
-            detail = detail.child(content);
+            let mut body = row().w_full().grow(1.0).min_h(0.0).gap(12.0);
+            if state.knowledge_tree_open {
+                body = body
+                    .child(knowledge_folder_tree(state))
+                    .child(el().w(1.0).h_full().fill(color(RULE)));
+            }
+            body = body.child(content);
+            detail = detail.child(body);
             detail
         }
         None => {

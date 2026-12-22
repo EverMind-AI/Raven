@@ -16,15 +16,15 @@ use crate::protocol::{
     DeckTemplatePagesReply, DeckTemplatePickReply, DeckTemplatesListReply, DeliverablesList,
     EverosRoles, ExtAgentRows, ExtList, FsDirsReply, FsList, FsRead, FsUpload, ImportRun,
     ImportScan, ImportStatus, ImportStop, InputHistoryList, KnowledgeBaseReply, KnowledgeBases,
-    KnowledgeDocuments, KnowledgeSearch, KnowledgeStatus, MemoryList, MemoryStats, ModelCheckKey,
-    ModelDisconnect, ModelOptions, ModelSaveKey, OauthLoginReply, PlugReply, PlughubDetailReply,
-    ProjectSkillsReply, Push, Sent, Session, SessionBranch, SessionCleared, SessionCompressed,
-    SessionDelete, SessionEffortReply, SessionExport, SessionKnowledge, SessionList,
-    SessionModeReply, SessionOpen, SessionPinned, SessionSearch, SessionTitle, SettingsGet,
-    SettingsSet, SettingsUsage, SetupStatus, SkillDetail, SkillhubRemoveReply, SubagentContext,
-    SubagentList, Subscription, SystemUpgrade, SystemVersion, TaskBoards, TaskList,
-    TrajectoryDetail, TrajectoryExportJob, TrajectoryExportStatus, TrajectoryList, TrajectoryState,
-    TrajectoryTurns,
+    KnowledgeDocuments, KnowledgeFolderReply, KnowledgeFolders, KnowledgeSearch, KnowledgeStatus,
+    MemoryList, MemoryStats, ModelCheckKey, ModelDisconnect, ModelOptions, ModelSaveKey,
+    OauthLoginReply, PlugReply, PlughubDetailReply, ProjectSkillsReply, Push, Sent, Session,
+    SessionBranch, SessionCleared, SessionCompressed, SessionDelete, SessionEffortReply,
+    SessionExport, SessionKnowledge, SessionList, SessionModeReply, SessionOpen, SessionPinned,
+    SessionSearch, SessionTitle, SettingsGet, SettingsSet, SettingsUsage, SetupStatus, SkillDetail,
+    SkillhubRemoveReply, SubagentContext, SubagentList, Subscription, SystemUpgrade, SystemVersion,
+    TaskBoards, TaskList, TrajectoryDetail, TrajectoryExportJob, TrajectoryExportStatus,
+    TrajectoryList, TrajectoryState, TrajectoryTurns,
 };
 
 /// The tools the reader switched off, as the config holds them.
@@ -464,6 +464,33 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
         }
         let reply: DagGet = self.rpc.call("dag.get", params).await?;
         (self.notify)(Update::DagSnapshot(Box::new(reply.run)));
+        Ok(())
+    }
+
+    async fn reload_knowledge_docs(&mut self, base_id: &str) -> Result<()> {
+        let docs: KnowledgeDocuments = self
+            .rpc
+            .call("knowledge.documents.list", json!({"base_id": base_id}))
+            .await?;
+        (self.notify)(Update::KnowledgeDocs(docs.documents));
+        Ok(())
+    }
+
+    async fn reload_knowledge_folders(&mut self, base_id: &str) {
+        let folders = self
+            .rpc
+            .call::<KnowledgeFolders>("knowledge.folders.list", json!({"base_id": base_id}))
+            .await
+            .map(|reply| reply.folders)
+            .unwrap_or_default();
+        (self.notify)(Update::KnowledgeFolders(folders));
+    }
+
+    async fn reload_knowledge(&mut self, base_id: &str) -> Result<()> {
+        self.reload_knowledge_docs(base_id).await?;
+        let bases: KnowledgeBases = self.rpc.call("knowledge.bases.list", json!({})).await?;
+        (self.notify)(Update::KnowledgeBases(bases.bases));
+        self.reload_knowledge_folders(base_id).await;
         Ok(())
     }
 
@@ -2101,11 +2128,8 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 (self.notify)(Update::KnowledgeBases(bases.bases));
             }
             Action::LoadKnowledgeDocs { base_id } => {
-                let reply: KnowledgeDocuments = self
-                    .rpc
-                    .call("knowledge.documents.list", json!({"base_id": base_id}))
-                    .await?;
-                (self.notify)(Update::KnowledgeDocs(reply.documents));
+                self.reload_knowledge_docs(&base_id).await?;
+                self.reload_knowledge_folders(&base_id).await;
             }
             Action::SearchKnowledge { base_id, query } => {
                 let reply: KnowledgeSearch = self
@@ -2129,14 +2153,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                         json!({"base_id": &base_id, "title": title, "text": text}),
                     )
                     .await?;
-                let docs: KnowledgeDocuments = self
-                    .rpc
-                    .call("knowledge.documents.list", json!({"base_id": &base_id}))
-                    .await?;
-                (self.notify)(Update::KnowledgeDocs(docs.documents));
-                let bases: KnowledgeBases =
-                    self.rpc.call("knowledge.bases.list", json!({})).await?;
-                (self.notify)(Update::KnowledgeBases(bases.bases));
+                self.reload_knowledge(&base_id).await?;
             }
             Action::AddKnowledgeUrl { base_id, url } => {
                 let _: serde_json::Value = self
@@ -2146,14 +2163,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                         json!({"base_id": &base_id, "url": url}),
                     )
                     .await?;
-                let docs: KnowledgeDocuments = self
-                    .rpc
-                    .call("knowledge.documents.list", json!({"base_id": &base_id}))
-                    .await?;
-                (self.notify)(Update::KnowledgeDocs(docs.documents));
-                let bases: KnowledgeBases =
-                    self.rpc.call("knowledge.bases.list", json!({})).await?;
-                (self.notify)(Update::KnowledgeBases(bases.bases));
+                self.reload_knowledge(&base_id).await?;
             }
             Action::ReindexKnowledgeDoc {
                 base_id,
@@ -2166,14 +2176,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                         json!({"document_id": document_id}),
                     )
                     .await?;
-                let docs: KnowledgeDocuments = self
-                    .rpc
-                    .call("knowledge.documents.list", json!({"base_id": &base_id}))
-                    .await?;
-                (self.notify)(Update::KnowledgeDocs(docs.documents));
-                let bases: KnowledgeBases =
-                    self.rpc.call("knowledge.bases.list", json!({})).await?;
-                (self.notify)(Update::KnowledgeBases(bases.bases));
+                self.reload_knowledge(&base_id).await?;
             }
             Action::DeleteKnowledgeDoc {
                 base_id,
@@ -2186,14 +2189,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                         json!({"document_id": document_id}),
                     )
                     .await?;
-                let docs: KnowledgeDocuments = self
-                    .rpc
-                    .call("knowledge.documents.list", json!({"base_id": &base_id}))
-                    .await?;
-                (self.notify)(Update::KnowledgeDocs(docs.documents));
-                let bases: KnowledgeBases =
-                    self.rpc.call("knowledge.bases.list", json!({})).await?;
-                (self.notify)(Update::KnowledgeBases(bases.bases));
+                self.reload_knowledge(&base_id).await?;
             }
             Action::CreateKnowledgeBase {
                 name,
@@ -2216,6 +2212,58 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 let bases: KnowledgeBases =
                     self.rpc.call("knowledge.bases.list", json!({})).await?;
                 (self.notify)(Update::KnowledgeBases(bases.bases));
+            }
+            Action::CreateKnowledgeFolder { base_id, name } => {
+                let _: serde_json::Value = self
+                    .rpc
+                    .call(
+                        "knowledge.folders.create",
+                        json!({"base_id": &base_id, "name": name}),
+                    )
+                    .await?;
+                self.reload_knowledge_folders(&base_id).await;
+            }
+            Action::DeleteKnowledgeFolder { base_id, folder_id } => {
+                let _: serde_json::Value = self
+                    .rpc
+                    .call("knowledge.folders.delete", json!({"folder_id": folder_id}))
+                    .await?;
+                self.reload_knowledge(&base_id).await?;
+            }
+            Action::MoveKnowledgeDocument {
+                base_id,
+                document_id,
+                folder_id,
+            } => {
+                let _: serde_json::Value = self
+                    .rpc
+                    .call(
+                        "knowledge.documents.move",
+                        json!({"document_id": document_id, "folder_id": folder_id}),
+                    )
+                    .await?;
+                self.reload_knowledge(&base_id).await?;
+            }
+            Action::CreateFolderAndMoveDoc {
+                base_id,
+                document_id,
+                name,
+            } => {
+                let reply: KnowledgeFolderReply = self
+                    .rpc
+                    .call(
+                        "knowledge.folders.create",
+                        json!({"base_id": &base_id, "name": name}),
+                    )
+                    .await?;
+                let _: serde_json::Value = self
+                    .rpc
+                    .call(
+                        "knowledge.documents.move",
+                        json!({"document_id": document_id, "folder_id": reply.folder.id}),
+                    )
+                    .await?;
+                self.reload_knowledge(&base_id).await?;
             }
             Action::LoadSubagents => {
                 let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {

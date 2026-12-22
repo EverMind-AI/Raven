@@ -15,8 +15,8 @@ use crate::protocol::{
     ClarifyRequest, ConfirmRequest, CredentialRequest, CronJob, CtxParts, DagDoneFile, DagRunRow,
     DagRunSnapshot, DagStartedNode, Decision, Deliverable, EverosRoles, ExtAgentRow, ExtSkill,
     ExtTool, FsDirsReply, FsEntry, ImportCurrent, ImportPhase, ImportScan, ImportStatus,
-    KnowledgeBase, KnowledgeDocument, KnowledgeHit, KnowledgeStatus, McpServer, MemoryItem,
-    MemoryStats, ModelOptions, PictureSearch, PlughubDetailReply, ProjectSkillsReply,
+    KnowledgeBase, KnowledgeDocument, KnowledgeFolder, KnowledgeHit, KnowledgeStatus, McpServer,
+    MemoryItem, MemoryStats, ModelOptions, PictureSearch, PlughubDetailReply, ProjectSkillsReply,
     ProviderModels, SearchHit, Session, SessionModeOption, SessionOrigin, SettingsUsage,
     SkillDetail, StoredMessage, SubagentCall, SubagentContext, TaskBoards, TaskNode, TaskRow,
     TrajectoryDetail, TrajectoryEntry, TrajectoryExportStatus, TrajectoryState, TrajectoryTurn,
@@ -1755,6 +1755,24 @@ pub enum Action {
     DeleteKnowledgeBase {
         base_id: String,
     },
+    CreateKnowledgeFolder {
+        base_id: String,
+        name: String,
+    },
+    DeleteKnowledgeFolder {
+        base_id: String,
+        folder_id: String,
+    },
+    MoveKnowledgeDocument {
+        base_id: String,
+        document_id: String,
+        folder_id: String,
+    },
+    CreateFolderAndMoveDoc {
+        base_id: String,
+        document_id: String,
+        name: String,
+    },
     LoadSubagents,
     LoadSubagentContext {
         id: String,
@@ -2165,6 +2183,7 @@ pub enum Update {
     KnowledgeDocs(Vec<KnowledgeDocument>),
     KnowledgeHits(Vec<KnowledgeHit>),
     KnowledgeCreated(KnowledgeBase),
+    KnowledgeFolders(Vec<KnowledgeFolder>),
     Subagents(Vec<SubagentCall>),
     SubagentContext(Box<SubagentContext>),
     SubagentStatus(String),
@@ -3174,6 +3193,14 @@ pub struct State {
     pub knowledge_new_desc: TextEdit,
     pub knowledge_new_no_embed: bool,
     pub knowledge_base_delete: Option<String>,
+    pub knowledge_folders: Option<Vec<KnowledgeFolder>>,
+    pub knowledge_folder: String,
+    pub knowledge_tree_open: bool,
+    pub knowledge_folder_naming: bool,
+    pub knowledge_folder_name: TextEdit,
+    pub knowledge_move_doc: Option<String>,
+    pub knowledge_move_naming: bool,
+    pub knowledge_move_folder_name: TextEdit,
     pub subagents_open: bool,
     pub subagent_calls: Option<Vec<SubagentCall>>,
     pub subagent_busy: bool,
@@ -3550,6 +3577,14 @@ impl Default for State {
             knowledge_new_desc: TextEdit::new(""),
             knowledge_new_no_embed: false,
             knowledge_base_delete: None,
+            knowledge_folders: None,
+            knowledge_folder: String::new(),
+            knowledge_tree_open: true,
+            knowledge_folder_naming: false,
+            knowledge_folder_name: TextEdit::new(""),
+            knowledge_move_doc: None,
+            knowledge_move_naming: false,
+            knowledge_move_folder_name: TextEdit::new(""),
             subagents_open: false,
             subagent_calls: None,
             subagent_busy: false,
@@ -6564,6 +6599,13 @@ impl State {
         self.knowledge_add_kind = None;
         self.knowledge_doc_delete = None;
         self.knowledge_base_delete = None;
+        self.knowledge_folders = None;
+        self.knowledge_folder.clear();
+        self.knowledge_folder_naming = false;
+        self.knowledge_folder_name = TextEdit::new("");
+        self.knowledge_move_doc = None;
+        self.knowledge_move_naming = false;
+        self.knowledge_move_folder_name = TextEdit::new("");
         self.knowledge_busy = self.dispatch(Action::LoadKnowledgeDocs {
             base_id: id.to_owned(),
         });
@@ -6640,6 +6682,7 @@ impl State {
         self.knowledge_note_text = TextEdit::new("");
         self.knowledge_url = TextEdit::new("");
         self.knowledge_doc_delete = None;
+        self.knowledge_move_doc = None;
         self.error = None;
     }
 
@@ -6709,6 +6752,105 @@ impl State {
         self.knowledge_busy = self.dispatch(Action::DeleteKnowledgeDoc {
             base_id,
             document_id,
+        });
+    }
+
+    pub fn select_knowledge_folder(&mut self, id: &str) {
+        self.knowledge_folder = id.to_owned();
+        self.knowledge_doc_delete = None;
+    }
+
+    pub fn toggle_knowledge_tree(&mut self) {
+        self.knowledge_tree_open = !self.knowledge_tree_open;
+    }
+
+    pub fn start_knowledge_folder_naming(&mut self) {
+        self.knowledge_folder_naming = true;
+        self.knowledge_folder_name = TextEdit::new("");
+        self.error = None;
+    }
+
+    pub fn cancel_knowledge_folder_naming(&mut self) {
+        self.knowledge_folder_naming = false;
+        self.knowledge_folder_name = TextEdit::new("");
+    }
+
+    pub fn submit_knowledge_folder(&mut self) {
+        let Some(base_id) = self.knowledge_base.clone() else {
+            return;
+        };
+        let name = self.knowledge_folder_name.text.trim().to_owned();
+        if name.is_empty() {
+            self.error = Some("Enter a folder name.".into());
+            return;
+        }
+        self.knowledge_busy = self.dispatch(Action::CreateKnowledgeFolder { base_id, name });
+    }
+
+    pub fn delete_knowledge_folder(&mut self, id: &str) {
+        let Some(base_id) = self.knowledge_base.clone() else {
+            return;
+        };
+        self.knowledge_busy = self.dispatch(Action::DeleteKnowledgeFolder {
+            base_id,
+            folder_id: id.to_owned(),
+        });
+    }
+
+    pub fn open_knowledge_move(&mut self, doc_id: &str) {
+        self.knowledge_move_doc = Some(doc_id.to_owned());
+        self.knowledge_move_naming = false;
+        self.knowledge_move_folder_name = TextEdit::new("");
+        self.knowledge_doc_delete = None;
+        self.error = None;
+    }
+
+    pub fn close_knowledge_move(&mut self) {
+        self.knowledge_move_doc = None;
+        self.knowledge_move_naming = false;
+        self.knowledge_move_folder_name = TextEdit::new("");
+    }
+
+    pub fn start_knowledge_move_naming(&mut self) {
+        self.knowledge_move_naming = true;
+        self.knowledge_move_folder_name = TextEdit::new("");
+    }
+
+    pub fn submit_knowledge_move(&mut self, folder_id: &str) {
+        let Some(base_id) = self.knowledge_base.clone() else {
+            return;
+        };
+        let Some(document_id) = self.knowledge_move_doc.take() else {
+            return;
+        };
+        self.knowledge_move_naming = false;
+        self.knowledge_move_folder_name = TextEdit::new("");
+        self.knowledge_busy = self.dispatch(Action::MoveKnowledgeDocument {
+            base_id,
+            document_id,
+            folder_id: folder_id.to_owned(),
+        });
+    }
+
+    pub fn submit_knowledge_move_folder(&mut self) {
+        let Some(base_id) = self.knowledge_base.clone() else {
+            return;
+        };
+        let Some(document_id) = self.knowledge_move_doc.take() else {
+            return;
+        };
+        let name = self.knowledge_move_folder_name.text.trim().to_owned();
+        if name.is_empty() {
+            self.knowledge_move_doc = Some(document_id);
+            self.error = Some("Enter a folder name.".into());
+            return;
+        }
+        self.knowledge_move_naming = false;
+        self.knowledge_move_folder_name = TextEdit::new("");
+        self.knowledge_busy = self.dispatch(Action::CreateFolderAndMoveDoc {
+            base_id,
+            document_id,
+            name,
         });
     }
 
@@ -9684,6 +9826,13 @@ impl State {
                     self.knowledge_base_delete = None;
                     self.knowledge_doc_delete = None;
                     self.knowledge_add_kind = None;
+                    self.knowledge_folders = None;
+                    self.knowledge_folder.clear();
+                    self.knowledge_folder_naming = false;
+                    self.knowledge_folder_name = TextEdit::new("");
+                    self.knowledge_move_doc = None;
+                    self.knowledge_move_naming = false;
+                    self.knowledge_move_folder_name = TextEdit::new("");
                 }
                 self.knowledge_bases = Some(bases);
                 self.knowledge_busy = false;
@@ -9702,6 +9851,9 @@ impl State {
                 self.knowledge_note_title = TextEdit::new("");
                 self.knowledge_note_text = TextEdit::new("");
                 self.knowledge_url = TextEdit::new("");
+                self.knowledge_move_doc = None;
+                self.knowledge_move_naming = false;
+                self.knowledge_move_folder_name = TextEdit::new("");
             }
             Update::KnowledgeHits(hits) => {
                 self.knowledge_hits = Some(hits);
@@ -9713,12 +9865,27 @@ impl State {
                     .push(base.clone());
                 self.knowledge_base = Some(base.id);
                 self.knowledge_docs = Some(Vec::new());
+                self.knowledge_folders = Some(Vec::new());
+                self.knowledge_folder.clear();
                 self.knowledge_hits = None;
                 self.knowledge_query = TextEdit::new("");
                 self.knowledge_base_create_open = false;
                 self.knowledge_new_name = TextEdit::new("");
                 self.knowledge_new_desc = TextEdit::new("");
                 self.knowledge_new_no_embed = false;
+                self.knowledge_busy = false;
+            }
+            Update::KnowledgeFolders(folders) => {
+                if !self.knowledge_folder.is_empty()
+                    && !folders
+                        .iter()
+                        .any(|folder| folder.id == self.knowledge_folder)
+                {
+                    self.knowledge_folder.clear();
+                }
+                self.knowledge_folders = Some(folders);
+                self.knowledge_folder_naming = false;
+                self.knowledge_folder_name = TextEdit::new("");
                 self.knowledge_busy = false;
             }
             Update::Subagents(calls) => {
@@ -11011,6 +11178,11 @@ impl State {
             chunks: 2,
         }]);
         self.knowledge_base = Some("demo".into());
+        self.knowledge_folders = Some(vec![KnowledgeFolder {
+            id: "f1".into(),
+            name: "Specs".into(),
+            documents: 0,
+        }]);
         self.knowledge_docs = Some(vec![KnowledgeDocument {
             id: "doc-1".into(),
             source: "release-notes.md".into(),
@@ -11020,6 +11192,7 @@ impl State {
             chunk_count: 2,
             error: String::new(),
             warning: String::new(),
+            folder_id: String::new(),
         }]);
     }
 }
@@ -14283,6 +14456,7 @@ mod knowledge_manage_tests {
             chunk_count: 1,
             error: String::new(),
             warning: String::new(),
+            folder_id: String::new(),
         }
     }
 
@@ -14481,6 +14655,114 @@ mod knowledge_manage_tests {
         };
         assert_eq!(base_id, "kb-a");
         assert_eq!(document_id, "doc-9");
+    }
+
+    #[test]
+    fn creating_a_folder_requires_a_name_and_dispatches() {
+        let (mut state, mut actions) = wired();
+        state.knowledge_base = Some("kb-a".into());
+        state.start_knowledge_folder_naming();
+        state.submit_knowledge_folder();
+        assert_eq!(state.error.as_deref(), Some("Enter a folder name."));
+        assert!(actions.try_recv().is_err());
+
+        state.knowledge_folder_name.text = " Specs ".into();
+        state.submit_knowledge_folder();
+        let Action::CreateKnowledgeFolder { base_id, name } =
+            actions.try_recv().expect("the folder is requested")
+        else {
+            panic!("expected a folder create");
+        };
+        assert_eq!(base_id, "kb-a");
+        assert_eq!(name, "Specs");
+        assert!(state.knowledge_busy);
+    }
+
+    #[test]
+    fn deleting_the_selected_folder_returns_to_root() {
+        let mut state = State::default();
+        state.knowledge_folder = "f1".into();
+        state.knowledge_folders = Some(vec![KnowledgeFolder {
+            id: "f1".into(),
+            name: "Specs".into(),
+            documents: 1,
+        }]);
+        state.knowledge_folder_naming = true;
+        state.knowledge_folder_name.text = "Extra".into();
+        state.knowledge_busy = true;
+        state.apply(Update::KnowledgeFolders(Vec::new()), &mut Tx::default());
+        assert!(state.knowledge_folder.is_empty());
+        assert_eq!(state.knowledge_folders.as_ref().map(Vec::len), Some(0));
+        assert!(!state.knowledge_folder_naming);
+        assert!(state.knowledge_folder_name.text.is_empty());
+        assert!(!state.knowledge_busy);
+    }
+
+    #[test]
+    fn moving_a_document_dispatches_and_closes_the_sheet() {
+        let (mut state, mut actions) = wired();
+        state.knowledge_base = Some("kb-a".into());
+        state.open_knowledge_move("doc-1");
+        state.submit_knowledge_move("f1");
+        assert!(state.knowledge_move_doc.is_none());
+        let Action::MoveKnowledgeDocument {
+            base_id,
+            document_id,
+            folder_id,
+        } = actions.try_recv().expect("the move is requested")
+        else {
+            panic!("expected a document move");
+        };
+        assert_eq!(base_id, "kb-a");
+        assert_eq!(document_id, "doc-1");
+        assert_eq!(folder_id, "f1");
+    }
+
+    #[test]
+    fn moving_into_a_new_folder_needs_a_name() {
+        let (mut state, mut actions) = wired();
+        state.knowledge_base = Some("kb-a".into());
+        state.open_knowledge_move("doc-1");
+        state.start_knowledge_move_naming();
+        state.submit_knowledge_move_folder();
+        assert_eq!(state.error.as_deref(), Some("Enter a folder name."));
+        assert_eq!(state.knowledge_move_doc.as_deref(), Some("doc-1"));
+        assert!(actions.try_recv().is_err());
+
+        state.knowledge_move_folder_name.text = "Archive".into();
+        state.submit_knowledge_move_folder();
+        assert!(state.knowledge_move_doc.is_none());
+        let Action::CreateFolderAndMoveDoc {
+            base_id,
+            document_id,
+            name,
+        } = actions
+            .try_recv()
+            .expect("the folder create and move is requested")
+        else {
+            panic!("expected a folder create and move");
+        };
+        assert_eq!(base_id, "kb-a");
+        assert_eq!(document_id, "doc-1");
+        assert_eq!(name, "Archive");
+    }
+
+    #[test]
+    fn selecting_a_base_resets_the_folder_filter() {
+        let (mut state, mut actions) = wired();
+        state.knowledge_folder = "f1".into();
+        state.knowledge_folders = Some(Vec::new());
+        state.open_knowledge_move("doc-1");
+        state.select_knowledge_base("kb-b");
+        assert!(state.knowledge_folder.is_empty());
+        assert!(state.knowledge_folders.is_none());
+        assert!(state.knowledge_move_doc.is_none());
+        let Action::LoadKnowledgeDocs { base_id } =
+            actions.try_recv().expect("the documents are requested")
+        else {
+            panic!("expected a document load");
+        };
+        assert_eq!(base_id, "kb-b");
     }
 }
 

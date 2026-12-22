@@ -1279,6 +1279,17 @@ pub struct KnowledgeDocument {
     pub error: String,
     #[serde(default)]
     pub warning: String,
+    #[serde(default)]
+    pub folder_id: String,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct KnowledgeFolder {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub documents: u64,
 }
 
 #[derive(Clone, Deserialize)]
@@ -1317,6 +1328,17 @@ pub struct KnowledgeDocuments {
 #[derive(Deserialize)]
 pub struct KnowledgeBaseReply {
     pub base: KnowledgeBase,
+}
+
+#[derive(Deserialize)]
+pub struct KnowledgeFolders {
+    #[serde(default)]
+    pub folders: Vec<KnowledgeFolder>,
+}
+
+#[derive(Deserialize)]
+pub struct KnowledgeFolderReply {
+    pub folder: KnowledgeFolder,
 }
 
 #[derive(Deserialize)]
