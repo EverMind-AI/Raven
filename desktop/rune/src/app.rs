@@ -2377,6 +2377,27 @@ pub enum KnowledgeAddKind {
     Url,
 }
 
+/// Whether a URL typed into the knowledge add form names an http(s) target
+/// with a host. The gateway's URL judge remains the authoritative gate; this
+/// only refuses malformed input before a round trip.
+pub(crate) fn knowledge_url_allowed(url: &str) -> bool {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return false;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    !host.is_empty()
+        && !host.starts_with(':')
+        && host
+            .chars()
+            .all(|ch| !ch.is_whitespace() && !ch.is_control())
+}
+
 /// Whether a name the page asks to remove is a plain skill name: no path
 /// separators, no parent hop, no leading dot, and no drive or stream colon.
 pub(crate) fn skill_name_allowed(name: &str) -> bool {
@@ -6650,7 +6671,7 @@ impl State {
             return;
         };
         let url = self.knowledge_url.text.trim().to_owned();
-        if !(url.starts_with("http://") || url.starts_with("https://")) {
+        if !knowledge_url_allowed(&url) {
             self.error = Some("Enter an http or https URL.".into());
             return;
         }
@@ -14358,6 +14379,11 @@ mod knowledge_manage_tests {
         assert_eq!(state.error.as_deref(), Some("Enter an http or https URL."));
         assert!(actions.try_recv().is_err());
 
+        state.knowledge_url.text = "https://".into();
+        state.submit_knowledge_url();
+        assert_eq!(state.error.as_deref(), Some("Enter an http or https URL."));
+        assert!(actions.try_recv().is_err());
+
         state.knowledge_url.text = " https://example.com/page ".into();
         state.submit_knowledge_url();
         let Action::AddKnowledgeUrl { base_id, url } =
@@ -14367,6 +14393,17 @@ mod knowledge_manage_tests {
         };
         assert_eq!(base_id, "kb-a");
         assert_eq!(url, "https://example.com/page");
+    }
+
+    #[test]
+    fn knowledge_urls_need_an_http_scheme_and_host() {
+        assert!(knowledge_url_allowed("https://example.com/page"));
+        assert!(knowledge_url_allowed("HTTP://example.com"));
+        assert!(knowledge_url_allowed("https://user@example.com:8443/x"));
+        assert!(!knowledge_url_allowed("file:///etc/passwd"));
+        assert!(!knowledge_url_allowed("https://"));
+        assert!(!knowledge_url_allowed("https:///path"));
+        assert!(!knowledge_url_allowed("http://exa mple.com"));
     }
 
     #[test]
