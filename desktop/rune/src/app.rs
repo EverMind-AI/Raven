@@ -1730,6 +1730,31 @@ pub enum Action {
         base_id: String,
         query: String,
     },
+    AddKnowledgeNote {
+        base_id: String,
+        title: String,
+        text: String,
+    },
+    AddKnowledgeUrl {
+        base_id: String,
+        url: String,
+    },
+    ReindexKnowledgeDoc {
+        base_id: String,
+        document_id: String,
+    },
+    DeleteKnowledgeDoc {
+        base_id: String,
+        document_id: String,
+    },
+    CreateKnowledgeBase {
+        name: String,
+        description: String,
+        embedding: bool,
+    },
+    DeleteKnowledgeBase {
+        base_id: String,
+    },
     LoadSubagents,
     LoadSubagentContext {
         id: String,
@@ -2139,6 +2164,7 @@ pub enum Update {
     },
     KnowledgeDocs(Vec<KnowledgeDocument>),
     KnowledgeHits(Vec<KnowledgeHit>),
+    KnowledgeCreated(KnowledgeBase),
     Subagents(Vec<SubagentCall>),
     SubagentContext(Box<SubagentContext>),
     SubagentStatus(String),
@@ -2342,6 +2368,13 @@ pub enum SkillFilter {
     Builtin,
     Global,
     Project,
+}
+
+/// Which kind of document the knowledge page's add form is filling in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum KnowledgeAddKind {
+    Note,
+    Url,
 }
 
 /// Whether a name the page asks to remove is a plain skill name: no path
@@ -3110,6 +3143,16 @@ pub struct State {
     pub knowledge_hits: Option<Vec<KnowledgeHit>>,
     pub knowledge_query: TextEdit,
     pub knowledge_busy: bool,
+    pub knowledge_add_kind: Option<KnowledgeAddKind>,
+    pub knowledge_note_title: TextEdit,
+    pub knowledge_note_text: TextEdit,
+    pub knowledge_url: TextEdit,
+    pub knowledge_doc_delete: Option<String>,
+    pub knowledge_base_create_open: bool,
+    pub knowledge_new_name: TextEdit,
+    pub knowledge_new_desc: TextEdit,
+    pub knowledge_new_no_embed: bool,
+    pub knowledge_base_delete: Option<String>,
     pub subagents_open: bool,
     pub subagent_calls: Option<Vec<SubagentCall>>,
     pub subagent_busy: bool,
@@ -3476,6 +3519,16 @@ impl Default for State {
             knowledge_hits: None,
             knowledge_query: TextEdit::new(""),
             knowledge_busy: false,
+            knowledge_add_kind: None,
+            knowledge_note_title: TextEdit::new(""),
+            knowledge_note_text: TextEdit::new(""),
+            knowledge_url: TextEdit::new(""),
+            knowledge_doc_delete: None,
+            knowledge_base_create_open: false,
+            knowledge_new_name: TextEdit::new(""),
+            knowledge_new_desc: TextEdit::new(""),
+            knowledge_new_no_embed: false,
+            knowledge_base_delete: None,
             subagents_open: false,
             subagent_calls: None,
             subagent_busy: false,
@@ -6487,6 +6540,9 @@ impl State {
         self.knowledge_docs = None;
         self.knowledge_hits = None;
         self.knowledge_query = TextEdit::new("");
+        self.knowledge_add_kind = None;
+        self.knowledge_doc_delete = None;
+        self.knowledge_base_delete = None;
         self.knowledge_busy = self.dispatch(Action::LoadKnowledgeDocs {
             base_id: id.to_owned(),
         });
@@ -6506,6 +6562,132 @@ impl State {
         self.knowledge_busy = self.dispatch(Action::SearchKnowledge {
             base_id: base,
             query,
+        });
+    }
+
+    pub fn open_knowledge_create(&mut self) {
+        self.knowledge_base_create_open = true;
+        self.knowledge_new_name = TextEdit::new("");
+        self.knowledge_new_desc = TextEdit::new("");
+        self.knowledge_new_no_embed = false;
+        self.error = None;
+    }
+
+    pub fn close_knowledge_create(&mut self) {
+        self.knowledge_base_create_open = false;
+    }
+
+    pub fn toggle_knowledge_no_embed(&mut self) {
+        self.knowledge_new_no_embed = !self.knowledge_new_no_embed;
+    }
+
+    pub fn create_knowledge_base(&mut self) {
+        let name = self.knowledge_new_name.text.trim().to_owned();
+        if name.is_empty() {
+            self.error = Some("Enter a name for the base.".into());
+            return;
+        }
+        let description = self.knowledge_new_desc.text.trim().to_owned();
+        let embedding = !self.knowledge_new_no_embed;
+        self.knowledge_busy = self.dispatch(Action::CreateKnowledgeBase {
+            name,
+            description,
+            embedding,
+        });
+    }
+
+    pub fn ask_delete_knowledge_base(&mut self) {
+        if let Some(base) = &self.knowledge_base {
+            self.knowledge_base_delete = Some(base.clone());
+        }
+    }
+
+    pub fn cancel_delete_knowledge_base(&mut self) {
+        self.knowledge_base_delete = None;
+    }
+
+    pub fn confirm_delete_knowledge_base(&mut self) {
+        let Some(base_id) = self.knowledge_base_delete.take() else {
+            return;
+        };
+        self.knowledge_busy = self.dispatch(Action::DeleteKnowledgeBase { base_id });
+    }
+
+    pub fn open_knowledge_add(&mut self, kind: KnowledgeAddKind) {
+        self.knowledge_add_kind = Some(kind);
+        self.knowledge_note_title = TextEdit::new("");
+        self.knowledge_note_text = TextEdit::new("");
+        self.knowledge_url = TextEdit::new("");
+        self.knowledge_doc_delete = None;
+        self.error = None;
+    }
+
+    pub fn close_knowledge_add(&mut self) {
+        self.knowledge_add_kind = None;
+    }
+
+    pub fn submit_knowledge_note(&mut self) {
+        let Some(base_id) = self.knowledge_base.clone() else {
+            return;
+        };
+        let title = self.knowledge_note_title.text.trim().to_owned();
+        let text = self.knowledge_note_text.text.trim().to_owned();
+        if title.is_empty() || text.is_empty() {
+            self.error = Some("Enter a title and the note text.".into());
+            return;
+        }
+        self.knowledge_hits = None;
+        self.knowledge_query = TextEdit::new("");
+        self.knowledge_busy = self.dispatch(Action::AddKnowledgeNote {
+            base_id,
+            title,
+            text,
+        });
+    }
+
+    pub fn submit_knowledge_url(&mut self) {
+        let Some(base_id) = self.knowledge_base.clone() else {
+            return;
+        };
+        let url = self.knowledge_url.text.trim().to_owned();
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            self.error = Some("Enter an http or https URL.".into());
+            return;
+        }
+        self.knowledge_hits = None;
+        self.knowledge_query = TextEdit::new("");
+        self.knowledge_busy = self.dispatch(Action::AddKnowledgeUrl { base_id, url });
+    }
+
+    pub fn reindex_knowledge_doc(&mut self, id: &str) {
+        let Some(base_id) = self.knowledge_base.clone() else {
+            return;
+        };
+        self.knowledge_doc_delete = None;
+        self.knowledge_busy = self.dispatch(Action::ReindexKnowledgeDoc {
+            base_id,
+            document_id: id.to_owned(),
+        });
+    }
+
+    pub fn ask_delete_knowledge_doc(&mut self, id: &str) {
+        self.knowledge_doc_delete = Some(id.to_owned());
+    }
+
+    pub fn cancel_delete_knowledge_doc(&mut self) {
+        self.knowledge_doc_delete = None;
+    }
+
+    pub fn confirm_delete_knowledge_doc(&mut self) {
+        let Some(base_id) = self.knowledge_base.clone() else {
+            return;
+        };
+        let Some(document_id) = self.knowledge_doc_delete.take() else {
+            return;
+        };
+        self.knowledge_busy = self.dispatch(Action::DeleteKnowledgeDoc {
+            base_id,
+            document_id,
         });
     }
 
@@ -9471,6 +9653,17 @@ impl State {
                 self.knowledge_status = Some(status);
             }
             Update::KnowledgeBases(bases) => {
+                if let Some(selected) = &self.knowledge_base
+                    && !bases.iter().any(|base| base.id == *selected)
+                {
+                    self.knowledge_base = None;
+                    self.knowledge_docs = None;
+                    self.knowledge_hits = None;
+                    self.knowledge_query = TextEdit::new("");
+                    self.knowledge_base_delete = None;
+                    self.knowledge_doc_delete = None;
+                    self.knowledge_add_kind = None;
+                }
                 self.knowledge_bases = Some(bases);
                 self.knowledge_busy = false;
             }
@@ -9483,9 +9676,28 @@ impl State {
             Update::KnowledgeDocs(documents) => {
                 self.knowledge_docs = Some(documents);
                 self.knowledge_busy = false;
+                self.knowledge_doc_delete = None;
+                self.knowledge_add_kind = None;
+                self.knowledge_note_title = TextEdit::new("");
+                self.knowledge_note_text = TextEdit::new("");
+                self.knowledge_url = TextEdit::new("");
             }
             Update::KnowledgeHits(hits) => {
                 self.knowledge_hits = Some(hits);
+                self.knowledge_busy = false;
+            }
+            Update::KnowledgeCreated(base) => {
+                self.knowledge_bases
+                    .get_or_insert_with(Vec::new)
+                    .push(base.clone());
+                self.knowledge_base = Some(base.id);
+                self.knowledge_docs = Some(Vec::new());
+                self.knowledge_hits = None;
+                self.knowledge_query = TextEdit::new("");
+                self.knowledge_base_create_open = false;
+                self.knowledge_new_name = TextEdit::new("");
+                self.knowledge_new_desc = TextEdit::new("");
+                self.knowledge_new_no_embed = false;
                 self.knowledge_busy = false;
             }
             Update::Subagents(calls) => {
@@ -10765,6 +10977,29 @@ impl State {
         self.version = Some(("1.5.0".into(), "1.5.0".into(), "1.0".into()));
         self.about_config_path = Some("~/.raven/config.json".into());
         self.about_workspace = Some("~/.raven/workspace".into());
+        self.knowledge_status = Some(KnowledgeStatus {
+            configured: true,
+            model: "bge-m3".into(),
+            provider: "local".into(),
+        });
+        self.knowledge_bases = Some(vec![KnowledgeBase {
+            id: "demo".into(),
+            name: "Release notes".into(),
+            description: "Notes and specs for the release checklist.".into(),
+            documents: 1,
+            chunks: 2,
+        }]);
+        self.knowledge_base = Some("demo".into());
+        self.knowledge_docs = Some(vec![KnowledgeDocument {
+            id: "doc-1".into(),
+            source: "release-notes.md".into(),
+            media_type: "text/markdown".into(),
+            size: 2048,
+            status: "indexed".into(),
+            chunk_count: 2,
+            error: String::new(),
+            warning: String::new(),
+        }]);
     }
 }
 
@@ -14003,6 +14238,215 @@ mod workdir_tests {
         );
     }
 }
+#[cfg(test)]
+mod knowledge_manage_tests {
+    use super::*;
+
+    fn base(id: &str, name: &str) -> KnowledgeBase {
+        KnowledgeBase {
+            id: id.into(),
+            name: name.into(),
+            description: String::new(),
+            documents: 0,
+            chunks: 0,
+        }
+    }
+
+    fn doc(id: &str) -> KnowledgeDocument {
+        KnowledgeDocument {
+            id: id.into(),
+            source: "notes.md".into(),
+            media_type: "text/markdown".into(),
+            size: 12,
+            status: "indexed".into(),
+            chunk_count: 1,
+            error: String::new(),
+            warning: String::new(),
+        }
+    }
+
+    fn wired() -> (State, tokio::sync::mpsc::UnboundedReceiver<Action>) {
+        let mut state = State::default();
+        let (sender, actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        (state, actions)
+    }
+
+    #[test]
+    fn creating_a_base_validates_the_name_and_dispatches() {
+        let (mut state, mut actions) = wired();
+        state.open_knowledge_create();
+        state.knowledge_new_name.text = "   ".into();
+        state.create_knowledge_base();
+        assert_eq!(state.error.as_deref(), Some("Enter a name for the base."));
+        assert!(actions.try_recv().is_err());
+        assert!(!state.knowledge_busy);
+
+        state.knowledge_new_name.text = "  Research  ".into();
+        state.knowledge_new_desc.text = " notes ".into();
+        state.toggle_knowledge_no_embed();
+        state.create_knowledge_base();
+        let Action::CreateKnowledgeBase {
+            name,
+            description,
+            embedding,
+        } = actions.try_recv().expect("the create is requested")
+        else {
+            panic!("expected a base create");
+        };
+        assert_eq!(name, "Research");
+        assert_eq!(description, "notes");
+        assert!(!embedding);
+        assert!(state.knowledge_busy);
+    }
+
+    #[test]
+    fn a_created_base_is_selected_and_closes_the_form() {
+        let mut state = State::default();
+        state.knowledge_bases = Some(vec![base("kb-a", "Alpha")]);
+        state.knowledge_base_create_open = true;
+        state.knowledge_new_name.text = "Beta".into();
+        state.knowledge_new_no_embed = true;
+        state.knowledge_busy = true;
+        let made = base("kb-b", "Beta");
+        state.apply(Update::KnowledgeCreated(made), &mut Tx::default());
+        assert_eq!(state.knowledge_bases.as_ref().map(Vec::len), Some(2));
+        assert_eq!(state.knowledge_base.as_deref(), Some("kb-b"));
+        assert_eq!(state.knowledge_docs.as_ref().map(Vec::len), Some(0));
+        assert!(!state.knowledge_base_create_open);
+        assert!(!state.knowledge_new_no_embed);
+        assert!(state.knowledge_new_name.text.is_empty());
+        assert!(!state.knowledge_busy);
+    }
+
+    #[test]
+    fn adding_a_note_requires_a_title_and_text_then_dispatches() {
+        let (mut state, mut actions) = wired();
+        state.knowledge_base = Some("kb-a".into());
+        state.open_knowledge_add(KnowledgeAddKind::Note);
+        state.knowledge_note_title.text = "Title".into();
+        state.submit_knowledge_note();
+        assert_eq!(
+            state.error.as_deref(),
+            Some("Enter a title and the note text.")
+        );
+        assert!(actions.try_recv().is_err());
+
+        state.knowledge_note_text.text = " Body ".into();
+        state.submit_knowledge_note();
+        let Action::AddKnowledgeNote {
+            base_id,
+            title,
+            text,
+        } = actions.try_recv().expect("the note is requested")
+        else {
+            panic!("expected a note add");
+        };
+        assert_eq!(base_id, "kb-a");
+        assert_eq!(title, "Title");
+        assert_eq!(text, "Body");
+        assert!(state.knowledge_busy);
+    }
+
+    #[test]
+    fn adding_a_url_refuses_other_schemes_and_trims_the_rest() {
+        let (mut state, mut actions) = wired();
+        state.knowledge_base = Some("kb-a".into());
+        state.open_knowledge_add(KnowledgeAddKind::Url);
+        state.knowledge_url.text = "file:///etc/passwd".into();
+        state.submit_knowledge_url();
+        assert_eq!(state.error.as_deref(), Some("Enter an http or https URL."));
+        assert!(actions.try_recv().is_err());
+
+        state.knowledge_url.text = " https://example.com/page ".into();
+        state.submit_knowledge_url();
+        let Action::AddKnowledgeUrl { base_id, url } =
+            actions.try_recv().expect("the page is requested")
+        else {
+            panic!("expected a url add");
+        };
+        assert_eq!(base_id, "kb-a");
+        assert_eq!(url, "https://example.com/page");
+    }
+
+    #[test]
+    fn deleting_a_base_prunes_the_selection_once_it_is_gone() {
+        let mut state = State::default();
+        state.knowledge_bases = Some(vec![base("kb-a", "Alpha"), base("kb-b", "Beta")]);
+        state.knowledge_base = Some("kb-a".into());
+        state.knowledge_docs = Some(vec![doc("doc-1")]);
+        state.knowledge_base_delete = Some("kb-a".into());
+        state.apply(
+            Update::KnowledgeBases(vec![base("kb-b", "Beta")]),
+            &mut Tx::default(),
+        );
+        assert!(state.knowledge_base.is_none());
+        assert!(state.knowledge_docs.is_none());
+        assert!(state.knowledge_base_delete.is_none());
+        assert!(!state.knowledge_busy);
+    }
+
+    #[test]
+    fn deleting_a_document_needs_confirmation() {
+        let (mut state, mut actions) = wired();
+        state.knowledge_base = Some("kb-a".into());
+        state.ask_delete_knowledge_doc("doc-1");
+        assert_eq!(state.knowledge_doc_delete.as_deref(), Some("doc-1"));
+        assert!(actions.try_recv().is_err());
+        state.confirm_delete_knowledge_doc();
+        assert!(state.knowledge_doc_delete.is_none());
+        let Action::DeleteKnowledgeDoc {
+            base_id,
+            document_id,
+        } = actions.try_recv().expect("the delete is requested")
+        else {
+            panic!("expected a document delete");
+        };
+        assert_eq!(base_id, "kb-a");
+        assert_eq!(document_id, "doc-1");
+
+        state.ask_delete_knowledge_doc("doc-1");
+        state.cancel_delete_knowledge_doc();
+        assert!(state.knowledge_doc_delete.is_none());
+    }
+
+    #[test]
+    fn reloading_documents_closes_the_add_form_and_delete_confirm() {
+        let mut state = State::default();
+        state.knowledge_add_kind = Some(KnowledgeAddKind::Note);
+        state.knowledge_note_title.text = "Title".into();
+        state.knowledge_note_text.text = "Body".into();
+        state.knowledge_doc_delete = Some("doc-1".into());
+        state.knowledge_busy = true;
+        state.apply(
+            Update::KnowledgeDocs(vec![doc("doc-1")]),
+            &mut Tx::default(),
+        );
+        assert_eq!(state.knowledge_docs.as_ref().map(Vec::len), Some(1));
+        assert!(state.knowledge_add_kind.is_none());
+        assert!(state.knowledge_doc_delete.is_none());
+        assert!(state.knowledge_note_title.text.is_empty());
+        assert!(state.knowledge_note_text.text.is_empty());
+        assert!(!state.knowledge_busy);
+    }
+
+    #[test]
+    fn rebuilding_a_document_dispatches_against_the_selected_base() {
+        let (mut state, mut actions) = wired();
+        state.knowledge_base = Some("kb-a".into());
+        state.reindex_knowledge_doc("doc-9");
+        let Action::ReindexKnowledgeDoc {
+            base_id,
+            document_id,
+        } = actions.try_recv().expect("the rebuild is requested")
+        else {
+            panic!("expected a document rebuild");
+        };
+        assert_eq!(base_id, "kb-a");
+        assert_eq!(document_id, "doc-9");
+    }
+}
+
 #[cfg(test)]
 mod knowledge_tests {
     use super::*;

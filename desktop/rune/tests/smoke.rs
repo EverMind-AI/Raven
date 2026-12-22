@@ -13,7 +13,7 @@ use raven_rune::App;
 /// The checkpoints the script is checked at, the keys each one must show,
 /// and the keys it must not show. The times are the same ones the script
 /// uses, so the trees line up with the taps that precede them.
-const CHECKPOINTS: [(&str, &[&str], &[&str]); 25] = [
+const CHECKPOINTS: [(&str, &[&str], &[&str]); 26] = [
     (
         "0.22",
         &[
@@ -198,6 +198,23 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 25] = [
         ],
     ),
     ("6.42", &["tasks-page", "tasks-close"], &[]),
+    (
+        "7.50",
+        &[
+            "knowledge-page",
+            "knowledge-new-base",
+            "knowledge-close",
+            "kb-demo",
+            "knowledge-base-delete",
+            "knowledge-add-note",
+            "knowledge-add-url",
+            "knowledge-search",
+            "knowledge-doc-doc-1",
+            "knowledge-doc-reindex-doc-1",
+            "knowledge-doc-delete-doc-1",
+        ],
+        &[],
+    ),
     ("8.02", &["dag-page", "dag-close"], &[]),
     ("9.87", &["raven-window", "session-rail", "settings"], &[]),
     ("10.12", &["desk-palette", "desk-panes"], &[]),

@@ -15,15 +15,16 @@ use crate::protocol::{
     ConfigSet, CronDeleted, CronEnabled, CronList, CronRun, DagGet, DagRunList,
     DeckTemplatePagesReply, DeckTemplatePickReply, DeckTemplatesListReply, DeliverablesList,
     EverosRoles, ExtAgentRows, ExtList, FsDirsReply, FsList, FsRead, FsUpload, ImportRun,
-    ImportScan, ImportStatus, ImportStop, InputHistoryList, KnowledgeBases, KnowledgeDocuments,
-    KnowledgeSearch, KnowledgeStatus, MemoryList, MemoryStats, ModelCheckKey, ModelDisconnect,
-    ModelOptions, ModelSaveKey, OauthLoginReply, PlugReply, PlughubDetailReply, ProjectSkillsReply,
-    Push, Sent, Session, SessionBranch, SessionCleared, SessionCompressed, SessionDelete,
-    SessionEffortReply, SessionExport, SessionKnowledge, SessionList, SessionModeReply,
-    SessionOpen, SessionPinned, SessionSearch, SessionTitle, SettingsGet, SettingsSet,
-    SettingsUsage, SetupStatus, SkillDetail, SkillhubRemoveReply, SubagentContext, SubagentList,
-    Subscription, SystemUpgrade, SystemVersion, TaskBoards, TaskList, TrajectoryDetail,
-    TrajectoryExportJob, TrajectoryExportStatus, TrajectoryList, TrajectoryState, TrajectoryTurns,
+    ImportScan, ImportStatus, ImportStop, InputHistoryList, KnowledgeBaseReply, KnowledgeBases,
+    KnowledgeDocuments, KnowledgeSearch, KnowledgeStatus, MemoryList, MemoryStats, ModelCheckKey,
+    ModelDisconnect, ModelOptions, ModelSaveKey, OauthLoginReply, PlugReply, PlughubDetailReply,
+    ProjectSkillsReply, Push, Sent, Session, SessionBranch, SessionCleared, SessionCompressed,
+    SessionDelete, SessionEffortReply, SessionExport, SessionKnowledge, SessionList,
+    SessionModeReply, SessionOpen, SessionPinned, SessionSearch, SessionTitle, SettingsGet,
+    SettingsSet, SettingsUsage, SetupStatus, SkillDetail, SkillhubRemoveReply, SubagentContext,
+    SubagentList, Subscription, SystemUpgrade, SystemVersion, TaskBoards, TaskList,
+    TrajectoryDetail, TrajectoryExportJob, TrajectoryExportStatus, TrajectoryList, TrajectoryState,
+    TrajectoryTurns,
 };
 
 /// The tools the reader switched off, as the config holds them.
@@ -2115,6 +2116,106 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     )
                     .await?;
                 (self.notify)(Update::KnowledgeHits(reply.hits));
+            }
+            Action::AddKnowledgeNote {
+                base_id,
+                title,
+                text,
+            } => {
+                let _: serde_json::Value = self
+                    .rpc
+                    .call(
+                        "knowledge.documents.add_note",
+                        json!({"base_id": &base_id, "title": title, "text": text}),
+                    )
+                    .await?;
+                let docs: KnowledgeDocuments = self
+                    .rpc
+                    .call("knowledge.documents.list", json!({"base_id": &base_id}))
+                    .await?;
+                (self.notify)(Update::KnowledgeDocs(docs.documents));
+                let bases: KnowledgeBases =
+                    self.rpc.call("knowledge.bases.list", json!({})).await?;
+                (self.notify)(Update::KnowledgeBases(bases.bases));
+            }
+            Action::AddKnowledgeUrl { base_id, url } => {
+                let _: serde_json::Value = self
+                    .rpc
+                    .call(
+                        "knowledge.documents.add_url",
+                        json!({"base_id": &base_id, "url": url}),
+                    )
+                    .await?;
+                let docs: KnowledgeDocuments = self
+                    .rpc
+                    .call("knowledge.documents.list", json!({"base_id": &base_id}))
+                    .await?;
+                (self.notify)(Update::KnowledgeDocs(docs.documents));
+                let bases: KnowledgeBases =
+                    self.rpc.call("knowledge.bases.list", json!({})).await?;
+                (self.notify)(Update::KnowledgeBases(bases.bases));
+            }
+            Action::ReindexKnowledgeDoc {
+                base_id,
+                document_id,
+            } => {
+                let _: serde_json::Value = self
+                    .rpc
+                    .call(
+                        "knowledge.documents.index",
+                        json!({"document_id": document_id}),
+                    )
+                    .await?;
+                let docs: KnowledgeDocuments = self
+                    .rpc
+                    .call("knowledge.documents.list", json!({"base_id": &base_id}))
+                    .await?;
+                (self.notify)(Update::KnowledgeDocs(docs.documents));
+                let bases: KnowledgeBases =
+                    self.rpc.call("knowledge.bases.list", json!({})).await?;
+                (self.notify)(Update::KnowledgeBases(bases.bases));
+            }
+            Action::DeleteKnowledgeDoc {
+                base_id,
+                document_id,
+            } => {
+                let _: serde_json::Value = self
+                    .rpc
+                    .call(
+                        "knowledge.documents.delete",
+                        json!({"document_id": document_id}),
+                    )
+                    .await?;
+                let docs: KnowledgeDocuments = self
+                    .rpc
+                    .call("knowledge.documents.list", json!({"base_id": &base_id}))
+                    .await?;
+                (self.notify)(Update::KnowledgeDocs(docs.documents));
+                let bases: KnowledgeBases =
+                    self.rpc.call("knowledge.bases.list", json!({})).await?;
+                (self.notify)(Update::KnowledgeBases(bases.bases));
+            }
+            Action::CreateKnowledgeBase {
+                name,
+                description,
+                embedding,
+            } => {
+                let mut params = json!({"name": name, "description": description});
+                if !embedding {
+                    params["embedding"] = json!(false);
+                }
+                let reply: KnowledgeBaseReply =
+                    self.rpc.call("knowledge.bases.create", params).await?;
+                (self.notify)(Update::KnowledgeCreated(reply.base));
+            }
+            Action::DeleteKnowledgeBase { base_id } => {
+                let _: serde_json::Value = self
+                    .rpc
+                    .call("knowledge.bases.delete", json!({"base_id": base_id}))
+                    .await?;
+                let bases: KnowledgeBases =
+                    self.rpc.call("knowledge.bases.list", json!({})).await?;
+                (self.notify)(Update::KnowledgeBases(bases.bases));
             }
             Action::LoadSubagents => {
                 let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {

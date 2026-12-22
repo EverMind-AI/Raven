@@ -1315,6 +1315,11 @@ pub struct KnowledgeDocuments {
 }
 
 #[derive(Deserialize)]
+pub struct KnowledgeBaseReply {
+    pub base: KnowledgeBase,
+}
+
+#[derive(Deserialize)]
 pub struct KnowledgeSearch {
     #[serde(default)]
     pub hits: Vec<KnowledgeHit>,
