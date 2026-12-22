@@ -15762,6 +15762,16 @@
     "No documents loaded.": "尚未加载文档。",
     "No embedding model configured.": "还没有配置嵌入模型。",
     "Loading knowledge bases...": "正在加载知识库…",
-    "No knowledge bases loaded.": "尚未加载知识库。"
+    "No knowledge bases loaded.": "尚未加载知识库。",
+    "Folders": "文件夹",
+    "Hide folders": "隐藏文件夹",
+    "New folder": "新建文件夹",
+    "Folder name": "文件夹名称",
+    "Root": "根目录",
+    "Move": "移动",
+    "Move document": "移动文档",
+    "Create and move": "新建并移动",
+    "No documents in this folder.": "此文件夹中没有文档。",
+    "Enter a folder name.": "请填写文件夹名称。"
   }
 }
