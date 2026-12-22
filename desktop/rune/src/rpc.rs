@@ -2265,6 +2265,45 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     .await?;
                 self.reload_knowledge(&base_id).await?;
             }
+            Action::SaveKnowledgeSettings {
+                base_id,
+                name,
+                description,
+                top_k,
+                chunk_size,
+                chunk_overlap,
+                table_context_size,
+                image_context_size,
+                separator,
+            } => {
+                let _: serde_json::Value = self
+                    .rpc
+                    .call(
+                        "knowledge.bases.rename",
+                        json!({
+                            "base_id": &base_id,
+                            "name": name,
+                            "description": description,
+                        }),
+                    )
+                    .await?;
+                let _: serde_json::Value = self
+                    .rpc
+                    .call(
+                        "knowledge.bases.settings",
+                        json!({
+                            "base_id": &base_id,
+                            "top_k": top_k,
+                            "chunk_size": chunk_size,
+                            "chunk_overlap": chunk_overlap,
+                            "table_context_size": table_context_size,
+                            "image_context_size": image_context_size,
+                            "separator": separator,
+                        }),
+                    )
+                    .await?;
+                self.reload_knowledge(&base_id).await?;
+            }
             Action::LoadSubagents => {
                 let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {
                     (self.notify)(Update::Subagents(Vec::new()));

@@ -1260,6 +1260,20 @@ pub struct KnowledgeBase {
     pub documents: u64,
     #[serde(default)]
     pub chunks: u64,
+    #[serde(default)]
+    pub embedding_model: String,
+    #[serde(default)]
+    pub top_k: u64,
+    #[serde(default)]
+    pub separator: String,
+    #[serde(default)]
+    pub chunk_size: u64,
+    #[serde(default)]
+    pub chunk_overlap: u64,
+    #[serde(default)]
+    pub table_context_size: u64,
+    #[serde(default)]
+    pub image_context_size: u64,
 }
 
 #[derive(Clone, Deserialize)]

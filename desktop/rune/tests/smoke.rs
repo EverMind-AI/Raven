@@ -205,6 +205,7 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 26] = [
             "knowledge-new-base",
             "knowledge-close",
             "kb-demo",
+            "knowledge-base-settings",
             "knowledge-base-delete",
             "knowledge-add-note",
             "knowledge-add-url",
@@ -656,6 +657,72 @@ fn the_mcp_toolbar_and_plugin_detail_are_there() {
         assert!(
             detail_keys.iter().any(|found| found == key),
             "the plugin detail tree has no {key}: {detail_keys:?}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_knowledge_base_settings_form_opens_from_the_detail_page() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-knowledge-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the knowledge directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("knowledge.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.15, "type": "tap", "key": "knowledge"}, {"t": 0.60, "type": "tap", "key": "knowledge-base-settings"}]}"#,
+    )
+    .expect("write the knowledge script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.40,1.00".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted knowledge run must finish");
+    let page_raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the page tree");
+    let page_tree: serde_json::Value = serde_json::from_str(&page_raw).expect("valid page tree");
+    let page_keys = tree_keys(&page_tree);
+    for key in [
+        "knowledge-page",
+        "kb-demo",
+        "knowledge-base-settings",
+        "knowledge-folders",
+        "knowledge-folder-root",
+        "knowledge-folder-f1",
+        "knowledge-doc-doc-1",
+        "knowledge-doc-move-doc-1",
+    ] {
+        assert!(
+            page_keys.iter().any(|found| found == key),
+            "the knowledge page tree has no {key}: {page_keys:?}"
+        );
+    }
+    let form_raw = std::fs::read_to_string(dir.join("tree.1.json")).expect("read the form tree");
+    let form_tree: serde_json::Value = serde_json::from_str(&form_raw).expect("valid form tree");
+    let form_keys = tree_keys(&form_tree);
+    for key in [
+        "knowledge-settings-form",
+        "knowledge-set-name",
+        "knowledge-set-desc",
+        "knowledge-set-top-k",
+        "knowledge-set-chunk-size",
+        "knowledge-set-chunk-overlap",
+        "knowledge-set-table",
+        "knowledge-set-image",
+        "knowledge-set-separator",
+        "knowledge-settings-save",
+        "knowledge-settings-cancel",
+    ] {
+        assert!(
+            form_keys.iter().any(|found| found == key),
+            "the knowledge settings tree has no {key}: {form_keys:?}"
         );
     }
     std::fs::remove_dir_all(&dir).ok();

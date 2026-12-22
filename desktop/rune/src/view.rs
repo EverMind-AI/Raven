@@ -15308,6 +15308,167 @@ fn knowledge_add_url_form(state: &State) -> El {
         )
 }
 
+fn knowledge_settings_form(state: &State, base: &KnowledgeBase) -> El {
+    let busy = state.knowledge_busy;
+    let can_save = !state.knowledge_set_name.text.trim().is_empty() && !busy;
+    let field = |title: &'static str, input: El| {
+        col()
+            .gap(3.0)
+            .child(label(title, 11.0, 500.0, MUTED))
+            .child(input)
+    };
+    let name = text_input(&state.knowledge_set_name, TextStyle::new(12.5, 450.0))
+        .key("knowledge-set-name")
+        .label(crate::i18n::localize("Name".into()))
+        .w(220.0)
+        .h(32.0)
+        .px(9.0)
+        .color(color(TEXT))
+        .placeholder(crate::i18n::localize("Name".into()), color(MUTED))
+        .on_edit(|s: &mut State| &mut s.knowledge_set_name)
+        .on_submit(|s: &mut State, _| s.save_knowledge_settings());
+    let desc = text_input(&state.knowledge_set_desc, TextStyle::new(12.5, 450.0))
+        .key("knowledge-set-desc")
+        .label(crate::i18n::localize("Description".into()))
+        .grow(1.0)
+        .min_w(0.0)
+        .h(32.0)
+        .px(9.0)
+        .color(color(TEXT))
+        .placeholder(crate::i18n::localize("Description".into()), color(MUTED))
+        .on_edit(|s: &mut State| &mut s.knowledge_set_desc)
+        .on_submit(|s: &mut State, _| s.save_knowledge_settings());
+    let top_k = text_input(&state.knowledge_set_top_k, TextStyle::new(12.5, 450.0))
+        .key("knowledge-set-top-k")
+        .label(crate::i18n::localize("Top K".into()))
+        .w_full()
+        .h(32.0)
+        .px(9.0)
+        .color(color(TEXT))
+        .on_edit(|s: &mut State| &mut s.knowledge_set_top_k)
+        .on_submit(|s: &mut State, _| s.save_knowledge_settings());
+    let chunk_size = text_input(&state.knowledge_set_chunk_size, TextStyle::new(12.5, 450.0))
+        .key("knowledge-set-chunk-size")
+        .label(crate::i18n::localize("Chunk size".into()))
+        .w_full()
+        .h(32.0)
+        .px(9.0)
+        .color(color(TEXT))
+        .on_edit(|s: &mut State| &mut s.knowledge_set_chunk_size)
+        .on_submit(|s: &mut State, _| s.save_knowledge_settings());
+    let chunk_overlap = text_input(
+        &state.knowledge_set_chunk_overlap,
+        TextStyle::new(12.5, 450.0),
+    )
+    .key("knowledge-set-chunk-overlap")
+    .label(crate::i18n::localize("Chunk overlap".into()))
+    .w_full()
+    .h(32.0)
+    .px(9.0)
+    .color(color(TEXT))
+    .on_edit(|s: &mut State| &mut s.knowledge_set_chunk_overlap)
+    .on_submit(|s: &mut State, _| s.save_knowledge_settings());
+    let table = text_input(&state.knowledge_set_table, TextStyle::new(12.5, 450.0))
+        .key("knowledge-set-table")
+        .label(crate::i18n::localize("Table context".into()))
+        .w_full()
+        .h(32.0)
+        .px(9.0)
+        .color(color(TEXT))
+        .on_edit(|s: &mut State| &mut s.knowledge_set_table)
+        .on_submit(|s: &mut State, _| s.save_knowledge_settings());
+    let image = text_input(&state.knowledge_set_image, TextStyle::new(12.5, 450.0))
+        .key("knowledge-set-image")
+        .label(crate::i18n::localize("Image context".into()))
+        .w_full()
+        .h(32.0)
+        .px(9.0)
+        .color(color(TEXT))
+        .on_edit(|s: &mut State| &mut s.knowledge_set_image)
+        .on_submit(|s: &mut State, _| s.save_knowledge_settings());
+    let separator = text_input(&state.knowledge_set_separator, TextStyle::new(12.5, 450.0))
+        .key("knowledge-set-separator")
+        .label(crate::i18n::localize("Separator".into()))
+        .w(220.0)
+        .h(32.0)
+        .px(9.0)
+        .color(color(TEXT))
+        .on_edit(|s: &mut State| &mut s.knowledge_set_separator)
+        .on_submit(|s: &mut State, _| s.save_knowledge_settings());
+    let model = if base.embedding_model.is_empty() {
+        "No embedding model"
+    } else {
+        base.embedding_model.as_str()
+    };
+    col()
+        .key("knowledge-settings-form")
+        .w_full()
+        .padding(12.0)
+        .gap(8.0)
+        .radius(8.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(8.0)
+                .child(label("Base settings", 13.0, 600.0, TEXT).grow(1.0))
+                .child(label("Embedding model", 11.0, 500.0, MUTED))
+                .child(label(model, 12.0, 500.0, TEXT)),
+        )
+        .child(row().w_full().gap(8.0).center_y().child(name).child(desc))
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .child(col().w(72.0).child(field("Top K", top_k)))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .child(field("Chunk size", chunk_size)),
+                )
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .child(field("Chunk overlap", chunk_overlap)),
+                )
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .child(field("Table context", table)),
+                )
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .child(field("Image context", image)),
+                )
+                .child(col().w(150.0).child(field("Separator", separator))),
+        )
+        .child(
+            row()
+                .gap(8.0)
+                .child(button(
+                    "knowledge-settings-save",
+                    "Save",
+                    true,
+                    can_save,
+                    State::save_knowledge_settings,
+                ))
+                .child(button(
+                    "knowledge-settings-cancel",
+                    "Cancel",
+                    false,
+                    true,
+                    State::close_knowledge_settings,
+                )),
+        )
+}
+
 fn knowledge_folder_row(state: &State, id: &str, name: &str, count: u64, selected: bool) -> El {
     let key = if id.is_empty() {
         "knowledge-folder-root".to_owned()
@@ -15721,13 +15882,21 @@ fn knowledge_page(state: &State) -> El {
                         )),
                 );
             } else {
-                head = head.child(button(
-                    "knowledge-base-delete",
-                    "Delete base",
-                    false,
-                    !state.knowledge_busy,
-                    State::ask_delete_knowledge_base,
-                ));
+                head = head
+                    .child(button(
+                        "knowledge-base-settings",
+                        "Settings",
+                        false,
+                        !state.knowledge_busy,
+                        State::open_knowledge_settings,
+                    ))
+                    .child(button(
+                        "knowledge-base-delete",
+                        "Delete base",
+                        false,
+                        !state.knowledge_busy,
+                        State::ask_delete_knowledge_base,
+                    ));
             }
             let mut detail = col()
                 .w_full()
@@ -15739,6 +15908,9 @@ fn knowledge_page(state: &State) -> El {
             if !base.description.is_empty() {
                 detail = detail
                     .child(label(base.description.as_str(), 12.0, 450.0, MUTED).wrap_anywhere());
+            }
+            if state.knowledge_settings_open {
+                detail = detail.child(knowledge_settings_form(state, base));
             }
             detail = detail.child(
                 row()

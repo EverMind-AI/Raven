@@ -15772,6 +15772,17 @@
     "Move document": "移动文档",
     "Create and move": "新建并移动",
     "No documents in this folder.": "此文件夹中没有文档。",
-    "Enter a folder name.": "请填写文件夹名称。"
+    "Enter a folder name.": "请填写文件夹名称。",
+    "Base settings": "知识库设置",
+    "Embedding model": "嵌入模型",
+    "No embedding model": "未设置嵌入模型",
+    "Top K": "Top K",
+    "Chunk size": "分块大小",
+    "Chunk overlap": "分块重叠",
+    "Table context": "表格上下文",
+    "Image context": "图片上下文",
+    "Separator": "分隔符",
+    "Enter whole numbers within the allowed range.": "请填写允许范围内的整数。",
+    "Chunk overlap must be smaller than the chunk size.": "分块重叠必须小于分块大小。"
   }
 }
