@@ -1594,6 +1594,10 @@ pub enum Action {
     LoadUsage {
         days: u64,
     },
+    LoadUsageRange {
+        from: String,
+        to: String,
+    },
     LoadCron,
     SetCronEnabled {
         id: String,
@@ -2968,6 +2972,9 @@ pub struct State {
     pub general_busy: bool,
     pub usage: Option<SettingsUsage>,
     pub usage_days: u64,
+    pub usage_custom: bool,
+    pub usage_from: TextEdit,
+    pub usage_to: TextEdit,
     pub usage_busy: bool,
     pub cron: Option<Vec<CronJob>>,
     pub cron_busy: bool,
@@ -3337,6 +3344,9 @@ impl Default for State {
             general_busy: false,
             usage: None,
             usage_days: 30,
+            usage_custom: false,
+            usage_from: TextEdit::new(""),
+            usage_to: TextEdit::new(""),
             usage_busy: false,
             cron: None,
             cron_busy: false,
@@ -4833,7 +4843,8 @@ impl State {
     }
 
     pub fn set_usage_days(&mut self, days: u64) {
-        if self.usage_days == days {
+        self.usage_custom = false;
+        if self.usage_days == days && self.usage.is_some() {
             return;
         }
         self.usage_days = days;
@@ -4844,9 +4855,46 @@ impl State {
         if self.usage_busy {
             return;
         }
+        self.error = None;
         self.usage_busy = self.dispatch(Action::LoadUsage {
             days: self.usage_days,
         });
+    }
+
+    /// Show the custom date range controls, seeded from the range on screen.
+    pub fn select_usage_custom(&mut self) {
+        self.usage_custom = true;
+        if self.usage_from.text.trim().is_empty() || self.usage_to.text.trim().is_empty() {
+            if let Some(usage) = &self.usage {
+                self.usage_from = TextEdit::new(usage.from.clone());
+                self.usage_to = TextEdit::new(usage.to.clone());
+            } else {
+                let now = crate::clock::now();
+                let start = now.days_ago(29);
+                self.usage_from = TextEdit::new(format!(
+                    "{:04}-{:02}-{:02}",
+                    start.year, start.month, start.day
+                ));
+                self.usage_to =
+                    TextEdit::new(format!("{:04}-{:02}-{:02}", now.year, now.month, now.day));
+            }
+        }
+    }
+
+    /// Ask the gateway for the date range typed into the two fields.
+    pub fn apply_usage_range(&mut self) {
+        if self.usage_busy {
+            return;
+        }
+        let from = self.usage_from.text.trim().to_owned();
+        let to = self.usage_to.text.trim().to_owned();
+        if from.is_empty() || to.is_empty() {
+            self.error = Some("Enter both dates as YYYY-MM-DD.".into());
+            return;
+        }
+        self.error = None;
+        self.usage_custom = true;
+        self.usage_busy = self.dispatch(Action::LoadUsageRange { from, to });
     }
 
     /// The rail's scheduled-run group opens the same page the settings tab shows.
@@ -8819,6 +8867,10 @@ impl State {
                 self.general_busy = false;
             }
             Update::Usage(usage) => {
+                if self.usage_custom {
+                    self.usage_from = TextEdit::new(usage.from.clone());
+                    self.usage_to = TextEdit::new(usage.to.clone());
+                }
                 self.usage = Some(usage);
                 self.usage_busy = false;
             }
@@ -13758,6 +13810,63 @@ mod settings_polish_tests {
             panic!("the action reveals a place");
         };
         assert_eq!(place, "config");
+    }
+
+    fn empty_usage() -> SettingsUsage {
+        SettingsUsage {
+            days: 30,
+            from: "2026-11-23".into(),
+            to: "2026-12-22".into(),
+            daily: Vec::new(),
+            llm: crate::protocol::LlmUsage {
+                total: crate::protocol::UsageTotals {
+                    calls: 0,
+                    input_tokens: None,
+                    output_tokens: None,
+                    cache_read_tokens: None,
+                    cost_usd: None,
+                    cost_missing_calls: 0,
+                },
+                models: Vec::new(),
+            },
+            tools: crate::protocol::ToolUsage {
+                total: 0,
+                counts: Vec::new(),
+            },
+        }
+    }
+
+    #[test]
+    fn a_custom_usage_range_seeds_and_dispatches_dates() {
+        let mut state = State::default();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.usage = Some(empty_usage());
+        state.select_usage_custom();
+        assert!(state.usage_custom);
+        assert_eq!(state.usage_from.text, "2026-11-23");
+        assert_eq!(state.usage_to.text, "2026-12-22");
+        state.usage_from = TextEdit::new("2026-12-01");
+        state.apply_usage_range();
+        let action = actions.try_recv().expect("the range is requested");
+        let Action::LoadUsageRange { from, to } = action else {
+            panic!("the action loads a usage range");
+        };
+        assert_eq!(from, "2026-12-01");
+        assert_eq!(to, "2026-12-22");
+        assert!(state.usage_busy);
+    }
+
+    #[test]
+    fn an_empty_usage_range_is_refused_before_dispatch() {
+        let mut state = State::default();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.usage_from = TextEdit::new("");
+        state.usage_to = TextEdit::new("2026-12-22");
+        state.apply_usage_range();
+        assert!(actions.try_recv().is_err());
+        assert!(state.error.is_some());
     }
 }
 #[cfg(test)]
