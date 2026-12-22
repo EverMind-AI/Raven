@@ -68,20 +68,21 @@ _MISSING = "no ChatGPT credentials found -- run `raven provider login openai-cod
 
 
 def _discard_unreadable_auth_file() -> bool:
-    """Rename a non-UTF-8 auth file so a sign-in can open the path.
+    """Remove a non-UTF-8 auth file so a sign-in can open the path.
 
     LiteLLM's ``Authenticator._read_auth_file`` reads the file as text and only
     catches ``OSError``, ``JSONDecodeError`` and ``ValidationError``.
     ``UnicodeDecodeError`` is none of those, so the device flow the
     missing-credential error tells the user to start dies on the same bytes.
-    Invalid JSON stays put: that reader already treats it as absent. The bytes
-    move to ``<name>.unreadable`` beside the original path.
+    Invalid JSON stays put: that reader already treats it as absent. The file
+    is removed, not renamed: a rename would leave the credential beside the
+    path, and ``provider reset`` only deletes ``auth.json``.
     """
     path = auth_file()
     try:
         path.read_text(encoding="utf-8")
     except UnicodeDecodeError:
-        os.replace(path, path.with_name(path.name + ".unreadable"))
+        path.unlink(missing_ok=True)
         return True
     except OSError:
         return False
@@ -97,9 +98,9 @@ def clear_abandoned_device_code() -> bool:
     it does. After an abandoned attempt -- the window closed, the code expired --
     that turns ``provider login`` into five silent minutes.
 
-    A non-UTF-8 file is moved aside first. It holds no device code this function
-    can see, so that move still returns False, but both sign-in paths call this
-    before constructing LiteLLM's ``Authenticator``.
+    A non-UTF-8 file is removed first. It holds no device code this function
+    can see, so that removal still returns False, but both sign-in paths call
+    this before constructing LiteLLM's ``Authenticator``.
     """
     if _discard_unreadable_auth_file():
         return False

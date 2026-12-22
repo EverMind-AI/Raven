@@ -494,6 +494,24 @@ def test_a_file_that_is_not_a_credential_is_not_reported_as_one(
     assert _configured(cfg_path, slug) is True
 
 
+def test_a_non_utf8_copilot_token_is_not_a_credential(
+    cfg_path: Path,
+    oauth_home: Path,
+) -> None:
+    """The device token is bare text. ``read_text`` raises ``UnicodeDecodeError``,
+    a ``ValueError`` rather than an ``OSError``, on the same bytes that make a
+    ChatGPT auth file unreadable. The credential check has to report the provider
+    as signed out; letting the error out crashes every gate that asks."""
+    from raven.config.update_providers import oauth_credentials_present
+
+    path = _oauth_token_path("github_copilot")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"\x80\x81\xff")
+
+    assert oauth_credentials_present("github_copilot") is False
+    assert _configured(cfg_path, "github_copilot") is False
+
+
 def test_reset_clears_copilots_api_key_too(cfg_path: Path, oauth_home: Path) -> None:
     """The API key outlives the access token it came from, and LiteLLM keeps
     using it -- a disconnect that leaves it behind does not disconnect."""

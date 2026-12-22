@@ -313,7 +313,7 @@ def _fake_module(name: str, **attrs):
     return mod
 
 
-def test_openai_codex_page_sign_in_moves_a_non_utf8_auth_file_before_litellm_reads_it(
+def test_openai_codex_page_sign_in_removes_a_non_utf8_auth_file_before_litellm_reads_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Same recovery as ``provider login``, through the page starter. Removing
@@ -340,9 +340,8 @@ def test_openai_codex_page_sign_in_moves_a_non_utf8_auth_file_before_litellm_rea
 
     oauth_login._openai_codex(lambda *_args: None)
 
-    assert seen == [None], "LiteLLM still opened the unreadable auth file"
-    assert not auth.exists()
-    assert (token_dir / "auth.json.unreadable").read_bytes() == raw
+    assert seen == [None], "LiteLLM still opened the non-UTF-8 auth file"
+    assert list(token_dir.iterdir()) == []
 
 
 def test_openai_codex_starter_hands_over_the_code_the_driver_mints(monkeypatch: pytest.MonkeyPatch) -> None:

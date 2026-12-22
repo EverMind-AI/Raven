@@ -660,7 +660,7 @@ def test_provider_login_openai_codex_says_so_when_it_would_do_nothing(
     assert opened_urls == [], "a browser tab was opened for a sign-in that did not happen"
 
 
-def test_provider_login_openai_codex_moves_a_non_utf8_auth_file_before_litellm_reads_it(
+def test_provider_login_openai_codex_removes_a_non_utf8_auth_file_before_litellm_reads_it(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     opened_urls: list[str],
@@ -692,9 +692,8 @@ def test_provider_login_openai_codex_moves_a_non_utf8_auth_file_before_litellm_r
     result = runner.invoke(app, ["provider", "login", "openai-codex"])
 
     assert result.exit_code == 0, result.stdout
-    assert seen == [None], "LiteLLM still opened the unreadable auth file"
-    assert not auth.exists()
-    assert (token_dir / "auth.json.unreadable").read_bytes() == raw
+    assert seen == [None], "LiteLLM still opened the non-UTF-8 auth file"
+    assert list(token_dir.iterdir()) == []
     assert "Authenticated with OpenAI Codex" in result.stdout
     assert opened_urls == ["https://auth.openai.com/codex/device"]
 

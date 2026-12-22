@@ -214,15 +214,17 @@ def test_a_stamp_alone_is_not_a_credential(token_dir: Path) -> None:
 
 
 def test_non_utf8_auth_file_is_treated_as_missing_credential(token_dir: Path) -> None:
+    """A UTF-16 file can still hold a valid refresh token. Reading it as UTF-8
+    raises ``UnicodeDecodeError``, which is not an ``OSError``. The credential
+    counts as missing, and clearing removes the file: a rename would leave the
+    token in the directory, where ``provider reset`` does not look."""
     auth = token_dir / "auth.json"
-    raw = b"\x80\x81\xff"
-    auth.write_bytes(raw)
+    auth.write_bytes('{"refresh_token": "still-valid"}'.encode("utf-16"))
 
     assert chatgpt_token.stored_credentials() is None
-    # False: there was no device code. The bytes still leave the path, because
-    # both sign-in paths call this before LiteLLM opens the file.
+    # False: there was no device code. Nothing may remain in the directory,
+    # because both sign-in paths call this before LiteLLM opens the file.
     assert chatgpt_token.clear_abandoned_device_code() is False
-    assert not auth.exists()
-    assert (token_dir / "auth.json.unreadable").read_bytes() == raw
+    assert list(token_dir.iterdir()) == []
     with pytest.raises(RuntimeError, match="provider login openai-codex"):
         chatgpt_token.access_token_and_account()

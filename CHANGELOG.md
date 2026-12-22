@@ -546,9 +546,14 @@ All notable changes to Raven are documented here.
 - A non-UTF-8 ChatGPT `auth.json` is treated as a missing credential instead of
   raising `UnicodeDecodeError` from `stored_credentials()`,
   `clear_abandoned_device_code()`, and `access_token_and_account()`.
-  `clear_abandoned_device_code()` moves that file aside before `provider login`
+  `clear_abandoned_device_code()` removes that file before `provider login`
   and the page sign-in construct LiteLLM's `Authenticator`, whose reader only
-  catches `OSError`, `JSONDecodeError` and `ValidationError`.
+  catches `OSError`, `JSONDecodeError` and `ValidationError`. Removing it,
+  rather than renaming it, is what keeps a still-valid refresh token from
+  surviving `provider reset`.
+- A non-UTF-8 GitHub Copilot device token is treated as absent by the
+  credential check, instead of raising `UnicodeDecodeError` from
+  `oauth_credentials_present()`.
 
 - Proactive compaction no longer replaces parallel `read_file` images with
   placeholders before the model has seen them. The proactive prune keeps the
