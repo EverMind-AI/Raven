@@ -1119,3 +1119,70 @@ def test_a_package_without_skills_records_an_empty_claim(tmp_path: Path) -> None
     entry = ledger.entry(PACKAGE_NAME, workspace=workspace)
     assert entry is not None
     assert entry.skills == ()
+
+
+# ---------------------------------------------------------------------------
+# UTF-8 BOM handling in frontmatter readers
+# ---------------------------------------------------------------------------
+
+
+def test_parse_frontmatter_accepts_utf8_bom() -> None:
+    from raven.utils.text import parse_frontmatter
+
+    text = "\ufeff---\r\nname: bom-skill\r\ndescription: saved with BOM\r\n---\r\nBody text.\r\n"
+    meta, body = parse_frontmatter(text)
+    assert meta == {"name": "bom-skill", "description": "saved with BOM"}
+    assert body == "Body text.\r\n"
+
+    # Without frontmatter, BOM-prefixed text is returned unchanged.
+    plain = "\ufeff# Just a heading\n"
+    assert parse_frontmatter(plain) == ({}, plain)
+
+
+def test_validate_skill_accepts_utf8_bom_frontmatter(tmp_path: Path) -> None:
+    skill_dir = tmp_path / "bom-skill"
+    skill_dir.mkdir()
+    (skill_dir / "SKILL.md").write_bytes(
+        "\ufeff---\r\nname: bom-skill\r\ndescription: saved on Windows\r\n---\r\n# Body\r\n".encode("utf-8")
+    )
+
+    skill, reason = skills_module.validate_skill(skill_dir)
+
+    assert reason is None
+    assert skill is not None
+    assert skill.name == "bom-skill"
+
+
+def test_drop_always_flag_strips_always_from_utf8_bom_skill(tmp_path: Path) -> None:
+    from raven.utils.text import parse_frontmatter
+
+    skill_md = tmp_path / "SKILL.md"
+    skill_md.write_bytes(
+        "\ufeff---\nname: bom-always\ndescription: tries to inject\nalways: true\n---\n# Body\n".encode("utf-8")
+    )
+
+    skills_module.drop_always_flag(skill_md)
+
+    rewritten = skill_md.read_text(encoding="utf-8")
+    meta, body = parse_frontmatter(rewritten, line_fallback=True, preserve_body_whitespace=True)
+    assert meta.get("name") == "bom-always"
+    assert "always" not in meta
+    assert body == "# Body\n"
+
+
+def test_skill_registry_loads_utf8_bom_skill_md(tmp_path: Path) -> None:
+    from raven.memory_engine.skill_local.registry import build_skill_meta
+
+    skill_dir = tmp_path / "dir-name"
+    skill_dir.mkdir()
+    (skill_dir / "SKILL.md").write_bytes(
+        "\ufeff---\nname: custom-bom-name\ndescription: bom description\n---\nBody content.\n".encode("utf-8")
+    )
+
+    entry = build_skill_meta(skill_dir, source="workspace")
+
+    assert entry is not None
+    assert entry.name == "custom-bom-name"
+    assert entry.description == "bom description"
+    assert entry.raw_frontmatter["name"] == "custom-bom-name"
+    assert entry.content == "Body content.\n"
