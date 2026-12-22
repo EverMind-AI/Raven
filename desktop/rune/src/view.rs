@@ -8649,6 +8649,87 @@ fn settings_page(state: &State) -> El {
         .child(el().w(1.0).h_full().fill(color(RULE)))
         .child(content)
 }
+fn shot_color(hex: &str) -> Color {
+    rune::color::hex(hex).expect("valid preview palette")
+}
+
+fn theme_preview_window(bg: &str, panel: &str, rule: &str, ink: &str) -> El {
+    row()
+        .grow(1.0)
+        .h_full()
+        .radius(5.0)
+        .fill(shot_color(bg))
+        .child(
+            col()
+                .w(26.0)
+                .h_full()
+                .padding(4.0)
+                .gap(3.0)
+                .fill(shot_color(panel))
+                .child(el().w_full().h(3.0).radius(1.5).fill(shot_color(rule)))
+                .child(el().w(12.0).h(3.0).radius(1.5).fill(shot_color(ink))),
+        )
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .h_full()
+                .padding(5.0)
+                .gap(4.0)
+                .child(el().w(22.0).h(3.0).radius(1.5).fill(shot_color(ink)))
+                .child(el().w_full().h(16.0).radius(3.0).fill(shot_color(panel))),
+        )
+}
+
+fn theme_preview(theme: Theme) -> El {
+    let light = || theme_preview_window("#f4f1ea", "#fffdf8", "#d9d2c3", "#a69c8b");
+    let dark = || theme_preview_window("#1b1814", "#28231d", "#3b3329", "#6b6152");
+    let mut shot = row().w_full().h(76.0).gap(2.0);
+    shot = match theme {
+        Theme::Light => shot.child(light()),
+        Theme::Dark => shot.child(dark()),
+        Theme::System => shot.child(light()).child(dark()),
+    };
+    shot
+}
+
+fn theme_card(
+    state: &State,
+    theme: Theme,
+    name: &'static str,
+    key: &'static str,
+    action: impl Fn(&mut State) + 'static,
+) -> El {
+    let selected = state.theme == theme;
+    col()
+        .key(key)
+        .role("button")
+        .label(crate::i18n::localize(name.to_owned()))
+        .focusable(true)
+        .w(190.0)
+        .padding(10.0)
+        .gap(8.0)
+        .radius(10.0)
+        .fill(color(if selected { WASH } else { PANEL }))
+        .border_sides([1.0; 4], color(if selected { GOLD } else { RULE }))
+        .hover_fill(color("#332b21"))
+        .press_scale(0.98)
+        .child(theme_preview(theme))
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(8.0)
+                .child(label(name, 12.5, 600.0, if selected { TEXT } else { MUTED }).grow(1.0))
+                .child(el().size(7.0, 7.0).radius(3.5).fill(color(if selected {
+                    GOLD
+                } else {
+                    RULE
+                }))),
+        )
+        .on_press(action)
+}
+
 fn general_page(state: &State) -> El {
     let mut panel = col()
         .key("settings-general-page")
@@ -8695,44 +8776,40 @@ fn general_page(state: &State) -> El {
                     |s| s.set_language("zh"),
                 )),
         );
-    let theme = row()
+    let theme = col()
         .w_full()
-        .center_y()
-        .justify_between()
-        .child(
-            col()
-                .gap(3.0)
-                .child(label("Theme", 14.0, 600.0, TEXT))
-                .child(label(
-                    "Follow the operating system appearance, or force Light or Dark.",
-                    12.0,
-                    450.0,
-                    MUTED,
-                )),
-        )
+        .gap(8.0)
+        .child(label("Theme", 14.0, 600.0, TEXT))
+        .child(label(
+            "Follow the operating system appearance, or force Light or Dark.",
+            12.0,
+            450.0,
+            MUTED,
+        ))
         .child(
             row()
-                .gap(8.0)
-                .child(button(
-                    "theme-system",
+                .gap(12.0)
+                .pt(4.0)
+                .child(theme_card(
+                    state,
+                    Theme::System,
                     "System",
-                    state.theme == Theme::System,
-                    true,
+                    "theme-system",
                     State::use_system,
                 ))
-                .child(button(
-                    "theme-dark",
-                    "Dark",
-                    state.theme == Theme::Dark,
-                    true,
-                    State::use_dark,
-                ))
-                .child(button(
-                    "theme-light",
+                .child(theme_card(
+                    state,
+                    Theme::Light,
                     "Light",
-                    state.theme == Theme::Light,
-                    true,
+                    "theme-light",
                     State::use_light,
+                ))
+                .child(theme_card(
+                    state,
+                    Theme::Dark,
+                    "Dark",
+                    "theme-dark",
+                    State::use_dark,
                 )),
         );
     panel = panel
