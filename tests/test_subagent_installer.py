@@ -30,28 +30,15 @@ def test_recipes_cover_every_local_preset_and_no_other_agent() -> None:
             assert recipe.package and recipe.candidate_version
 
 
-def test_physical_acceptance_workflow_covers_every_candidate_and_native_runner():
+def test_ci_keeps_vendor_downloads_out_of_agent_installation_checks():
     from pathlib import Path
 
-    import yaml
-
-    from tests.integration.test_agent_install_real_candidates import RUNNERS
-
-    workflow = yaml.safe_load(Path(".github/workflows/agent-install-acceptance.yml").read_text())
-    matrix = workflow["jobs"]["candidates"]["strategy"]["matrix"]
-    assert set(matrix["preset"]) == set(INSTALL_RECIPES)
-    assert set(matrix["os"]) == set(RUNNERS)
-    assert workflow["permissions"] == {"contents": "read"}
-    assert workflow["jobs"]["candidates"]["strategy"]["fail-fast"] is False
-    assert workflow["concurrency"]["cancel-in-progress"] is False
-    assert all("runner." not in value for value in workflow["jobs"]["candidates"]["env"].values())
-    diagnostic = workflow["jobs"]["grok-diagnostic"]
-    assert diagnostic["strategy"]["matrix"] == {"os": ["windows-2025"], "preset": ["grok"]}
-    assert diagnostic["steps"] == workflow["jobs"]["candidates"]["steps"]
-    assert diagnostic["env"]["RAVEN_ACCEPT_DIAGNOSTIC"] == "1"
-    assert "github.event.repository.private == false" in diagnostic["if"]
-    assert "github.event.pull_request.head.repo.full_name == github.repository" in diagnostic["if"]
-    assert "github.event.label.name == 'agent-install-windows-grok'" in diagnostic["if"]
+    workflows = Path(__file__).resolve().parents[1] / ".github/workflows"
+    for path in workflows.iterdir():
+        if path.suffix in {".yml", ".yaml"}:
+            workflow = path.read_text(encoding="utf-8")
+            for flag in ("RAVEN_REAL_CANDIDATE_ACCEPTANCE", "RAVEN_REAL_ADAPTER_ACCEPTANCE"):
+                assert flag not in workflow, f"{path.name} references the manual download flag {flag}"
 
 
 def test_acceptance_environment_does_not_forward_credentials_or_user_configuration(tmp_path, monkeypatch):

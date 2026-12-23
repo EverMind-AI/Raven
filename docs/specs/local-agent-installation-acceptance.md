@@ -5,23 +5,18 @@ the complete sixteen-Agent/eight-tuple matrix and remaining blockers, see
 [platform acceptance](local-agent-installation-platforms.md). Older Node-limited
 plan rows below are historical eligibility notes, not current test outcomes.
 
-## Physical-host workflow
+## Manual physical-host acceptance
 
-The `Agent installation acceptance` workflow is explicitly activated by adding the
-`agent-install-acceptance` PR label after source/plan review. It runs only for a
-public same-repository PR and checks out the exact labeled head. The label
-authorizes that head only: subsequent pushes do not trigger new real downloads.
-After another reviewed change, remove and re-add the label to test the new head.
+GitHub Actions does not install, repair or launch real third-party Agents for
+these checks. Ordinary CI uses inert fixtures, including a loopback npm registry.
+The physical-host tests are opt-in and require separate operator authorization
+outside CI. PR labels cannot trigger them.
 
-For a source-reviewed Windows Grok startup investigation, the separate
-`agent-install-windows-grok` label runs only that one case using the same setup,
-original command and unchanged 30-second initialize budget. Its records are
-explicitly diagnostic and cannot satisfy the complete 64-cell aggregate. Capture
-bounded redacted stderr, owned process images and bootstrap file sizes before
-closing a failed client; preserve the original failure if observation is unavailable.
-Ordinary CI and its coverage gate must pass before either real-download label is
-applied. A diagnostic result never enables a production target or replaces a
-failed historical cohort.
+Windows Grok diagnostics use the original command and a 30-second initialize
+budget. Diagnostic records cannot satisfy the complete 64-cell aggregate.
+Capture bounded redacted stderr, owned process images and bootstrap file sizes
+before closing a failed client. Preserve the original failure if observation
+is unavailable.
 
 Only that explicit diagnostic mode may follow a failed original Grok launch with
 a warm comparison using the PR base and a direct-native control. The comparison
@@ -39,13 +34,10 @@ changed by this test-only comparison.
 Unexpected ordinary control errors remain nested and cannot replace the original
 failure; cancellation still propagates instead of being converted into evidence.
 
-All sixteen presets run as separate jobs on four fixed standard runner classes:
-Linux x64/ARM64 glibc, macOS ARM64 and Windows x64. Each job has fresh process/home,
-cache and payload storage, avoiding sixteen retained trees on one 14 GB runner.
-The frozen default dev group and dev extra use Python 3.12.13, with an actual
-native-import smoke check; Node is pinned to 26.13.1. No all-extras environment,
-larger/paid runner, system-dependency installer or shared workstation is used.
-The Linux Hermes job extracts squashfs-tools into runner-local storage if missing.
+The reference matrix covers sixteen presets on Linux x64 and ARM64 glibc,
+macOS ARM64 and Windows x64. Each case needs a fresh process, home, cache
+and payload directory. The reference profile uses Python 3.12.13 and Node
+26.13.1. Linux Hermes requires an existing zstd-capable unsquashfs.
 Windows Hermes and Kiro include their future private bin in the configured PATH.
 
 Each case preconfigures a disabled canonical row with an explicit private PATH
@@ -59,8 +51,8 @@ registry PATH entries can precede a runner's process-only Node setup; a drift
 refusal from a different initial profile remains a failure, not a successful install.
 
 Preparation records and the two SDK initialize records use separate paths.
-Only bounded JSON/hash/diagnostic evidence is retained, for seven days; downloaded
-payloads stay in ephemeral runners and are not uploaded. The strict aggregate
+Retain only bounded JSON records, hashes and diagnostics. Keep downloaded
+payloads in the isolated test environment. The strict aggregate
 requires all 64 actual preparation cells and eight SDK initialize records at the
 same source head. Windows Grok, Antigravity, Hermes and Kiro additionally require original-launch initialization
 with its actual native job image, reported version and payload hash recorded. Its

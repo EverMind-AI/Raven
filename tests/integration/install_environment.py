@@ -35,7 +35,6 @@ SOURCE_FILES = (
     "tests/integration/install_environment.py",
     "tests/integration/test_agent_install_real_adapters.py",
     "tests/integration/test_agent_install_real_candidates.py",
-    ".github/workflows/agent-install-acceptance.yml",
 )
 NATIVE_RUNNERS = {
     "ubuntu-24.04": ("linux", "x64"),
