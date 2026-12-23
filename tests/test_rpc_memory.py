@@ -1,17 +1,17 @@
 """Tests for ``memory.*`` RPC handlers (the GUI's data & memory page).
 
-Both handlers (``memory.stats`` / ``memory.list``) talk to EverOS over
-HTTP; tests replace :func:`memory._post` so no sockets open.
+Tests replace the EverOS transport or EverMe client so no sockets open.
 """
 
 from __future__ import annotations
 
-from types import SimpleNamespace
+import sys
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
 from raven.rpc.errors import ConfigValidationError, InternalError
-from raven.rpc.methods import memory
+from raven.rpc.methods import _everme, memory
 from tests._everos_presence import everos_plugin_absent
 
 
@@ -426,6 +426,169 @@ async def test_a_refusal_carries_the_servers_own_sentence(monkeypatch):
 
     with pytest.raises(InternalError, match="set enable_llm_rerank=true"):
         await memory.memory_list({"kind": "agent_case", "q": "x"})
+
+
+@pytest.fixture
+def everme_browser(monkeypatch, tmp_path):
+    """A drop-in client with the 0.7.18 wire contract and a real Raven registry."""
+    from raven.config.raven import RavenConfig
+
+    cfg = RavenConfig.model_validate(
+        {
+            "memory": {"backend": "everme"},
+            "plugins": {"config": {"everme-memory": {"agent_id": "test-agent", "agent_token": "private-value"}}},
+        }
+    )
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    drop_in = tmp_path / "plugins" / "everme-memory"
+    drop_in.mkdir(parents=True)
+    (drop_in / "raven-plugin.toml").write_text("""
+        [plugin]
+        id = "everme-memory"
+        version = "0.7.18"
+        [[plugin.contributes.memory_backends]]
+        name = "everme"
+        factory = "everme_raven.backend:make_backend"
+    """)
+    monkeypatch.setattr("raven.config.raven.load_raven_config", lambda: cfg)
+    client = SimpleNamespace(calls=[], responses={})
+
+    def create(config, *, version):
+        assert config["agent_token"] == "private-value"
+        assert version == "0.7.18"
+        return client
+
+    def request(method, path, body, *, timeout):
+        assert method == "POST" and timeout > 0
+        client.calls.append((path, body))
+        return client.responses[path]
+
+    client.request = request
+    for name, member, fn in (
+        ("backend", "make_backend", lambda ctx: None),
+        ("client", "EverMeClient", create),
+        ("config", "resolve_config", lambda data: data),
+    ):
+        module = ModuleType(f"everme_raven.{name}")
+        setattr(module, member, fn)
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+    return cfg, client
+
+
+@pytest.mark.asyncio
+async def test_everme_selected_without_local_everos_shows_connection_and_profile(everme_browser):
+    _, client = everme_browser
+    client.responses["/mem/context"] = {"profile": {"explicit_info": [{"description": "coffee"}]}}
+    with everos_plugin_absent():
+        stats = await memory.memory_stats({})
+        assert stats["backend"] == "everme" and "everme" in stats["available_backends"]
+        assert stats["everme_status"] == "ready" and stats["note"] is None
+        assert stats["ok"] is False
+        assert "private-value" not in repr(stats)
+        assert (await memory.memory_list({"kind": "episode"}))["items"] == []
+        profile = await memory.memory_list({"kind": "profile"})
+        assert profile["items"][0]["profile_data"] == client.responses["/mem/context"]["profile"]
+        assert client.calls == [("/mem/context", {}), ("/mem/context", {})]
+
+
+@pytest.mark.asyncio
+async def test_everme_search_uses_the_selected_kind_only(everme_browser):
+    _, client = everme_browser
+    client.responses["/mem/search"] = {
+        "items": [{"id": "e1", "episode": "roasted coffee", "relevanceScore": 0.9, "sessionId": "server-hash"}],
+        "agentMemory": {
+            "cases": [
+                {"id": "c1", "taskIntent": "brew", "approach": "pour", "keyInsight": "wait", "qualityScore": 0.8}
+            ],
+            "skills": [{"id": "s1", "name": "drip", "content": "method", "maturityScore": 0.6}],
+        },
+    }
+    for kind, expected, field, value in (
+        ("episode", "e1", "score", 0.9),
+        ("agent_case", "c1", "key_insight", "wait"),
+        ("agent_skill", "s1", "maturity_score", 0.6),
+    ):
+        result = await memory.memory_list({"kind": kind, "q": "coffee", "page_size": 90})
+        assert result["total"] == 1
+        item = result["items"][0]
+        assert (item["id"], item["kind"], item[field]) == (expected, kind, value)
+        assert not item.get("session_id")
+        bucket = "episodic_memory" if kind == "episode" else "agent_memory"
+        assert client.calls[-1] == ("/mem/search", {"query": "coffee", "topK": 50, "memoryTypes": [bucket]})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["episode", "agent_case"])
+async def test_everme_conversation_reads_one_exact_page(everme_browser, kind):
+    _, client = everme_browser
+    path = "/mem/agent-memory/get"
+    client.responses[path] = {
+        "sessionId": "agent:server:room",
+        "items": [{"id": "result", "episode": "hello", "taskIntent": "hi"}],
+        "nextPage": 3,
+    }
+    params = {"kind": kind, "conversation_id": "raven:room", "page": 2, "page_size": 200}
+    result = await memory.memory_list(params)
+    assert client.calls == [(path, {"conversationId": "raven:room", "memoryType": kind, "page": 2, "pageSize": 100})]
+    assert result["next_page"] == 3 and result["page"] == 2
+    assert result["items"][0]["kind"] == kind
+    assert result["items"][0]["session_id"] == "raven:room"
+    with pytest.raises(ConfigValidationError):
+        await memory.memory_list({**params, "q": "also a query"})
+    with pytest.raises(ConfigValidationError):
+        await memory.memory_list({**params, "kind": "agent_skill"})
+    assert len(client.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_everme_unavailable_states_never_expose_credentials(everme_browser, monkeypatch):
+    cfg, client = everme_browser
+
+    def refused(*args, **kwargs):
+        err = RuntimeError("private-value")
+        err.http_status = 403
+        raise err
+
+    client.request = refused
+    stats = await memory.memory_stats({})
+    assert stats["everme_status"] == "unauthorized" and "private-value" not in repr(stats)
+    with pytest.raises(InternalError, match="evercli plugin install raven") as exc:
+        await memory.memory_list({"kind": "episode", "q": "test"})
+    assert "private-value" not in str(exc.value)
+    cfg.plugins.config.clear()
+    assert (await memory.memory_stats({}))["everme_status"] == "unconfigured"
+    cfg.plugins.disabled.append("everme-memory")
+    stats = await memory.memory_stats({})
+    assert stats["everme_status"] == "disabled" and "everme" not in stats["available_backends"]
+    cfg.plugins.disabled.clear()
+    monkeypatch.setattr(_everme, "installed", lambda _: None)
+    assert (await memory.memory_stats({}))["everme_status"] == "missing"
+
+
+@pytest.mark.asyncio
+async def test_unreadable_plugin_root_does_not_break_the_source_switch(everme_browser, monkeypatch):
+    def denied(cfg):
+        raise PermissionError
+
+    monkeypatch.setattr(_everme, "installed", denied)
+    stats = await memory.memory_stats({})
+    assert "everme" not in stats["available_backends"]
+    assert stats["everme_status"] == "unavailable"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid", [{"nextPage": True}, {"nextPage": 3}, {"items": []}, {"sessionId": 42}])
+async def test_everme_conversation_rejects_invalid_pages(everme_browser, invalid):
+    _, client = everme_browser
+    client.responses["/mem/agent-memory/get"] = {
+        "sessionId": "server",
+        "items": [{"id": "ep"}],
+        "nextPage": 2,
+        **invalid,
+    }
+    with pytest.raises(InternalError):
+        await memory.memory_list({"kind": "episode", "conversation_id": "work"})
 
 
 # ── the cloud backend behind the same page ───────────────────────────────

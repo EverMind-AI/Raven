@@ -2,21 +2,17 @@
 
 Two methods back the memory page:
 
-* ``memory.stats``  — per-kind totals for the four EverOS memory kinds.
+* ``memory.stats``  — connection state and per-kind totals where available.
 * ``memory.list``   — paginated listing (``/get``) or semantic search
   (``/search``) over one kind, projected to card-sized rows.
 
-Both go over EverOS's HTTP API (the same server the memory backend
-talks to), so the service boundary stays intact. The page is read-only:
-EverOS exposes no memory deletion, and the one destructive operation it
-does have is internal reconciliation after a skill rename, not a
-retirement path a reader can be offered.
+The read-only page follows the configured store. EverMe uses the installed
+plugin's client to honor the same cloud or device route as the agent.
 
 Kind names follow EverOS's ``/get`` contract verbatim: ``episode`` /
 ``profile`` (user track) and ``agent_case`` / ``agent_skill`` (agent
-track). The owner id for each track comes from ``memory.user_id`` /
-``memory.agent_id`` in raven's config — the same identities the backend
-stamps on stored turns, so the page sees exactly what recall sees.
+track). EverOS uses the configured owner ids. EverMe scopes reads to
+the authenticated installation.
 """
 
 from __future__ import annotations
@@ -30,6 +26,7 @@ from loguru import logger
 from raven.config.raven import MEMORY_BACKEND_DISTRIBUTIONS, SHIPPED_DEFAULT_BACKEND
 from raven.core.plugin_stack import everos_plugin_installed, everos_plugin_missing_note
 from raven.rpc.errors import ConfigValidationError, InternalError
+from raven.rpc.methods import _everme
 
 if TYPE_CHECKING:
     from raven.rpc.dispatcher import Dispatcher
@@ -38,9 +35,7 @@ _HTTP_TIMEOUT_S = 15.0
 # The backend contributions whose store this page reads. Named once: the page
 # is EverOS-shaped down to its four tabs, so every check for "is this page
 # looking at the right store" has to mean the same thing. Two plugins serve
-# that shape -- the local server and EverOS Cloud -- and the page follows
-# whichever ``memory.backend`` names; its slice and its package are looked up
-# here by that name.
+# that shape directly. EverMe projects its search results onto the same tabs.
 _EVEROS_BACKEND = SHIPPED_DEFAULT_BACKEND
 _CLOUD_BACKEND = "everos-cloud"
 # Read off the pairing rather than spelled again: a backend name that stops
@@ -86,23 +81,22 @@ def _backend_for_page() -> str | None:
 
 
 def _available_backends() -> list[str]:
-    """The EverOS backends this install can actually select, local first.
+    """The memory backends this install can actually select, local first.
 
     The page draws one segment per name in ``MEMORY_BACKEND_DISTRIBUTIONS`` and
     disables the absent ones, so a reader sees what the install has rather than
-    only the name the file happens to carry. The probe is ``find_spec`` for the
-    same reason the roster's is: presence, not an import that would pay the
-    engine's startup cost on every page load. A plugin the reader put in
-    ``plugins.disabled`` is absent too -- offering it would be a segment whose
-    write the same config refuses.
+    only the name the file happens to carry. Check the EverOS packages and
+    the EverMe manifest without starting the engines.
     """
     from importlib.util import find_spec
 
     from raven.config.raven import MEMORY_BACKEND_DISTRIBUTIONS, load_raven_config
 
     try:
-        disabled = set(load_raven_config().plugins.disabled or [])
+        cfg = load_raven_config()
+        disabled = set(cfg.plugins.disabled or [])
     except Exception:  # noqa: BLE001 - an unreadable config is not this page's to report
+        cfg = None
         disabled = set()
 
     names: list[str] = []
@@ -110,6 +104,12 @@ def _available_backends() -> list[str]:
         names.append(_EVEROS_BACKEND)
     if MEMORY_BACKEND_DISTRIBUTIONS[_CLOUD_BACKEND] not in disabled and find_spec("raven_everos_cloud") is not None:
         names.append(_CLOUD_BACKEND)
+    if cfg is not None:
+        try:
+            if _everme.installed(cfg) is not None:
+                names.append("everme")
+        except (OSError, RuntimeError, ValueError):
+            logger.warning("memory.stats: could not scan plugin directories for EverMe")
     return names
 
 
@@ -317,6 +317,8 @@ def _unavailable_note() -> str | None:
         backend = _configured_backend()
     except Exception:  # noqa: BLE001 - an unreadable config is not this page's to report
         backend = _EVEROS_BACKEND
+    if backend == "everme":
+        return None
     if backend == _CLOUD_BACKEND:
         distribution, package = _CLOUD_DISTRIBUTION, "raven_everos_cloud"
         if find_spec(package) is None:
@@ -331,10 +333,7 @@ def _unavailable_note() -> str | None:
         return None
     if not backend:
         return "Long-term memory is turned off, so there is nothing stored to browse."
-    return (
-        f"Long-term memory runs on {backend!r}, and this page reads EverOS's store only. "
-        "Nothing here is what recall uses."
-    )
+    return f"Long-term memory runs on {backend!r}. This page supports EverOS, EverOS Cloud and EverMe."
 
 
 async def memory_stats(params: dict) -> dict:
@@ -342,7 +341,7 @@ async def memory_stats(params: dict) -> dict:
     del params
     note = _unavailable_note()
     backend = _backend_for_page()
-    available = _available_backends()
+    available = await asyncio.to_thread(_available_backends)
     cloud_key_set = _cloud_key_set()
     local_running = False
     local_startable = True
@@ -354,15 +353,16 @@ async def memory_stats(params: dict) -> dict:
         # sending four requests that can only come back 401, and leave the
         # page one state to draw -- its key panel.
         note = "EverOS Cloud has no API key yet; add one on the Memory page."
-    if note is not None:
+    if note is not None or backend == "everme":
         # Same shape as an unreachable server plus the one thing that shape
         # could never carry: why. Without it the page says zero and leaves the
         # reader to guess between "not installed", "not the configured
         # backend", and "your memories are gone". The backend fields stay:
         # the switch is exactly what lets a reader leave a backend that is
         # missing or turned off.
-        logger.warning("memory.stats: {}", note)
-        return {
+        if note is not None:
+            logger.warning("memory.stats: {}", note)
+        result = {
             "ok": False,
             "note": note,
             "base_url": "",
@@ -376,6 +376,9 @@ async def memory_stats(params: dict) -> dict:
             "local_running": local_running,
             "local_startable": local_startable,
         }
+        if backend == "everme":
+            result["everme_status"] = await asyncio.to_thread(_everme.status)
+        return result
     base_url, user_id, agent_id = _cfg()
     counts: dict[str, int] = {}
     ok = True
@@ -412,6 +415,14 @@ async def memory_list(params: dict) -> dict:
     kind = str(params.get("kind") or "")
     if kind not in _KINDS:
         raise ConfigValidationError(f"unknown memory kind: {kind!r}")
+    page = max(1, int(params.get("page") or 1))
+    page_size = min(100, max(1, int(params.get("page_size") or 20)))
+    q = str(params.get("q") or "").strip()
+    conversation = str(params.get("conversation_id") or "").strip()
+    if _backend_for_page() == "everme":
+        return await _everme.list_memories(kind, q, conversation, page, page_size)
+    if conversation:
+        raise ConfigValidationError("Conversation lookup requires EverMe.")
     note = _unavailable_note()
     if note is not None:
         # An empty page carrying the reason, not an error. This is not a
@@ -428,9 +439,6 @@ async def memory_list(params: dict) -> dict:
             "page_size": 0,
             "note": "EverOS Cloud has no API key yet; add one on the Memory page.",
         }
-    page = max(1, int(params.get("page") or 1))
-    page_size = min(100, max(1, int(params.get("page_size") or 20)))
-    q = str(params.get("q") or "").strip()
     base_url, user_id, agent_id = _cfg()
     owner = _owner_body(kind, user_id, agent_id)
 

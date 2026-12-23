@@ -98,6 +98,59 @@ def test_tool_group_binds_an_assistant_to_all_of_its_results():
     assert HistoryTrimmer.tool_group(messages, 0) == {0}
 
 
+def _call_results(*call_ids: str) -> list[dict]:
+    return [
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {"id": call_id, "type": "function", "function": {"name": "read", "arguments": "{}"}}
+                for call_id in call_ids
+            ],
+        },
+        *({"role": "tool", "tool_call_id": call_id, "content": "r"} for call_id in call_ids),
+    ]
+
+
+def test_exchange_floor_starts_where_the_newest_kept_exchanges_do():
+    messages = [
+        {"role": "user", "content": "start"},
+        *_call_results("c1"),
+        *_call_results("c2"),
+        *_call_results("c3"),
+    ]
+
+    assert HistoryTrimmer.exchange_starts(messages) == [1, 3, 5]
+    assert HistoryTrimmer.exchange_floor(messages, 1) == 5
+    assert HistoryTrimmer.exchange_floor(messages, 2) == 3
+    assert HistoryTrimmer.exchange_floor(messages, 3) == 1
+    assert HistoryTrimmer.exchange_floor(messages, 4) == 1
+
+
+def test_exchange_floor_protects_nothing_for_a_non_positive_keep():
+    messages = [{"role": "user", "content": "start"}, *_call_results("c1")]
+
+    assert HistoryTrimmer.exchange_floor(messages, 0) == len(messages)
+    assert HistoryTrimmer.exchange_floor(messages, -1) == len(messages)
+
+
+def test_exchange_floor_ignores_unpaired_tool_messages():
+    messages = [
+        {"role": "user", "content": "start"},
+        {"role": "tool", "tool_call_id": "gone", "content": "r"},
+        *_call_results("c1", "c2"),
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"id": "pending", "type": "function", "function": {"name": "read", "arguments": "{}"}}],
+        },
+    ]
+
+    assert HistoryTrimmer.exchange_starts(messages) == [2]
+    assert HistoryTrimmer.exchange_floor(messages, 1) == 2
+    assert HistoryTrimmer.exchange_floor([], 1) == 0
+
+
 def test_closure_brings_a_selected_results_call_and_its_sibling_results():
     messages = _parallel_call_session()
 

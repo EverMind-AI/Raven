@@ -5580,7 +5580,7 @@ class FsOpenResult(_Strict):
 
 
 # ---------------------------------------------------------------------------
-# memory.* — the EverOS long-term memory browser
+# memory.* — the long-term memory browser
 # ---------------------------------------------------------------------------
 
 
@@ -5592,8 +5592,7 @@ class MemoryStatsParams(_Strict):
 
 
 class MemoryStatsResult(_Strict):
-    """``ok`` is false when a kind could not be counted; the counts stay zero
-    rather than the call failing, so the page opens with EverOS down."""
+    """Counts are meaningful only when ``ok`` is true. EverMe has no global counts."""
 
     ok: bool
     base_url: str
@@ -5618,12 +5617,10 @@ class MemoryStatsResult(_Strict):
     )
     available_backends: list[str] = Field(
         default_factory=list,
-        description=(
-            "The EverOS backends this install can select: the plugin is importable and not "
-            "in plugins.disabled, in a stable order -- 'everos' for the local server, "
-            "'everos-cloud' for the hosted one. The Memory page draws one segment per name, "
-            "disabled for the names this list omits."
-        ),
+        description="Selectable memory backends in display order, excluding disabled plugins.",
+    )
+    everme_status: Literal["missing", "disabled", "unconfigured", "unauthorized", "unavailable", "ready"] | None = (
+        Field(default=None, description="Connection state when EverMe is selected. No credentials are returned.")
     )
     cloud_key_set: bool = Field(
         default=False,
@@ -5674,6 +5671,7 @@ class MemoryListParams(_Strict):
     page: int | None = None
     page_size: int | None = Field(default=None, description="Capped at 100.")
     q: str | None = Field(default=None, description="Non-empty switches to search, which returns one page.")
+    conversation_id: str | None = Field(default=None, description="Raven conversation ID for EverMe episodes or cases.")
 
 
 class MemoryListResult(_Strict):
@@ -5681,6 +5679,7 @@ class MemoryListResult(_Strict):
     total: int
     page: int
     page_size: int
+    next_page: int | None = Field(default=None, description="Next EverMe conversation page, if more rows exist.")
     note: str | None = Field(
         default=None,
         description=(

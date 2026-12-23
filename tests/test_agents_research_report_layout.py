@@ -664,6 +664,17 @@ def test_a_lone_notes_file_is_not_the_report(tmp_path):
     assert notes.read_text(encoding="utf-8") == held
 
 
+def test_a_fenced_heading_does_not_make_a_file_the_reports_draft(tmp_path):
+    notes = tmp_path / "notes.md"
+    held = "```\n## What the sources show\n## Limitations\n```\n"
+    notes.write_text(held, encoding="utf-8")
+
+    record = sync_report_file([str(notes)], _EN)
+
+    assert record == {"files_written": 1, "synced": False, "reason": "no_report_draft"}
+    assert notes.read_text(encoding="utf-8") == held
+
+
 def test_of_a_report_and_its_notes_the_report_is_replaced_without_being_named(tmp_path):
     report, notes = tmp_path / "report.md", tmp_path / "notes.md"
     report.write_text(_DRAFT, encoding="utf-8")
@@ -896,6 +907,18 @@ def test_the_length_splits_prose_from_tables_and_leaves_links_out():
     assert c["sections"] == [("(opening)", 2, 2), ("\u5c40 Part", 2, 6)]
 
 
+def test_a_heading_inside_a_fence_is_not_a_section_of_the_length():
+    text = "## One\nbody\n\n```\n## Not a section\n```\n\n## Two\nbody\n"
+    c = measure_report(text)
+    assert [name for name, _, _ in c["sections"]] == ["One", "Two"]
+
+
+def test_a_special_separator_does_not_split_a_line_of_the_length():
+    text = "## One\nbody\vmore\n## Two\nend\n"
+    c = measure_report(text)
+    assert c["sections"] == [("One", 0, 3), ("Two", 0, 2)]
+
+
 def test_the_url_count_is_every_distinct_address_in_the_report():
     """A link-check table that lists every cited URL has exactly this many rows."""
     text = (
@@ -1073,6 +1096,20 @@ def test_a_heading_inside_a_code_fence_is_not_a_heading():
     assert headings("## A\n```\n## not one\n```\n### B\n") == ["## A", "### B"]
 
 
+def test_a_heading_inside_a_nested_fence_is_not_a_heading():
+    from research_flow.gates.report_length import headings
+
+    assert headings("## A\n````\n```\n## not one\n```\n````\n### B\n") == ["## A", "### B"]
+
+
+@pytest.mark.parametrize("indent", ["    ", "\t"])
+def test_a_heading_inside_an_indented_fence_is_not_a_heading(indent):
+    from research_flow.gates.report_length import headings
+
+    text = f"## A\n{indent}```\n{indent}## not one\n{indent}```\n### B\n"
+    assert headings(text) == ["## A", "### B"]
+
+
 @pytest.mark.asyncio
 async def test_the_revision_budget_asks_for_the_reply_then_withholds_the_file_tools(tmp_path):
     report = tmp_path / "r.md"
@@ -1157,6 +1194,8 @@ def test_a_quote_under_the_first_section_is_not_the_answer():
     assert file_text(reply, "/w/r.md") == (reply, 0)
     fenced = "```\n> not a quote, /w/r.md\n> x\n```\n\n## A\nb\n\n## Limitations\nz"
     assert file_text(fenced, "/w/r.md") == (fenced, 0)
+    nested = "````\n```\n> not a quote, /w/r.md\n> but this line stays\n```\n````\n\n## A\nb\n\n## Limitations\nz"
+    assert file_text(nested, "/w/r.md") == (nested, 0)
 
 
 def test_a_quote_that_only_names_the_file_is_kept_whole():

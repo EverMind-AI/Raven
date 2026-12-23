@@ -54,11 +54,13 @@ from raven.i18n import t_in
 from research_flow.support.report_file import measure_report
 from research_flow.support.report_markdown import (
     Block,
+    Heading,
     Span,
     names_sources,
     parse_blocks,
     parse_inline,
     plain_units,
+    scan_sections,
     section_starts,
     span_text,
     step_number,
@@ -1297,8 +1299,16 @@ def _exchanged(text: str, sections: list[_Section]) -> str | None:
     return out
 
 
-_FENCE_RE = re.compile(r"^[ \t]{0,3}(```|~~~)")
 _LEVEL_TWO_RE = re.compile(r"^##[ \t]+(.+?)[ \t#]*$")
+
+
+def _level_two_heading(line: str) -> tuple[int, str] | None:
+    match = _LEVEL_TWO_RE.match(line)
+    return (2, match.group(1)) if match else None
+
+
+def _heading_label(heading: Heading) -> str:
+    return span_text(parse_inline(heading.label)).strip()
 
 
 def fixed_closing(report: str, language: str = "en", limits: bool = True) -> tuple[str, dict[str, int]]:
@@ -1308,34 +1318,33 @@ def fixed_closing(report: str, language: str = "en", limits: bool = True) -> tup
     ``language``, whatever the model called it; without ``limits`` a section under the
     fixed limits heading is left out, the report's rule having asked for none.
     """
-    lines = report.split("\n")
-    heads: list[int] = []
-    fenced = False
-    for index, line in enumerate(lines):
-        if _FENCE_RE.match(line):
-            fenced = not fenced
-        elif not fenced and _LEVEL_TWO_RE.match(line):
-            heads.append(index)
-
-    def label(index: int) -> str:
-        return span_text(parse_inline(_LEVEL_TWO_RE.match(lines[index]).group(1))).strip()
-
+    sections = list(scan_sections(report, _level_two_heading))
     counts: dict[str, int] = {}
     if not limits:
-        for at in reversed(heads):
-            if _LIMITS_LABEL_RE.fullmatch(label(at)):
-                end = next((h for h in heads if h > at), len(lines))
-                del lines[at:end]
-                heads = [h if h < at else h - (end - at) for h in heads if h != at]
-                counts["limits_dropped"] = counts.get("limits_dropped", 0) + 1
-    if heads and names_sources(label(heads[-1])) and not _LIMITS_LABEL_RE.fullmatch(label(heads[-1])):
-        fixed = f"## {t_in(language, 'Sources')}"
-        if lines[heads[-1]].strip() != fixed:
-            lines[heads[-1]] = fixed
-            counts["sources_heading"] = 1
+        next_start = len(report)
+        dropped = 0
+        for section in reversed(sections):
+            if _LIMITS_LABEL_RE.fullmatch(_heading_label(section.heading)):
+                start = section.heading.start
+                report = report[:start] + report[next_start:]
+                next_start = start
+                dropped += 1
+            else:
+                next_start = section.heading.start
+        if dropped:
+            counts["limits_dropped"] = dropped
+    sections = list(scan_sections(report, _level_two_heading))
+    if sections:
+        last = sections[-1].heading
+        label = _heading_label(last)
+        if names_sources(label) and not _LIMITS_LABEL_RE.fullmatch(label):
+            fixed = f"## {t_in(language, 'Sources')}"
+            if report[last.start : last.end].strip() != fixed:
+                report = report[: last.start] + fixed + report[last.end :]
+                counts["sources_heading"] = 1
     if not counts:
         return report, counts
-    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip(), counts
+    return re.sub(r"\n{3,}", "\n\n", report).strip(), counts
 
 
 def close_with_sources(report: str, language: str = "en") -> tuple[str, dict[str, int]]:
