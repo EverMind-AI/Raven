@@ -29,10 +29,10 @@ use crate::protocol::{
     AgentPluginRow, AgentPluginServer, Approval, BrowserRef, BrowserTab, BugReportItem, ChannelRow,
     ClarifyRequest, ConfirmRequest, CredentialRequest, CronJob, CtxParts, DagRunRow,
     DagSnapshotNode, Decision, Deliverable, DirectTurn, ExtAgentRow, ExtSkill, ExtTool,
-    InstanceRow, KnowledgeBase, KnowledgeDocument, KnowledgeHit, MachineRow, McpServer, MemoryItem,
-    ProviderModels, SearchHit, Session, SessionOrigin, SubagentCall, SubagentMessage,
-    TaskBoardCard, TrajectoryBlockDescriptor, TrajectoryEntry, TrajectoryTurn, UsageModel,
-    UsageTotals,
+    InstanceRow, KnowledgeBase, KnowledgeChunk, KnowledgeDocument, KnowledgeHit, MachineRow,
+    McpServer, MemoryItem, ProviderModels, SearchHit, Session, SessionOrigin, SubagentCall,
+    SubagentMessage, TaskBoardCard, TrajectoryBlockDescriptor, TrajectoryEntry, TrajectoryTurn,
+    UsageModel, UsageTotals,
 };
 
 const BASE: &str = "#1a1713";
@@ -15498,9 +15498,11 @@ fn knowledge_doc_row(state: &State, doc: &KnowledgeDocument) -> El {
     let reindex_key = format!("knowledge-doc-reindex-{}", doc.id);
     let delete_key = format!("knowledge-doc-delete-{}", doc.id);
     let move_key = format!("knowledge-doc-move-{}", doc.id);
+    let chunks_key = format!("knowledge-doc-chunks-{}", doc.id);
     let doc_id = doc.id.clone();
     let doc_for_delete = doc.id.clone();
     let doc_for_move = doc.id.clone();
+    let doc_for_chunks = doc.id.clone();
     let busy = state.knowledge_busy;
     let mut panel = col()
         .key(format!("knowledge-doc-{}", doc.id))
@@ -15523,6 +15525,9 @@ fn knowledge_doc_row(state: &State, doc: &KnowledgeDocument) -> El {
                 .child(label(doc.status.as_str(), 10.5, 600.0, ink))
                 .child(caption_button(&move_key, "Move", !busy, move |s| {
                     s.open_knowledge_move(&doc_for_move);
+                }))
+                .child(caption_button(&chunks_key, "Chunks", !busy, move |s| {
+                    s.open_knowledge_chunks(&doc_for_chunks);
                 }))
                 .child(caption_button(&reindex_key, "Rebuild", !busy, move |s| {
                     s.reindex_knowledge_doc(&doc_id);
@@ -16394,6 +16399,9 @@ fn knowledge_page(state: &State) -> El {
             }
             if let Some(sheet) = knowledge_move_sheet(state) {
                 detail = detail.child(sheet);
+            }
+            if let Some(panel) = knowledge_chunks_panel(state) {
+                detail = detail.child(panel);
             }
             let mut search = text_input(&state.knowledge_query, TextStyle::new(12.5, 450.0))
                 .key("knowledge-search")
@@ -19582,4 +19590,116 @@ fn channel_guide_row(name: &str) -> Option<El> {
                     .on_press(move |s: &mut State, tx: &mut rune::Tx| s.open_link(url, tx)),
             ),
     )
+}
+
+/// The pieces one document was cut into: what the search matches against, so
+/// a reader checking why a document answers the way it does reads the index
+/// rather than a fresh parse of the file.
+fn knowledge_chunks_panel(state: &State) -> Option<El> {
+    let document_id = state.knowledge_chunk_document.clone()?;
+    let source = state
+        .knowledge_docs
+        .as_ref()
+        .and_then(|docs| docs.iter().find(|doc| doc.id == document_id))
+        .map(|doc| doc.source.clone())
+        .unwrap_or_else(|| document_id.clone());
+    let chunks = state.knowledge_chunks.clone().unwrap_or_default();
+    let mut panel = col()
+        .key("knowledge-chunks")
+        .w_full()
+        .gap(8.0)
+        .padding(12.0)
+        .radius(9.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(GOLD));
+    panel = panel.child(
+        row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .gap(10.0)
+            .child(
+                label(
+                    crate::i18n::fill("Chunks of {name}", &[("name", &source)]),
+                    13.0,
+                    600.0,
+                    TEXT,
+                )
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
+            )
+            .child(button(
+                "knowledge-chunks-close",
+                "Close",
+                false,
+                true,
+                State::close_knowledge_chunks,
+            )),
+    );
+    if state.knowledge_chunks_busy {
+        return Some(panel.child(label("Loading chunks...", 12.0, 500.0, MUTED)));
+    }
+    if chunks.is_empty() {
+        return Some(panel.child(label(
+            "This document indexed to no pieces.",
+            12.0,
+            500.0,
+            MUTED,
+        )));
+    }
+    panel = panel.child(label(
+        crate::i18n::fill(
+            "{n} pieces",
+            &[("n", &state.knowledge_chunk_total.to_string())],
+        ),
+        11.5,
+        450.0,
+        MUTED,
+    ));
+    for chunk in &chunks {
+        panel = panel.child(knowledge_chunk_row(chunk));
+    }
+    Some(panel)
+}
+
+/// One indexed piece: where it sits, what it came from, and what it says.
+fn knowledge_chunk_row(chunk: &KnowledgeChunk) -> El {
+    let mut head = row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(label(
+            format!("#{}", chunk.chunk_index + 1),
+            11.0,
+            700.0,
+            GOLD,
+        ))
+        .child(label(chunk.layout_type.as_str(), 10.5, 500.0, MUTED));
+    if let Some(page) = chunk.page_number {
+        head = head.child(label(format!("page {page}"), 10.5, 500.0, MUTED));
+    }
+    if !chunk.heading_path.is_empty() {
+        head = head.child(
+            label(chunk.heading_path.join(" / ").as_str(), 10.5, 500.0, MUTED)
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
+        );
+    }
+    if !chunk.enabled {
+        head = head.child(label("excluded from search", 10.5, 600.0, ERROR));
+    }
+    if chunk.manual {
+        head = head.child(label("written by hand", 10.5, 500.0, GOLD));
+    }
+    col()
+        .key(format!("knowledge-chunk-{}", chunk.chunk_index))
+        .w_full()
+        .gap(3.0)
+        .padding(8.0)
+        .radius(6.0)
+        .fill(color(BASE))
+        .child(head)
+        .child(label(chunk.text.as_str(), 11.5, 450.0, TEXT).wrap_anywhere())
 }

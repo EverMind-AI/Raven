@@ -17,14 +17,14 @@ use crate::protocol::{
     CronSaved, CtxParts, DagDoneFile, DagRunRow, DagRunSnapshot, DagStartedNode, Decision,
     Deliverable, DirectTurn, EverosRoles, ExtAgentRow, ExtSkill, ExtTool, FsDirsReply, FsEntry,
     ImportCurrent, ImportPhase, ImportScan, ImportStatus, InstanceRow, InstanceToolCall,
-    KnowledgeBase, KnowledgeDocument, KnowledgeFolder, KnowledgeHit, KnowledgeStatus, MachineAdded,
-    MachineInstallStarted, MachineProblem, MachineRemoved, MachineRow, McpServer, MemoryItem,
-    MemoryStats, ModelChoice, ModelOptions, PictureSearch, PlughubDetailReply, ProjectSkillsReply,
-    ProviderModels, SearchHit, Session, SessionModeOption, SessionOrigin, SettingsUsage,
-    SkillDetail, StoredMessage, SubagentCall, SubagentContext, SubagentInstanceModeReply,
-    SubagentInstanceModelReply, SubagentModeOption, TaskBoards, TaskNode, TaskRow,
-    TrajectoryDetail, TrajectoryEntry, TrajectoryExportStatus, TrajectoryState, TrajectoryTurn,
-    TurnEvent, WireToolCall,
+    KnowledgeBase, KnowledgeChunk, KnowledgeDocument, KnowledgeFolder, KnowledgeHit,
+    KnowledgeStatus, MachineAdded, MachineInstallStarted, MachineProblem, MachineRemoved,
+    MachineRow, McpServer, MemoryItem, MemoryStats, ModelChoice, ModelOptions, PictureSearch,
+    PlughubDetailReply, ProjectSkillsReply, ProviderModels, SearchHit, Session, SessionModeOption,
+    SessionOrigin, SettingsUsage, SkillDetail, StoredMessage, SubagentCall, SubagentContext,
+    SubagentInstanceModeReply, SubagentInstanceModelReply, SubagentModeOption, TaskBoards,
+    TaskNode, TaskRow, TrajectoryDetail, TrajectoryEntry, TrajectoryExportStatus, TrajectoryState,
+    TrajectoryTurn, TurnEvent, WireToolCall,
 };
 
 #[derive(Clone, Copy)]
@@ -2038,6 +2038,10 @@ pub enum Action {
         base_id: String,
         folder_id: String,
     },
+    /// Read the indexed pieces of one document.
+    LoadKnowledgeChunks {
+        document_id: String,
+    },
     MoveKnowledgeDocument {
         base_id: String,
         document_id: String,
@@ -2602,6 +2606,12 @@ pub enum Update {
         bases: Vec<String>,
     },
     KnowledgeDocs(Vec<KnowledgeDocument>),
+    /// The indexed pieces of one document, read back.
+    KnowledgeChunks {
+        document_id: String,
+        chunks: Vec<KnowledgeChunk>,
+        total: usize,
+    },
     KnowledgeHits(Vec<KnowledgeHit>),
     KnowledgeCreated(KnowledgeBase),
     KnowledgeFolders(Vec<KnowledgeFolder>),
@@ -3893,6 +3903,11 @@ pub struct State {
     pub knowledge_menu_open: bool,
     pub knowledge_base: Option<String>,
     pub knowledge_docs: Option<Vec<KnowledgeDocument>>,
+    /// The document whose pieces are open, and the pieces themselves.
+    pub knowledge_chunk_document: Option<String>,
+    pub knowledge_chunks: Option<Vec<KnowledgeChunk>>,
+    pub knowledge_chunk_total: usize,
+    pub knowledge_chunks_busy: bool,
     pub knowledge_hits: Option<Vec<KnowledgeHit>>,
     pub knowledge_query: TextEdit,
     pub knowledge_busy: bool,
@@ -4377,6 +4392,10 @@ impl Default for State {
             knowledge_menu_open: false,
             knowledge_base: None,
             knowledge_docs: None,
+            knowledge_chunk_document: None,
+            knowledge_chunks: None,
+            knowledge_chunk_total: 0,
+            knowledge_chunks_busy: false,
             knowledge_hits: None,
             knowledge_query: TextEdit::new(""),
             knowledge_busy: false,
@@ -7861,6 +7880,26 @@ impl State {
         self.knowledge_hits = None;
         self.knowledge_query = TextEdit::new("");
         self.knowledge_busy = self.dispatch(Action::AddKnowledgeUrl { base_id, url });
+    }
+
+    /// Open the pieces one document was cut into. They are what the search
+    /// matches against, so a reader checking why a document answers the way it
+    /// does is reading the index, not a fresh parse of the file.
+    pub fn open_knowledge_chunks(&mut self, document_id: &str) {
+        self.knowledge_chunk_document = Some(document_id.to_owned());
+        self.knowledge_chunks_busy = false;
+        if self.commands.is_some() {
+            self.knowledge_chunks_busy = self.dispatch(Action::LoadKnowledgeChunks {
+                document_id: document_id.to_owned(),
+            });
+        }
+    }
+
+    pub fn close_knowledge_chunks(&mut self) {
+        self.knowledge_chunk_document = None;
+        self.knowledge_chunks = None;
+        self.knowledge_chunk_total = 0;
+        self.knowledge_chunks_busy = false;
     }
 
     pub fn reindex_knowledge_doc(&mut self, id: &str) {
@@ -11797,6 +11836,17 @@ impl State {
             Update::Permission { mode } => {
                 self.apply_permission(&mode);
             }
+            Update::KnowledgeChunks {
+                document_id,
+                chunks,
+                total,
+            } => {
+                self.knowledge_chunks_busy = false;
+                if self.knowledge_chunk_document.as_deref() == Some(document_id.as_str()) {
+                    self.knowledge_chunks = Some(chunks);
+                    self.knowledge_chunk_total = total;
+                }
+            }
             Update::KnowledgeDocs(documents) => {
                 self.knowledge_docs = Some(documents);
                 self.knowledge_busy = false;
@@ -13709,6 +13759,35 @@ impl State {
             warning: String::new(),
             folder_id: String::new(),
         }]);
+        self.knowledge_chunks = Some(vec![
+            KnowledgeChunk {
+                chunk_index: 0,
+                total_chunks: 2,
+                text: "The release captain reads the checklist from the top: the build, the migration, and the note to the on-call.".into(),
+                layout_type: "text".into(),
+                page_number: None,
+                page_end: None,
+                heading_path: vec!["Release checks".into()],
+                chunk_id: "chunk-1".into(),
+                enabled: true,
+                manual: false,
+                has_crop: false,
+            },
+            KnowledgeChunk {
+                chunk_index: 1,
+                total_chunks: 2,
+                text: "A build that is green on the branch is not green on the release, and the second run is the one that counts.".into(),
+                layout_type: "text".into(),
+                page_number: None,
+                page_end: None,
+                heading_path: vec!["Release checks".into(), "The build".into()],
+                chunk_id: "chunk-2".into(),
+                enabled: true,
+                manual: false,
+                has_crop: false,
+            },
+        ]);
+        self.knowledge_chunk_total = 2;
         self.channels_gateway = true;
         self.channel_qr = Some(ChannelQr {
             name: "weixin".into(),
@@ -18554,6 +18633,66 @@ mod knowledge_tests {
         state.toggle_knowledge_base("kb-a");
         assert!(state.knowledge_pick.is_empty());
         assert!(actions.try_recv().is_err());
+    }
+
+    #[test]
+    fn the_pieces_of_a_document_open_and_close_again() {
+        let mut state = State::default();
+        state.open_knowledge_chunks("doc-1");
+        assert_eq!(state.knowledge_chunk_document.as_deref(), Some("doc-1"));
+        state.close_knowledge_chunks();
+        assert!(state.knowledge_chunk_document.is_none());
+        assert!(state.knowledge_chunks.is_none());
+    }
+
+    #[test]
+    fn the_pieces_that_arrive_land_on_the_document_that_asked() {
+        let mut state = State::default();
+        state.open_knowledge_chunks("doc-1");
+        state.apply(
+            Update::KnowledgeChunks {
+                document_id: "doc-2".into(),
+                chunks: Vec::new(),
+                total: 0,
+            },
+            &mut Tx::default(),
+        );
+        assert!(state.knowledge_chunks.is_none());
+        state.apply(
+            Update::KnowledgeChunks {
+                document_id: "doc-1".into(),
+                chunks: vec![KnowledgeChunk {
+                    chunk_index: 0,
+                    total_chunks: 1,
+                    text: "a piece".into(),
+                    layout_type: "text".into(),
+                    page_number: None,
+                    page_end: None,
+                    heading_path: Vec::new(),
+                    chunk_id: "chunk-1".into(),
+                    enabled: true,
+                    manual: false,
+                    has_crop: false,
+                }],
+                total: 1,
+            },
+            &mut Tx::default(),
+        );
+        assert_eq!(state.knowledge_chunks.as_ref().map(Vec::len), Some(1));
+        assert_eq!(state.knowledge_chunk_total, 1);
+    }
+
+    #[test]
+    fn the_demo_scene_holds_the_pieces_of_its_document() {
+        let mut state = State::default();
+        state.demo();
+        let chunks = state
+            .knowledge_chunks
+            .as_ref()
+            .expect("the demo scene holds the pieces of its document");
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks[0].chunk_index, 0);
+        assert!(!chunks[0].text.is_empty());
     }
 }
 #[cfg(test)]

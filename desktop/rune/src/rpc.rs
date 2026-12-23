@@ -18,18 +18,18 @@ use crate::protocol::{
     DeckTemplatePagesReply, DeckTemplatePickReply, DeckTemplatesListReply, DeliverablesList,
     EverosRoles, ExtAgentRows, ExtList, FsDirsReply, FsList, FsRead, FsUpload, ImportRun,
     ImportScan, ImportStatus, ImportStop, InputHistoryList, KnowledgeBaseReply, KnowledgeBases,
-    KnowledgeDocuments, KnowledgeFolderReply, KnowledgeFolders, KnowledgeSearch, KnowledgeStatus,
-    MachineAdded, MachineInstallStarted, MachineProblems, MachineRemoved, MachineRows, MemoryList,
-    MemoryStats, ModelCheckKey, ModelDisconnect, ModelOptions, ModelSaveKey, OauthLoginReply,
-    PlugReply, PlughubDetailReply, ProjectSkillsReply, Push, Sent, Session, SessionBranch,
-    SessionCleared, SessionCompressed, SessionDelete, SessionEffortReply, SessionExport,
-    SessionKnowledge, SessionList, SessionModeReply, SessionOpen, SessionPinned, SessionSearch,
-    SessionTitle, SettingsGet, SettingsSet, SettingsUsage, SetupStatus, SkillDetail,
-    SkillhubRemoveReply, SubagentContext, SubagentInstanceCreateReply, SubagentInstanceForgetReply,
-    SubagentInstanceModeReply, SubagentInstanceModelReply, SubagentInstanceTurnsReply,
-    SubagentInstancesReply, SubagentList, Subscription, SystemUpgrade, SystemVersion, TaskBoards,
-    TaskList, TrajectoryDetail, TrajectoryExportJob, TrajectoryExportStatus, TrajectoryList,
-    TrajectoryState, TrajectoryTurns,
+    KnowledgeChunksReply, KnowledgeDocuments, KnowledgeFolderReply, KnowledgeFolders,
+    KnowledgeSearch, KnowledgeStatus, MachineAdded, MachineInstallStarted, MachineProblems,
+    MachineRemoved, MachineRows, MemoryList, MemoryStats, ModelCheckKey, ModelDisconnect,
+    ModelOptions, ModelSaveKey, OauthLoginReply, PlugReply, PlughubDetailReply, ProjectSkillsReply,
+    Push, Sent, Session, SessionBranch, SessionCleared, SessionCompressed, SessionDelete,
+    SessionEffortReply, SessionExport, SessionKnowledge, SessionList, SessionModeReply,
+    SessionOpen, SessionPinned, SessionSearch, SessionTitle, SettingsGet, SettingsSet,
+    SettingsUsage, SetupStatus, SkillDetail, SkillhubRemoveReply, SubagentContext,
+    SubagentInstanceCreateReply, SubagentInstanceForgetReply, SubagentInstanceModeReply,
+    SubagentInstanceModelReply, SubagentInstanceTurnsReply, SubagentInstancesReply, SubagentList,
+    Subscription, SystemUpgrade, SystemVersion, TaskBoards, TaskList, TrajectoryDetail,
+    TrajectoryExportJob, TrajectoryExportStatus, TrajectoryList, TrajectoryState, TrajectoryTurns,
 };
 
 /// The tools the reader switched off, as the config holds them.
@@ -2326,6 +2326,20 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     )
                     .await?;
                 self.reload_knowledge(&base_id).await?;
+            }
+            Action::LoadKnowledgeChunks { document_id } => {
+                let reply: KnowledgeChunksReply = self
+                    .rpc
+                    .call(
+                        "knowledge.documents.chunks",
+                        json!({"document_id": document_id, "page": 1, "page_size": 50}),
+                    )
+                    .await?;
+                (self.notify)(Update::KnowledgeChunks {
+                    document_id,
+                    chunks: reply.chunks,
+                    total: reply.total,
+                });
             }
             Action::DeleteKnowledgeDoc {
                 base_id,

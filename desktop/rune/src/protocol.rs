@@ -1691,6 +1691,41 @@ pub struct KnowledgeDocuments {
     pub documents: Vec<KnowledgeDocument>,
 }
 
+/// One indexed piece of a document, as the page reads it.
+#[derive(Clone, Deserialize)]
+pub struct KnowledgeChunk {
+    #[serde(default)]
+    pub chunk_index: usize,
+    #[serde(default)]
+    pub total_chunks: usize,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub layout_type: String,
+    #[serde(default)]
+    pub page_number: Option<u32>,
+    #[serde(default)]
+    pub page_end: Option<u32>,
+    #[serde(default)]
+    pub heading_path: Vec<String>,
+    #[serde(default)]
+    pub chunk_id: String,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub manual: bool,
+    #[serde(default)]
+    pub has_crop: bool,
+}
+
+#[derive(Deserialize)]
+pub struct KnowledgeChunksReply {
+    #[serde(default)]
+    pub chunks: Vec<KnowledgeChunk>,
+    #[serde(default)]
+    pub total: usize,
+}
+
 #[derive(Deserialize)]
 pub struct KnowledgeBaseReply {
     pub base: KnowledgeBase,
