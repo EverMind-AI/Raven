@@ -1085,6 +1085,10 @@ pub struct TrajectoryEntry {
     pub entry_id: String,
     #[serde(default)]
     pub revision: u64,
+    /// The tuple the index orders by. A change feed carries the key on every
+    /// entry, so a reader places an entry where the index would.
+    #[serde(default)]
+    pub sort_key: Vec<Value>,
     #[serde(default)]
     pub kind: String,
     #[serde(default)]
@@ -1113,12 +1117,49 @@ pub struct TrajectoryIndexState {
 
 #[derive(Clone, Default, Deserialize)]
 pub struct TrajectoryList {
+    /// The version of the index the snapshot answers for. A change feed is
+    /// asked against it.
+    #[serde(default)]
+    pub epoch: String,
+    /// The revision the snapshot ends at: the watermark the feed starts from.
+    #[serde(default)]
+    pub snapshot_revision: u64,
     #[serde(default)]
     pub entries: Vec<TrajectoryEntry>,
     #[serde(default)]
     pub next_cursor: Option<String>,
     #[serde(default)]
     pub index_state: TrajectoryIndexState,
+}
+
+/// One entry the index no longer has.
+#[derive(Clone, Default, Deserialize)]
+pub struct TrajectoryRemoved {
+    #[serde(default)]
+    pub entry_id: String,
+    #[serde(default)]
+    pub revision: u64,
+    #[serde(default)]
+    pub replaced_by: Option<String>,
+}
+
+/// What the trajectory changed by since the last read.
+#[derive(Clone, Default, Deserialize)]
+pub struct TrajectoryChangesReply {
+    #[serde(default)]
+    pub epoch: String,
+    #[serde(default)]
+    pub from_revision: u64,
+    #[serde(default)]
+    pub to_revision: u64,
+    #[serde(default)]
+    pub upserts: Vec<TrajectoryEntry>,
+    #[serde(default)]
+    pub removed: Vec<TrajectoryRemoved>,
+    #[serde(default)]
+    pub has_more: bool,
+    #[serde(default)]
+    pub reset_required: bool,
 }
 
 #[derive(Clone, Default, Deserialize)]
