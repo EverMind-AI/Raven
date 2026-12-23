@@ -16968,6 +16968,8 @@ fn instance_detail_view(state: &State) -> El {
     if let Some(run_title) = instance.as_ref().and_then(|row| row.run_title.clone()) {
         panel = panel.child(label(run_title.as_str(), 11.5, 450.0, MUTED).wrap_anywhere());
     }
+    panel = panel.child(instance_mode_row(state, &agent, &handle));
+    panel = panel.child(instance_model_row(state, &agent, &handle));
     if state.subagent_instance_forget.as_ref() == Some(&(agent.clone(), handle.clone())) {
         panel = panel.child(
             row()
@@ -17045,6 +17047,195 @@ fn instance_detail_view(state: &State) -> El {
         panel = panel.child(label(status.as_str(), 12.0, 450.0, MUTED).wrap_anywhere());
     }
     panel
+}
+
+/// The rung one instance runs at, and the rungs it may take.
+fn instance_mode_row(state: &State, agent: &str, handle: &str) -> El {
+    let reply = state.subagent_instance_mode.as_ref();
+    let current = reply.and_then(|reply| reply.mode.clone());
+    let inherited = reply.and_then(|reply| reply.inherited.clone());
+    let modes = reply
+        .map(|reply| reply.available_modes.clone())
+        .unwrap_or_default();
+    let shown = current
+        .clone()
+        .unwrap_or_else(|| "the agent's own default".to_owned());
+    let mut line = row().w_full().gap(8.0).child(
+        label(shown.as_str(), 12.0, 450.0, TEXT)
+            .grow(1.0)
+            .truncate(),
+    );
+    if current.is_some() {
+        line = line.child(caption_button(
+            "instance-mode-clear",
+            "Use the session's",
+            true,
+            {
+                let agent = agent.to_owned();
+                let handle = handle.to_owned();
+                move |s: &mut State| s.set_subagent_instance_mode(&agent, &handle, None)
+            },
+        ));
+    }
+    if !modes.is_empty() {
+        line = line.child(caption_button(
+            "instance-mode-toggle",
+            if state.subagent_instance_mode_open {
+                "Done"
+            } else {
+                "Change"
+            },
+            true,
+            State::toggle_subagent_instance_mode_list,
+        ));
+    }
+    let mut field = col()
+        .key("instance-field-mode")
+        .gap(4.0)
+        .child(label("Mode", 11.0, 500.0, MUTED))
+        .child(line);
+    if let Some(inherited) = inherited {
+        field = field.child(label(
+            crate::i18n::fill(
+                "Without an override it runs at {mode}.",
+                &[("mode", inherited.as_str())],
+            ),
+            10.5,
+            450.0,
+            MUTED,
+        ));
+    }
+    if state.subagent_instance_mode_open {
+        let mut list = col()
+            .key("instance-mode-list")
+            .w_full()
+            .max_h(200.0)
+            .scroll(ScrollSpec::default())
+            .gap(4.0);
+        for mode in &modes {
+            let id = mode.id.clone();
+            let title = mode.name.clone().unwrap_or_else(|| mode.id.clone());
+            let selected = current.as_deref() == Some(mode.id.as_str());
+            list = list.child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .child(
+                        label(title.as_str(), 12.0, 450.0, TEXT)
+                            .grow(1.0)
+                            .truncate(),
+                    )
+                    .child(caption_button(
+                        &format!("instance-mode-{id}"),
+                        "Use",
+                        !selected,
+                        {
+                            let agent = agent.to_owned();
+                            let handle = handle.to_owned();
+                            move |s: &mut State| {
+                                s.set_subagent_instance_mode(&agent, &handle, Some(id.clone()))
+                            }
+                        },
+                    )),
+            );
+        }
+        field = field.child(list);
+    }
+    field
+}
+
+/// The model one instance runs on, and the models it may take.
+fn instance_model_row(state: &State, agent: &str, handle: &str) -> El {
+    let reply = state.subagent_instance_model.as_ref();
+    let current = reply.and_then(|reply| reply.model.clone());
+    let models = reply
+        .map(|reply| reply.available_models.clone())
+        .unwrap_or_default();
+    let shown = current
+        .as_ref()
+        .and_then(|current| models.iter().find(|choice| &choice.value == current))
+        .map(|choice| choice.name.clone())
+        .unwrap_or_else(|| current.clone().unwrap_or_default());
+    let mut line = row().w_full().gap(8.0).child(
+        label(
+            if shown.is_empty() {
+                "the agent's own"
+            } else {
+                shown.as_str()
+            },
+            12.0,
+            450.0,
+            TEXT,
+        )
+        .grow(1.0)
+        .truncate(),
+    );
+    if current.is_some() {
+        line = line.child(caption_button(
+            "instance-model-clear",
+            "Use the agent's own",
+            true,
+            {
+                let agent = agent.to_owned();
+                let handle = handle.to_owned();
+                move |s: &mut State| s.set_subagent_instance_model(&agent, &handle, None)
+            },
+        ));
+    }
+    if !models.is_empty() {
+        line = line.child(caption_button(
+            "instance-model-toggle",
+            if state.subagent_instance_model_open {
+                "Done"
+            } else {
+                "Change"
+            },
+            true,
+            State::toggle_subagent_instance_model_list,
+        ));
+    }
+    let mut field = col()
+        .key("instance-field-model")
+        .gap(4.0)
+        .child(label("Model", 11.0, 500.0, MUTED))
+        .child(line);
+    if state.subagent_instance_model_open {
+        let mut list = col()
+            .key("instance-model-list")
+            .w_full()
+            .max_h(200.0)
+            .scroll(ScrollSpec::default())
+            .gap(4.0);
+        for choice in &models {
+            let value = choice.value.clone();
+            let title = choice.name.clone();
+            let selected = current.as_deref() == Some(choice.value.as_str());
+            list = list.child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .child(
+                        label(title.as_str(), 12.0, 450.0, TEXT)
+                            .grow(1.0)
+                            .truncate(),
+                    )
+                    .child(caption_button(
+                        &format!("instance-model-{value}"),
+                        "Use",
+                        !selected,
+                        {
+                            let agent = agent.to_owned();
+                            let handle = handle.to_owned();
+                            move |s: &mut State| {
+                                s.set_subagent_instance_model(&agent, &handle, Some(value.clone()))
+                            }
+                        },
+                    )),
+            );
+        }
+        field = field.child(list);
+    }
+    field
 }
 
 /// The box a reader talks to an instance through. Only a stateful instance

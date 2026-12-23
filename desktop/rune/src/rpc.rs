@@ -24,10 +24,10 @@ use crate::protocol::{
     SessionCompressed, SessionDelete, SessionEffortReply, SessionExport, SessionKnowledge,
     SessionList, SessionModeReply, SessionOpen, SessionPinned, SessionSearch, SessionTitle,
     SettingsGet, SettingsSet, SettingsUsage, SetupStatus, SkillDetail, SkillhubRemoveReply,
-    SubagentContext, SubagentInstanceForgetReply, SubagentInstanceTurnsReply,
-    SubagentInstancesReply, SubagentList, Subscription, SystemUpgrade, SystemVersion, TaskBoards,
-    TaskList, TrajectoryDetail, TrajectoryExportJob, TrajectoryExportStatus, TrajectoryList,
-    TrajectoryState, TrajectoryTurns,
+    SubagentContext, SubagentInstanceForgetReply, SubagentInstanceModeReply,
+    SubagentInstanceModelReply, SubagentInstanceTurnsReply, SubagentInstancesReply, SubagentList,
+    Subscription, SystemUpgrade, SystemVersion, TaskBoards, TaskList, TrajectoryDetail,
+    TrajectoryExportJob, TrajectoryExportStatus, TrajectoryList, TrajectoryState, TrajectoryTurns,
 };
 
 /// The tools the reader switched off, as the config holds them.
@@ -2559,6 +2559,102 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                         "That turn is no longer available to stop.".into(),
                     ));
                 }
+            }
+            Action::LoadSubagentInstanceMode { agent, handle } => {
+                let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {
+                    return Ok(());
+                };
+                let reply: SubagentInstanceModeReply = match self
+                    .rpc
+                    .call(
+                        "subagents.instance.set_mode",
+                        json!({"session_key": session, "agent": agent, "handle": handle}),
+                    )
+                    .await
+                {
+                    Ok(reply) => reply,
+                    Err(Failure::Rejected { code: -32601, .. }) => {
+                        SubagentInstanceModeReply::default()
+                    }
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::SubagentInstanceFailed(error.message()));
+                        return Ok(());
+                    }
+                    Err(error) => return Err(error),
+                };
+                (self.notify)(Update::SubagentInstanceMode(reply));
+            }
+            Action::LoadSubagentInstanceModel { agent, handle } => {
+                let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {
+                    return Ok(());
+                };
+                let reply: SubagentInstanceModelReply = match self
+                    .rpc
+                    .call(
+                        "subagents.instance.set_model",
+                        json!({"session_key": session, "agent": agent, "handle": handle}),
+                    )
+                    .await
+                {
+                    Ok(reply) => reply,
+                    Err(Failure::Rejected { code: -32601, .. }) => {
+                        SubagentInstanceModelReply::default()
+                    }
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::SubagentInstanceFailed(error.message()));
+                        return Ok(());
+                    }
+                    Err(error) => return Err(error),
+                };
+                (self.notify)(Update::SubagentInstanceModel(reply));
+            }
+            Action::SetSubagentInstanceMode {
+                agent,
+                handle,
+                mode,
+            } => {
+                let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {
+                    return Ok(());
+                };
+                let mut params = json!({"session_key": session, "agent": agent, "handle": handle});
+                match &mode {
+                    Some(mode) => params["mode"] = json!(mode),
+                    None => params["clear"] = json!(true),
+                }
+                let reply: SubagentInstanceModeReply =
+                    match self.rpc.call("subagents.instance.set_mode", params).await {
+                        Ok(reply) => reply,
+                        Err(error @ Failure::Rejected { .. }) => {
+                            (self.notify)(Update::SubagentInstanceFailed(error.message()));
+                            return Ok(());
+                        }
+                        Err(error) => return Err(error),
+                    };
+                (self.notify)(Update::SubagentInstanceMode(reply));
+            }
+            Action::SetSubagentInstanceModel {
+                agent,
+                handle,
+                model,
+            } => {
+                let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {
+                    return Ok(());
+                };
+                let mut params = json!({"session_key": session, "agent": agent, "handle": handle});
+                match &model {
+                    Some(model) => params["model"] = json!(model),
+                    None => params["clear"] = json!(true),
+                }
+                let reply: SubagentInstanceModelReply =
+                    match self.rpc.call("subagents.instance.set_model", params).await {
+                        Ok(reply) => reply,
+                        Err(error @ Failure::Rejected { .. }) => {
+                            (self.notify)(Update::SubagentInstanceFailed(error.message()));
+                            return Ok(());
+                        }
+                        Err(error) => return Err(error),
+                    };
+                (self.notify)(Update::SubagentInstanceModel(reply));
             }
 
             Action::LoadExtAgents => {
