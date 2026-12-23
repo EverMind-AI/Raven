@@ -1,30 +1,31 @@
 //! JSON-RPC client shared by the native and browser gateway transports.
 
+use rune::Pixels;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use crate::app::{
-    Action, AskKind, DEFAULT_PERMISSION, Outcome, PERMISSION_TIERS, TemplateEntry, Update,
-    role_everos_section, role_name, role_stated_tags,
+    Action, AskKind, ChannelQrPhase, DEFAULT_PERMISSION, Outcome, PERMISSION_TIERS, TemplateEntry,
+    Update, role_everos_section, role_name, role_stated_tags,
 };
 use crate::protocol::{
     AgentInstallReply, AgentPluginList, AgentTest, AgentWrite, ApprovalList, ApprovalResult,
     AskResult, BrowserFrameReply, BrowserReadReply, BrowserState, BrowserTabsReply,
     BugReportItemResult, BugReportOk, BugReportProbe, BugReportStart, BugReportStatus, Cancelled,
-    ChannelsConfigure, ChannelsStatus, ConfigGet, ConfigSet, CronDeleted, CronEnabled, CronList,
-    CronRun, CronRuns, CronSaved, DagGet, DagRunList, DeckTemplatePagesReply,
-    DeckTemplatePickReply, DeckTemplatesListReply, DeliverablesList, EverosRoles, ExtAgentRows,
-    ExtList, FsDirsReply, FsList, FsRead, FsUpload, ImportRun, ImportScan, ImportStatus,
-    ImportStop, InputHistoryList, KnowledgeBaseReply, KnowledgeBases, KnowledgeDocuments,
-    KnowledgeFolderReply, KnowledgeFolders, KnowledgeSearch, KnowledgeStatus, MachineAdded,
-    MachineInstallStarted, MachineProblems, MachineRemoved, MachineRows, MemoryList, MemoryStats,
-    ModelCheckKey, ModelDisconnect, ModelOptions, ModelSaveKey, OauthLoginReply, PlugReply,
-    PlughubDetailReply, ProjectSkillsReply, Push, Sent, Session, SessionBranch, SessionCleared,
-    SessionCompressed, SessionDelete, SessionEffortReply, SessionExport, SessionKnowledge,
-    SessionList, SessionModeReply, SessionOpen, SessionPinned, SessionSearch, SessionTitle,
-    SettingsGet, SettingsSet, SettingsUsage, SetupStatus, SkillDetail, SkillhubRemoveReply,
-    SubagentContext, SubagentInstanceCreateReply, SubagentInstanceForgetReply,
+    ChannelsConfigure, ChannelsQrReply, ChannelsStatus, ConfigGet, ConfigSet, CronDeleted,
+    CronEnabled, CronList, CronRun, CronRuns, CronSaved, DagGet, DagRunList,
+    DeckTemplatePagesReply, DeckTemplatePickReply, DeckTemplatesListReply, DeliverablesList,
+    EverosRoles, ExtAgentRows, ExtList, FsDirsReply, FsList, FsRead, FsUpload, ImportRun,
+    ImportScan, ImportStatus, ImportStop, InputHistoryList, KnowledgeBaseReply, KnowledgeBases,
+    KnowledgeDocuments, KnowledgeFolderReply, KnowledgeFolders, KnowledgeSearch, KnowledgeStatus,
+    MachineAdded, MachineInstallStarted, MachineProblems, MachineRemoved, MachineRows, MemoryList,
+    MemoryStats, ModelCheckKey, ModelDisconnect, ModelOptions, ModelSaveKey, OauthLoginReply,
+    PlugReply, PlughubDetailReply, ProjectSkillsReply, Push, Sent, Session, SessionBranch,
+    SessionCleared, SessionCompressed, SessionDelete, SessionEffortReply, SessionExport,
+    SessionKnowledge, SessionList, SessionModeReply, SessionOpen, SessionPinned, SessionSearch,
+    SessionTitle, SettingsGet, SettingsSet, SettingsUsage, SetupStatus, SkillDetail,
+    SkillhubRemoveReply, SubagentContext, SubagentInstanceCreateReply, SubagentInstanceForgetReply,
     SubagentInstanceModeReply, SubagentInstanceModelReply, SubagentInstanceTurnsReply,
     SubagentInstancesReply, SubagentList, Subscription, SystemUpgrade, SystemVersion, TaskBoards,
     TaskList, TrajectoryDetail, TrajectoryExportJob, TrajectoryExportStatus, TrajectoryList,
@@ -153,18 +154,24 @@ fn base64_decoded_len(value: &str) -> usize {
 
 fn decode_data_url_image(value: &str) -> Option<(u32, u32, Vec<u8>)> {
     let (_, encoded) = value.split_once(',')?;
-    decode_browser_jpeg(encoded)
+    decode_base64_image(encoded)
 }
 
 fn decode_browser_jpeg(data: &str) -> Option<(u32, u32, Vec<u8>)> {
+    decode_base64_image(data)
+}
+
+fn decode_base64_image(data: &str) -> Option<(u32, u32, Vec<u8>)> {
     use base64::Engine;
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(data)
         .ok()?;
-    decode_browser_jpeg_bytes(&bytes)
+    decode_image_bytes(&bytes)
 }
 
-fn decode_browser_jpeg_bytes(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+/// Draw whatever picture the bytes hold. The format is read off the bytes,
+/// so a sign-in code sent as a PNG is drawn like any other picture.
+fn decode_image_bytes(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     let decoded = image::load_from_memory(bytes).ok()?;
     let rgba = decoded.to_rgba8();
     let (width, height) = rgba.dimensions();
@@ -795,6 +802,38 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
         Ok(())
     }
 
+    /// The sign-in code for one channel, read off the live adapter. The code
+    /// is a picture, so it is drawn here and the panel only shows pixels.
+    async fn load_channel_qr(&mut self, name: String) -> Result<()> {
+        let reply: ChannelsQrReply = self
+            .rpc
+            .call("channels.qr", json!({ "name": name }))
+            .await?;
+        let image = reply
+            .qr
+            .as_deref()
+            .and_then(decode_data_url_image)
+            .map(|(width, height, rgba)| Pixels::from_rgba(width, height, rgba));
+        let phase = if reply.connected {
+            ChannelQrPhase::Done
+        } else if !reply.running {
+            ChannelQrPhase::Down
+        } else if image.is_some() {
+            ChannelQrPhase::Scan
+        } else if reply.qr_text.is_some() {
+            ChannelQrPhase::NoCode
+        } else {
+            ChannelQrPhase::Waiting
+        };
+        (self.notify)(Update::ChannelQr {
+            name,
+            phase,
+            image,
+            text: reply.qr_text,
+        });
+        Ok(())
+    }
+
     async fn load_import_status(&mut self) -> Result<()> {
         let status: ImportStatus = self.rpc.call("import.status", json!({})).await?;
         (self.notify)(Update::ImportStatus { status });
@@ -895,7 +934,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
     }
 
     fn push_binary_frame(&self, frame: BrowserFramePacket) {
-        let pixels = decode_browser_jpeg_bytes(&frame.jpeg);
+        let pixels = decode_image_bytes(&frame.jpeg);
         self.push_frame(frame.url, frame.title, frame.loading, pixels);
     }
 
@@ -1685,6 +1724,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 }
             }
             Action::LoadChannels => self.load_channels().await?,
+            Action::LoadChannelQr { name } => self.load_channel_qr(name).await?,
             Action::ToggleChannel { name, enabled } => {
                 let reply: ChannelsConfigure = self
                     .rpc
@@ -3798,6 +3838,15 @@ mod tests {
         let (width, height, rgba) = decode_data_url_image(&url).expect("data URL decodes");
         assert_eq!((width, height), (2, 1));
         assert_eq!(rgba.len(), 8);
+    }
+
+    #[test]
+    fn decodes_a_png_data_url() {
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR4nGMQEBD4/+HDh/8MMAYATHQJ/VjECjQAAAAASUVORK5CYII=";
+        let url = format!("data:image/png;base64,{png}");
+        let (width, height, rgba) = decode_data_url_image(&url).expect("the PNG decodes");
+        assert_eq!((width, height), (2, 2));
+        assert_eq!(rgba.len(), 16);
     }
 
     #[test]

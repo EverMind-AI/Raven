@@ -660,6 +660,19 @@ pub struct ChannelsStatus {
     pub gateway_running: bool,
 }
 
+/// The pending sign-in code for one channel, read off the live adapter.
+#[derive(Deserialize)]
+pub struct ChannelsQrReply {
+    #[serde(default)]
+    pub qr: Option<String>,
+    #[serde(default)]
+    pub qr_text: Option<String>,
+    #[serde(default)]
+    pub connected: bool,
+    #[serde(default)]
+    pub running: bool,
+}
+
 #[derive(Deserialize)]
 pub struct ChannelsConfigure {
     #[serde(default)]

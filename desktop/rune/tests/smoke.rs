@@ -116,7 +116,7 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 42] = [
             "channel-tab-off",
             "channels-list",
             "channel-toggle-slack",
-            "channel-toggle-weixin",
+            "channel-signin-weixin",
             "channel-toggle-qq",
             "channel-configure-telegram",
         ],
@@ -1185,7 +1185,7 @@ fn the_connections_page_filters_and_sorts_its_entrances() {
         "channel-tab-off",
         "channels-list",
         "channel-toggle-slack",
-        "channel-toggle-weixin",
+        "channel-signin-weixin",
         "channel-toggle-feishu",
         "channel-toggle-qq",
         "channel-configure-telegram",
@@ -1203,7 +1203,7 @@ fn the_connections_page_filters_and_sorts_its_entrances() {
     assert!(
         off_keys
             .iter()
-            .any(|found| found == "channel-toggle-weixin"),
+            .any(|found| found == "channel-signin-weixin"),
         "the entrances still to get in are listed: {off_keys:?}"
     );
     assert!(
@@ -1219,9 +1219,54 @@ fn the_connections_page_filters_and_sorts_its_entrances() {
         "the entrance that receives is listed: {on_keys:?}"
     );
     assert!(
-        !on_keys.iter().any(|found| found == "channel-toggle-weixin"),
+        !on_keys.iter().any(|found| found == "channel-signin-weixin"),
         "the entrances still to get in are left out: {on_keys:?}"
     );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_sign_in_panel_walks_through_the_three_steps() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-qr-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the sign-in directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("qr.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "settings"}, {"t": 0.45, "type": "tap", "key": "settings-nav-connections"}, {"t": 1.05, "type": "tap", "key": "channel-signin-weixin"}]}"#,
+    )
+    .expect("write the sign-in script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "1.60".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted sign-in run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the sign-in tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the sign-in tree is valid JSON");
+    let keys = tree_keys(&tree);
+    for key in [
+        "channel-qr-panel",
+        "channel-qr-code",
+        "channel-qr-close",
+        "channel-qr-step-1",
+        "channel-qr-step-2",
+        "channel-qr-step-3",
+        "channel-qr-disconnect-weixin",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the sign-in tree has no {key}: {keys:?}"
+        );
+    }
     std::fs::remove_dir_all(&dir).ok();
 }
 
