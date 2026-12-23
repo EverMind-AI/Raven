@@ -10,7 +10,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 base64 = "0.22"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
-image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 rune = { git = "https://github.com/anomalyco/rune", rev = "540093331ba330cd57fd031376f57a01512df418", default-features = false, features = ["accessibility", "embedded-fonts", "metal-backend", "png", "tooling", "wayland-csd-frame", "wayland-csd-title", "x11"] }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "540093331ba330cd57fd031376f57a01512df418", default-features = false, features = ["markdown"] }
 serde = { version = "1", features = ["derive"] }
@@ -23,7 +23,7 @@ tokio-tungstenite = "0.28"
 url = "2"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-gloo-net = { version = "0.6", default-features = false, features = ["websocket"] }
+gloo-net = { version = "0.6", default-features = false, features = ["http", "websocket"] }
 gloo-timers = { version = "0.3", features = ["futures"] }
 js-sys = "0.3"
 tokio = { version = "1", features = ["macros", "sync"] }

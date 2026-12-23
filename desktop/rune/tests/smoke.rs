@@ -1777,3 +1777,49 @@ fn a_task_group_can_be_opened_and_its_question_set_aside() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn the_pages_of_a_document_can_be_read() {
+    let dir =
+        std::env::temp_dir().join(format!("raven-rune-knowledge-pages-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the knowledge pages directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("knowledge-pages.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "knowledge"}, {"t": 0.70, "type": "tap", "key": "knowledge-doc-chunks-doc-1"}, {"t": 1.30, "type": "tap", "key": "knowledge-pages-toggle"}, {"t": 1.90, "type": "tap", "key": "knowledge-page-next"}]}"#,
+    )
+    .expect("write the knowledge pages script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "2.40".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted knowledge pages run must finish");
+    let raw =
+        std::fs::read_to_string(dir.join("tree.0.json")).expect("read the knowledge pages tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the knowledge pages tree is valid JSON");
+    let keys = tree_keys(&tree);
+    for key in [
+        "knowledge-chunks",
+        "knowledge-pages",
+        "knowledge-page-prev",
+        "knowledge-page-next",
+        "knowledge-chunk-page-0",
+        "knowledge-chunk-page-1",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the knowledge pages tree has no {key}: {keys:?}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

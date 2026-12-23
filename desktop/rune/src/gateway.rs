@@ -5,6 +5,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
+use rune::Pixels;
 use serde_json::json;
 use tokio::net::TcpStream;
 use tokio::process::Command;
@@ -92,6 +93,39 @@ impl Wire for NativeWire {
             .await
             .map_err(|_| Failure::Download("The download was interrupted.".into()))?;
         save_download(file_name, &bytes).map_err(Failure::Download)
+    }
+
+    /// One picture the gateway draws, read over the session the socket uses.
+    async fn fetch_image(&mut self, url: &str) -> Result<Option<Pixels>> {
+        if !same_gateway_url(&self.origin, url) {
+            return Err(Failure::Download(
+                "The picture does not belong to the local gateway.".into(),
+            ));
+        }
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(60))
+            .build()
+            .map_err(|_| Failure::Download("Could not start the request.".into()))?;
+        let reply = http
+            .get(url)
+            .header(COOKIE, &self.cookie)
+            .header(ORIGIN, &self.origin)
+            .send()
+            .await
+            .map_err(|_| {
+                Failure::Download("Could not reach the gateway for the picture.".into())
+            })?;
+        if !reply.status().is_success() {
+            return Ok(None);
+        }
+        let bytes = reply
+            .bytes()
+            .await
+            .map_err(|_| Failure::Download("The picture was cut short.".into()))?;
+        Ok(crate::rpc::decode_image_bytes(&bytes)
+            .map(|(width, height, rgba)| Pixels::from_rgba(width, height, rgba)))
     }
 }
 

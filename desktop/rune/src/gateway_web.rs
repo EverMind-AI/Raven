@@ -3,6 +3,7 @@
 use futures_util::{SinkExt, StreamExt};
 use gloo_net::websocket::Message;
 use gloo_net::websocket::futures::WebSocket;
+use rune::Pixels;
 use tokio::sync::mpsc;
 
 use crate::app::{Action, Update};
@@ -30,6 +31,26 @@ impl Wire for WebWire {
                 }
             }
         }
+    }
+
+    /// One picture the gateway draws, read from the page's own origin.
+    async fn fetch_image(&mut self, url: &str) -> Result<Option<Pixels>> {
+        let response = gloo_net::http::Request::get(url)
+            .credentials(web_sys::RequestCredentials::Include)
+            .send()
+            .await
+            .map_err(|_| {
+                Failure::Download("Could not reach the gateway for the picture.".into())
+            })?;
+        if !response.ok() {
+            return Ok(None);
+        }
+        let bytes = response
+            .binary()
+            .await
+            .map_err(|_| Failure::Download("The picture was cut short.".into()))?;
+        Ok(crate::rpc::decode_image_bytes(&bytes)
+            .map(|(width, height, rgba)| Pixels::from_rgba(width, height, rgba)))
     }
 }
 

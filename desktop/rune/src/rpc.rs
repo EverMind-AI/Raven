@@ -19,18 +19,19 @@ use crate::protocol::{
     EverosRoles, ExtAgentRows, ExtList, FsDirsReply, FsList, FsRead, FsUpload, ImportRun,
     ImportScan, ImportStatus, ImportStop, InputHistoryList, KnowledgeBaseReply, KnowledgeBases,
     KnowledgeChunksReply, KnowledgeDocuments, KnowledgeFolderReply, KnowledgeFolders,
-    KnowledgeSearch, KnowledgeStatus, MachineAdded, MachineInstallStarted, MachineProblems,
-    MachineRemoved, MachineRows, MemoryList, MemoryStats, ModelCheckKey, ModelDisconnect,
-    ModelOptions, ModelSaveKey, OauthLoginReply, PlugReply, PlughubDetailReply, ProjectSkillsReply,
-    ProviderKeyReply, Push, Sent, Session, SessionBranch, SessionCleared, SessionCompressed,
-    SessionDelete, SessionEffortReply, SessionExport, SessionKnowledge, SessionList,
-    SessionModeReply, SessionOpen, SessionPinned, SessionSearch, SessionTitle, SettingsGet,
-    SettingsSet, SettingsUsage, SetupStatus, SkillDetail, SkillhubRemoveReply, SubagentContext,
-    SubagentInstanceCreateReply, SubagentInstanceForgetReply, SubagentInstanceModeReply,
-    SubagentInstanceModelReply, SubagentInstanceTurnsReply, SubagentInstancesReply, SubagentList,
-    Subscription, SystemUpgrade, SystemVersion, TaskBoardReply, TaskBoards, TaskList,
-    TrajectoryBlockReply, TrajectoryDetail, TrajectoryExportJob, TrajectoryExportStatus,
-    TrajectoryList, TrajectoryState, TrajectoryTurns, parse_board_reply,
+    KnowledgePagesReply, KnowledgeSearch, KnowledgeStatus, MachineAdded, MachineInstallStarted,
+    MachineProblems, MachineRemoved, MachineRows, MemoryList, MemoryStats, ModelCheckKey,
+    ModelDisconnect, ModelOptions, ModelSaveKey, OauthLoginReply, PlugReply, PlughubDetailReply,
+    ProjectSkillsReply, ProviderKeyReply, Push, Sent, Session, SessionBranch, SessionCleared,
+    SessionCompressed, SessionDelete, SessionEffortReply, SessionExport, SessionKnowledge,
+    SessionList, SessionModeReply, SessionOpen, SessionPinned, SessionSearch, SessionTitle,
+    SettingsGet, SettingsSet, SettingsUsage, SetupStatus, SkillDetail, SkillhubRemoveReply,
+    SubagentContext, SubagentInstanceCreateReply, SubagentInstanceForgetReply,
+    SubagentInstanceModeReply, SubagentInstanceModelReply, SubagentInstanceTurnsReply,
+    SubagentInstancesReply, SubagentList, Subscription, SystemUpgrade, SystemVersion,
+    TaskBoardReply, TaskBoards, TaskList, TrajectoryBlockReply, TrajectoryDetail,
+    TrajectoryExportJob, TrajectoryExportStatus, TrajectoryList, TrajectoryState, TrajectoryTurns,
+    parse_board_reply,
 };
 
 /// The tools the reader switched off, as the config holds them.
@@ -172,7 +173,7 @@ fn decode_base64_image(data: &str) -> Option<(u32, u32, Vec<u8>)> {
 
 /// Draw whatever picture the bytes hold. The format is read off the bytes,
 /// so a sign-in code sent as a PNG is drawn like any other picture.
-fn decode_image_bytes(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+pub(crate) fn decode_image_bytes(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     let decoded = image::load_from_memory(bytes).ok()?;
     let rgba = decoded.to_rgba8();
     let (width, height) = rgba.dimensions();
@@ -279,6 +280,12 @@ pub trait Wire {
             "Downloads are not supported on this transport.".into(),
         ))
     }
+    /// Read one picture the gateway draws. A page of a document is one.
+    async fn fetch_image(&mut self, _url: &str) -> Result<Option<Pixels>> {
+        Err(Failure::Download(
+            "Pictures are not supported on this transport.".into(),
+        ))
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -322,6 +329,10 @@ impl<W: Wire> Rpc<W> {
 
     pub async fn download(&mut self, url: &str, file_name: &str) -> Result<String> {
         self.wire.download(url, file_name).await
+    }
+
+    pub async fn fetch_image(&mut self, url: &str) -> Result<Option<Pixels>> {
+        self.wire.fetch_image(url).await
     }
 
     pub async fn hello(&mut self, surface: &'static str) -> Result<()> {
@@ -2385,6 +2396,31 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             }
             Action::LoadKnowledgeChunks { document_id } => {
                 self.load_knowledge_chunks(document_id).await?;
+            }
+            Action::LoadKnowledgePages { document_id } => {
+                let reply: KnowledgePagesReply = self
+                    .rpc
+                    .call(
+                        "knowledge.documents.pages",
+                        json!({"document_id": document_id}),
+                    )
+                    .await?;
+                (self.notify)(Update::KnowledgePages {
+                    document_id,
+                    pages: reply.pages,
+                });
+            }
+            Action::LoadKnowledgePageImage {
+                document_id,
+                page,
+                url,
+            } => {
+                let image = self.rpc.fetch_image(&url).await?;
+                (self.notify)(Update::KnowledgePageImage {
+                    document_id,
+                    page,
+                    image,
+                });
             }
             Action::SetKnowledgeChunkEnabled {
                 document_id,
