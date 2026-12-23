@@ -2378,6 +2378,34 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     .await?;
                 self.load_knowledge_chunks(document_id).await?;
             }
+            Action::CreateKnowledgeChunk { document_id, text } => {
+                let _: serde_json::Value = self
+                    .rpc
+                    .call(
+                        "knowledge.chunks.create",
+                        json!({"document_id": document_id, "text": text}),
+                    )
+                    .await?;
+                self.load_knowledge_chunks(document_id).await?;
+            }
+            Action::UpdateKnowledgeChunk {
+                document_id,
+                chunk_id,
+                text,
+            } => {
+                let _: serde_json::Value = self
+                    .rpc
+                    .call(
+                        "knowledge.chunks.update",
+                        json!({
+                            "document_id": document_id,
+                            "chunk_id": chunk_id,
+                            "text": text,
+                        }),
+                    )
+                    .await?;
+                self.load_knowledge_chunks(document_id).await?;
+            }
             Action::DeleteKnowledgeDoc {
                 base_id,
                 document_id,

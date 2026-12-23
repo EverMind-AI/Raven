@@ -2065,6 +2065,17 @@ pub enum Action {
         document_id: String,
         chunk_id: String,
     },
+    /// Write one piece of a document by hand.
+    CreateKnowledgeChunk {
+        document_id: String,
+        text: String,
+    },
+    /// Rewrite one piece's text, which embeds it again.
+    UpdateKnowledgeChunk {
+        document_id: String,
+        chunk_id: String,
+        text: String,
+    },
     MoveKnowledgeDocument {
         base_id: String,
         document_id: String,
@@ -3933,6 +3944,11 @@ pub struct State {
     pub knowledge_chunks_busy: bool,
     /// The piece waiting for a second press before it is removed.
     pub knowledge_chunk_delete: Option<String>,
+    /// The piece being written by hand, and the piece being corrected.
+    pub knowledge_chunk_drafting: bool,
+    pub knowledge_chunk_editing: Option<String>,
+    /// What the reader is writing into the piece.
+    pub knowledge_chunk_input: TextEdit,
     pub knowledge_hits: Option<Vec<KnowledgeHit>>,
     pub knowledge_query: TextEdit,
     pub knowledge_busy: bool,
@@ -4430,6 +4446,9 @@ impl Default for State {
             knowledge_chunk_total: 0,
             knowledge_chunks_busy: false,
             knowledge_chunk_delete: None,
+            knowledge_chunk_drafting: false,
+            knowledge_chunk_editing: None,
+            knowledge_chunk_input: TextEdit::new(""),
             knowledge_hits: None,
             knowledge_query: TextEdit::new(""),
             knowledge_busy: false,
@@ -7938,6 +7957,9 @@ impl State {
         self.knowledge_chunk_total = 0;
         self.knowledge_chunks_busy = false;
         self.knowledge_chunk_delete = None;
+        self.knowledge_chunk_drafting = false;
+        self.knowledge_chunk_editing = None;
+        self.knowledge_chunk_input = TextEdit::new("");
     }
 
     /// Take one piece out of the search, or put it back. A piece that is
@@ -7978,6 +8000,68 @@ impl State {
         self.knowledge_chunks_busy = self.dispatch(Action::DeleteKnowledgeChunk {
             document_id,
             chunk_id,
+        });
+    }
+
+    /// Write a piece of the document by hand. It is embedded like every
+    /// other piece, so it answers a search the way the parsed ones do.
+    pub fn draft_knowledge_chunk(&mut self) {
+        self.knowledge_chunk_drafting = true;
+        self.knowledge_chunk_editing = None;
+        self.knowledge_chunk_input = TextEdit::new("");
+    }
+
+    pub fn cancel_knowledge_chunk_draft(&mut self) {
+        self.knowledge_chunk_drafting = false;
+        self.knowledge_chunk_input = TextEdit::new("");
+    }
+
+    /// Put the piece the reader wrote into the index.
+    pub fn save_knowledge_chunk_draft(&mut self) {
+        let Some(document_id) = self.knowledge_chunk_document.clone() else {
+            return;
+        };
+        let text = self.knowledge_chunk_input.text.trim().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        self.knowledge_chunk_drafting = false;
+        self.knowledge_chunk_input = TextEdit::new("");
+        self.knowledge_chunks_busy =
+            self.dispatch(Action::CreateKnowledgeChunk { document_id, text });
+    }
+
+    /// Correct one piece's text. The text is what the search matches
+    /// against, so a piece whose words changed and whose vector did not
+    /// would be found by the old wording and read as the new.
+    pub fn edit_knowledge_chunk(&mut self, chunk_id: &str, text: &str) {
+        self.knowledge_chunk_editing = Some(chunk_id.to_owned());
+        self.knowledge_chunk_drafting = false;
+        self.knowledge_chunk_input = TextEdit::new(text);
+    }
+
+    pub fn cancel_knowledge_chunk_edit(&mut self) {
+        self.knowledge_chunk_editing = None;
+        self.knowledge_chunk_input = TextEdit::new("");
+    }
+
+    pub fn save_knowledge_chunk_edit(&mut self) {
+        let Some(document_id) = self.knowledge_chunk_document.clone() else {
+            return;
+        };
+        let Some(chunk_id) = self.knowledge_chunk_editing.clone() else {
+            return;
+        };
+        let text = self.knowledge_chunk_input.text.trim().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        self.knowledge_chunk_editing = None;
+        self.knowledge_chunk_input = TextEdit::new("");
+        self.knowledge_chunks_busy = self.dispatch(Action::UpdateKnowledgeChunk {
+            document_id,
+            chunk_id,
+            text,
         });
     }
 
@@ -19073,6 +19157,13 @@ mod knowledge_manage_tests {
 mod knowledge_tests {
     use super::*;
 
+    fn wired() -> (State, tokio::sync::mpsc::UnboundedReceiver<Action>) {
+        let mut state = State::default();
+        let (sender, actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        (state, actions)
+    }
+
     #[test]
     fn ticking_a_base_points_the_conversation_at_it() {
         let mut state = State::default();
@@ -19207,6 +19298,87 @@ mod knowledge_tests {
         assert_eq!(chunks.len(), 2);
         assert_eq!(chunks[0].chunk_index, 0);
         assert!(!chunks[0].text.is_empty());
+    }
+
+    #[test]
+    fn a_piece_written_by_hand_goes_into_the_index() {
+        let (mut state, mut actions) = wired();
+        state.open_knowledge_chunks("doc-1");
+        let _ = actions.try_recv();
+        state.draft_knowledge_chunk();
+        assert!(state.knowledge_chunk_drafting);
+        state.knowledge_chunk_input.text = "  a paragraph nobody parsed  ".into();
+        state.save_knowledge_chunk_draft();
+        let Action::CreateKnowledgeChunk { document_id, text } =
+            actions.try_recv().expect("the written piece is saved")
+        else {
+            panic!("expected the piece to be written");
+        };
+        assert_eq!(document_id, "doc-1");
+        assert_eq!(text, "a paragraph nobody parsed");
+        assert!(!state.knowledge_chunk_drafting);
+        assert!(state.knowledge_chunk_input.text.is_empty());
+    }
+
+    #[test]
+    fn a_piece_with_no_words_is_not_written() {
+        let (mut state, mut actions) = wired();
+        state.open_knowledge_chunks("doc-1");
+        let _ = actions.try_recv();
+        state.draft_knowledge_chunk();
+        state.knowledge_chunk_input.text = "   ".into();
+        state.save_knowledge_chunk_draft();
+        assert!(actions.try_recv().is_err());
+        assert!(state.knowledge_chunk_drafting);
+    }
+
+    #[test]
+    fn a_corrected_piece_carries_its_new_words() {
+        let (mut state, mut actions) = wired();
+        state.open_knowledge_chunks("doc-1");
+        let _ = actions.try_recv();
+        state.edit_knowledge_chunk("chunk-1", "said one way");
+        assert_eq!(state.knowledge_chunk_editing.as_deref(), Some("chunk-1"));
+        assert_eq!(state.knowledge_chunk_input.text, "said one way");
+        state.knowledge_chunk_input.text = "said another way".into();
+        state.save_knowledge_chunk_edit();
+        let Action::UpdateKnowledgeChunk {
+            document_id,
+            chunk_id,
+            text,
+        } = actions.try_recv().expect("the correction is saved")
+        else {
+            panic!("expected the piece to be corrected");
+        };
+        assert_eq!(document_id, "doc-1");
+        assert_eq!(chunk_id, "chunk-1");
+        assert_eq!(text, "said another way");
+        assert!(state.knowledge_chunk_editing.is_none());
+    }
+
+    #[test]
+    fn a_dropped_correction_keeps_the_piece_as_it_was() {
+        let (mut state, mut actions) = wired();
+        state.open_knowledge_chunks("doc-1");
+        let _ = actions.try_recv();
+        state.edit_knowledge_chunk("chunk-1", "said one way");
+        state.cancel_knowledge_chunk_edit();
+        assert!(state.knowledge_chunk_editing.is_none());
+        assert!(state.knowledge_chunk_input.text.is_empty());
+        assert!(actions.try_recv().is_err());
+    }
+
+    #[test]
+    fn writing_and_correcting_are_one_box_at_a_time() {
+        let (mut state, _actions) = wired();
+        state.open_knowledge_chunks("doc-1");
+        state.edit_knowledge_chunk("chunk-1", "said one way");
+        state.draft_knowledge_chunk();
+        assert!(state.knowledge_chunk_drafting);
+        assert!(state.knowledge_chunk_editing.is_none());
+        state.edit_knowledge_chunk("chunk-2", "said another way");
+        assert!(!state.knowledge_chunk_drafting);
+        assert_eq!(state.knowledge_chunk_editing.as_deref(), Some("chunk-2"));
     }
 }
 #[cfg(test)]

@@ -16034,6 +16034,9 @@
     "Remove this piece from the index?": "把这一块从索引里移除？",
     "This instance has not said anything yet.": "这个实例还没有说过话。",
     "Open in desk": "在桌面打开",
-    "Instance": "实例"
+    "Instance": "实例",
+    "Write a piece": "手写一块",
+    "The text of this piece.": "这一块的内容。",
+    "Write the piece here.": "在这里写下这一块。"
   }
 }
