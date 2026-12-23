@@ -4,6 +4,7 @@
 
 pub mod app;
 pub mod clock;
+pub mod cron;
 pub mod download;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod gateway;

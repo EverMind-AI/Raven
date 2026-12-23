@@ -8,19 +8,20 @@ use serde_json::{Map, Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::clock::Moment;
+use crate::cron::{self, Freq};
 use crate::protocol::{
     AgentPluginMcp, AgentPluginPathProblem, AgentPluginRow, AgentPluginServer, Approval,
     BrowserConsoleLine, BrowserRef, BrowserState, BrowserTab, BugReportDecision,
     BugReportItemResult, BugReportProbe, BugReportProblem, BugReportStatus, ChannelRow,
-    ClarifyRequest, ConfirmRequest, CredentialRequest, CronJob, CtxParts, DagDoneFile, DagRunRow,
-    DagRunSnapshot, DagStartedNode, Decision, Deliverable, EverosRoles, ExtAgentRow, ExtSkill,
-    ExtTool, FsDirsReply, FsEntry, ImportCurrent, ImportPhase, ImportScan, ImportStatus,
-    KnowledgeBase, KnowledgeDocument, KnowledgeFolder, KnowledgeHit, KnowledgeStatus, McpServer,
-    MemoryItem, MemoryStats, ModelOptions, PictureSearch, PlughubDetailReply, ProjectSkillsReply,
-    ProviderModels, SearchHit, Session, SessionModeOption, SessionOrigin, SettingsUsage,
-    SkillDetail, StoredMessage, SubagentCall, SubagentContext, TaskBoards, TaskNode, TaskRow,
-    TrajectoryDetail, TrajectoryEntry, TrajectoryExportStatus, TrajectoryState, TrajectoryTurn,
-    TurnEvent, WireToolCall,
+    ClarifyRequest, ConfirmRequest, CredentialRequest, CronJob, CronRunEntry, CronSaved, CtxParts,
+    DagDoneFile, DagRunRow, DagRunSnapshot, DagStartedNode, Decision, Deliverable, EverosRoles,
+    ExtAgentRow, ExtSkill, ExtTool, FsDirsReply, FsEntry, ImportCurrent, ImportPhase, ImportScan,
+    ImportStatus, KnowledgeBase, KnowledgeDocument, KnowledgeFolder, KnowledgeHit, KnowledgeStatus,
+    McpServer, MemoryItem, MemoryStats, ModelOptions, PictureSearch, PlughubDetailReply,
+    ProjectSkillsReply, ProviderModels, SearchHit, Session, SessionModeOption, SessionOrigin,
+    SettingsUsage, SkillDetail, StoredMessage, SubagentCall, SubagentContext, TaskBoards, TaskNode,
+    TaskRow, TrajectoryDetail, TrajectoryEntry, TrajectoryExportStatus, TrajectoryState,
+    TrajectoryTurn, TurnEvent, WireToolCall,
 };
 
 #[derive(Clone, Copy)]
@@ -1609,6 +1610,18 @@ pub enum Action {
     DeleteCron {
         id: String,
     },
+    SaveCron {
+        id: Option<String>,
+        name: String,
+        message: String,
+        kind: String,
+        expr: Option<String>,
+        every_seconds: Option<u64>,
+        at_iso: Option<String>,
+    },
+    LoadCronRuns {
+        id: String,
+    },
     LoadArchive,
     SetAutoArchive {
         enabled: bool,
@@ -2110,6 +2123,11 @@ pub enum Update {
     Usage(SettingsUsage),
     Cron(Vec<CronJob>),
     CronStatus(Outcome),
+    CronSaved(CronSaved),
+    CronRuns {
+        id: String,
+        runs: Vec<CronRunEntry>,
+    },
     Archive(Vec<Session>),
     ArchiveStatus(String),
     Version {
@@ -2596,6 +2614,24 @@ pub enum SettingsTab {
     About,
 }
 
+/// What the editor holds while a schedule is being written.
+#[derive(Clone, Debug)]
+pub struct CronEdit {
+    pub id: Option<String>,
+    pub freq: Freq,
+    pub every_ms: u64,
+    pub wd: u32,
+    pub dom: u32,
+}
+
+/// The clock in milliseconds, for the fixtures that name an instant.
+fn epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|since| since.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 pub struct ChannelEdit {
     pub key: String,
     pub label: String,
@@ -3079,6 +3115,18 @@ pub struct State {
     pub cron_selected: Option<String>,
     pub cron_confirm: bool,
     pub cron_status: Option<String>,
+    pub cron_edit: Option<CronEdit>,
+    pub cron_name: TextEdit,
+    pub cron_message: TextEdit,
+    pub cron_at: TextEdit,
+    pub cron_at_local: TextEdit,
+    pub cron_expr: TextEdit,
+    pub cron_dom: TextEdit,
+    pub cron_error: Option<String>,
+    pub cron_runs: Vec<CronRunEntry>,
+    pub cron_runs_id: Option<String>,
+    pub cron_runs_busy: bool,
+    pub cron_search: TextEdit,
     pub archive: Option<Vec<Session>>,
     pub archive_busy: bool,
     pub archive_confirm: Option<String>,
@@ -3478,6 +3526,18 @@ impl Default for State {
             cron_selected: None,
             cron_confirm: false,
             cron_status: None,
+            cron_edit: None,
+            cron_name: TextEdit::new(""),
+            cron_message: TextEdit::new(""),
+            cron_at: TextEdit::new("09:00"),
+            cron_at_local: TextEdit::new(""),
+            cron_expr: TextEdit::new(""),
+            cron_dom: TextEdit::new("1"),
+            cron_error: None,
+            cron_runs: Vec::new(),
+            cron_runs_id: None,
+            cron_runs_busy: false,
+            cron_search: TextEdit::new(""),
             archive: None,
             archive_busy: false,
             archive_confirm: None,
@@ -5073,6 +5133,8 @@ impl State {
         self.cron_selected = Some(id.to_owned());
         self.cron_status = None;
         self.cron_confirm = false;
+        self.open_cron_edit(id);
+        self.load_cron_runs(id);
     }
 
     fn selected_cron(&self) -> Option<&CronJob> {
@@ -5139,6 +5201,191 @@ impl State {
                 self.cron_status = Some(message);
             }
         }
+    }
+
+    /// A schedule that does not exist yet: the editor opens empty, on the
+    /// page's own terms.
+    pub fn open_cron_new(&mut self) {
+        self.cron_edit = Some(CronEdit {
+            id: None,
+            freq: Freq::Day,
+            every_ms: 3_600_000,
+            wd: 1,
+            dom: 1,
+        });
+        self.cron_name = TextEdit::new("");
+        self.cron_message = TextEdit::new("");
+        self.cron_at = TextEdit::new("09:00");
+        self.cron_at_local = TextEdit::new("");
+        self.cron_expr = TextEdit::new("");
+        self.cron_dom = TextEdit::new("1");
+        self.cron_selected = None;
+        self.cron_error = None;
+    }
+
+    /// A schedule that exists: the editor opens on what the job says now.
+    pub fn open_cron_edit(&mut self, id: &str) {
+        let Some(job) = self
+            .cron
+            .as_ref()
+            .and_then(|jobs| jobs.iter().find(|job| job.id == id))
+            .cloned()
+        else {
+            return;
+        };
+        self.set_cron_edit(&job);
+    }
+
+    /// The editor shows what the job says now.
+    fn set_cron_edit(&mut self, job: &CronJob) {
+        let draft = cron::job_draft(job);
+        self.cron_edit = Some(CronEdit {
+            id: Some(job.id.clone()),
+            freq: draft.freq,
+            every_ms: draft.every_ms,
+            wd: draft.wd,
+            dom: draft.dom,
+        });
+        self.cron_name = TextEdit::new(job.name.clone());
+        self.cron_message = TextEdit::new(job.message.clone());
+        self.cron_at = TextEdit::new(draft.at);
+        self.cron_at_local = TextEdit::new(draft.at_local);
+        self.cron_expr = TextEdit::new(draft.expr);
+        self.cron_dom = TextEdit::new(draft.dom.to_string());
+        self.cron_error = None;
+    }
+
+    pub fn close_cron_edit(&mut self) {
+        self.cron_edit = None;
+        self.cron_selected = None;
+        self.cron_error = None;
+    }
+
+    pub fn set_cron_freq(&mut self, freq: Freq) {
+        if let Some(edit) = &mut self.cron_edit {
+            edit.freq = freq;
+        }
+        self.cron_error = None;
+    }
+
+    /// The hourly interval a chip carries.
+    pub fn set_cron_every(&mut self, every_ms: u64) {
+        if let Some(edit) = &mut self.cron_edit {
+            edit.freq = Freq::Hour;
+            edit.every_ms = every_ms;
+        }
+        self.cron_error = None;
+    }
+
+    pub fn set_cron_weekday(&mut self, wd: u32) {
+        if let Some(edit) = &mut self.cron_edit {
+            edit.wd = wd;
+        }
+        self.cron_error = None;
+    }
+
+    /// The schedule the editor holds, written back to the gateway.
+    pub fn save_cron(&mut self) {
+        if self.cron_busy {
+            return;
+        }
+        let Some(edit) = self.cron_edit.clone() else {
+            return;
+        };
+        let name = self.cron_name.text.trim().to_owned();
+        let message = self.cron_message.text.trim().to_owned();
+        if name.is_empty() {
+            self.cron_error = Some("Give it a name first".into());
+            return;
+        }
+        if name.chars().count() > 30 {
+            self.cron_error = Some("Names run to 30 characters".into());
+            return;
+        }
+        if message.is_empty() {
+            self.cron_error = Some("The instruction cannot be empty".into());
+            return;
+        }
+        let (kind, expr, every_seconds, at_iso) = match edit.freq {
+            Freq::Hour => {
+                let seconds = edit.every_ms / 1_000;
+                if seconds == 0 {
+                    self.cron_error = Some("Pick how often it runs".into());
+                    return;
+                }
+                ("every".to_owned(), None, Some(seconds), None)
+            }
+            Freq::Day | Freq::Week | Freq::Month => {
+                let Some((hour, minute)) = cron::parse_clock(&self.cron_at.text) else {
+                    self.cron_error = Some("Could not read that time format".into());
+                    return;
+                };
+                let expr = match edit.freq {
+                    Freq::Week => format!("{minute} {hour} * * {}", edit.wd),
+                    Freq::Month => format!("{minute} {hour} {} * *", edit.dom),
+                    _ => format!("{minute} {hour} * * *"),
+                };
+                ("cron".to_owned(), Some(expr), None, None)
+            }
+            Freq::Once => {
+                let Some((year, month, day, hour, minute)) =
+                    cron::parse_iso(&self.cron_at_local.text)
+                else {
+                    self.cron_error = Some("Could not read that time format".into());
+                    return;
+                };
+                let now = crate::clock::now();
+                if (year, month, day, hour, minute)
+                    <= (now.year, now.month, now.day, now.hour, now.minute)
+                {
+                    self.cron_error = Some("A one-off has to be set in the future".into());
+                    return;
+                }
+                (
+                    "at".to_owned(),
+                    None,
+                    None,
+                    Some(format!(
+                        "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}"
+                    )),
+                )
+            }
+            Freq::Cron => {
+                let expr = self.cron_expr.text.trim().to_owned();
+                if expr.is_empty() {
+                    self.cron_error = Some("Could not read that time format".into());
+                    return;
+                }
+                ("cron".to_owned(), Some(expr), None, None)
+            }
+        };
+        self.cron_error = None;
+        self.cron_busy = self.dispatch(Action::SaveCron {
+            id: edit.id.clone(),
+            name,
+            message,
+            kind,
+            expr,
+            every_seconds,
+            at_iso,
+        });
+    }
+
+    /// The conversation a job writes its runs into.
+    pub fn open_cron_session(&mut self) {
+        let Some(id) = self.cron_selected.clone() else {
+            return;
+        };
+        let title = self
+            .selected_cron()
+            .map(|job| job.name.clone())
+            .unwrap_or_default();
+        let session = Session::new(format!("cron:{id}"), &title);
+        self.dispatch(Action::Open(session));
+    }
+
+    fn load_cron_runs(&mut self, id: &str) {
+        self.cron_runs_busy = self.dispatch(Action::LoadCronRuns { id: id.to_owned() });
     }
 
     pub fn show_archive(&mut self) {
@@ -9346,6 +9593,22 @@ impl State {
                 self.cron_busy = false;
                 self.settle_cron(outcome);
             }
+            Update::CronSaved(saved) => {
+                self.cron_busy = false;
+                self.cron_error = None;
+                self.cron_selected = Some(saved.job.id.clone());
+                self.set_cron_edit(&saved.job);
+                self.settle_cron(Outcome::Done(match saved.outcome.as_str() {
+                    "created" => "Job created.".into(),
+                    "updated" => "Job updated.".into(),
+                    _ => "The job was already there.".into(),
+                }));
+            }
+            Update::CronRuns { id, runs } => {
+                self.cron_runs_id = Some(id);
+                self.cron_runs = runs;
+                self.cron_runs_busy = false;
+            }
             Update::Archive(sessions) => {
                 self.archive = Some(sessions);
                 self.archive_busy = false;
@@ -11284,6 +11547,50 @@ impl State {
                 problems: Vec::new(),
             },
         }];
+        let now_ms = epoch_ms();
+        self.cron = Some(vec![
+            CronJob {
+                id: "digest".into(),
+                name: "Nightly digest".into(),
+                enabled: true,
+                kind: "cron".into(),
+                expr: "30 9 * * *".into(),
+                every_ms: None,
+                at_ms: None,
+                tz: String::new(),
+                message: "Write the release digest.".into(),
+                next_run_at_ms: Some(now_ms + 3_600_000),
+                last_status: Some("ok".into()),
+                last_error: None,
+            },
+            CronJob {
+                id: "standup".into(),
+                name: "Standup notes".into(),
+                enabled: false,
+                kind: "every".into(),
+                expr: String::new(),
+                every_ms: Some(7_200_000),
+                at_ms: None,
+                tz: String::new(),
+                message: "Collect the standup notes.".into(),
+                next_run_at_ms: None,
+                last_status: Some("error".into()),
+                last_error: Some("The gateway refused the job.".into()),
+            },
+        ]);
+        self.cron_runs = vec![
+            CronRunEntry {
+                at_ms: Some(now_ms - 1_800_000),
+                ok: true,
+                preview: "The digest is ready.".into(),
+            },
+            CronRunEntry {
+                at_ms: Some(now_ms - 86_400_000),
+                ok: false,
+                preview: "The gateway refused the job.".into(),
+            },
+        ];
+        self.cron_runs_id = Some("digest".into());
         self.version = Some(("1.5.0".into(), "1.5.0".into(), "1.0".into()));
         self.about_config_path = Some("~/.raven/config.json".into());
         self.about_workspace = Some("~/.raven/workspace".into());
@@ -15175,5 +15482,118 @@ mod import_row_tests {
             "phases": {"status": "done", "errors": ["one"]}
         })));
         assert!(state.import_row().is_none());
+    }
+}
+
+#[cfg(test)]
+mod cron_tests {
+    use super::*;
+
+    fn job(id: &str, kind: &str, expr: &str) -> CronJob {
+        CronJob {
+            id: id.into(),
+            name: "Digest".into(),
+            enabled: true,
+            kind: kind.into(),
+            expr: expr.into(),
+            every_ms: None,
+            at_ms: None,
+            tz: String::new(),
+            message: "Write the digest.".into(),
+            next_run_at_ms: None,
+            last_status: None,
+            last_error: None,
+        }
+    }
+
+    #[test]
+    fn a_schedule_without_a_name_is_refused() {
+        let mut state = State::default();
+        state.open_cron_new();
+        state.cron_message = TextEdit::new("Write the digest.");
+        state.save_cron();
+        assert_eq!(state.cron_error.as_deref(), Some("Give it a name first"));
+    }
+
+    #[test]
+    fn a_schedule_without_an_instruction_is_refused() {
+        let mut state = State::default();
+        state.open_cron_new();
+        state.cron_name = TextEdit::new("Digest");
+        state.save_cron();
+        assert_eq!(
+            state.cron_error.as_deref(),
+            Some("The instruction cannot be empty")
+        );
+    }
+
+    #[test]
+    fn a_weekly_schedule_is_written_as_an_expression() {
+        let mut state = State::default();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.open_cron_new();
+        state.cron_name = TextEdit::new("Digest");
+        state.cron_message = TextEdit::new("Write the digest.");
+        state.set_cron_freq(Freq::Week);
+        state.set_cron_weekday(3);
+        state.cron_at = TextEdit::new("09:30");
+        state.save_cron();
+        let action = actions.try_recv().expect("the schedule is dispatched");
+        let Action::SaveCron { kind, expr, .. } = action else {
+            panic!("the action saves a schedule");
+        };
+        assert_eq!(kind, "cron");
+        assert_eq!(expr.as_deref(), Some("30 9 * * 3"));
+    }
+
+    #[test]
+    fn an_hourly_schedule_is_written_as_an_interval() {
+        let mut state = State::default();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.open_cron_new();
+        state.cron_name = TextEdit::new("Digest");
+        state.cron_message = TextEdit::new("Write the digest.");
+        state.set_cron_every(7_200_000);
+        state.save_cron();
+        let action = actions.try_recv().expect("the schedule is dispatched");
+        let Action::SaveCron {
+            kind,
+            every_seconds,
+            ..
+        } = action
+        else {
+            panic!("the action saves a schedule");
+        };
+        assert_eq!(kind, "every");
+        assert_eq!(every_seconds, Some(7_200));
+    }
+
+    #[test]
+    fn a_one_off_in_the_past_is_refused() {
+        let mut state = State::default();
+        state.open_cron_new();
+        state.cron_name = TextEdit::new("Digest");
+        state.cron_message = TextEdit::new("Write the digest.");
+        state.set_cron_freq(Freq::Once);
+        state.cron_at_local = TextEdit::new("2001-01-01T09:00");
+        state.save_cron();
+        assert_eq!(
+            state.cron_error.as_deref(),
+            Some("A one-off has to be set in the future")
+        );
+    }
+
+    #[test]
+    fn an_existing_schedule_reads_back_into_the_editor() {
+        let mut state = State::default();
+        state.cron = Some(vec![job("digest", "cron", "30 9 * * 3")]);
+        state.select_cron("digest");
+        let edit = state.cron_edit.as_ref().expect("the editor is open");
+        assert_eq!(edit.freq, Freq::Week);
+        assert_eq!(edit.wd, 3);
+        assert_eq!(state.cron_at.text, "09:30");
+        assert_eq!(state.cron_name.text, "Digest");
     }
 }

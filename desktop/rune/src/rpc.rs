@@ -12,14 +12,14 @@ use crate::protocol::{
     AgentPluginList, ApprovalList, ApprovalResult, AskResult, BrowserFrameReply, BrowserReadReply,
     BrowserState, BrowserTabsReply, BugReportItemResult, BugReportOk, BugReportProbe,
     BugReportStart, BugReportStatus, Cancelled, ChannelsConfigure, ChannelsStatus, ConfigGet,
-    ConfigSet, CronDeleted, CronEnabled, CronList, CronRun, DagGet, DagRunList,
-    DeckTemplatePagesReply, DeckTemplatePickReply, DeckTemplatesListReply, DeliverablesList,
-    EverosRoles, ExtAgentRows, ExtList, FsDirsReply, FsList, FsRead, FsUpload, ImportRun,
-    ImportScan, ImportStatus, ImportStop, InputHistoryList, KnowledgeBaseReply, KnowledgeBases,
-    KnowledgeDocuments, KnowledgeFolderReply, KnowledgeFolders, KnowledgeSearch, KnowledgeStatus,
-    MemoryList, MemoryStats, ModelCheckKey, ModelDisconnect, ModelOptions, ModelSaveKey,
-    OauthLoginReply, PlugReply, PlughubDetailReply, ProjectSkillsReply, Push, Sent, Session,
-    SessionBranch, SessionCleared, SessionCompressed, SessionDelete, SessionEffortReply,
+    ConfigSet, CronDeleted, CronEnabled, CronList, CronRun, CronRuns, CronSaved, DagGet,
+    DagRunList, DeckTemplatePagesReply, DeckTemplatePickReply, DeckTemplatesListReply,
+    DeliverablesList, EverosRoles, ExtAgentRows, ExtList, FsDirsReply, FsList, FsRead, FsUpload,
+    ImportRun, ImportScan, ImportStatus, ImportStop, InputHistoryList, KnowledgeBaseReply,
+    KnowledgeBases, KnowledgeDocuments, KnowledgeFolderReply, KnowledgeFolders, KnowledgeSearch,
+    KnowledgeStatus, MemoryList, MemoryStats, ModelCheckKey, ModelDisconnect, ModelOptions,
+    ModelSaveKey, OauthLoginReply, PlugReply, PlughubDetailReply, ProjectSkillsReply, Push, Sent,
+    Session, SessionBranch, SessionCleared, SessionCompressed, SessionDelete, SessionEffortReply,
     SessionExport, SessionKnowledge, SessionList, SessionModeReply, SessionOpen, SessionPinned,
     SessionSearch, SessionTitle, SettingsGet, SettingsSet, SettingsUsage, SetupStatus, SkillDetail,
     SkillhubRemoveReply, SubagentContext, SubagentList, Subscription, SystemUpgrade, SystemVersion,
@@ -1081,6 +1081,39 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     Outcome::Refused("The job was already gone.".into())
                 }));
                 self.load_cron().await?;
+            }
+            Action::SaveCron {
+                id,
+                name,
+                message,
+                kind,
+                expr,
+                every_seconds,
+                at_iso,
+            } => {
+                let mut params = json!({"name": name, "message": message, "kind": kind});
+                if let Some(id) = id {
+                    params["id"] = json!(id);
+                }
+                if let Some(expr) = expr {
+                    params["expr"] = json!(expr);
+                }
+                if let Some(seconds) = every_seconds {
+                    params["every_seconds"] = json!(seconds);
+                }
+                if let Some(at_iso) = at_iso {
+                    params["at_iso"] = json!(at_iso);
+                }
+                let reply: CronSaved = self.rpc.call("cron.save", params).await?;
+                (self.notify)(Update::CronSaved(reply));
+                self.load_cron().await?;
+            }
+            Action::LoadCronRuns { id } => {
+                let reply: CronRuns = self.rpc.call("cron.runs", json!({"id": id})).await?;
+                (self.notify)(Update::CronRuns {
+                    id,
+                    runs: reply.runs,
+                });
             }
             Action::ExportSession => {
                 let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {
