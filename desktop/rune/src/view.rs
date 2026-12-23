@@ -13,7 +13,7 @@ use crate::app::{
     ASK_CLIP_LINES, Action, AgentFilter, ChannelEdit, ChannelQrPhase, ChannelShown, ChannelTab,
     Connection, CronEdit, DATE_GAP_MINUTES, DeskChange, DeskPane, DeskPaneKind, Entry,
     ExtAgentsTab, ImportRowKind, KnowledgeAddKind, PERMISSION_TIERS, Role, RoleValue, SettingsTab,
-    SkillFilter, SkillsTab, State, SubagentOrb, SubagentsTab, Theme, ask_is_clipped,
+    SkillFilter, SkillsTab, State, SubagentOrb, SubagentsTab, TasksView, Theme, ask_is_clipped,
     channel_console_url, channel_edit_groups, channel_foot, channel_line, channel_scan_login,
     channel_shown, chat_context_pin, chat_effort, chat_iter_cap, role_clearable,
     role_everos_missing, role_everos_section, role_follows_chat, role_kind, role_locked,
@@ -22,7 +22,7 @@ use crate::app::{
     tool_role_of, web_borrowed_key, web_key_on_file, web_vendor, web_vendor_choices,
     web_vendor_label, web_vendor_serves_pictures, web_vendor_url,
 };
-use crate::clock::Moment;
+use crate::clock::{self, Moment};
 use crate::cron::Freq;
 use crate::icons;
 use crate::protocol::{
@@ -31,8 +31,8 @@ use crate::protocol::{
     DagSnapshotNode, Decision, Deliverable, DirectTurn, ExtAgentRow, ExtSkill, ExtTool,
     InstanceRow, KnowledgeBase, KnowledgeChunk, KnowledgeDocument, KnowledgeHit, MachineRow,
     McpServer, MemoryItem, ProviderModels, SearchHit, Session, SessionOrigin, SubagentCall,
-    SubagentMessage, TaskBoardCard, TrajectoryBlockDescriptor, TrajectoryEntry, TrajectoryTurn,
-    UsageModel, UsageTotals,
+    SubagentMessage, TaskBoardCard, TaskRow, TrajectoryBlockDescriptor, TrajectoryEntry,
+    TrajectoryTurn, UsageModel, UsageTotals,
 };
 
 const BASE: &str = "#1a1713";
@@ -15159,6 +15159,88 @@ fn task_card_thread(state: &State, card: &TaskBoardCard) -> El {
     thread
 }
 
+/// How long a task ran, or has been running so far.
+fn task_duration(row: &TaskRow) -> String {
+    let Some(started) = row.started_at else {
+        return String::new();
+    };
+    let ended = match row.ended_at {
+        Some(ended) => ended,
+        None if row.status == "running" => clock::now_ms() as i64,
+        None => return String::new(),
+    };
+    clock::duration_text(ended.saturating_sub(started).max(0) as u64)
+}
+
+/// One delegated task of the conversation: what it is, where it stands, and
+/// the button that stops it while it still runs.
+fn task_row_card(row: &TaskRow) -> El {
+    let ink = match row.status.as_str() {
+        "running" => GREEN,
+        "failed" | "error" => ERROR,
+        "completed" => MUTED,
+        _ => GOLD,
+    };
+    let title = row
+        .task_summary
+        .clone()
+        .filter(|summary| !summary.is_empty())
+        .unwrap_or_else(|| row.id.clone());
+    let mut meta = row.kind.clone();
+    if let Some(agent) = row.agent.as_ref().filter(|agent| !agent.is_empty()) {
+        meta.push_str(&format!(" · {agent}"));
+    }
+    meta.push_str(&format!(" · {}", row.status));
+    let duration = task_duration(row);
+    if !duration.is_empty() {
+        meta.push_str(&format!(" · {duration}"));
+    }
+    let mut panel = col()
+        .key(format!("task-row-{}", row.id))
+        .w_full()
+        .gap(4.0)
+        .padding(10.0)
+        .radius(7.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .child(label(title.as_str(), 13.0, 600.0, TEXT).wrap_anywhere())
+        .child(label(meta.as_str(), 11.5, 450.0, ink).wrap_anywhere());
+    if row.status == "running" {
+        let held = row.clone();
+        panel = panel.child(caption_button(
+            &format!("task-stop-{}", row.id),
+            "Stop",
+            true,
+            move |s: &mut State| s.stop_task(&held),
+        ));
+    }
+    panel
+}
+
+/// The work of the open conversation: every task it delegated, and the
+/// button that stops the ones still running.
+fn task_rows_list(state: &State) -> El {
+    let mut list = col()
+        .key("task-rows")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .gap(6.0);
+    if state.task_rows.is_empty() {
+        return list.child(label(
+            "This conversation has delegated no work.",
+            13.0,
+            500.0,
+            MUTED,
+        ));
+    }
+    for row in &state.task_rows {
+        list = list.child(task_row_card(row));
+    }
+    list
+}
+
 fn tasks_page(state: &State) -> El {
     let mut panel = col()
         .key("tasks-page")
@@ -15173,17 +15255,42 @@ fn tasks_page(state: &State) -> El {
             .center_y()
             .justify_between()
             .child(label("Tasks", 24.0, 650.0, TEXT))
-            .child(icon_button(
-                "tasks-close",
-                &icons::CLOSE,
-                "Close",
-                false,
-                true,
-                State::close_tasks,
-            )),
+            .child(
+                row()
+                    .gap(8.0)
+                    .child(button(
+                        "tasks-view-groups",
+                        "Groups",
+                        state.tasks_view == TasksView::Groups,
+                        true,
+                        |s| s.set_tasks_view(TasksView::Groups),
+                    ))
+                    .child(button(
+                        "tasks-view-tasks",
+                        "Tasks",
+                        state.tasks_view == TasksView::Tasks,
+                        true,
+                        |s| s.set_tasks_view(TasksView::Tasks),
+                    ))
+                    .child(icon_button(
+                        "tasks-close",
+                        &icons::CLOSE,
+                        "Close",
+                        false,
+                        true,
+                        State::close_tasks,
+                    )),
+            ),
     );
     if let Some(error) = &state.error {
         panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
+    }
+    if state.tasks_view == TasksView::Tasks {
+        panel = panel.child(task_rows_list(state));
+        if let Some(status) = &state.boards_status {
+            panel = panel.child(label(status.as_str(), 12.5, 500.0, MUTED));
+        }
+        return panel;
     }
     let filters = row()
         .w_full()

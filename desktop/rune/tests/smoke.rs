@@ -1824,3 +1824,46 @@ fn the_pages_of_a_document_can_be_read() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn the_work_of_a_conversation_can_be_seen_and_stopped() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-task-rows-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the task rows directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("task-rows.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "tasks"}, {"t": 0.70, "type": "tap", "key": "tasks-view-tasks"}]}"#,
+    )
+    .expect("write the task rows script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "1.40".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted task rows run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the task rows tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the task rows tree is valid JSON");
+    let keys = tree_keys(&tree);
+    for key in [
+        "tasks-view-groups",
+        "tasks-view-tasks",
+        "task-rows",
+        "task-row-call-1",
+        "task-stop-call-1",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the task rows tree has no {key}: {keys:?}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

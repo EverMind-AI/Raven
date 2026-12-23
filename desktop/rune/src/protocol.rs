@@ -1963,6 +1963,13 @@ pub struct KnowledgePagesReply {
     pub pages: Vec<KnowledgePageRow>,
 }
 
+/// What a stop of one instance answered.
+#[derive(Clone, Default, Deserialize)]
+pub struct SubagentCancelInstanceReply {
+    #[serde(default)]
+    pub found: bool,
+}
+
 #[derive(Clone, Default, Deserialize)]
 pub struct TaskNode {
     #[serde(default)]
@@ -1985,6 +1992,11 @@ pub struct TaskRow {
     pub kind: String,
     #[serde(default)]
     pub agent: Option<String>,
+    /// The handle the work committed under. A spawn is stopped by it.
+    #[serde(default)]
+    pub handle: Option<String>,
+    #[serde(default)]
+    pub task_summary: Option<String>,
     #[serde(default)]
     pub status: String,
     #[serde(default)]
