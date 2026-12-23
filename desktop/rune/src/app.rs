@@ -22,8 +22,9 @@ use crate::protocol::{
     MachineRow, McpServer, MemoryItem, MemoryStats, ModelChoice, ModelOptions, PictureSearch,
     PlughubDetailReply, ProjectSkillsReply, ProviderModels, SearchHit, Session, SessionModeOption,
     SessionOrigin, SettingsUsage, SkillDetail, StoredMessage, SubagentCall, SubagentContext,
-    SubagentInstanceModeReply, SubagentInstanceModelReply, SubagentModeOption, TaskBoards,
-    TaskNode, TaskRow, TrajectoryBlockDescriptor, TrajectoryDetail, TrajectoryEntry,
+    SubagentInstanceModeReply, SubagentInstanceModelReply, SubagentModeOption, TaskBoardCard,
+    TaskBoardData, TaskBoardDelta, TaskBoardReply, TaskBoards, TaskGroupRow, TaskNode, TaskRow,
+    TaskStepRow, TrajectoryBlockDescriptor, TrajectoryDetail, TrajectoryEntry,
     TrajectoryExportStatus, TrajectoryState, TrajectoryTurn, TurnEvent, WireToolCall,
 };
 
@@ -2006,6 +2007,17 @@ pub enum Action {
         group: String,
         completed: bool,
     },
+    /// Read one session's task board, with the questions its groups wait on.
+    LoadTaskBoard {
+        session_key: String,
+    },
+    /// Set one of a step's questions aside.
+    IgnoreTaskQuestion {
+        session_key: String,
+        group_id: String,
+        step_id: String,
+        question: String,
+    },
     LoadDagRuns,
     LoadDag {
         run_id: String,
@@ -2641,6 +2653,13 @@ pub enum Update {
     },
     Boards(TaskBoards),
     BoardsStatus(String),
+    /// One session's task board, read in full.
+    TaskBoard {
+        session_key: String,
+        board: TaskBoardReply,
+    },
+    /// The groups one board write changed.
+    TaskBoardDelta(TaskBoardDelta),
     Tasks {
         rows: Vec<TaskRow>,
         epoch: u64,
@@ -3945,6 +3964,11 @@ pub struct State {
     pub boards: Option<TaskBoards>,
     pub boards_busy: bool,
     pub boards_status: Option<String>,
+    /// The boards of the sessions whose cards are open, by session.
+    pub task_boards: BTreeMap<String, TaskBoardReply>,
+    /// The cards the reader has unfolded, by the card's key.
+    pub board_cards_open: BTreeSet<String>,
+    pub task_board_busy: bool,
     pub tasks_filter: String,
     pub dag_open: bool,
     pub dag_runs: Option<Vec<DagRunRow>>,
@@ -4459,6 +4483,9 @@ impl Default for State {
             boards: None,
             boards_busy: false,
             boards_status: None,
+            task_boards: BTreeMap::new(),
+            board_cards_open: BTreeSet::new(),
+            task_board_busy: false,
             tasks_filter: "all".into(),
             dag_open: false,
             dag_runs: None,
@@ -7614,6 +7641,58 @@ impl State {
             group: group.to_owned(),
             completed,
         });
+    }
+
+    /// The key one card of the board is known by.
+    pub fn board_card_key(session: &str, group: &str) -> String {
+        format!("{session}/{group}")
+    }
+
+    /// Fold or unfold one card. Unfolding reads the board the card's
+    /// conversation keeps, which is where the questions it waits on are.
+    pub fn toggle_board_card(&mut self, session: &str, group: &str) {
+        let key = Self::board_card_key(session, group);
+        if self.board_cards_open.contains(&key) {
+            self.board_cards_open.remove(&key);
+            return;
+        }
+        self.board_cards_open.insert(key);
+        if !self.task_boards.contains_key(session) && self.commands.is_some() {
+            self.task_board_busy = true;
+            if !self.dispatch(Action::LoadTaskBoard {
+                session_key: session.to_owned(),
+            }) {
+                self.task_board_busy = false;
+            }
+        }
+    }
+
+    /// The group of one card, as the board of its conversation holds it.
+    pub fn board_group(&self, session: &str, group: &str) -> Option<&TaskGroupRow> {
+        self.task_boards
+            .get(session)?
+            .board
+            .groups
+            .iter()
+            .find(|row| row.id == group)
+    }
+
+    /// Set one of a step's questions aside. A group that asks nothing more
+    /// goes idle by itself.
+    pub fn ignore_task_question(&mut self, session: &str, group: &str, step: &str, question: &str) {
+        if self.task_board_busy || self.commands.is_none() {
+            return;
+        }
+        self.task_board_busy = true;
+        self.boards_status = Some("Setting the question aside...".into());
+        if !self.dispatch(Action::IgnoreTaskQuestion {
+            session_key: session.to_owned(),
+            group_id: group.to_owned(),
+            step_id: step.to_owned(),
+            question: question.to_owned(),
+        }) {
+            self.task_board_busy = false;
+        }
     }
 
     pub fn open_dag(&mut self) {
@@ -12227,6 +12306,25 @@ impl State {
                 self.boards_status = Some(message);
                 self.boards_busy = false;
             }
+            Update::TaskBoard { session_key, board } => {
+                self.task_board_busy = false;
+                self.task_boards.insert(session_key, board);
+            }
+            Update::TaskBoardDelta(delta) => {
+                self.task_board_busy = false;
+                if let Some(board) = self.task_boards.get_mut(&delta.session_key) {
+                    for group in &delta.upserted_groups {
+                        match board.board.groups.iter_mut().find(|row| row.id == group.id) {
+                            Some(row) => *row = group.clone(),
+                            None => board.board.groups.push(group.clone()),
+                        }
+                    }
+                    board
+                        .board
+                        .groups
+                        .retain(|row| !delta.removed_groups.contains(&row.id));
+                }
+            }
             Update::Tasks { rows, epoch } => {
                 if epoch == self.task_epoch {
                     self.task_rows = rows;
@@ -14413,6 +14511,51 @@ impl State {
         self.trajectory_blocks.insert(
             "block-1".into(),
             "{\n  \"model\": \"raven-chat\",\n  \"tokens\": 812\n}".into(),
+        );
+        // A task group waiting on the reader, so the board has a card with a
+        // question of its own.
+        self.boards = Some(TaskBoards {
+            cards: vec![TaskBoardCard {
+                session_key: "demo:checks".into(),
+                session_title: "Review the release checks".into(),
+                group_id: "g1".into(),
+                title: "Cut the release".into(),
+                summary: "The bundle needs a version bump before it ships.".into(),
+                status: "needs_you".into(),
+                category: "needs_you".into(),
+                events: 2,
+                sub_agents: 1,
+            }],
+            completed_count: 0,
+            needs_you_count: 1,
+        });
+        self.task_boards.insert(
+            "demo:checks".into(),
+            TaskBoardReply {
+                board: TaskBoardData {
+                    version: 1,
+                    groups: vec![TaskGroupRow {
+                        id: "g1".into(),
+                        title: "Cut the release".into(),
+                        summary: "The bundle needs a version bump before it ships.".into(),
+                        status: "needs_you".into(),
+                        created_at: 0,
+                        updated_at: 0,
+                        steps: vec![TaskStepRow {
+                            id: "s1".into(),
+                            turn_at: "2026-12-17T06:00:00Z".into(),
+                            turn_id: None,
+                            title: "Checked the release notes".into(),
+                            summary: "Which fix should I apply?".into(),
+                            questions: vec![
+                                "Which fix should I apply?".into(),
+                                "Which day should it go out?".into(),
+                            ],
+                        }],
+                    }],
+                },
+                updating: false,
+            },
         );
         self.channels_gateway = true;
         self.channel_qr = Some(ChannelQr {
@@ -20467,5 +20610,125 @@ mod trajectory_block_tests {
             .insert("block-1".into(), "{}".into());
         state.select_trajectory("entry-2", 1);
         assert!(state.trajectory_blocks.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod task_board_tests {
+    use super::*;
+
+    fn board_with_question() -> TaskBoardReply {
+        TaskBoardReply {
+            board: TaskBoardData {
+                version: 1,
+                groups: vec![TaskGroupRow {
+                    id: "g1".into(),
+                    title: "Cut the release".into(),
+                    summary: String::new(),
+                    status: "needs_you".into(),
+                    created_at: 0,
+                    updated_at: 0,
+                    steps: vec![TaskStepRow {
+                        id: "s1".into(),
+                        turn_at: String::new(),
+                        turn_id: None,
+                        title: "Checked the release notes".into(),
+                        summary: String::new(),
+                        questions: vec!["Which fix should I apply?".into()],
+                    }],
+                }],
+            },
+            updating: false,
+        }
+    }
+
+    #[test]
+    fn opening_a_card_reads_the_board_its_conversation_keeps() {
+        let mut state = State::default();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.toggle_board_card("s1", "g1");
+        assert!(state.board_cards_open.contains("s1/g1"));
+        assert!(state.task_board_busy);
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::LoadTaskBoard { session_key }) if session_key == "s1"
+        ));
+    }
+
+    #[test]
+    fn a_card_whose_board_is_already_here_reads_nothing() {
+        let mut state = State::default();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.task_boards.insert("s1".into(), board_with_question());
+        state.toggle_board_card("s1", "g1");
+        assert!(actions.try_recv().is_err());
+        assert!(!state.task_board_busy);
+    }
+
+    #[test]
+    fn a_card_folds_again_when_it_is_pressed_twice() {
+        let mut state = State::default();
+        state.toggle_board_card("s1", "g1");
+        state.toggle_board_card("s1", "g1");
+        assert!(state.board_cards_open.is_empty());
+    }
+
+    #[test]
+    fn a_question_set_aside_takes_itself_off_the_board() {
+        let mut state = State::default();
+        state.task_boards.insert("s1".into(), board_with_question());
+        state.apply(
+            Update::TaskBoardDelta(TaskBoardDelta {
+                session_key: "s1".into(),
+                change_seq: 2,
+                upserted_groups: vec![TaskGroupRow {
+                    id: "g1".into(),
+                    title: "Cut the release".into(),
+                    summary: String::new(),
+                    status: "idle".into(),
+                    created_at: 0,
+                    updated_at: 0,
+                    steps: vec![TaskStepRow {
+                        id: "s1".into(),
+                        turn_at: String::new(),
+                        turn_id: None,
+                        title: "Checked the release notes".into(),
+                        summary: String::new(),
+                        questions: Vec::new(),
+                    }],
+                }],
+                removed_groups: Vec::new(),
+            }),
+            &mut Tx::default(),
+        );
+        let group = state
+            .board_group("s1", "g1")
+            .expect("the group is still on the board");
+        assert!(group.steps[0].questions.is_empty());
+    }
+
+    #[test]
+    fn a_question_is_set_aside_with_the_step_it_belongs_to() {
+        let mut state = State::default();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.ignore_task_question("s1", "g1", "s1", "Which fix should I apply?");
+        assert!(state.task_board_busy);
+        match actions.try_recv() {
+            Ok(Action::IgnoreTaskQuestion {
+                session_key,
+                group_id,
+                step_id,
+                question,
+            }) => {
+                assert_eq!(session_key, "s1");
+                assert_eq!(group_id, "g1");
+                assert_eq!(step_id, "s1");
+                assert_eq!(question, "Which fix should I apply?");
+            }
+            _ => panic!("the question must be set aside with the step it belongs to"),
+        }
     }
 }

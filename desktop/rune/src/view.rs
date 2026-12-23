@@ -15019,10 +15019,15 @@ fn task_card(state: &State, card: &TaskBoardCard) -> El {
         "completed" => ("completed", MUTED),
         _ => ("idle", MUTED),
     };
-    let session = card.session_key.clone();
-    let group = card.group_id.clone();
     let completed = card.category == "completed";
-    col()
+    let open = state
+        .board_cards_open
+        .contains(&State::board_card_key(&card.session_key, &card.group_id));
+    let fold_session = card.session_key.clone();
+    let fold_group = card.group_id.clone();
+    let status_session = card.session_key.clone();
+    let status_group = card.group_id.clone();
+    let mut panel = col()
         .w_full()
         .padding(14.0)
         .gap(6.0)
@@ -15060,14 +15065,98 @@ fn task_card(state: &State, card: &TaskBoardCard) -> El {
                     450.0,
                     MUTED,
                 ))
-                .child(button(
-                    &format!("task-toggle-{}-{}", card.session_key, card.group_id),
-                    if completed { "Reopen" } else { "Complete" },
-                    false,
-                    !state.boards_busy,
-                    move |s: &mut State| s.set_group_status(&session, &group, !completed),
-                )),
-        )
+                .child(
+                    row()
+                        .gap(6.0)
+                        .child(button(
+                            &format!("task-open-{}-{}", card.session_key, card.group_id),
+                            if open { "Fold" } else { "Open" },
+                            open,
+                            !state.task_board_busy,
+                            move |s: &mut State| s.toggle_board_card(&fold_session, &fold_group),
+                        ))
+                        .child(button(
+                            &format!("task-toggle-{}-{}", card.session_key, card.group_id),
+                            if completed { "Reopen" } else { "Complete" },
+                            false,
+                            !state.boards_busy,
+                            move |s: &mut State| {
+                                s.set_group_status(&status_session, &status_group, !completed)
+                            },
+                        )),
+                ),
+        );
+    if open {
+        panel = panel.child(task_card_thread(state, card));
+    }
+    panel
+}
+
+/// The card unfolded: the events of its group in time order, and the
+/// questions the last of them waits on, each with the button that sets that
+/// one aside.
+fn task_card_thread(state: &State, card: &TaskBoardCard) -> El {
+    let mut thread = col()
+        .key(format!(
+            "task-thread-{}-{}",
+            card.session_key, card.group_id
+        ))
+        .w_full()
+        .gap(4.0)
+        .padding(8.0)
+        .radius(6.0)
+        .fill(color(BASE));
+    let Some(group) = state.board_group(&card.session_key, &card.group_id) else {
+        return thread.child(label(
+            "This card's board has not come yet.",
+            11.5,
+            450.0,
+            MUTED,
+        ));
+    };
+    if group.steps.is_empty() {
+        thread = thread.child(label("This group has no events yet.", 11.5, 450.0, MUTED));
+    }
+    for (index, step) in group.steps.iter().enumerate() {
+        let asking = index + 1 == group.steps.len();
+        thread = thread.child(
+            col()
+                .key(format!("task-step-{}-{}", card.group_id, step.id))
+                .w_full()
+                .gap(2.0)
+                .child(label(step.title.as_str(), 12.0, 600.0, TEXT).wrap_anywhere())
+                .child(label(step.summary.as_str(), 11.0, 450.0, MUTED).wrap_anywhere()),
+        );
+        if !asking {
+            continue;
+        }
+        for (number, question) in step.questions.iter().enumerate() {
+            let session = card.session_key.clone();
+            let group_id = card.group_id.clone();
+            let step_id = step.id.clone();
+            let question = question.clone();
+            thread = thread.child(
+                row()
+                    .key(format!("task-question-{}-{}", card.group_id, number))
+                    .w_full()
+                    .gap(8.0)
+                    .child(
+                        label(question.as_str(), 11.5, 450.0, TEXT)
+                            .grow(1.0)
+                            .wrap_anywhere(),
+                    )
+                    .child(caption_button(
+                        &format!("task-question-ignore-{}-{}", card.group_id, number),
+                        "Ignore",
+                        !state.task_board_busy,
+                        move |s: &mut State| {
+                            s.ignore_task_question(&session, &group_id, &step_id, &question)
+                        },
+                    )),
+            );
+        }
+    }
+    thread
 }
 
 fn tasks_page(state: &State) -> El {

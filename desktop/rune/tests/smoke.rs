@@ -213,7 +213,19 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 43] = [
             "skill-section-project",
         ],
     ),
-    ("6.42", &["tasks-page", "tasks-close"], &[]),
+    (
+        "6.55",
+        &[
+            "tasks-page",
+            "tasks-close",
+            "task-cards",
+            "task-open-demo:checks-g1",
+            "task-thread-demo:checks-g1",
+            "task-question-g1-0",
+            "task-question-ignore-g1-0",
+        ],
+        &[],
+    ),
     (
         "7.50",
         &[
@@ -1718,6 +1730,49 @@ fn a_trajectory_block_can_be_read_in_full() {
         assert!(
             keys.iter().any(|found| found == key),
             "the trajectory block tree has no {key}: {keys:?}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_task_group_can_be_opened_and_its_question_set_aside() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-task-board-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the task board directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("task-board.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "tasks"}, {"t": 0.70, "type": "tap", "key": "task-open-demo:checks-g1"}, {"t": 1.30, "type": "tap", "key": "task-question-ignore-g1-0"}]}"#,
+    )
+    .expect("write the task board script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "1.90".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted task board run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the task board tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the task board tree is valid JSON");
+    let keys = tree_keys(&tree);
+    for key in [
+        "task-cards",
+        "task-thread-demo:checks-g1",
+        "task-question-g1-0",
+        "task-question-g1-1",
+        "task-question-ignore-g1-0",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the task board tree has no {key}: {keys:?}"
         );
     }
     std::fs::remove_dir_all(&dir).ok();

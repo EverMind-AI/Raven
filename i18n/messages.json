@@ -16044,6 +16044,12 @@
     "Reading the saved key...": "正在读取已保存的密钥...",
     "This provider keeps no key of its own.": "这个供应商自己没有保存密钥。",
     "This block has nothing to show.": "这个块没有可以展示的内容。",
-    "This gateway does not say which version of the entry this is.": "这个网关没有说明这条记录是哪个版本。"
+    "This gateway does not say which version of the entry this is.": "这个网关没有说明这条记录是哪个版本。",
+    "Fold": "收起",
+    "Ignore": "忽略",
+    "This card's board has not come yet.": "这张卡片所属的看板还没有到。",
+    "This group has no events yet.": "这个任务组还没有事件。",
+    "Setting the question aside...": "正在搁置这个问题...",
+    "Task question set aside.": "这个问题已搁置。"
   }
 }
