@@ -484,7 +484,7 @@ def split_frontmatter(text: str) -> tuple[str, str, str] | None:
     between the two splits escapes the rewrite.
     """
     lines = text.splitlines(keepends=True)
-    if not lines or lines[0].strip() != "---":
+    if not lines or lines[0].removeprefix("\ufeff").strip() != "---":
         return None
     for index in range(1, len(lines)):
         if lines[index].strip() == "---":
