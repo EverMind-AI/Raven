@@ -16042,6 +16042,8 @@
     "Hide key": "隐藏密钥",
     "The key this provider saved.": "这个供应商保存的密钥。",
     "Reading the saved key...": "正在读取已保存的密钥...",
-    "This provider keeps no key of its own.": "这个供应商自己没有保存密钥。"
+    "This provider keeps no key of its own.": "这个供应商自己没有保存密钥。",
+    "This block has nothing to show.": "这个块没有可以展示的内容。",
+    "This gateway does not say which version of the entry this is.": "这个网关没有说明这条记录是哪个版本。"
   }
 }

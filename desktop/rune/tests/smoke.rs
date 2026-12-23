@@ -13,7 +13,7 @@ use raven_rune::App;
 /// The checkpoints the script is checked at, the keys each one must show,
 /// and the keys it must not show. The times are the same ones the script
 /// uses, so the trees line up with the taps that precede them.
-const CHECKPOINTS: [(&str, &[&str], &[&str]); 42] = [
+const CHECKPOINTS: [(&str, &[&str], &[&str]); 43] = [
     (
         "0.22",
         &[
@@ -239,6 +239,17 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 42] = [
         &[],
     ),
     ("8.02", &["dag-page", "dag-close"], &[]),
+    (
+        "9.62",
+        &[
+            "trajectory-page",
+            "trajectory-entries",
+            "trajectory-entry-1",
+            "trajectory-block-open-block-1",
+            "trajectory-block-body-block-1",
+        ],
+        &[],
+    ),
     ("9.87", &["raven-window", "session-rail", "settings"], &[]),
     ("10.12", &["desk-palette", "desk-panes"], &[]),
     ("10.37", &["raven-window", "session-rail"], &[]),
@@ -1663,5 +1674,51 @@ fn an_instance_can_be_told_what_to_do() {
         Some("Any blockers?"),
         "the reader's words stay in the box"
     );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_trajectory_block_can_be_read_in_full() {
+    let dir = std::env::temp_dir().join(format!(
+        "raven-rune-trajectory-block-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).expect("create the trajectory block directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("trajectory-block.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "trajectory"}, {"t": 0.70, "type": "tap", "key": "trajectory-block-open-block-1"}]}"#,
+    )
+    .expect("write the trajectory block script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "1.30".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted trajectory block run must finish");
+    let raw =
+        std::fs::read_to_string(dir.join("tree.0.json")).expect("read the trajectory block tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the trajectory block tree is valid JSON");
+    let keys = tree_keys(&tree);
+    for key in [
+        "trajectory-page",
+        "trajectory-entry-1",
+        "trajectory-block-open-block-1",
+        "trajectory-block-body-block-1",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the trajectory block tree has no {key}: {keys:?}"
+        );
+    }
     std::fs::remove_dir_all(&dir).ok();
 }

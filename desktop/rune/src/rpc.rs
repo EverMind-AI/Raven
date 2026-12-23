@@ -28,8 +28,9 @@ use crate::protocol::{
     SettingsSet, SettingsUsage, SetupStatus, SkillDetail, SkillhubRemoveReply, SubagentContext,
     SubagentInstanceCreateReply, SubagentInstanceForgetReply, SubagentInstanceModeReply,
     SubagentInstanceModelReply, SubagentInstanceTurnsReply, SubagentInstancesReply, SubagentList,
-    Subscription, SystemUpgrade, SystemVersion, TaskBoards, TaskList, TrajectoryDetail,
-    TrajectoryExportJob, TrajectoryExportStatus, TrajectoryList, TrajectoryState, TrajectoryTurns,
+    Subscription, SystemUpgrade, SystemVersion, TaskBoards, TaskList, TrajectoryBlockReply,
+    TrajectoryDetail, TrajectoryExportJob, TrajectoryExportStatus, TrajectoryList, TrajectoryState,
+    TrajectoryTurns,
 };
 
 /// The tools the reader switched off, as the config holds them.
@@ -3116,6 +3117,32 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     )
                     .await?;
                 (self.notify)(Update::TrajectoryDetail(Box::new(detail)));
+            }
+            Action::LoadTrajectoryBlock {
+                session_key,
+                entry_id,
+                entry_revision,
+                epoch,
+                block_id,
+            } => {
+                let reply: TrajectoryBlockReply = self
+                    .rpc
+                    .call(
+                        "trajectory.block",
+                        json!({
+                            "session_key": session_key,
+                            "entry_id": entry_id,
+                            "entry_revision": entry_revision,
+                            "epoch": epoch,
+                            "block_id": block_id,
+                        }),
+                    )
+                    .await?;
+                (self.notify)(Update::TrajectoryBlock {
+                    block_id,
+                    reason: reply.reason,
+                    data: reply.data,
+                });
             }
             Action::LoadModels => self.load_models().await?,
             Action::LoadSessionOptions => self.load_session_options().await?,

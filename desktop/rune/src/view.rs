@@ -19331,7 +19331,7 @@ fn trajectory_entry_row(state: &State, entry: &TrajectoryEntry) -> El {
     item
 }
 
-fn trajectory_block_row(block: &TrajectoryBlockDescriptor) -> El {
+fn trajectory_block_row(state: &State, block: &TrajectoryBlockDescriptor) -> El {
     let preview = block
         .preview
         .as_ref()
@@ -19364,6 +19364,15 @@ fn trajectory_block_row(block: &TrajectoryBlockDescriptor) -> El {
                     } else {
                         MUTED
                     },
+                ))
+                .child(caption_button(
+                    &format!("trajectory-block-open-{}", block.id),
+                    "Open",
+                    !state.trajectory_block_busy && block.availability == "available",
+                    {
+                        let id = block.id.clone();
+                        move |s: &mut State| s.open_trajectory_block(&id)
+                    },
                 )),
         );
     if !preview.is_empty() {
@@ -19371,6 +19380,23 @@ fn trajectory_block_row(block: &TrajectoryBlockDescriptor) -> El {
     }
     if let Some(reason) = &block.reason {
         panel = panel.child(label(reason.as_str(), 10.5, 450.0, MUTED).wrap_anywhere());
+    }
+    // The block read in full, under the preview it replaces.
+    if let Some(body) = state.trajectory_blocks.get(&block.id) {
+        panel = panel.child(
+            col()
+                .key(format!("trajectory-block-body-{}", block.id))
+                .w_full()
+                .gap(3.0)
+                .padding(6.0)
+                .radius(5.0)
+                .fill(color(BASE))
+                .child(
+                    label(body.as_str(), 11.0, 450.0, TEXT)
+                        .wrap_anywhere()
+                        .selectable(true),
+                ),
+        );
     }
     panel
 }
@@ -19521,7 +19547,7 @@ fn trajectory_page(state: &State) -> El {
                 blocks = blocks.child(label("No blocks.", 12.0, 450.0, MUTED));
             }
             for block in &detail.blocks {
-                blocks = blocks.child(trajectory_block_row(block));
+                blocks = blocks.child(trajectory_block_row(state, block));
             }
             detail_view = detail_view.child(blocks);
             if let Some(status) = &state.trajectory_status {
