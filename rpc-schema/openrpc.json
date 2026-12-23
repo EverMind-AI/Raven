@@ -6980,13 +6980,13 @@
     },
     {
       "name": "memory.stats",
-      "summary": "How many memories of each kind EverOS holds.",
+      "summary": "Memory sources, connection state and counts where available.",
       "params": [],
       "result": {
         "name": "MemoryStatsResult",
         "schema": {
           "additionalProperties": false,
-          "description": "``ok`` is false when a kind could not be counted; the counts stay zero\nrather than the call failing, so the page opens with EverOS down.",
+          "description": "Counts are meaningful only when ``ok`` is true. EverMe has no global counts.",
           "properties": {
             "ok": {
               "type": "boolean"
@@ -7025,7 +7025,12 @@
                 "type": "string"
               },
               "type": "array",
-              "description": "The EverOS backends this install can select: the plugin is importable and not in plugins.disabled, in a stable order -- 'everos' for the local server, 'everos-cloud' for the hosted one. The Memory page draws one segment per name, disabled for the names this list omits."
+              "description": "Selectable memory backends in display order, excluding disabled plugins."
+            },
+            "everme_status": {
+              "type": ["string", "null"],
+              "enum": ["missing", "disabled", "unconfigured", "unauthorized", "unavailable", "ready", null],
+              "description": "Connection state when EverMe is selected. No credentials are returned."
             },
             "cloud_key_set": {
               "type": "boolean",
@@ -7091,6 +7096,14 @@
             "type": "string",
             "description": "Non-empty switches to search, which returns one page."
           }
+        },
+        {
+          "name": "conversation_id",
+          "required": false,
+          "schema": {
+            "type": "string",
+            "description": "Raven conversation ID for EverMe episodes or cases."
+          }
         }
       ],
       "result": {
@@ -7112,6 +7125,10 @@
             },
             "page_size": {
               "type": "integer"
+            },
+            "next_page": {
+              "type": ["integer", "null"],
+              "description": "Next EverMe conversation page, if more rows exist."
             },
             "note": {
               "type": [

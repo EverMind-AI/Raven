@@ -21,6 +21,8 @@ export interface MemoryState {
   kind: MemKind
   page: number
   q: string
+  bySession: boolean
+  nextPage: number | null
   items: MemItem[]
   total: number
   stats: MemStats | null
@@ -35,7 +37,7 @@ export interface MemoryState {
   note: string
   err: string
   detail: MemItem | null
-  /* The local/cloud switch: a write in flight, the server's sentence about
+  /* The source switch: a write in flight, the server's sentence about
      what waits for a reload, and a write that failed. Kept apart from `err`,
      which takes the whole pane over -- a failed switch leaves the page
      readable on the backend it still has. */
@@ -71,6 +73,7 @@ export interface MemoryState {
      backend is installed to take one.
    - `localStart`: the local backend with no server, when the plugin that runs
      it is installed.
+   - `evermeSetup`: the selected EverMe connection needs attention.
    - `note`: this install keeps its memories somewhere the page does not read.
    - `error`: a read failed.
    - `switching`: a backend switch's reads are out.
@@ -81,11 +84,12 @@ export interface MemoryState {
    before the note because a missing key also arrives as a note, and the panel
    is its fix; a backend whose plugin is missing is absent from
    `available_backends`, so neither panel claims it and its note stands. */
-export type MemPane = 'down' | 'cloudKey' | 'localStart' | 'note' | 'error' | 'switching' | 'store'
+export type MemPane = 'down' | 'cloudKey' | 'localStart' | 'evermeSetup' | 'note' | 'error' | 'switching' | 'store'
 
 export function paneState(s: MemoryState): MemPane {
   if (s.phase === 'down') return 'down'
   if (s.switching) return 'switching'
+  if (s.stats?.backend === 'everme' && s.stats.everme_status !== 'ready') return 'evermeSetup'
   const available = s.stats?.available_backends ?? []
   if (
     s.stats?.backend === 'everos-cloud'
@@ -104,6 +108,8 @@ const store = makeStore<MemoryState>({
   kind: 'episode',
   page: 1,
   q: '',
+  bySession: false,
+  nextPage: null,
   items: [],
   total: 0,
   stats: null,
@@ -123,6 +129,8 @@ const store = makeStore<MemoryState>({
   switching: false,
 })
 let debounce: ReturnType<typeof setTimeout> | undefined
+let listRequest = 0
+let statsRequest = 0
 
 export const { get, subscribe, _resetForTests } = store
 
@@ -145,14 +153,26 @@ function failure(e: unknown): string {
 const AUTH_FAILURE = /\b(401|403)\b|unauthori[sz]ed|missing authorization|api key\b[^.]*(missing|invalid)/i
 
 export async function load(): Promise<void> {
+  const request = ++listRequest
+  const { kind, page, bySession, stats } = get()
+  const q = get().q.trim()
+  if (stats?.backend === 'everme' && (stats.everme_status !== 'ready' || (!q && kind !== 'profile'))) {
+    set({ items: [], total: 0, detail: null, nextPage: null, phase: 'ready', err: '', note: '' })
+    return
+  }
   /* `note` is cleared with `err`: it explains the answer this load is about
      to fetch, and a stale one outlives the condition it described -- after
      installing the plugin the page would keep saying it is missing. */
   set({ phase: 'loading', err: '', note: '' })
   try {
-    const r = await source().list({ kind: get().kind, page: get().page, page_size: MEM_PAGE_SIZE, q: get().q || null })
-    set({ items: r.items || [], total: r.total || 0, note: r.note || '', phase: 'ready' })
+    const r = await source().list({
+      kind, page, page_size: MEM_PAGE_SIZE, q: bySession ? null : q || null,
+      ...(bySession ? { conversation_id: q } : {}),
+    })
+    if (request !== listRequest) return
+    set({ items: r.items || [], total: r.total || 0, nextPage: r.next_page ?? null, note: r.note || '', phase: 'ready' })
   } catch (e) {
+    if (request !== listRequest) return
     const detail = failure(e)
     /* A key on file that the service refuses is the key panel's state, not the
        store's outage: the reader can replace it right here. Without this, a
@@ -174,14 +194,27 @@ export async function load(): Promise<void> {
   }
 }
 
-export function refreshStats(): Promise<void> {
-  return source()
-    .stats()
-    .then((stats) => set({ stats, note: (stats && stats.note) || get().note }))
-    .catch(() => set({ stats: null }))
+export async function refreshStats(): Promise<void> {
+  const request = ++statsRequest
+  try {
+    const stats = await source().stats()
+    if (request !== statsRequest) return
+    if (get().stats && stats?.backend !== get().stats?.backend) resetResults()
+    set({ stats, note: stats?.note || '' })
+  } catch {
+    if (request !== statsRequest) return
+    resetResults()
+    set({ stats: null })
+  }
 }
 
-/* The local/cloud switch's first half: a turn in flight is a question, not a
+function resetResults(): void {
+  clearTimeout(debounce)
+  ++listRequest
+  set({ page: 1, q: '', bySession: false, nextPage: null, detail: null, items: [], total: 0, note: '', err: '' })
+}
+
+/* The source switch's first half: a turn in flight is a question, not a
    spinner. The loop switches only when that turn finishes, so the reader is
    told that before anything is written and can back out. A status probe that
    cannot answer does not block the switch -- `applyRuntime` still waits. */
@@ -218,6 +251,8 @@ export function switchBackend(backend: string): void {
    than a reload. */
 function performSwitch(backend: string): void {
   const stats = get().stats
+  ++statsRequest
+  resetResults()
   /* The segment moves at once, and the old store's numbers and rows go with
      it: they belong to the backend the reader just left. The wait below is
      what the page draws instead. */
@@ -227,7 +262,7 @@ function performSwitch(backend: string): void {
     backendBusy: true,
     backendNotice: '', backendErr: '',
     cloudRejected: false, cloudErr: '', cloudEditing: false, localErr: '',
-    page: 1, q: '', detail: null, items: [], total: 0, phase: 'loading',
+    phase: 'loading',
   })
   void (async () => {
     try {
@@ -293,9 +328,7 @@ export function startLocal(): void {
   })()
 }
 
-/* The panel for a local server the plugin does not start: the one action is to
-   look again once the user has started it. */
-export function recheckLocal(): void {
+export function recheckConnection(): void {
   void (async () => {
     await refreshStats()
     await load()
@@ -372,25 +405,26 @@ export function close(): void {
 
 export function setKind(kind: MemKind): void {
   if (get().kind === kind) return
-  clearTimeout(debounce)
-  closeDetail()
-  set({ kind, page: 1, q: '', items: [] })
+  resetResults()
+  set({ kind })
   void load()
 }
 
-/* A keystroke changes no pixels until the reload lands, so the query is
-   stored without notifying -- the debounced reload is the only redraw. */
+export function setSessionMode(bySession: boolean): void {
+  if (get().bySession === bySession) return
+  resetResults()
+  set({ bySession, phase: 'ready' })
+}
+
 export function search(q: string): void {
-  set({ q })
+  ++listRequest
+  set({ q, page: 1, detail: null, nextPage: null, items: [], total: 0, phase: 'loading' })
   clearTimeout(debounce)
-  debounce = setTimeout(() => {
-    set({ page: 1 })
-    void load()
-  }, 350)
+  debounce = setTimeout(() => void load(), 350)
 }
 
 export function pageBy(delta: number): void {
-  set({ page: get().page + delta })
+  set({ page: get().page + delta, detail: null })
   void load()
 }
 
@@ -398,8 +432,4 @@ export function pageBy(delta: number): void {
    pick replaces it. */
 export function openDetail(it: MemItem): void {
   set({ detail: it })
-}
-
-function closeDetail(): void {
-  set({ detail: null })
 }

@@ -53,14 +53,19 @@ function Title(): JSX.Element {
 
 export function MemoryHero({ s }: { s: store.MemoryState }): JSX.Element {
   const hero = heroState(s)
+  const everme = s.stats?.backend === 'everme'
   return (
     <div className="memhero">
       <div className="memhero-txt">
-        {hero.source ? (
+        {everme ? (
+          <div className="memhero-eyebrow" role="status">
+            {t(!s.switching && s.stats?.everme_status === 'ready' ? 'gui.mem.everme_connected' : 'gui.mem.src_everme')}
+          </div>
+        ) : hero.source ? (
           <div className="memhero-eyebrow">{t('gui.mem.hero_eyebrow', { source: t(hero.source) })}</div>
         ) : null}
         <Title />
-        <p className="memhero-sub">{t('gui.mem.hero_sub')}</p>
+        <p className="memhero-sub">{t(everme ? 'gui.mem.everme_sub' : 'gui.mem.hero_sub')}</p>
         <div className="memkpis">
           {MEM_KINDS.map((k) => (
             <button
@@ -71,9 +76,11 @@ export function MemoryHero({ s }: { s: store.MemoryState }): JSX.Element {
               disabled={!hero.switchable}
               onClick={() => store.setKind(k.kind)}
             >
-              <span className="memkpi-v">
-                {hero.counts && s.stats ? s.stats[k.stat].toLocaleString(langTag()) : '—'}
-              </span>{' '}
+              {!everme ? (
+                <span className="memkpi-v">
+                  {hero.counts && s.stats ? s.stats[k.stat].toLocaleString(langTag()) : '—'}
+                </span>
+              ) : null}{' '}
               <span className="memkpi-k">{t(k.tab)}</span>
             </button>
           ))}

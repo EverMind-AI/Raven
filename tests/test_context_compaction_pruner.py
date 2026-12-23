@@ -211,6 +211,25 @@ class TestWhatItLeavesAlone:
 
         assert out.pruned_count == 0
 
+    def test_a_parallel_batch_counts_as_one_recent_exchange(self) -> None:
+        messages = [
+            {"role": "user", "content": "why is auth failing?"},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {"id": "c1", "type": "function", "function": {"name": "exec", "arguments": "{}"}},
+                    {"id": "c2", "type": "function", "function": {"name": "exec", "arguments": "{}"}},
+                ],
+            },
+            {"role": "tool", "tool_call_id": "c1", "name": "exec", "content": BIG},
+            {"role": "tool", "tool_call_id": "c2", "name": "exec", "content": BIG},
+            {"role": "assistant", "content": "because the token rotates late"},
+        ]
+        out = _prune(messages, keep_recent_pairs=1)
+
+        assert out.pruned_count == 0
+
     def test_the_callers_floor_holds_back_everything_above_it(self) -> None:
         messages = _session(("c1", "exec", BIG), ("c2", "exec", BIG))
         out = _prune(messages, protect_from=3)

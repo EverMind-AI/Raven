@@ -10,13 +10,23 @@ to ``max_output_chars`` truncation.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable, Iterator
 from typing import Any
 
 
+def transcript_lines(text: str) -> list[str]:
+    """Split CLI output on newlines only.
+
+    ``str.splitlines`` also breaks on U+2028, U+2029 and U+0085, which JSON
+    allows unescaped inside a string, so it cuts one event into two.
+    """
+    return re.split(r"\r\n?|\n", text)
+
+
 def _iter_json_objects(stdout: str) -> Iterator[dict[str, Any]]:
     """Yield each line that parses as a JSON object, skipping everything else."""
-    for line in stdout.splitlines():
+    for line in transcript_lines(stdout):
         stripped = line.strip()
         if not stripped:
             continue
@@ -204,4 +214,5 @@ __all__ = [
     "parse_claude_stream_json_delta",
     "parse_openclaw_json",
     "parse_opencode_json",
+    "transcript_lines",
 ]
