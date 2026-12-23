@@ -1291,6 +1291,33 @@ pub struct MachineRemoved {
     pub agents: Vec<String>,
 }
 
+/// What one write on an agent answers: the flag the server set, or the name
+/// it wrote. A write of a description carries neither.
+#[derive(Clone, Deserialize)]
+pub struct AgentWrite {
+    #[serde(default)]
+    pub added: bool,
+    #[serde(default)]
+    pub updated: bool,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub removed: Option<bool>,
+    #[serde(default)]
+    pub name: String,
+}
+
+/// The verdict of a test: did the agent answer, or did the run stop early.
+#[derive(Clone, Deserialize)]
+pub struct AgentTest {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub cancelled: bool,
+}
+
 #[derive(Clone, Deserialize)]
 pub struct SubagentCall {
     pub id: String,
