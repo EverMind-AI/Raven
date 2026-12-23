@@ -35,7 +35,7 @@ from loguru import logger
 from raven.security.trust import unwrap_untrusted
 from research_flow.support.process_appendix import _URL_RE as _CITED_URL_RE
 from research_flow.support.process_appendix import _clean as _clean_url
-from research_flow.support.report_markdown import names_sources, section_starts
+from research_flow.support.report_markdown import names_sources, scan_sections, source_lines
 
 WRITE_TOOL = "write_file"
 _EDIT_TOOL = "edit_file"
@@ -176,6 +176,10 @@ def touched_markdown(messages: Iterable[dict[str, Any]]) -> list[str]:
     return paths
 
 
+def _section_heading(line: str) -> tuple[int, str] | None:
+    return (2, line[3:].strip()) if line.startswith("## ") else None
+
+
 def measure_report(text: str) -> dict[str, Any]:
     """Characters of CJK and words of everything else, prose and tables apart, links not counted.
 
@@ -188,11 +192,11 @@ def measure_report(text: str) -> dict[str, Any]:
     """
     counts: dict[str, Any] = {"prose_cjk": 0, "prose_words": 0, "table_cjk": 0, "table_words": 0}
     sections: list[list[Any]] = [["(opening)", 0, 0]]
-    lines = text.splitlines()
-    starts = set(section_starts(lines))
-    for index, raw in enumerate(lines):
-        if index in starts and raw.startswith("## "):
-            sections.append([raw[3:].strip(), 0, 0])
+    heads = {section.heading.line: section.heading.label for section in scan_sections(text, _section_heading)}
+    for source_line in source_lines(text):
+        raw = source_line.text
+        if source_line.index in heads:
+            sections.append([heads[source_line.index], 0, 0])
         line = _BARE_URL_RE.sub("", _LINK_TARGET_RE.sub("]", raw))
         cjk = len(_CJK_RE.findall(line))
         words = len(_WORD_RE.findall(_CJK_RE.sub(" ", line)))
@@ -550,8 +554,13 @@ def length_note(path: str, bound: tuple[int | None, int | None] | None = None) -
     )
 
 
-_FENCE_MARKS = ("```", "~~~")
 _SECTION_HEADING_RE = re.compile(r"#{2,6}[ \t]")
+
+
+def _answer_heading(line: str) -> tuple[int, str] | None:
+    if _SECTION_HEADING_RE.match(line) is None:
+        return None
+    return (len(line) - len(line.lstrip("#")), "")
 
 
 def answer_span(lines: Sequence[str]) -> tuple[int, int]:
@@ -562,16 +571,15 @@ def answer_span(lines: Sequence[str]) -> tuple[int, int]:
     under that line is the answer all the same. Both numbers are equal when the reply
     has no such blockquote.
     """
-    fenced = False
+    text = "\n".join(lines)
+    heading_lines = {section.heading.line for section in scan_sections(text, _answer_heading)}
+    fenced_lines = {source.index for source in source_lines(text) if source.fenced}
     for start, line in enumerate(lines):
-        stripped = line.lstrip()
-        if stripped.startswith(_FENCE_MARKS):
-            fenced = not fenced
-        if fenced:
+        if start in fenced_lines:
             continue
-        if _SECTION_HEADING_RE.match(line):
+        if start in heading_lines:
             break
-        if stripped.startswith(">"):
+        if line.lstrip().startswith(">"):
             end = start
             while end < len(lines) and lines[end].lstrip().startswith(">"):
                 end += 1
@@ -614,8 +622,7 @@ def _report_target(paths: list[str], reply: str) -> str | None:
 
 
 def _headings(text: str) -> set[str]:
-    lines = text.splitlines()
-    return {lines[index][3:].strip() for index in section_starts(lines) if lines[index].startswith("## ")}
+    return {section.heading.label for section in scan_sections(text, _section_heading)}
 
 
 def _drafts_reply(path: str, reply_headings: set[str]) -> bool:

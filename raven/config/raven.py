@@ -134,8 +134,10 @@ a line the first pass wrote.
 class ContextPruneConfig(_Base):
     """When the pruner replaces a tool result with a record of the call.
 
-    Read only under the compacting strategy, and only while it is compacting: a
-    turn under the trigger keeps every result whole.
+    The compacting strategy reads these settings while it is compacting. The
+    in-turn proactive path also reads ``keep_recent_pairs``, which bounds the
+    tool exchanges kept whole during proactive pruning and head summarization;
+    an explicit ``0`` protects no exchange there or in the strategy.
     """
 
     enabled: bool = True
@@ -153,10 +155,14 @@ class ContextPruneConfig(_Base):
     keep_recent_pairs: int = Field(default=3, ge=0)
     """Most recent tool exchanges left whole, whatever their size.
 
-    Three matches Anthropic's ``clear_tool_uses_20250919`` default -- a number
-    already exercised by real traffic -- and covers the case the ref does not:
-    the model is usually still working from the last few results, and making it
-    fetch one back costs a round trip.
+    Shared by the history pruner and the in-turn proactive path, which uses
+    this boundary for proactive pruning and head summarization. Three matches
+    Anthropic's ``clear_tool_uses_20250919`` default -- a number already
+    exercised by real traffic -- and covers the case the ref does not: the
+    model is usually still working from the last few results, and making it
+    fetch one back costs a round trip. An explicit ``0`` protects no exchange:
+    proactive pruning elides every eligible tool body and head summarization
+    falls back to its token-budget split.
     """
 
     dedup: bool = True

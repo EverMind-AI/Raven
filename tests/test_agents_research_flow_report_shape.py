@@ -217,6 +217,16 @@ def test_a_heading_glued_mid_line_is_not_a_heading():
     assert shape.missing == ("Answer",)
 
 
+def test_a_heading_inside_a_fence_is_not_a_section():
+    draft = "## Answer\na\n\n```\n## Findings\nb\n## Limitations\nc\n```\n"
+    assert ReportShape(draft).missing == ("Findings", "Limitations")
+
+
+def test_a_fenced_heading_is_not_a_reader_section():
+    draft = "> yes\n\n## Speed\na\n\n```\n## Limitations\nnot the limits\n```\n"
+    assert "Limitations" in ReportShape(draft, "reader").missing
+
+
 def test_the_rewrite_prompt_forbids_preamble_and_pins_heading_position():
     """Both halves of the observed malformed rewrite: the acknowledgement
     preamble and the glued heading. Pinned so a rewording keeps the guards."""

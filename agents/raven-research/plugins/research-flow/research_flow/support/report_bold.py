@@ -22,6 +22,7 @@ from loguru import logger
 from research_flow.support._verdict import json_objects
 from research_flow.support.answer_text import visible_answer
 from research_flow.support.report_html import names_sources
+from research_flow.support.report_markdown import fenced_spans, scan_sections
 
 if TYPE_CHECKING:
     from raven.contracts.llm_provider import LLMProvider
@@ -43,7 +44,6 @@ _MAX_BODY_CHARS = 60000
 _SENTENCE_END = tuple(".!?;:\u3002\uff01\uff1f\uff1b\uff1a")
 _HEADING_RE = re.compile(r"^##(?!#)([^\n]*)$", re.M)
 _BLOCK_RE = re.compile(r"(?:^[^\r\n]*[^\s][^\r\n]*(?:\r?\n|\Z))+", re.M)
-_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})[^\n]*\n.*?^ {0,3}\1[`~]*[ \t]*\r?$", re.M | re.S)
 _LINK_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")
 _URL_RE = re.compile(r"https?://\S+")
 _BOLD_RE = re.compile(r"\*\*(.+?)\*\*")
@@ -107,6 +107,11 @@ def fits(span: str) -> bool:
     return 0 < len(words) <= cap and not words.endswith(_SENTENCE_END)
 
 
+def _section_heading(line: str) -> tuple[int, str] | None:
+    match = _HEADING_RE.match(line)
+    return (2, match.group(1)) if match else None
+
+
 def body_spans(report: str) -> list[tuple[int, int]]:
     """Where the body's paragraphs and list items are, as offsets into ``report``.
 
@@ -114,22 +119,19 @@ def body_spans(report: str) -> list[tuple[int, int]]:
     it. Tables, quotes, headings and code are not counted, nor a paragraph under
     ``_MIN_CHARS`` once links and URLs are taken out.
     """
-    fences = [m.span() for m in _FENCE_RE.finditer(report)]
+    fences = fenced_spans(report)
 
     def fenced(start: int, end: int) -> bool:
         return any(a < end and start < b for a, b in fences)
 
-    heads = [m for m in _HEADING_RE.finditer(report) if not fenced(m.start(), m.end())]
-    sections = [
-        (h.group(1), h.end(), heads[i + 1].start() if i + 1 < len(heads) else len(report)) for i, h in enumerate(heads)
-    ]
+    sections = list(scan_sections(report, _section_heading))
     # The list of sources is the last section, as ``fixed_closing`` reads it: a body
     # section on data sources ("data and sources") is still body.
-    if sections and names_sources(sections[-1][0].strip().strip("#").strip()):
+    if sections and names_sources(sections[-1].heading.label.strip().strip("#").strip()):
         sections.pop()
     spans: list[tuple[int, int]] = []
-    for _, start, end in sections:
-        for block in _BLOCK_RE.finditer(report, start, end):
+    for section in sections:
+        for block in _BLOCK_RE.finditer(report, section.start, section.end):
             if fenced(block.start(), block.end()):
                 continue
             for a, b in _units(report, block.start(), block.end()):
