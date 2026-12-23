@@ -16056,6 +16056,9 @@
     "The gateway drew no picture of this page.": "网关没有画出这一页的图像。",
     "Page {page}": "第 {page} 页",
     "Pages": "页面",
-    "Hide pages": "隐藏页面"
+    "Hide pages": "隐藏页面",
+    "Add file": "添加文件",
+    "{name} was added.": "{name} 已添加。",
+    "The file exceeds the 100 MB upload limit.": "文件超过了 100 MB 的上传上限。"
   }
 }

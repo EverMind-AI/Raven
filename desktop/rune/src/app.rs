@@ -2530,6 +2530,12 @@ pub enum Action {
         content_b64: String,
         size: Option<u64>,
     },
+    /// A file picked to become a document of a knowledge base.
+    UploadKnowledgeDocument {
+        base_id: String,
+        name: String,
+        content_b64: String,
+    },
     AttachmentRejected {
         name: String,
         message: String,
@@ -2993,6 +2999,10 @@ pub enum Update {
         name: String,
         message: String,
     },
+    /// A document added to a knowledge base.
+    KnowledgeDocumentAdded(KnowledgeDocument),
+    /// The gateway would not take the document.
+    KnowledgeDocumentFailed(String),
     History(Vec<String>),
     Templates {
         templates: Vec<TemplateEntry>,
@@ -4075,6 +4085,9 @@ pub struct State {
     pub knowledge_query: TextEdit,
     pub knowledge_busy: bool,
     pub knowledge_add_kind: Option<KnowledgeAddKind>,
+    /// The file being added to the knowledge base, and how it went.
+    pub knowledge_add_file_busy: bool,
+    pub knowledge_add_file_status: Option<String>,
     pub knowledge_note_title: TextEdit,
     pub knowledge_note_text: TextEdit,
     pub knowledge_url: TextEdit,
@@ -4592,6 +4605,8 @@ impl Default for State {
             knowledge_query: TextEdit::new(""),
             knowledge_busy: false,
             knowledge_add_kind: None,
+            knowledge_add_file_busy: false,
+            knowledge_add_file_status: None,
             knowledge_note_title: TextEdit::new(""),
             knowledge_note_text: TextEdit::new(""),
             knowledge_url: TextEdit::new(""),
@@ -5189,7 +5204,7 @@ impl State {
             self.composer_status = Some("The gateway worker is unavailable.".into());
             return;
         };
-        crate::picker::pick(sender);
+        crate::picker::pick(crate::picker::PickPurpose::Attachment, sender);
     }
 
     pub fn toggle_templates(&mut self) {
@@ -8098,6 +8113,21 @@ impl State {
 
     pub fn close_knowledge_add(&mut self) {
         self.knowledge_add_kind = None;
+    }
+
+    /// Pick a file to add to the knowledge base. The bytes go to the gateway,
+    /// which puts the file in its own workspace and indexes it from there.
+    pub fn pick_knowledge_document(&mut self) {
+        let Some(base_id) = self.knowledge_base.clone() else {
+            return;
+        };
+        let Some(sender) = self.commands.clone() else {
+            self.knowledge_add_file_status = Some("The gateway worker is unavailable.".into());
+            return;
+        };
+        self.knowledge_add_file_busy = true;
+        self.knowledge_add_file_status = None;
+        crate::picker::pick(crate::picker::PickPurpose::Knowledge { base_id }, sender);
     }
 
     pub fn submit_knowledge_note(&mut self) {
@@ -13350,6 +13380,14 @@ impl State {
                 self.attachments
                     .retain(|attachment| !(attachment.uploading && attachment.name == name));
                 self.attach_status = Some(format!("{name}: {message}"));
+            }
+            Update::KnowledgeDocumentAdded(document) => {
+                self.knowledge_add_file_busy = false;
+                self.knowledge_add_file_status = Some(format!("{} was added.", document.source));
+            }
+            Update::KnowledgeDocumentFailed(message) => {
+                self.knowledge_add_file_busy = false;
+                self.knowledge_add_file_status = Some(message);
             }
             Update::History(mut entries) => {
                 if entries.len() > 1000 {
@@ -19998,6 +20036,43 @@ mod knowledge_tests {
         state.toggle_knowledge_base("kb-a");
         assert!(state.knowledge_pick.is_empty());
         assert!(actions.try_recv().is_err());
+    }
+
+    #[test]
+    fn the_knowledge_file_picker_needs_a_gateway() {
+        let mut state = State::default();
+        state.knowledge_base = Some("kb-1".into());
+        state.pick_knowledge_document();
+        assert!(!state.knowledge_add_file_busy);
+        assert_eq!(
+            state.knowledge_add_file_status.as_deref(),
+            Some("The gateway worker is unavailable.")
+        );
+    }
+
+    #[test]
+    fn a_document_added_to_a_base_says_so() {
+        let mut state = State::default();
+        state.knowledge_add_file_busy = true;
+        state.apply(
+            Update::KnowledgeDocumentAdded(KnowledgeDocument {
+                id: "doc-2".into(),
+                source: "handbook.pdf".into(),
+                media_type: "application/pdf".into(),
+                size: 2048,
+                status: "indexed".into(),
+                chunk_count: 3,
+                error: String::new(),
+                warning: String::new(),
+                folder_id: String::new(),
+            }),
+            &mut Tx::default(),
+        );
+        assert!(!state.knowledge_add_file_busy);
+        assert_eq!(
+            state.knowledge_add_file_status.as_deref(),
+            Some("handbook.pdf was added.")
+        );
     }
 
     #[test]
