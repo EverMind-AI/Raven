@@ -42,6 +42,7 @@ export const memorySource: MemorySource = {
     kind: req.kind,
     page: req.page,
     page_size: req.page_size,
+    ...(req.conversation_id ? { conversation_id: req.conversation_id } : {}),
     /* `null`, not an omission, which is what this has always sent. The
        contract declares `q: str | None` (raven/rpc/models.py) and the
        generator renders that as `q?: string`, so the value the server takes

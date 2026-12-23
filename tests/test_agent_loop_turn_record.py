@@ -78,7 +78,9 @@ def workspace():
         yield Path(td)
 
 
-def _agent(workspace: Path, provider: LLMProvider, *, compact: bool = True, hooks: Any = None) -> AgentLoop:
+def _agent(
+    workspace: Path, provider: LLMProvider, *, compact: bool = True, hooks: Any = None, context_config: Any = None
+) -> AgentLoop:
     cfg = CompactionConfig(enabled=True, reserved_tokens=199_100, preserve_recent_tokens=300) if compact else None
     return AgentLoop(
         provider=provider,
@@ -93,6 +95,7 @@ def _agent(workspace: Path, provider: LLMProvider, *, compact: bool = True, hook
             context_window_tokens=200_000,
             compaction_config=cfg,
             runtime_config=RuntimeConfig(checkpoint=CheckpointConfig(policy="never")),
+            context_config=context_config,
         ),
     )
 
@@ -205,6 +208,8 @@ async def test_a_head_summary_on_the_first_turn_is_not_filed(workspace):
         [
             _tool_step(1, _HUGE_USAGE, _BIG_ASSISTANT),
             _tool_step(2, _HUGE_USAGE, _BIG_ASSISTANT),
+            _tool_step(3, _HUGE_USAGE, _BIG_ASSISTANT),
+            _tool_step(4, _HUGE_USAGE, _BIG_ASSISTANT),
             LLMResponse(content="final answer", finish_reason="stop"),
         ]
     )
@@ -216,8 +221,19 @@ async def test_a_head_summary_on_the_first_turn_is_not_filed(workspace):
     assert any(t.startswith(compaction.SUMMARY_MARKER) for t in _texts(provider.main_calls[-1]))
     filed = _reloaded(agent)
     _no_window_artifacts(filed)
-    assert [m["role"] for m in filed] == ["user", "assistant", "tool", "assistant", "tool", "assistant"]
-    assert [m.get("tool_call_id") for m in filed if m["role"] == "tool"] == ["c1", "c2"]
+    assert [m["role"] for m in filed] == [
+        "user",
+        "assistant",
+        "tool",
+        "assistant",
+        "tool",
+        "assistant",
+        "tool",
+        "assistant",
+        "tool",
+        "assistant",
+    ]
+    assert [m.get("tool_call_id") for m in filed if m["role"] == "tool"] == ["c1", "c2", "c3", "c4"]
     assert filed[0]["content"] == "the task statement"
     assert filed[-1]["content"] == "final answer"
 
@@ -228,6 +244,8 @@ async def test_a_summary_over_earlier_turns_leaves_the_session_whole(workspace):
         [
             _tool_step(1, _HUGE_USAGE, _BIG_ASSISTANT),
             _tool_step(2, _HUGE_USAGE, _BIG_ASSISTANT),
+            _tool_step(3, _HUGE_USAGE, _BIG_ASSISTANT),
+            _tool_step(4, _HUGE_USAGE, _BIG_ASSISTANT),
             LLMResponse(content="final answer", finish_reason="stop"),
         ]
     )
@@ -242,7 +260,18 @@ async def test_a_summary_over_earlier_turns_leaves_the_session_whole(workspace):
     assert filed[0]["content"] == "the earlier question"
     follow_up = _texts(filed).index("the follow-up")
     assert follow_up == 4
-    assert [m["role"] for m in filed[follow_up:]] == ["user", "assistant", "tool", "assistant", "tool", "assistant"]
+    assert [m["role"] for m in filed[follow_up:]] == [
+        "user",
+        "assistant",
+        "tool",
+        "assistant",
+        "tool",
+        "assistant",
+        "tool",
+        "assistant",
+        "tool",
+        "assistant",
+    ]
 
 
 @pytest.mark.asyncio
@@ -271,7 +300,9 @@ async def test_a_turn_cancelled_after_a_summary_keeps_what_came_after_it(workspa
         [
             _tool_step(1, _HUGE_USAGE, _BIG_ASSISTANT),
             _tool_step(2, _HUGE_USAGE, _BIG_ASSISTANT),
-            _tool_step(3),
+            _tool_step(3, _HUGE_USAGE, _BIG_ASSISTANT),
+            _tool_step(4, _HUGE_USAGE, _BIG_ASSISTANT),
+            _tool_step(5),
             asyncio.CancelledError(),
         ]
     )
@@ -283,7 +314,7 @@ async def test_a_turn_cancelled_after_a_summary_keeps_what_came_after_it(workspa
     assert provider.summary_calls >= 1
     filed = _reloaded(agent)
     _no_window_artifacts(filed)
-    assert [m.get("tool_call_id") for m in filed if m["role"] == "tool"] == ["c1", "c2", "c3"]
+    assert [m.get("tool_call_id") for m in filed if m["role"] == "tool"] == ["c1", "c2", "c3", "c4", "c5"]
     assert filed[-1].get("turn_ended", {}).get("status") == "cancelled"
 
 
@@ -944,14 +975,12 @@ def _four_big_step() -> LLMResponse:
 
 
 @pytest.mark.asyncio
-async def test_a_body_shrunk_before_its_first_call_is_filed_as_the_stand_in(workspace):
-    """A fresh result the proactive pass elides is filed as the stand-in it was sent as.
+async def test_a_parallel_batch_reaches_its_first_call_whole(workspace):
+    """The proactive pass leaves a batch the model has not read whole.
 
-    Four over-budget results arrive in one step. The next iteration's proactive
-    pass keeps the newest three and replaces the oldest with the placeholder
-    before any call projects it. The record still holds the full body, so filing
-    its preview would store bytes no call read and name a managed file no call
-    used; the session has to keep the stand-in that call sent instead.
+    Four over-budget results arrive in one step and push the next iteration over
+    the trigger. They are one tool exchange, so none is elided before the call
+    that first reads them; every row is sent and filed as its bounded preview.
     """
     from raven.session.tool_output import TOOL_OUTPUT_PREFIX
 
@@ -969,25 +998,80 @@ async def test_a_body_shrunk_before_its_first_call_is_filed_as_the_stand_in(work
 
     reads = _tool_rows(provider.main_calls[1])
     assert [m["tool_call_id"] for m in reads] == ["c0", "c1", "c2", "c3"]
-    assert reads[0]["content"] == shrink.ELIDED_TOOL_OUTPUT, "the first result was elided before its first call"
-    assert all("Full output saved to:" in m["content"] for m in reads[1:]), "the kept rows were sent as previews"
+    assert all("Full output saved to:" in m["content"] for m in reads), "every row of the batch was sent"
 
     reloaded = _reloaded(agent)
     filed = _tool_rows(reloaded)
     assert [m["tool_call_id"] for m in filed] == ["c0", "c1", "c2", "c3"]
     assert not any(TURN_LOG_KEY in m for m in reloaded)
     assert HistoryTrimmer.structural_errors(reloaded) == []
-    assert filed[0]["content"] == shrink.ELIDED_TOOL_OUTPUT, "the elided row is filed as the stand-in its call sent"
+    assert [m["content"] for m in filed] == [m["content"] for m in reads]
     sent = {m["content"] for call in provider.main_calls for m in _tool_rows(call)}
     assert all(m["content"] in sent for m in filed), "every filed tool body is a body a call sent"
-    assert [m["content"] for m in filed[1:]] == [m["content"] for m in reads[1:]]
 
     files = _managed(workspace)
-    assert len(files) == 3, "the elided row writes no managed file"
+    assert len(files) == 4
     assert all(any(str(f.resolve()) in m["content"] for m in filed) for f in files), "no managed file is orphaned"
     assert all(f.name.startswith(TOOL_OUTPUT_PREFIX) for f in files)
 
-    # The next turn replays the bytes the last call sent, the stand-in included.
+    await agent._process_message(_turn("again"), session_key=_KEY)
+    assert [m["content"] for m in _tool_rows(provider.main_calls[2])] == [m["content"] for m in filed]
+
+
+@pytest.mark.asyncio
+async def test_a_body_elided_before_its_first_call_is_filed_as_the_stand_in(workspace):
+    """A fresh batch the proactive pass elides is filed as the stand-ins it sent.
+
+    With keepRecentPairs set to 0 the proactive pass keeps no exchange whole, so
+    all four over-budget results in one step are elided before any call projects
+    them. The record still holds the full bodies, so filing their previews would
+    store bytes no call read and name managed files no call used; the session
+    has to keep the stand-ins that call sent instead.
+    """
+    from raven.agent.window.turn_log import STAND_IN_KEY
+    from raven.config.raven import (
+        ContextCompactionConfig,
+        ContextConfig,
+        ContextHistoryConfig,
+        ContextPruneConfig,
+    )
+
+    context = ContextConfig(
+        history=ContextHistoryConfig(compacting=ContextCompactionConfig(prune=ContextPruneConfig(keep_recent_pairs=0)))
+    )
+    provider = _ScriptProvider(
+        [
+            _four_big_step(),
+            LLMResponse(content="done", finish_reason="stop"),
+            LLMResponse(content="again", finish_reason="stop"),
+        ]
+    )
+    agent = _agent(workspace, provider, context_config=context)
+    agent.tools.register(_SixtyKTool())
+
+    await agent._process_message(_turn("go"), session_key=_KEY)
+
+    reads = _tool_rows(provider.main_calls[1])
+    assert [m["tool_call_id"] for m in reads] == ["c0", "c1", "c2", "c3"]
+    assert [m["content"] for m in reads] == [shrink.ELIDED_TOOL_OUTPUT] * 4, (
+        "keeping zero exchanges elides every result before its first call"
+    )
+
+    reloaded = _reloaded(agent)
+    filed = _tool_rows(reloaded)
+    assert [m["tool_call_id"] for m in filed] == ["c0", "c1", "c2", "c3"]
+    assert not any(TURN_LOG_KEY in m for m in reloaded)
+    assert not any(STAND_IN_KEY in m for m in reloaded)
+    assert HistoryTrimmer.structural_errors(reloaded) == []
+    assert [m["content"] for m in filed] == [m["content"] for m in reads], (
+        "every elided row is filed as the stand-in its call sent"
+    )
+    sent = {m["content"] for call in provider.main_calls for m in _tool_rows(call)}
+    assert all(m["content"] in sent for m in filed), "every filed tool body is a body a call sent"
+
+    files = _managed(workspace)
+    assert files == [], "every elided row writes no managed file"
+
     await agent._process_message(_turn("again"), session_key=_KEY)
     assert [m["content"] for m in _tool_rows(provider.main_calls[2])] == [m["content"] for m in filed]
 

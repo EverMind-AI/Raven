@@ -15,8 +15,8 @@ import './styles.css'
 import type { MemItem } from './types'
 import type { JSX } from 'react'
 
-/* The memory module page: a title row with the local/cloud switch, a banner
-   whose counts switch between the four EverOS memory kinds, and under it the
+/* The memory module page: a title row with the source switch, a banner
+   whose tabs switch between the four memory kinds, and under it the
    rows of the picked kind with a semantic search box, beside them the picked
    memory, read-only. A store that cannot be read gives the pane under the
    banner to the state that explains why (store.paneState). */
@@ -60,13 +60,10 @@ const MEM_GLYPH = (
   <svg viewBox="0 0 24 24"><path d="m12 4.5 8 4-8 4-8-4z" /><path d="m4 12.5 8 4 8-4" /><path d="m4 16.5 8 4 8-4" /></svg>
 )
 
-/* Whether the install told us enough to draw a switch. A fixture or a failed
-   stats read answers nothing, and two segments over no data would offer a
-   write the page cannot justify. */
+/* A fixture or a failed stats read cannot tell us which sources are installed. */
 const canSwitch = (s: store.MemoryState): boolean =>
   Boolean(s.stats?.backend) || Boolean(s.stats?.available_backends?.length)
 
-/* The local/cloud switch, at the end of the page's title row. */
 function BackendSwitch({ s }: { s: store.MemoryState }): JSX.Element {
   const available = new Set(s.stats?.available_backends ?? [])
   return (
@@ -78,13 +75,33 @@ function BackendSwitch({ s }: { s: store.MemoryState }): JSX.Element {
           className="memsrcbtn"
           aria-pressed={s.stats?.backend === b.name}
           disabled={s.backendBusy || !available.has(b.name)}
-          title={available.has(b.name) ? undefined : t('gui.mem.src_missing')}
+          title={available.has(b.name) ? undefined : t(b.name === 'everme' ? 'gui.mem.everme_install' : 'gui.mem.src_missing')}
           onClick={() => store.switchBackend(b.name)}
         >
           {t(b.label)}
         </button>
       ))}
     </div>
+  )
+}
+
+function EverMeSetup({ s }: { s: store.MemoryState }): JSX.Element {
+  const status = s.stats?.everme_status
+  const unavailable = status === 'unavailable'
+  const disabled = status === 'disabled'
+  const title = unavailable ? 'gui.mem.everme_unavailable'
+    : disabled ? 'gui.mem.everme_disabled'
+      : status === 'unauthorized' ? 'gui.mem.everme_refused' : 'gui.mem.everme_connect'
+  return (
+    <TwoPane>
+      <TwoPaneNone
+        icon={MEM_GLYPH}
+        title={t(title)}
+        action={{ label: t('gui.mem.local_recheck'), onClick: () => store.recheckConnection() }}
+      >
+        {unavailable ? t('gui.mem.everme_retry') : disabled ? t('gui.mem.everme_enable') : t('gui.mem.everme_install')}
+      </TwoPaneNone>
+    </TwoPane>
   )
 }
 
@@ -101,8 +118,8 @@ function SwitchNotes({ s, pane }: { s: store.MemoryState; pane: store.MemPane })
   if (!s.backendNotice && !s.backendErr && !changeKey) return null
   return (
     <div className="memsrcnotes">
-      {s.backendNotice ? <div className="memnote">{s.backendNotice}</div> : null}
-      {s.backendErr ? <div className="memnote memerr">{s.backendErr}</div> : null}
+      {s.backendNotice ? <div className="memnote" role="status">{s.backendNotice}</div> : null}
+      {s.backendErr ? <div className="memnote memerr" role="alert">{s.backendErr}</div> : null}
       {changeKey ? (
         <button type="button" className="memchange" onClick={() => store.startCloudEdit()}>
           {t('gui.mem.cloud_change')}
@@ -192,7 +209,7 @@ function LocalStart({ s }: { s: store.MemoryState }): JSX.Element {
         <div className="memconnect-sub">{t(theirs ? 'gui.mem.local_foreign_sub' : 'gui.mem.local_sub')}</div>
         <div className="memconnect-row memconnect-actions">
           {theirs ? (
-            <button className="mini" onClick={() => store.recheckLocal()}>
+            <button className="mini" onClick={() => store.recheckConnection()}>
               {t('gui.mem.local_recheck')}
             </button>
           ) : (
@@ -237,6 +254,7 @@ export function MemoryApp(): JSX.Element {
 
 /* What fills the pane under the banner, one branch per store.paneState. */
 function MemoryPane({ s, pane }: { s: store.MemoryState; pane: store.MemPane }): JSX.Element {
+  if (pane === 'evermeSetup') return <EverMeSetup s={s} />
   if (pane === 'down') {
     return (
       <TwoPane>
@@ -287,14 +305,16 @@ function MemoryPane({ s, pane }: { s: store.MemoryState; pane: store.MemPane }):
           icon={MEM_GLYPH}
           title={t('gui.mem.err_t')}
           detail={s.err}
-          action={{ label: t('gui.plug.retry'), onClick: () => void Promise.all([store.load(), store.refreshStats()]) }}
+          action={{ label: t('gui.plug.retry'), onClick: () => store.recheckConnection() }}
         >
           {t('gui.mem.err_sub')}
         </TwoPaneNone>
       </TwoPane>
     )
   }
-  const none = <TwoPaneNone icon={MEM_GLYPH} title={t('gui.mem.empty_t')}>{t('gui.mem.empty')}</TwoPaneNone>
+  const none = s.stats?.backend === 'everme' && s.kind !== 'profile'
+    ? <TwoPaneNone icon={MEM_GLYPH}>{t(s.bySession ? 'gui.mem.everme_session_hint' : 'gui.mem.everme_search_hint')}</TwoPaneNone>
+    : <TwoPaneNone icon={MEM_GLYPH} title={t('gui.mem.empty_t')}>{t('gui.mem.empty')}</TwoPaneNone>
   /* A profile is one item with no list to pick it from, so it takes the whole
      pane rather than sitting beside an empty column. */
   return (
@@ -315,7 +335,7 @@ function MemoryPane({ s, pane }: { s: store.MemoryState; pane: store.MemPane }):
         s.items[0] ? <ProfileCard it={s.items[0]} /> : s.phase === 'ready' ? none : null
       ) : s.detail ? (
         <MemDetail it={s.detail} />
-      ) : s.phase === 'ready' && !s.items.length && !s.q ? (
+      ) : s.phase === 'ready' && !s.items.length && !s.q.trim() ? (
         /* "Nothing here yet" is this column's, and the list says nothing: said
            in both columns it reads as two separate emptinesses. */
         none
@@ -334,16 +354,27 @@ function MemoryPane({ s, pane }: { s: store.MemoryState; pane: store.MemPane }):
    The kind switch and its counts are the banner's. */
 function MemSide({ s }: { s: store.MemoryState }): JSX.Element {
   const kindDef = MEM_KINDS.find((k) => k.kind === s.kind) ?? MEM_KINDS[0]!
+  const canReadSession = s.stats?.backend === 'everme' && (s.kind === 'episode' || s.kind === 'agent_case')
   return (
     <>
       <div className="memnote">{t(kindDef.hint)}</div>
+      {canReadSession ? (
+        <div className="memsrc memlookup" role="group" aria-label={t('gui.mem.everme_lookup')}>
+          <button type="button" className="memsrcbtn" aria-pressed={!s.bySession} onClick={() => store.setSessionMode(false)}>
+            {t('gui.mem.everme_search')}
+          </button>
+          <button type="button" className="memsrcbtn" aria-pressed={s.bySession} onClick={() => store.setSessionMode(true)}>
+            {t('gui.mem.everme_session')}
+          </button>
+        </div>
+      ) : null}
       {/* Keyed by kind: switching kind resets the query, and the remount is
           what clears the field. */}
       <TwoPaneFind
         key={s.kind}
         value={s.q}
-        onChange={(v) => store.search(v.trim())}
-        placeholder={t('gui.mem.search_ph')}
+        onChange={(v) => store.search(v)}
+        placeholder={t(s.bySession ? 'gui.mem.everme_session_ph' : 'gui.mem.search_ph')}
       />
       {/* Keyed by page: a new page starts at its first row, not wherever the
           last one was scrolled to. */}
@@ -351,7 +382,7 @@ function MemSide({ s }: { s: store.MemoryState }): JSX.Element {
         {s.phase !== 'ready' && s.items.length === 0 ? (
           <TwoPaneWait />
         ) : s.items.length === 0 ? (
-          s.q ? <TwoPaneNoHit>{t('gui.mem.none_found', { q: s.q })}</TwoPaneNoHit> : null
+          s.q.trim() ? <TwoPaneNoHit>{t('gui.mem.none_found', { q: s.q })}</TwoPaneNoHit> : null
         ) : (
           s.items.map((it) => (
             <TwoPaneRow
@@ -371,8 +402,8 @@ function MemSide({ s }: { s: store.MemoryState }): JSX.Element {
           under the pointer that had just clicked it. Absent with no rows: "0
           total" under an empty list is a number about nothing, and the empty
           state beside it already says so. */}
-      {s.items.length > 0 && (s.phase === 'ready' || s.phase === 'loading') ? (
-        <div className="memnote">{t(s.q ? 'gui.mem.n_hits' : 'gui.mem.n_total', { n: s.total })}</div>
+      {!s.bySession && s.items.length > 0 && (s.phase === 'ready' || s.phase === 'loading') ? (
+        <div className="memnote" role="status">{t(s.q.trim() ? 'gui.mem.n_hits' : 'gui.mem.n_total', { n: s.total })}</div>
       ) : null}
     </>
   )
@@ -410,14 +441,14 @@ function ProfileCard({ it }: { it: MemItem }): JSX.Element {
 
 function Pager({ s }: { s: store.MemoryState }): JSX.Element | null {
   const pages = Math.max(1, Math.ceil(s.total / store.MEM_PAGE_SIZE))
-  if (s.q || pages <= 1) return null
+  if (s.bySession ? (s.page === 1 && !s.nextPage) : (s.q.trim() || pages <= 1)) return null
   return (
     <div className="hubpage">
-      <button className="mini ghost" disabled={s.page <= 1} onClick={() => store.pageBy(-1)}>
+      <button className="mini ghost" disabled={s.phase === 'loading' || s.page <= 1} onClick={() => store.pageBy(-1)}>
         {t('gui.mem.prev')}
       </button>
-      <span className="pnote">{t('gui.mem.page', { p: s.page, n: pages })}</span>
-      <button className="mini ghost" disabled={s.page >= pages} onClick={() => store.pageBy(1)}>
+      <span className="pnote">{s.bySession ? t('gui.mem.everme_page', { p: s.page }) : t('gui.mem.page', { p: s.page, n: pages })}</span>
+      <button className="mini ghost" disabled={s.phase === 'loading' || (s.bySession ? !s.nextPage : s.page >= pages)} onClick={() => store.pageBy(1)}>
         {t('gui.mem.next')}
       </button>
     </div>

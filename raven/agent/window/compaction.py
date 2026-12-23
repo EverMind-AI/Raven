@@ -209,6 +209,7 @@ def select_split(
     messages: list[dict],
     budget: int,
     estimate: Callable[[list[dict]], int],
+    protect_from: int | None = None,
 ) -> int | None:
     """Pick where the verbatim tail starts.
 
@@ -222,7 +223,8 @@ def select_split(
     also never opens after the turn's question envelope: the summary may not
     take the words the turn is answering, nor the block a notice the summary
     removed is said again on. Returns ``None`` when the remaining head is too
-    small to be worth a summary call.
+    small to be worth a summary call. ``protect_from`` caps the split: nothing
+    at or after that index is summarized.
     """
     protect_end = protected_prefix_end(messages)
     if protect_end is None:
@@ -242,6 +244,8 @@ def select_split(
     question = _question_envelope(messages, protect_end)
     if question is not None and question < split:
         split = question
+    if protect_from is not None and protect_from < split:
+        split = protect_from
     if split - protect_end < 2:
         return None
     return split

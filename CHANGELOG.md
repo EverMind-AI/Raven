@@ -548,6 +548,22 @@ All notable changes to Raven are documented here.
   `Unsupported parameter` errors while keeping `max_output_tokens` for models
   outside the `gpt-5.6+` profile.
 
+- Proactive compaction no longer replaces parallel `read_file` images with
+  placeholders before the model has seen them. The proactive prune keeps the
+  newest configured tool exchanges whole
+  (`context.history.compacting.prune.keepRecentPairs`, default 3; 0 keeps
+  none), and a parallel batch counts as one exchange; every eligible body
+  before that boundary is elided. The head summary keeps those exchanges out
+  of the summarized head when a head remains; otherwise it falls back to its
+  token-budget split capped at the newest exchange and skips the summary when
+  too little head remains. Recovery from an actual context overflow or an
+  image refusal is unchanged.
+
+- A CLI sub-agent's reply that contains U+2028, U+2029 or U+0085 is read correctly.
+  The `claude_stream_json`, `codex_jsonl` and `opencode_json` transcripts were
+  split on those characters, so the event holding the reply did not parse, and a
+  Claude run that reported an error with exit code 0 was taken as a success.
+
 - A message containing U+2028, U+2029 or another Unicode line separator (common
   in pasted text) no longer splits its record when trajectory tools read
   `session.jsonl` and `spans.jsonl`: bug reports keep the message instead of

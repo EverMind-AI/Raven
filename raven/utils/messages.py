@@ -1,8 +1,11 @@
-"""Chat message shaping: splitting a reply for a channel's length limit and
-building the assistant message a tool round appends.
+"""Chat message shaping: splitting a reply for a channel's length limit,
+building the assistant message a tool round appends, and the placeholder for a
+tool call that never returned.
 """
 
 from typing import Any
+
+INTERRUPTED_TOOL_RESULT = "[interrupted] this call never returned"
 
 
 def split_message(content: str, max_len: int = 2000) -> list[str]:
@@ -54,4 +57,4 @@ def build_assistant_message(
     return msg
 
 
-__all__ = ["build_assistant_message", "split_message"]
+__all__ = ["INTERRUPTED_TOOL_RESULT", "build_assistant_message", "split_message"]
