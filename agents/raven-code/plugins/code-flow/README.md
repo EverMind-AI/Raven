@@ -5,14 +5,20 @@
 The one-shot launcher enables `plugins.config["code-flow"].verifyDeliverables`.
 Set it to `false` in a custom config to opt out. ACP requires explicit opt-in.
 
-For work that changes files or delivers artifacts, Raven-Code takes the
-acceptance criteria from the task and checks the final artifacts against them.
-If edits are recorded or the current turn leaves its checklist open, Raven-Code
-can ask for one extra review before sending its answer. A checklist completed
-in a later tool batch than the latest recorded edit can satisfy the review.
-Verification still relies on the agent's judgment and the available checks. The
-review is skipped when the turn is on its last allowed iteration or its clock
-shows under 60 seconds.
+Raven-Code asks the agent to review recorded file changes before it sends
+its answer, even if the agent has completed its checklist. An open checklist
+updated during the current turn can also trigger this review. For nontrivial
+changes, the agent should look for a counterexample and derive the expected
+result from the task or an independent reference. It can reuse existing
+evidence if that evidence still covers the risk.
+
+If the agent changes files after the first review, Raven-Code asks it to
+recheck the affected behavior once. Set `RAVEN_GATE_MAX_ROUNDS=1` to allow
+only the first reminder or `0` to skip both. The default and maximum are two
+reminders per turn. Raven-Code skips either reminder on the last allowed
+iteration or with less than 60 seconds remaining. Verification depends on
+the agent's judgment and the checks it can run.
+
 The extra prompt guidance is included when it fits beside repository
 instructions and workspace safety guidance.
 
