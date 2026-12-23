@@ -182,9 +182,10 @@ known missing-file repairs can still offer installation.
 
 ## Acceptance and open limits
 
-The production service admits the 63 successful preparation combinations in the
-[measured matrix](local-agent-installation-platforms.md). Windows x64 Kiro stays
-manual. New versions, native bytes and host tuples require separate acceptance. Candidate metadata or a
+The production service admits 64 combinations for installation based on the
+[four-host results and separate Windows Kiro check](local-agent-installation-platforms.md).
+Windows x64 Kiro passed installation and reuse, but its ACP check failed.
+New versions, native bytes and host tuples require separate acceptance. Candidate metadata or a
 mock platform is not execution evidence; inert process tests are not real Agent startup.
 The full 16-Agent matrix must distinguish passed, failed, blocked, not run,
 inconclusive and a vendor-documented unsupported platform.

@@ -431,8 +431,9 @@ status; its nullable `prepared` and `operation` do not change the availability p
 credentials, Model configuration or Agent table. `subagents.install` strictly accepts
 only the canonical preset identifier. `InstallationService` executes only accepted
 preset/OS/architecture/variant tuples. The production service limits execution to
-the 63 measured preparation successes. A standalone service defaults to no targets.
-Windows x64 Kiro stays manual until its actual installation passes.
+64 measured preparation successes across four host profiles. A standalone service
+defaults to no targets. Windows x64 Kiro is eligible for installation even though
+its separate ACP initialization check failed in the isolated profile.
 Linux variants include the exact libc name/version. Native variants also include
 the selected publisher digest, so acceptance cannot spread to another ABI or payload.
 Managed npm executables are appended to the captured local launch PATH without

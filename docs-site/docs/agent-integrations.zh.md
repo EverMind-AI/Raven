@@ -220,9 +220,12 @@ TokenWise usage tracking；配置关闭它时该参数会直接报错，而不�
 
 缺少本地 Agent 时，可点击下载按钮安装固定版本，安装完成后再单独登录。
 自动安装支持使用 glibc 2.39 的 Linux x64 和 ARM64、macOS ARM64，以及
-Windows x64（Kiro 需手动安装）。其他环境仍可手动安装。
+Windows x64。其他环境仍可手动安装。
 Linux 的 Hermes 需要支持 zstd 的 `unsquashfs`。Claude Code、Codex 和 Pi
 可使用 npm 默认缓存，或将 `npm_config_cache` 设为绝对路径。
+
+Windows x64 支持一键安装 Kiro CLI 3.11.1。在隔离的 Windows 环境中，
+Kiro 启动 ACP 时曾报错 `home directory not found`。安装后请单独检查连接。
 
 自动安装 OpenCode、OpenClaw、MiniMax Code、DSH 和 Grok 需要 npm 11.16.0 或更高版本，
 以便限制可执行的安装脚本。若版本过低，请升级 npm 后重试。

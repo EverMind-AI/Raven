@@ -11,15 +11,23 @@ The [four-host run after retry](https://github.com/EverMind-AI/Raven/actions/run
 established 63 preparation, detection and warm-reuse successes. Four macOS
 cases had no runner on the first attempt. The retry supplied those results.
 All eight Claude and Codex SDK handshakes passed. The aggregate failed because
-Windows Kiro failed twice after cabinet extraction. A later extraction change
-has local fixture coverage only. Its Windows automatic route stays closed.
+Windows Kiro failed twice after cabinet extraction.
+
+A [separate Windows x64 Kiro run](https://github.com/EverMind-AI/Raven/actions/runs/51296657474)
+after the extraction fix verified Kiro CLI 3.11.1 installation, detection,
+duplicate suppression and warm reuse with unchanged configuration. The original
+`kiro-cli acp --agent-engine=v3` command exited with `home directory not found`
+before responding to `initialize`. The installed file passed its digest check.
+The running image could not be verified. The maintainer accepted this exact
+MSI for installation only. The table combines preparation results from two
+revisions. Neither run passed all launch checks.
 
 | Host | Automatic installation | Manual only |
 | --- | ---: | --- |
 | Linux x64, glibc 2.39 | 16 | None |
 | Linux ARM64, glibc 2.39 | 16 | None |
 | macOS ARM64 | 16 | None |
-| Windows x64 | 15 | Kiro |
+| Windows x64 | 16 | None |
 
 The Windows Grok command timed out on the first attempt and passed on retry.
 The [separate cold-start diagnostic](https://github.com/EverMind-AI/Raven/actions/runs/51240237250)
@@ -227,7 +235,7 @@ or native Windows startup is inferred from those checks.
 - [Antigravity](https://antigravity.google/docs/getting-started/?tab=cli)
   Windows passed the original launch gate in the third cohort.
   [Kiro](https://kiro.dev/docs/cli/installation/) Windows publishes MSI assets;
-  the new private cabinet route still needs Windows acceptance.
+  the x64 cabinet route passed preparation. ACP startup remains unverified.
   The fixed Kiro 3.11.1 index has no Windows ARM64 artifact; this does not establish
   a permanent product-wide exclusion.
 

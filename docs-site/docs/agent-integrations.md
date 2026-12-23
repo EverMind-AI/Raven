@@ -276,10 +276,14 @@ exit, including when the final result has yet to be written.
 
 Use the download button on a missing local agent to install the pinned version.
 Installation and sign-in are separate. Automatic installation covers Linux
-x64 and ARM64 with glibc 2.39, macOS ARM64 and Windows x64 except Kiro.
+x64 and ARM64 with glibc 2.39, macOS ARM64 and Windows x64.
 Other configurations retain manual installation. Linux Hermes needs
 `unsquashfs` with zstd support. For Claude Code, Codex and Pi, keep the default
 npm cache or set `npm_config_cache` to an absolute path.
+
+Windows x64 supports one-click installation of Kiro CLI 3.11.1. In an isolated
+Windows profile, Kiro reported `home directory not found` when starting ACP.
+Check the connection separately after installation.
 
 Automatic installation of OpenCode, OpenClaw, MiniMax Code, DSH and Grok
 requires npm 11.16.0 or later to enforce the install script allowlist. If you

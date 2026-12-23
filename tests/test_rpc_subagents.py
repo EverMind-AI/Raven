@@ -5688,7 +5688,12 @@ async def test_installation_never_requires_authentication_or_connects(config_pat
     assert calls == [preset] and config_path.read_bytes() == before
 
 
-async def test_install_rpc_uses_the_release_matrix_and_keeps_windows_kiro_manual(config_path, monkeypatch, tmp_path):
+@pytest.mark.parametrize("matching_pin", [True, False])
+async def test_install_rpc_offers_windows_kiro_only_for_the_verified_msi(
+    config_path, monkeypatch, tmp_path, matching_pin
+):
+    from dataclasses import replace
+
     from raven.agent.subagent import installer
     from raven.rpc.methods import subagents as api
 
@@ -5701,13 +5706,25 @@ async def test_install_rpc_uses_the_release_matrix_and_keeps_windows_kiro_manual
         seen.append(recipe.preset)
         attempt.operation.update(state="succeeded")
 
+    if not matching_pin:
+        candidate = installer._native_candidate
+
+        def changed(recipe):
+            asset = candidate(recipe)
+            return replace(asset, digest="0" * 64) if recipe.preset == "kiro" else asset
+
+        monkeypatch.setattr(installer, "_native_candidate", changed)
+
     service = installer.InstallationService(accepted_targets=installer.INSTALLATIONS.accepted_targets)
     monkeypatch.setattr(api, "INSTALLATIONS", service)
     monkeypatch.setattr(service, "_run", simulate)
     rows = {r["preset"]: r for r in (await api.subagents_list({"probe": False}))["rows"]}
-    assert rows["kiro"]["installation"]["availability"] == "manual"
+    kiro = rows["kiro"]["installation"]
+    assert kiro["availability"] == ("auto" if matching_pin else "manual")
+    assert kiro["candidate_version"] == "3.11.1"
+    assert kiro["prepared"] is None
     assert rows["qwen_code"]["installation"]["availability"] == "auto"
-    assert not (await api.subagents_install({"preset": "kiro"}))["started"]
+    assert (await api.subagents_install({"preset": "kiro"}))["started"] is matching_pin
     assert (await api.subagents_install({"preset": "qwen_code"}))["started"]
     await asyncio.gather(*(a.task for a in service.attempts.values()))
-    assert seen == ["qwen_code"]
+    assert sorted(seen) == (["kiro", "qwen_code"] if matching_pin else ["qwen_code"])

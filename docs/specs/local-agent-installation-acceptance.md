@@ -90,8 +90,10 @@ independent acceptance verdict. Real distribution downloads require explicit ope
 authorization and an isolated test environment. Preserve the source/runtime snapshot
 for each result; a completed test runner does not imply reviewer approval.
 
-The production `accepted_targets` set covers the 63 successful preparation
-combinations in the latest recorded cohort. Windows Kiro remains excluded. A test process may instantiate
+The production `accepted_targets` set combines 63 successful preparations from
+the four-host run with a separate Windows x64 Kiro installation result. The
+maintainer accepted the latter for installation only. The failed ACP check
+still disqualifies that run from full launch acceptance. A test process may instantiate
 `InstallationService` with exactly the selected preset's current host tuple. This
 does not enable production execution and does not replace the installer, its
 worker, network client, integrity check or target validator with fakes. Production

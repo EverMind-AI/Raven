@@ -297,7 +297,7 @@ _RECIPES = (
             "Extract the fixed ZIP or embedded Windows cabinet without running vendor setup.",
             "GNU Linux needs glibc >=2.34 on x64 or >=2.39 on ARM64; reviewed musl fallback is available.",
         ),
-        blockers=("Native Windows ownership, dynamic libraries and CLI v3 migration/Connect require acceptance.",),
+        blockers=("Windows x64 installation passed, but ACP initialization failed in the isolated Windows profile.",),
     ),
     InstallRecipe(
         "pi",
@@ -1381,6 +1381,7 @@ def _release_targets() -> frozenset[tuple[str, str, str, str]]:
                 ":sha512:1bc7d46da13a31c3520b108b31409274403a8dcb54266cd72e83e7415d5803d2542364e1880f0ddb51aa8de537a6e989bc4f0265a854c127e3ef2d5cfa31c410",
             ),
             ("hermes", "win32", "x64", ":sha256:579b5eb36f17863a7403b6337a058b3563efb3438bcd74e9f9e21c8a1e398f07"),
+            ("kiro", "win32", "x64", ":sha256:3a81b85d42756e24c17e6781bdf5639f3ca6fbd55d740e0c215c032d12cffed7"),
         }
     )
     return frozenset(targets)

@@ -2510,7 +2510,7 @@ def test_windows_grok_comparison_requires_closed_client_and_same_native_bytes(tm
         ("linux", "x64", "2.39", 16),
         ("linux", "arm64", "2.39", 16),
         ("darwin", "arm64", "", 16),
-        ("win32", "x64", "", 15),
+        ("win32", "x64", "", 16),
         ("linux", "x64", "2.38", 0),
         ("linux", "arm64", "2.40", 0),
         ("win32", "arm64", "", 0),
@@ -2529,7 +2529,7 @@ def test_production_installation_targets_follow_the_measured_matrix(monkeypatch,
     allowed = {key for key in INSTALL_RECIPES if installer.INSTALLATIONS.status(key)["availability"] == "auto"}
     assert len(allowed) == count
     if count:
-        assert allowed == set(INSTALL_RECIPES) - ({"kiro"} if system == "win32" else set())
+        assert allowed == set(INSTALL_RECIPES)
     assert not list(tmp_path.iterdir())
 
 
