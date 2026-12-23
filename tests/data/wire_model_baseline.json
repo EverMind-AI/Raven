@@ -154,6 +154,14 @@
       "vendorx/zz-probe-1": "vendorx/zz-probe-1",
       "zz-probe-1": "zz-probe-1"
     },
+    "fluence": {
+      "fluence-probe": "openai/fluence-probe",
+      "fluence/vendorx/zz-probe-1": "openai/vendorx/zz-probe-1",
+      "fluence/zz-probe-1": "openai/zz-probe-1",
+      "openai/zz-probe-1": "openai/zz-probe-1",
+      "vendorx/zz-probe-1": "openai/vendorx/zz-probe-1",
+      "zz-probe-1": "openai/zz-probe-1"
+    },
     "gemini": {
       "gemini-probe": "gemini/gemini-probe",
       "gemini/gemini-3.8-flash": "gemini/gemini-3.8-flash",
