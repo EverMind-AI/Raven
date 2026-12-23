@@ -412,6 +412,15 @@
       "vendorx/zz-probe-1": "openai/vendorx/zz-probe-1",
       "zz-probe-1": "openai/zz-probe-1"
     },
+    "rapid_mlx": {
+      "openai/zz-probe-1": "openai/zz-probe-1",
+      "rapid-mlx-probe": "openai/rapid-mlx-probe",
+      "rapid-mlx/zz-probe-1": "openai/zz-probe-1",
+      "rapid_mlx/vendorx/zz-probe-1": "openai/vendorx/zz-probe-1",
+      "rapid_mlx/zz-probe-1": "openai/zz-probe-1",
+      "vendorx/zz-probe-1": "openai/vendorx/zz-probe-1",
+      "zz-probe-1": "openai/zz-probe-1"
+    },
     "siliconflow": {
       "openai/zz-probe-1": "openai/zz-probe-1",
       "siliconflow-probe": "openai/siliconflow-probe",

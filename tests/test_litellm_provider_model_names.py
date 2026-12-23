@@ -71,6 +71,7 @@ BARE_MODEL = {
     "gpustack": "qwen3-8b",
     "ovms": "qwen3-8b",
     "splash": "qwen3-8b",
+    "rapid_mlx": "qwen3-8b",
     "bigmodel": "glm-4.6",
 }
 
@@ -142,12 +143,13 @@ QUALIFIED_RESOLUTION = {
     "aionly": "openai/gpt-5.5",
     "radeon_cloud": "openai/deepseek-v3",
     "opper": "openai/claude-sonnet-4-6",
-    # Three self-hosted servers with no LiteLLM driver, so the same borrowed
+    # Four self-hosted servers with no LiteLLM driver, so the same borrowed
     # route -- and the address, supplied per deployment, is the whole of what
     # sends the call to a box on the LAN instead of to OpenAI.
     "gpustack": "openai/qwen3-8b",
     "ovms": "openai/qwen3-8b",
     "splash": "openai/qwen3-8b",
+    "rapid_mlx": "openai/qwen3-8b",
     # Zhipu's CN platform rides the same driver as Z.ai, so the route is
     # that vendor's and the address in config is what picks the platform.
     "bigmodel": "zai/glm-4.6",
@@ -231,6 +233,7 @@ BARE_RESOLUTION = {
     "gpustack": "openai/qwen3-8b",
     "ovms": "openai/qwen3-8b",
     "splash": "openai/qwen3-8b",
+    "rapid_mlx": "openai/qwen3-8b",
     # A GLM id names its vendor either way, so both spellings agree here --
     # which is why the platform has to be chosen by address, not by id.
     "bigmodel": "zai/glm-4.6",
