@@ -19658,13 +19658,21 @@ fn knowledge_chunks_panel(state: &State) -> Option<El> {
         MUTED,
     ));
     for chunk in &chunks {
-        panel = panel.child(knowledge_chunk_row(chunk));
+        panel = panel.child(knowledge_chunk_row(state, &document_id, chunk));
     }
     Some(panel)
 }
 
-/// One indexed piece: where it sits, what it came from, and what it says.
-fn knowledge_chunk_row(chunk: &KnowledgeChunk) -> El {
+/// One indexed piece: where it sits, what it came from, what it says,
+/// and the two things a reader may do about it.
+fn knowledge_chunk_row(state: &State, document_id: &str, chunk: &KnowledgeChunk) -> El {
+    let busy = state.knowledge_chunks_busy;
+    let chunk_id = chunk.chunk_id.clone();
+    let toggle_id = chunk_id.clone();
+    let delete_id = chunk_id.clone();
+    let toggle_doc = document_id.to_owned();
+    let toggle_key = format!("knowledge-chunk-toggle-{}", chunk.chunk_index);
+    let delete_key = format!("knowledge-chunk-delete-{}", chunk.chunk_index);
     let mut head = row()
         .w_full()
         .gap(8.0)
@@ -19693,7 +19701,7 @@ fn knowledge_chunk_row(chunk: &KnowledgeChunk) -> El {
     if chunk.manual {
         head = head.child(label("written by hand", 10.5, 500.0, GOLD));
     }
-    col()
+    let mut panel = col()
         .key(format!("knowledge-chunk-{}", chunk.chunk_index))
         .w_full()
         .gap(3.0)
@@ -19701,5 +19709,50 @@ fn knowledge_chunk_row(chunk: &KnowledgeChunk) -> El {
         .radius(6.0)
         .fill(color(BASE))
         .child(head)
-        .child(label(chunk.text.as_str(), 11.5, 450.0, TEXT).wrap_anywhere())
+        .child(label(chunk.text.as_str(), 11.5, 450.0, TEXT).wrap_anywhere());
+    let mut actions = row().w_full().gap(8.0).center_y();
+    if chunk.enabled {
+        actions = actions.child(caption_button(&toggle_key, "Disable", !busy, move |s| {
+            s.set_knowledge_chunk_enabled(&toggle_doc, &toggle_id, false);
+        }));
+    } else {
+        actions = actions.child(caption_button(&toggle_key, "Enable", !busy, move |s| {
+            s.set_knowledge_chunk_enabled(&toggle_doc, &toggle_id, true);
+        }));
+    }
+    actions = actions.child(caption_button(&delete_key, "Delete", !busy, move |s| {
+        s.ask_delete_knowledge_chunk(&delete_id);
+    }));
+    panel = panel.child(actions);
+    if state.knowledge_chunk_delete.as_deref() == Some(chunk_id.as_str()) {
+        let cancel_key = format!("knowledge-chunk-delete-cancel-{}", chunk.chunk_index);
+        let confirm_key = format!("knowledge-chunk-delete-sure-{}", chunk.chunk_index);
+        panel = panel.child(
+            row()
+                .key(format!("knowledge-chunk-delete-row-{}", chunk.chunk_index))
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    label("Remove this piece from the index?", 11.5, 500.0, TEXT)
+                        .grow(1.0)
+                        .wrap_anywhere(),
+                )
+                .child(button(
+                    &cancel_key,
+                    "Cancel",
+                    false,
+                    !busy,
+                    State::cancel_delete_knowledge_chunk,
+                ))
+                .child(button(
+                    &confirm_key,
+                    "Delete, really",
+                    true,
+                    !busy,
+                    State::confirm_delete_knowledge_chunk,
+                )),
+        );
+    }
+    panel
 }

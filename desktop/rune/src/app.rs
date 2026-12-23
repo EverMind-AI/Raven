@@ -2042,6 +2042,17 @@ pub enum Action {
     LoadKnowledgeChunks {
         document_id: String,
     },
+    /// Take one piece out of the search, or put it back.
+    SetKnowledgeChunkEnabled {
+        document_id: String,
+        chunk_id: String,
+        enabled: bool,
+    },
+    /// Remove one piece from the index.
+    DeleteKnowledgeChunk {
+        document_id: String,
+        chunk_id: String,
+    },
     MoveKnowledgeDocument {
         base_id: String,
         document_id: String,
@@ -3908,6 +3919,8 @@ pub struct State {
     pub knowledge_chunks: Option<Vec<KnowledgeChunk>>,
     pub knowledge_chunk_total: usize,
     pub knowledge_chunks_busy: bool,
+    /// The piece waiting for a second press before it is removed.
+    pub knowledge_chunk_delete: Option<String>,
     pub knowledge_hits: Option<Vec<KnowledgeHit>>,
     pub knowledge_query: TextEdit,
     pub knowledge_busy: bool,
@@ -4396,6 +4409,7 @@ impl Default for State {
             knowledge_chunks: None,
             knowledge_chunk_total: 0,
             knowledge_chunks_busy: false,
+            knowledge_chunk_delete: None,
             knowledge_hits: None,
             knowledge_query: TextEdit::new(""),
             knowledge_busy: false,
@@ -7900,6 +7914,48 @@ impl State {
         self.knowledge_chunks = None;
         self.knowledge_chunk_total = 0;
         self.knowledge_chunks_busy = false;
+        self.knowledge_chunk_delete = None;
+    }
+
+    /// Take one piece out of the search, or put it back. A piece that is
+    /// switched off stays in the index and stays on screen: it is a piece the
+    /// reader does not want answers from, not one that is gone.
+    pub fn set_knowledge_chunk_enabled(
+        &mut self,
+        document_id: &str,
+        chunk_id: &str,
+        enabled: bool,
+    ) {
+        if self.knowledge_chunks_busy {
+            return;
+        }
+        self.knowledge_chunks_busy = self.dispatch(Action::SetKnowledgeChunkEnabled {
+            document_id: document_id.to_owned(),
+            chunk_id: chunk_id.to_owned(),
+            enabled,
+        });
+    }
+
+    pub fn ask_delete_knowledge_chunk(&mut self, chunk_id: &str) {
+        self.knowledge_chunk_delete = Some(chunk_id.to_owned());
+    }
+
+    pub fn cancel_delete_knowledge_chunk(&mut self) {
+        self.knowledge_chunk_delete = None;
+    }
+
+    pub fn confirm_delete_knowledge_chunk(&mut self) {
+        let Some(chunk_id) = self.knowledge_chunk_delete.clone() else {
+            return;
+        };
+        let Some(document_id) = self.knowledge_chunk_document.clone() else {
+            return;
+        };
+        self.knowledge_chunk_delete = None;
+        self.knowledge_chunks_busy = self.dispatch(Action::DeleteKnowledgeChunk {
+            document_id,
+            chunk_id,
+        });
     }
 
     pub fn reindex_knowledge_doc(&mut self, id: &str) {
@@ -18680,6 +18736,53 @@ mod knowledge_tests {
         );
         assert_eq!(state.knowledge_chunks.as_ref().map(Vec::len), Some(1));
         assert_eq!(state.knowledge_chunk_total, 1);
+    }
+
+    #[test]
+    fn a_piece_can_be_taken_out_of_the_search_and_put_back() {
+        let mut state = State::default();
+        state.open_knowledge_chunks("doc-1");
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.set_knowledge_chunk_enabled("doc-1", "chunk-1", false);
+        let action = actions.try_recv().expect("the switch is written through");
+        let Action::SetKnowledgeChunkEnabled {
+            document_id,
+            chunk_id,
+            enabled,
+        } = action
+        else {
+            panic!("expected the piece to be switched");
+        };
+        assert_eq!(document_id, "doc-1");
+        assert_eq!(chunk_id, "chunk-1");
+        assert!(!enabled);
+    }
+
+    #[test]
+    fn removing_a_piece_asks_twice() {
+        let mut state = State::default();
+        state.open_knowledge_chunks("doc-1");
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.ask_delete_knowledge_chunk("chunk-1");
+        assert_eq!(state.knowledge_chunk_delete.as_deref(), Some("chunk-1"));
+        state.cancel_delete_knowledge_chunk();
+        assert!(state.knowledge_chunk_delete.is_none());
+        assert!(actions.try_recv().is_err());
+        state.ask_delete_knowledge_chunk("chunk-1");
+        state.confirm_delete_knowledge_chunk();
+        let action = actions.try_recv().expect("the removal is written through");
+        let Action::DeleteKnowledgeChunk {
+            document_id,
+            chunk_id,
+        } = action
+        else {
+            panic!("expected the piece to be removed");
+        };
+        assert_eq!(document_id, "doc-1");
+        assert_eq!(chunk_id, "chunk-1");
+        assert!(state.knowledge_chunk_delete.is_none());
     }
 
     #[test]
