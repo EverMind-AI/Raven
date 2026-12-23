@@ -292,10 +292,20 @@ def _unpack_kiro(archive: Path, destination: Path) -> None:
         cabinet = Path(temporary) / "kiro.cab"
         _kiro_cabinet(archive, cabinet)
         expand = Path(os.environ["SystemRoot"]) / "System32/expand.exe"
-        subprocess.run([str(expand), str(cabinet), "-F:KiroCliExe", temporary], check=True, stdout=subprocess.DEVNULL)
-        entry = Path(temporary) / "KiroCliExe"
-        if entry.is_symlink() or not entry.is_file() or entry.stat().st_size != _KIRO_ENTRY_BYTES:
-            raise ValueError("unsafe_archive: unexpected Kiro executable")
+        # The verified cabinet contains one file. Identify it by its bytes
+        # even when expand does not preserve the extensionless member name.
+        output = Path(temporary) / "expanded"
+        output.mkdir()
+        subprocess.run([str(expand), str(cabinet), "-F:*", str(output)], check=True, stdout=subprocess.DEVNULL)
+        entries = list(output.iterdir())
+        if len(entries) != 1:
+            raise ValueError(f"unsafe_archive: Kiro expansion produced {len(entries)} entries, expected one")
+        entry = entries[0]
+        info = entry.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or entry.is_junction():
+            raise ValueError("unsafe_archive: Kiro expansion produced a linked or non-regular entry")
+        if info.st_size != _KIRO_ENTRY_BYTES:
+            raise ValueError(f"unsafe_archive: Kiro executable has {info.st_size} bytes, expected {_KIRO_ENTRY_BYTES}")
         (destination / "bin").mkdir()
         entry.chmod(0o755)
         entry.rename(destination / "bin/kiro-cli.exe")

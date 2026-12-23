@@ -146,7 +146,9 @@ On Windows x64, Hermes and Kiro retain a private per-preset directory under
 `tools/native`. Raven decodes the URI paths in the Hermes MSIX before validating
 and extracting the payload. Its launcher depends on the relative Python layout.
 For Kiro, the worker reads the measured cabinet sectors of the pinned MSI,
-checks the cabinet hash and extracts only KiroCliExe. Re-measure the sector
+checks the single-member cabinet hash and expands it into a fresh directory.
+It requires one regular, unshared file with the pinned size and launcher hash
+regardless of the filename returned by expand.exe. Re-measure the sector
 layout and both hashes before changing that MSI. Neither route runs an installer.
 The worker checks the launcher hash and publishes the tree in a single rename.
 A matching internal marker can recover a missing outer receipt. An unknown,

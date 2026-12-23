@@ -1109,23 +1109,72 @@ def test_kiro_cabinet_refuses_an_incomplete_stream(tmp_path):
         native._kiro_cabinet(source, tmp_path / "bad.cab")
 
 
-def test_kiro_extracts_only_the_measured_member_and_never_executes_setup(tmp_path, monkeypatch):
+@pytest.mark.parametrize("case", ["exact", "renamed", "empty", "multiple", "short", "directory", "linked"])
+def test_kiro_extracts_only_the_measured_member_and_never_executes_setup(tmp_path, monkeypatch, case):
     from pathlib import Path
     from unittest.mock import Mock
 
     def expand(argv, **kwargs):
         assert Path(argv[0]) == tmp_path / "System32/expand.exe"
-        assert argv[2] == "-F:KiroCliExe"
-        with (Path(argv[3]) / "KiroCliExe").open("wb") as stream:
-            stream.write(b"fixture")
+        output = Path(argv[3])
+        assert output.is_dir() and not list(output.iterdir())
+        assert Path(argv[1]).parent != output
+        assert argv[2] == "-F:*"
+        if case == "empty":
+            return
+        entry = output / ("kiro.bin" if case == "renamed" else "KiroCliExe")
+        if case == "directory":
+            entry.mkdir()
+            return
+        entry.write_bytes(b"short" if case == "short" else b"fixture")
+        if case == "multiple":
+            (output / "second").write_bytes(b"extra")
+        if case == "linked":
+            os.link(entry, tmp_path / "foreign")
 
     monkeypatch.setenv("SystemRoot", str(tmp_path))
     monkeypatch.setattr(native, "_KIRO_ENTRY_BYTES", 7)
     monkeypatch.setattr(native, "_kiro_cabinet", Mock())
     monkeypatch.setattr(native.subprocess, "run", expand)
     output = tmp_path / "dest"
+    pin = asset(b"x", "msi", "bin/kiro-cli.exe")
+    if case in ("exact", "renamed"):
+        native.extract(pin, tmp_path / "fixture.msi", output)
+        assert (output / "bin/kiro-cli.exe").read_bytes() == b"fixture"
+    else:
+        with pytest.raises(ValueError, match="unsafe_archive"):
+            native.extract(pin, tmp_path / "fixture.msi", output)
+        assert not (output / "bin").exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Exercise the native Windows LZX cabinet reader")
+def test_kiro_uses_windows_expand_for_an_extensionless_cabinet_member(tmp_path, monkeypatch):
+    import subprocess
+    from pathlib import Path
+
+    member = tmp_path / "KiroCliExe"
+    member.write_bytes(b"inert payload" * 1024)
+    monkeypatch.setattr(native, "_KIRO_ENTRY_BYTES", member.stat().st_size)
+
+    def create_cabinet(archive, cabinet):
+        subprocess.run(
+            [
+                str(Path(os.environ["SystemRoot"]) / "System32/makecab.exe"),
+                "/D",
+                "CompressionType=LZX",
+                "/D",
+                "CompressionMemory=18",
+                member.name,
+                str(cabinet),
+            ],
+            cwd=tmp_path,
+            check=True,
+        )
+
+    monkeypatch.setattr(native, "_kiro_cabinet", create_cabinet)
+    output = tmp_path / "private payload"
     native.extract(asset(b"x", "msi", "bin/kiro-cli.exe"), tmp_path / "fixture.msi", output)
-    assert (output / "bin/kiro-cli.exe").read_bytes() == b"fixture"
+    assert (output / "bin/kiro-cli.exe").read_bytes() == member.read_bytes()
 
 
 @posix_publication
