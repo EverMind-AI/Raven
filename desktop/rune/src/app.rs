@@ -12,18 +12,19 @@ use crate::cron::{self, Freq};
 use crate::protocol::{
     AgentInstallation, AgentPluginMcp, AgentPluginPathProblem, AgentPluginRow, AgentPluginServer,
     Approval, BrowserConsoleLine, BrowserRef, BrowserState, BrowserTab, BugReportDecision,
-    BugReportItemResult, BugReportProbe, BugReportProblem, BugReportStatus, ChannelRow,
-    ClarifyRequest, ConfirmRequest, CredentialRequest, CronJob, CronRunEntry, CronSaved, CtxParts,
-    DagDoneFile, DagRunRow, DagRunSnapshot, DagStartedNode, Decision, Deliverable, DirectTurn,
-    EverosRoles, ExtAgentRow, ExtSkill, ExtTool, FsDirsReply, FsEntry, ImportCurrent, ImportPhase,
-    ImportScan, ImportStatus, InstanceRow, InstanceToolCall, KnowledgeBase, KnowledgeDocument,
-    KnowledgeFolder, KnowledgeHit, KnowledgeStatus, MachineAdded, MachineInstallStarted,
-    MachineProblem, MachineRemoved, MachineRow, McpServer, MemoryItem, MemoryStats, ModelChoice,
-    ModelOptions, PictureSearch, PlughubDetailReply, ProjectSkillsReply, ProviderModels, SearchHit,
-    Session, SessionModeOption, SessionOrigin, SettingsUsage, SkillDetail, StoredMessage,
-    SubagentCall, SubagentContext, SubagentInstanceModeReply, SubagentInstanceModelReply,
-    SubagentModeOption, TaskBoards, TaskNode, TaskRow, TrajectoryDetail, TrajectoryEntry,
-    TrajectoryExportStatus, TrajectoryState, TrajectoryTurn, TurnEvent, WireToolCall,
+    BugReportItemResult, BugReportProbe, BugReportProblem, BugReportStatus, ChannelField,
+    ChannelRow, ClarifyRequest, ConfirmRequest, CredentialRequest, CronJob, CronRunEntry,
+    CronSaved, CtxParts, DagDoneFile, DagRunRow, DagRunSnapshot, DagStartedNode, Decision,
+    Deliverable, DirectTurn, EverosRoles, ExtAgentRow, ExtSkill, ExtTool, FsDirsReply, FsEntry,
+    ImportCurrent, ImportPhase, ImportScan, ImportStatus, InstanceRow, InstanceToolCall,
+    KnowledgeBase, KnowledgeDocument, KnowledgeFolder, KnowledgeHit, KnowledgeStatus, MachineAdded,
+    MachineInstallStarted, MachineProblem, MachineRemoved, MachineRow, McpServer, MemoryItem,
+    MemoryStats, ModelChoice, ModelOptions, PictureSearch, PlughubDetailReply, ProjectSkillsReply,
+    ProviderModels, SearchHit, Session, SessionModeOption, SessionOrigin, SettingsUsage,
+    SkillDetail, StoredMessage, SubagentCall, SubagentContext, SubagentInstanceModeReply,
+    SubagentInstanceModelReply, SubagentModeOption, TaskBoards, TaskNode, TaskRow,
+    TrajectoryDetail, TrajectoryEntry, TrajectoryExportStatus, TrajectoryState, TrajectoryTurn,
+    TurnEvent, WireToolCall,
 };
 
 #[derive(Clone, Copy)]
@@ -41,6 +42,159 @@ pub enum SubagentsTab {
     Calls,
     /// The instances this session has used, which a reader can talk to.
     Instances,
+}
+
+/// Which of the three views the connections page shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ChannelTab {
+    /// Every entrance, the ones receiving first.
+    #[default]
+    All,
+    /// The entrances that are receiving messages now.
+    On,
+    /// The ones still to get in.
+    Off,
+}
+
+/// What the live adapter reports about one entrance. The config flag says
+/// what was asked for; this says what happened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChannelConnState {
+    Off,
+    Unknown,
+    Down,
+    Unpaired,
+    Live,
+}
+
+/// What the reader is told about an entrance: it works, it does not work yet,
+/// or it was set up and failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChannelShown {
+    Live,
+    Broken,
+    Idle,
+}
+
+/// How many entrances each tab of the connections page holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ChannelCounts {
+    pub all: usize,
+    pub on: usize,
+    pub off: usize,
+}
+
+/// What the live adapter reports about one entrance. A channel nobody could
+/// ask about is its own answer and not a negative one.
+pub fn channel_conn_state(row: &ChannelRow) -> ChannelConnState {
+    if !row.enabled {
+        return ChannelConnState::Off;
+    }
+    if row.cannot_start {
+        return ChannelConnState::Down;
+    }
+    match row.running {
+        None => ChannelConnState::Unknown,
+        Some(false) => ChannelConnState::Down,
+        Some(true) => {
+            if row.connected == Some(false) {
+                ChannelConnState::Unpaired
+            } else {
+                ChannelConnState::Live
+            }
+        }
+    }
+}
+
+/// What the reader is told. An entrance the host tried and could not start
+/// is this entrance's own trouble; every other way of being deaf belongs to
+/// the host, and the page says so once, over the whole grid.
+pub fn channel_shown(row: &ChannelRow, host_up: bool) -> ChannelShown {
+    match channel_conn_state(row) {
+        ChannelConnState::Live => ChannelShown::Live,
+        ChannelConnState::Down if host_up => ChannelShown::Broken,
+        _ => ChannelShown::Idle,
+    }
+}
+
+/// Whether this entrance signs in rather than gets configured. An entrance
+/// whose schema asks for no credential has no form to fill, so the only way
+/// into it is signing in.
+pub fn channel_scan_login(row: &ChannelRow) -> bool {
+    row.error.is_none()
+        && (row.qr_login == Some(true)
+            || row.fields.iter().filter(|field| field.required).count() == 0)
+}
+
+/// What it costs to get in: a scan-login entrance is one phone away, one
+/// wanting six credentials is an afternoon.
+pub fn channel_cost(row: &ChannelRow) -> usize {
+    if channel_scan_login(row) {
+        0
+    } else {
+        row.fields.iter().filter(|field| field.required).count()
+    }
+}
+
+/// The order the page shows: the entrances that receive first, then the ones
+/// in trouble, then the ones still to get in by what they cost. The receiving
+/// ones keep the order the server listed them in, so the sort is stable.
+pub fn channel_sort_key(row: &ChannelRow, host_up: bool) -> (u8, usize) {
+    match channel_shown(row, host_up) {
+        ChannelShown::Live => (0, 0),
+        ChannelShown::Broken => (1, channel_cost(row)),
+        ChannelShown::Idle => (2, channel_cost(row)),
+    }
+}
+
+/// The row's foot: one word for the three states, so a list of a dozen can
+/// be scanned for the one in trouble.
+pub fn channel_foot(row: &ChannelRow, host_up: bool) -> &'static str {
+    match channel_shown(row, host_up) {
+        ChannelShown::Live => "Connected",
+        ChannelShown::Broken => "Connection problem",
+        ChannelShown::Idle => "Not connected",
+    }
+}
+
+/// What a row says under its name: what to do about a failure, how far this
+/// entrance is from receiving, or, once it receives, that it does.
+pub fn channel_line(row: &ChannelRow, host_up: bool) -> String {
+    if row.error.is_some() {
+        return "Couldn't read this channel's fields".into();
+    }
+    match channel_shown(row, host_up) {
+        ChannelShown::Live => "Messages you send there reach Raven".into(),
+        ChannelShown::Broken => {
+            if row.cannot_start {
+                return match &row.cannot_start_reason {
+                    Some(reason) => crate::i18n::fill("Cannot start: {why}", &[("why", reason)]),
+                    None => "A dependency is missing, so it can't start. Open for the fix.".into(),
+                };
+            }
+            if channel_scan_login(row) {
+                "Sign-in didn't finish. Open to scan again.".into()
+            } else {
+                "Credentials may be wrong. Open to update them.".into()
+            }
+        }
+        ChannelShown::Idle => {
+            if channel_scan_login(row) {
+                return "Sign in by scanning a code with your phone".into();
+            }
+            let missing = row.missing.len();
+            if missing > 0 {
+                return crate::i18n::fill(
+                    "{n} credentials still needed",
+                    &[("n", &missing.to_string())],
+                );
+            }
+            if row.enabled {
+                return "Credentials saved".into();
+            }
+            "Credentials saved, not switched on".into()
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -3527,6 +3681,8 @@ pub struct State {
     pub import_starting: bool,
     pub import_stopping: bool,
     pub channels: Option<Vec<ChannelRow>>,
+    /// Which of the three views the connections page shows.
+    pub channel_tab: ChannelTab,
     pub channels_gateway: bool,
     pub channels_busy: bool,
     pub channels_status: Option<String>,
@@ -4008,6 +4164,7 @@ impl Default for State {
             import_starting: false,
             import_stopping: false,
             channels: None,
+            channel_tab: ChannelTab::All,
             channels_gateway: false,
             channels_busy: false,
             channels_status: None,
@@ -5980,6 +6137,42 @@ impl State {
             return;
         }
         self.channels_busy = self.dispatch(Action::LoadChannels);
+    }
+
+    pub fn set_channel_tab(&mut self, tab: ChannelTab) {
+        self.channel_tab = tab;
+    }
+
+    /// How many entrances each tab holds: all of them, the ones receiving,
+    /// and the ones still to get in.
+    pub fn channel_counts(&self) -> ChannelCounts {
+        let mut counts = ChannelCounts::default();
+        for row in self.channels.iter().flatten() {
+            counts.all += 1;
+            if channel_conn_state(row) == ChannelConnState::Live {
+                counts.on += 1;
+            } else {
+                counts.off += 1;
+            }
+        }
+        counts
+    }
+
+    /// The entrances the chosen tab shows, in the order the page draws them.
+    pub fn visible_channels(&self) -> Vec<&ChannelRow> {
+        let host_up = self.channels_gateway;
+        let mut visible: Vec<&ChannelRow> = self
+            .channels
+            .iter()
+            .flatten()
+            .filter(|row| match self.channel_tab {
+                ChannelTab::All => true,
+                ChannelTab::On => channel_conn_state(row) == ChannelConnState::Live,
+                ChannelTab::Off => channel_conn_state(row) != ChannelConnState::Live,
+            })
+            .collect();
+        visible.sort_by_key(|row| channel_sort_key(row, host_up));
+        visible
     }
 
     fn channel_row(&self, name: &str) -> Option<&ChannelRow> {
@@ -13328,6 +13521,149 @@ impl State {
             warning: String::new(),
             folder_id: String::new(),
         }]);
+        self.channels_gateway = true;
+        self.channels = Some(vec![
+            ChannelRow {
+                name: "slack".into(),
+                enabled: true,
+                configured: true,
+                missing: Vec::new(),
+                fields: vec![ChannelField {
+                    key: "bot_token".into(),
+                    label: "Bot token".into(),
+                    required: true,
+                    secret: true,
+                    set: true,
+                }],
+                running: Some(true),
+                connected: Some(true),
+                qr_login: Some(false),
+                error: None,
+                cannot_start: false,
+                cannot_start_reason: None,
+            },
+            ChannelRow {
+                name: "weixin".into(),
+                enabled: true,
+                configured: true,
+                missing: Vec::new(),
+                fields: Vec::new(),
+                running: Some(true),
+                connected: Some(false),
+                qr_login: Some(true),
+                error: None,
+                cannot_start: false,
+                cannot_start_reason: None,
+            },
+            ChannelRow {
+                name: "feishu".into(),
+                enabled: true,
+                configured: true,
+                missing: Vec::new(),
+                fields: vec![
+                    ChannelField {
+                        key: "app_id".into(),
+                        label: "App ID".into(),
+                        required: true,
+                        secret: false,
+                        set: true,
+                    },
+                    ChannelField {
+                        key: "app_secret".into(),
+                        label: "App secret".into(),
+                        required: true,
+                        secret: true,
+                        set: true,
+                    },
+                ],
+                running: Some(false),
+                connected: Some(false),
+                qr_login: Some(false),
+                error: None,
+                cannot_start: false,
+                cannot_start_reason: None,
+            },
+            ChannelRow {
+                name: "qq".into(),
+                enabled: true,
+                configured: true,
+                missing: Vec::new(),
+                fields: vec![ChannelField {
+                    key: "app_id".into(),
+                    label: "App ID".into(),
+                    required: true,
+                    secret: false,
+                    set: true,
+                }],
+                running: None,
+                connected: None,
+                qr_login: None,
+                error: None,
+                cannot_start: true,
+                cannot_start_reason: Some("qq-bot is not installed".into()),
+            },
+            ChannelRow {
+                name: "telegram".into(),
+                enabled: false,
+                configured: false,
+                missing: vec!["bot_token".into()],
+                fields: vec![ChannelField {
+                    key: "bot_token".into(),
+                    label: "Bot token".into(),
+                    required: true,
+                    secret: true,
+                    set: false,
+                }],
+                running: None,
+                connected: None,
+                qr_login: None,
+                error: None,
+                cannot_start: false,
+                cannot_start_reason: None,
+            },
+            ChannelRow {
+                name: "email".into(),
+                enabled: false,
+                configured: false,
+                missing: vec!["imap_host".into(), "imap_password".into()],
+                fields: vec![
+                    ChannelField {
+                        key: "imap_host".into(),
+                        label: "IMAP host".into(),
+                        required: true,
+                        secret: false,
+                        set: false,
+                    },
+                    ChannelField {
+                        key: "imap_password".into(),
+                        label: "IMAP password".into(),
+                        required: true,
+                        secret: true,
+                        set: false,
+                    },
+                    ChannelField {
+                        key: "smtp_host".into(),
+                        label: "SMTP host".into(),
+                        required: false,
+                        secret: false,
+                        set: false,
+                    },
+                    ChannelField {
+                        key: "smtp_password".into(),
+                        label: "SMTP password".into(),
+                        required: false,
+                        secret: true,
+                        set: false,
+                    },
+                ],
+                running: None,
+                connected: None,
+                qr_login: None,
+                error: None,
+                cannot_start: false,
+                cannot_start_reason: None,
+            },
+        ]);
     }
 }
 
@@ -18282,5 +18618,177 @@ mod cron_tests {
         assert_eq!(edit.wd, 3);
         assert_eq!(state.cron_at.text, "09:30");
         assert_eq!(state.cron_name.text, "Digest");
+    }
+}
+
+#[cfg(test)]
+mod channel_page_tests {
+    use super::*;
+
+    fn row(name: &str) -> ChannelRow {
+        ChannelRow {
+            name: name.into(),
+            enabled: false,
+            configured: true,
+            missing: Vec::new(),
+            fields: Vec::new(),
+            running: None,
+            connected: None,
+            qr_login: None,
+            error: None,
+            cannot_start: false,
+            cannot_start_reason: None,
+        }
+    }
+
+    fn required(key: &str) -> ChannelField {
+        ChannelField {
+            key: key.into(),
+            label: key.into(),
+            required: true,
+            secret: false,
+            set: false,
+        }
+    }
+
+    #[test]
+    fn a_channel_that_receives_is_live_and_leads_the_list() {
+        crate::i18n::set_language("en");
+        let mut state = State::default();
+        let mut live = row("slack");
+        live.enabled = true;
+        live.running = Some(true);
+        live.connected = Some(true);
+        let mut waiting = row("telegram");
+        waiting.enabled = true;
+        waiting.running = Some(true);
+        waiting.connected = Some(false);
+        state.channels = Some(vec![waiting.clone(), live.clone()]);
+        state.channels_gateway = true;
+        assert_eq!(channel_conn_state(&row("slack")), ChannelConnState::Off);
+        assert_eq!(channel_shown(&live, true), ChannelShown::Live);
+        assert_eq!(channel_shown(&waiting, true), ChannelShown::Idle);
+        let visible = state.visible_channels();
+        assert_eq!(visible[0].name, "slack");
+        assert_eq!(visible.len(), 2);
+    }
+
+    #[test]
+    fn the_entrances_in_trouble_come_before_the_ones_still_to_get_in() {
+        let mut state = State::default();
+        let mut broken = row("feishu");
+        broken.enabled = true;
+        broken.running = Some(false);
+        broken.fields = vec![required("app_id"), required("app_secret")];
+        let mut idle = row("telegram");
+        idle.fields = vec![required("bot_token")];
+        state.channels = Some(vec![idle, broken]);
+        state.channels_gateway = true;
+        let visible = state.visible_channels();
+        assert_eq!(visible[0].name, "feishu");
+        assert_eq!(visible[1].name, "telegram");
+    }
+
+    #[test]
+    fn a_host_that_is_not_running_leaves_no_entrance_in_trouble() {
+        let mut broken = row("feishu");
+        broken.enabled = true;
+        broken.running = Some(false);
+        assert_eq!(channel_shown(&broken, true), ChannelShown::Broken);
+        assert_eq!(channel_shown(&broken, false), ChannelShown::Idle);
+    }
+
+    #[test]
+    fn a_scan_login_entrance_costs_nothing() {
+        let mut scan = row("weixin");
+        scan.enabled = true;
+        scan.qr_login = Some(true);
+        let mut keyed = row("telegram");
+        keyed.fields = vec![required("bot_token")];
+        assert!(channel_scan_login(&scan));
+        assert!(!channel_scan_login(&keyed));
+        assert_eq!(channel_cost(&scan), 0);
+        assert_eq!(channel_cost(&keyed), 1);
+    }
+
+    #[test]
+    fn the_tabs_count_and_filter_what_they_hold() {
+        let mut state = State::default();
+        let mut live = row("slack");
+        live.enabled = true;
+        live.running = Some(true);
+        let mut off = row("telegram");
+        off.enabled = false;
+        state.channels = Some(vec![live, off]);
+        state.channels_gateway = true;
+        let counts = state.channel_counts();
+        assert_eq!(counts.all, 2);
+        assert_eq!(counts.on, 1);
+        assert_eq!(counts.off, 1);
+        state.set_channel_tab(ChannelTab::On);
+        let on = state.visible_channels();
+        assert_eq!(on.len(), 1);
+        assert_eq!(on[0].name, "slack");
+        state.set_channel_tab(ChannelTab::Off);
+        let off = state.visible_channels();
+        assert_eq!(off.len(), 1);
+        assert_eq!(off[0].name, "telegram");
+    }
+
+    #[test]
+    fn a_row_says_what_to_do_about_the_entrance() {
+        crate::i18n::set_language("en");
+        let mut keyed = row("telegram");
+        keyed.missing = vec!["bot_token".into()];
+        keyed.fields = vec![required("bot_token")];
+        assert_eq!(channel_line(&keyed, true), "1 credentials still needed");
+        assert_eq!(channel_foot(&keyed, true), "Not connected");
+        let mut scan = row("weixin");
+        scan.enabled = true;
+        scan.qr_login = Some(true);
+        assert_eq!(
+            channel_line(&scan, true),
+            "Sign in by scanning a code with your phone"
+        );
+        let mut broken = row("qq");
+        broken.enabled = true;
+        broken.cannot_start = true;
+        broken.cannot_start_reason = Some("qq-bot is not installed".into());
+        assert_eq!(
+            channel_line(&broken, true),
+            "Cannot start: qq-bot is not installed"
+        );
+        assert_eq!(channel_foot(&broken, true), "Connection problem");
+    }
+
+    #[test]
+    fn a_field_read_that_failed_is_not_a_channel_in_trouble() {
+        crate::i18n::set_language("en");
+        let mut unreadable = row("matrix");
+        unreadable.error = Some("the schema could not be read".into());
+        assert_eq!(
+            channel_line(&unreadable, true),
+            "Couldn't read this channel's fields"
+        );
+        assert!(!channel_scan_login(&unreadable));
+    }
+
+    #[test]
+    fn the_demo_scene_shows_a_channel_of_every_shape() {
+        let mut state = State::default();
+        state.demo();
+        let counts = state.channel_counts();
+        assert_eq!(counts.all, 6);
+        assert_eq!(counts.on, 1);
+        assert_eq!(counts.off, 5);
+        let visible = state.visible_channels();
+        let names = visible
+            .iter()
+            .map(|row| row.name.as_str())
+            .collect::<Vec<&str>>();
+        assert_eq!(
+            names,
+            vec!["slack", "qq", "feishu", "weixin", "telegram", "email"]
+        );
     }
 }

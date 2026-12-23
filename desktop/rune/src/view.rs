@@ -10,10 +10,11 @@ use rune::{
 use rune_kit::{Kit, Markdown};
 
 use crate::app::{
-    ASK_CLIP_LINES, Action, AgentFilter, Connection, CronEdit, DATE_GAP_MINUTES, DeskChange,
-    DeskPane, DeskPaneKind, Entry, ExtAgentsTab, ImportRowKind, KnowledgeAddKind, PERMISSION_TIERS,
-    Role, RoleValue, SettingsTab, SkillFilter, SkillsTab, State, SubagentOrb, SubagentsTab, Theme,
-    ask_is_clipped, chat_context_pin, chat_effort, chat_iter_cap, role_clearable,
+    ASK_CLIP_LINES, Action, AgentFilter, ChannelShown, ChannelTab, Connection, CronEdit,
+    DATE_GAP_MINUTES, DeskChange, DeskPane, DeskPaneKind, Entry, ExtAgentsTab, ImportRowKind,
+    KnowledgeAddKind, PERMISSION_TIERS, Role, RoleValue, SettingsTab, SkillFilter, SkillsTab,
+    State, SubagentOrb, SubagentsTab, Theme, ask_is_clipped, channel_foot, channel_line,
+    channel_shown, chat_context_pin, chat_effort, chat_iter_cap, role_clearable,
     role_everos_missing, role_everos_section, role_follows_chat, role_kind, role_locked,
     role_media_kind, role_name, role_offered_models, role_optional, role_provider_name,
     role_providers, role_use, role_value, role_visible, split_attachments, tool_blocker,
@@ -10008,39 +10009,77 @@ fn channel_field_label(row: &ChannelRow, key: &str) -> String {
         .unwrap_or_else(|| key.to_owned())
 }
 
-fn channel_state(row: &ChannelRow) -> String {
-    if let Some(error) = &row.error {
-        return crate::i18n::fill("Field read failed: {error}", &[("error", &error)]);
-    }
-    if row.cannot_start && row.enabled {
-        return row
-            .cannot_start_reason
-            .clone()
-            .unwrap_or_else(|| "This channel cannot start in this build.".into());
-    }
-    let mut parts = vec![if row.enabled {
-        "enabled".to_owned()
-    } else {
-        "off".to_owned()
-    }];
-    if let Some(running) = row.running {
-        parts.push(if running { "running" } else { "not running" }.into());
-    }
-    if let Some(connected) = row.connected {
-        parts.push(if connected { "paired" } else { "not paired" }.into());
-    }
-    if !row.missing.is_empty() {
-        let labels: Vec<String> = row
-            .missing
-            .iter()
-            .map(|key| channel_field_label(row, key))
-            .collect();
-        parts.push(crate::i18n::fill(
-            "needs {labels}",
-            &[("labels", &labels.join(", "))],
-        ));
-    }
-    parts.join(" | ")
+/// The lamp beside a channel's name: green while it receives, red when the
+/// host tried it and could not start it, dim while it is still to get in.
+fn channel_status_dot(shown: ChannelShown) -> El {
+    let ink = match shown {
+        ChannelShown::Live => GREEN,
+        ChannelShown::Broken => ERROR,
+        ChannelShown::Idle => RULE,
+    };
+    el().size(7.0, 7.0).radius(2.0).fill(color(ink))
+}
+
+/// The three views the connections page offers, each with how many
+/// entrances it holds.
+fn channel_tab_row(state: &State) -> El {
+    let counts = state.channel_counts();
+    row()
+        .key("channel-tabs")
+        .w_full()
+        .gap(8.0)
+        .child(channel_tab_chip(
+            "channel-tab-all",
+            "All",
+            counts.all,
+            state.channel_tab == ChannelTab::All,
+            |s: &mut State| s.set_channel_tab(ChannelTab::All),
+        ))
+        .child(channel_tab_chip(
+            "channel-tab-on",
+            "Connected",
+            counts.on,
+            state.channel_tab == ChannelTab::On,
+            |s: &mut State| s.set_channel_tab(ChannelTab::On),
+        ))
+        .child(channel_tab_chip(
+            "channel-tab-off",
+            "Not connected",
+            counts.off,
+            state.channel_tab == ChannelTab::Off,
+            |s: &mut State| s.set_channel_tab(ChannelTab::Off),
+        ))
+}
+
+fn channel_tab_chip(
+    key: &str,
+    title: &str,
+    count: usize,
+    selected: bool,
+    action: impl Fn(&mut State) + 'static,
+) -> El {
+    let title = crate::i18n::localize(title.to_owned());
+    row()
+        .key(key)
+        .role("button")
+        .label(title.as_str())
+        .focusable(true)
+        .h(28.0)
+        .px(12.0)
+        .gap(6.0)
+        .center()
+        .radius(14.0)
+        .fill(color(if selected { WASH } else { PANEL }))
+        .border_sides([1.0; 4], color(if selected { GOLD } else { RULE }))
+        .hover_fill(color("#332b21"))
+        .child(label(
+            title.as_str(),
+            11.5,
+            600.0,
+            if selected { TEXT } else { MUTED },
+        ))
+        .child(label(count.to_string(), 11.0, 500.0, MUTED))
+        .on_press(action)
 }
 
 fn connections_page(state: &State) -> El {
@@ -10069,7 +10108,10 @@ fn connections_page(state: &State) -> El {
                 State::refresh_channels,
             )),
     );
-    if !state.channels_gateway {
+    panel = panel.child(channel_tab_row(state));
+    // Nothing running that could host an entrance: every one of them is deaf
+    // for the same reason, so it is said once, here, and no row repeats it.
+    if state.channels.is_some() && !state.channels_gateway {
         panel = panel.child(label(
             "No channel host is running. A connect or disconnect is saved and applies when one starts.",
             12.5,
@@ -10198,7 +10240,7 @@ fn connections_page(state: &State) -> El {
         );
     }
 
-    let Some(rows) = &state.channels else {
+    if state.channels.is_none() {
         return panel.child(label(
             if state.channels_busy {
                 "Loading channels..."
@@ -10209,14 +10251,15 @@ fn connections_page(state: &State) -> El {
             500.0,
             MUTED,
         ));
-    };
-    if rows.is_empty() {
-        return panel.child(label(
-            "No channels are available in this build.",
-            13.0,
-            500.0,
-            MUTED,
-        ));
+    }
+    let visible = state.visible_channels();
+    if visible.is_empty() {
+        let empty = match state.channel_tab {
+            ChannelTab::All => "No channels available yet",
+            ChannelTab::On => "No channel connected yet",
+            ChannelTab::Off => "Every channel is connected",
+        };
+        return panel.child(label(empty, 13.0, 500.0, MUTED));
     }
     let mut list = col()
         .key("channels-list")
@@ -10225,14 +10268,11 @@ fn connections_page(state: &State) -> El {
         .min_h(0.0)
         .gap(6.0)
         .scroll(ScrollSpec::default());
-    for channel in rows {
+    for channel in visible {
         let name = channel.name.clone();
         let connect_name = name.clone();
         let edit_name = name.clone();
-        let mut state_line = channel_state(channel);
-        if channel.qr_login == Some(true) {
-            state_line.push_str(" | scan-code login");
-        }
+        let shown = channel_shown(channel, state.channels_gateway);
         let mut entry = row()
             .w_full()
             .center_y()
@@ -10247,8 +10287,29 @@ fn connections_page(state: &State) -> El {
                     .grow(1.0)
                     .min_w(0.0)
                     .gap(2.0)
-                    .child(label(channel_label(&name), 13.0, 600.0, TEXT))
-                    .child(label(state_line, 11.5, 450.0, MUTED).truncate()),
+                    .child(
+                        row()
+                            .gap(6.0)
+                            .center_y()
+                            .child(channel_status_dot(shown))
+                            .child(label(channel_label(&name), 13.0, 600.0, TEXT)),
+                    )
+                    .child(label(
+                        channel_line(channel, state.channels_gateway),
+                        11.5,
+                        450.0,
+                        MUTED,
+                    ))
+                    .child(label(
+                        channel_foot(channel, state.channels_gateway),
+                        10.5,
+                        600.0,
+                        match shown {
+                            ChannelShown::Live => GREEN,
+                            ChannelShown::Broken => ERROR,
+                            ChannelShown::Idle => MUTED,
+                        },
+                    )),
             );
         if channel.enabled {
             entry = entry.child(button(
