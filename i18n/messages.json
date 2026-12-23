@@ -15985,6 +15985,10 @@
     "the agent's own default": "智能体自己的默认档",
     "Use the session's": "用会话的档",
     "Without an override it runs at {mode}.": "没有覆盖时它跑在 {mode}。",
-    "the agent's own": "智能体自己的"
+    "the agent's own": "智能体自己的",
+    "New instance": "新建实例",
+    "Start": "启动",
+    "No agent on the roster can hold a conversation.": "名册上还没有能对话的智能体。",
+    "The instance is ready.": "实例已经就绪。"
   }
 }

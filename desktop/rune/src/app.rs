@@ -1863,6 +1863,13 @@ pub enum Action {
         handle: String,
         model: Option<String>,
     },
+    /// Start a fresh instance of one agent, the only creation a reader drives.
+    CreateSubagentInstance {
+        session: String,
+        agent: String,
+    },
+    /// Read the agent roster without measuring each agent.
+    LoadExtRoster,
     LoadExtAgents,
     /// Write an agent's description and the key it needs. The description
     /// travels only when the reader changed it.
@@ -2385,6 +2392,8 @@ pub enum Update {
     SubagentInstanceModel(SubagentInstanceModelReply),
     /// The server refused a write on one instance.
     SubagentInstanceFailed(String),
+    /// A fresh instance was made, and it joins the list.
+    SubagentInstanceCreated(Box<InstanceRow>),
     ExtAgents(Vec<ExtAgentRow>),
     /// A write on an agent landed, or the server refused it.
     AgentSaved {
@@ -2667,6 +2676,13 @@ pub fn agent_install_running(agent: &ExtAgentRow) -> bool {
         .as_ref()
         .and_then(|installation| installation.operation.as_ref())
         .is_some_and(|operation| matches!(operation.state.as_str(), "queued" | "running"))
+}
+
+/// Whether this agent can be given a fresh instance: enabled, and it
+/// keeps a conversation. A stateless agent answers every turn from nothing,
+/// so a handle onto it would name a conversation that does not exist.
+pub fn agent_addressable(agent: &ExtAgentRow) -> bool {
+    agent.enabled && agent.stateful
 }
 
 /// Whether this computer can install the agent itself: a local preset whose
@@ -3671,6 +3687,10 @@ pub struct State {
     pub subagent_instance_model: Option<SubagentInstanceModelReply>,
     pub subagent_instance_mode_open: bool,
     pub subagent_instance_model_open: bool,
+    /// Whether the list of agents a fresh instance can be made of is open.
+    pub subagent_instance_new_open: bool,
+    /// The agent whose instance is being started.
+    pub subagent_instance_starting: Option<String>,
     pub subagent_instance_status: Option<String>,
     /// How many direct-chat entries this session still owes its main agent.
     pub subagent_pending_handoff: usize,
@@ -4139,6 +4159,8 @@ impl Default for State {
             subagent_instance_model: None,
             subagent_instance_mode_open: false,
             subagent_instance_model_open: false,
+            subagent_instance_new_open: false,
+            subagent_instance_starting: None,
             extagents_open: false,
             extagents_rows: None,
             extagents_busy: false,
@@ -7719,6 +7741,7 @@ impl State {
         self.subagents_tab = tab;
         if tab == SubagentsTab::Instances {
             self.load_subagent_instances();
+            let _ = self.dispatch(Action::LoadExtRoster);
         }
     }
 
@@ -7789,6 +7812,29 @@ impl State {
 
     pub fn toggle_subagent_instance_model_list(&mut self) {
         self.subagent_instance_model_open = !self.subagent_instance_model_open;
+    }
+
+    /// Show the agents a fresh instance can be made of.
+    pub fn toggle_subagent_instance_new(&mut self) {
+        self.subagent_instance_new_open = !self.subagent_instance_new_open;
+    }
+
+    /// Start a fresh instance of one agent and open it.
+    pub fn create_subagent_instance(&mut self, agent: &str) {
+        if self.subagent_instance_starting.is_some() {
+            return;
+        }
+        let Some(session) = self.selected.as_ref().map(|entry| entry.id.clone()) else {
+            return;
+        };
+        self.subagent_instance_starting = Some(agent.to_owned());
+        self.subagent_instance_status = None;
+        if !self.dispatch(Action::CreateSubagentInstance {
+            session,
+            agent: agent.to_owned(),
+        }) {
+            self.subagent_instance_starting = None;
+        }
     }
 
     pub fn close_subagent_instance(&mut self) {
@@ -11492,6 +11538,23 @@ impl State {
             Update::SubagentInstanceFailed(message) => {
                 self.subagent_instance_status = Some(message);
             }
+            Update::SubagentInstanceCreated(instance) => {
+                let instance = *instance;
+                self.subagent_instance_starting = None;
+                self.subagent_instance_new_open = false;
+                if let Some(rows) = self.subagent_instances.as_mut() {
+                    rows.insert(0, instance.clone());
+                }
+                self.subagent_instance_selected =
+                    Some((instance.agent.clone(), instance.handle.clone()));
+                self.subagent_instance_turns = None;
+                self.subagent_instance_turns_busy = true;
+                self.subagent_instance_status = Some("The instance is ready.".into());
+                let _ = self.dispatch(Action::LoadSubagentInstanceTurns {
+                    agent: instance.agent,
+                    handle: instance.handle,
+                });
+            }
             Update::SubagentInstanceForgotten {
                 agent,
                 handle,
@@ -12946,6 +13009,7 @@ impl State {
                 probe_detail: String::new(),
                 group: "installed".into(),
                 has_api_key: false,
+                stateful: false,
                 test_running: false,
                 installation: None,
                 model: None,
@@ -12967,6 +13031,7 @@ impl State {
                 probe_detail: String::new(),
                 group: "installed".into(),
                 has_api_key: false,
+                stateful: false,
                 test_running: false,
                 installation: None,
                 model: None,
@@ -12988,6 +13053,7 @@ impl State {
                 probe_detail: "the gemini command was not found on this computer".into(),
                 group: "uninstalled".into(),
                 has_api_key: false,
+                stateful: false,
                 test_running: false,
                 installation: Some(AgentInstallation {
                     availability: "auto".into(),
@@ -13015,6 +13081,7 @@ impl State {
                 probe_detail: String::new(),
                 group: "installed".into(),
                 has_api_key: false,
+                stateful: true,
                 test_running: false,
                 installation: None,
                 model: Some("gpt-5".into()),
@@ -13047,6 +13114,7 @@ impl State {
                 probe_detail: String::new(),
                 group: "installed".into(),
                 has_api_key: false,
+                stateful: false,
                 test_running: false,
                 installation: None,
                 model: None,
@@ -13362,6 +13430,7 @@ mod agent_sheet_tests {
             probe_detail: String::new(),
             group: "installed".into(),
             has_api_key: false,
+            stateful: false,
             test_running: false,
             installation: None,
             model: None,
@@ -13765,6 +13834,31 @@ mod agent_sheet_tests {
 mod subagent_instance_tests {
     use super::*;
 
+    fn agent_row_for(name: &str) -> ExtAgentRow {
+        ExtAgentRow {
+            name: name.into(),
+            preset: Some(name.into()),
+            kind: "acp".into(),
+            description: "An agent reached over ACP.".into(),
+            enabled: true,
+            configured: true,
+            builtin: false,
+            vendored: false,
+            own: false,
+            machine: None,
+            probe_status: "ready".into(),
+            probe_detail: String::new(),
+            group: "installed".into(),
+            has_api_key: false,
+            stateful: false,
+            test_running: false,
+            installation: None,
+            model: None,
+            model_choices: Vec::new(),
+            model_source: String::new(),
+        }
+    }
+
     fn instance_for(agent: &str, handle: &str) -> InstanceRow {
         InstanceRow {
             agent: agent.into(),
@@ -13803,7 +13897,12 @@ mod subagent_instance_tests {
         state.selected = Some(Session::new("demo:one".into(), "One"));
         state.subagent_instances = Some(vec![instance_for("hermes", "hermes-1")]);
         state.set_subagents_tab(SubagentsTab::Instances);
-        assert!(actions.try_recv().is_err());
+        while let Ok(action) = actions.try_recv() {
+            assert!(
+                !matches!(action, Action::LoadSubagentInstances),
+                "the instances are read again"
+            );
+        }
     }
 
     #[test]
@@ -13844,6 +13943,71 @@ mod subagent_instance_tests {
             }
             _ => panic!("expected the instance to be forgotten"),
         }
+    }
+
+    #[test]
+    fn a_fresh_instance_is_started_for_one_agent() {
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = State::default();
+        state.commands = Some(sender);
+        state.selected = Some(Session::new("demo:one".into(), "One"));
+        state.create_subagent_instance("mira_agent");
+        match actions.try_recv() {
+            Ok(Action::CreateSubagentInstance { session, agent }) => {
+                assert_eq!(session, "demo:one");
+                assert_eq!(agent, "mira_agent");
+            }
+            _ => panic!("expected the instance to be started"),
+        }
+        assert_eq!(
+            state.subagent_instance_starting.as_deref(),
+            Some("mira_agent")
+        );
+    }
+
+    #[test]
+    fn a_new_instance_joins_the_list() {
+        let mut state = State::default();
+        state.subagent_instances = Some(Vec::new());
+        state.apply(
+            Update::SubagentInstanceCreated(Box::new(InstanceRow {
+                agent: "mira_agent".into(),
+                handle: "mira-1".into(),
+                kind: "acp".into(),
+                status: "ok".into(),
+                title: None,
+                run_title: None,
+                resumable: true,
+                updated_at_ms: None,
+                created_at_ms: None,
+                run_id: None,
+                node_id: None,
+            })),
+            &mut Tx::default(),
+        );
+        let rows = state
+            .subagent_instances
+            .as_ref()
+            .expect("the list is still there");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].handle, "mira-1");
+        assert_eq!(
+            state.subagent_instance_selected,
+            Some(("mira_agent".into(), "mira-1".into()))
+        );
+        assert!(state.subagent_instance_starting.is_none());
+    }
+
+    #[test]
+    fn only_an_agent_that_keeps_a_conversation_is_offered() {
+        let mut agent = agent_row_for("mira_agent");
+        agent.stateful = true;
+        assert!(super::agent_addressable(&agent));
+        agent.enabled = false;
+        assert!(!super::agent_addressable(&agent));
+        agent.enabled = true;
+        agent.stateful = false;
+        assert!(!super::agent_addressable(&agent));
     }
 
     #[test]
@@ -14441,6 +14605,7 @@ mod orb_tests {
             probe_detail: String::new(),
             group: String::new(),
             has_api_key: false,
+            stateful: false,
             test_running: false,
             installation: None,
             model: None,

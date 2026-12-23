@@ -24,10 +24,11 @@ use crate::protocol::{
     SessionCompressed, SessionDelete, SessionEffortReply, SessionExport, SessionKnowledge,
     SessionList, SessionModeReply, SessionOpen, SessionPinned, SessionSearch, SessionTitle,
     SettingsGet, SettingsSet, SettingsUsage, SetupStatus, SkillDetail, SkillhubRemoveReply,
-    SubagentContext, SubagentInstanceForgetReply, SubagentInstanceModeReply,
-    SubagentInstanceModelReply, SubagentInstanceTurnsReply, SubagentInstancesReply, SubagentList,
-    Subscription, SystemUpgrade, SystemVersion, TaskBoards, TaskList, TrajectoryDetail,
-    TrajectoryExportJob, TrajectoryExportStatus, TrajectoryList, TrajectoryState, TrajectoryTurns,
+    SubagentContext, SubagentInstanceCreateReply, SubagentInstanceForgetReply,
+    SubagentInstanceModeReply, SubagentInstanceModelReply, SubagentInstanceTurnsReply,
+    SubagentInstancesReply, SubagentList, Subscription, SystemUpgrade, SystemVersion, TaskBoards,
+    TaskList, TrajectoryDetail, TrajectoryExportJob, TrajectoryExportStatus, TrajectoryList,
+    TrajectoryState, TrajectoryTurns,
 };
 
 /// The tools the reader switched off, as the config holds them.
@@ -2655,6 +2656,27 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                         Err(error) => return Err(error),
                     };
                 (self.notify)(Update::SubagentInstanceModel(reply));
+            }
+            Action::CreateSubagentInstance { session, agent } => {
+                let reply: SubagentInstanceCreateReply = match self
+                    .rpc
+                    .call(
+                        "subagents.instance.create",
+                        json!({"agent": agent, "session_key": session}),
+                    )
+                    .await
+                {
+                    Ok(reply) => reply,
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::SubagentInstanceFailed(error.message()));
+                        return Ok(());
+                    }
+                    Err(error) => return Err(error),
+                };
+                (self.notify)(Update::SubagentInstanceCreated(Box::new(reply.instance)));
+            }
+            Action::LoadExtRoster => {
+                self.load_ext_agents(false).await?;
             }
 
             Action::LoadExtAgents => {
