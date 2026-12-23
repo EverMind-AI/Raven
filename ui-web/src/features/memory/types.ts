@@ -1,3 +1,5 @@
+import type { ResultOf } from '../../rpc/generated'
+
 export type MemKind = 'episode' | 'profile' | 'agent_case' | 'agent_skill'
 
 /* One memory row as memory.list answers it. Which optional fields are
@@ -34,9 +36,10 @@ export interface MemStats {
   /* The backend the page is reading, as memory.backend names it; null when
      backend-driven memory is off. */
   backend?: string | null
-  /* EverOS backends this install can read through, local first. A name absent
+  /* Backends this install can read through, local first. A name absent
      here has no plugin behind it, and the switch draws that segment disabled. */
   available_backends?: string[]
+  everme_status?: ResultOf<'memory.stats'>['everme_status']
   /* Whether the hosted backend has a key. False with the cloud selected is the
      one state the page replaces with its key-entry panel: the store answers
      401 there, and "cannot reach the service" would hide the fix. */
@@ -55,11 +58,13 @@ export interface MemListRequest {
   page: number
   page_size: number
   q: string | null
+  conversation_id?: string
 }
 
 export interface MemListResult {
   items?: MemItem[]
   total?: number
+  next_page?: number | null
   /* Same note MemStats carries: an empty page with a reason rather than an
      error with a retry button that cannot help. */
   note?: string | null

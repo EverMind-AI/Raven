@@ -30,8 +30,22 @@
   min-height: 0;
 }
 
-.memory-page .memsrc {
-  width: 236px;
+.memory-page .page-bar-end {
+  max-width: 100%;
+}
+
+.memory-page .page-bar-end .memsrc {
+  width: min(320px, 100cqi);
+  grid-template-columns: 1fr 1fr 0.75fr;
+}
+
+.memlookup {
+  width: 100%;
+}
+
+.memkpi-k:only-child {
+  font-size: 14px;
+  font-weight: 500;
 }
 
 /* The switch's sentences and the change-key link, under the title row and

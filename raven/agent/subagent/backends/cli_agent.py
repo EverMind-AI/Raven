@@ -65,6 +65,7 @@ from raven.agent.subagent.backends.transcript import (
     parse_codex_jsonl,
     parse_openclaw_json,
     parse_opencode_json,
+    transcript_lines,
 )
 from raven.agent.subagent.instances import InstanceRegistry, get_registry, hold_handle
 from raven.agent.subagent.mcp_grant import (
@@ -158,7 +159,7 @@ def _human_failure(stdout: str, stderr: str) -> str:
     Nothing at all is the last resort, and a fine one: the caller then says
     which agent failed and with what code, which beats showing a transcript.
     """
-    for line in reversed(stdout.splitlines()):
+    for line in reversed(transcript_lines(stdout)):
         frame = _parsed(line.strip())
         if not isinstance(frame, dict):
             continue
@@ -167,7 +168,7 @@ def _human_failure(stdout: str, stderr: str) -> str:
             if isinstance(said, str) and said.strip():
                 return _one_line(said)
     for stream in (stderr, stdout):
-        for line in reversed(stream.splitlines()):
+        for line in reversed(transcript_lines(stream)):
             line = line.strip()
             if line and not _framed(line):
                 return _one_line(line)

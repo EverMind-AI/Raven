@@ -170,6 +170,11 @@ Every phase returns a `HookDecision`. Its vocabulary, by field:
   not name a server in your config; name only your identity (`memory.userId` /
   `agentId`, and `user_id` / `agent_id` in the slice), which is what keeps your
   memories apart from every other product's inside one store.
+  When the host uses EverMe, keep your Raven owner ids in `memory` and leave
+  `plugins.config["everme-memory"]` to the launcher. It inherits the host's
+  installation id, token and endpoint as a unit so the host can read back the
+  product's conversation. A product with a separate token keeps its own
+  connection, which can put the conversation outside the host's scope.
 
 Secrets never sit in `config.json` (it is publishable): they ride `.env` or
 the environment, merged in at render time. With no key of your own, the

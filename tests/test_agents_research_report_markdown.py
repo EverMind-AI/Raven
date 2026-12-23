@@ -11,11 +11,15 @@ import time
 import pytest
 from research_flow.support.report_markdown import (
     Span,
+    fenced_spans,
     list_steps,
     parse_blocks,
     parse_inline,
     part_numbered_lists,
     plain_units,
+    scan_sections,
+    section_starts,
+    source_lines,
     span_text,
     split_chunks,
 )
@@ -269,3 +273,106 @@ def test_a_numbered_list_under_a_label_line_gets_the_blank_line_that_makes_it_a_
 )
 def test_a_numbered_line_that_is_no_list_under_a_label_is_left_as_it_is(text):
     assert part_numbered_lists(text + "\n\nafter\r\n") == (text + "\n\nafter\n", 0)
+
+
+# ---------------------------------------------------------------------------
+# The shared section scanner
+# ---------------------------------------------------------------------------
+
+
+def test_the_section_scanner_reports_heading_offsets_and_sections():
+    text = "intro\n\n## One\na\n\n### Two\nb\n"
+    one, two = scan_sections(text)
+    assert (one.heading.start, one.heading.end, one.heading.line) == (
+        text.index("## One"),
+        text.index("## One") + len("## One"),
+        2,
+    )
+    assert (one.heading.level, one.heading.label) == (2, "One")
+    assert (one.start, one.end) == (one.heading.end, text.index("### Two"))
+    assert (two.heading.start, two.heading.end, two.heading.line) == (
+        text.index("### Two"),
+        text.index("### Two") + len("### Two"),
+        5,
+    )
+    assert (two.heading.level, two.heading.label) == (3, "Two")
+    assert (two.start, two.end) == (two.heading.end, len(text))
+
+
+def test_the_section_scanner_reads_every_heading_level_and_its_label():
+    text = "# \u6807\u9898\n\n## **Answer**\n\n### `code`\n"
+    heads = [section.heading for section in scan_sections(text)]
+    assert [(heading.level, heading.label) for heading in heads] == [
+        (1, "\u6807\u9898"),
+        (2, "**Answer**"),
+        (3, "`code`"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "```\n## Not\n```\n## Yes\n",
+        "~~~\n## Not\n~~~\n## Yes\n",
+        "````\n```\n## Not\n```\n````\n## Yes\n",
+        "```\n~~~\n## Not\n~~~\n```\n## Yes\n",
+        "```\r\n## Not\r\n```\r\n## Yes\r\n",
+    ],
+    ids=["backticks", "tildes", "nested", "other_marker_inside", "crlf"],
+)
+def test_a_heading_inside_a_fence_is_not_a_section(text):
+    assert [section.heading.label for section in scan_sections(text)] == ["Yes"]
+
+
+def test_an_unclosed_fence_holds_the_rest_of_the_text():
+    text = "```\n## Not\n"
+    assert scan_sections(text) == ()
+    assert [line.fenced for line in source_lines(text)] == [True, True]
+
+
+def test_section_offsets_index_the_text_across_crlf():
+    text = "## One\r\na\r\n\r\n## Two\r\nb\r\n"
+    one, two = scan_sections(text)
+    assert text[one.start : one.end] == "\r\na\r\n\r\n"
+    assert text[two.start : two.end] == "\r\nb\r\n"
+
+
+def test_fenced_spans_cover_a_nested_block_whole():
+    text = "````\n```\n## Not\n```\n````\n## Yes\n"
+    (span,) = fenced_spans(text)
+    assert text[span[0] : span[1]].startswith("````")
+    assert text[span[0] : span[1]].endswith("````")
+    assert text[span[1] :].startswith("\n## Yes")
+
+
+def test_section_starts_skips_a_fenced_heading():
+    lines = ["## A", "```", "## not one", "```", "## B"]
+    assert section_starts(lines) == [0, 4]
+
+
+@pytest.mark.parametrize("separator", ["\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"])
+def test_source_lines_splits_only_on_line_breaks(separator):
+    text = f"intro{separator}## Not a heading\n\n## Yes\ntail{separator}still one line\n"
+    lines = source_lines(text)
+    assert [line.index for line in lines] == [0, 1, 2, 3]
+    assert [line.text for line in lines] == [
+        f"intro{separator}## Not a heading",
+        "",
+        "## Yes",
+        f"tail{separator}still one line",
+    ]
+    assert [text[line.start : line.end] for line in lines] == [line.text for line in lines]
+    assert [section.heading.label for section in scan_sections(text)] == ["Yes"]
+
+
+def test_source_lines_splits_on_lone_carriage_returns():
+    text = "## One\rbody\r## Two\r"
+    lines = source_lines(text)
+    assert [line.text for line in lines] == ["## One", "body", "## Two"]
+    assert [text[line.start : line.end] for line in lines] == ["## One", "body", "## Two"]
+    assert [section.heading.label for section in scan_sections(text)] == ["One", "Two"]
+
+
+def test_section_starts_numbers_lines_as_split_on_lf():
+    lines = ["intro\u2028## not a heading", "", "## A", "body\vmore"]
+    assert section_starts(lines) == [2]

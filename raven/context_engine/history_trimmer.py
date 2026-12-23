@@ -374,6 +374,32 @@ class HistoryTrimmer:
             index = _group_index(messages)
         return set(index.get(mid, (mid,)))
 
+    @staticmethod
+    def exchange_starts(messages: list[dict[str, Any]]) -> list[int]:
+        """Where each tool exchange begins, oldest first.
+
+        An exchange is one :meth:`tool_group`: the assistant that made the calls
+        and every result answering them, so a parallel batch is one exchange.
+        """
+        return sorted({min(group) for group in _group_index(messages).values()})
+
+    @staticmethod
+    def exchange_floor(messages: list[dict[str, Any]], keep: int) -> int:
+        """Index where the newest ``keep`` tool exchanges begin.
+
+        An exchange is one :meth:`tool_group`: the assistant that made the calls
+        and every result answering them, so a parallel batch is one exchange.
+        With ``keep`` or fewer exchanges, everything from the first one on is
+        protected; with none, or ``keep`` not positive, the floor is
+        ``len(messages)`` and nothing is.
+        """
+        if keep <= 0:
+            return len(messages)
+        starts = HistoryTrimmer.exchange_starts(messages)
+        if not starts:
+            return len(messages)
+        return starts[-keep] if len(starts) > keep else starts[0]
+
     @classmethod
     def _offenders(cls, messages: list[dict[str, Any]], ids: list[int], index: dict[int, frozenset[int]]) -> set[int]:
         """Selected ids whose tool pairing is broken *within the selection*:

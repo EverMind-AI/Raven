@@ -82,7 +82,7 @@ from raven.i18n import t_in
 from research_flow.gates.base import Gate, GateCtx
 from research_flow.support.answer_text import closing_tag_bar, visible_answer
 from research_flow.support.brief_checklist import render_checklist
-from research_flow.support.report_markdown import names_sources
+from research_flow.support.report_markdown import names_sources, scan_sections
 
 logger = logging.getLogger(__name__)
 
@@ -224,6 +224,11 @@ _LEAD_RE = re.compile(r"\s*(?:#[ \t][^\n]*\n)?\s*")
 _QUOTE_RE = re.compile(r"(?:[ \t]{0,3}>[^\n]*(?:\n|\Z))+")
 
 
+def _section_heading(line: str) -> tuple[int, str] | None:
+    match = _HEADING_RE.match(line)
+    return (len(match.group(1)), match.group(2).strip()) if match else None
+
+
 def _reader_sections(
     text: str, sources: bool = False, limits: bool = True
 ) -> tuple[dict[str, tuple[float, bool, bool]], bool]:
@@ -246,10 +251,14 @@ def _reader_sections(
     if quote and re.sub(r"[>\s]", "", quote.group()):
         found["Answer"] = (-1, False, False)
         quote_end = quote.end()
-    heads = [(m.start(), m.group(1), m.group(2).strip()) for m in _HEADING_RE.finditer(text) if len(m.group(1)) >= 2]
+    heads = [
+        (section.heading.start, section.heading.level, section.heading.label)
+        for section in scan_sections(text, _section_heading)
+        if section.heading.level >= 2
+    ]
     labels = [_LABEL_NOISE_RE.sub("", label) for _, _, label in heads]
 
-    level_two = [i for i, (_, hashes, _) in enumerate(heads) if len(hashes) == 2]
+    level_two = [i for i, (_, level, _) in enumerate(heads) if level == 2]
     closing = None
     limits_re = _FIXED_LIMITS_RE if sources else _SECTION_RE["Limitations"]
     if sources and level_two:
@@ -283,11 +292,11 @@ def _reader_sections(
             (i for i in reversed(above) if i != limits_at and _SECTION_RE["Answer"].search(labels[i])), None
         )
         if answer_at is not None:
-            found["Answer"] = (answer_at, True, len(heads[answer_at][1]) != 2)
+            found["Answer"] = (answer_at, True, heads[answer_at][1] != 2)
 
     body = [i for i in reversed(above) if i not in (limits_at, answer_at) and (limits_at is None or i < limits_at)]
     if body:
-        found["Findings"] = (body[0], False, all(len(heads[i][1]) != 2 for i in body))
+        found["Findings"] = (body[0], False, all(heads[i][1] != 2 for i in body))
     elif quote_end is not None:
         ends = [heads[i][0] for i in (limits_at, closing) if i is not None]
         if text[quote_end : min(ends, default=len(text))].strip():
@@ -295,8 +304,8 @@ def _reader_sections(
 
     trailing = False
     if limits_at is not None:
-        found["Limitations"] = (limits_at, sources and not named, len(heads[limits_at][1]) != 2)
-        trailing = any(len(heads[i][1]) == 2 for i in range(limits_at + 1, len(heads)) if i != closing)
+        found["Limitations"] = (limits_at, sources and not named, heads[limits_at][1] != 2)
+        trailing = any(heads[i][1] == 2 for i in range(limits_at + 1, len(heads)) if i != closing)
     return found, trailing
 
 
@@ -371,8 +380,8 @@ class ReportShape:
             self._settle(text, found, trailing, required)
             return
         found: dict[str, tuple[float, bool, bool]] = {}
-        for order, (hashes, body) in enumerate(_HEADING_RE.findall(text or "")):
-            label = body.strip()
+        for order, section in enumerate(scan_sections(text or "", _section_heading)):
+            label = section.heading.label
             cleaned = _LABEL_NOISE_RE.sub("", label)
             # No ``break``: one heading can satisfy two sections
             # (``## Findings and Limitations``, or its Chinese equivalent) and is
@@ -387,7 +396,7 @@ class ReportShape:
                     # matcher just ignored is still a deviation, and a tolerated
                     # deviation nobody counts reads exactly like one that never
                     # happened.
-                    found[name] = (order, label.lower() != name.lower(), len(hashes) != 2)
+                    found[name] = (order, label.lower() != name.lower(), section.heading.level != 2)
         self._settle(text, found, False)
 
     def _settle(
