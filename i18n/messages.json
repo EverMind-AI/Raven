@@ -15954,6 +15954,24 @@
     "Use": "使用",
     "The agent runs on the model it ships with.": "这个智能体用它自带的模型运行。",
     "Hand it to Raven": "交给 Raven 处理",
-    "The agent {name} did not work: {reason}. Look into it and fix what you can yourself; tell me only when something needs me.": "智能体 {name} 没有正常工作：{reason}。帮我排查一下，能修的直接修好，确实需要我操作的时候再告诉我。"
+    "The agent {name} did not work: {reason}. Look into it and fix what you can yourself; tell me only when something needs me.": "智能体 {name} 没有正常工作：{reason}。帮我排查一下，能修的直接修好，确实需要我操作的时候再告诉我。",
+    "Instances": "实例",
+    "Forget": "遗忘",
+    "running": "运行中",
+    "resumable": "可续聊",
+    "from graph": "来自图运行",
+    "No turns yet.": "还没有对话轮次。",
+    "Select an instance": "选择一个实例",
+    "Open a session to see its subagent instances.": "打开一个会话以查看它的 subagent 实例。",
+    "Loading subagent instances...": "正在加载 subagent 实例……",
+    "No subagent instances loaded.": "没有加载到 subagent 实例。",
+    "No subagent instances in this session.": "这个会话没有 subagent 实例。",
+    "{count} subagent instances": "{count} 个 subagent 实例",
+    "{count} messages still to report to Raven": "{count} 条消息仍待汇报给 Raven",
+    "Forget this instance? Its records stay on disk.": "遗忘这个实例？它的记录仍留在磁盘上。",
+    "Loading the conversation...": "正在加载对话……",
+    "No conversation loaded.": "没有加载到对话。",
+    "This turn was interrupted.": "这一轮被中断了。",
+    "Called {name}": "调用了 {name}"
   }
 }

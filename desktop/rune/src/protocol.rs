@@ -1435,6 +1435,102 @@ pub struct SubagentContext {
     pub messages: Vec<SubagentMessage>,
 }
 
+/// One sub-agent instance a session used: the handle a direct chat is
+/// addressed to, the agent behind it, and what it was last doing.
+#[derive(Clone, Deserialize)]
+pub struct InstanceRow {
+    pub agent: String,
+    pub handle: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub status: String,
+    /// What this instance was asked, in one line.
+    #[serde(default)]
+    pub title: Option<String>,
+    /// What the graph this instance belongs to was dispatched for. Absent for
+    /// an instance that came from no orchestration.
+    #[serde(default, rename = "runTitle")]
+    pub run_title: Option<String>,
+    /// Whether a conversation can be opened with this row.
+    #[serde(default)]
+    pub resumable: bool,
+    #[serde(default, rename = "updatedAtMs")]
+    pub updated_at_ms: Option<u64>,
+    #[serde(default, rename = "createdAtMs")]
+    pub created_at_ms: Option<u64>,
+    #[serde(default, rename = "runId")]
+    pub run_id: Option<String>,
+    #[serde(default, rename = "nodeId")]
+    pub node_id: Option<String>,
+}
+
+/// The instances a session has used, and how many direct-chat entries it
+/// still owes its main agent.
+#[derive(Deserialize)]
+pub struct SubagentInstancesReply {
+    #[serde(default)]
+    pub instances: Vec<InstanceRow>,
+    #[serde(default)]
+    pub pending_handoff_count: usize,
+}
+
+/// One turn of one instance's own conversation.
+#[derive(Clone, Deserialize)]
+pub struct DirectTurn {
+    #[serde(default)]
+    pub call_id: String,
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub content: String,
+    #[serde(default)]
+    pub at_ms: Option<u64>,
+    /// The thought that preceded this turn, where the transport reports one.
+    #[serde(default)]
+    pub reasoning_content: Option<String>,
+    /// The call this turn answers, on a tool row.
+    #[serde(default)]
+    pub tool_call_id: Option<String>,
+    /// The calls this turn made on the way.
+    #[serde(default)]
+    pub tool_calls: Vec<InstanceToolCall>,
+    /// Set on a row from a turn still running.
+    #[serde(default)]
+    pub live: bool,
+    /// Set on a question that was merged into a turn already running.
+    #[serde(default)]
+    pub steer: bool,
+    /// Set on a trailing question whose turn died with its session.
+    #[serde(default)]
+    pub interrupted: bool,
+}
+
+/// One call one instance made on the way.
+#[derive(Clone, Deserialize)]
+pub struct InstanceToolCall {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub arguments: String,
+}
+
+/// One instance's whole conversation.
+#[derive(Deserialize)]
+pub struct SubagentInstanceTurnsReply {
+    #[serde(default)]
+    pub turns: Vec<DirectTurn>,
+}
+
+/// What a forget answers: whether the row was there to drop.
+#[derive(Deserialize)]
+pub struct SubagentInstanceForgetReply {
+    #[serde(default)]
+    pub removed: bool,
+}
+
 #[derive(Clone, Deserialize)]
 pub struct KnowledgeStatus {
     #[serde(default)]

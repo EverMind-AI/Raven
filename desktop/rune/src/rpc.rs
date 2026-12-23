@@ -24,7 +24,8 @@ use crate::protocol::{
     SessionCompressed, SessionDelete, SessionEffortReply, SessionExport, SessionKnowledge,
     SessionList, SessionModeReply, SessionOpen, SessionPinned, SessionSearch, SessionTitle,
     SettingsGet, SettingsSet, SettingsUsage, SetupStatus, SkillDetail, SkillhubRemoveReply,
-    SubagentContext, SubagentList, Subscription, SystemUpgrade, SystemVersion, TaskBoards,
+    SubagentContext, SubagentInstanceForgetReply, SubagentInstanceTurnsReply,
+    SubagentInstancesReply, SubagentList, Subscription, SystemUpgrade, SystemVersion, TaskBoards,
     TaskList, TrajectoryDetail, TrajectoryExportJob, TrajectoryExportStatus, TrajectoryList,
     TrajectoryState, TrajectoryTurns,
 };
@@ -2449,6 +2450,57 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     .call("subagent.context", json!({"id": id, "session_id": session}))
                     .await?;
                 (self.notify)(Update::SubagentContext(Box::new(reply)));
+            }
+            Action::LoadSubagentInstances => {
+                let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {
+                    (self.notify)(Update::SubagentInstances {
+                        instances: Vec::new(),
+                        pending_handoff: 0,
+                    });
+                    return Ok(());
+                };
+                let reply: SubagentInstancesReply = self
+                    .rpc
+                    .call("subagents.instances", json!({"session_key": session}))
+                    .await?;
+                (self.notify)(Update::SubagentInstances {
+                    instances: reply.instances,
+                    pending_handoff: reply.pending_handoff_count,
+                });
+            }
+            Action::LoadSubagentInstanceTurns { agent, handle } => {
+                let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {
+                    return Ok(());
+                };
+                let reply: SubagentInstanceTurnsReply = self
+                    .rpc
+                    .call(
+                        "subagents.instance.history",
+                        json!({"session_key": session, "agent": agent, "handle": handle}),
+                    )
+                    .await?;
+                (self.notify)(Update::SubagentInstanceTurns {
+                    agent,
+                    handle,
+                    turns: reply.turns,
+                });
+            }
+            Action::ForgetSubagentInstance { agent, handle } => {
+                let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {
+                    return Ok(());
+                };
+                let reply: SubagentInstanceForgetReply = self
+                    .rpc
+                    .call(
+                        "subagents.instance.forget",
+                        json!({"session_key": session, "agent": agent, "handle": handle}),
+                    )
+                    .await?;
+                (self.notify)(Update::SubagentInstanceForgotten {
+                    agent,
+                    handle,
+                    removed: reply.removed,
+                });
             }
 
             Action::LoadExtAgents => {
