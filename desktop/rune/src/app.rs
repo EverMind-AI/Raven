@@ -84,6 +84,32 @@ pub struct ChannelCounts {
     pub off: usize,
 }
 
+/// What the sign-in panel has to show right now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChannelQrPhase {
+    /// The adapter is asked for a code and has not produced one yet.
+    Waiting,
+    /// A code is on the screen, waiting to be scanned.
+    Scan,
+    /// The code was scanned and the entrance is paired.
+    Done,
+    /// The server had a code but could not draw it.
+    NoCode,
+    /// The adapter is gone, so any code it left pending expired with it.
+    Down,
+}
+
+/// What the sign-in panel shows for the entrance being signed in. The code
+/// belongs to the entrance it was read for, so opening another one starts
+/// over instead of showing the last one's picture.
+#[derive(Clone, Debug)]
+pub struct ChannelQr {
+    pub name: String,
+    pub phase: ChannelQrPhase,
+    pub image: Option<Pixels>,
+    pub text: Option<String>,
+}
+
 /// What the live adapter reports about one entrance. A channel nobody could
 /// ask about is its own answer and not a negative one.
 pub fn channel_conn_state(row: &ChannelRow) -> ChannelConnState {
@@ -155,6 +181,20 @@ pub fn channel_foot(row: &ChannelRow, host_up: bool) -> &'static str {
         ChannelShown::Broken => "Connection problem",
         ChannelShown::Idle => "Not connected",
     }
+}
+
+/// A stand-in for a sign-in code, so the demo scene can show the panel
+/// without a gateway to draw a real one.
+fn demo_qr_code() -> Pixels {
+    const SIDE: u32 = 21;
+    let mut pixels = Vec::with_capacity((SIDE * SIDE * 4) as usize);
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let value = if (x / 2 + y / 2) % 2 == 0 { 16 } else { 240 };
+            pixels.extend_from_slice(&[value, value, value, 255]);
+        }
+    }
+    Pixels::from_rgba(SIDE, SIDE, pixels)
 }
 
 /// What a row says under its name: what to do about a failure, how far this
@@ -2228,6 +2268,9 @@ pub enum Action {
     },
     StopImport,
     LoadChannels,
+    LoadChannelQr {
+        name: String,
+    },
     ToggleChannel {
         name: String,
         enabled: bool,
@@ -2685,6 +2728,14 @@ pub enum Update {
         rows: Vec<ChannelRow>,
         gateway_running: bool,
     },
+    /// The sign-in code read off the live adapter, already drawn.
+    ChannelQr {
+        name: String,
+        phase: ChannelQrPhase,
+        image: Option<Pixels>,
+        text: Option<String>,
+    },
+    ChannelQrFailed(String),
     ChannelStatus(Outcome),
     ChannelSaved(Outcome),
     /// The permission tier the engine holds for this conversation.
@@ -3687,6 +3738,11 @@ pub struct State {
     pub channels_busy: bool,
     pub channels_status: Option<String>,
     pub channel_form: Option<(String, Vec<ChannelEdit>)>,
+    /// The entrance whose sign-in panel is open, and what it shows.
+    pub channel_qr_name: Option<String>,
+    pub channel_qr: Option<ChannelQr>,
+    pub channel_qr_busy: bool,
+    pub channel_qr_poll_at: f64,
     pub channel_scratch: TextEdit,
     pub version: Option<(String, String, String)>,
     pub version_busy: bool,
@@ -4169,6 +4225,10 @@ impl Default for State {
             channels_busy: false,
             channels_status: None,
             channel_form: None,
+            channel_qr_name: None,
+            channel_qr: None,
+            channel_qr_busy: false,
+            channel_qr_poll_at: 0.0,
             channel_scratch: TextEdit::new(""),
             version: None,
             version_busy: false,
@@ -6158,6 +6218,45 @@ impl State {
         counts
     }
 
+    /// Open the sign-in panel for one entrance.
+    pub fn open_channel_qr(&mut self, name: &str) {
+        self.channel_qr_name = Some(name.to_owned());
+        self.channel_qr_busy = false;
+        self.channel_qr_poll_at = 0.0;
+        self.channels_status = None;
+        if self.commands.is_some() {
+            self.channel_qr_busy = self.dispatch(Action::LoadChannelQr {
+                name: name.to_owned(),
+            });
+        }
+    }
+
+    /// Close the sign-in panel. The scan itself keeps going: the adapter
+    /// holds the code, not the panel.
+    pub fn close_channel_qr(&mut self) {
+        self.channel_qr_name = None;
+        self.channel_qr = None;
+        self.channel_qr_busy = false;
+    }
+
+    /// Read the sign-in code again while the panel is open: the code
+    /// rotates, and a read left running after the panel closed would keep a
+    /// socket busy for a picture nobody is looking at.
+    pub fn poll_channel_qr(&mut self, seconds: f64) -> bool {
+        let Some(name) = self.channel_qr_name.clone() else {
+            return false;
+        };
+        if self.commands.is_none() {
+            return false;
+        }
+        if seconds < self.channel_qr_poll_at {
+            return true;
+        }
+        self.channel_qr_poll_at = seconds + 3.0;
+        self.channel_qr_busy = self.dispatch(Action::LoadChannelQr { name });
+        true
+    }
+
     /// The entrances the chosen tab shows, in the order the page draws them.
     pub fn visible_channels(&self) -> Vec<&ChannelRow> {
         let host_up = self.channels_gateway;
@@ -6203,6 +6302,19 @@ impl State {
         self.channels_busy = self.dispatch(Action::ToggleChannel {
             name: name.to_owned(),
             enabled,
+        });
+    }
+
+    /// Write the entrance as on. This is a write that always turns it on,
+    /// not a toggle: the reader pressed "try again", not "disconnect".
+    pub fn start_channel(&mut self, name: &str) {
+        if self.channels_busy {
+            return;
+        }
+        self.channels_status = Some("Connecting channel...".into());
+        self.channels_busy = self.dispatch(Action::ToggleChannel {
+            name: name.to_owned(),
+            enabled: true,
         });
     }
 
@@ -11344,6 +11456,26 @@ impl State {
                     self.channel_form = None;
                 }
             }
+            Update::ChannelQr {
+                name,
+                phase,
+                image,
+                text,
+            } => {
+                self.channel_qr_busy = false;
+                if self.channel_qr_name.as_deref() == Some(name.as_str()) {
+                    self.channel_qr = Some(ChannelQr {
+                        name,
+                        phase,
+                        image,
+                        text,
+                    });
+                }
+            }
+            Update::ChannelQrFailed(message) => {
+                self.channel_qr_busy = false;
+                self.channels_status = Some(message);
+            }
             Update::ChannelStatus(outcome) => {
                 self.channels_busy = false;
                 self.settle_channel(outcome, false);
@@ -13522,6 +13654,12 @@ impl State {
             folder_id: String::new(),
         }]);
         self.channels_gateway = true;
+        self.channel_qr = Some(ChannelQr {
+            name: "weixin".into(),
+            phase: ChannelQrPhase::Scan,
+            image: Some(demo_qr_code()),
+            text: None,
+        });
         self.channels = Some(vec![
             ChannelRow {
                 name: "slack".into(),
@@ -18771,6 +18909,38 @@ mod channel_page_tests {
             "Couldn't read this channel's fields"
         );
         assert!(!channel_scan_login(&unreadable));
+    }
+
+    #[test]
+    fn the_sign_in_panel_opens_and_closes_again() {
+        let mut state = State::default();
+        state.open_channel_qr("weixin");
+        assert_eq!(state.channel_qr_name.as_deref(), Some("weixin"));
+        state.close_channel_qr();
+        assert!(state.channel_qr_name.is_none());
+    }
+
+    #[test]
+    fn a_closed_sign_in_panel_is_not_read_again() {
+        let mut state = State::default();
+        assert!(!state.poll_channel_qr(10.0), "a closed panel is not read");
+        state.open_channel_qr("weixin");
+        assert!(
+            !state.poll_channel_qr(10.0),
+            "a panel with no gateway to ask is not read"
+        );
+    }
+
+    #[test]
+    fn the_demo_scene_shows_a_sign_in_code() {
+        let mut state = State::default();
+        state.demo();
+        let qr = state
+            .channel_qr
+            .as_ref()
+            .expect("the demo scene holds a code");
+        assert_eq!(qr.phase, ChannelQrPhase::Scan);
+        assert!(qr.image.is_some());
     }
 
     #[test]

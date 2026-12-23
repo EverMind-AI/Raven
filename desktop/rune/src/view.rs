@@ -4,21 +4,21 @@ use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rune::{
-    Color, Cx, El, GrowthSpec, Icon, ScrollSpec, SurfaceFit, TextStyle, col, el, row, text,
+    Color, Cx, El, GrowthSpec, Icon, Pixels, ScrollSpec, SurfaceFit, TextStyle, col, el, row, text,
     text_input,
 };
 use rune_kit::{Kit, Markdown};
 
 use crate::app::{
-    ASK_CLIP_LINES, Action, AgentFilter, ChannelShown, ChannelTab, Connection, CronEdit,
-    DATE_GAP_MINUTES, DeskChange, DeskPane, DeskPaneKind, Entry, ExtAgentsTab, ImportRowKind,
-    KnowledgeAddKind, PERMISSION_TIERS, Role, RoleValue, SettingsTab, SkillFilter, SkillsTab,
-    State, SubagentOrb, SubagentsTab, Theme, ask_is_clipped, channel_foot, channel_line,
-    channel_shown, chat_context_pin, chat_effort, chat_iter_cap, role_clearable,
-    role_everos_missing, role_everos_section, role_follows_chat, role_kind, role_locked,
-    role_media_kind, role_name, role_offered_models, role_optional, role_provider_name,
-    role_providers, role_use, role_value, role_visible, split_attachments, tool_blocker,
-    tool_role_of, web_borrowed_key, web_key_on_file, web_vendor, web_vendor_choices,
+    ASK_CLIP_LINES, Action, AgentFilter, ChannelQrPhase, ChannelShown, ChannelTab, Connection,
+    CronEdit, DATE_GAP_MINUTES, DeskChange, DeskPane, DeskPaneKind, Entry, ExtAgentsTab,
+    ImportRowKind, KnowledgeAddKind, PERMISSION_TIERS, Role, RoleValue, SettingsTab, SkillFilter,
+    SkillsTab, State, SubagentOrb, SubagentsTab, Theme, ask_is_clipped, channel_foot, channel_line,
+    channel_scan_login, channel_shown, chat_context_pin, chat_effort, chat_iter_cap,
+    role_clearable, role_everos_missing, role_everos_section, role_follows_chat, role_kind,
+    role_locked, role_media_kind, role_name, role_offered_models, role_optional,
+    role_provider_name, role_providers, role_use, role_value, role_visible, split_attachments,
+    tool_blocker, tool_role_of, web_borrowed_key, web_key_on_file, web_vendor, web_vendor_choices,
     web_vendor_label, web_vendor_serves_pictures, web_vendor_url,
 };
 use crate::clock::Moment;
@@ -10120,6 +10120,14 @@ fn connections_page(state: &State) -> El {
         )
         .wrap_anywhere());
     }
+    if let Some(name) = state.channel_qr_name.clone()
+        && let Some(row) = state
+            .channels
+            .as_ref()
+            .and_then(|rows| rows.iter().find(|row| row.name == name))
+    {
+        panel = panel.child(channel_qr_panel(state, row));
+    }
 
     if let Some((name, edits)) = &state.channel_form {
         panel = panel.child(label(
@@ -10311,7 +10319,15 @@ fn connections_page(state: &State) -> El {
                         },
                     )),
             );
-        if channel.enabled {
+        if channel_scan_login(channel) {
+            entry = entry.child(button(
+                &format!("channel-signin-{name}"),
+                "Sign in",
+                true,
+                !state.channels_busy,
+                move |s: &mut State| s.open_channel_qr(&connect_name),
+            ));
+        } else if channel.enabled {
             entry = entry.child(button(
                 &format!("channel-toggle-{name}"),
                 "Disconnect",
@@ -19280,4 +19296,225 @@ mod composer_tests {
         assert_eq!(orbs_that_fit(4, 10.0), 1);
         assert_eq!(orbs_that_fit(0, 100.0), 0);
     }
+}
+
+/// The sign-in panel for an entrance that signs in with a code: the code
+/// itself, the three steps that lead to it, and the way back.
+fn channel_qr_panel(state: &State, channel: &ChannelRow) -> El {
+    let name = channel.name.clone();
+    let up = channel.running == Some(true);
+    let paired = channel.connected == Some(true);
+    let code = state
+        .channel_qr
+        .as_ref()
+        .filter(|qr| qr.name == name)
+        .cloned();
+    let phase = code
+        .as_ref()
+        .map(|qr| qr.phase)
+        .unwrap_or(ChannelQrPhase::Waiting);
+    let image = code.as_ref().and_then(|qr| qr.image.as_ref());
+    let mut panel = col()
+        .key("channel-qr-panel")
+        .w_full()
+        .gap(12.0)
+        .padding(14.0)
+        .radius(10.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(GOLD));
+    panel = panel.child(
+        row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .child(label(
+                crate::i18n::fill("Sign in with {name}", &[("name", &channel_label(&name))]),
+                14.0,
+                600.0,
+                TEXT,
+            ))
+            .child(button(
+                "channel-qr-close",
+                "Close",
+                false,
+                true,
+                State::close_channel_qr,
+            )),
+    );
+    panel = panel.child(channel_qr_code(state, phase, image));
+    let stalled = !up && (channel.enabled || !state.channels_gateway);
+    let mut steps = col().w_full().gap(9.0);
+    steps = steps.child(channel_qr_step(
+        "1",
+        channel.enabled,
+        !channel.enabled,
+        if channel.enabled {
+            "Started"
+        } else {
+            "Press Connect"
+        },
+        None,
+    ));
+    steps = steps.child(channel_qr_step(
+        "2",
+        paired,
+        up && !paired,
+        if paired {
+            "Scanned"
+        } else {
+            "Scan with your phone"
+        },
+        if !up && stalled {
+            Some(if state.channels_gateway {
+                "The code expired. Try again for a new one."
+            } else {
+                "Raven isn't running in the background. The code appears once it is."
+            })
+        } else {
+            None
+        },
+    ));
+    steps = steps.child(channel_qr_step("3", false, paired, "Start receiving", None));
+    panel = panel.child(steps);
+    panel = panel.child(channel_qr_footer(state, channel, up, paired));
+    panel
+}
+
+/// The code's place, drawn before there is a code: the reader sees where it
+/// will appear, and what brings it.
+fn channel_qr_code(state: &State, phase: ChannelQrPhase, image: Option<&Pixels>) -> El {
+    let mut panel = col()
+        .key("channel-qr-code")
+        .w_full()
+        .gap(8.0)
+        .center()
+        .padding(12.0)
+        .radius(8.0)
+        .fill(color(BASE));
+    match phase {
+        ChannelQrPhase::Scan => {
+            if let Some(pixels) = image {
+                panel = panel.child(el().w(180.0).h(180.0).pixels_fit(pixels, SurfaceFit::Fit));
+            }
+            panel = panel.child(label("Scan with the app on your phone", 12.0, 500.0, MUTED));
+        }
+        ChannelQrPhase::Done => {
+            panel = panel.child(label("Signed in", 13.0, 600.0, GREEN));
+        }
+        ChannelQrPhase::NoCode => {
+            panel = panel.child(label(
+                "Couldn't draw the code. Reinstalling Raven fixes this.",
+                12.0,
+                500.0,
+                MUTED,
+            ));
+        }
+        ChannelQrPhase::Down => {
+            panel = panel.child(label(
+                if state.channels_gateway {
+                    "The code expired. Try again for a new one."
+                } else {
+                    "Raven isn't running in the background. The code appears once it is."
+                },
+                12.0,
+                500.0,
+                MUTED,
+            ));
+        }
+        ChannelQrPhase::Waiting => {
+            panel = panel.child(label("Getting a code...", 12.0, 500.0, MUTED));
+        }
+    }
+    panel
+}
+
+/// One of the three steps: a mark that says whether it is behind the reader
+/// or still ahead.
+fn channel_qr_step(number: &str, done: bool, current: bool, title: &str, sub: Option<&str>) -> El {
+    let ink = if done {
+        GREEN
+    } else if current {
+        TEXT
+    } else {
+        MUTED
+    };
+    let mut step = col().grow(1.0).min_w(0.0).gap(2.0);
+    step = step.child(label(title, 12.0, 600.0, ink));
+    if let Some(text) = sub {
+        step = step.child(label(text, 11.0, 450.0, MUTED));
+    }
+    row()
+        .key(format!("channel-qr-step-{number}"))
+        .w_full()
+        .gap(10.0)
+        .center_y()
+        .child(
+            el().size(18.0, 18.0)
+                .radius(9.0)
+                .fill(color(if done { GREEN } else { BASE }))
+                .border_sides([1.0; 4], color(if done || current { GOLD } else { RULE }))
+                .center()
+                .child(label(
+                    if done { "\u{2713}" } else { number },
+                    10.0,
+                    700.0,
+                    if done { BASE } else { ink },
+                )),
+        )
+        .child(step)
+}
+
+/// The way out of the panel, and the one verb the step list does not carry.
+fn channel_qr_footer(state: &State, channel: &ChannelRow, up: bool, paired: bool) -> El {
+    let name = channel.name.clone();
+    let start_name = name.clone();
+    let close_name = name.clone();
+    let mut foot = row().w_full().gap(10.0).center_y();
+    if channel.enabled && !paired {
+        foot = foot.child(button(
+            &format!("channel-qr-disconnect-{name}"),
+            "Disconnect",
+            false,
+            !state.channels_busy,
+            move |s: &mut State| s.toggle_channel(&close_name),
+        ));
+    } else {
+        foot = foot.child(el().w(90.0));
+    }
+    foot = foot.child(label(
+        if up && !paired {
+            "Waiting for the scan. Closing this won't stop it."
+        } else {
+            ""
+        },
+        11.5,
+        450.0,
+        MUTED,
+    ));
+    if !channel.enabled {
+        foot = foot.child(button(
+            &format!("channel-qr-connect-{name}"),
+            "Connect",
+            true,
+            !state.channels_busy,
+            move |s: &mut State| s.start_channel(&start_name),
+        ));
+    } else if paired {
+        foot = foot.child(button(
+            "channel-qr-done",
+            "Done",
+            true,
+            true,
+            State::close_channel_qr,
+        ));
+    } else if !up {
+        foot = foot.child(button(
+            &format!("channel-qr-retry-{name}"),
+            "Try again",
+            true,
+            !state.channels_busy,
+            move |s: &mut State| s.start_channel(&start_name),
+        ));
+    }
+    foot
 }

@@ -16004,6 +16004,20 @@
     "{n} credentials still needed": "还差 {n} 项凭据",
     "Credentials saved": "凭据已填好",
     "Credentials saved, not switched on": "凭据已填好，还没开启",
-    "Cannot start: {why}": "无法启动：{why}"
+    "Cannot start: {why}": "无法启动：{why}",
+    "Sign in with {name}": "用 {name} 扫码登录",
+    "Started": "已启动",
+    "Press Connect": "点「接入」启动",
+    "Scanned": "扫描成功",
+    "Scan with your phone": "用手机扫码",
+    "Start receiving": "开始收消息",
+    "Scan with the app on your phone": "用手机上的 App 扫一扫",
+    "Signed in": "已登录",
+    "Couldn't draw the code. Reinstalling Raven fixes this.": "二维码生成失败，重新安装 Raven 可以修复",
+    "The code expired. Try again for a new one.": "二维码过期了，点「重试」重新生成",
+    "Raven isn't running in the background. The code appears once it is.": "Raven 后台没在运行，运行后这里会出现二维码",
+    "Getting a code...": "正在生成二维码...",
+    "Waiting for the scan. Closing this won't stop it.": "等待扫码，关掉这张卡片不会中断",
+    "Try again": "重试"
   }
 }
