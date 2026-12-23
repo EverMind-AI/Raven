@@ -1351,6 +1351,47 @@ fn the_knowledge_page_shows_the_pieces_of_a_document() {
 }
 
 #[test]
+fn removing_a_piece_of_a_document_asks_first() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-chunk-del-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the chunk directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("chunk.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "knowledge"}, {"t": 0.70, "type": "tap", "key": "knowledge-doc-chunks-doc-1"}, {"t": 1.45, "type": "tap", "key": "knowledge-chunk-delete-0"}]}"#,
+    )
+    .expect("write the chunk script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "2.10".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted chunk run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the chunk tree");
+    let tree: serde_json::Value = serde_json::from_str(&raw).expect("the chunk tree is valid JSON");
+    let keys = tree_keys(&tree);
+    for key in [
+        "knowledge-chunk-toggle-0",
+        "knowledge-chunk-delete-row-0",
+        "knowledge-chunk-delete-cancel-0",
+        "knowledge-chunk-delete-sure-0",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the chunk tree has no {key}: {keys:?}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn the_sign_in_panel_walks_through_the_three_steps() {
     let dir = std::env::temp_dir().join(format!("raven-rune-qr-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the sign-in directory");

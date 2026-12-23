@@ -569,6 +569,23 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
         (self.notify)(Update::KnowledgeFolders(folders));
     }
 
+    /// The indexed pieces of one document, read back.
+    async fn load_knowledge_chunks(&mut self, document_id: String) -> Result<()> {
+        let reply: KnowledgeChunksReply = self
+            .rpc
+            .call(
+                "knowledge.documents.chunks",
+                json!({"document_id": document_id, "page": 1, "page_size": 50}),
+            )
+            .await?;
+        (self.notify)(Update::KnowledgeChunks {
+            document_id,
+            chunks: reply.chunks,
+            total: reply.total,
+        });
+        Ok(())
+    }
+
     async fn reload_knowledge(&mut self, base_id: &str) -> Result<()> {
         self.reload_knowledge_docs(base_id).await?;
         let bases: KnowledgeBases = self.rpc.call("knowledge.bases.list", json!({})).await?;
@@ -2328,18 +2345,38 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 self.reload_knowledge(&base_id).await?;
             }
             Action::LoadKnowledgeChunks { document_id } => {
-                let reply: KnowledgeChunksReply = self
+                self.load_knowledge_chunks(document_id).await?;
+            }
+            Action::SetKnowledgeChunkEnabled {
+                document_id,
+                chunk_id,
+                enabled,
+            } => {
+                let _: serde_json::Value = self
                     .rpc
                     .call(
-                        "knowledge.documents.chunks",
-                        json!({"document_id": document_id, "page": 1, "page_size": 50}),
+                        "knowledge.chunks.switch",
+                        json!({
+                            "document_id": document_id,
+                            "chunk_ids": [chunk_id],
+                            "enabled": enabled,
+                        }),
                     )
                     .await?;
-                (self.notify)(Update::KnowledgeChunks {
-                    document_id,
-                    chunks: reply.chunks,
-                    total: reply.total,
-                });
+                self.load_knowledge_chunks(document_id).await?;
+            }
+            Action::DeleteKnowledgeChunk {
+                document_id,
+                chunk_id,
+            } => {
+                let _: serde_json::Value = self
+                    .rpc
+                    .call(
+                        "knowledge.chunks.delete",
+                        json!({"document_id": document_id, "chunk_ids": [chunk_id]}),
+                    )
+                    .await?;
+                self.load_knowledge_chunks(document_id).await?;
             }
             Action::DeleteKnowledgeDoc {
                 base_id,
