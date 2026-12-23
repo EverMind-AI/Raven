@@ -2457,6 +2457,33 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             Action::PollExtAgents => {
                 self.load_ext_agents(false).await?;
             }
+            Action::SetAgentModel { name, model } => {
+                let mut params = json!({"name": name});
+                match &model {
+                    Some(model) => params["model"] = json!(model),
+                    None => params["clear_model"] = json!(true),
+                }
+                match self
+                    .rpc
+                    .call_within::<AgentWrite>("subagents.update", params, 120)
+                    .await
+                {
+                    Ok(_) => (self.notify)(Update::AgentSaved {
+                        name,
+                        ok: true,
+                        detail: String::new(),
+                    }),
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::AgentSaved {
+                            name,
+                            ok: false,
+                            detail: error.message(),
+                        });
+                    }
+                    Err(error) => return Err(error),
+                }
+                self.load_ext_agents(false).await?;
+            }
             Action::InstallAgent { preset } => {
                 match self
                     .rpc

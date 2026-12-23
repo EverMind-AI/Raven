@@ -15948,6 +15948,10 @@
     "The agent's own runtimes are not available on this computer.": "这个智能体自己的运行环境在这台电脑上不可用。",
     "The installer did not take the request.": "安装器没有接受这个请求。",
     "Runs on": "跑在哪里",
-    "Working directory": "工作目录"
+    "Working directory": "工作目录",
+    "The agent's own default": "智能体自己的默认模型",
+    "Use the agent's own": "用智能体自己的",
+    "Use": "使用",
+    "The agent runs on the model it ships with.": "这个智能体用它自带的模型运行。"
   }
 }
