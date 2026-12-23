@@ -146,8 +146,8 @@
         {
           "kind": "mcp",
           "connection": {
-            "type": "sse",
-            "url": "https://docs.mcp.cloudflare.com/sse"
+            "type": "streamableHttp",
+            "url": "https://docs.mcp.cloudflare.com/mcp"
           },
           "auth": {
             "mode": "none"
@@ -373,8 +373,8 @@
         {
           "kind": "mcp",
           "connection": {
-            "type": "sse",
-            "url": "https://mcp.linear.app/sse"
+            "type": "streamableHttp",
+            "url": "https://mcp.linear.app/mcp"
           },
           "auth": {
             "mode": "oauth",
@@ -567,8 +567,8 @@
         {
           "kind": "mcp",
           "connection": {
-            "type": "sse",
-            "url": "https://mcp.monday.com/sse"
+            "type": "streamableHttp",
+            "url": "https://mcp.monday.com/mcp"
           },
           "auth": {
             "mode": "oauth",
@@ -1061,8 +1061,8 @@
         {
           "kind": "mcp",
           "connection": {
-            "type": "sse",
-            "url": "https://mcp.neon.tech/sse"
+            "type": "streamableHttp",
+            "url": "https://mcp.neon.tech/mcp"
           },
           "auth": {
             "mode": "oauth",
