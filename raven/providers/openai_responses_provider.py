@@ -35,6 +35,7 @@ from raven.providers.responses_stream import _ResponsesStreamState
 from raven.providers.usage import responses_usage
 
 _GPT_VERSION = re.compile(r"(?:^|/)gpt-(\d+)\.(\d+)(?:$|[-/])", re.IGNORECASE)
+_NO_TEMPERATURE_MODEL = re.compile(r"(?:^|/)(?:gpt-5|o[134])(?:$|[-./])", re.IGNORECASE)
 _DEFAULT_BASE = "https://api.openai.com/v1"
 
 
@@ -139,7 +140,8 @@ class OpenAIResponsesProvider(LLMProvider):
         if instructions:
             body["instructions"] = instructions
         if not _uses_gpt56_profile(stored_model):
-            body["temperature"] = temperature
+            if _supports_temperature(stored_model):
+                body["temperature"] = temperature
             if max_tokens is not None:
                 body["max_output_tokens"] = max(1, max_tokens)
         if reasoning_effort:
@@ -425,6 +427,10 @@ def _tool_call_fragments(tool_calls: list[ToolCallRequest]) -> dict[str, Any]:
 def _uses_gpt56_profile(model: str) -> bool:
     match = _GPT_VERSION.search(model)
     return bool(match and (int(match.group(1)), int(match.group(2))) >= (5, 6))
+
+
+def _supports_temperature(model: str) -> bool:
+    return not _NO_TEMPERATURE_MODEL.search(model)
 
 
 def _prompt_cache_key(instructions: str, model: str) -> str:

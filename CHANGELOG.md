@@ -543,6 +543,11 @@ All notable changes to Raven are documented here.
 
 ### Fixed
 
+- `OpenAIResponsesProvider` no longer sends `temperature` for OpenAI reasoning
+  models (`o1`, `o3`, `o4-mini`) and `gpt-5*` models, avoiding HTTP 400
+  `Unsupported parameter` errors while keeping `max_output_tokens` for models
+  outside the `gpt-5.6+` profile.
+
 - Proactive compaction no longer replaces parallel `read_file` images with
   placeholders before the model has seen them. The proactive prune keeps the
   newest configured tool exchanges whole
