@@ -2534,6 +2534,8 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 preset,
                 description,
                 api_key,
+                machine,
+                remote_cwd,
             } => {
                 let mut params = json!({"preset": preset});
                 if !description.is_empty() {
@@ -2541,6 +2543,12 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 }
                 if !api_key.is_empty() {
                     params["api_key"] = json!(api_key);
+                }
+                if !machine.is_empty() {
+                    params["machine"] = json!(machine);
+                }
+                if !remote_cwd.is_empty() {
+                    params["remote_cwd"] = json!(remote_cwd);
                 }
                 match self
                     .rpc

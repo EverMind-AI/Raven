@@ -15946,6 +15946,8 @@
     "Raven could not tell whose npm cache the install would use, so it did not start.": "Raven 无法确认这次安装会用谁的 npm 缓存，所以没有开始。",
     "This platform is not verified for this agent yet.": "这个平台还没有为这个智能体验证过。",
     "The agent's own runtimes are not available on this computer.": "这个智能体自己的运行环境在这台电脑上不可用。",
-    "The installer did not take the request.": "安装器没有接受这个请求。"
+    "The installer did not take the request.": "安装器没有接受这个请求。",
+    "Runs on": "跑在哪里",
+    "Working directory": "工作目录"
   }
 }

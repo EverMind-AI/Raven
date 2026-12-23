@@ -1813,12 +1813,15 @@ pub enum Action {
         description: Option<String>,
         api_key: String,
     },
-    /// Put a preset on the roster, with what the reader typed about it.
+    /// Put a preset on the roster, with what the reader typed about it and
+    /// where it is to run.
     ConnectAgent {
         name: String,
         preset: String,
         description: String,
         api_key: String,
+        machine: String,
+        remote_cwd: String,
     },
     /// Switch an agent on or off.
     ToggleAgent {
@@ -2643,6 +2646,11 @@ pub struct AgentForm {
     pub name: String,
     pub description: TextEdit,
     pub api_key: TextEdit,
+    /// The machine the agent is to run on, by its id; empty means this
+    /// computer.
+    pub machine: String,
+    /// The working directory on that machine.
+    pub cwd: TextEdit,
     /// The description the row carried when the sheet opened: what the
     /// reader has not touched, and so what a save does not send.
     pub saved_description: String,
@@ -7624,6 +7632,9 @@ impl State {
         if self.extagents_rows.is_none() && !self.extagents_busy {
             self.extagents_busy = self.dispatch(Action::LoadExtAgents);
         }
+        if self.machines.is_none() && !self.machines_busy {
+            self.load_machines(false, None);
+        }
     }
 
     pub fn close_extagents(&mut self) {
@@ -7641,8 +7652,19 @@ impl State {
     /// Which half of the Agent Hub the page shows.
     pub fn set_extagents_tab(&mut self, tab: ExtAgentsTab) {
         self.extagents_tab = tab;
-        if tab == ExtAgentsTab::Machines && self.machines.is_none() && !self.machines_busy {
+        // The agents tab offers the registered machines as the place an agent
+        // may run, so both halves need the list.
+        if self.machines.is_none() && !self.machines_busy {
             self.load_machines(false, None);
+        }
+    }
+
+    /// The machine an agent is to run on, by its id; empty means this
+    /// computer.
+    pub fn set_agent_machine(&mut self, machine: &str) {
+        if let Some(form) = &mut self.agent_form {
+            form.machine = machine.to_owned();
+            form.cwd = TextEdit::new("");
         }
     }
 
@@ -7662,6 +7684,8 @@ impl State {
             name: name.to_owned(),
             description: TextEdit::new(&row.description),
             api_key: TextEdit::new("").secure(),
+            machine: String::new(),
+            cwd: TextEdit::new(""),
             saved_description: row.description.clone(),
         });
     }
@@ -7717,6 +7741,14 @@ impl State {
         let preset = row.preset.clone().unwrap_or_else(|| row.name.clone());
         let description = form.description.text.trim().to_owned();
         let api_key = form.api_key.text.trim().to_owned();
+        let machine = form.machine.clone();
+        // A working directory means something only on a machine: this
+        // computer has the one the agent starts in.
+        let remote_cwd = if machine.is_empty() {
+            String::new()
+        } else {
+            form.cwd.text.trim().to_owned()
+        };
         self.agent_busy = Some(form.name.clone());
         self.agent_busy_note = Some("Connecting.".into());
         self.agent_failed.remove(&form.name);
@@ -7728,6 +7760,8 @@ impl State {
             preset,
             description,
             api_key,
+            machine,
+            remote_cwd,
         }) {
             self.agent_busy = None;
             self.agent_busy_note = None;
@@ -12877,16 +12911,75 @@ mod agent_sheet_tests {
                 preset,
                 description,
                 api_key,
+                machine,
+                remote_cwd,
             }) => {
                 assert_eq!(name, "gemini_cli");
                 assert_eq!(preset, "gemini_cli");
                 assert_eq!(description, "What it does.");
                 assert_eq!(api_key, "sk-x");
+                assert!(machine.is_empty());
+                assert!(remote_cwd.is_empty());
             }
             _ => panic!("expected a ConnectAgent action"),
         }
         let form = state.agent_form.as_ref().expect("the sheet is open");
         assert!(form.api_key.text.is_empty());
+    }
+
+    #[test]
+    fn a_preset_taken_on_a_machine_carries_where_it_runs() {
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = State::default();
+        state.commands = Some(sender);
+        let mut agent = agent_row_for("gemini_cli");
+        agent.configured = false;
+        state.extagents_rows = Some(vec![agent]);
+        state.open_agent("gemini_cli");
+        state.set_agent_machine("lab-box");
+        state
+            .agent_form
+            .as_mut()
+            .expect("the sheet is open")
+            .cwd
+            .text = "/data/alice/projects".into();
+        state.connect_agent();
+        match actions.try_recv() {
+            Ok(Action::ConnectAgent {
+                name: _,
+                preset: _,
+                description: _,
+                api_key: _,
+                machine,
+                remote_cwd,
+            }) => {
+                assert_eq!(machine, "lab-box");
+                assert_eq!(remote_cwd, "/data/alice/projects");
+            }
+            _ => panic!("expected a ConnectAgent action"),
+        }
+    }
+
+    #[test]
+    fn a_working_directory_without_a_machine_is_not_sent() {
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = State::default();
+        state.commands = Some(sender);
+        let mut agent = agent_row_for("gemini_cli");
+        agent.configured = false;
+        state.extagents_rows = Some(vec![agent]);
+        state.open_agent("gemini_cli");
+        state
+            .agent_form
+            .as_mut()
+            .expect("the sheet is open")
+            .cwd
+            .text = "/data/alice/projects".into();
+        state.connect_agent();
+        match actions.try_recv() {
+            Ok(Action::ConnectAgent { remote_cwd, .. }) => assert!(remote_cwd.is_empty()),
+            _ => panic!("expected a ConnectAgent action"),
+        }
     }
 
     #[test]

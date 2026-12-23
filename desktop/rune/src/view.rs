@@ -16989,6 +16989,49 @@ fn agent_detail_view(state: &State) -> El {
                 ),
         );
     }
+    if stage == "add"
+        && let Some(form) = form
+    {
+        let mut where_box = col()
+            .key("agent-field-where")
+            .gap(4.0)
+            .child(label("Runs on", 11.0, 500.0, MUTED));
+        let mut chips = row().key("agent-where-chips").w_full().gap(6.0);
+        chips = chips.child(cron_chip(
+            "agent-where-local",
+            "This computer",
+            form.machine.is_empty(),
+            |s: &mut State| s.set_agent_machine(""),
+        ));
+        if let Some(machines) = &state.machines {
+            for machine in machines {
+                let id = machine.id.clone();
+                chips = chips.child(cron_chip(
+                    &format!("agent-where-{}", machine.id),
+                    &machine.name,
+                    form.machine == machine.id,
+                    move |s: &mut State| s.set_agent_machine(&id),
+                ));
+            }
+        }
+        where_box = where_box.child(chips);
+        if !form.machine.is_empty() {
+            let cwd = text_input(&form.cwd, TextStyle::new(12.5, 450.0))
+                .key("agent-where-cwd")
+                .label(crate::i18n::tr("Working directory"))
+                .single_line()
+                .w_full()
+                .h(32.0)
+                .px(9.0)
+                .color(color(TEXT))
+                .placeholder("/data/alice/projects", color(MUTED))
+                .on_edit(|s: &mut State| {
+                    &mut s.agent_form.as_mut().expect("the agent sheet is open").cwd
+                });
+            where_box = where_box.child(cwd);
+        }
+        panel = panel.child(where_box);
+    }
     if agent.kind == "openai"
         && let Some(form) = form
     {
