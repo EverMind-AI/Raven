@@ -1187,6 +1187,110 @@ pub struct ExtAgentRows {
     pub rows: Vec<ExtAgentRow>,
 }
 
+/// One registered machine, as `machines.list` answers it: what the
+/// machine is and how this computer's link to it is doing. The way onto it
+/// never travels here -- the server hands over no address, account or key.
+#[derive(Clone, Deserialize)]
+pub struct MachineRow {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub transport: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub agents: u64,
+    #[serde(default)]
+    pub node_version: Option<String>,
+    #[serde(default)]
+    pub node_current: bool,
+    #[serde(default)]
+    pub auth: Option<String>,
+    #[serde(default)]
+    pub install: Option<MachineInstall>,
+    #[serde(default)]
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub problems: Vec<String>,
+    /// The agent entries that run on this machine, by name.
+    #[serde(default)]
+    pub agents_here: Vec<String>,
+    /// The entries on this machine that are switched off, by name.
+    #[serde(default)]
+    pub agents_off_here: Vec<String>,
+}
+
+/// The last node install asked for from the page: in flight, or how it ended.
+#[derive(Clone, Deserialize)]
+pub struct MachineInstall {
+    #[serde(default)]
+    pub running: bool,
+    #[serde(default)]
+    pub ok: Option<bool>,
+    #[serde(default)]
+    pub detail: String,
+}
+
+#[derive(Deserialize)]
+pub struct MachineRows {
+    #[serde(default)]
+    pub rows: Vec<MachineRow>,
+}
+
+/// What the registry's doctor says about one machine, or about the registry
+/// file itself when the row is empty.
+#[derive(Clone, Deserialize)]
+pub struct MachineProblem {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub blocking: bool,
+    #[serde(default)]
+    pub detail: String,
+}
+
+#[derive(Deserialize)]
+pub struct MachineProblems {
+    #[serde(default)]
+    pub problems: Vec<MachineProblem>,
+}
+
+/// What `machines.add` answers: whether the machine was written, the
+/// server's own sentence, and the kind of refusal when it was not.
+#[derive(Clone, Deserialize)]
+pub struct MachineAdded {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub reason: String,
+    /// The row the server wrote, when it wrote one.
+    #[serde(default)]
+    pub row: Option<MachineRow>,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct MachineInstallStarted {
+    #[serde(default)]
+    pub started: bool,
+    #[serde(default)]
+    pub detail: String,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct MachineRemoved {
+    #[serde(default)]
+    pub removed: bool,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub agents: Vec<String>,
+}
+
 #[derive(Clone, Deserialize)]
 pub struct SubagentCall {
     pub id: String,
