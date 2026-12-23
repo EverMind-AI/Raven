@@ -29,7 +29,7 @@ class TranscriptionResult:
 def transcription_api_key(config) -> str:
     """The key channels transcribe voice with: the configured groq provider's."""
     groq = config.providers.get("groq")
-    return getattr(groq, "api_key", "") or ""
+    return (getattr(groq, "api_key", "") or "").strip()
 
 
 class GroqTranscriptionProvider:
@@ -40,7 +40,7 @@ class GroqTranscriptionProvider:
     """
 
     def __init__(self, api_key: str | None = None):
-        self.api_key = api_key or os.environ.get("GROQ_API_KEY")
+        self.api_key = (api_key or "").strip() or (os.environ.get("GROQ_API_KEY") or "").strip() or None
         self.api_url = "https://api.groq.com/openai/v1/audio/transcriptions"
 
     async def transcribe(self, file_path: str | Path) -> TranscriptionResult:

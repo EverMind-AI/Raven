@@ -543,6 +543,10 @@ All notable changes to Raven are documented here.
 
 ### Fixed
 
+- A Groq API key with trailing whitespace or a newline no longer makes voice
+  transcription fail with an illegal-header error, and a blank configured key
+  now falls back to `GROQ_API_KEY` (or returns the missing-key diagnosis).
+
 - Proactive compaction no longer replaces parallel `read_file` images with
   placeholders before the model has seen them. The proactive prune keeps the
   newest configured tool exchanges whole
