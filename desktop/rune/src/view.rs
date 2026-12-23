@@ -8103,8 +8103,35 @@ fn provider_detail(state: &State, provider: &ProviderModels) -> El {
     if !provider.warning.trim().is_empty() {
         panel = panel.child(label(provider.warning.as_str(), 12.0, 500.0, GOLD).wrap_anywhere());
     }
+    // The key the provider saved, read back on request. It belongs to this
+    // provider: the one the reader left is put away with the page.
+    let shown = state
+        .provider_key_shown
+        .as_ref()
+        .filter(|(slug, _)| slug == &provider.slug)
+        .map(|(_, key)| key.clone());
     if provider.accepts_api_key && provider.auth_type != "oauth" {
         panel = panel.child(key);
+        if let Some(shown) = shown.as_ref() {
+            panel = panel.child(
+                col()
+                    .key("provider-key-shown")
+                    .w_full()
+                    .gap(4.0)
+                    .child(label(
+                        crate::i18n::tr("The key this provider saved."),
+                        12.0,
+                        600.0,
+                        MUTED,
+                    ))
+                    .child(
+                        label(shown.as_str(), 13.0, 450.0, GOLD)
+                            .font(TextStyle::new(13.0, 450.0).mono())
+                            .wrap_anywhere()
+                            .selectable(true),
+                    ),
+            );
+        }
     }
     if provider.auth_type != "oauth" {
         panel = panel.child(base);
@@ -8138,6 +8165,26 @@ fn provider_detail(state: &State, provider: &ProviderModels) -> El {
                 !state.provider_busy,
                 State::check_key,
             ));
+    }
+    if provider.accepts_api_key && provider.auth_type != "oauth" {
+        if shown.is_some() {
+            actions = actions.child(button(
+                "provider-key-hide",
+                "Hide key",
+                false,
+                !state.provider_busy,
+                State::hide_provider_key,
+            ));
+        } else {
+            let slug = provider.slug.clone();
+            actions = actions.child(button(
+                "provider-key-show",
+                "Show key",
+                false,
+                !state.provider_busy && (provider.has_key || provider.authenticated),
+                move |s: &mut State| s.reveal_provider_key(&slug),
+            ));
+        }
     }
     actions = actions.child(button(
         "provider-disconnect",

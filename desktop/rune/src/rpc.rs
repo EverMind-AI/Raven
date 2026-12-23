@@ -22,10 +22,10 @@ use crate::protocol::{
     KnowledgeSearch, KnowledgeStatus, MachineAdded, MachineInstallStarted, MachineProblems,
     MachineRemoved, MachineRows, MemoryList, MemoryStats, ModelCheckKey, ModelDisconnect,
     ModelOptions, ModelSaveKey, OauthLoginReply, PlugReply, PlughubDetailReply, ProjectSkillsReply,
-    Push, Sent, Session, SessionBranch, SessionCleared, SessionCompressed, SessionDelete,
-    SessionEffortReply, SessionExport, SessionKnowledge, SessionList, SessionModeReply,
-    SessionOpen, SessionPinned, SessionSearch, SessionTitle, SettingsGet, SettingsSet,
-    SettingsUsage, SetupStatus, SkillDetail, SkillhubRemoveReply, SubagentContext,
+    ProviderKeyReply, Push, Sent, Session, SessionBranch, SessionCleared, SessionCompressed,
+    SessionDelete, SessionEffortReply, SessionExport, SessionKnowledge, SessionList,
+    SessionModeReply, SessionOpen, SessionPinned, SessionSearch, SessionTitle, SettingsGet,
+    SettingsSet, SettingsUsage, SetupStatus, SkillDetail, SkillhubRemoveReply, SubagentContext,
     SubagentInstanceCreateReply, SubagentInstanceForgetReply, SubagentInstanceModeReply,
     SubagentInstanceModelReply, SubagentInstanceTurnsReply, SubagentInstancesReply, SubagentList,
     Subscription, SystemUpgrade, SystemVersion, TaskBoards, TaskList, TrajectoryDetail,
@@ -3228,6 +3228,16 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     format!("Key check: {}.", reply.status)
                 };
                 (self.notify)(Update::ProviderStatus(message));
+            }
+            Action::RevealProviderKey { slug } => {
+                let reply: ProviderKeyReply = self
+                    .rpc
+                    .call("model.reveal_key", json!({"slug": slug}))
+                    .await?;
+                (self.notify)(Update::ProviderKeyRevealed {
+                    slug,
+                    api_key: reply.api_key,
+                });
             }
             Action::AddProviderModel { slug, model } => {
                 let reply: ModelSaveKey = self

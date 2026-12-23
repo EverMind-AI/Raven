@@ -168,6 +168,14 @@ pub struct SessionBranch {
     pub message_count: u64,
 }
 
+/// The key one provider saved, read back on request rather than carried
+/// along on every read of the provider list.
+#[derive(Deserialize)]
+pub struct ProviderKeyReply {
+    #[serde(default)]
+    pub api_key: Option<String>,
+}
+
 #[derive(Clone, Deserialize)]
 pub struct ProviderModels {
     pub slug: String,
