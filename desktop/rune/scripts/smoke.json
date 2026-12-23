@@ -59,8 +59,9 @@
     { "t": 12.60, "type": "tap", "key": "agent-claude_code" },
     { "t": 12.75, "type": "tap", "key": "agent-filter-missing" },
     { "t": 12.90, "type": "tap", "key": "agent-gemini_cli" },
-    { "t": 13.15, "type": "tap", "key": "extagents-tab-machines" },
-    { "t": 13.40, "type": "tap", "key": "machine-lab-box" },
-    { "t": 13.65, "type": "tap", "key": "machines-register" }
+    { "t": 13.60, "type": "tap", "key": "agent-where-lab-box" },
+    { "t": 13.85, "type": "tap", "key": "extagents-tab-machines" },
+    { "t": 14.10, "type": "tap", "key": "machine-lab-box" },
+    { "t": 14.35, "type": "tap", "key": "machines-register" }
   ]
 }
