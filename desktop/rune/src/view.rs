@@ -16813,6 +16813,7 @@ fn subagent_instances_body(state: &State) -> El {
         .h_full()
         .scroll(ScrollSpec::default())
         .gap(3.0);
+    list = list.child(instance_new_row(state));
     if instances.is_empty() {
         list = list.child(label(
             "No subagent instances in this session.",
@@ -16855,6 +16856,69 @@ fn subagent_instances_body(state: &State) -> El {
             .child(el().w(1.0).h_full().fill(color(RULE)))
             .child(instance_detail_view(state)),
     )
+}
+
+/// The agents a fresh instance can be made of. Only an agent that keeps a
+/// conversation is offered: against a stateless one every turn starts over.
+fn instance_new_row(state: &State) -> El {
+    let mut panel = col().key("instance-new").w_full().gap(4.0);
+    if !state.subagent_instance_new_open {
+        return panel.child(caption_button(
+            "instance-new-toggle",
+            "New instance",
+            true,
+            State::toggle_subagent_instance_new,
+        ));
+    }
+    let addressable: Vec<&ExtAgentRow> = state
+        .extagents_rows
+        .as_ref()
+        .map(|rows| {
+            rows.iter()
+                .filter(|agent| crate::app::agent_addressable(agent))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut list = col()
+        .key("instance-new-list")
+        .w_full()
+        .max_h(200.0)
+        .scroll(ScrollSpec::default())
+        .gap(4.0);
+    if addressable.is_empty() {
+        list = list.child(label(
+            "No agent on the roster can hold a conversation.",
+            11.5,
+            450.0,
+            MUTED,
+        ));
+    }
+    for agent in addressable {
+        let name = agent.name.clone();
+        let starting = state.subagent_instance_starting.as_deref() == Some(name.as_str());
+        list = list.child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .child(label(name.as_str(), 12.0, 450.0, TEXT).grow(1.0).truncate())
+                .child(caption_button(
+                    &format!("instance-new-{name}"),
+                    "Start",
+                    !starting,
+                    {
+                        let name = name.clone();
+                        move |s: &mut State| s.create_subagent_instance(&name)
+                    },
+                )),
+        );
+    }
+    panel = panel.child(list);
+    panel.child(caption_button(
+        "instance-new-close",
+        "Cancel",
+        true,
+        State::toggle_subagent_instance_new,
+    ))
 }
 
 /// The ink a status wears, the same ladder the delegated calls use.

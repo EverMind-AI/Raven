@@ -1031,7 +1031,7 @@ fn the_subagents_page_lists_the_instances_of_the_session() {
     let script = dir.join("instances.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "tap", "key": "subagents"}, {"t": 0.45, "type": "tap", "key": "subagents-tab-instances"}, {"t": 1.25, "type": "tap", "key": "instance-forget-ask"}, {"t": 2.10, "type": "tap", "key": "instance-mode-toggle"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "subagents"}, {"t": 0.45, "type": "tap", "key": "subagents-tab-instances"}, {"t": 1.25, "type": "tap", "key": "instance-forget-ask"}, {"t": 2.10, "type": "tap", "key": "instance-mode-toggle"}, {"t": 2.70, "type": "tap", "key": "instance-new-toggle"}]}"#,
     )
     .expect("write the instances script");
     App::new(raven_rune::spec())
@@ -1041,7 +1041,7 @@ fn the_subagents_page_lists_the_instances_of_the_session() {
             "--script".to_owned(),
             script.to_string_lossy().into_owned(),
             "--tree-at".to_owned(),
-            "0.35,0.95,1.60,2.70".to_owned(),
+            "0.35,0.95,1.60,2.70,3.40".to_owned(),
             "--tree".to_owned(),
             tree.to_string_lossy().into_owned(),
         ])
@@ -1112,6 +1112,21 @@ fn the_subagents_page_lists_the_instances_of_the_session() {
         assert!(
             mode_keys.iter().any(|found| found == key),
             "the mode tree has no {key}: {mode_keys:?}"
+        );
+    }
+    let new_raw = std::fs::read_to_string(dir.join("tree.4.json")).expect("read the new tree");
+    let new_tree: serde_json::Value =
+        serde_json::from_str(&new_raw).expect("the new tree is valid JSON");
+    let new_keys = tree_keys(&new_tree);
+    for key in [
+        "instance-new",
+        "instance-new-list",
+        "instance-new-mira_agent",
+        "instance-new-close",
+    ] {
+        assert!(
+            new_keys.iter().any(|found| found == key),
+            "the new instance tree has no {key}: {new_keys:?}"
         );
     }
     std::fs::remove_dir_all(&dir).ok();

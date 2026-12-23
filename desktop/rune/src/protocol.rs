@@ -1177,6 +1177,10 @@ pub struct ExtAgentRow {
     pub group: String,
     #[serde(default)]
     pub has_api_key: bool,
+    /// Whether this agent keeps a conversation, so a reader can be given an
+    /// instance of it.
+    #[serde(default)]
+    pub stateful: bool,
     #[serde(default)]
     pub test_running: bool,
     /// How this agent can be installed here, and the install in flight.
@@ -1548,6 +1552,12 @@ pub struct SubagentInstanceModelReply {
     pub model: Option<String>,
     #[serde(default, rename = "availableModels", alias = "available_models")]
     pub available_models: Vec<ModelChoice>,
+}
+
+/// The instance a create answers with.
+#[derive(Deserialize)]
+pub struct SubagentInstanceCreateReply {
+    pub instance: InstanceRow,
 }
 
 /// One instance's whole conversation.
