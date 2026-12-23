@@ -559,6 +559,10 @@ All notable changes to Raven are documented here.
   split on those characters, so the event holding the reply did not parse, and a
   Claude run that reported an error with exit code 0 was taken as a success.
 
+- An Azure OpenAI deployment named `gpt-6.x` (or any later `gpt-N`) no longer gets
+  a `temperature` in its chat request, which those models reject with a 400;
+  the check used to cover only `gpt-5`, `o1`, `o3` and `o4`.
+
 - A message containing U+2028, U+2029 or another Unicode line separator (common
   in pasted text) no longer splits its record when trajectory tools read
   `session.jsonl` and `spans.jsonl`: bug reports keep the message instead of

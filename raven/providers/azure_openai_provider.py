@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import uuid
 from typing import Any
 from urllib.parse import urljoin
@@ -109,7 +110,9 @@ class AzureOpenAIProvider(LLMProvider):
         if reasoning_effort:
             return False
         name = deployment_name.lower()
-        return not any(token in name for token in ("gpt-5", "o1", "o3", "o4"))
+        if re.search(r"gpt-(?:[5-9]|\d{2,})", name):
+            return False
+        return not any(token in name for token in ("o1", "o3", "o4"))
 
     def _prepare_request_payload(
         self,
