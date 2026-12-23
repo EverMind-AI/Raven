@@ -270,9 +270,11 @@ async def test_after_iteration_short_circuit_replaces_the_draft_without_persisti
 async def test_deliverable_review_can_catch_a_missing_output_constraint(tmp_path, monkeypatch, verify_deliverables):
     plugin_dir = Path(__file__).resolve().parents[1] / "agents" / "raven-code" / "plugins" / "code-flow"
     monkeypatch.syspath_prepend(str(plugin_dir))
+    from code_flow.completion_gates import GATE_MAX_ROUNDS_ENV
     from code_flow.flow import CodeFlowHook
     from code_flow.sessions import SessionLedger
 
+    monkeypatch.delenv(GATE_MAX_ROUNDS_ENV, raising=False)
     report = tmp_path / "report.csv"
     initial = _tool_call("write_file", {"path": str(report), "content": "3\n"})
     corrected = LLMResponse(
@@ -281,7 +283,9 @@ async def test_deliverable_review_can_catch_a_missing_output_constraint(tmp_path
             ToolCallRequest(id="fix", name="write_file", arguments={"path": str(report), "content": "count\n3\n"})
         ],
     )
-    provider = _ScriptedProvider([initial, _text("First draft"), corrected, _text("Report ready.")])
+    provider = _ScriptedProvider(
+        [initial, _text("First draft"), corrected, _text("Revised draft"), _text("Report ready.")]
+    )
     loop = _loop(tmp_path, provider, [CodeFlowHook(ledger=SessionLedger(), verify_deliverables=verify_deliverables)])
 
     question = "Write report.csv with a count header and the row 3."
@@ -295,12 +299,15 @@ async def test_deliverable_review_can_catch_a_missing_output_constraint(tmp_path
 
     assert result is not None and "Report ready." in str(result)
     assert report.read_text() == "count\n3\n"
-    assert len(provider.calls) == 4
+    assert len(provider.calls) == 5
     assert "Verify the deliverables" in str(provider.calls[0]["messages"][0]["content"])
     assert "explicit constraints" in provider.calls[2]["messages"][-1]["content"]
+    assert "counterexample" in provider.calls[2]["messages"][-1]["content"]
+    assert "changed after review" in provider.calls[4]["messages"][-1]["content"]
     session = loop.sessions.get_or_create("cli:c")
     texts = [m.get("content") for m in session.messages if m.get("role") == "assistant"]
     assert "First draft" not in texts
+    assert "Revised draft" not in texts
     users = [m.get("content") for m in session.messages if m.get("role") == "user"]
     assert users == [question], "the recovery prompt is not filed as a reader message"
 
