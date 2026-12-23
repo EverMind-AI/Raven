@@ -543,6 +543,10 @@ All notable changes to Raven are documented here.
 
 ### Fixed
 
+- A streamed turn of a `kind: openai` sub-agent no longer fails with
+  `LineTooLong` when one `data:` line is longer than 512 KiB, as a deep-research
+  step that carries a whole fetched page can be.
+
 - Proactive compaction no longer replaces parallel `read_file` images with
   placeholders before the model has seen them. The proactive prune keeps the
   newest configured tool exchanges whole
