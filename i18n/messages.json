@@ -16022,6 +16022,13 @@
     "Create these in {name}'s developer console, then paste them below.": "凭据要在{name}的开发者后台创建，拿到后填在下面",
     "Open console": "前往",
     "Receiving (IMAP)": "收件（IMAP）",
-    "Sending (SMTP)": "发件（SMTP）"
+    "Sending (SMTP)": "发件（SMTP）",
+    "Chunks of {name}": "{name} 的分块",
+    "{n} pieces": "{n} 块",
+    "Loading chunks...": "正在读取分块...",
+    "This document indexed to no pieces.": "这个文档没有切出任何分块。",
+    "excluded from search": "不参与检索",
+    "written by hand": "人工写入",
+    "Chunks": "分块"
   }
 }
