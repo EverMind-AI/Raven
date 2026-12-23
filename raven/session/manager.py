@@ -27,6 +27,7 @@ from raven.session.title import TITLE_STORAGE_MAX, collapse_to_line
 from raven.session.transcript import parse_transcript_record, transcript_records
 from raven.session.turn_shape import TakeBack, TakeBackStep
 from raven.utils.atomic_io import atomic_replace, locked_append, write_transaction
+from raven.utils.messages import INTERRUPTED_TOOL_RESULT
 from raven.utils.paths import ensure_dir, safe_filename, safe_path_segment
 
 # Channel for subagent transcripts. Defined here, not in the subagent package,
@@ -720,8 +721,6 @@ def _legacy_log_id(key: str, created_at: Any, message_count: int) -> str:
     return uuid.uuid5(uuid.NAMESPACE_URL, f"raven-session-log:{key}:{created_at}:{message_count}").hex
 
 
-_INTERRUPTED_RESULT = "[interrupted] this call never returned"
-
 SYNTHETIC_INTERRUPTED_KEY = "_synthetic_interrupted"
 """Marks the result :func:`repair_dangling_tool_calls` invents on read.
 
@@ -740,7 +739,12 @@ else in it is malformed or from a newer writer, and applying it would let a
 patch rewrite message content the format never lets it touch."""
 
 
-def repair_dangling_tool_calls(messages: list[dict], *, mark_synthetic: bool = False) -> list[dict]:
+def repair_dangling_tool_calls(
+    messages: list[dict],
+    *,
+    mark_synthetic: bool = False,
+    include_open_tail: bool = True,
+) -> list[dict]:
     """Give every tool call that never got a result an ``[interrupted]`` one.
 
     An incrementally written transcript can end mid-call: the assistant message
@@ -755,6 +759,9 @@ def repair_dangling_tool_calls(messages: list[dict], *, mark_synthetic: bool = F
     :data:`SYNTHETIC_INTERRUPTED_KEY`. The reader passes it, so a later save
     knows not to write the repair it derived; the cancel path does not, because
     the rows it builds are what that turn actually leaves behind.
+
+    During an incremental save the final batch can still be running. Leave that
+    batch open in the live copy so the real results can land without a repair.
     """
     out: list[dict] = []
     index = 0
@@ -770,6 +777,8 @@ def repair_dangling_tool_calls(messages: list[dict], *, mark_synthetic: bool = F
             answered.add(str(result.get("tool_call_id") or ""))
             out.append(result)
             index += 1
+        if index == len(messages) and not include_open_tail:
+            break
         for call in message["tool_calls"]:
             call_id = str(call.get("id") or "") if isinstance(call, dict) else str(getattr(call, "id", "") or "")
             if not call_id or call_id in answered:
@@ -780,7 +789,7 @@ def repair_dangling_tool_calls(messages: list[dict], *, mark_synthetic: bool = F
                 "role": "tool",
                 "tool_call_id": call_id,
                 "name": str(name or "tool"),
-                "content": _INTERRUPTED_RESULT,
+                "content": INTERRUPTED_TOOL_RESULT,
             }
             if mark_synthetic:
                 synthetic[SYNTHETIC_INTERRUPTED_KEY] = True
@@ -2000,14 +2009,14 @@ class SessionManager:
                 cached._clean_fingerprint = _fingerprint(cached)
         return True
 
-    def save(self, session: Session) -> None:
+    def save(self, session: Session, *, in_progress: bool = False) -> None:
         """Write through: the warm tail for this key is dropped whether or not the write succeeds."""
         try:
-            self.save__inner(session)
+            self.save__inner(session, in_progress=in_progress)
         finally:
             self._drop_tail(session.key)
 
-    def save__inner(self, session: Session) -> None:
+    def save__inner(self, session: Session, *, in_progress: bool = False) -> None:
         """Save a session to disk.
 
         Appends a fresh metadata record plus the not-yet-persisted messages
@@ -2025,6 +2034,9 @@ class SessionManager:
         normally. A metadata-only record appended since
         (``append_metadata_patch``) is not a second writer: it is folded under
         this copy's changed keys and the save goes on.
+
+        With ``in_progress``, a rewrite keeps the current tool batch open in
+        this writer's memory. A separate reader can still repair its own copy.
 
         An untitled session is auto-named here from its first user message
         (first line, collapsed whitespace, capped at 40 chars); a title set
@@ -2115,7 +2127,11 @@ class SessionManager:
                 # too; otherwise the next append would be written past a prefix
                 # it never read. The repair is applied once, after a call still
                 # open on the file can meet its result in this copy's tail.
-                session.messages = repair_dangling_tool_calls(messages, mark_synthetic=True)
+                session.messages = repair_dangling_tool_calls(
+                    messages,
+                    mark_synthetic=True,
+                    include_open_tail=not in_progress,
+                )
                 session._persisted_file_count = len(messages)
                 # The save runs on the event loop; never wait on a cache lock here.
                 history_window.discard(self.session_dir(session.key), session.key, timeout=0)

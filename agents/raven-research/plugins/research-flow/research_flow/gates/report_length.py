@@ -26,6 +26,7 @@ from collections import Counter
 from raven.contracts.loop_hooks import HookDecision
 from research_flow.gates.base import Gate, GateCtx
 from research_flow.support.report_file import WRITE_TOOL, length_bound, length_note, read_text, touched_markdown
+from research_flow.support.report_markdown import source_lines
 from research_flow.support.turn_task import task_for
 
 logger = logging.getLogger(__name__)
@@ -33,7 +34,6 @@ logger = logging.getLogger(__name__)
 _EDIT_TOOL = "edit_file"
 _FILE_TOOLS = frozenset({WRITE_TOOL, _EDIT_TOOL})
 _HEADING_RE = re.compile(r"#{1,6}[ \t]+\S.*")
-_FENCE_MARKS = ("```", "~~~")
 
 _LOST_NOTE = (
     "[report structure: this change removed {lost} from {path}. Put back any heading "
@@ -56,14 +56,9 @@ _STOP_NOTE = (
 def headings(text: str) -> list[str]:
     """The markdown heading lines of ``text``, in order, fenced code left out."""
     found: list[str] = []
-    fenced = False
-    for raw in text.splitlines():
-        line = raw.strip()
-        if line.startswith(_FENCE_MARKS):
-            fenced = not fenced
-            continue
-        if not fenced and _HEADING_RE.fullmatch(line):
-            found.append(line)
+    for line in source_lines(text):
+        if not line.fenced and _HEADING_RE.fullmatch(line.text):
+            found.append(line.text.strip())
     return found
 
 

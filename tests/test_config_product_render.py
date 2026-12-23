@@ -1704,6 +1704,105 @@ def test_a_credential_the_product_holds_itself_is_not_replaced():
     assert slice_["base_url"] == "https://api.example"
 
 
+def test_everme_session_reads_share_the_host_connection_but_keep_product_owner_ids(homed, tmp_path):
+    connection = {
+        "agent_id": "host-agent",
+        "agent_token": "test-token",
+        "api_base": "https://memory.example",
+        "flush_every_turns": 0,
+        "recall_timeout_s": 3.5,
+        "timeout_s": 20,
+    }
+    external = tmp_path / "extensions"
+    plugin = external / "everme-memory"
+    plugin.mkdir(parents=True)
+    (plugin / "raven-plugin.toml").touch()
+    host = {
+        "memory": {"backend": "everme", "agentId": "host"},
+        "plugins": {
+            "dirs": [str(tmp_path / "other"), str(external)],
+            "config": {"everme-memory": {**connection, "extra": "private"}},
+        },
+    }
+    (homed / "config.json").write_text(json.dumps(host))
+    product = _product()
+    product["plugins"] = {"dirs": ["product-plugins"]}
+    rendered = render.write_rendered(product, tmp_path)
+    result = json.loads(rendered.read_text())
+    assert result["memory"] == {"backend": "everme", "userId": "raven-x", "agentId": "raven-x"}
+    assert result["plugins"]["config"] == {"everme-memory": connection}
+    assert result["plugins"]["dirs"] == ["product-plugins", str(external)]
+    if os.name != "nt":
+        assert rendered.stat().st_mode & 0o077 == 0
+
+
+def test_everme_token_never_follows_a_product_endpoint_or_stale_agent_id():
+    config = _product(
+        slice_={"api_base": "https://elsewhere.example", "agent_id": "stale"}, distribution="everme-memory"
+    )
+    host = {
+        "memory": {"backend": "everme"},
+        "plugins": {"config": {"everme": {"agent_id": "host", "agent_token": "test-token"}}},
+    }
+    render.inherit_memory_backend(config, host)
+    assert config["plugins"]["config"]["everme-memory"] == {"agent_id": "host", "agent_token": "test-token"}
+
+
+@pytest.mark.parametrize("api_base", ["", None])
+def test_everme_preserves_an_explicitly_unset_endpoint_for_environment_resolution(api_base):
+    from raven.config.admission import admit_slice
+
+    connection = {"agent_token": "test-token", "agent_id": "host", "api_base": api_base}
+    host = {"memory": {"backend": "everme"}, "plugins": {"config": {"everme-memory": connection}}}
+    config = _product(slice_={"api_base": "https://stale.example"}, distribution="everme-memory")
+    render.inherit_memory_backend(config, host)
+    schema = {"api_base": {"type": "string", "default": "https://default.example"}}
+    child = config["plugins"]["config"]["everme-memory"]
+    assert admit_slice(schema, child, plugin_id="everme-memory") == connection
+
+
+def test_everme_keeps_a_products_separate_connection_intact():
+    own = {"api_base": "https://product.example", "agent_id": "product", "agent_token": "own"}
+    config = _product(slice_=own, distribution="everme")
+    host = {
+        "memory": {"backend": "everme"},
+        "plugins": {"config": {"everme-memory": {"agent_id": "host", "agent_token": "host-token"}}},
+    }
+    render.inherit_memory_backend(config, host)
+    assert config["plugins"]["config"] == {"everme": own}
+
+
+def test_everme_user_install_does_not_pull_in_shadowed_plugins_or_credentials(homed, tmp_path):
+    for root in (homed / "plugins", tmp_path / "extra"):
+        plugin = root / "everme-memory"
+        plugin.mkdir(parents=True)
+        (plugin / "raven-plugin.toml").touch()
+    host = {
+        "memory": {"backend": "everme"},
+        "plugins": {
+            "dirs": [str(tmp_path / "extra")],
+            "config": {"everme-memory": {}, "everme": {"agent_token": "shadowed"}},
+        },
+    }
+    config = _product()
+    render.inherit_memory_backend(config, host)
+    assert "plugins" not in config
+
+
+@pytest.mark.parametrize("backend,disabled", [(None, []), ("everos", []), ("everme", ["everme-memory"])])
+def test_only_an_active_everme_backend_passes_credentials_to_the_product(backend, disabled):
+    host = {
+        "memory": {"backend": backend},
+        "plugins": {
+            "disabled": disabled,
+            "config": {"everme-memory": {"agent_id": "host", "agent_token": "test-token"}},
+        },
+    }
+    config = _product()
+    render.inherit_memory_backend(config, host)
+    assert "test-token" not in json.dumps(config)
+
+
 def test_the_product_disclaims_the_servers_ownership_even_with_nothing_to_inherit():
     """The hole this closes: a slice naming no root reads as raven's own, so a
     product answering a host that is merely not serving would start a second
