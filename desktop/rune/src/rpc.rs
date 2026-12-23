@@ -9,23 +9,23 @@ use crate::app::{
     role_everos_section, role_name, role_stated_tags,
 };
 use crate::protocol::{
-    AgentPluginList, ApprovalList, ApprovalResult, AskResult, BrowserFrameReply, BrowserReadReply,
-    BrowserState, BrowserTabsReply, BugReportItemResult, BugReportOk, BugReportProbe,
-    BugReportStart, BugReportStatus, Cancelled, ChannelsConfigure, ChannelsStatus, ConfigGet,
-    ConfigSet, CronDeleted, CronEnabled, CronList, CronRun, CronRuns, CronSaved, DagGet,
-    DagRunList, DeckTemplatePagesReply, DeckTemplatePickReply, DeckTemplatesListReply,
-    DeliverablesList, EverosRoles, ExtAgentRows, ExtList, FsDirsReply, FsList, FsRead, FsUpload,
-    ImportRun, ImportScan, ImportStatus, ImportStop, InputHistoryList, KnowledgeBaseReply,
-    KnowledgeBases, KnowledgeDocuments, KnowledgeFolderReply, KnowledgeFolders, KnowledgeSearch,
-    KnowledgeStatus, MachineAdded, MachineInstallStarted, MachineProblems, MachineRemoved,
-    MachineRows, MemoryList, MemoryStats, ModelCheckKey, ModelDisconnect, ModelOptions,
-    ModelSaveKey, OauthLoginReply, PlugReply, PlughubDetailReply, ProjectSkillsReply, Push, Sent,
-    Session, SessionBranch, SessionCleared, SessionCompressed, SessionDelete, SessionEffortReply,
-    SessionExport, SessionKnowledge, SessionList, SessionModeReply, SessionOpen, SessionPinned,
-    SessionSearch, SessionTitle, SettingsGet, SettingsSet, SettingsUsage, SetupStatus, SkillDetail,
-    SkillhubRemoveReply, SubagentContext, SubagentList, Subscription, SystemUpgrade, SystemVersion,
-    TaskBoards, TaskList, TrajectoryDetail, TrajectoryExportJob, TrajectoryExportStatus,
-    TrajectoryList, TrajectoryState, TrajectoryTurns,
+    AgentPluginList, AgentTest, AgentWrite, ApprovalList, ApprovalResult, AskResult,
+    BrowserFrameReply, BrowserReadReply, BrowserState, BrowserTabsReply, BugReportItemResult,
+    BugReportOk, BugReportProbe, BugReportStart, BugReportStatus, Cancelled, ChannelsConfigure,
+    ChannelsStatus, ConfigGet, ConfigSet, CronDeleted, CronEnabled, CronList, CronRun, CronRuns,
+    CronSaved, DagGet, DagRunList, DeckTemplatePagesReply, DeckTemplatePickReply,
+    DeckTemplatesListReply, DeliverablesList, EverosRoles, ExtAgentRows, ExtList, FsDirsReply,
+    FsList, FsRead, FsUpload, ImportRun, ImportScan, ImportStatus, ImportStop, InputHistoryList,
+    KnowledgeBaseReply, KnowledgeBases, KnowledgeDocuments, KnowledgeFolderReply, KnowledgeFolders,
+    KnowledgeSearch, KnowledgeStatus, MachineAdded, MachineInstallStarted, MachineProblems,
+    MachineRemoved, MachineRows, MemoryList, MemoryStats, ModelCheckKey, ModelDisconnect,
+    ModelOptions, ModelSaveKey, OauthLoginReply, PlugReply, PlughubDetailReply, ProjectSkillsReply,
+    Push, Sent, Session, SessionBranch, SessionCleared, SessionCompressed, SessionDelete,
+    SessionEffortReply, SessionExport, SessionKnowledge, SessionList, SessionModeReply,
+    SessionOpen, SessionPinned, SessionSearch, SessionTitle, SettingsGet, SettingsSet,
+    SettingsUsage, SetupStatus, SkillDetail, SkillhubRemoveReply, SubagentContext, SubagentList,
+    Subscription, SystemUpgrade, SystemVersion, TaskBoards, TaskList, TrajectoryDetail,
+    TrajectoryExportJob, TrajectoryExportStatus, TrajectoryList, TrajectoryState, TrajectoryTurns,
 };
 
 /// The tools the reader switched off, as the config holds them.
@@ -46,7 +46,12 @@ fn disabled_tools(settings: &serde_json::Map<String, Value>) -> Vec<String> {
 pub enum Failure {
     Connection(&'static str),
     Protocol(&'static str),
-    Rejected { method: &'static str, code: i64 },
+    Rejected {
+        method: &'static str,
+        code: i64,
+        /// The server's own sentence about the refusal, when it sent one.
+        detail: String,
+    },
     Download(String),
 }
 
@@ -58,14 +63,17 @@ impl Failure {
             Self::Rejected {
                 method: "turn.send",
                 code: -32003,
+                ..
             } => "A turn is already running in this session.".into(),
             Self::Rejected {
                 method: "turn.send",
                 code: -32008,
+                ..
             } => "The gateway needs a configured model. Set one up in Raven and try again.".into(),
             Self::Rejected {
                 method: "config.set",
                 code: -32008,
+                ..
             } => {
                 "That provider has no usable key yet. Add one in Settings before switching models."
                     .into()
@@ -73,6 +81,7 @@ impl Failure {
             Self::Rejected {
                 method: "fs.list" | "fs.read",
                 code: -32011,
+                ..
             } => {
                 "The workspace folder is not ready yet. Run a turn in this session, then reopen Workspace."
                     .into()
@@ -80,13 +89,15 @@ impl Failure {
             Self::Rejected {
                 method: "fs.upload",
                 code: -32602,
+                ..
             } => "The gateway refused the upload; the file may be empty, too large, or unreadable."
                 .into(),
             Self::Rejected {
                 method: "session.clear" | "session.compress",
                 code: -32003,
+                ..
             } => "Stop the running turn before clearing or compressing.".into(),
-            Self::Rejected { method, code }
+            Self::Rejected { method, code, .. }
                 if method.starts_with("bugreport.") || method.starts_with("trajectory.export") =>
             {
                 match *code {
@@ -106,7 +117,17 @@ impl Failure {
                     _ => format!("The gateway refused {method} ({code})."),
                 }
             }
-            Self::Rejected { method, code } => format!("The gateway refused {method} ({code})."),
+            Self::Rejected {
+                method,
+                code,
+                detail,
+            } => {
+                if detail.is_empty() {
+                    format!("The gateway refused {method} ({code}).")
+                } else {
+                    detail.clone()
+                }
+            }
         }
     }
 }
@@ -250,16 +271,16 @@ pub trait Wire {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-async fn with_timeout<F: std::future::Future>(future: F) -> Result<F::Output> {
-    tokio::time::timeout(std::time::Duration::from_secs(20), future)
+async fn with_timeout<F: std::future::Future>(seconds: u64, future: F) -> Result<F::Output> {
+    tokio::time::timeout(std::time::Duration::from_secs(seconds), future)
         .await
         .map_err(|_| Failure::Connection("The gateway did not answer in time."))
 }
 
 #[cfg(target_arch = "wasm32")]
-async fn with_timeout<F: std::future::Future>(future: F) -> Result<F::Output> {
+async fn with_timeout<F: std::future::Future>(seconds: u64, future: F) -> Result<F::Output> {
     use futures_util::future::{Either, select};
-    let timer = gloo_timers::future::TimeoutFuture::new(20_000);
+    let timer = gloo_timers::future::TimeoutFuture::new((seconds * 1000) as u32);
     match select(std::pin::pin!(future), std::pin::pin!(timer)).await {
         Either::Left((output, _)) => Ok(output),
         Either::Right(_) => Err(Failure::Connection("The gateway did not answer in time.")),
@@ -327,17 +348,39 @@ impl<W: Wire> Rpc<W> {
         method: &'static str,
         params: Value,
     ) -> Result<T> {
+        self.call_within(method, params, 20).await
+    }
+
+    /// A call the gateway may take as long as its own bound: a test asks the
+    /// agent itself, and a switch asks whether it answers.
+    pub async fn call_within<T: DeserializeOwned>(
+        &mut self,
+        method: &'static str,
+        params: Value,
+        seconds: u64,
+    ) -> Result<T> {
         self.request_id += 1;
         let id = self.request_id;
         let frame = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-        with_timeout(async {
+        with_timeout(seconds, async {
             self.wire.send_text(frame.to_string()).await?;
             loop {
                 match self.receive().await? {
                     Incoming::Message(mut reply) => {
                         if reply["id"].as_u64() == Some(id) {
                             if let Some(code) = reply["error"]["code"].as_i64() {
-                                return Err(Failure::Rejected { method, code });
+                                // The server puts its own sentence about the
+                                // refusal in ``error.data.detail``; the web
+                                // client shows it, so this one keeps it too.
+                                let detail = reply["error"]["data"]["detail"]
+                                    .as_str()
+                                    .unwrap_or_default()
+                                    .to_owned();
+                                return Err(Failure::Rejected {
+                                    method,
+                                    code,
+                                    detail,
+                                });
                             }
                             return serde_json::from_value(reply["result"].take()).map_err(|_| {
                                 Failure::Protocol("The gateway returned an invalid RPC result.")
@@ -452,6 +495,19 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             }
             Err(error) => return Err(error),
         }
+        Ok(())
+    }
+
+    /// The agents on the roster, with the state of each one's probe. The
+    /// probe is what says whether an agent is installed and answering, so it
+    /// runs when the page is opened; the list that follows a write asks
+    /// without it, because the write has just measured what it wrote.
+    async fn load_ext_agents(&mut self, probe: bool) -> Result<()> {
+        let reply: ExtAgentRows = self
+            .rpc
+            .call_within("subagents.list", json!({"probe": probe}), 60)
+            .await?;
+        (self.notify)(Update::ExtAgents(reply.rows));
         Ok(())
     }
 
@@ -2393,12 +2449,148 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     .await?;
                 (self.notify)(Update::SubagentContext(Box::new(reply)));
             }
+
             Action::LoadExtAgents => {
-                let reply: ExtAgentRows = self
+                self.load_ext_agents(true).await?;
+            }
+            Action::SaveAgent {
+                name,
+                description,
+                api_key,
+            } => {
+                let mut params = json!({"name": name});
+                if let Some(description) = description {
+                    params["description"] = json!(description);
+                }
+                if !api_key.is_empty() {
+                    params["api_key"] = json!(api_key);
+                }
+                match self
                     .rpc
-                    .call("subagents.list", json!({"probe": false}))
-                    .await?;
-                (self.notify)(Update::ExtAgents(reply.rows));
+                    .call_within::<AgentWrite>("subagents.update", params, 120)
+                    .await
+                {
+                    Ok(_) => (self.notify)(Update::AgentSaved {
+                        name,
+                        ok: true,
+                        detail: String::new(),
+                    }),
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::AgentSaved {
+                            name,
+                            ok: false,
+                            detail: error.message(),
+                        });
+                    }
+                    Err(error) => return Err(error),
+                }
+                self.load_ext_agents(false).await?;
+            }
+            Action::ConnectAgent {
+                name,
+                preset,
+                description,
+                api_key,
+            } => {
+                let mut params = json!({"preset": preset});
+                if !description.is_empty() {
+                    params["description"] = json!(description);
+                }
+                if !api_key.is_empty() {
+                    params["api_key"] = json!(api_key);
+                }
+                match self
+                    .rpc
+                    .call_within::<AgentWrite>("subagents.add", params, 120)
+                    .await
+                {
+                    Ok(_) => (self.notify)(Update::AgentConnected {
+                        name,
+                        ok: true,
+                        detail: String::new(),
+                    }),
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::AgentConnected {
+                            name,
+                            ok: false,
+                            detail: error.message(),
+                        });
+                    }
+                    Err(error) => return Err(error),
+                }
+                self.load_ext_agents(false).await?;
+            }
+            Action::ToggleAgent { name, enabled } => {
+                let params = json!({"name": name, "enabled": enabled});
+                match self
+                    .rpc
+                    .call_within::<AgentWrite>("subagents.toggle", params, 180)
+                    .await
+                {
+                    Ok(reply) => (self.notify)(Update::AgentToggled {
+                        name,
+                        ok: true,
+                        enabled: reply.enabled.unwrap_or(enabled),
+                        detail: String::new(),
+                    }),
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::AgentToggled {
+                            name,
+                            ok: false,
+                            enabled,
+                            detail: error.message(),
+                        });
+                    }
+                    Err(error) => return Err(error),
+                }
+                self.load_ext_agents(false).await?;
+            }
+            Action::RemoveAgent { name } => {
+                match self
+                    .rpc
+                    .call_within::<AgentWrite>("subagents.remove", json!({"name": name}), 60)
+                    .await
+                {
+                    Ok(reply) => (self.notify)(Update::AgentRemoved {
+                        name,
+                        ok: reply.removed.unwrap_or(false),
+                        detail: String::new(),
+                    }),
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::AgentRemoved {
+                            name,
+                            ok: false,
+                            detail: error.message(),
+                        });
+                    }
+                    Err(error) => return Err(error),
+                }
+                self.load_ext_agents(false).await?;
+            }
+            Action::TestAgent { name, source } => {
+                let params = json!({"name": name, "source": source});
+                match self
+                    .rpc
+                    .call_within::<AgentTest>("subagents.test", params, 180)
+                    .await
+                {
+                    Ok(reply) => (self.notify)(Update::AgentTested {
+                        name,
+                        ok: reply.ok,
+                        detail: reply.detail,
+                        cancelled: reply.cancelled,
+                    }),
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::AgentTested {
+                            name,
+                            ok: false,
+                            detail: error.message(),
+                            cancelled: false,
+                        });
+                    }
+                    Err(error) => return Err(error),
+                }
+                self.load_ext_agents(false).await?;
             }
             Action::LoadMachines { refresh, id } => {
                 self.load_machines(refresh, id).await?;

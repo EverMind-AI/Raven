@@ -1806,6 +1806,34 @@ pub enum Action {
         id: String,
     },
     LoadExtAgents,
+    /// Write an agent's description and the key it needs. The description
+    /// travels only when the reader changed it.
+    SaveAgent {
+        name: String,
+        description: Option<String>,
+        api_key: String,
+    },
+    /// Put a preset on the roster, with what the reader typed about it.
+    ConnectAgent {
+        name: String,
+        preset: String,
+        description: String,
+        api_key: String,
+    },
+    /// Switch an agent on or off.
+    ToggleAgent {
+        name: String,
+        enabled: bool,
+    },
+    /// Take an agent off the roster.
+    RemoveAgent {
+        name: String,
+    },
+    /// Ask the agent itself whether it answers.
+    TestAgent {
+        name: String,
+        source: String,
+    },
     /// The registered machines, with the state of each one's link and node.
     /// `refresh` reaches them first, all of them or the one `id` names.
     LoadMachines {
@@ -2247,6 +2275,38 @@ pub enum Update {
     SubagentContext(Box<SubagentContext>),
     SubagentStatus(String),
     ExtAgents(Vec<ExtAgentRow>),
+    /// A write on an agent landed, or the server refused it.
+    AgentSaved {
+        name: String,
+        ok: bool,
+        detail: String,
+    },
+    /// A preset was put on the roster, or the server refused it.
+    AgentConnected {
+        name: String,
+        ok: bool,
+        detail: String,
+    },
+    /// An agent was switched on or off.
+    AgentToggled {
+        name: String,
+        ok: bool,
+        enabled: bool,
+        detail: String,
+    },
+    /// An agent was taken off the roster, or was not there to take off.
+    AgentRemoved {
+        name: String,
+        ok: bool,
+        detail: String,
+    },
+    /// The verdict of a test: did the agent answer.
+    AgentTested {
+        name: String,
+        ok: bool,
+        detail: String,
+        cancelled: bool,
+    },
     Machines(Vec<MachineRow>),
     MachinesFailed(String),
     MachineAdded(Box<MachineAdded>),
@@ -2444,6 +2504,33 @@ pub enum ExtAgentsTab {
     Machines,
 }
 
+/// What one agent row is, as the one action it offers follows from: the
+/// built-in loop, a row that is on the roster, a row that is off it, or a
+/// preset that has not been taken yet.
+pub fn agent_stage(agent: &ExtAgentRow) -> &'static str {
+    if agent.builtin {
+        "builtin"
+    } else if agent.enabled {
+        "live"
+    } else if agent.configured || agent.vendored {
+        "off"
+    } else {
+        "add"
+    }
+}
+
+/// The source the server knows a row by: a folder it found, a row in the
+/// config, or a preset it has not taken yet.
+pub fn agent_source(agent: &ExtAgentRow) -> &'static str {
+    if agent.vendored {
+        "vendored"
+    } else if agent.configured {
+        "config"
+    } else {
+        "preset"
+    }
+}
+
 /// The register form's fields, as the reader types them. The password is
 /// never read back: it travels once, in the write that registers the
 /// machine, and the form holds it only until that write has gone.
@@ -2459,6 +2546,19 @@ pub struct MachineForm {
     pub key: TextEdit,
     pub password: TextEdit,
     pub paths: TextEdit,
+}
+
+/// The agent sheet's fields, as the reader types them. The key is never read
+/// back: it travels once, in the write that sets it, and the field holds it
+/// only until that write has gone.
+#[derive(Clone)]
+pub struct AgentForm {
+    pub name: String,
+    pub description: TextEdit,
+    pub api_key: TextEdit,
+    /// The description the row carried when the sheet opened: what the
+    /// reader has not touched, and so what a save does not send.
+    pub saved_description: String,
 }
 
 /// The tabs of the skills and tools page.
@@ -3357,6 +3457,19 @@ pub struct State {
     /// Which half of the Agent Hub the page shows: the agents themselves, or
     /// the machines their work may run on.
     pub extagents_tab: ExtAgentsTab,
+    /// The agent whose sheet is open, by name.
+    pub agent_selected: Option<String>,
+    /// What the reader has typed into that sheet: the line that says what the
+    /// agent is good at, and the key the agent needs.
+    pub agent_form: Option<AgentForm>,
+    /// The agent a write is in flight for.
+    pub agent_busy: Option<String>,
+    /// What that write is: the word the reader waits on.
+    pub agent_busy_note: Option<String>,
+    /// The last refusal per agent, one sentence each.
+    pub agent_failed: BTreeMap<String, String>,
+    /// The agent whose removal is being asked about.
+    pub agent_remove_ask: Option<String>,
     pub machines: Option<Vec<MachineRow>>,
     pub machines_busy: bool,
     pub machines_error: Option<String>,
@@ -3781,6 +3894,12 @@ impl Default for State {
             extagents_rows: None,
             extagents_busy: false,
             extagents_tab: ExtAgentsTab::Agents,
+            agent_selected: None,
+            agent_form: None,
+            agent_busy: None,
+            agent_busy_note: None,
+            agent_failed: BTreeMap::new(),
+            agent_remove_ask: None,
             machines: None,
             machines_busy: false,
             machines_error: None,
@@ -7431,6 +7550,161 @@ impl State {
         }
     }
 
+    /// Open an agent's sheet: the row's own words about itself, and the key
+    /// it needs.
+    pub fn open_agent(&mut self, name: &str) {
+        self.agent_selected = Some(name.to_owned());
+        self.agent_remove_ask = None;
+        let Some(row) = self
+            .extagents_rows
+            .as_ref()
+            .and_then(|rows| rows.iter().find(|row| row.name == name))
+        else {
+            return;
+        };
+        self.agent_form = Some(AgentForm {
+            name: name.to_owned(),
+            description: TextEdit::new(&row.description),
+            api_key: TextEdit::new("").secure(),
+            saved_description: row.description.clone(),
+        });
+    }
+
+    /// Write what the reader typed: the line that says what the agent is
+    /// good at, and the key, when one was typed.
+    pub fn save_agent(&mut self) {
+        let Some(form) = self.agent_form.clone() else {
+            return;
+        };
+        if self.agent_busy.is_some() {
+            return;
+        }
+        let description = form.description.text.trim().to_owned();
+        let api_key = form.api_key.text.trim().to_owned();
+        let description = (description != form.saved_description).then_some(description);
+        if description.is_none() && api_key.is_empty() {
+            return;
+        }
+        self.agent_busy = Some(form.name.clone());
+        self.agent_busy_note = Some("Saving.".into());
+        self.agent_failed.remove(&form.name);
+        // The key travels once, in this write: the field is emptied right
+        // away, so it does not sit in the client waiting to be read.
+        if let Some(form) = &mut self.agent_form {
+            form.api_key = TextEdit::new("").secure();
+        }
+        if !self.dispatch(Action::SaveAgent {
+            name: form.name.clone(),
+            description,
+            api_key,
+        }) {
+            self.agent_busy = None;
+            self.agent_busy_note = None;
+        }
+    }
+
+    /// Put a preset on the roster, with what the reader typed about it.
+    pub fn connect_agent(&mut self) {
+        let Some(form) = self.agent_form.clone() else {
+            return;
+        };
+        if self.agent_busy.is_some() {
+            return;
+        }
+        let Some(row) = self
+            .extagents_rows
+            .as_ref()
+            .and_then(|rows| rows.iter().find(|row| row.name == form.name))
+        else {
+            return;
+        };
+        let preset = row.preset.clone().unwrap_or_else(|| row.name.clone());
+        let description = form.description.text.trim().to_owned();
+        let api_key = form.api_key.text.trim().to_owned();
+        self.agent_busy = Some(form.name.clone());
+        self.agent_busy_note = Some("Connecting.".into());
+        self.agent_failed.remove(&form.name);
+        if let Some(form) = &mut self.agent_form {
+            form.api_key = TextEdit::new("").secure();
+        }
+        if !self.dispatch(Action::ConnectAgent {
+            name: form.name.clone(),
+            preset,
+            description,
+            api_key,
+        }) {
+            self.agent_busy = None;
+            self.agent_busy_note = None;
+        }
+    }
+
+    /// Switch an agent on or off. The switch that turns one on is the
+    /// server's own gate: it asks the agent first and refuses when nothing
+    /// answers.
+    pub fn toggle_agent(&mut self, name: &str, enabled: bool) {
+        if self.agent_busy.is_some() {
+            return;
+        }
+        self.agent_busy = Some(name.to_owned());
+        self.agent_busy_note = Some(if enabled {
+            "Connecting.".into()
+        } else {
+            "Disconnecting.".into()
+        });
+        self.agent_failed.remove(name);
+        if !self.dispatch(Action::ToggleAgent {
+            name: name.to_owned(),
+            enabled,
+        }) {
+            self.agent_busy = None;
+            self.agent_busy_note = None;
+        }
+    }
+
+    /// Take an agent off the roster, after the reader says so.
+    pub fn ask_remove_agent(&mut self, name: &str) {
+        self.agent_remove_ask = Some(name.to_owned());
+    }
+
+    pub fn cancel_remove_agent(&mut self) {
+        self.agent_remove_ask = None;
+    }
+
+    pub fn confirm_remove_agent(&mut self) {
+        let Some(name) = self.agent_remove_ask.clone() else {
+            return;
+        };
+        self.agent_remove_ask = None;
+        if self.agent_busy.is_some() {
+            return;
+        }
+        self.agent_busy = Some(name.clone());
+        self.agent_busy_note = Some("Removing.".into());
+        self.agent_failed.remove(&name);
+        if !self.dispatch(Action::RemoveAgent { name }) {
+            self.agent_busy = None;
+            self.agent_busy_note = None;
+        }
+    }
+
+    /// Ask the agent itself whether it answers. This spends the agent's own
+    /// quota, so it only runs when the reader asks for it.
+    pub fn test_agent(&mut self, name: &str, source: &str) {
+        if self.agent_busy.is_some() {
+            return;
+        }
+        self.agent_busy = Some(name.to_owned());
+        self.agent_busy_note = Some("Testing.".into());
+        self.agent_failed.remove(name);
+        if !self.dispatch(Action::TestAgent {
+            name: name.to_owned(),
+            source: source.to_owned(),
+        }) {
+            self.agent_busy = None;
+            self.agent_busy_note = None;
+        }
+    }
+
     /// The registered machines, with the state of each one's link and node.
     fn load_machines(&mut self, refresh: bool, id: Option<String>) {
         if self.machines_busy {
@@ -7468,7 +7742,7 @@ impl State {
             user: TextEdit::new(""),
             password_auth: false,
             key: TextEdit::new(""),
-            password: TextEdit::new(""),
+            password: TextEdit::new("").secure(),
             paths: TextEdit::new(""),
         });
         self.machine_selected = None;
@@ -9744,6 +10018,8 @@ impl State {
                 self.subagent_busy = false;
                 self.subagent_context_busy = false;
                 self.extagents_busy = false;
+                self.agent_busy = None;
+                self.agent_busy_note = None;
                 self.machines_busy = false;
                 self.machine_busy = None;
                 self.trajectory_busy = false;
@@ -10596,6 +10872,82 @@ impl State {
             Update::ExtAgents(rows) => {
                 self.extagents_rows = Some(rows);
                 self.extagents_busy = false;
+            }
+
+            Update::AgentSaved { name, ok, detail } => {
+                self.agent_busy = None;
+                self.agent_busy_note = None;
+                if ok {
+                    self.agent_failed.remove(&name);
+                    if let Some(form) = &mut self.agent_form
+                        && form.name == name
+                    {
+                        form.saved_description = form.description.text.trim().to_owned();
+                    }
+                    self.notify("Saved.");
+                } else {
+                    self.agent_failed.insert(name, detail);
+                }
+            }
+            Update::AgentConnected { name, ok, detail } => {
+                self.agent_busy = None;
+                self.agent_busy_note = None;
+                if ok {
+                    self.agent_failed.remove(&name);
+                    self.notify("Connected.");
+                } else {
+                    self.agent_failed.insert(name, detail);
+                }
+            }
+            Update::AgentToggled {
+                name,
+                ok,
+                enabled,
+                detail,
+            } => {
+                self.agent_busy = None;
+                self.agent_busy_note = None;
+                if ok {
+                    self.agent_failed.remove(&name);
+                    self.notify(if enabled {
+                        "Connected."
+                    } else {
+                        "Disconnected."
+                    });
+                } else {
+                    self.agent_failed.insert(name, detail);
+                }
+            }
+            Update::AgentRemoved { name, ok, detail } => {
+                self.agent_busy = None;
+                self.agent_busy_note = None;
+                if ok {
+                    self.agent_failed.remove(&name);
+                    if self.agent_selected.as_deref() == Some(name.as_str()) {
+                        self.agent_form = None;
+                        self.agent_selected = None;
+                    }
+                    self.notify("Removed.");
+                } else {
+                    self.agent_failed.insert(name, detail);
+                }
+            }
+            Update::AgentTested {
+                name,
+                ok,
+                detail,
+                cancelled,
+            } => {
+                self.agent_busy = None;
+                self.agent_busy_note = None;
+                if cancelled {
+                    self.notify("Test stopped.");
+                } else if ok {
+                    self.agent_failed.remove(&name);
+                    self.notify("Test passed.");
+                } else {
+                    self.agent_failed.insert(name, detail);
+                }
             }
             Update::Machines(rows) => {
                 self.machines = Some(rows);
@@ -11823,23 +12175,76 @@ impl State {
         );
         self.fold_turns();
         self.composer = TextEdit::new("Show me the session test results.");
-        self.extagents_rows = Some(vec![ExtAgentRow {
-            name: "claude_code".into(),
-            preset: Some("claude_code".into()),
-            kind: "cli".into(),
-            description: "Claude Code on the command line.".into(),
-            enabled: true,
-            configured: true,
-            builtin: false,
-            vendored: false,
-            own: false,
-            machine: Some("lab-box".into()),
-            probe_status: "ready".into(),
-            probe_detail: String::new(),
-            group: "Connected".into(),
-            has_api_key: false,
-            test_running: false,
-        }]);
+        self.extagents_rows = Some(vec![
+            ExtAgentRow {
+                name: "claude_code".into(),
+                preset: Some("claude_code".into()),
+                kind: "cli".into(),
+                description: "Claude Code on the command line.".into(),
+                enabled: true,
+                configured: true,
+                builtin: false,
+                vendored: false,
+                own: false,
+                machine: Some("lab-box".into()),
+                probe_status: "ready".into(),
+                probe_detail: String::new(),
+                group: "installed".into(),
+                has_api_key: false,
+                test_running: false,
+            },
+            ExtAgentRow {
+                name: "codex".into(),
+                preset: Some("codex".into()),
+                kind: "cli".into(),
+                description: "OpenAI Codex, switched off for now.".into(),
+                enabled: false,
+                configured: true,
+                builtin: false,
+                vendored: false,
+                own: false,
+                machine: None,
+                probe_status: "ready".into(),
+                probe_detail: String::new(),
+                group: "installed".into(),
+                has_api_key: false,
+                test_running: false,
+            },
+            ExtAgentRow {
+                name: "gemini_cli".into(),
+                preset: Some("gemini_cli".into()),
+                kind: "cli".into(),
+                description: "Gemini CLI, not on this computer yet.".into(),
+                enabled: false,
+                configured: false,
+                builtin: false,
+                vendored: false,
+                own: false,
+                machine: None,
+                probe_status: "missing".into(),
+                probe_detail: "the gemini command was not found on this computer".into(),
+                group: "uninstalled".into(),
+                has_api_key: false,
+                test_running: false,
+            },
+            ExtAgentRow {
+                name: "gpt_agent".into(),
+                preset: None,
+                kind: "openai".into(),
+                description: "An OpenAI agent, keyed by its own API key.".into(),
+                enabled: true,
+                configured: true,
+                builtin: false,
+                vendored: false,
+                own: false,
+                machine: None,
+                probe_status: "ready".into(),
+                probe_detail: String::new(),
+                group: "installed".into(),
+                has_api_key: false,
+                test_running: false,
+            },
+        ]);
         self.machines = Some(vec![
             MachineRow {
                 id: "lab-box".into(),
@@ -12121,6 +12526,237 @@ mod onboard_state_tests {
             oauth_completed_attempts: BTreeMap::new(),
         });
         assert!(state.onboard_model_done());
+    }
+}
+
+#[cfg(test)]
+mod agent_sheet_tests {
+    use super::*;
+
+    fn agent_row_for(name: &str) -> ExtAgentRow {
+        ExtAgentRow {
+            name: name.into(),
+            preset: Some(name.into()),
+            kind: "cli".into(),
+            description: "What it does.".into(),
+            enabled: true,
+            configured: true,
+            builtin: false,
+            vendored: false,
+            own: false,
+            machine: None,
+            probe_status: "ready".into(),
+            probe_detail: String::new(),
+            group: "installed".into(),
+            has_api_key: false,
+            test_running: false,
+        }
+    }
+
+    #[test]
+    fn an_agent_sheet_opens_with_the_rows_own_words() {
+        let mut state = State::default();
+        state.extagents_rows = Some(vec![agent_row_for("codex")]);
+        state.open_agent("codex");
+        let form = state.agent_form.as_ref().expect("the sheet is open");
+        assert_eq!(form.description.text, "What it does.");
+        assert!(form.api_key.text.is_empty());
+        assert_eq!(state.agent_selected.as_deref(), Some("codex"));
+    }
+
+    #[test]
+    fn a_save_carries_only_what_the_reader_changed() {
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = State::default();
+        state.commands = Some(sender);
+        state.extagents_rows = Some(vec![agent_row_for("codex")]);
+        state.open_agent("codex");
+        state.save_agent();
+        assert!(actions.try_recv().is_err());
+        state
+            .agent_form
+            .as_mut()
+            .expect("the sheet is open")
+            .description
+            .text = "Writes tests.".into();
+        state.save_agent();
+        match actions.try_recv() {
+            Ok(Action::SaveAgent {
+                name,
+                description,
+                api_key,
+            }) => {
+                assert_eq!(name, "codex");
+                assert_eq!(description.as_deref(), Some("Writes tests."));
+                assert!(api_key.is_empty());
+            }
+            _ => panic!("expected a SaveAgent action"),
+        }
+    }
+
+    #[test]
+    fn a_key_travels_once_and_the_field_is_emptied() {
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = State::default();
+        state.commands = Some(sender);
+        state.extagents_rows = Some(vec![agent_row_for("codex")]);
+        state.open_agent("codex");
+        state
+            .agent_form
+            .as_mut()
+            .expect("the sheet is open")
+            .api_key
+            .text = "sk-secret".into();
+        state.save_agent();
+        match actions.try_recv() {
+            Ok(Action::SaveAgent {
+                name: _,
+                description,
+                api_key,
+            }) => {
+                assert!(description.is_none());
+                assert_eq!(api_key, "sk-secret");
+            }
+            _ => panic!("expected a SaveAgent action"),
+        }
+        let form = state.agent_form.as_ref().expect("the sheet is open");
+        assert!(form.api_key.text.is_empty());
+    }
+
+    #[test]
+    fn a_saved_description_becomes_the_one_the_next_save_leaves_alone() {
+        let mut state = State::default();
+        state.extagents_rows = Some(vec![agent_row_for("codex")]);
+        state.open_agent("codex");
+        state
+            .agent_form
+            .as_mut()
+            .expect("the sheet is open")
+            .description
+            .text = "Writes tests.".into();
+        state.apply(
+            Update::AgentSaved {
+                name: "codex".into(),
+                ok: true,
+                detail: String::new(),
+            },
+            &mut Tx::default(),
+        );
+        let form = state.agent_form.as_ref().expect("the sheet is open");
+        assert_eq!(form.saved_description, "Writes tests.");
+    }
+
+    #[test]
+    fn a_preset_is_taken_with_what_the_reader_typed() {
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = State::default();
+        state.commands = Some(sender);
+        let mut agent = agent_row_for("gemini_cli");
+        agent.configured = false;
+        state.extagents_rows = Some(vec![agent]);
+        state.open_agent("gemini_cli");
+        state
+            .agent_form
+            .as_mut()
+            .expect("the sheet is open")
+            .api_key
+            .text = "sk-x".into();
+        state.connect_agent();
+        match actions.try_recv() {
+            Ok(Action::ConnectAgent {
+                name,
+                preset,
+                description,
+                api_key,
+            }) => {
+                assert_eq!(name, "gemini_cli");
+                assert_eq!(preset, "gemini_cli");
+                assert_eq!(description, "What it does.");
+                assert_eq!(api_key, "sk-x");
+            }
+            _ => panic!("expected a ConnectAgent action"),
+        }
+        let form = state.agent_form.as_ref().expect("the sheet is open");
+        assert!(form.api_key.text.is_empty());
+    }
+
+    #[test]
+    fn a_switch_says_which_way_it_turns() {
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = State::default();
+        state.commands = Some(sender);
+        state.toggle_agent("codex", false);
+        match actions.try_recv() {
+            Ok(Action::ToggleAgent { name, enabled }) => {
+                assert_eq!(name, "codex");
+                assert!(!enabled);
+            }
+            _ => panic!("expected a ToggleAgent action"),
+        }
+    }
+
+    #[test]
+    fn a_test_names_the_source_the_server_knows_the_row_by() {
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = State::default();
+        state.commands = Some(sender);
+        let mut agent = agent_row_for("gemini_cli");
+        agent.configured = false;
+        state.test_agent("gemini_cli", agent_source(&agent));
+        match actions.try_recv() {
+            Ok(Action::TestAgent { name, source }) => {
+                assert_eq!(name, "gemini_cli");
+                assert_eq!(source, "preset");
+            }
+            _ => panic!("expected a TestAgent action"),
+        }
+    }
+
+    #[test]
+    fn a_removal_is_asked_before_it_is_written() {
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = State::default();
+        state.commands = Some(sender);
+        state.ask_remove_agent("codex");
+        assert_eq!(state.agent_remove_ask.as_deref(), Some("codex"));
+        assert!(actions.try_recv().is_err());
+        state.confirm_remove_agent();
+        match actions.try_recv() {
+            Ok(Action::RemoveAgent { name }) => assert_eq!(name, "codex"),
+            _ => panic!("expected a RemoveAgent action"),
+        }
+        assert!(state.agent_remove_ask.is_none());
+    }
+
+    #[test]
+    fn a_refusal_stays_on_the_agents_own_row() {
+        let mut state = State::default();
+        state.agent_busy = Some("codex".into());
+        state.apply(
+            Update::AgentSaved {
+                name: "codex".into(),
+                ok: false,
+                detail: "the key was rejected.".into(),
+            },
+            &mut Tx::default(),
+        );
+        assert_eq!(
+            state.agent_failed.get("codex").map(String::as_str),
+            Some("the key was rejected.")
+        );
+        assert!(state.agent_busy.is_none());
+    }
+
+    #[test]
+    fn the_stage_of_a_row_follows_the_state_it_is_in() {
+        let mut agent = agent_row_for("codex");
+        assert_eq!(agent_stage(&agent), "live");
+        agent.enabled = false;
+        assert_eq!(agent_stage(&agent), "off");
+        agent.configured = false;
+        assert_eq!(agent_stage(&agent), "add");
+        agent.builtin = true;
+        assert_eq!(agent_stage(&agent), "builtin");
     }
 }
 

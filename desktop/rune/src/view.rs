@@ -16724,7 +16724,11 @@ fn subagents_page(state: &State) -> El {
     )
 }
 
-fn extagent_row(agent: &ExtAgentRow) -> El {
+/// One agent in the list: who it is, how it is doing, and the one thing to
+/// do about it now. Clicking it opens the sheet beside the list.
+fn agent_row(state: &State, agent: &ExtAgentRow) -> El {
+    let selected = state.agent_selected.as_deref() == Some(agent.name.as_str());
+    let name = agent.name.clone();
     let (state_label, state_ink) = if agent.enabled {
         ("enabled", GREEN)
     } else {
@@ -16733,6 +16737,7 @@ fn extagent_row(agent: &ExtAgentRow) -> El {
     let (probe_label, probe_ink) = match agent.probe_status.as_str() {
         "ready" | "ok" => ("ready", GREEN),
         "unready" | "error" => ("unready", ERROR),
+        "missing" => ("not installed", ERROR),
         other if !other.is_empty() => (other, MUTED),
         _ => ("", MUTED),
     };
@@ -16744,11 +16749,16 @@ fn extagent_row(agent: &ExtAgentRow) -> El {
         "preset"
     };
     let mut panel = col()
+        .key(format!("agent-{}", agent.name))
+        .role("button")
+        .label(agent.name.as_str())
+        .focusable(true)
         .w_full()
         .padding(12.0)
         .gap(4.0)
         .radius(8.0)
-        .fill(color(PANEL))
+        .fill(if selected { color(WASH) } else { color(PANEL) })
+        .hover_fill(color(WASH))
         .border_sides([1.0; 4], color(RULE))
         .child(
             row()
@@ -16792,6 +16802,261 @@ fn extagent_row(agent: &ExtAgentRow) -> El {
         );
     if !agent.probe_detail.is_empty() {
         panel = panel.child(label(agent.probe_detail.as_str(), 11.0, 450.0, MUTED).wrap_anywhere());
+    }
+    panel.on_press(move |s: &mut State| s.open_agent(&name))
+}
+
+/// The sheet of one agent: what it is good at, the key it needs, and the
+/// one action its state calls for.
+fn agent_detail_view(state: &State) -> El {
+    let Some(name) = state.agent_selected.clone() else {
+        return col()
+            .grow(1.0)
+            .center()
+            .child(label("Select an agent", 14.0, 500.0, MUTED));
+    };
+    let Some(agent) = state
+        .extagents_rows
+        .as_ref()
+        .and_then(|agents| agents.iter().find(|agent| agent.name == name))
+    else {
+        return col().grow(1.0).center().child(label(
+            "This agent is not on the roster any more.",
+            13.0,
+            500.0,
+            MUTED,
+        ));
+    };
+    let busy = state.agent_busy.as_deref() == Some(name.as_str());
+    let stage = crate::app::agent_stage(agent);
+    let origin = if agent.builtin {
+        "built-in"
+    } else if agent.configured {
+        "on the roster"
+    } else if agent.vendored {
+        "found on this computer"
+    } else {
+        "offered, not taken yet"
+    };
+    let form = state.agent_form.as_ref().filter(|form| form.name == name);
+    let mut panel = col()
+        .key("agent-detail")
+        .w_full()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(10.0)
+        .child(label(agent.name.as_str(), 16.0, 650.0, TEXT))
+        .child(
+            row()
+                .w_full()
+                .gap(10.0)
+                .child(label(agent.kind.as_str(), 11.0, 500.0, MUTED))
+                .child(label(origin, 11.0, 500.0, MUTED))
+                .child(label(
+                    agent.machine.as_deref().unwrap_or("this computer"),
+                    11.0,
+                    500.0,
+                    MUTED,
+                ))
+                .child(label(
+                    if agent.enabled { "enabled" } else { "disabled" },
+                    11.0,
+                    600.0,
+                    if agent.enabled { GREEN } else { MUTED },
+                )),
+        );
+    if !agent.probe_detail.is_empty() {
+        panel = panel.child(label(agent.probe_detail.as_str(), 11.5, 450.0, MUTED).wrap_anywhere());
+    }
+    if agent.builtin {
+        panel = panel.child(
+            col()
+                .key("agent-field-description")
+                .gap(3.0)
+                .child(label("What it is good at", 11.0, 500.0, MUTED))
+                .child(label(agent.description.as_str(), 12.0, 450.0, TEXT).wrap_anywhere()),
+        );
+    } else if let Some(form) = form {
+        let description = text_input(&form.description, TextStyle::new(12.5, 450.0).lh(18.0))
+            .key("agent-description")
+            .label(crate::i18n::tr("What it is good at"))
+            .w_full()
+            .h(64.0)
+            .px(9.0)
+            .color(color(TEXT))
+            .placeholder("What this agent is good at", color(MUTED))
+            .on_edit(|s: &mut State| {
+                &mut s
+                    .agent_form
+                    .as_mut()
+                    .expect("the agent sheet is open")
+                    .description
+            });
+        panel = panel.child(
+            col()
+                .key("agent-field-description")
+                .gap(3.0)
+                .child(label("What it is good at", 11.0, 500.0, MUTED))
+                .child(description)
+                .child(
+                    label(
+                        "Raven reads this when it decides what to hand this agent.",
+                        11.0,
+                        450.0,
+                        MUTED,
+                    )
+                    .wrap_anywhere(),
+                ),
+        );
+    }
+    if agent.kind == "openai"
+        && let Some(form) = form
+    {
+        let key = text_input(&form.api_key, TextStyle::new(12.5, 450.0))
+            .key("agent-api-key")
+            .label(crate::i18n::tr("API key"))
+            .single_line()
+            .w_full()
+            .h(32.0)
+            .px(9.0)
+            .color(color(TEXT))
+            .secure()
+            .placeholder(
+                if agent.has_api_key {
+                    "Already set"
+                } else {
+                    "The key this agent uses"
+                },
+                color(MUTED),
+            )
+            .on_edit(|s: &mut State| {
+                &mut s
+                    .agent_form
+                    .as_mut()
+                    .expect("the agent sheet is open")
+                    .api_key
+            });
+        panel = panel.child(
+            col()
+                .key("agent-field-key")
+                .gap(3.0)
+                .child(label("API key", 11.0, 500.0, MUTED))
+                .child(key)
+                .child(
+                    label(
+                        "The key is never read back: it travels once, in the write that sets it.",
+                        11.0,
+                        450.0,
+                        MUTED,
+                    )
+                    .wrap_anywhere(),
+                ),
+        );
+    }
+    let mut actions = row().key("agent-actions").w_full().gap(8.0);
+    match stage {
+        "add" => {
+            actions = actions.child(button(
+                "agent-connect",
+                "Connect",
+                true,
+                !busy,
+                State::connect_agent,
+            ));
+        }
+        "live" => {
+            actions = actions.child(button("agent-disconnect", "Disconnect", false, !busy, {
+                let name = name.clone();
+                move |s: &mut State| s.toggle_agent(&name, false)
+            }));
+        }
+        "off" => {
+            actions = actions.child(button("agent-connect", "Connect", true, !busy, {
+                let name = name.clone();
+                move |s: &mut State| s.toggle_agent(&name, true)
+            }));
+        }
+        _ => {}
+    }
+    if !agent.builtin {
+        // A preset that is not on the roster yet has no row to write: the
+        // Connect carries the description and the key with it.
+        if stage != "add" {
+            let changed = form.is_some_and(|form| {
+                form.description.text.trim() != form.saved_description
+                    || !form.api_key.text.trim().is_empty()
+            });
+            actions = actions.child(button(
+                "agent-save",
+                "Save",
+                false,
+                !busy && changed,
+                State::save_agent,
+            ));
+        }
+        let source = crate::app::agent_source(agent);
+        actions = actions.child(button("agent-test", "Test", false, !busy, {
+            let name = name.clone();
+            move |s: &mut State| s.test_agent(&name, source)
+        }));
+    }
+    panel = panel.child(actions);
+    if !agent.builtin {
+        if state.agent_remove_ask.as_deref() == Some(name.as_str()) {
+            panel = panel.child(
+                row()
+                    .key("agent-remove-confirm")
+                    .w_full()
+                    .gap(8.0)
+                    .child(
+                        label("Take this agent off the roster?", 11.5, 600.0, ERROR)
+                            .grow(1.0)
+                            .wrap_anywhere(),
+                    )
+                    .child(caption_button(
+                        "agent-remove-cancel",
+                        "Cancel",
+                        true,
+                        State::cancel_remove_agent,
+                    ))
+                    .child(caption_button(
+                        "agent-remove-confirm",
+                        "Remove",
+                        true,
+                        State::confirm_remove_agent,
+                    )),
+            );
+        } else {
+            panel = panel.child(row().key("agent-remove").w_full().child(caption_button(
+                "agent-remove-ask",
+                "Remove",
+                !busy,
+                {
+                    let name = name.clone();
+                    move |s: &mut State| s.ask_remove_agent(&name)
+                },
+            )));
+        }
+    }
+    if busy {
+        panel = panel.child(
+            label(
+                state.agent_busy_note.as_deref().unwrap_or("Working..."),
+                11.5,
+                500.0,
+                GOLD,
+            )
+            .wrap_anywhere(),
+        );
+    }
+    if let Some(failed) = state.agent_failed.get(name.as_str()) {
+        panel = panel.child(
+            col()
+                .key("agent-refusal")
+                .gap(3.0)
+                .child(label("That did not work:", 12.0, 600.0, ERROR))
+                .child(label(failed.as_str(), 12.0, 450.0, ERROR).wrap_anywhere()),
+        );
     }
     panel
 }
@@ -17568,7 +17833,7 @@ fn extagents_page(state: &State) -> El {
     ));
     let mut list = col()
         .key("extagents-list")
-        .w_full()
+        .w(320.0)
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
@@ -17592,9 +17857,18 @@ fn extagents_page(state: &State) -> El {
                 .pt(8.0),
             );
         }
-        list = list.child(extagent_row(row));
+        list = list.child(agent_row(state, row));
     }
-    panel.child(list)
+    panel.child(
+        row()
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .gap(18.0)
+            .child(list)
+            .child(el().w(1.0).h_full().fill(color(RULE)))
+            .child(agent_detail_view(state)),
+    )
 }
 
 fn trajectory_entry_row(state: &State, entry: &TrajectoryEntry) -> El {
