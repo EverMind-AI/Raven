@@ -472,6 +472,29 @@ fn tree_keys(tree: &serde_json::Value) -> Vec<String> {
     keys
 }
 
+fn tree_value(tree: &serde_json::Value, key: &str) -> Option<String> {
+    fn walk(node: &serde_json::Value, key: &str) -> Option<String> {
+        let Some(map) = node.as_object() else {
+            return None;
+        };
+        if map.get("key").and_then(serde_json::Value::as_str) == Some(key) {
+            return map
+                .get("value")
+                .and_then(serde_json::Value::as_str)
+                .map(|value| value.to_owned());
+        }
+        if let Some(children) = map.get("children").and_then(serde_json::Value::as_array) {
+            for child in children {
+                if let Some(found) = walk(child, key) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+    walk(tree.get("accessibility")?, key)
+}
+
 #[test]
 fn the_scripted_run_opens_and_closes_every_surface() {
     let dir = std::env::temp_dir().join(format!("raven-rune-smoke-{}", std::process::id()));
@@ -1049,6 +1072,9 @@ fn the_subagents_page_lists_the_instances_of_the_session() {
         "instance-turn-1",
         "instance-forget",
         "instance-forget-ask",
+        "instance-composer",
+        "instance-input",
+        "instance-send",
     ] {
         assert!(
             list_keys.iter().any(|found| found == key),
@@ -1070,5 +1096,46 @@ fn the_subagents_page_lists_the_instances_of_the_session() {
             "the forget tree has no {key}: {forget_keys:?}"
         );
     }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn an_instance_can_be_told_what_to_do() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-instance-chat-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the instance chat directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("chat.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "subagents"}, {"t": 0.45, "type": "tap", "key": "subagents-tab-instances"}, {"t": 0.95, "focus_key": "instance-input"}, {"t": 1.15, "type": "type", "text": "Any blockers?"}, {"t": 1.80, "type": "tap", "key": "instance-send"}]}"#,
+    )
+    .expect("write the instance chat script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "2.30".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted instance chat run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the chat tree");
+    let tree: serde_json::Value = serde_json::from_str(&raw).expect("the chat tree is valid JSON");
+    let keys = tree_keys(&tree);
+    for key in ["instance-composer", "instance-input", "instance-send"] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the instance chat tree has no {key}: {keys:?}"
+        );
+    }
+    assert_eq!(
+        tree_value(&tree, "instance-input").as_deref(),
+        Some("Any blockers?"),
+        "the reader's words stay in the box"
+    );
     std::fs::remove_dir_all(&dir).ok();
 }

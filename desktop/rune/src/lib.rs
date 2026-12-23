@@ -62,6 +62,7 @@ fn poll(state: &mut State, seconds: f64, tx: &mut rune::Tx) -> bool {
     active |= state.poll_provider_oauth(seconds);
     active |= state.poll_import(seconds);
     active |= state.poll_agent_installs(seconds);
+    active |= state.poll_subagent_instance(seconds);
     if active {
         tx.wake_after_key(
             rune::WakeKey::new(1),

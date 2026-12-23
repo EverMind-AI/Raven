@@ -1828,6 +1828,19 @@ pub enum Action {
         agent: String,
         handle: String,
     },
+    /// Send a turn to one instance rather than to the main agent.
+    SendToInstance {
+        session: String,
+        agent: String,
+        handle: String,
+        text: String,
+    },
+    /// Stop the turn one instance is answering.
+    StopInstanceTurn {
+        session: String,
+        agent: String,
+        handle: String,
+    },
     LoadExtAgents,
     /// Write an agent's description and the key it needs. The description
     /// travels only when the reader changed it.
@@ -2332,6 +2345,18 @@ pub enum Update {
         removed: bool,
     },
     SubagentInstanceStatus(String),
+    /// A turn reached one instance.
+    InstanceTurnSent {
+        agent: String,
+        handle: String,
+    },
+    /// The turn one instance was answering was stopped.
+    InstanceTurnStopped {
+        agent: String,
+        handle: String,
+    },
+    /// The server refused to take a turn for one instance.
+    InstanceTurnFailed(String),
     ExtAgents(Vec<ExtAgentRow>),
     /// A write on an agent landed, or the server refused it.
     AgentSaved {
@@ -3603,6 +3628,15 @@ pub struct State {
     pub subagent_instance_turns_busy: bool,
     /// The instance a reader asked to forget, waiting for the second word.
     pub subagent_instance_forget: Option<(String, String)>,
+    /// What the reader typed to the instance that is open.
+    pub subagent_instance_input: TextEdit,
+    /// The instance whose turn is in flight, by (agent, handle).
+    pub subagent_instance_running: Option<(String, String)>,
+    pub subagent_instance_send_busy: bool,
+    /// When the open instance's conversation is read again.
+    pub subagent_instance_poll_at: f64,
+    /// How many times the running instance's conversation has been read.
+    pub subagent_instance_polls: u32,
     pub subagent_instance_status: Option<String>,
     /// How many direct-chat entries this session still owes its main agent.
     pub subagent_pending_handoff: usize,
@@ -4062,6 +4096,11 @@ impl Default for State {
             subagent_instance_forget: None,
             subagent_instance_status: None,
             subagent_pending_handoff: 0,
+            subagent_instance_input: TextEdit::new(""),
+            subagent_instance_running: None,
+            subagent_instance_send_busy: false,
+            subagent_instance_poll_at: 0.0,
+            subagent_instance_polls: 0,
             extagents_open: false,
             extagents_rows: None,
             extagents_busy: false,
@@ -7695,6 +7734,63 @@ impl State {
         self.subagent_instance_forget = None;
     }
 
+    /// Say something to the instance that is open.
+    pub fn send_to_subagent_instance(&mut self, agent: &str, handle: &str) {
+        if self.subagent_instance_send_busy {
+            return;
+        }
+        let text = self.subagent_instance_input.text.trim().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        let Some(session) = self.selected.as_ref().map(|entry| entry.id.clone()) else {
+            return;
+        };
+        self.subagent_instance_send_busy = true;
+        self.subagent_instance_status = None;
+        if !self.dispatch(Action::SendToInstance {
+            session,
+            agent: agent.to_owned(),
+            handle: handle.to_owned(),
+            text,
+        }) {
+            self.subagent_instance_send_busy = false;
+        }
+    }
+
+    /// Stop the turn the instance is answering.
+    pub fn stop_subagent_instance_turn(&mut self, agent: &str, handle: &str) {
+        let Some(session) = self.selected.as_ref().map(|entry| entry.id.clone()) else {
+            return;
+        };
+        self.dispatch(Action::StopInstanceTurn {
+            session,
+            agent: agent.to_owned(),
+            handle: handle.to_owned(),
+        });
+    }
+
+    /// The instance is answering, so its conversation is read again until the
+    /// answer lands.
+    pub fn poll_subagent_instance(&mut self, seconds: f64) -> bool {
+        if self.subagent_instance_running.is_none()
+            || self.subagent_instance_turns_busy
+            || seconds < self.subagent_instance_poll_at
+        {
+            return false;
+        }
+        if self.subagent_instance_polls >= 150 {
+            self.subagent_instance_running = None;
+            return false;
+        }
+        self.subagent_instance_polls += 1;
+        self.subagent_instance_poll_at = seconds + 2.0;
+        let Some((agent, handle)) = self.subagent_instance_running.clone() else {
+            return false;
+        };
+        self.dispatch(Action::LoadSubagentInstanceTurns { agent, handle })
+    }
+
     pub fn confirm_forget_subagent_instance(&mut self) {
         let Some((agent, handle)) = self.subagent_instance_forget.clone() else {
             return;
@@ -11275,12 +11371,35 @@ impl State {
                 handle,
                 turns,
             } => {
+                let running = self.subagent_instance_running.as_ref()
+                    == Some(&(agent.clone(), handle.clone()));
+                let answered = turns
+                    .last()
+                    .is_some_and(|turn| turn.role != "user" || turn.interrupted);
+                if running && answered {
+                    self.subagent_instance_running = None;
+                }
                 if self.subagent_instance_selected.as_ref()
                     == Some(&(agent.clone(), handle.clone()))
                 {
                     self.subagent_instance_turns = Some(turns);
                     self.subagent_instance_turns_busy = false;
                 }
+            }
+            Update::InstanceTurnSent { agent, handle } => {
+                self.subagent_instance_send_busy = false;
+                self.subagent_instance_input = TextEdit::new("");
+                self.subagent_instance_running = Some((agent, handle));
+                self.subagent_instance_polls = 0;
+                self.subagent_instance_status = Some("Sent.".into());
+            }
+            Update::InstanceTurnStopped { .. } => {
+                self.subagent_instance_running = None;
+                self.subagent_instance_status = Some("The turn was stopped.".into());
+            }
+            Update::InstanceTurnFailed(message) => {
+                self.subagent_instance_send_busy = false;
+                self.subagent_instance_status = Some(message);
             }
             Update::SubagentInstanceForgotten {
                 agent,
@@ -13610,6 +13729,135 @@ mod subagent_instance_tests {
             }
             _ => panic!("expected the instance to be forgotten"),
         }
+    }
+
+    #[test]
+    fn a_message_to_an_instance_carries_its_text() {
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = State::default();
+        state.commands = Some(sender);
+        state.selected = Some(Session::new("demo:one".into(), "One"));
+        state.subagent_instance_input.text = "Any blockers?".into();
+        state.send_to_subagent_instance("hermes", "hermes-1");
+        match actions.try_recv() {
+            Ok(Action::SendToInstance {
+                session,
+                agent,
+                handle,
+                text,
+            }) => {
+                assert_eq!(session, "demo:one");
+                assert_eq!(agent, "hermes");
+                assert_eq!(handle, "hermes-1");
+                assert_eq!(text, "Any blockers?");
+            }
+            _ => panic!("expected the message to be sent"),
+        }
+    }
+
+    #[test]
+    fn an_empty_message_is_not_sent() {
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = State::default();
+        state.commands = Some(sender);
+        state.selected = Some(Session::new("demo:one".into(), "One"));
+        state.subagent_instance_input.text = "   ".into();
+        state.send_to_subagent_instance("hermes", "hermes-1");
+        assert!(actions.try_recv().is_err());
+        assert!(!state.subagent_instance_send_busy);
+    }
+
+    #[test]
+    fn a_sent_turn_watches_the_instance_and_empties_the_box() {
+        let mut state = State::default();
+        state.subagent_instance_input.text = "Any blockers?".into();
+        state.apply(
+            Update::InstanceTurnSent {
+                agent: "hermes".into(),
+                handle: "hermes-1".into(),
+            },
+            &mut Tx::default(),
+        );
+        assert!(state.subagent_instance_input.text.is_empty());
+        assert_eq!(
+            state.subagent_instance_running,
+            Some(("hermes".into(), "hermes-1".into()))
+        );
+        assert!(!state.subagent_instance_send_busy);
+    }
+
+    #[test]
+    fn the_answer_ends_the_watch() {
+        let mut state = State::default();
+        state.subagent_instance_selected = Some(("hermes".into(), "hermes-1".into()));
+        state.subagent_instance_running = Some(("hermes".into(), "hermes-1".into()));
+        state.apply(
+            Update::SubagentInstanceTurns {
+                agent: "hermes".into(),
+                handle: "hermes-1".into(),
+                turns: vec![DirectTurn {
+                    call_id: "log-0".into(),
+                    role: "user".into(),
+                    content: "Any blockers?".into(),
+                    at_ms: None,
+                    reasoning_content: None,
+                    tool_call_id: None,
+                    tool_calls: Vec::new(),
+                    live: false,
+                    steer: false,
+                    interrupted: false,
+                }],
+            },
+            &mut Tx::default(),
+        );
+        assert!(state.subagent_instance_running.is_some());
+        state.apply(
+            Update::SubagentInstanceTurns {
+                agent: "hermes".into(),
+                handle: "hermes-1".into(),
+                turns: vec![
+                    DirectTurn {
+                        call_id: "log-0".into(),
+                        role: "user".into(),
+                        content: "Any blockers?".into(),
+                        at_ms: None,
+                        reasoning_content: None,
+                        tool_call_id: None,
+                        tool_calls: Vec::new(),
+                        live: false,
+                        steer: false,
+                        interrupted: false,
+                    },
+                    DirectTurn {
+                        call_id: "log-1".into(),
+                        role: "assistant".into(),
+                        content: "One: the signing policy.".into(),
+                        at_ms: None,
+                        reasoning_content: None,
+                        tool_call_id: None,
+                        tool_calls: Vec::new(),
+                        live: false,
+                        steer: false,
+                        interrupted: false,
+                    },
+                ],
+            },
+            &mut Tx::default(),
+        );
+        assert!(state.subagent_instance_running.is_none());
+    }
+
+    #[test]
+    fn a_refusal_keeps_what_the_reader_typed() {
+        let mut state = State::default();
+        state.subagent_instance_input.text = "Any blockers?".into();
+        state.subagent_instance_send_busy = true;
+        state.apply(
+            Update::InstanceTurnFailed("This instance is still answering.".into()),
+            &mut Tx::default(),
+        );
+        assert_eq!(state.subagent_instance_input.text, "Any blockers?");
+        assert!(!state.subagent_instance_send_busy);
     }
 
     #[test]
