@@ -363,7 +363,126 @@ describe('memory island', () => {
     expect(asked).toContain('agent_case')
   })
 
-  /* Which EverOS the page reads. The switch is a settings write: the page
+  describe('EverMe', () => {
+    const connected: MemStats = {
+      backend: 'everme', available_backends: ['everos', 'everme'], everme_status: 'ready',
+      ok: false, episodes: 0, profiles: 0, agent_cases: 0, agent_skills: 0,
+    }
+
+    it('switches sources, searches one kind and opens the result without global counts', async () => {
+      let backend = 'everos'
+      const list = vi.fn<MemorySource['list']>(async ({ kind, q }) => (
+        q ? { items: [item({ kind, subject: 'Coffee beans' })], total: 1 } : { items: [] }
+      ))
+      install({
+        stats: async () => ({ ...connected, backend }),
+        setBackend: async (name) => {
+          backend = name
+          return { applied: true }
+        },
+        list,
+      })
+      await mount()
+      await act(async () => { screen.getByText('gui.mem.src_everme').click() })
+      expect(backend).toBe('everme')
+      expect(screen.getByText('gui.mem.everme_connected')).toBeTruthy()
+      expect(counts()).toEqual([])
+      expect(kinds().every((button) => !button.disabled)).toBe(true)
+      expect(screen.getByText('gui.mem.everme_search_hint')).toBeTruthy()
+      expect(screen.queryByText('gui.mem.empty_t')).toBeNull()
+
+      await act(async () => { screen.getByText('gui.mem.tab_skill').click() })
+      expect(screen.queryByText('gui.mem.everme_session')).toBeNull()
+      fireEvent.change(screen.getByPlaceholderText('gui.mem.search_ph'), { target: { value: 'coffee beans' } })
+      await waitFor(() => expect(row('Coffee beans')).toBeTruthy())
+      expect(list).toHaveBeenLastCalledWith({ kind: 'agent_skill', q: 'coffee beans', page: 1, page_size: 20 })
+      await act(async () => { row('Coffee beans').click() })
+      expect(screen.getByText('the long form of the episode')).toBeTruthy()
+    })
+
+    it('pages by Raven session ID and keeps the profile out of the search results', async () => {
+      const list = vi.fn<MemorySource['list']>(async ({ kind, page }) => {
+        if (kind === 'profile') return { items: [item({ kind, profile_data: { topic: 'Coffee' } })] }
+        return { items: [item({ kind, subject: `Case ${page}` })], next_page: page === 1 ? 2 : null }
+      })
+      install({ list }, connected)
+      await mount()
+      expect(list).not.toHaveBeenCalled()
+      await act(async () => { screen.getByText('gui.mem.tab_case').click() })
+      await act(async () => { screen.getByText('gui.mem.everme_session').click() })
+      fireEvent.change(screen.getByPlaceholderText('gui.mem.everme_session_ph'), { target: { value: 'cli:task-A' } })
+      await waitFor(() => expect(row('Case 1')).toBeTruthy())
+      await act(async () => { row('Case 1').click() })
+      await act(async () => { screen.getByText('gui.mem.next').click() })
+      expect(list).toHaveBeenLastCalledWith({
+        kind: 'agent_case', conversation_id: 'cli:task-A', q: null, page_size: 20, page: 2,
+      })
+      expect(row('Case 2')).toBeTruthy()
+      expect(screen.queryByText('Case 1')).toBeNull()
+      expect((screen.getByText('gui.mem.next') as HTMLButtonElement).disabled).toBe(true)
+      await act(async () => { screen.getByText('gui.mem.prev').click() })
+      expect(row('Case 1')).toBeTruthy()
+      await act(async () => { screen.getByText('gui.mem.tab_profile').click() })
+      expect(screen.getByText('Coffee')).toBeTruthy()
+      expect(list).toHaveBeenLastCalledWith({ kind: 'profile', q: null, page_size: 20, page: 1 })
+    })
+
+    it.each([
+      ['missing', 'gui.mem.everme_install'],
+      ['disabled', 'gui.mem.everme_enable'],
+      ['unconfigured', 'gui.mem.everme_connect'],
+      ['unauthorized', 'gui.mem.everme_refused'],
+      ['unavailable', 'gui.mem.everme_retry'],
+    ] as const)('explains %s and rechecks the connection', async (status, message) => {
+      const list = vi.fn<MemorySource['list']>()
+      let stats: MemStats = { ...connected, everme_status: status }
+      install({ list, stats: async () => stats })
+      await mount()
+      expect(screen.getByText(message)).toBeTruthy()
+      expect(list).not.toHaveBeenCalled()
+      expect(screen.queryByText('gui.mem.everme_connected')).toBeNull()
+      stats = connected
+      await act(async () => { screen.getByText('gui.mem.local_recheck').click() })
+      expect(screen.getByText('gui.mem.everme_connected')).toBeTruthy()
+      expect(screen.getByText('gui.mem.everme_search_hint')).toBeTruthy()
+    })
+
+    it('discards an old store response after switching to EverMe', async () => {
+      let backend = 'everos'
+      let finish!: (value: { items: MemItem[] }) => void
+      install({
+        stats: async () => ({ ...connected, backend }),
+        list: () => new Promise((resolve) => { finish = resolve }),
+        setBackend: async (name) => { backend = name; return { applied: true } },
+      })
+      await mount()
+      await act(async () => { screen.getByText('gui.mem.src_everme').click() })
+      await act(async () => { finish({ items: [item()] }) })
+      expect(screen.queryByText('shipped the island')).toBeNull()
+      expect(screen.getByText('gui.mem.everme_search_hint')).toBeTruthy()
+    })
+
+    it('clears a session and its pending results before a different backend loads', async () => {
+      let stats = connected
+      let finish!: (value: { items: MemItem[] }) => void
+      const list = vi.fn<MemorySource['list']>(async ({ conversation_id }) =>
+        conversation_id ? new Promise((resolve) => { finish = resolve }) : { items: [] },
+      )
+      install({ list, stats: async () => stats })
+      await mount()
+      await act(async () => { screen.getByText('gui.mem.everme_session').click() })
+      fireEvent.change(screen.getByPlaceholderText('gui.mem.everme_session_ph'), { target: { value: 'session-A' } })
+      await waitFor(() => expect(list).toHaveBeenCalledOnce())
+      stats = { ...connected, backend: 'everos' }
+      await act(async () => { store.recheckConnection() })
+      expect(list).toHaveBeenLastCalledWith({ kind: 'episode', page: 1, page_size: 20, q: null })
+      await act(async () => { finish({ items: [item()] }) })
+      expect(screen.queryByText('shipped the island')).toBeNull()
+      expect(screen.queryByText('gui.mem.everme_session')).toBeNull()
+    })
+  })
+
+  /* Which backend the page reads. The switch is a settings write: the page
      follows the file per read, and the loop serving chat memory follows
      through applyRuntime without a reload. */
   describe('memory source switch', () => {

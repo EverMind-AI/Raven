@@ -310,6 +310,28 @@ def test_the_closing_list_takes_the_reports_language_and_without_limits_their_se
     assert "Limitations" not in tidied and "## \u6765\u6e90" in tidied
 
 
+def test_a_heading_inside_a_nested_fence_is_not_a_closing_heading():
+    fenced = "> a\n\n## One\n````\n```\n## Sources\n## Limitations\n```\n````\n\n## Sources\n- https://a.example\n"
+    assert fixed_closing(fenced, "en", limits=False) == (fenced, {})
+
+
+def test_a_renamed_closing_heading_keeps_crlf():
+    report = "> a\r\n\r\n## One\r\nbody\r\n\r\n## References\r\n- https://a.example\r\n"
+    fixed, counts = fixed_closing(report, "en")
+    assert counts == {"sources_heading": 1}
+    assert fixed == "> a\r\n\r\n## One\r\nbody\r\n\r\n## Sources\r\n- https://a.example"
+
+
+def test_a_source_list_before_the_limits_is_moved_when_a_line_holds_a_special_separator():
+    report = (
+        "> a\n\n## One\nb\u2028still one line [x](https://a.example/1)\n\n"
+        "## References\n- [A](https://a.example/1)\n- [B](https://b.example/2)\n\n## Limitations\nc\n"
+    )
+    closed, counts = close_with_sources(report)
+    assert counts == {"sources_moved": 1}
+    assert closed.index("## Limitations") < closed.index("## References")
+
+
 def test_body_lines_that_each_end_in_a_link_are_not_a_source_list():
     report = (
         "> a\n\n## Findings\nRevenue rose, https://a.example/x\nMargins fell, https://b.example/y\n\n"

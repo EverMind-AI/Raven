@@ -5407,8 +5407,7 @@ export interface DeliverablesListResult {
 }
 export interface MemoryStatsParams {}
 /**
- * ``ok`` is false when a kind could not be counted; the counts stay zero
- * rather than the call failing, so the page opens with EverOS down.
+ * Counts are meaningful only when ``ok`` is true. EverMe has no global counts.
  */
 export interface MemoryStatsResult {
   ok: boolean;
@@ -5426,9 +5425,14 @@ export interface MemoryStatsResult {
    */
   backend?: string | null;
   /**
-   * The EverOS backends this install can select: the plugin is importable and not in plugins.disabled, in a stable order -- 'everos' for the local server, 'everos-cloud' for the hosted one. The Memory page draws one segment per name, disabled for the names this list omits.
+   * Selectable memory backends in display order, excluding disabled plugins.
    */
   available_backends?: string[];
+  /**
+   * Connection state when EverMe is selected. No credentials are returned.
+   */
+  everme_status?:
+    'missing' | 'disabled' | 'unconfigured' | 'unauthorized' | 'unavailable' | 'ready' | null;
   /**
    * Whether the hosted backend has an API key on file (or in EVEROS_CLOUD_API_KEY). The Memory page draws its key-entry panel in place of the store when the cloud backend is selected and this is false.
    */
@@ -5453,12 +5457,20 @@ export interface MemoryListParams {
    * Non-empty switches to search, which returns one page.
    */
   q?: string;
+  /**
+   * Raven conversation ID for EverMe episodes or cases.
+   */
+  conversation_id?: string;
 }
 export interface MemoryListResult {
   items: MemoryItem[];
   total: number;
   page: number;
   page_size: number;
+  /**
+   * Next EverMe conversation page, if more rows exist.
+   */
+  next_page?: number | null;
   /**
    * Why this page has nothing to show, when that is not a failure: the memory plugin is not installed, or it is installed but is not what memory.backend names. Null when the store was actually consulted.
    */

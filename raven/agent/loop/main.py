@@ -539,6 +539,7 @@ class AgentLoop(TurnPathMixin, WiringMixin, McpGlueMixin, OrganGlueMixin):
             system_prompt=lambda _skills: self.context.build_system_prompt(),
             compaction=lambda: self._compaction,
             headroom=lambda: self.context_config.headroom,
+            keep_recent_exchanges=lambda: self.context_config.history.compacting.prune.keep_recent_pairs,
         )
 
         # Checkpointing is configured under ``runtime.checkpoint``;
