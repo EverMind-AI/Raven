@@ -15989,6 +15989,21 @@
     "New instance": "新建实例",
     "Start": "启动",
     "No agent on the roster can hold a conversation.": "名册上还没有能对话的智能体。",
-    "The instance is ready.": "实例已经就绪。"
+    "The instance is ready.": "实例已经就绪。",
+    "Not connected": "未连接",
+    "Connection problem": "连接异常",
+    "No channels available yet": "还没有可用的渠道",
+    "No channel connected yet": "还没有接入任何渠道",
+    "Every channel is connected": "所有渠道都已接入",
+    "Couldn't read this channel's fields": "读不到这个渠道的字段",
+    "Messages you send there reach Raven": "在这里发的消息 Raven 都能收到",
+    "A dependency is missing, so it can't start. Open for the fix.": "缺少依赖，无法启动，点开查看解决方法",
+    "Sign-in didn't finish. Open to scan again.": "登录没成功，点开重新扫码",
+    "Credentials may be wrong. Open to update them.": "凭据可能有误，点开重新填写",
+    "Sign in by scanning a code with your phone": "用手机扫码登录即可接入",
+    "{n} credentials still needed": "还差 {n} 项凭据",
+    "Credentials saved": "凭据已填好",
+    "Credentials saved, not switched on": "凭据已填好，还没开启",
+    "Cannot start: {why}": "无法启动：{why}"
   }
 }

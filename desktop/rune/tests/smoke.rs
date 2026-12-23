@@ -13,7 +13,7 @@ use raven_rune::App;
 /// The checkpoints the script is checked at, the keys each one must show,
 /// and the keys it must not show. The times are the same ones the script
 /// uses, so the trees line up with the taps that precede them.
-const CHECKPOINTS: [(&str, &[&str], &[&str]); 41] = [
+const CHECKPOINTS: [(&str, &[&str], &[&str]); 42] = [
     (
         "0.22",
         &[
@@ -104,6 +104,22 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 41] = [
     (
         "1.52",
         &["settings-usage-page", "usage-1", "usage-custom"],
+        &[],
+    ),
+    (
+        "2.55",
+        &[
+            "settings-connections-page",
+            "channel-tabs",
+            "channel-tab-all",
+            "channel-tab-on",
+            "channel-tab-off",
+            "channels-list",
+            "channel-toggle-slack",
+            "channel-toggle-weixin",
+            "channel-toggle-qq",
+            "channel-configure-telegram",
+        ],
         &[],
     ),
     (
@@ -1130,6 +1146,82 @@ fn the_subagents_page_lists_the_instances_of_the_session() {
             "the new instance tree has no {key}: {new_keys:?}"
         );
     }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_connections_page_filters_and_sorts_its_entrances() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-channels-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the channels directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("channels.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "settings"}, {"t": 0.45, "type": "tap", "key": "settings-nav-connections"}, {"t": 1.20, "type": "tap", "key": "channel-tab-off"}, {"t": 1.95, "type": "tap", "key": "channel-tab-on"}]}"#,
+    )
+    .expect("write the channels script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.95,1.60,2.35".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted channels run must finish");
+    let all_raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the all tree");
+    let all_tree: serde_json::Value =
+        serde_json::from_str(&all_raw).expect("the all tree is valid JSON");
+    let all_keys = tree_keys(&all_tree);
+    for key in [
+        "settings-connections-page",
+        "channel-tabs",
+        "channel-tab-all",
+        "channel-tab-on",
+        "channel-tab-off",
+        "channels-list",
+        "channel-toggle-slack",
+        "channel-toggle-weixin",
+        "channel-toggle-feishu",
+        "channel-toggle-qq",
+        "channel-configure-telegram",
+        "channel-configure-email",
+    ] {
+        assert!(
+            all_keys.iter().any(|found| found == key),
+            "the connections tree has no {key}: {all_keys:?}"
+        );
+    }
+    let off_raw = std::fs::read_to_string(dir.join("tree.1.json")).expect("read the off tree");
+    let off_tree: serde_json::Value =
+        serde_json::from_str(&off_raw).expect("the off tree is valid JSON");
+    let off_keys = tree_keys(&off_tree);
+    assert!(
+        off_keys
+            .iter()
+            .any(|found| found == "channel-toggle-weixin"),
+        "the entrances still to get in are listed: {off_keys:?}"
+    );
+    assert!(
+        !off_keys.iter().any(|found| found == "channel-toggle-slack"),
+        "the entrance that receives is left out: {off_keys:?}"
+    );
+    let on_raw = std::fs::read_to_string(dir.join("tree.2.json")).expect("read the on tree");
+    let on_tree: serde_json::Value =
+        serde_json::from_str(&on_raw).expect("the on tree is valid JSON");
+    let on_keys = tree_keys(&on_tree);
+    assert!(
+        on_keys.iter().any(|found| found == "channel-toggle-slack"),
+        "the entrance that receives is listed: {on_keys:?}"
+    );
+    assert!(
+        !on_keys.iter().any(|found| found == "channel-toggle-weixin"),
+        "the entrances still to get in are left out: {on_keys:?}"
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 
