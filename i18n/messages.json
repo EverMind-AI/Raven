@@ -15931,6 +15931,21 @@
     "preset": "预设",
     "this computer": "这台电脑",
     "key saved": "key 已保存",
-    "testing": "测试中"
+    "testing": "测试中",
+    "Available": "可以接入",
+    "Not installed": "本机未安装",
+    "Install": "安装",
+    "Installing...": "正在安装…",
+    "The install did not finish.": "安装没有完成。",
+    "installing": "安装中",
+    "install failed": "安装失败",
+    "No agent answers this question.": "没有智能体回答这个问题。",
+    "Installing.": "正在安装…",
+    "This agent is not one Raven installs on this computer.": "这个智能体不在 Raven 在这台电脑上安装的范围里。",
+    "The agent on the roster runs a different way than the preset does, so an install would not replace it.": "名册上的智能体走的路子和预设不一样，安装不会替换它。",
+    "Raven could not tell whose npm cache the install would use, so it did not start.": "Raven 无法确认这次安装会用谁的 npm 缓存，所以没有开始。",
+    "This platform is not verified for this agent yet.": "这个平台还没有为这个智能体验证过。",
+    "The agent's own runtimes are not available on this computer.": "这个智能体自己的运行环境在这台电脑上不可用。",
+    "The installer did not take the request.": "安装器没有接受这个请求。"
   }
 }

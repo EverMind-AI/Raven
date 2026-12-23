@@ -9,23 +9,24 @@ use crate::app::{
     role_everos_section, role_name, role_stated_tags,
 };
 use crate::protocol::{
-    AgentPluginList, AgentTest, AgentWrite, ApprovalList, ApprovalResult, AskResult,
-    BrowserFrameReply, BrowserReadReply, BrowserState, BrowserTabsReply, BugReportItemResult,
-    BugReportOk, BugReportProbe, BugReportStart, BugReportStatus, Cancelled, ChannelsConfigure,
-    ChannelsStatus, ConfigGet, ConfigSet, CronDeleted, CronEnabled, CronList, CronRun, CronRuns,
-    CronSaved, DagGet, DagRunList, DeckTemplatePagesReply, DeckTemplatePickReply,
-    DeckTemplatesListReply, DeliverablesList, EverosRoles, ExtAgentRows, ExtList, FsDirsReply,
-    FsList, FsRead, FsUpload, ImportRun, ImportScan, ImportStatus, ImportStop, InputHistoryList,
-    KnowledgeBaseReply, KnowledgeBases, KnowledgeDocuments, KnowledgeFolderReply, KnowledgeFolders,
-    KnowledgeSearch, KnowledgeStatus, MachineAdded, MachineInstallStarted, MachineProblems,
-    MachineRemoved, MachineRows, MemoryList, MemoryStats, ModelCheckKey, ModelDisconnect,
-    ModelOptions, ModelSaveKey, OauthLoginReply, PlugReply, PlughubDetailReply, ProjectSkillsReply,
-    Push, Sent, Session, SessionBranch, SessionCleared, SessionCompressed, SessionDelete,
-    SessionEffortReply, SessionExport, SessionKnowledge, SessionList, SessionModeReply,
-    SessionOpen, SessionPinned, SessionSearch, SessionTitle, SettingsGet, SettingsSet,
-    SettingsUsage, SetupStatus, SkillDetail, SkillhubRemoveReply, SubagentContext, SubagentList,
-    Subscription, SystemUpgrade, SystemVersion, TaskBoards, TaskList, TrajectoryDetail,
-    TrajectoryExportJob, TrajectoryExportStatus, TrajectoryList, TrajectoryState, TrajectoryTurns,
+    AgentInstallReply, AgentPluginList, AgentTest, AgentWrite, ApprovalList, ApprovalResult,
+    AskResult, BrowserFrameReply, BrowserReadReply, BrowserState, BrowserTabsReply,
+    BugReportItemResult, BugReportOk, BugReportProbe, BugReportStart, BugReportStatus, Cancelled,
+    ChannelsConfigure, ChannelsStatus, ConfigGet, ConfigSet, CronDeleted, CronEnabled, CronList,
+    CronRun, CronRuns, CronSaved, DagGet, DagRunList, DeckTemplatePagesReply,
+    DeckTemplatePickReply, DeckTemplatesListReply, DeliverablesList, EverosRoles, ExtAgentRows,
+    ExtList, FsDirsReply, FsList, FsRead, FsUpload, ImportRun, ImportScan, ImportStatus,
+    ImportStop, InputHistoryList, KnowledgeBaseReply, KnowledgeBases, KnowledgeDocuments,
+    KnowledgeFolderReply, KnowledgeFolders, KnowledgeSearch, KnowledgeStatus, MachineAdded,
+    MachineInstallStarted, MachineProblems, MachineRemoved, MachineRows, MemoryList, MemoryStats,
+    ModelCheckKey, ModelDisconnect, ModelOptions, ModelSaveKey, OauthLoginReply, PlugReply,
+    PlughubDetailReply, ProjectSkillsReply, Push, Sent, Session, SessionBranch, SessionCleared,
+    SessionCompressed, SessionDelete, SessionEffortReply, SessionExport, SessionKnowledge,
+    SessionList, SessionModeReply, SessionOpen, SessionPinned, SessionSearch, SessionTitle,
+    SettingsGet, SettingsSet, SettingsUsage, SetupStatus, SkillDetail, SkillhubRemoveReply,
+    SubagentContext, SubagentList, Subscription, SystemUpgrade, SystemVersion, TaskBoards,
+    TaskList, TrajectoryDetail, TrajectoryExportJob, TrajectoryExportStatus, TrajectoryList,
+    TrajectoryState, TrajectoryTurns,
 };
 
 /// The tools the reader switched off, as the config holds them.
@@ -2452,6 +2453,48 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
 
             Action::LoadExtAgents => {
                 self.load_ext_agents(true).await?;
+            }
+            Action::PollExtAgents => {
+                self.load_ext_agents(false).await?;
+            }
+            Action::InstallAgent { preset } => {
+                match self
+                    .rpc
+                    .call_within::<AgentInstallReply>(
+                        "subagents.install",
+                        json!({"preset": preset}),
+                        120,
+                    )
+                    .await
+                {
+                    Ok(reply) => {
+                        let (reason, detail) = match &reply.installation {
+                            Some(installation) => (
+                                installation.reason.clone(),
+                                installation
+                                    .operation
+                                    .as_ref()
+                                    .map(|operation| operation.detail.clone())
+                                    .unwrap_or_default(),
+                            ),
+                            None => (String::new(), String::new()),
+                        };
+                        (self.notify)(Update::AgentInstall {
+                            started: reply.started,
+                            reason,
+                            detail,
+                        });
+                    }
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::AgentInstall {
+                            started: false,
+                            reason: String::new(),
+                            detail: error.message(),
+                        });
+                    }
+                    Err(error) => return Err(error),
+                }
+                self.load_ext_agents(false).await?;
             }
             Action::SaveAgent {
                 name,

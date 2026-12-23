@@ -10,8 +10,8 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::clock::Moment;
 use crate::cron::{self, Freq};
 use crate::protocol::{
-    AgentPluginMcp, AgentPluginPathProblem, AgentPluginRow, AgentPluginServer, Approval,
-    BrowserConsoleLine, BrowserRef, BrowserState, BrowserTab, BugReportDecision,
+    AgentInstallation, AgentPluginMcp, AgentPluginPathProblem, AgentPluginRow, AgentPluginServer,
+    Approval, BrowserConsoleLine, BrowserRef, BrowserState, BrowserTab, BugReportDecision,
     BugReportItemResult, BugReportProbe, BugReportProblem, BugReportStatus, ChannelRow,
     ClarifyRequest, ConfirmRequest, CredentialRequest, CronJob, CronRunEntry, CronSaved, CtxParts,
     DagDoneFile, DagRunRow, DagRunSnapshot, DagStartedNode, Decision, Deliverable, EverosRoles,
@@ -1834,6 +1834,14 @@ pub enum Action {
         name: String,
         source: String,
     },
+    /// Ask the installer to put a preset on this computer. The work runs in
+    /// the background on the server; the list reports it until it ends.
+    InstallAgent {
+        preset: String,
+    },
+    /// Read the agents list again without probing: the installer's own
+    /// progress comes back on the rows.
+    PollExtAgents,
     /// The registered machines, with the state of each one's link and node.
     /// `refresh` reaches them first, all of them or the one `id` names.
     LoadMachines {
@@ -2307,6 +2315,12 @@ pub enum Update {
         detail: String,
         cancelled: bool,
     },
+    /// The installer took the request, or refused it.
+    AgentInstall {
+        started: bool,
+        reason: String,
+        detail: String,
+    },
     Machines(Vec<MachineRow>),
     MachinesFailed(String),
     MachineAdded(Box<MachineAdded>),
@@ -2502,6 +2516,79 @@ pub enum Update {
 pub enum ExtAgentsTab {
     Agents,
     Machines,
+}
+
+/// Which of the reader's three questions the agents list answers: all of
+/// them, the ones that work now, the ones that could be taken, or the ones
+/// this computer does not have yet.
+#[derive(Clone, Copy, PartialEq)]
+pub enum AgentFilter {
+    All,
+    On,
+    Avail,
+    Missing,
+}
+
+/// Which question one agent answers.
+pub fn agent_section(agent: &ExtAgentRow) -> &'static str {
+    let stage = agent_stage(agent);
+    if stage == "live" || stage == "builtin" {
+        return "on";
+    }
+    if agent.probe_status == "missing" && !agent.vendored {
+        return "missing";
+    }
+    "avail"
+}
+
+/// Why the installer did not take the request, in the reader's words.
+pub fn agent_install_reason_line(reason: &str) -> &'static str {
+    match reason {
+        "excluded" => "This agent is not one Raven installs on this computer.",
+        "launch_mismatch" => {
+            "The agent on the roster runs a different way than the preset does, so an install would not replace it."
+        }
+        "cache_identity_unproven" => {
+            "Raven could not tell whose npm cache the install would use, so it did not start."
+        }
+        "platform_unverified" => "This platform is not verified for this agent yet.",
+        "execution_unavailable" => "The agent's own runtimes are not available on this computer.",
+        _ => "The installer did not take the request.",
+    }
+}
+
+/// Whether an install is on its way for this row.
+pub fn agent_install_running(agent: &ExtAgentRow) -> bool {
+    agent
+        .installation
+        .as_ref()
+        .and_then(|installation| installation.operation.as_ref())
+        .is_some_and(|operation| matches!(operation.state.as_str(), "queued" | "running"))
+}
+
+/// Whether this computer can install the agent itself: a local preset whose
+/// installer the server says it may run, with nothing installed yet and no
+/// install in flight.
+pub fn agent_can_install(agent: &ExtAgentRow) -> bool {
+    let Some(installation) = &agent.installation else {
+        return false;
+    };
+    if agent.builtin || agent.vendored || agent.own || agent.machine.is_some() {
+        return false;
+    }
+    if agent.preset.is_none() {
+        return false;
+    }
+    if agent.kind != "cli" && agent.kind != "acp" {
+        return false;
+    }
+    if installation.availability != "auto" {
+        return false;
+    }
+    if installation.prepared == Some(true) {
+        return false;
+    }
+    !agent_install_running(agent)
 }
 
 /// What one agent row is, as the one action it offers follows from: the
@@ -3470,6 +3557,12 @@ pub struct State {
     pub agent_failed: BTreeMap<String, String>,
     /// The agent whose removal is being asked about.
     pub agent_remove_ask: Option<String>,
+    /// Which of the reader's three questions the list answers.
+    pub agent_filter: AgentFilter,
+    /// Whether an install is on its way, so the list is read again.
+    pub agent_install_watching: bool,
+    /// When the list is read again for that install.
+    pub agent_install_poll_at: f64,
     pub machines: Option<Vec<MachineRow>>,
     pub machines_busy: bool,
     pub machines_error: Option<String>,
@@ -3900,6 +3993,9 @@ impl Default for State {
             agent_busy_note: None,
             agent_failed: BTreeMap::new(),
             agent_remove_ask: None,
+            agent_filter: AgentFilter::All,
+            agent_install_watching: false,
+            agent_install_poll_at: 0.0,
             machines: None,
             machines_busy: false,
             machines_error: None,
@@ -7687,6 +7783,88 @@ impl State {
         }
     }
 
+    /// Show one of the three questions the list answers.
+    pub fn set_agent_filter(&mut self, filter: AgentFilter) {
+        self.agent_filter = filter;
+    }
+
+    /// How many rows each question holds, in the order the chips are drawn.
+    pub fn agent_filter_counts(&self) -> (usize, usize, usize, usize) {
+        let mut counts = (0usize, 0usize, 0usize, 0usize);
+        let Some(rows) = &self.extagents_rows else {
+            return counts;
+        };
+        for agent in rows {
+            match agent_section(agent) {
+                "on" => counts.1 += 1,
+                "avail" => counts.2 += 1,
+                "missing" => counts.3 += 1,
+                _ => {}
+            }
+            counts.0 += 1;
+        }
+        counts
+    }
+
+    /// The rows the chosen question holds.
+    pub fn agent_filtered_rows(&self) -> Vec<ExtAgentRow> {
+        let Some(rows) = &self.extagents_rows else {
+            return Vec::new();
+        };
+        rows.iter()
+            .filter(|agent| match self.agent_filter {
+                AgentFilter::All => true,
+                AgentFilter::On => agent_section(agent) == "on",
+                AgentFilter::Avail => agent_section(agent) == "avail",
+                AgentFilter::Missing => agent_section(agent) == "missing",
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Ask the installer to put this agent on this computer. The work runs in
+    /// the background on the server, so the list is read again while it is
+    /// on its way.
+    pub fn install_agent(&mut self, name: &str) {
+        if self.agent_busy.is_some() {
+            return;
+        }
+        let Some(agent) = self
+            .extagents_rows
+            .as_ref()
+            .and_then(|agents| agents.iter().find(|agent| agent.name == name))
+        else {
+            return;
+        };
+        if !agent_can_install(agent) {
+            return;
+        }
+        let Some(preset) = agent.preset.clone() else {
+            return;
+        };
+        self.agent_busy = Some(name.to_owned());
+        self.agent_busy_note = Some("Installing.".into());
+        self.agent_failed.remove(name);
+        self.agent_install_watching = true;
+        if !self.dispatch(Action::InstallAgent { preset }) {
+            self.agent_busy = None;
+            self.agent_busy_note = None;
+        }
+    }
+
+    /// The installer runs in the background, so the list is read again while
+    /// one is on its way: the row says where it got to.
+    pub fn poll_agent_installs(&mut self, seconds: f64) -> bool {
+        if !self.agent_install_watching
+            || self.extagents_busy
+            || seconds < self.agent_install_poll_at
+        {
+            return false;
+        }
+        self.agent_install_poll_at = seconds + 3.0;
+        self.dispatch(Action::PollExtAgents)
+    }
+
     /// Ask the agent itself whether it answers. This spends the agent's own
     /// quota, so it only runs when the reader asks for it.
     pub fn test_agent(&mut self, name: &str, source: &str) {
@@ -10870,6 +11048,7 @@ impl State {
                 self.subagent_busy = false;
             }
             Update::ExtAgents(rows) => {
+                self.agent_install_watching = rows.iter().any(agent_install_running);
                 self.extagents_rows = Some(rows);
                 self.extagents_busy = false;
             }
@@ -10947,6 +11126,25 @@ impl State {
                     self.notify("Test passed.");
                 } else {
                     self.agent_failed.insert(name, detail);
+                }
+            }
+            Update::AgentInstall {
+                started,
+                reason,
+                detail,
+            } => {
+                let name = self.agent_busy.clone().unwrap_or_default();
+                self.agent_busy = None;
+                self.agent_busy_note = None;
+                if started {
+                    self.notify("Installing.");
+                } else if !name.is_empty() {
+                    let said = if detail.is_empty() {
+                        agent_install_reason_line(&reason).to_owned()
+                    } else {
+                        detail
+                    };
+                    self.agent_failed.insert(name, said);
                 }
             }
             Update::Machines(rows) => {
@@ -12192,6 +12390,7 @@ impl State {
                 group: "installed".into(),
                 has_api_key: false,
                 test_running: false,
+                installation: None,
             },
             ExtAgentRow {
                 name: "codex".into(),
@@ -12209,6 +12408,7 @@ impl State {
                 group: "installed".into(),
                 has_api_key: false,
                 test_running: false,
+                installation: None,
             },
             ExtAgentRow {
                 name: "gemini_cli".into(),
@@ -12226,6 +12426,13 @@ impl State {
                 group: "uninstalled".into(),
                 has_api_key: false,
                 test_running: false,
+                installation: Some(AgentInstallation {
+                    availability: "auto".into(),
+                    reason: String::new(),
+                    method: "npx".into(),
+                    prepared: None,
+                    operation: None,
+                }),
             },
             ExtAgentRow {
                 name: "gpt_agent".into(),
@@ -12243,6 +12450,7 @@ impl State {
                 group: "installed".into(),
                 has_api_key: false,
                 test_running: false,
+                installation: None,
             },
         ]);
         self.machines = Some(vec![
@@ -12550,6 +12758,7 @@ mod agent_sheet_tests {
             group: "installed".into(),
             has_api_key: false,
             test_running: false,
+            installation: None,
         }
     }
 
@@ -12745,6 +12954,88 @@ mod agent_sheet_tests {
             Some("the key was rejected.")
         );
         assert!(state.agent_busy.is_none());
+    }
+
+    #[test]
+    fn the_three_questions_count_the_rows() {
+        let mut state = State::default();
+        let mut on = agent_row_for("codex");
+        on.enabled = true;
+        let mut avail = agent_row_for("gemini_cli");
+        avail.configured = false;
+        avail.enabled = false;
+        avail.probe_status = "ready".into();
+        let mut missing = agent_row_for("opencode");
+        missing.configured = false;
+        missing.enabled = false;
+        missing.probe_status = "missing".into();
+        state.extagents_rows = Some(vec![on, avail, missing]);
+        assert_eq!(state.agent_filter_counts(), (3, 1, 1, 1));
+        state.set_agent_filter(AgentFilter::Missing);
+        let rows = state.agent_filtered_rows();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name, "opencode");
+        state.set_agent_filter(AgentFilter::On);
+        let rows = state.agent_filtered_rows();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name, "codex");
+    }
+
+    #[test]
+    fn a_preset_this_computer_can_install_is_offered_the_install() {
+        let mut agent = agent_row_for("gemini_cli");
+        agent.configured = false;
+        agent.enabled = false;
+        agent.probe_status = "missing".into();
+        agent.installation = Some(AgentInstallation {
+            availability: "auto".into(),
+            reason: String::new(),
+            method: "npx".into(),
+            prepared: None,
+            operation: None,
+        });
+        assert!(agent_can_install(&agent));
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = State::default();
+        state.commands = Some(sender);
+        state.extagents_rows = Some(vec![agent]);
+        state.install_agent("gemini_cli");
+        match actions.try_recv() {
+            Ok(Action::InstallAgent { preset }) => assert_eq!(preset, "gemini_cli"),
+            _ => panic!("expected an InstallAgent action"),
+        }
+        assert!(state.agent_install_watching);
+    }
+
+    #[test]
+    fn an_agent_that_is_not_installable_is_not_offered_the_install() {
+        let mut agent = agent_row_for("gemini_cli");
+        agent.configured = false;
+        agent.enabled = false;
+        agent.installation = Some(AgentInstallation {
+            availability: "excluded".into(),
+            reason: "excluded".into(),
+            method: String::new(),
+            prepared: None,
+            operation: None,
+        });
+        assert!(!agent_can_install(&agent));
+    }
+
+    #[test]
+    fn the_list_is_read_again_while_an_install_runs() {
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = State::default();
+        state.commands = Some(sender);
+        state.agent_install_watching = true;
+        assert!(state.poll_agent_installs(10.0));
+        match actions.try_recv() {
+            Ok(Action::PollExtAgents) => {}
+            _ => panic!("expected a PollExtAgents action"),
+        }
+        // The next read waits for the timer, so a poll does not pile up.
+        assert!(!state.poll_agent_installs(10.5));
+        assert!(state.poll_agent_installs(14.0));
     }
 
     #[test]
@@ -13151,6 +13442,7 @@ mod orb_tests {
             group: String::new(),
             has_api_key: false,
             test_running: false,
+            installation: None,
         }
     }
 
