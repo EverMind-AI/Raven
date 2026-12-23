@@ -281,6 +281,10 @@ Other configurations retain manual installation. Linux Hermes needs
 `unsquashfs` with zstd support. For Claude Code, Codex and Pi, keep the default
 npm cache or set `npm_config_cache` to an absolute path.
 
+Automatic installation of OpenCode, OpenClaw, MiniMax Code, DSH and Grok
+requires npm 11.16.0 or later to enforce the install script allowlist. If you
+have an older version, upgrade npm and retry.
+
 Run `raven agents check-updates codex` to compare the pinned adapter with its
 upstream release. Replace `codex` with another preset key to check that agent.
 The command only reads release metadata.

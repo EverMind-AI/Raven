@@ -604,11 +604,12 @@ class InstallationService:
                 )
             _runtime_preflight(recipe, version)
             npm_version = await asyncio.to_thread(_program_version, npm, env)
+            install_env = _install_environment(recipe, env, npm_version)
             if not _npm_accepts_node(npm_version, version):
                 raise ValueError("runtime_incompatible: Node.js does not satisfy the selected npm runtime range")
             if recipe.method == "npx" or recipe.adapter:
                 attempt.cache_root = await asyncio.to_thread(_verified_adapter_cache, env)
-            env = _install_environment(recipe, env, npm_version)
+            env = install_env
             attempt.runtime[node] = _file_identity(Path(node))
             attempt.runtime[npm] = _file_identity(Path(npm))
             attempt.programs.update(node=node, npm=npm)
@@ -1198,6 +1199,10 @@ def _failure_detail(exc: Exception) -> str:
 
 
 def _install_environment(recipe: InstallRecipe, env: dict[str, str], npm: Version) -> dict[str, str]:
+    if not recipe.ignore_scripts and npm < (11, 16, 0):
+        raise ValueError(
+            "npm_upgrade_required: upgrade npm to 11.16.0 or later and retry to enforce the installation script allowlist"
+        )
     if npm[0] not in (9, 10, 11, 12):
         raise ValueError("dependency_version: this npm major has no reviewed installation policy")
     policy = {
@@ -1217,8 +1222,12 @@ def _install_environment(recipe: InstallRecipe, env: dict[str, str], npm: Versio
         npm_config_audit="false",
         npm_config_fund="false",
     )
-    if not recipe.ignore_scripts and npm >= (11, 16, 0):
-        result.update(npm_config_allow_scripts=",".join(recipe.scripts), npm_config_strict_allow_scripts="true")
+    if not recipe.ignore_scripts:
+        result.update(
+            npm_config_allow_scripts=",".join(recipe.scripts),
+            npm_config_strict_allow_scripts="true",
+            npm_config_dangerously_allow_all_scripts="false",
+        )
     if recipe.preset == "openclaw":
         for key in ("OPENCLAW_UPDATE_IN_PROGRESS", "OPENCLAW_PACKAGE_BUN_LAUNCHER"):
             result.pop(key, None)

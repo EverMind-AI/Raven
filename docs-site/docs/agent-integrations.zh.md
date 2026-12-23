@@ -224,6 +224,9 @@ Windows x64（Kiro 需手动安装）。其他环境仍可手动安装。
 Linux 的 Hermes 需要支持 zstd 的 `unsquashfs`。Claude Code、Codex 和 Pi
 可使用 npm 默认缓存，或将 `npm_config_cache` 设为绝对路径。
 
+自动安装 OpenCode、OpenClaw、MiniMax Code、DSH 和 Grok 需要 npm 11.16.0 或更高版本，
+以便限制可执行的安装脚本。若版本过低，请升级 npm 后重试。
+
 运行 `raven agents check-updates codex` 可比较 Codex 适配器固定版本和上游最新版本。
 将 `codex` 换成其他预设标识即可检查相应 Agent。命令只读取版本信息，不会执行安装。
 

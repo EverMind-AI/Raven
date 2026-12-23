@@ -55,8 +55,10 @@ export function installationView(row: ExtAgentRow, s: ExtAgentsState): {
     ? t(op?.state === 'queued' ? 'gui.ws.agent_que' : 'gui.agent.installing')
     : failed ? t('gui.fail')
       : op?.state === 'succeeded' && row.installation?.prepared === true && !connectionState ? t('gui.plug.installed_title') : ''
+  const detail = failed && !error && op?.error_code === 'npm_upgrade_required'
+    ? t('gui.agent.npm_upgrade_required') : ''
   return {
-    busy, failed, label, detail: '', raw: error || op?.detail || '',
+    busy, failed, label, detail, raw: error || op?.detail || '',
     action,
   }
 }

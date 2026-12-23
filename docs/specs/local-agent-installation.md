@@ -51,6 +51,16 @@ No automatic relocation, shared environment change or change to ordinary Connect
 is introduced. A refusal before any completed target remains unknown/nonretryable;
 a genuinely partial Pi body/adapter installation still reports repairable failure.
 
+## Installation script policy
+
+OpenCode, OpenClaw, MiniMax Code, DSH and Grok require npm 11.16.0 or later
+within the supported npm and Node.js ranges. Older npm versions cannot enforce
+the strict lifecycle script allowlist. Raven reports `npm_upgrade_required`
+before creating the managed prefix or starting an installation worker.
+After upgrading npm, retry the installation. The child process enforces the
+recipe allowlist and disables the allow-all override without changing user
+configuration. Script-disabled recipes retain their existing npm requirements.
+
 ## Candidates
 
 The table describes recipes and prerequisites, not platform acceptance. Source

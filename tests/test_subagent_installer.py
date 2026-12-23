@@ -739,7 +739,7 @@ def recipes_env(tmp_path, monkeypatch):
     monkeypatch.setenv("RAVEN_HOME", str(home))
     monkeypatch.setattr(agent_env, "_LOGIN_ENV", shell)
     monkeypatch.setattr(agent_env, "refresh_login_shell_env", lambda: True)
-    versions = {"node": "v26.13.1", "npm": "10.9.9", "pi": "1.10.0"}
+    versions = {"node": "v26.13.1", "npm": "11.16.0", "pi": "1.10.0"}
     queries = []
 
     def version(argv, **kwargs):
@@ -1018,6 +1018,8 @@ def test_unavailable_runtime_identity_and_policy_remain_explicit(tmp_path):
 @pytest.mark.parametrize("preset", [k for k, r in INSTALL_RECIPES.items() if r.method != "native"])
 async def test_each_non_native_recipe_prepares_its_actual_stages_without_connecting(recipes_env, preset):
     env = recipes_env
+    if INSTALL_RECIPES[preset].ignore_scripts:
+        env.versions["npm"] = "10.9.9"
     await env.service.start(preset)
     status = await _finished(env, preset)
     assert status["operation"]["state"] == "succeeded", status
@@ -1377,25 +1379,61 @@ def test_existing_compatible_codex_cache_retains_connect_without_a_new_install(r
     assert {path: path.read_bytes() for path in before} == before
 
 
-@pytest.mark.parametrize("npm", [(10, 9, 9), (11, 16, 0), (12, 2, 3)])
+_SCRIPT_PRESETS = ("opencode", "openclaw", "minimax_code", "dsh", "grok")
+
+
+@pytest.mark.parametrize("npm", [(9, 9, 4), (10, 9, 9), (11, 15, 99), (11, 16, 0), (12, 2, 3)])
 def test_script_policy_is_explicit_without_changing_shared_configuration(npm):
     from raven.agent.subagent.installer import _install_environment
 
     incoming = {
         "PATH": "/fixture",
         "npm_config_ignore_scripts": "false",
-        "npm_config_dangerously_allow_all_scripts": "true",
+        "NPM_CONFIG_DANGEROUSLY_ALLOW_ALL_SCRIPTS": "true",
+        "npm_config_allow_scripts": "unreviewed",
+        "npm_config_strict_allow_scripts": "false",
     }
-    for name in ["kimi_code", "qoder", "pi", "claude_code", "codex"]:
-        result = _install_environment(INSTALL_RECIPES[name], incoming, npm)
-        assert result["npm_config_ignore_scripts"] == "true"
-        assert "npm_config_dangerously_allow_all_scripts" not in result
-    allowed = _install_environment(INSTALL_RECIPES["opencode"], incoming, npm)
-    assert allowed["npm_config_ignore_scripts"] == "false"
-    if npm >= (11, 16, 0):
-        assert allowed["npm_config_allow_scripts"] == "opencode-ai"
-        assert allowed["npm_config_strict_allow_scripts"] == "true"
-    assert incoming["npm_config_ignore_scripts"] == "false"
+    original = incoming.copy()
+    assert {r.preset for r in INSTALL_RECIPES.values() if not r.ignore_scripts} == set(_SCRIPT_PRESETS)
+    for recipe in INSTALL_RECIPES.values():
+        if recipe.method == "native":
+            continue
+        if not recipe.ignore_scripts and npm < (11, 16, 0):
+            with pytest.raises(ValueError, match=r"npm_upgrade_required:.*11\.16\.0"):
+                _install_environment(recipe, incoming, npm)
+            continue
+        result = _install_environment(recipe, incoming, npm)
+        assert "NPM_CONFIG_DANGEROUSLY_ALLOW_ALL_SCRIPTS" not in result
+        if recipe.ignore_scripts:
+            assert result["npm_config_ignore_scripts"] == "true"
+            assert "npm_config_allow_scripts" not in result
+        else:
+            assert result["npm_config_ignore_scripts"] == "false"
+            assert result["npm_config_allow_scripts"] == ",".join(recipe.scripts)
+            assert result["npm_config_strict_allow_scripts"] == "true"
+            assert result["npm_config_dangerously_allow_all_scripts"] == "false"
+    assert incoming == original
+
+
+@pytest.mark.parametrize("preset", _SCRIPT_PRESETS)
+async def test_script_installation_refuses_old_npm_before_writes_and_retries_after_upgrade(recipes_env, preset):
+    env = recipes_env
+    env.versions["npm"] = "11.15.0"
+    await env.service.start(preset)
+    status = await _finished(env, preset)
+    operation = status["operation"]
+    assert operation["state"] == "failed" and operation["phase"] == "preflight"
+    assert operation["error_code"] == "npm_upgrade_required"
+    assert "11.16.0" in operation["detail"] and "upgrade" in operation["detail"].lower()
+    assert status["prepared"] is None and operation["retryable"]
+    assert not env.installs and not env.adapters and not (env.home / "tools").exists()
+    env.versions["npm"] = "11.16.0"
+    await env.service.start(preset)
+    assert (await _finished(env, preset))["prepared"] is True
+    assert len(env.installs) == 1
+    child = env.installs[0][1]["env"]
+    assert child["npm_config_strict_allow_scripts"] == "true"
+    assert child["npm_config_allow_scripts"] == ",".join(INSTALL_RECIPES[preset].scripts)
 
 
 @pytest.mark.parametrize(
@@ -1415,7 +1453,7 @@ def test_newly_reviewed_dependency_scripts_keep_their_exact_versions(preset, rev
     assert reviewed <= set(env["npm_config_allow_scripts"].split(","))
     assert not {entry.rpartition("@")[0] for entry in reviewed} & set(env["npm_config_allow_scripts"].split(","))
     assert env["npm_config_strict_allow_scripts"] == "true"
-    assert "npm_config_dangerously_allow_all_scripts" not in env
+    assert env["npm_config_dangerously_allow_all_scripts"] == "false"
 
 
 @pytest.mark.parametrize(

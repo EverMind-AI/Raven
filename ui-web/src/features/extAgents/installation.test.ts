@@ -148,6 +148,17 @@ describe('installation source and availability', () => {
 })
 
 describe('completed installation presentation', () => {
+  it('shows the npm upgrade requirement before retrying a script install', () => {
+    const op = { ...operation('failed'), phase: 'preflight' as const, error_code: 'npm_upgrade_required' }
+    const current = row({ preset: 'grok', installation: { ...installation(op), prepared: null } })
+    const state = store.get()
+    expect(installationView(current, state)).toMatchObject({
+      detail: 'gui.agent.npm_upgrade_required', raw: op.detail, failed: true, action: true,
+    })
+    expect(installationView(current, { ...state, installRequests: [current.name] })?.detail).toBe('')
+    expect(installationView(current, { ...state, installErrors: { [current.name]: 'Offline' } })?.detail).toBe('')
+  })
+
   it.each(['existing_installation', 'version_conflict', 'path_unreachable'])('returns an installed refusal %s to Connect', error_code => {
     const current = row({ probe_status: 'attention', installation: {
       ...installation(operation('failed')), prepared: null,
