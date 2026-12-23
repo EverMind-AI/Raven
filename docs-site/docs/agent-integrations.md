@@ -274,6 +274,17 @@ exit, including when the final result has yet to be written.
 
 ## Connect external agents { #connect-external-agents }
 
+Use the download button on a missing local agent to install the pinned version.
+Installation and sign-in are separate. Automatic installation covers Linux
+x64 and ARM64 with glibc 2.39, macOS ARM64 and Windows x64 except Kiro.
+Other configurations retain manual installation. Linux Hermes needs
+`unsquashfs` with zstd support. For Claude Code, Codex and Pi, keep the default
+npm cache or set `npm_config_cache` to an absolute path.
+
+Run `raven agents check-updates codex` to compare the pinned adapter with its
+upstream release. Replace `codex` with another preset key to check that agent.
+The command only reads release metadata.
+
 The following presets are declared in the current source. This is a list of
 supported configuration paths, **not** a claim that every vendor release or
 your local installation has passed a live task.
