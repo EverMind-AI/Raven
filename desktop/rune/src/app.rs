@@ -110,6 +110,13 @@ pub struct ChannelQr {
     pub text: Option<String>,
 }
 
+/// Whether one instance is working right now. The row says so by
+/// publishing the start of the turn it is answering.
+pub fn instance_working(row: &InstanceRow) -> bool {
+    row.turn_started_at_ms.is_some_and(|began| began > 0)
+        || matches!(row.status.as_str(), "run" | "running" | "pending")
+}
+
 /// What the live adapter reports about one entrance. A channel nobody could
 /// ask about is its own answer and not a negative one.
 pub fn channel_conn_state(row: &ChannelRow) -> ChannelConnState {
@@ -299,6 +306,8 @@ pub enum DeskPaneKind {
     Change,
     Task,
     Agent,
+    /// One live instance's own conversation.
+    Instance,
 }
 
 #[derive(Clone)]
@@ -308,6 +317,9 @@ pub struct DeskPane {
     pub title: String,
     pub path: String,
     pub body: String,
+    /// The instance this pane is about, for a pane of an instance.
+    pub agent: String,
+    pub handle: String,
     pub loading: bool,
     pub added: u64,
     pub deleted: u64,
@@ -4088,6 +4100,14 @@ pub struct State {
     pub desk_open: bool,
     pub desk_tab: String,
     pub desk_panes: Vec<DeskPane>,
+    /// The conversation of each instance pane, by the pane it belongs to.
+    pub desk_instance_turns: BTreeMap<u64, Vec<DirectTurn>>,
+    /// What the reader typed to the instance in each desk pane. A pane keeps
+    /// its own box: two instances can be open at once, and each has its own
+    /// words.
+    pub desk_instance_input: BTreeMap<u64, TextEdit>,
+    /// When the desk last read a live instance.
+    pub desk_instance_poll_at: f64,
     pub desk_solo: Option<u64>,
     pub desk_next_id: u64,
     pub desk_deliverables: Option<Vec<Deliverable>>,
@@ -4544,6 +4564,9 @@ impl Default for State {
             desk_open: false,
             desk_tab: "deliverables".into(),
             desk_panes: Vec::new(),
+            desk_instance_turns: BTreeMap::new(),
+            desk_instance_input: BTreeMap::new(),
+            desk_instance_poll_at: 0.0,
             desk_solo: None,
             desk_next_id: 1,
             desk_deliverables: None,
@@ -8435,6 +8458,8 @@ impl State {
             title,
             path: context.id.clone(),
             body: agent_context_body(&context),
+            agent: String::new(),
+            handle: String::new(),
             loading: false,
             added: 0,
             deleted: 0,
@@ -8443,6 +8468,148 @@ impl State {
             w: 624.0,
             h: 330.0,
         });
+    }
+
+    /// The instance a desk pane is about.
+    pub fn desk_instance(&self, agent: &str, handle: &str) -> Option<&InstanceRow> {
+        self.subagent_instances
+            .as_ref()?
+            .iter()
+            .find(|row| row.agent == agent && row.handle == handle)
+    }
+
+    /// Open one instance's own conversation in the desk, so a reader can
+    /// watch it while working on something else. The pane carries the turns
+    /// itself: two instances can be open at once, and each has its own.
+    pub fn open_instance_in_desk(&mut self, agent: &str, handle: &str) {
+        let title = self
+            .desk_instance(agent, handle)
+            .and_then(|row| row.title.clone().or_else(|| row.node_id.clone()))
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or_else(|| handle.to_owned());
+        self.desk_open = true;
+        self.desk_solo = None;
+        self.subagents_open = false;
+        if self.desk_panes.iter().any(|pane| {
+            pane.kind == DeskPaneKind::Instance && pane.agent == agent && pane.handle == handle
+        }) {
+            return;
+        }
+        let id = self.desk_next_id;
+        self.desk_next_id += 1;
+        // The turns already in hand, when this is the instance that is open:
+        // a reader who has been talking to it does not wait for a second read.
+        let held = self
+            .subagent_instance_selected
+            .as_ref()
+            .filter(|(open_agent, open_handle)| open_agent == agent && open_handle == handle)
+            .and_then(|_| self.subagent_instance_turns.clone())
+            .unwrap_or_default();
+        let reading = self.commands.is_some();
+        self.desk_push(DeskPane {
+            id,
+            kind: DeskPaneKind::Instance,
+            title,
+            path: handle.to_owned(),
+            body: String::new(),
+            agent: agent.to_owned(),
+            handle: handle.to_owned(),
+            loading: reading && held.is_empty(),
+            added: 0,
+            deleted: 0,
+            x: 0.0,
+            y: 0.0,
+            w: 624.0,
+            h: 330.0,
+        });
+        // The conversation is left out of the pane while it is being read, so
+        // the pane says it is loading rather than claiming the instance has
+        // said nothing.
+        if !held.is_empty() || !reading {
+            self.desk_instance_turns.insert(id, held);
+        }
+        self.desk_instance_input.insert(id, TextEdit::new(""));
+        if reading {
+            self.dispatch(Action::LoadSubagentInstanceTurns {
+                agent: agent.to_owned(),
+                handle: handle.to_owned(),
+            });
+        }
+    }
+
+    /// Say something to the instance a desk pane holds.
+    pub fn send_to_desk_instance(&mut self, pane_id: u64, agent: &str, handle: &str) {
+        if self
+            .subagent_instance_running
+            .as_ref()
+            .is_some_and(|(running_agent, running_handle)| {
+                running_agent == agent && running_handle == handle
+            })
+        {
+            return;
+        }
+        let Some(session) = self.selected.as_ref().map(|entry| entry.id.clone()) else {
+            return;
+        };
+        let text = self
+            .desk_instance_input
+            .get(&pane_id)
+            .map(|edit| edit.text.trim().to_owned())
+            .unwrap_or_default();
+        if text.is_empty() {
+            return;
+        }
+        self.dispatch(Action::SendToInstance {
+            session,
+            agent: agent.to_owned(),
+            handle: handle.to_owned(),
+            text,
+        });
+    }
+
+    /// A desk pane that holds a live instance keeps reading it while the
+    /// instance works: the pane is a window on a conversation that is
+    /// happening without the reader.
+    pub fn poll_desk_instance(&mut self, seconds: f64) -> bool {
+        // A poll nobody asked for must not raise an error bar of its own: a
+        // reader with no gateway has been told so already.
+        if !self.desk_open || self.commands.is_none() {
+            return false;
+        }
+        let panes: Vec<(String, String)> = self
+            .desk_panes
+            .iter()
+            .filter(|pane| pane.kind == DeskPaneKind::Instance)
+            .map(|pane| (pane.agent.clone(), pane.handle.clone()))
+            .collect();
+        if panes.is_empty() {
+            return false;
+        }
+        if seconds < self.desk_instance_poll_at {
+            return true;
+        }
+        self.desk_instance_poll_at = seconds + 2.0;
+        // The list says which instances are working, so it is read with them:
+        // the clock on a pane's head is the list's own.
+        self.dispatch(Action::LoadSubagentInstances);
+        let watching = self
+            .subagent_instance_running
+            .as_ref()
+            .map(|(agent, handle)| (agent.clone(), handle.clone()));
+        for (agent, handle) in panes {
+            let working = self
+                .desk_instance(&agent, &handle)
+                .is_some_and(instance_working);
+            let running = watching
+                .as_ref()
+                .is_some_and(|(watch_agent, watch_handle)| {
+                    watch_agent == &agent && watch_handle == &handle
+                });
+            if working || running {
+                self.dispatch(Action::LoadSubagentInstanceTurns { agent, handle });
+            }
+        }
+        true
     }
 
     pub fn open_extagents(&mut self) {
@@ -9955,6 +10122,8 @@ impl State {
             title,
             path: file.path.clone(),
             body: String::new(),
+            agent: String::new(),
+            handle: String::new(),
             loading: true,
             added: 0,
             deleted: 0,
@@ -10003,6 +10172,8 @@ impl State {
             title,
             path: path.to_owned(),
             body: String::new(),
+            agent: String::new(),
+            handle: String::new(),
             loading: true,
             added: 0,
             deleted: 0,
@@ -10051,6 +10222,8 @@ impl State {
             title: path.rsplit('/').next().unwrap_or(path).to_owned(),
             path: path.to_owned(),
             body,
+            agent: String::new(),
+            handle: String::new(),
             loading: false,
             added: change.added,
             deleted: change.deleted,
@@ -10099,6 +10272,8 @@ impl State {
             title,
             path: group_id.to_owned(),
             body,
+            agent: String::new(),
+            handle: String::new(),
             loading: false,
             added: 0,
             deleted: 0,
@@ -10111,6 +10286,8 @@ impl State {
 
     pub fn desk_close_pane(&mut self, id: u64) {
         self.desk_panes.retain(|pane| pane.id != id);
+        self.desk_instance_turns.remove(&id);
+        self.desk_instance_input.remove(&id);
         if self.desk_solo == Some(id) {
             self.desk_solo = None;
         }
@@ -12000,16 +12177,50 @@ impl State {
                 if self.subagent_instance_selected.as_ref()
                     == Some(&(agent.clone(), handle.clone()))
                 {
-                    self.subagent_instance_turns = Some(turns);
+                    self.subagent_instance_turns = Some(turns.clone());
                     self.subagent_instance_turns_busy = false;
+                }
+                // A pane in the desk holds the same conversation, so it is
+                // told about it too: two instances can be open at once, and
+                // each has its own turns.
+                let panes: Vec<u64> = self
+                    .desk_panes
+                    .iter()
+                    .filter(|pane| {
+                        pane.kind == DeskPaneKind::Instance
+                            && pane.agent == agent
+                            && pane.handle == handle
+                    })
+                    .map(|pane| pane.id)
+                    .collect();
+                for id in panes {
+                    self.desk_instance_turns.insert(id, turns.clone());
+                    if let Some(pane) = self.desk_panes.iter_mut().find(|pane| pane.id == id) {
+                        pane.loading = false;
+                    }
                 }
             }
             Update::InstanceTurnSent { agent, handle } => {
                 self.subagent_instance_send_busy = false;
                 self.subagent_instance_input = TextEdit::new("");
-                self.subagent_instance_running = Some((agent, handle));
+                self.subagent_instance_running = Some((agent.clone(), handle.clone()));
                 self.subagent_instance_polls = 0;
                 self.subagent_instance_status = Some("Sent.".into());
+                // The desk pane that sent it empties its own box: the words
+                // have been sent, and leaving them there reads as unsent.
+                let panes: Vec<u64> = self
+                    .desk_panes
+                    .iter()
+                    .filter(|pane| {
+                        pane.kind == DeskPaneKind::Instance
+                            && pane.agent == agent
+                            && pane.handle == handle
+                    })
+                    .map(|pane| pane.id)
+                    .collect();
+                for id in panes {
+                    self.desk_instance_input.insert(id, TextEdit::new(""));
+                }
             }
             Update::InstanceTurnStopped { .. } => {
                 self.subagent_instance_running = None;
@@ -16191,6 +16402,204 @@ mod desk_file_tests {
 }
 
 #[cfg(test)]
+mod desk_instance_tests {
+    use super::*;
+
+    fn instance(agent: &str, handle: &str, title: &str) -> InstanceRow {
+        InstanceRow {
+            agent: agent.to_owned(),
+            handle: handle.to_owned(),
+            kind: "cli".into(),
+            status: "done".into(),
+            title: Some(title.to_owned()),
+            run_title: None,
+            resumable: true,
+            updated_at_ms: None,
+            created_at_ms: None,
+            run_id: None,
+            turn_started_at_ms: None,
+            node_id: None,
+        }
+    }
+
+    fn turn(role: &str, content: &str) -> DirectTurn {
+        DirectTurn {
+            call_id: String::new(),
+            role: role.to_owned(),
+            content: content.to_owned(),
+            at_ms: None,
+            reasoning_content: None,
+            tool_call_id: None,
+            tool_calls: Vec::new(),
+            live: false,
+            steer: false,
+            interrupted: false,
+        }
+    }
+
+    #[test]
+    fn an_instance_can_be_opened_in_the_desk() {
+        let mut state = State::default();
+        state.subagent_instances = Some(vec![instance("hermes", "hermes-1", "Survey the field")]);
+        state.open_instance_in_desk("hermes", "hermes-1");
+        assert!(state.desk_open);
+        let pane = state.desk_panes.first().expect("the pane is there");
+        assert!(pane.kind == DeskPaneKind::Instance);
+        assert_eq!(pane.agent, "hermes");
+        assert_eq!(pane.handle, "hermes-1");
+        assert_eq!(pane.title, "Survey the field");
+    }
+
+    #[test]
+    fn the_same_instance_is_not_opened_twice() {
+        let mut state = State::default();
+        state.subagent_instances = Some(vec![instance("hermes", "hermes-1", "One")]);
+        state.open_instance_in_desk("hermes", "hermes-1");
+        state.open_instance_in_desk("hermes", "hermes-1");
+        assert_eq!(state.desk_panes.len(), 1);
+    }
+
+    #[test]
+    fn each_instance_pane_keeps_its_own_conversation() {
+        let mut state = State::default();
+        state.subagent_instances = Some(vec![
+            instance("hermes", "hermes-1", "One"),
+            instance("raven", "raven-2", "Two"),
+        ]);
+        state.open_instance_in_desk("hermes", "hermes-1");
+        state.open_instance_in_desk("raven", "raven-2");
+        let hermes = state.desk_panes[0].id;
+        let raven = state.desk_panes[1].id;
+        state.apply(
+            Update::SubagentInstanceTurns {
+                agent: "hermes".into(),
+                handle: "hermes-1".into(),
+                turns: vec![turn("assistant", "All clear.")],
+            },
+            &mut Tx::default(),
+        );
+        assert_eq!(
+            state.desk_instance_turns.get(&hermes).map(Vec::len),
+            Some(1)
+        );
+        assert_eq!(state.desk_instance_turns.get(&raven).map(Vec::len), Some(0));
+    }
+
+    #[test]
+    fn a_message_to_a_desk_instance_carries_its_text() {
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = State::default();
+        state.commands = Some(sender);
+        state.selected = Some(Session::new("demo:one".into(), "One"));
+        state.subagent_instances = Some(vec![instance("hermes", "hermes-1", "One")]);
+        state.open_instance_in_desk("hermes", "hermes-1");
+        let pane = state.desk_panes[0].id;
+        state
+            .desk_instance_input
+            .insert(pane, TextEdit::new("Any blockers?"));
+        state.send_to_desk_instance(pane, "hermes", "hermes-1");
+        // The pane asked for the conversation when it opened; the message is
+        // what came after it.
+        let _ = actions.try_recv();
+        match actions.try_recv() {
+            Ok(Action::SendToInstance {
+                session,
+                agent,
+                handle,
+                text,
+            }) => {
+                assert_eq!(session, "demo:one");
+                assert_eq!(agent, "hermes");
+                assert_eq!(handle, "hermes-1");
+                assert_eq!(text, "Any blockers?");
+            }
+            _ => panic!("the message was not sent"),
+        }
+    }
+
+    #[test]
+    fn a_sent_message_empties_the_pane_box() {
+        let mut state = State::default();
+        state.subagent_instances = Some(vec![instance("hermes", "hermes-1", "One")]);
+        state.open_instance_in_desk("hermes", "hermes-1");
+        let pane = state.desk_panes[0].id;
+        state
+            .desk_instance_input
+            .insert(pane, TextEdit::new("Any blockers?"));
+        state.apply(
+            Update::InstanceTurnSent {
+                agent: "hermes".into(),
+                handle: "hermes-1".into(),
+            },
+            &mut Tx::default(),
+        );
+        assert_eq!(
+            state
+                .desk_instance_input
+                .get(&pane)
+                .map(|edit| edit.text.as_str()),
+            Some("")
+        );
+    }
+
+    #[test]
+    fn a_closed_instance_pane_forgets_its_conversation() {
+        let mut state = State::default();
+        state.subagent_instances = Some(vec![instance("hermes", "hermes-1", "One")]);
+        state.open_instance_in_desk("hermes", "hermes-1");
+        let pane = state.desk_panes[0].id;
+        state
+            .desk_instance_turns
+            .insert(pane, vec![turn("assistant", "Hello")]);
+        state.desk_instance_input.insert(pane, TextEdit::new("hi"));
+        state.desk_close_pane(pane);
+        assert!(state.desk_panes.is_empty());
+        assert!(!state.desk_instance_turns.contains_key(&pane));
+        assert!(!state.desk_instance_input.contains_key(&pane));
+    }
+
+    #[test]
+    fn a_desk_pane_of_a_working_instance_is_read_again() {
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = State::default();
+        state.commands = Some(sender);
+        let mut row = instance("hermes", "hermes-1", "One");
+        row.status = "run".into();
+        state.subagent_instances = Some(vec![row]);
+        state.open_instance_in_desk("hermes", "hermes-1");
+        let _ = actions.try_recv();
+        assert!(state.poll_desk_instance(10.0));
+        match actions.try_recv() {
+            Ok(Action::LoadSubagentInstances) => {}
+            _ => panic!("the instance list was not read"),
+        }
+        match actions.try_recv() {
+            Ok(Action::LoadSubagentInstanceTurns { agent, handle }) => {
+                assert_eq!(agent, "hermes");
+                assert_eq!(handle, "hermes-1");
+            }
+            _ => panic!("the conversation was not read"),
+        }
+    }
+
+    #[test]
+    fn a_desk_pane_of_a_quiet_instance_reads_the_list_but_not_the_conversation() {
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = State::default();
+        state.commands = Some(sender);
+        state.subagent_instances = Some(vec![instance("hermes", "hermes-1", "One")]);
+        state.open_instance_in_desk("hermes", "hermes-1");
+        let _ = actions.try_recv();
+        assert!(state.poll_desk_instance(10.0));
+        match actions.try_recv() {
+            Ok(Action::LoadSubagentInstances) => {}
+            _ => panic!("the instance list was not read"),
+        }
+        assert!(actions.try_recv().is_err());
+    }
+}
+
+#[cfg(test)]
 mod deliverable_tests {
     use super::*;
 
@@ -16848,6 +17257,8 @@ mod parity_tests {
             title: "notes.md".into(),
             path: "/tmp/notes.md".into(),
             body: "hello".into(),
+            agent: String::new(),
+            handle: String::new(),
             loading: false,
             added: 0,
             deleted: 0,

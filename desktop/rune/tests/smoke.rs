@@ -1150,6 +1150,50 @@ fn the_subagents_page_lists_the_instances_of_the_session() {
 }
 
 #[test]
+fn an_instance_can_be_watched_in_the_desk() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-desk-instance-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the desk instance directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("desk-instance.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "subagents"}, {"t": 0.45, "type": "tap", "key": "subagents-tab-instances"}, {"t": 1.05, "type": "tap", "key": "instance-open-desk"}]}"#,
+    )
+    .expect("write the desk instance script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "1.60".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted desk instance run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the desk tree");
+    let tree: serde_json::Value = serde_json::from_str(&raw).expect("the desk tree is valid JSON");
+    let keys = tree_keys(&tree);
+    for key in [
+        "desk-panes",
+        "desk-pane-1",
+        "desk-instance-composer-1",
+        "desk-instance-input-1",
+        "desk-instance-send-1",
+        "instance-turn-0",
+        "instance-turn-1",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the desk tree has no {key}: {keys:?}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn the_connections_page_filters_and_sorts_its_entrances() {
     let dir = std::env::temp_dir().join(format!("raven-rune-channels-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the channels directory");
