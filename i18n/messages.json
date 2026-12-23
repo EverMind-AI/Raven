@@ -15981,6 +15981,10 @@
     "The turn was stopped.": "这一轮已被停止。",
     "This instance is still answering the turn before.": "这个实例还在回答上一轮。",
     "The instance did not take the message.": "这个实例没有接收这条消息。",
-    "That turn is no longer available to stop.": "那一轮已经无法停止。"
+    "That turn is no longer available to stop.": "那一轮已经无法停止。",
+    "the agent's own default": "智能体自己的默认档",
+    "Use the session's": "用会话的档",
+    "Without an override it runs at {mode}.": "没有覆盖时它跑在 {mode}。",
+    "the agent's own": "智能体自己的"
   }
 }

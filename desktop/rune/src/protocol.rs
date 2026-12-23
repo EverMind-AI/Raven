@@ -1517,6 +1517,39 @@ pub struct InstanceToolCall {
     pub arguments: String,
 }
 
+/// One rung an agent advertises, as its own handshake reported it.
+#[derive(Clone, Deserialize)]
+pub struct SubagentModeOption {
+    pub id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+/// One instance's mode override, and the rungs it may take.
+#[derive(Clone, Default, Deserialize)]
+pub struct SubagentInstanceModeReply {
+    /// This instance's own override, when it has one.
+    #[serde(default)]
+    pub mode: Option<String>,
+    /// What a dispatch runs at when there is no override.
+    #[serde(default)]
+    pub inherited: Option<String>,
+    #[serde(default, rename = "availableModes", alias = "available_modes")]
+    pub available_modes: Vec<SubagentModeOption>,
+}
+
+/// One instance's model override, and the models it may take.
+#[derive(Clone, Default, Deserialize)]
+pub struct SubagentInstanceModelReply {
+    /// This instance's own override, when it has one.
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default, rename = "availableModels", alias = "available_models")]
+    pub available_models: Vec<ModelChoice>,
+}
+
 /// One instance's whole conversation.
 #[derive(Deserialize)]
 pub struct SubagentInstanceTurnsReply {

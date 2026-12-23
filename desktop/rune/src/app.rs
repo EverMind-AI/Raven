@@ -21,9 +21,9 @@ use crate::protocol::{
     MachineProblem, MachineRemoved, MachineRow, McpServer, MemoryItem, MemoryStats, ModelChoice,
     ModelOptions, PictureSearch, PlughubDetailReply, ProjectSkillsReply, ProviderModels, SearchHit,
     Session, SessionModeOption, SessionOrigin, SettingsUsage, SkillDetail, StoredMessage,
-    SubagentCall, SubagentContext, TaskBoards, TaskNode, TaskRow, TrajectoryDetail,
-    TrajectoryEntry, TrajectoryExportStatus, TrajectoryState, TrajectoryTurn, TurnEvent,
-    WireToolCall,
+    SubagentCall, SubagentContext, SubagentInstanceModeReply, SubagentInstanceModelReply,
+    SubagentModeOption, TaskBoards, TaskNode, TaskRow, TrajectoryDetail, TrajectoryEntry,
+    TrajectoryExportStatus, TrajectoryState, TrajectoryTurn, TurnEvent, WireToolCall,
 };
 
 #[derive(Clone, Copy)]
@@ -1841,6 +1841,28 @@ pub enum Action {
         agent: String,
         handle: String,
     },
+    /// Read the mode one instance runs at, and the rungs it may take.
+    LoadSubagentInstanceMode {
+        agent: String,
+        handle: String,
+    },
+    /// Read the model one instance runs on, and the models it may take.
+    LoadSubagentInstanceModel {
+        agent: String,
+        handle: String,
+    },
+    /// Put one instance on a mode, or give the mode back to the session.
+    SetSubagentInstanceMode {
+        agent: String,
+        handle: String,
+        mode: Option<String>,
+    },
+    /// Put one instance on a model, or give the model back to the agent.
+    SetSubagentInstanceModel {
+        agent: String,
+        handle: String,
+        model: Option<String>,
+    },
     LoadExtAgents,
     /// Write an agent's description and the key it needs. The description
     /// travels only when the reader changed it.
@@ -2357,6 +2379,12 @@ pub enum Update {
     },
     /// The server refused to take a turn for one instance.
     InstanceTurnFailed(String),
+    /// One instance's mode override, and the rungs it may take.
+    SubagentInstanceMode(SubagentInstanceModeReply),
+    /// One instance's model override, and the models it may take.
+    SubagentInstanceModel(SubagentInstanceModelReply),
+    /// The server refused a write on one instance.
+    SubagentInstanceFailed(String),
     ExtAgents(Vec<ExtAgentRow>),
     /// A write on an agent landed, or the server refused it.
     AgentSaved {
@@ -3637,6 +3665,12 @@ pub struct State {
     pub subagent_instance_poll_at: f64,
     /// How many times the running instance's conversation has been read.
     pub subagent_instance_polls: u32,
+    /// The open instance's mode override, and the rungs it may take.
+    pub subagent_instance_mode: Option<SubagentInstanceModeReply>,
+    /// The open instance's model override, and the models it may take.
+    pub subagent_instance_model: Option<SubagentInstanceModelReply>,
+    pub subagent_instance_mode_open: bool,
+    pub subagent_instance_model_open: bool,
     pub subagent_instance_status: Option<String>,
     /// How many direct-chat entries this session still owes its main agent.
     pub subagent_pending_handoff: usize,
@@ -4101,6 +4135,10 @@ impl Default for State {
             subagent_instance_send_busy: false,
             subagent_instance_poll_at: 0.0,
             subagent_instance_polls: 0,
+            subagent_instance_mode: None,
+            subagent_instance_model: None,
+            subagent_instance_mode_open: false,
+            subagent_instance_model_open: false,
             extagents_open: false,
             extagents_rows: None,
             extagents_busy: false,
@@ -7701,12 +7739,56 @@ impl State {
         self.subagent_instance_turns_busy = true;
         self.subagent_instance_forget = None;
         self.subagent_instance_status = None;
-        if !self.dispatch(Action::LoadSubagentInstanceTurns {
+        self.subagent_instance_mode = None;
+        self.subagent_instance_model = None;
+        self.subagent_instance_mode_open = false;
+        self.subagent_instance_model_open = false;
+        let turns = self.dispatch(Action::LoadSubagentInstanceTurns {
             agent: agent.to_owned(),
             handle: handle.to_owned(),
-        }) {
+        });
+        if !turns {
             self.subagent_instance_turns_busy = false;
         }
+        self.dispatch(Action::LoadSubagentInstanceMode {
+            agent: agent.to_owned(),
+            handle: handle.to_owned(),
+        });
+        self.dispatch(Action::LoadSubagentInstanceModel {
+            agent: agent.to_owned(),
+            handle: handle.to_owned(),
+        });
+    }
+
+    /// Put one instance on a mode, or give the mode back to the session.
+    pub fn set_subagent_instance_mode(&mut self, agent: &str, handle: &str, mode: Option<String>) {
+        self.dispatch(Action::SetSubagentInstanceMode {
+            agent: agent.to_owned(),
+            handle: handle.to_owned(),
+            mode,
+        });
+    }
+
+    /// Put one instance on a model, or give the model back to the agent.
+    pub fn set_subagent_instance_model(
+        &mut self,
+        agent: &str,
+        handle: &str,
+        model: Option<String>,
+    ) {
+        self.dispatch(Action::SetSubagentInstanceModel {
+            agent: agent.to_owned(),
+            handle: handle.to_owned(),
+            model,
+        });
+    }
+
+    pub fn toggle_subagent_instance_mode_list(&mut self) {
+        self.subagent_instance_mode_open = !self.subagent_instance_mode_open;
+    }
+
+    pub fn toggle_subagent_instance_model_list(&mut self) {
+        self.subagent_instance_model_open = !self.subagent_instance_model_open;
     }
 
     pub fn close_subagent_instance(&mut self) {
@@ -11401,6 +11483,15 @@ impl State {
                 self.subagent_instance_send_busy = false;
                 self.subagent_instance_status = Some(message);
             }
+            Update::SubagentInstanceMode(reply) => {
+                self.subagent_instance_mode = Some(reply);
+            }
+            Update::SubagentInstanceModel(reply) => {
+                self.subagent_instance_model = Some(reply);
+            }
+            Update::SubagentInstanceFailed(message) => {
+                self.subagent_instance_status = Some(message);
+            }
             Update::SubagentInstanceForgotten {
                 agent,
                 handle,
@@ -12815,6 +12906,30 @@ impl State {
             },
         ]);
         self.subagent_pending_handoff = 2;
+        self.subagent_instance_mode = Some(SubagentInstanceModeReply {
+            mode: Some("careful".into()),
+            inherited: Some("balanced".into()),
+            available_modes: vec![
+                SubagentModeOption {
+                    id: "fast".into(),
+                    name: Some("Fast".into()),
+                    description: Some("Answers quickly, with less depth.".into()),
+                },
+                SubagentModeOption {
+                    id: "careful".into(),
+                    name: Some("Careful".into()),
+                    description: None,
+                },
+            ],
+        });
+        self.subagent_instance_model = Some(SubagentInstanceModelReply {
+            model: Some("anthropic/claude-sonnet".into()),
+            available_models: vec![ModelChoice {
+                value: "anthropic/claude-sonnet".into(),
+                name: "Claude Sonnet".into(),
+                group: "anthropic".into(),
+            }],
+        });
         self.extagents_rows = Some(vec![
             ExtAgentRow {
                 name: "claude_code".into(),
@@ -13728,6 +13843,56 @@ mod subagent_instance_tests {
                 assert_eq!(handle, "hermes-1");
             }
             _ => panic!("expected the instance to be forgotten"),
+        }
+    }
+
+    #[test]
+    fn opening_an_instance_reads_its_mode_and_its_model() {
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = State::default();
+        state.commands = Some(sender);
+        state.open_subagent_instance("hermes", "hermes-1");
+        let mut seen = Vec::new();
+        while let Ok(action) = actions.try_recv() {
+            match action {
+                Action::LoadSubagentInstanceTurns { .. } => seen.push("turns"),
+                Action::LoadSubagentInstanceMode { .. } => seen.push("mode"),
+                Action::LoadSubagentInstanceModel { .. } => seen.push("model"),
+                _ => {}
+            }
+        }
+        assert_eq!(seen, vec!["turns", "mode", "model"]);
+    }
+
+    #[test]
+    fn a_mode_is_set_on_one_instance() {
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = State::default();
+        state.commands = Some(sender);
+        state.set_subagent_instance_mode("hermes", "hermes-1", Some("fast".into()));
+        match actions.try_recv() {
+            Ok(Action::SetSubagentInstanceMode {
+                agent,
+                handle,
+                mode,
+            }) => {
+                assert_eq!(agent, "hermes");
+                assert_eq!(handle, "hermes-1");
+                assert_eq!(mode.as_deref(), Some("fast"));
+            }
+            _ => panic!("expected the mode to be set"),
+        }
+    }
+
+    #[test]
+    fn giving_the_mode_back_clears_it() {
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = State::default();
+        state.commands = Some(sender);
+        state.set_subagent_instance_mode("hermes", "hermes-1", None);
+        match actions.try_recv() {
+            Ok(Action::SetSubagentInstanceMode { mode, .. }) => assert!(mode.is_none()),
+            _ => panic!("expected the mode to be cleared"),
         }
     }
 
