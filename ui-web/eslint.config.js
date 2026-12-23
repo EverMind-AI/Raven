@@ -98,6 +98,15 @@ export default [
     },
   },
   {
+    /* The service worker runs on the worker global, not the window or Node. */
+    files: ['scripts/sw.js'],
+    languageOptions: {
+      ecmaVersion: 'latest',
+      sourceType: 'script',
+      globals: { ...globals.serviceworker },
+    },
+  },
+  {
     /* The gates are plain node scripts, not part of the page: they read the
        source tree, spawn the CLI checks, and the ones marked
        `@vitest-environment happy-dom` get a document from the runner. */

@@ -62,7 +62,9 @@
   cursor: pointer;
   color: var(--text);
 }
-.cronrun:hover { background: var(--surface); }
+@media (hover: hover) {
+  .cronrun:hover { background: var(--surface); }
+}
 .cronrun > i {
   width: 6px;
   height: 6px;
@@ -116,7 +118,9 @@ textarea.cronsay[data-bad] { border-color: var(--amber); }
    under the pointer and reappear as the shimmer swept past. */
 .cronwait { display: flex; flex-direction: column; gap: 1px; }
 .cronwait .cronrun { cursor: default; }
-.cronwait .cronrun:hover { background: none; }
+@media (hover: hover) {
+  .cronwait .cronrun:hover { background: none; }
+}
 .cronwait .cronrun > i { background: var(--line); }
 .cronwbar {
   display: block;

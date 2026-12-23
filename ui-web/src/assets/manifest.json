@@ -1,0 +1,58 @@
+{
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "name": "Raven",
+  "short_name": "Raven",
+  "description": "Raven, an AI agent workspace: conversations, tasks, memory and tools.",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#ffffff",
+  "launch_handler": {
+    "client_mode": ["navigate-existing", "auto"]
+  },
+  "icons": [
+    { "src": "pwa/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "pwa/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "pwa/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    {
+      "name": "New session",
+      "short_name": "New",
+      "url": "/?view=new",
+      "icons": [{ "src": "pwa/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Memory",
+      "url": "/?view=memory",
+      "icons": [{ "src": "pwa/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Task Board",
+      "url": "/?view=tasks",
+      "icons": [{ "src": "pwa/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Skills & Tools",
+      "url": "/?view=skills",
+      "icons": [{ "src": "pwa/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    }
+  ],
+  "screenshots": [
+    {
+      "src": "pwa/screenshot-narrow.png",
+      "sizes": "390x844",
+      "type": "image/png",
+      "form_factor": "narrow",
+      "label": "A conversation on a phone"
+    },
+    {
+      "src": "pwa/screenshot-wide.png",
+      "sizes": "1280x800",
+      "type": "image/png",
+      "form_factor": "wide",
+      "label": "A conversation on a desktop"
+    }
+  ]
+}

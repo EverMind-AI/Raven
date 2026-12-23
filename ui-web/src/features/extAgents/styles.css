@@ -42,7 +42,9 @@
    pressable; the wizard's rows are plain and get neither the hand nor the
    hover. */
 .extAgents-row[role="button"] { cursor: pointer; }
-.extAgents-row[role="button"]:hover { background: var(--surface); }
+@media (hover: hover) {
+  .extAgents-row[role="button"]:hover { background: var(--surface); }
+}
 .extAgents-row:focus-visible { outline: 2px solid var(--focus-warm); outline-offset: -2px; }
 .extAgents-row[aria-current="true"] { background: var(--surface); }
 
@@ -140,9 +142,13 @@
 }
 :root[data-lang="en"] .extAgents-ctl .mini, :root[data-lang="en"] .extAgents-act .mini { min-width: 96px; }
 .extAgents-ctl .mini.go, .extAgents-act .mini.go { background: var(--text); border-color: var(--text); color: var(--ink); }
-.extAgents-ctl .mini.go:hover:not(:disabled), .extAgents-act .mini.go:hover:not(:disabled) { background: var(--text); filter: brightness(1.18); }
+@media (hover: hover) {
+  .extAgents-ctl .mini.go:hover:not(:disabled), .extAgents-act .mini.go:hover:not(:disabled) { background: var(--text); filter: brightness(1.18); }
+}
 .extAgents-ctl .mini.danger, .extAgents-act .mini.danger { color: var(--clay); border-color: color-mix(in oklab, var(--clay) 35%, transparent); }
-.extAgents-ctl .mini.danger:hover:not(:disabled), .extAgents-act .mini.danger:hover:not(:disabled) { border-color: var(--clay); background: color-mix(in oklab, var(--clay) 8%, transparent); }
+@media (hover: hover) {
+  .extAgents-ctl .mini.danger:hover:not(:disabled), .extAgents-act .mini.danger:hover:not(:disabled) { border-color: var(--clay); background: color-mix(in oklab, var(--clay) 8%, transparent); }
+}
 .extAgents-state { font-family: var(--mono); font-size: 11px; color: var(--faint); }
 
 /* ── the hub: tabs over a grid of cards ─────────────────────────── */
@@ -153,7 +159,9 @@
   font: inherit; font-size: 13px; color: var(--muted); cursor: pointer;
   display: inline-flex; align-items: center; gap: 5px;
 }
-.extAgents-tab:hover { color: var(--text); }
+@media (hover: hover) {
+  .extAgents-tab:hover { color: var(--text); }
+}
 .extAgents-tab[aria-selected="true"] { background: var(--raised); color: var(--text); font-weight: 500; }
 .extAgents-tab:focus-visible { outline: 2px solid var(--focus-warm); outline-offset: -2px; }
 .extAgents-tn { font-size: 11.5px; color: var(--faint); font-weight: 400; font-variant-numeric: tabular-nums; }
@@ -209,9 +217,11 @@
   background: var(--paper); border: 1px solid var(--line); border-radius: 12px;
   color: inherit; cursor: pointer; transition: box-shadow .15s ease, border-color .15s ease;
 }
-.extAgents-card:hover {
-  border-color: color-mix(in oklab, var(--line) 60%, var(--muted));
-  box-shadow: 0 4px 14px rgba(0, 0, 0, .06);
+@media (hover: hover) {
+  .extAgents-card:hover {
+    border-color: color-mix(in oklab, var(--line) 60%, var(--muted));
+    box-shadow: 0 4px 14px rgba(0, 0, 0, .06);
+  }
 }
 .extAgents-card[aria-current="true"] {
   border-color: var(--focus-warm);
@@ -236,7 +246,9 @@
   display: grid; place-items: center;
 }
 .extAgents-cbtn svg { width: 14px; height: 14px; }
-.extAgents-cbtn:hover { color: var(--text); background: color-mix(in oklab, var(--raised) 70%, var(--line)); }
+@media (hover: hover) {
+  .extAgents-cbtn:hover { color: var(--text); background: color-mix(in oklab, var(--raised) 70%, var(--line)); }
+}
 .extAgents-cbtn:focus-visible { outline: 2px solid var(--focus-warm); outline-offset: -1px; }
 .extAgents-ctag { font-size: 11.5px; color: var(--faint); white-space: nowrap; }
 
@@ -301,7 +313,9 @@
    rather than a caveat -- the line colour, the title in the text colour. */
 .extAgents-note-next { border-color: var(--line); background: var(--surface); }
 .extAgents-note-next .extAgents-note-t { color: var(--text); }
-.extAgents-note-warn .extAgents-note-ask:hover { background: color-mix(in oklab, var(--amber) 10%, transparent); }
+@media (hover: hover) {
+  .extAgents-note-warn .extAgents-note-ask:hover { background: color-mix(in oklab, var(--amber) 10%, transparent); }
+}
 .extAgents-note-when { font-weight: 400; font-size: 11.5px; color: var(--faint); }
 .extAgents-note-p { font-size: 12.5px; color: var(--text); line-height: 1.6; margin-top: 4px; }
 /* The title row: what went wrong, and at its right the hand-off to Raven --
@@ -313,7 +327,9 @@
   flex: none; margin: -2px -7px 0 0; padding: 1px 7px; border: 0; border-radius: 6px; background: none;
   font: inherit; font-size: 12px; font-weight: 500; line-height: 18px; color: var(--text); white-space: nowrap; cursor: pointer;
 }
-.extAgents-note-ask:hover { background: color-mix(in oklab, var(--clay) 8%, transparent); }
+@media (hover: hover) {
+  .extAgents-note-ask:hover { background: color-mix(in oklab, var(--clay) 8%, transparent); }
+}
 .extAgents-note-ask:focus-visible { outline: 2px solid var(--focus-warm); outline-offset: -1px; }
 .extAgents-note .extAgents-cmd { margin-top: 9px; background: var(--paper); }
 .extAgents-note-raw { margin-top: 9px; font-size: 11.5px; color: var(--faint); }
@@ -343,7 +359,9 @@
 .extAgents-fld > textarea { font-family: var(--sans); resize: none; height: 104px; line-height: 1.65; font-size: 12.5px; overflow-y: auto; }
 /* The eye sits in the input's right end, so the text stops short of it. */
 .extAgents-fld .keyfield input { font-family: var(--mono); font-size: 12.5px; height: var(--ctl-h); padding: 0 32px 0 10px; }
-.extAgents-fld > textarea:hover, .extAgents-fld .keyfield input:hover { border-color: color-mix(in oklab, var(--line) 50%, var(--muted)); }
+@media (hover: hover) {
+  .extAgents-fld > textarea:hover, .extAgents-fld .keyfield input:hover { border-color: color-mix(in oklab, var(--line) 50%, var(--muted)); }
+}
 .extAgents-fld > textarea:focus, .extAgents-fld .keyfield input:focus { border-color: var(--focus-warm); }
 .extAgents-ro { margin: 0; font-size: 12.5px; line-height: 1.65; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
 /* The key field is the shared component; its eye button keeps its own styling. */
@@ -359,9 +377,13 @@
 }
 .extAgents-cmd code { flex: 1; min-width: 0; font-family: var(--mono); font-size: 11.5px; overflow-x: auto; white-space: pre; }
 .extAgents-cmd button { flex: none; font: inherit; font-size: 11.5px; color: var(--muted); padding: 2px 7px; border-radius: 5px; border: 0; background: none; cursor: pointer; }
-.extAgents-cmd button:hover { background: var(--raised); color: var(--text); }
+@media (hover: hover) {
+  .extAgents-cmd button:hover { background: var(--raised); color: var(--text); }
+}
 .extAgents-site { display: inline-flex; align-items: center; gap: 5px; margin-top: 10px; font-size: 12.5px; color: var(--link); text-decoration: none; }
-.extAgents-site:hover { text-decoration: underline; }
+@media (hover: hover) {
+  .extAgents-site:hover { text-decoration: underline; }
+}
 .extAgents-site svg { width: 12px; height: 12px; }
 .extAgents-probe { margin-top: 14px; font-size: 12px; color: var(--faint); display: flex; align-items: center; gap: 7px; }
 .extAgents-probe-bad { color: var(--clay); }
@@ -482,7 +504,9 @@
    put its warm ground and its frame back. */
 .extAgents-seg.extAgents-rungs { flex: 1; min-width: 0; height: 34px; background: color-mix(in srgb, var(--text) 5%, var(--ink)); border-color: transparent; }
 .extAgents-rungs button { flex: 1; min-width: 0; padding: 0 6px; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; }
-.extAgents-rungs button:hover:not(:disabled) { color: var(--text); }
+@media (hover: hover) {
+  .extAgents-rungs button:hover:not(:disabled) { color: var(--text); }
+}
 .extAgents-rungs button:disabled { cursor: default; opacity: .55; }
 .extAgents-rungs button:focus-visible { outline: 2px solid var(--focus-warm); outline-offset: -2px; }
 
@@ -493,7 +517,9 @@
   background: var(--paper); border: 1px solid var(--line-soft); border-radius: 12px;
   font: inherit; font-size: 13px; color: var(--clay); text-align: left; cursor: pointer;
 }
-.extAgents-out:hover { background: color-mix(in oklab, var(--clay) 6%, var(--paper)); }
+@media (hover: hover) {
+  .extAgents-out:hover { background: color-mix(in oklab, var(--clay) 6%, var(--paper)); }
+}
 .extAgents-out:focus-visible { outline: 2px solid var(--focus-warm); outline-offset: -1px; }
 
 /* ── the model pill ─────────────────────────────────────────────── */
@@ -507,7 +533,9 @@
   border: 1px solid var(--line); border-radius: var(--ctl-r); background: var(--paper); color: var(--text); overflow: hidden;
   transition: border-color .12s ease, box-shadow .12s ease;
 }
-.extAgents-pill:hover { border-color: color-mix(in oklab, var(--line) 50%, var(--muted)); }
+@media (hover: hover) {
+  .extAgents-pill:hover { border-color: color-mix(in oklab, var(--line) 50%, var(--muted)); }
+}
 .extAgents-pill:has(.extAgents-pm[aria-expanded="true"]), .extAgents-pill:has(.extAgents-pm:focus-visible) {
   border-color: var(--focus-warm);
 }
@@ -519,11 +547,16 @@
 .extAgents-pm:focus-visible { outline: 0; }
 /* Locked while a connect or a model write runs: still a field, just not now. */
 .extAgents-pill-busy { opacity: .55; }
-.extAgents-pill-busy:hover { border-color: var(--line); }
+@media (hover: hover) {
+  .extAgents-pill-busy:hover { border-color: var(--line); }
+}
 .extAgents-pill-busy .extAgents-pm { cursor: not-allowed; }
 /* No menu to pick from: not a field at all, so no frame -- the value sits
    under its label as text, flush with it. */
-.extAgents-pill-fixed, .extAgents-pill-fixed:hover { width: auto; border-color: transparent; background: none; }
+.extAgents-pill-fixed { width: auto; border-color: transparent; background: none; }
+@media (hover: hover) {
+  .extAgents-pill-fixed:hover { width: auto; border-color: transparent; background: none; }
+}
 .extAgents-pill-fixed .extAgents-pm { padding-left: 0; cursor: default; }
 .extAgents-mid {
   flex: 1; min-width: 0; font-family: var(--mono); font-size: 12.5px; font-weight: 600;
@@ -537,14 +570,25 @@
   font: inherit; font-size: 15px; line-height: 1; border: 0;
   background: var(--paper); color: var(--faint); cursor: pointer; display: none;
 }
-.extAgents-pill-clearable:hover .extAgents-mx, .extAgents-pill-clearable:focus-within .extAgents-mx { display: block; }
+.extAgents-pill-clearable:focus-within .extAgents-mx { display: block; }
+@media (hover: hover) {
+  .extAgents-pill-clearable:hover .extAgents-mx { display: block; }
+}
 /* The clear control sits over the pill's right edge: on hover the chevron
    leaves the row and the button's padding takes its exact place (gap 7 +
    margin 2 + slot 14 + padding 8 = 31, one past the control's 30), so the
    provider ellipsizes short of it and its right edge does not move. */
-.extAgents-pill-clearable:hover .extAgents-mch, .extAgents-pill-clearable:focus-within .extAgents-mch { display: none; }
-.extAgents-pill-clearable:hover .extAgents-pm, .extAgents-pill-clearable:focus-within .extAgents-pm { padding-right: 31px; }
-.extAgents-mx:hover { color: var(--clay); }
+.extAgents-pill-clearable:focus-within .extAgents-mch { display: none; }
+@media (hover: hover) {
+  .extAgents-pill-clearable:hover .extAgents-mch { display: none; }
+}
+.extAgents-pill-clearable:focus-within .extAgents-pm { padding-right: 31px; }
+@media (hover: hover) {
+  .extAgents-pill-clearable:hover .extAgents-pm { padding-right: 31px; }
+}
+@media (hover: hover) {
+  .extAgents-mx:hover { color: var(--clay); }
+}
 /* A menuless row can still carry a model, and clearing it is the one write
    left. With no frame to hover there is nothing to reveal the control, so it
    stands after the value, always drawn. */
@@ -559,7 +603,9 @@
   width: 28px; height: 28px; flex: none; padding: 0;
   border: 0; border-radius: 8px; background: none; color: var(--faint); cursor: pointer;
 }
-.extAgents-mrf:hover { color: var(--text); background: var(--raised); }
+@media (hover: hover) {
+  .extAgents-mrf:hover { color: var(--text); background: var(--raised); }
+}
 .extAgents-mrf:disabled { cursor: default; opacity: .55; background: none; }
 .extAgents-mrf svg {
   width: 14px; height: 14px; fill: none; stroke: currentColor;
@@ -594,7 +640,9 @@
 .extAgents-head .extAgents-mtile { width: 46px; height: 46px; border-radius: 12px; }
 .extAgents-head .extAgents-mtile svg { width: 24px; height: 24px; }
 .extAgents-card-new { flex-direction: row; align-items: center; justify-content: center; gap: 10px; border-style: dashed; background: transparent; color: var(--muted); font: inherit; }
-.extAgents-card-new:hover { color: var(--text); }
+@media (hover: hover) {
+  .extAgents-card-new:hover { color: var(--text); }
+}
 .extAgents-card-new .extAgents-t { font-size: 14px; font-weight: 600; }
 .extAgents-mtile-new { background: transparent; border: 1px dashed var(--line); }
 .extAgents-ctl .extAgents-ctag { display: inline-flex; align-items: center; gap: 5px; }
@@ -608,7 +656,9 @@
   transition: border-color .12s ease, box-shadow .12s ease;
 }
 .extAgents-fld > .extAgents-in-mono { font-family: var(--mono); font-size: 12.5px; }
-.extAgents-fld > .extAgents-in:hover { border-color: color-mix(in oklab, var(--line) 50%, var(--muted)); }
+@media (hover: hover) {
+  .extAgents-fld > .extAgents-in:hover { border-color: color-mix(in oklab, var(--line) 50%, var(--muted)); }
+}
 .extAgents-fld > .extAgents-in:focus { border-color: var(--focus-warm); }
 .extAgents-fld > .extAgents-about { margin-top: 6px; }
 .extAgents-body > .extAgents-about + .extAgents-fld { margin-top: 16px; }
@@ -627,7 +677,9 @@
   border: 1px solid transparent; border-radius: var(--ctl-r);
   padding: 7px 9px; min-height: 46px;
 }
-.extAgents-pickrow:hover { background: var(--raised); border-color: var(--line); }
+@media (hover: hover) {
+  .extAgents-pickrow:hover { background: var(--raised); border-color: var(--line); }
+}
 /* The mark keeps the plate it wears on every card, one size down: the sheet's
    head already shows the family's mark at 46px, and nine of them at that size
    would be a wall of plates rather than a list. */
@@ -674,7 +726,9 @@
 }
 .extAgents-sheet-family .extAgents-pickrow { border: 0; border-radius: 0; padding: 9px 10px 9px 14px; min-height: 58px; }
 .extAgents-sheet-family .extAgents-pickrow ~ .extAgents-pickrow { border-top: 1px solid var(--line-soft); }
-.extAgents-sheet-family .extAgents-pickrow:hover { background: color-mix(in srgb, var(--text) 2.5%, var(--paper)); }
+@media (hover: hover) {
+  .extAgents-sheet-family .extAgents-pickrow:hover { background: color-mix(in srgb, var(--text) 2.5%, var(--paper)); }
+}
 
 /* The frame a field draws in the settings-list sheets. In the dark theme a
    field and the white group it sits in are both --paper, so the frame is all
@@ -698,11 +752,17 @@
    open, focused and busy states -- which name it with more -- still win. A
    pill with nothing to pick has no frame, and keeps none. */
 :where(.extAgents-sheet-list) .extAgents-pill:where(:not(.extAgents-pill-fixed)) { border-color: var(--extAgents-edge); }
-:where(.extAgents-sheet-list) .extAgents-pill:where(:not(.extAgents-pill-fixed)):hover { border-color: var(--extAgents-edge-hi); }
-:where(.extAgents-sheet-list) .extAgents-pill-busy:hover { border-color: var(--extAgents-edge); }
+@media (hover: hover) {
+  :where(.extAgents-sheet-list) .extAgents-pill:where(:not(.extAgents-pill-fixed)):hover { border-color: var(--extAgents-edge-hi); }
+}
+@media (hover: hover) {
+  :where(.extAgents-sheet-list) .extAgents-pill-busy:hover { border-color: var(--extAgents-edge); }
+}
 :where(.extAgents-grp) > .extAgents-fld > .extAgents-in { border-color: var(--extAgents-edge); }
 :where(.extAgents-sheet-list) .extAgents-fld .keyfield input { border-color: var(--extAgents-edge); }
-:where(.extAgents-sheet-list) .extAgents-fld .keyfield input:hover { border-color: var(--extAgents-edge-hi); }
+@media (hover: hover) {
+  :where(.extAgents-sheet-list) .extAgents-fld .keyfield input:hover { border-color: var(--extAgents-edge-hi); }
+}
 
 @media (max-width: 560px) {
   .extAgents-pickrow { display: grid; grid-template-columns: 30px minmax(0, 1fr) auto; row-gap: 8px; }
@@ -722,3 +782,8 @@
 .extAgents-seg { display: inline-flex; border: 1px solid var(--line); border-radius: var(--ctl-r); overflow: hidden; background: var(--surface); height: var(--ctl-h); box-sizing: border-box; padding: 2px; gap: 2px; }
 .extAgents-seg button { font: inherit; font-size: 13px; border: 0; background: none; color: var(--muted); padding: 0 14px; cursor: pointer; border-radius: calc(var(--ctl-r) - 3px); white-space: nowrap; }
 .extAgents-seg button[aria-pressed="true"] { background: var(--paper); color: var(--text); font-weight: 500; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06), 0 0 0 1px rgba(0, 0, 0, 0.03); }
+
+@media (hover: none) {
+  .extAgents-fld > textarea, .extAgents-fld .keyfield input,
+  .extAgents-sheet-agent .extAgents-fld > textarea { font-size: 16px; }
+}

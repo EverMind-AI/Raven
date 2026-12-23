@@ -981,6 +981,21 @@ def build_app(
         if assets.is_dir():
             app.router.add_static("/assets", assets)
 
+        sw_file = static_dir / "sw.js"
+        if sw_file.is_file():
+
+            async def service_worker(_request: web.Request) -> web.FileResponse:
+                return web.FileResponse(
+                    sw_file,
+                    headers={
+                        "Cache-Control": "no-cache",
+                        "Content-Type": "text/javascript; charset=utf-8",
+                        "Service-Worker-Allowed": "/",
+                    },
+                )
+
+            app.router.add_get("/sw.js", service_worker)
+
         async def revalidate(_request: web.Request, response: web.StreamResponse) -> None:
             """Make the browser ask before reusing a dist file it already has.
 

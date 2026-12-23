@@ -80,7 +80,7 @@ const FRAME_CASES = [
   {
     name: 'the selected trajectory tab',
     sheet: TRAJECTORY,
-    selector: '.trajectory-tab-on, .trajectory-tab-on:hover',
+    selector: '.trajectory-tab-on',
     property: 'border-bottom-color',
     expected: 'var(--focus-warm)',
   },

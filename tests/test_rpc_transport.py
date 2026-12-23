@@ -1362,3 +1362,18 @@ async def test_broadcast_and_dispatch_skip_closed_sockets() -> None:
     dispatch_ws = ClosedSocket()
     await gateway._dispatch_one(dispatch_ws, {"jsonrpc": "2.0", "id": 1, "method": "test.echo", "params": {"a": 1}})
     assert dispatch_ws.send_calls == 0
+
+
+async def test_the_service_worker_is_served_at_the_root_scope(tmp_path: Path) -> None:
+    """The page registers /sw.js from the root, so the gateway serves it there for the whole origin."""
+    static = tmp_path / "dist"
+    static.mkdir()
+    (static / "index.html").write_text("<!doctype html><title>Raven</title>", encoding="utf-8")
+    (static / "sw.js").write_text("self.addEventListener('fetch', () => {})", encoding="utf-8")
+    async with TestClient(TestServer(build_app(WsGateway(), static))) as client:
+        resp = await client.get("/sw.js")
+        assert resp.status == 200
+        assert resp.headers["Content-Type"].startswith("text/javascript")
+        assert resp.headers["Service-Worker-Allowed"] == "/"
+        assert "no-cache" in resp.headers["Cache-Control"]
+        assert "fetch" in await resp.text()
