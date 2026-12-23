@@ -72,6 +72,11 @@ def configured_launch(preset: str, env: dict[str, str]):
                 *env["PATH"].split(os.pathsep),
                 str(backend_env.managed_agent_bin()),
                 str(backend_env.managed_native_bin()),
+                *(
+                    [str(backend_env.managed_native_bin().parent / preset / "current/bin")]
+                    if os.name == "nt" and preset in ("hermes", "kiro")
+                    else []
+                ),
             )
         )
     )
@@ -206,7 +211,7 @@ def isolated_environment(root: Path, monkeypatch) -> tuple[dict[str, str], dict[
     }
     env = {key: value for key, value in env.items() if not (key.lower().endswith("_proxy") and "@" in value)}
     paths = [str(Path(sys.executable).parent)]
-    for name in ("node", "npm", "npx", "git", "bash"):
+    for name in ("node", "npm", "npx", "git", "bash", "unsquashfs"):
         if program := shutil.which(name, path=inherited.get("PATH")):
             paths.append(str(Path(program).parent))
     if os.name == "nt":
@@ -254,6 +259,8 @@ def isolated_environment(root: Path, monkeypatch) -> tuple[dict[str, str], dict[
             "RAVEN_ACCEPT_RUNNER",
             "RAVEN_ACCEPT_SOURCE_SHA",
             "RAVEN_ACCEPT_DIAGNOSTIC",
+            "RAVEN_ACCEPT_BASE_SHA",
+            "RAVEN_ACCEPT_BASE_DIR",
             "ImageOS",
             "ImageVersion",
             "GITHUB_RUN_ID",

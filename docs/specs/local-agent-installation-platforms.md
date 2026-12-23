@@ -163,6 +163,25 @@ proof. These records do not establish a baseline flake or a passing launch gate;
 installation remains successful independently of that startup failure. Further
 diagnostics must preserve this distinction and all existing assertions.
 
+## Additional candidates after the third cohort
+
+The four missing routes now have pinned candidates. The historical matrix above
+continues to describe its original source. Each new route requires fresh native
+acceptance. Approximate sizes below exclude filesystem overhead and worker logs.
+
+| Candidate | Publisher input | Download | Installed payload |
+| --- | --- | ---: | ---: |
+| Hermes 1.0.8 Linux x64 | [AppImage feed](https://hermes-assets.nousresearch.com/releases/linux/stable/stable-linux.yml) | 968 MiB | 2627 MiB |
+| Hermes 1.0.8 Linux ARM64 | [AppImage feed](https://hermes-assets.nousresearch.com/releases/linux/stable/stable-linux-arm64.yml) | 900 MiB | 2275 MiB |
+| Hermes 1.0.8 Windows x64 | [MSIX](https://hermes-assets.nousresearch.com/releases/tag/rc.1-v1.0.8/HermesBundled-1.0.8-win-x64.msix) | 1680 MiB | 3882 MiB |
+| Kiro 3.11.1 Windows x64 | [MSI index](https://prod.download.cli.kiro.dev/stable/index.json) | 377 MiB | 495 MiB |
+
+Kiro also stages a 377 MiB cabinet. The installer removes temporary archives
+after publication. Windows package registration, PATH registration and
+elevation are outside these routes. The MSIX is pinned by its measured SHA256.
+Its block map matched the x64 bundle member. No local Authenticode verification
+or native Windows startup is inferred from those checks.
+
 ## Platform decisions requiring review
 
 - [Qoder's official requirements](https://docs.qoder.com/cli/installation)
@@ -177,12 +196,11 @@ diagnostics must preserve this distinction and all existing assertions.
   dependencies or assuming emulation is outside this installation repair.
 - [Hermes installation documentation](https://hermesagent.com/docs/getting-started/installation)
   describes more platforms than the reviewed macOS ARM64 bundle route.
-  Linux AppImage and Windows MSIX/source alternatives need a separately reviewed
-  extraction/runtime path; they are not complete by linking to manual instructions.
+  The Linux AppImage and Windows MSIX candidates require native runtime evidence.
 - [Antigravity](https://antigravity.google/docs/getting-started/?tab=cli)
-  Windows has a fixed raw candidate awaiting physical acceptance.
+  Windows passed the original launch gate in the third cohort.
   [Kiro](https://kiro.dev/docs/cli/installation/) Windows publishes MSI assets;
-  no private, non-registering Raven extraction/runtime route has been accepted.
+  the new private cabinet route still needs Windows acceptance.
   The fixed Kiro 3.11.1 index has no Windows ARM64 artifact; this does not establish
   a permanent product-wide exclusion.
 

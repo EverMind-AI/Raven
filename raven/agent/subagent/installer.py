@@ -135,7 +135,7 @@ _RECIPES = (
         ),
         requirements=(
             "Use only the reviewed relocatable bundle CLI payload with packaged Python and ACP.",
-            "Existing Bash and Git are required; no source bootstrap, onboarding or services are run.",
+            "POSIX requires Bash and Git. Linux also requires unsquashfs with zstd support.",
         ),
         blockers=("Linux AppImage, Windows MSIX and real signed macOS payload startup remain unaccepted.",),
     ),
@@ -294,7 +294,7 @@ _RECIPES = (
         (),
         ("https://kiro.dev/docs/getting-started/installation/", "https://cli.kiro.dev/install.ps1"),
         requirements=(
-            "Use the fixed ZIP payload; do not execute install.sh, MSI, desktop setup or update.",
+            "Extract the fixed ZIP or embedded Windows cabinet without running vendor setup.",
             "GNU Linux needs glibc >=2.34 on x64 or >=2.39 on ARM64; reviewed musl fallback is available.",
         ),
         blockers=("Native Windows ownership, dynamic libraries and CLI v3 migration/Connect require acceptance.",),
@@ -773,6 +773,9 @@ class InstallationService:
             raise ValueError("path_conflict: local rows use different explicit PATH values")
         windows = os.name == "nt"
         native_bin = (managed_agent_bin() if windows else managed_native_bin()).absolute()
+        bundled = asset.format in ("msi", "msix")
+        if bundled:
+            native_bin = managed_native_bin().parent / recipe.preset / "current/bin"
         if windows:
             native_bin = Path(os.path.abspath(native_bin))
         if explicit:
@@ -781,10 +784,14 @@ class InstallationService:
                 raise ValueError("path_unreachable: explicit PATH excludes native managed entries")
         elif not _search_contains(native_bin, env.get("PATH", "")):
             env["PATH"] = env.get("PATH", "") + os.pathsep + str(native_bin)
-        if recipe.preset == "hermes" and (
-            not shutil.which("bash", path=env["PATH"]) or not shutil.which("git", path=env["PATH"])
+        if (
+            recipe.preset == "hermes"
+            and not windows
+            and (not shutil.which("bash", path=env["PATH"]) or not shutil.which("git", path=env["PATH"]))
         ):
             raise ValueError("dependency_missing: Hermes bundle needs existing bash and Git; neither will be installed")
+        if asset.format == "appimage" and not shutil.which("unsquashfs", path=env["PATH"]):
+            raise ValueError("dependency_missing: Hermes requires unsquashfs with zstd support")
         root = raven_home().absolute() / "tools" / "native" / recipe.preset
         if windows:
             root = Path(os.path.abspath(root))
@@ -806,14 +813,16 @@ class InstallationService:
             )
         ):
             raise ValueError(f"{conflict}: native control paths must not be redirected")
-        resource = (native_bin if windows else root) / ".installation.lock"
+        resource = (native_bin if windows and not bundled else root) / ".installation.lock"
         if windows:
             try:
                 for path in (
                     root,
                     alias,
                     resource,
-                    native_bin / ".receipts/native-antigravity.json",
+                    root / "current/.raven-native.json"
+                    if bundled
+                    else native_bin / ".receipts/native-antigravity.json",
                     root / "install.json",
                     root / ".publication.json",
                     root / ".pending",
@@ -824,14 +833,16 @@ class InstallationService:
             except ValueError as exc:
                 raise ValueError("existing_installation: Windows native outputs have an unknown owner") from exc
             try:
-                native_install._check_path_receipt(pin, alias)
+                if not bundled:
+                    native_install._check_path_receipt(pin, alias)
             except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
                 raise ValueError("existing_installation: Windows native PATH receipt has an unknown owner") from exc
         found = shutil.which(recipe.executable, path=env.get("PATH"))
         if found and not _same_path(found, str(alias)):
             raise ValueError("existing_installation: native entry has an external PATH owner")
-        native_bin.mkdir(parents=True, exist_ok=True)
-        if not os.access(native_bin, os.W_OK | os.X_OK):
+        writable = root if bundled else native_bin
+        writable.mkdir(parents=True, exist_ok=True)
+        if not os.access(writable, os.W_OK | os.X_OK):
             raise ValueError("permission_denied: native executable directory is not writable")
         target = {
             "manifest": str(root / "install.json"),

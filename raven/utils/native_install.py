@@ -11,6 +11,7 @@ import re
 import shutil
 import stat
 import struct
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -19,7 +20,7 @@ import urllib.parse
 import urllib.request
 import uuid
 import zipfile
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, BinaryIO
 
 _CHUNK = 65536
@@ -221,14 +222,110 @@ class _Section:
         return chunk
 
 
+def _unpack_appimage(asset: dict[str, Any], archive: Path, destination: Path) -> None:
+    reader = shutil.which("unsquashfs")
+    if not reader:
+        raise ValueError("dependency_missing: Hermes requires unsquashfs")
+    offset = {"x64": 944632, "arm64": 936456}[asset["arch"]]
+    prefix = "resources/agent-payload"
+    args = [reader, "-processors", "2", "-offset", str(offset)]
+    with tempfile.TemporaryFile() as listing:
+        subprocess.run([*args, "-lln", str(archive), prefix], stdout=listing, check=True)
+        listing.seek(0)
+        size = 0
+        for number, row in enumerate(listing, 1):
+            columns = row.split(None, 5)
+            if number > _MEMBERS or len(columns) != 6 or row[:1] not in (b"d", b"-", b"l"):
+                raise ValueError("unsafe_archive: unexpected SquashFS member")
+            if row.startswith(b"-"):
+                size += int(columns[2])
+                if size > asset["max_expanded"]:
+                    raise ValueError("unsafe_archive: SquashFS exceeds its payload budget")
+    with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
+        tree = Path(temporary) / "tree"
+        subprocess.run(
+            [*args, "-no-xattrs", "-no-progress", "-strict-errors", "-dest", str(tree), str(archive), prefix],
+            stdout=subprocess.DEVNULL,
+            check=True,
+        )
+        payload = tree / prefix
+        if payload.is_symlink() or not payload.resolve().is_relative_to(tree.resolve()):
+            raise ValueError("unsafe_archive: redirected SquashFS payload")
+        for folder, directories, files in os.walk(payload):
+            for name in (*directories, *files):
+                path = Path(folder) / name
+                if path.is_symlink() and (
+                    os.path.isabs(os.readlink(path)) or not path.resolve(strict=True).is_relative_to(payload)
+                ):
+                    raise ValueError("unsafe_archive: SquashFS link leaves the payload")
+        payload.rename(destination)
+
+
+_KIRO_ENTRY_BYTES = 518536376
+
+
+def _kiro_cabinet(archive: Path, cabinet: Path) -> None:
+    # The pinned 3.11.1 MSI stores its sole cabinet in 4 KiB sectors. The first
+    # two are reversed, then each 1024-sector group begins with a FAT sector.
+    remaining = 394985507
+    digest = hashlib.sha256()
+    with archive.open("rb") as source, cabinet.open("xb") as out:
+        sector = 29
+        while remaining:
+            if sector % 1024 == 0:
+                sector += 1
+            physical = {29: 30, 30: 29}.get(sector, sector)
+            source.seek((physical + 1) * 4096)
+            data = source.read(min(4096, remaining))
+            if not data:
+                raise ValueError("unsafe_archive: truncated Kiro cabinet")
+            out.write(data)
+            digest.update(data)
+            remaining -= len(data)
+            sector += 1
+    if digest.hexdigest() != "72848fc571c5a09355559605c2df7dd5734fcc0046496397563fc97672426551":
+        raise ValueError("checksum_mismatch: unexpected Kiro cabinet")
+
+
+def _unpack_kiro(archive: Path, destination: Path) -> None:
+    with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
+        cabinet = Path(temporary) / "kiro.cab"
+        _kiro_cabinet(archive, cabinet)
+        expand = Path(os.environ["SystemRoot"]) / "System32/expand.exe"
+        subprocess.run([str(expand), str(cabinet), "-F:KiroCliExe", temporary], check=True, stdout=subprocess.DEVNULL)
+        entry = Path(temporary) / "KiroCliExe"
+        if entry.is_symlink() or not entry.is_file() or entry.stat().st_size != _KIRO_ENTRY_BYTES:
+            raise ValueError("unsafe_archive: unexpected Kiro executable")
+        (destination / "bin").mkdir()
+        entry.chmod(0o755)
+        entry.rename(destination / "bin/kiro-cli.exe")
+
+
+def _msix_name(name: str) -> str:
+    decoded = urllib.parse.unquote(name, errors="strict")
+    if any(
+        not part
+        or part in (".", "..")
+        or part.endswith((".", " "))
+        or PureWindowsPath(part).is_reserved()
+        or re.search(r'[<>:"|?*\\\x00-\x1f]', part)
+        for part in decoded.rstrip("/").split("/")
+    ) or decoded.count("/") != name.count("/"):
+        raise ValueError("unsafe_archive: ambiguous MSIX path")
+    return decoded
+
+
 def extract(asset: dict[str, Any], archive: Path, destination: Path) -> None:
     """Extract regular files and explicitly permitted internal links into a private tree."""
-    destination.mkdir()
     prefix = asset.get("strip_prefix", "")
     prefix = _relative(prefix).rstrip("/") + "/" if prefix else ""
     maximum = asset["max_expanded"]
     if not isinstance(maximum, int) or not 0 < maximum <= 4 * 1024**3:
         raise ValueError("unsafe_archive: invalid expanded size limit")
+    if asset["format"] == "appimage":
+        _unpack_appimage(asset, archive, destination)
+        return
+    destination.mkdir()
     seen, links = set(), []
     expanded = count = 0
 
@@ -284,17 +381,26 @@ def extract(asset: dict[str, Any], archive: Path, destination: Path) -> None:
     if asset["format"] == "raw":
         with archive.open("rb") as source:
             member(asset["entry"], "file", archive.stat().st_size, 0o755, source)
-    elif asset["format"] == "zip":
+    elif asset["format"] == "msi":
+        _unpack_kiro(archive, destination)
+    elif asset["format"] in ("zip", "msix"):
         with archive.open("rb") as stream:
             _zip_limits(stream)
             with zipfile.ZipFile(stream) as zipped:
                 for row in zipped.infolist():
+                    name = row.filename
+                    if asset["format"] == "msix":
+                        if not name.startswith(prefix):
+                            continue
+                        name = _msix_name(name)
                     mode = row.external_attr >> 16
+                    if asset["format"] == "msix" and name.lower().endswith(".exe"):
+                        mode |= 0o111
                     kind = "dir" if row.is_dir() else "link" if stat.S_ISLNK(mode) else "file"
                     if row.flag_bits & 1 or (stat.S_IFMT(mode) not in (0, stat.S_IFREG, stat.S_IFDIR, stat.S_IFLNK)):
                         raise ValueError("unsafe_archive: encrypted or special ZIP member")
                     with zipped.open(row) as source:
-                        member(row.filename, kind, row.file_size, mode, source)
+                        member(name, kind, row.file_size, mode, source)
     elif asset["format"] == "tar.gz":
         _untar(archive, member, maximum)
     else:
@@ -389,7 +495,8 @@ def _critical(asset: dict[str, Any], generation: Path) -> Path:
     if asset["preset"] == "hermes":
         manifest = _json(generation / "manifest.json")
         runtime = manifest["runtime"]
-        if runtime["commands"]["hermes"] != "bin/hermes" or manifest["target"] != "darwin-arm64":
+        target = f"{asset['system']}-{asset['arch']}"
+        if runtime["commands"]["hermes"] != asset["entry"] or manifest["target"] != target:
             raise ValueError("native_manifest_invalid: unexpected Hermes runtime contract")
         python = _inside(generation, runtime["storePython"])
         if (
@@ -403,10 +510,84 @@ def _critical(asset: dict[str, Any], generation: Path) -> Path:
     return entry
 
 
+_WINDOWS_PACKAGES = {
+    "hermes": ("msix", "bin/hermes.exe", "db2dd3b53dd8d6ecf90c7b0dd4d80059b91ca958167bafeaee543a2d599136f3"),
+    "kiro": ("msi", "bin/kiro-cli.exe", "1fd62e8ab5674544b26cfe6792ed1296a4358edff447969de7ad9e1c5baafa43"),
+}
+
+
+def _package_layout(root: Path, asset: dict, alias: Path) -> None:
+    expected = _WINDOWS_PACKAGES.get(root.name)
+    if (
+        not expected
+        or root.parent.name != "native"
+        or root.parent.parent.name != "tools"
+        or (asset["preset"], asset["system"], asset["arch"], asset["format"], asset["entry"])
+        != (root.name, "win32", "x64", *expected[:2])
+        or _windows_path_key(alias) != _windows_path_key(root / "current" / asset["entry"])
+    ):
+        raise ValueError("native_asset_unreviewed: unsupported package layout")
+    for path in (
+        alias,
+        root / "install.json",
+        root / "current/.raven-native.json",
+        *(root / "current" / name for name in asset.get("required", ())),
+    ):
+        _windows_control(path, root.parent.parent.parent)
+
+
+def _package_record(root: Path, asset: dict, alias: Path) -> dict:
+    _package_layout(root, asset, alias)
+    tree = root / "current"
+    marker = _json(tree / ".raven-native.json")
+    if marker != {
+        "name": root.name,
+        "version": asset["version"],
+        "native": asset,
+        "identity": _identity(_critical(asset, tree)),
+    }:
+        raise ValueError("version_conflict: existing native package has changed")
+    return marker
+
+
+def _install_package(asset: dict, root: Path, alias: Path, opener) -> None:
+    # Hermes resolves its interpreter relative to the launcher. Publish the
+    # complete directory in one non-replacing Windows rename.
+    _package_layout(root, asset, alias)
+    current, index = root / "current", root / "install.json"
+    if current.exists():
+        record = _package_record(root, asset, alias)
+        if index.exists() and _json(index) != record:
+            raise ValueError("version_conflict: Windows package owner changed")
+    else:
+        if index.exists():
+            raise ValueError("existing_installation: orphaned Windows package receipt")
+        root.mkdir(parents=True, exist_ok=True)
+        extra = asset["size"] if asset["format"] == "msi" else 0
+        if shutil.disk_usage(root).free < asset["max_download"] + asset["max_expanded"] + extra:
+            raise ValueError("disk_full: insufficient space for the native package")
+        with tempfile.TemporaryDirectory(dir=root) as temporary:
+            archive, tree = Path(temporary) / "download", Path(temporary) / "payload"
+            download(asset, archive, opener=opener)
+            extract(asset, archive, tree)
+            entry = _critical(asset, tree)
+            if _raw_digest(entry, asset) != _WINDOWS_PACKAGES[root.name][2]:
+                raise ValueError("checksum_mismatch: unexpected Windows package launcher")
+            record = {"name": root.name, "version": asset["version"], "native": asset, "identity": _identity(entry)}
+            with (tree / ".raven-native.json").open("x", encoding="utf-8") as f:
+                json.dump(record, f)
+            tree.rename(current)
+    _atomic_json(index, record)
+    if not ready(root, asset, alias):
+        raise ValueError("native_entry_missing: Windows package did not publish")
+
+
 def ready(root: Path, asset: dict[str, Any], alias: Path) -> bool:
     """Inspect a published generation and its actual launch link without executing it."""
     try:
         if asset.get("system") == "win32":
+            if asset.get("format") in ("msi", "msix"):
+                return _package_record(root, asset, alias) == _json(root / "install.json")
             _windows_layout(root, asset, alias)
             record = _json(root / "install.json")
             if (root / ".publication.json").exists() and _json(root / ".publication.json") != record:
@@ -438,6 +619,8 @@ def entry_changed(root: Path, asset: dict[str, Any]) -> bool:
     """Do not mistake a changed/self-updated native entry for permission to downgrade."""
     if asset.get("system") == "win32":
         try:
+            if asset.get("format") in ("msi", "msix"):
+                return (root / "current").exists() and not ready(root, asset, root / "current" / asset["entry"])
             alias = root.parent.parent / "npm/agy.exe"
             _windows_layout(root, asset, alias)
             records = [_json(path) for path in (root / "install.json", root / ".publication.json") if path.exists()]
@@ -474,6 +657,9 @@ def entry_changed(root: Path, asset: dict[str, Any]) -> bool:
 def install(asset: dict[str, Any], root: Path, alias: Path, *, opener=None) -> None:
     """Publish only validated immutable generations; never invoke a vendor script."""
     if os.name == "nt":
+        if asset.get("format") in ("msi", "msix"):
+            _install_package(asset, root, alias, opener)
+            return
         _install_windows(asset, root, alias, opener=opener)
         return
     if asset.get("system") == "win32":
@@ -649,6 +835,8 @@ def _windows_authority(root: Path, asset: dict[str, Any], alias: Path, record: d
 def recoverable(root: Path, asset: dict[str, Any], alias: Path) -> bool:
     """Prove a missing-authority alias before the locked worker permits native reconciliation."""
     try:
+        if asset.get("format") in ("msi", "msix"):
+            return bool(_package_record(root, asset, alias))
         _windows_layout(root, asset, alias)
         return _windows_authority(root, asset, alias, _json(root / ".publication.json"))
     except (OSError, ValueError, KeyError, TypeError, RuntimeError):
@@ -810,7 +998,15 @@ def main() -> int:
         spec = json.loads(sys.argv[1])
         install(spec["asset"], Path(spec["root"]), Path(spec["alias"]))
         return 0
-    except (OSError, ValueError, KeyError, RuntimeError, zipfile.BadZipFile, tarfile.TarError) as exc:
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        RuntimeError,
+        subprocess.SubprocessError,
+        zipfile.BadZipFile,
+        tarfile.TarError,
+    ) as exc:
         sys.stderr.write(str(exc))
         return 1
 

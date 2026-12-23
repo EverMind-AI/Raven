@@ -26,6 +26,7 @@ from raven.agent.subagent.installer import INSTALL_RECIPES, InstallationService,
 from raven.agent.subagent.probe import probe_one
 from raven.utils.install_components import _matches_version
 from raven.utils.install_process import resource_busy, target_complete
+from raven.utils.native_install import _WINDOWS_PACKAGES
 from tests.integration.install_environment import (
     NATIVE_RUNNERS,
     configuration_snapshot,
@@ -159,7 +160,7 @@ def _reported_agent_version(response: dict) -> str:
 async def _initialize_original_windows_native(
     cfg, env: dict[str, str], workspace: Path, target: dict, proof: dict
 ) -> None:
-    """Prove the original raw-native command works without a vendor setup invocation."""
+    """Prove the original native command works without a vendor setup invocation."""
     from raven.acp_client.client import AcpClient
     from raven.acp_client.protocol import initialize_params
 
@@ -182,7 +183,9 @@ async def _initialize_original_windows_native(
         assert actual.samefile(expected)
         with actual.open("rb") as stream:
             digest = hashlib.file_digest(stream, asset["algorithm"]).hexdigest()
-        assert digest == asset["digest"]
+        assert digest == (
+            _WINDOWS_PACKAGES[asset["preset"]][2] if asset.get("preset") in _WINDOWS_PACKAGES else asset["digest"]
+        )
         proof.update(native_image=str(actual), native_image_digest=digest)
     finally:
         if client is not None:
@@ -196,7 +199,9 @@ def _native_launch_evidence(data: dict) -> bool:
     from raven.agent.subagent.native_assets import native_asset
 
     proof = data.get("native_launch") or {}
-    expected = json.loads(json.dumps(asdict(native_asset("antigravity", "win32", "x64", ""))))
+    preset = data["preset"]
+    expected = json.loads(json.dumps(asdict(native_asset(preset, "win32", "x64", ""))))
+    expected_digest = _WINDOWS_PACKAGES[preset][2] if preset in _WINDOWS_PACKAGES else expected["digest"]
     target = next((row for row in data.get("targets", []) if row.get("native") == expected), None)
     return (
         proof.get("passed") is True
@@ -204,12 +209,12 @@ def _native_launch_evidence(data: dict) -> bool:
         and target is not None
         and (proof.get("initialize") or {}).get("protocolVersion") == 1
         and _reported_agent_version(proof.get("initialize") or {}) == expected["version"]
-        and proof.get("native_image_digest") == expected["digest"]
+        and proof.get("native_image_digest") == expected_digest
         and isinstance(proof.get("images"), list)
         and any(
             isinstance(row, dict)
             and row.get("path") == proof.get("native_image")
-            and ntpath.basename(row.get("path", "")).lower() == "agy.exe"
+            and ntpath.basename(row.get("path", "")).lower() == ntpath.basename(expected["entry"])
             for row in proof["images"]
         )
         and proof.get("targets_unchanged") is True
@@ -412,11 +417,78 @@ async def _grok_direct_native_control(cfg, env: dict[str, str], workspace: Path,
     return control
 
 
-async def _observe_windows_grok(cfg, env: dict[str, str], workspace: Path, proof: dict, *, diagnostic: bool) -> None:
+def _grok_base_control(base: Path, sha: str, env: dict[str, str], workspace: Path, proof: dict) -> dict:
+    """Replay the original command with the base checkout in a fresh interpreter."""
+    result = {"kind": "warm_base", "base": sha, "outcome": "not_run"}
+    if not proof.get("client_closed") or not re.fullmatch(r"[0-9a-f]{40}", sha):
+        return result
+    resolved = subprocess.run(
+        ["git", "-C", str(base), "rev-parse", "HEAD"], capture_output=True, text=True, check=True, timeout=10
+    )
+    if resolved.stdout.strip() != sha:
+        return result
+    canonical = Path(proof["bootstrap_home"]) / "bin/grok.exe"
+    if not canonical.resolve().is_relative_to(Path(env["USERPROFILE"]).resolve()):
+        return result
+    with canonical.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    if digest != proof["native_sha256"]:
+        return result
+    script = """
+import asyncio, json, os, sys, time
+from pathlib import Path
+root = Path(sys.argv[1]).resolve()
+sys.path.insert(0, str(root))
+from raven.acp_client import client
+from raven.acp_client.protocol import initialize_params
+assert Path(client.__file__).resolve() == root / "raven/acp_client/client.py"
+async def compare():
+    acp = await asyncio.wait_for(client.AcpClient.launch(
+        name="Grok Build", command="grok agent stdio", cwd=os.getcwd(), env=dict(os.environ)), 60)
+    start = time.monotonic()
+    try:
+        response = await acp.request("initialize", initialize_params(), timeout=30)
+        result = {"outcome": "responded", "protocol": response.get("protocolVersion")}
+    except Exception as exc:
+        result = {"outcome": "failed", "error": type(exc).__name__}
+    finally:
+        elapsed = int((time.monotonic()-start)*1000)
+        await acp.close()
+    print(json.dumps(dict(result, elapsed_ms=elapsed)))
+asyncio.run(compare())
+"""
+    done = subprocess.run(
+        [sys.executable, "-I", "-c", script, str(base.resolve())],
+        cwd=workspace,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=110,
+    )
+    return {**result, **json.loads(done.stdout), "native_sha256": digest}
+
+
+async def _observe_windows_grok(
+    cfg, env: dict[str, str], workspace: Path, proof: dict, *, diagnostic: bool, context: dict | None = None
+) -> None:
     try:
         await _initialize_original_windows_grok(cfg, env, workspace, proof)
     except Exception:
         if diagnostic:
+            if context and context.get("RAVEN_ACCEPT_BASE_DIR"):
+                try:
+                    proof["base_control"] = await asyncio.to_thread(
+                        _grok_base_control,
+                        Path(context["RAVEN_ACCEPT_BASE_DIR"]),
+                        context["RAVEN_ACCEPT_BASE_SHA"],
+                        env,
+                        workspace,
+                        proof,
+                    )
+                except Exception as exc:
+                    proof["base_control"] = {"outcome": "inconclusive", "error": type(exc).__name__}
             try:
                 proof["direct_native_control"] = await _grok_direct_native_control(cfg, env, workspace, proof)
             except Exception as control_error:
@@ -619,13 +691,14 @@ async def test_real_candidate_preparation_and_detection(tmp_path, monkeypatch, p
                 tmp_path / "workspace",
                 evidence["grok_launch"],
                 diagnostic=evidence["diagnostic_only"],
+                context=context,
             )
             proof = evidence["grok_launch"]
             proof["configuration_after_initialize"] = configuration_snapshot(env)
             proof["targets_unchanged"] = all(target_complete(target) for target in attempt.targets)
             assert _grok_launch_evidence(evidence)
-        if preset == "antigravity" and sys.platform == "win32":
-            evidence["agent_startup"] = "original Windows raw-native initialize only; no vendor setup"
+        if preset in ("antigravity", "kiro", "hermes") and sys.platform == "win32":
+            evidence["agent_startup"] = "original Windows native initialize only; no vendor setup"
             evidence["native_launch"] = {"passed": False, "sent_methods": []}
             await _initialize_original_windows_native(
                 cfg,
@@ -721,7 +794,7 @@ def summarize(directory: Path, *, matrix: bool = False) -> int:
             except (AttributeError, KeyError, TypeError, ValueError):
                 passed = False
             vendor_launch.append({"preset": preset, "runner": runner, "initialize_passed": passed})
-        if preset == "antigravity" and (
+        if preset in ("antigravity", "kiro", "hermes") and (
             runner == "windows-2025" or (isinstance(data.get("host"), dict) and data["host"].get("system") == "Windows")
         ):
             try:

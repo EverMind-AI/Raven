@@ -61,7 +61,7 @@ metadata, real execution and independent approval are separate evidence.
 | Claude Code | adapter 0.117.1 plus SDK 0.3.341 and native runtime | Node >=22; select actual glibc/musl and CPU payload |
 | Codex | adapter 2.14.1, declared runtime `^0.177.3` and matching native alias | Node >=20; runtime and its platform package must carry the same patch |
 | OpenCode | managed `opencode-ai@1.18.25` | Keep V1 and its postinstall entry; no implicit V2 replacement |
-| Hermes | pinned 1.0.6 macOS ARM64 CLI bundle | Current recipe lacks the other officially offered product routes |
+| Hermes | macOS ARM64 1.0.6 ZIP, Linux glibc x64/ARM64 1.0.8 AppImage, Windows x64 1.0.8 MSIX | POSIX requires Bash and Git. Linux requires unsquashfs with zstd. |
 | OpenClaw | managed 2026.12.13 | Node >=24.16 <25 or >=26.1; approved scripts; no gateway/onboarding |
 | MiniMax Code | managed 0.8.8 | Reviewed Node unions, SQLite scripts and native library floors |
 | DSH | managed 0.3.0-rc.3 | Node ^24.22.3 or >=26.13.1; RC acceptance remains explicit |
@@ -72,7 +72,7 @@ metadata, real execution and independent approval are separate evidence.
 | Qoder | managed 1.1.114 compatibility entry | Node >=20.9, Koffi/Sharp; official Windows ARM64 exclusion |
 | Grok | managed 1.0.112 plus approved postinstall products | Node >=20, glibc >=2.28; official musl exclusion; Windows original-bootstrap acceptance required |
 | Kimi Code | managed npm 2.10.1 | Fixed package requires Node >=24.15; skip old Python/completion takeover |
-| Kiro | pinned 3.11.1 native ZIP | GNU/musl selection and existing libraries; Windows route not implemented |
+| Kiro | pinned 3.11.1 POSIX ZIP or Windows x64 embedded cabinet | Windows uses expand.exe without starting Windows Installer |
 | Pi | compatible body plus adapter 0.0.36 | Reuse a compatible user Pi without replacing it; prepare only missing adapter |
 
 The [Codex adapter manifest](https://registry.npmjs.org/@agentclientprotocol/codex-acp/2.14.1)
@@ -137,6 +137,22 @@ child. Missing receipt/alias repair reuses a verified generation. Neither agy in
 registry setup, elevation, a shell profile nor a service is invoked. This describes
 the candidate mechanism, not a native Windows acceptance result.
 
+Linux Hermes uses the pinned AppImage as data. The worker lists and extracts
+only the agent payload through unsquashfs, checks the expanded size and link
+destinations, and verifies the packaged Python interpreter and ACP module.
+It never mounts or starts the AppImage.
+
+On Windows x64, Hermes and Kiro retain a private per-preset directory under
+`tools/native`. Raven decodes the URI paths in the Hermes MSIX before validating
+and extracting the payload. Its launcher depends on the relative Python layout.
+For Kiro, the worker reads the measured cabinet sectors of the pinned MSI,
+checks the cabinet hash and extracts only KiroCliExe. Re-measure the sector
+layout and both hashes before changing that MSI. Neither route runs an installer.
+The worker checks the launcher hash and publishes the tree in a single rename.
+A matching internal marker can recover a missing outer receipt. An unknown,
+modified or incomplete tree is preserved for manual inspection. The launch
+environment appends the private bin only after validating the receipt and files.
+
 ## RPC and UI
 
 `subagents.install` accepts only a canonical preset. It does not accept commands,
@@ -162,8 +178,7 @@ inconclusive and a vendor-documented unsupported platform.
 
 The reviewed [Qoder requirements](https://docs.qoder.com/cli/installation) exclude
 Windows ARM64. [Grok requirements](https://docs.grok.com/build/overview) exclude musl.
-Those vendor exclusions differ from missing Raven routes. Hermes supports additional
-platforms upstream even though this recipe currently has only its ARM64 macOS bundle.
+The Hermes desktop archive routes cover macOS ARM64, Linux glibc x64/ARM64 and Windows x64.
 
 Raven's frozen host dependency [lancedb 0.34.0](https://pypi.org/pypi/lancedb/0.34.0/json)
 has no native Intel macOS, Windows ARM64 or musl wheel/source distribution. That is a

@@ -939,6 +939,8 @@ def test_hermes_payload_contract_includes_its_interpreter_and_acp_extra(tmp_path
         data,
         entry="bin/hermes",
         preset="hermes",
+        system="darwin",
+        arch="arm64",
         strip_prefix=prefix,
         links=True,
         required=["manifest.json", "hermes-agent/pyproject.toml", "hermes-agent/acp_adapter/entry.py"],
@@ -977,9 +979,13 @@ def test_native_candidates_are_pinned_and_never_resolve_latest_during_installati
     assert native_asset("antigravity", "win32", "x64", "").version == "1.6.1"
     assert native_asset("antigravity", "linux", "x64", "glibc", (2, 39)).version == "1.5.32"
     with pytest.raises(ValueError, match="unreviewed"):
-        native_asset("hermes", "linux", "x64", "glibc", (2, 39))
+        native_asset("hermes", "linux", "x64", "musl", (1, 2))
     with pytest.raises(ValueError, match="unverified"):
-        native_asset("kiro", "win32", "x64", "")
+        native_asset("kiro", "win32", "arm64", "")
+    assert native_asset("kiro", "win32", "x64", "").format == "msi"
+    assert native_asset("hermes", "win32", "x64", "").format == "msix"
+    for arch in ("arm64", "x64"):
+        assert native_asset("hermes", "linux", arch, "glibc", (2, 39)).format == "appimage"
 
 
 @posix_publication
@@ -1019,3 +1025,137 @@ def test_redirected_generation_storage_is_preserved_before_network_access(tmp_pa
     with pytest.raises(ValueError, match="generation storage is redirected"):
         native.install(asset(data), root, alias, opener=lambda _: pytest.fail("no download"))
     assert not list(user.iterdir())
+
+
+@pytest.mark.parametrize(
+    "name", ["%2E%2E/bin", "a%2Fb", "a%5Cb", "C%3Afile", "CON", "nul.txt", "dir./bin", "bin/a%00b"]
+)
+def test_msix_names_cannot_introduce_windows_aliases(name):
+    with pytest.raises(ValueError, match="unsafe_archive"):
+        native._msix_name(name)
+
+
+def test_windows_payload_publication_preserves_launcher_relative_python(tmp_path, monkeypatch):
+    from raven.agent.subagent.backends import env
+
+    prefix = "app/resources/agent-payload/"
+    manifest = {
+        "target": "win32-x64",
+        "runtime": {
+            "commands": {"hermes": "bin/hermes.exe"},
+            "storePython": "tools/python+build/python.exe",
+            "sitePackages": "venv/Lib/site-packages",
+        },
+    }
+    entries = [
+        ("bin/hermes.exe", b"inert launcher", 0o100644),
+        ("tools/python%2Bbuild/python.exe", b"inert interpreter", 0o100644),
+        ("venv/Lib/site-packages/acp/__init__.py", b"inert", 0o100644),
+        ("manifest.json", json.dumps(manifest).encode(), 0o100644),
+    ]
+    data = archive(
+        "zip",
+        [(prefix + name, body, mode) for name, body, mode in entries] + [("app/desktop.exe", b"skipped", 0o100644)],
+    )
+    pin = asset(data, "msix", "bin/hermes.exe", system="win32", preset="hermes", strip_prefix=prefix)
+    root = tmp_path / "tools/native/hermes"
+    alias = root / "current/bin/hermes.exe"
+    calls = []
+
+    def fetch(url):
+        calls.append(url)
+        return Response(data, url)
+
+    with pytest.raises(ValueError, match="checksum_mismatch"):
+        native._install_package(pin, root, alias, fetch)
+    assert not alias.exists()
+    monkeypatch.setitem(
+        native._WINDOWS_PACKAGES, "hermes", ("msix", "bin/hermes.exe", hashlib.sha256(b"inert launcher").hexdigest())
+    )
+    native._install_package(pin, root, alias, fetch)
+    assert native.ready(root, pin, alias)
+    assert (root / "current/tools/python+build/python.exe").is_file()
+    assert not (root / "current/app/desktop.exe").exists()
+    assert not native.entry_changed(root, pin)
+    monkeypatch.setattr(env, "_on_windows", lambda: True)
+    monkeypatch.setattr(env, "managed_agent_prefix", lambda: tmp_path / "tools/npm")
+    monkeypatch.setattr(env, "managed_native_bin", lambda: tmp_path / "tools/native/bin")
+    assert not list(env._installed_bins())
+    from raven.agent.subagent import native_assets
+
+    monkeypatch.setattr(native_assets, "native_asset", lambda *_: native_assets.NativeAsset(**pin))
+    assert list(env._installed_bins()) == [alias.parent]
+    (root / "install.json").unlink()
+    assert native.recoverable(root, pin, alias)
+    native._install_package(pin, root, alias, fetch)
+    assert native.ready(root, pin, alias) and len(calls) == 2
+    (root / "install.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="version_conflict"):
+        native._install_package(pin, root, alias, fetch)
+    alias.write_bytes(b"another owner")
+    assert native.entry_changed(root, pin)
+    assert not native.recoverable(root, pin, alias)
+    with pytest.raises(ValueError, match="version_conflict"):
+        native._install_package(pin, root, alias, fetch)
+    assert alias.read_bytes() == b"another owner"
+    with pytest.raises(ValueError, match="unreviewed"):
+        native._install_package(pin, root, root / "bin/hermes.exe", fetch)
+
+
+def test_kiro_cabinet_refuses_an_incomplete_stream(tmp_path):
+    source = tmp_path / "fixture.msi"
+    source.write_bytes(b"x" * (32 * 4096))
+    with pytest.raises(ValueError, match="truncated"):
+        native._kiro_cabinet(source, tmp_path / "bad.cab")
+
+
+def test_kiro_extracts_only_the_measured_member_and_never_executes_setup(tmp_path, monkeypatch):
+    from pathlib import Path
+    from unittest.mock import Mock
+
+    def expand(argv, **kwargs):
+        assert Path(argv[0]) == tmp_path / "System32/expand.exe"
+        assert argv[2] == "-F:KiroCliExe"
+        with (Path(argv[3]) / "KiroCliExe").open("wb") as stream:
+            stream.write(b"fixture")
+
+    monkeypatch.setenv("SystemRoot", str(tmp_path))
+    monkeypatch.setattr(native, "_KIRO_ENTRY_BYTES", 7)
+    monkeypatch.setattr(native, "_kiro_cabinet", Mock())
+    monkeypatch.setattr(native.subprocess, "run", expand)
+    output = tmp_path / "dest"
+    native.extract(asset(b"x", "msi", "bin/kiro-cli.exe"), tmp_path / "fixture.msi", output)
+    assert (output / "bin/kiro-cli.exe").read_bytes() == b"fixture"
+
+
+@posix_publication
+@pytest.mark.parametrize("case", ["ok", "missing", "oversize", "special", "escape"])
+def test_appimage_reads_only_the_payload_and_checks_links(tmp_path, monkeypatch, case):
+    from pathlib import Path
+
+    pin = asset(b"x", "appimage", "bin/hermes", preset="hermes", max_expanded=16)
+
+    def read(argv, **kwargs):
+        assert argv[0] == "/fixture/unsquashfs" and argv[-1] == "resources/agent-payload"
+        if "-lln" in argv:
+            kwargs["stdout"].write(
+                {"oversize": b"-rw-r--r-- 0/0 17 date time file\n", "special": b"crw-r--r-- 0/0 1 date time dev\n"}.get(
+                    case, b"-rwxr-xr-x 0/0 1 date time file\n"
+                )
+            )
+            return
+        payload = Path(argv[argv.index("-dest") + 1]) / argv[-1]
+        payload.mkdir(parents=True)
+        (payload / "tool").write_bytes(b"x")
+        (payload / "alias").symlink_to("/" if case == "escape" else "tool")
+
+    monkeypatch.setattr(native.shutil, "which", lambda _: None if case == "missing" else "/fixture/unsquashfs")
+    monkeypatch.setattr(native.subprocess, "run", read)
+    dest = tmp_path / "out"
+    if case == "ok":
+        native.extract(pin, tmp_path / "app", dest)
+        assert (dest / "alias").read_bytes() == b"x"
+    else:
+        with pytest.raises(ValueError, match="dependency_missing|unsafe_archive"):
+            native.extract(pin, tmp_path / "app", dest)
+        assert not dest.exists()

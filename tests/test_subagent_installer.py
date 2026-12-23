@@ -308,20 +308,25 @@ def test_matrix_summary_refuses_missing_stale_blocked_or_prompt_evidence(tmp_pat
                     "targets_unchanged": True,
                     "configuration_after_initialize": data["configuration_before"],
                 }
-            if runner == "windows-2025" and preset == "antigravity":
+            if runner == "windows-2025" and preset in ("antigravity", "hermes", "kiro"):
                 from dataclasses import asdict
 
                 from raven.agent.subagent.native_assets import native_asset
 
                 pin = json.loads(json.dumps(asdict(native_asset(preset, "win32", "x64", ""))))
+                from raven.utils.native_install import _WINDOWS_PACKAGES
+
+                path = "C:/private/" + pin["entry"].split("/")[-1]
                 data["targets"][0]["native"] = pin
                 data["native_launch"] = {
                     "passed": True,
                     "sent_methods": ["initialize"],
                     "initialize": {"protocolVersion": 1, "agentInfo": {"version": pin["version"]}},
-                    "images": [{"pid": 123, "path": "C:/private/agy.exe"}],
-                    "native_image": "C:/private/agy.exe",
-                    "native_image_digest": pin["digest"],
+                    "images": [{"pid": 123, "path": path}],
+                    "native_image": path,
+                    "native_image_digest": _WINDOWS_PACKAGES[preset][2]
+                    if preset in _WINDOWS_PACKAGES
+                    else pin["digest"],
                     "targets_unchanged": True,
                     "configuration_after_initialize": data["configuration_before"],
                 }
@@ -2400,3 +2405,66 @@ async def test_runtime_file_replacement_is_detected_even_with_preserved_size_and
     before = len(env.queries)
     assert env.service.status("claude_code")["prepared"] is None
     assert len(env.queries) == before
+
+
+@pytest.mark.parametrize("preset", ["kiro", "hermes"])
+async def test_windows_package_uses_private_bin_without_creating_unowned_tree(tmp_path, monkeypatch, preset):
+    from unittest.mock import AsyncMock
+
+    from raven.agent.subagent import installer
+    from raven.agent.subagent.native_assets import native_asset
+
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    monkeypatch.setattr(
+        installer,
+        "os",
+        SimpleNamespace(name="nt", W_OK=os.W_OK, X_OK=os.X_OK, path=os.path, access=os.access, pathsep=";"),
+    )
+    pin = native_asset(preset, "win32", "x64", "")
+    monkeypatch.setattr(installer, "_native_candidate", lambda _: pin)
+    monkeypatch.setattr(installer, "login_shell_env", lambda: {"PATH": str(tmp_path / "external")})
+    service = installer.InstallationService()
+    execute = AsyncMock(side_effect=ValueError("worker reached"))
+    monkeypatch.setattr(service, "_execute", execute)
+    with pytest.raises(ValueError, match="worker reached"):
+        await service._install_native(INSTALL_RECIPES[preset], installer._Attempt({}), [])
+    _, _, env, target, resource, _ = execute.await_args.args
+    root = tmp_path / "tools/native" / preset
+    assert resource == root / ".installation.lock"
+    assert target["executable"] == str(root / "current" / pin.entry)
+    assert env["PATH"].endswith(str(root / "current/bin"))
+    assert not (root / "current").exists()
+
+
+@pytest.mark.parametrize("case", ["no_close", "wrong_base", "outside", "changed", "response"])
+def test_windows_grok_comparison_requires_closed_client_and_same_native_bytes(tmp_path, monkeypatch, case):
+    import hashlib
+    import subprocess
+
+    from tests.integration import test_agent_install_real_candidates as acceptance
+
+    home = tmp_path / "profile/.grok"
+    (home / "bin").mkdir(parents=True)
+    (home / "bin/grok.exe").write_bytes(b"candidate")
+    env = {"USERPROFILE": str(tmp_path / ("other" if case == "outside" else "profile"))}
+    sha = "a" * 40
+    proof = {
+        "client_closed": case != "no_close",
+        "bootstrap_home": str(home),
+        "native_sha256": hashlib.sha256(b"other" if case == "changed" else b"candidate").hexdigest(),
+    }
+    calls = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(argv)
+        if argv[0] == "git":
+            return SimpleNamespace(stdout="b" * 40 if case == "wrong_base" else sha)
+        assert argv[1:3] == ["-I", "-c"] and kwargs["env"] == env
+        assert kwargs["stdin"] == subprocess.DEVNULL
+        compile(argv[3], "<comparison>", "exec")
+        return SimpleNamespace(stdout='{"outcome":"responded","protocol":1}')
+
+    monkeypatch.setattr(acceptance.subprocess, "run", fake_run)
+    result = acceptance._grok_base_control(tmp_path, sha, env, tmp_path, proof)
+    assert result["outcome"] == ("responded" if case == "response" else "not_run")
+    assert (len(calls) == 2) == (case == "response")

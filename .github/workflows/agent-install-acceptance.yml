@@ -68,9 +68,26 @@ jobs:
         run: >-
           uv run --frozen --no-sync python -c
           "import lancedb, pyarrow, onnxruntime, portalocker; from raven.agent.subagent.installer import INSTALL_RECIPES; assert len(INSTALL_RECIPES) == 16"
+      - name: Provide the Linux Hermes archive reader
+        if: runner.os == 'Linux' && matrix.preset == 'hermes'
+        run: |
+          if ! command -v unsquashfs; then
+            cd "$RUNNER_TEMP"
+            apt-get download squashfs-tools
+            dpkg-deb -x squashfs-tools_*.deb squashfs
+            echo "$RUNNER_TEMP/squashfs/usr/bin" >> "$GITHUB_PATH"
+          fi
+      - name: Check out the PR base for the Grok comparison
+        if: env.RAVEN_ACCEPT_DIAGNOSTIC == '1'
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: .grok-base
+          persist-credentials: false
       - name: Exercise one actual candidate in a fresh private home
         env:
           RAVEN_REAL_CANDIDATE_ACCEPTANCE: '1'
+          RAVEN_ACCEPT_BASE_DIR: ${{ github.workspace }}/.grok-base
           RAVEN_INSTALL_ROOT: ${{ runner.temp }}/agent-installs
           RAVEN_INSTALL_EVIDENCE_DIR: ${{ runner.temp }}/agent-evidence/${{ matrix.os }}/${{ matrix.preset }}
         run: >-
@@ -117,6 +134,7 @@ jobs:
       RAVEN_ACCEPT_PRESET: ${{ matrix.preset }}
       RAVEN_ACCEPT_RUNNER: ${{ matrix.os }}
       RAVEN_ACCEPT_DIAGNOSTIC: '1'
+      RAVEN_ACCEPT_BASE_SHA: ${{ github.event.pull_request.base.sha }}
     steps: *candidate_steps
 
   summary:

@@ -18,7 +18,7 @@ class NativeAsset:
     url: str
     algorithm: Literal["sha256", "sha512"]
     digest: str
-    format: Literal["tar.gz", "zip", "raw"]
+    format: Literal["tar.gz", "zip", "raw", "appimage", "msix", "msi"]
     entry: str
     size: int | None
     max_download: int
@@ -29,6 +29,75 @@ class NativeAsset:
 
 
 NATIVE_ASSETS = (
+    NativeAsset(
+        preset="hermes",
+        version="1.0.8",
+        system="linux",
+        arch="x64",
+        libc="glibc",
+        url="https://hermes-assets.nousresearch.com/releases/tag/rc.1-v1.0.8/HermesBundled-1.0.8-linux-x86_64.AppImage",
+        algorithm="sha512",
+        digest="0f6f8b2299a1310df5f6eecbc5e2c0ed72a6895bd8aed535233bb9b92b209443c07396f0f2148685872ad56297fbf92e704fc66c07ac2d68fa5fe6da73949c54",
+        format="appimage",
+        entry="bin/hermes",
+        size=1015016675,
+        max_download=1015016675,
+        max_expanded=2754792444,
+        strip_prefix="resources/agent-payload/",
+        links=True,
+        required=("manifest.json", "hermes-agent/pyproject.toml", "hermes-agent/acp_adapter/entry.py"),
+    ),
+    NativeAsset(
+        preset="hermes",
+        version="1.0.8",
+        system="linux",
+        arch="arm64",
+        libc="glibc",
+        url="https://hermes-assets.nousresearch.com/releases/tag/rc.1-v1.0.8/HermesBundled-1.0.8-linux-arm64.AppImage",
+        algorithm="sha512",
+        digest="54a8a0f8e1cad7480970115e059056ddd1fa68d99bd3a07e92aaaa981e09cefd29f2bb7ca917cc8bdfb0943b2830e9cb9f0d774621d8b94bb0345e35ae3dd09e",
+        format="appimage",
+        entry="bin/hermes",
+        size=943587290,
+        max_download=943587290,
+        max_expanded=2385893549,
+        strip_prefix="resources/agent-payload/",
+        links=True,
+        required=("manifest.json", "hermes-agent/pyproject.toml", "hermes-agent/acp_adapter/entry.py"),
+    ),
+    NativeAsset(
+        preset="hermes",
+        version="1.0.8",
+        system="win32",
+        arch="x64",
+        libc="",
+        url="https://hermes-assets.nousresearch.com/releases/tag/rc.1-v1.0.8/HermesBundled-1.0.8-win-x64.msix",
+        algorithm="sha256",
+        digest="579b5eb36f17863a7403b6337a058b3563efb3438bcd74e9f9e21c8a1e398f07",
+        format="msix",
+        entry="bin/hermes.exe",
+        size=1761361591,
+        max_download=1761361591,
+        max_expanded=4071035711,
+        strip_prefix="app/resources/agent-payload/",
+        links=False,
+        required=("manifest.json", "hermes-agent/pyproject.toml", "hermes-agent/acp_adapter/entry.py"),
+    ),
+    NativeAsset(
+        preset="kiro",
+        version="3.11.1",
+        system="win32",
+        arch="x64",
+        libc="",
+        url="https://prod.download.cli.kiro.dev/stable/3.11.1/kiro-cli-x86_64-pc-windows-msvc.msi",
+        algorithm="sha256",
+        digest="3a81b85d42756e24c17e6781bdf5639f3ca6fbd55d740e0c215c032d12cffed7",
+        format="msi",
+        entry="bin/kiro-cli.exe",
+        size=395546624,
+        max_download=395546624,
+        max_expanded=518536376,
+    ),
     NativeAsset(
         preset="antigravity",
         version="1.6.1",
@@ -280,9 +349,9 @@ NATIVE_ASSETS = (
 
 def native_asset(preset: str, system: str, arch: str, libc: str, libc_version: tuple[int, ...] = ()) -> NativeAsset:
     """Select reviewed layouts, explicitly blocking unsupported or unproven routes."""
-    if system == "win32" and (preset, arch) != ("antigravity", "x64"):
+    if system == "win32" and arch != "x64":
         raise ValueError("platform_unverified: native Windows activation is not accepted")
-    if preset == "hermes" and (system, arch) != ("darwin", "arm64"):
+    if preset == "hermes" and system == "darwin" and arch != "arm64":
         raise ValueError("native_asset_unreviewed: Hermes needs a reviewed relocatable CLI payload on this target")
     if preset == "kiro" and system == "linux" and libc == "glibc":
         minimum = (2, 39) if arch == "arm64" else (2, 34)

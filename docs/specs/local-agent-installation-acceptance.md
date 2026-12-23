@@ -24,7 +24,11 @@ applied. A diagnostic result never enables a production target or replaces a
 failed historical cohort.
 
 Only that explicit diagnostic mode may follow a failed original Grok launch with
-one warm direct-native control. First confirm the original client closed and
+a warm comparison using the PR base and a direct-native control. The comparison
+checks the base SHA, imports its ACP client in a fresh interpreter and repeats
+the original command in the same workspace with the same private environment.
+It records the response or exception separately. It cannot prove cold-start
+equivalence. First confirm the original client closed and
 the canonical private EXE still hashes to the prepared candidate; preserve all
 canonical arguments and the vendor bootstrap's npm-management environment flag.
 The control sends only initialize with the same 30-second budget and records its
@@ -41,6 +45,8 @@ cache and payload storage, avoiding sixteen retained trees on one 14 GB runner.
 The frozen default dev group and dev extra use Python 3.12.13, with an actual
 native-import smoke check; Node is pinned to 26.13.1. No all-extras environment,
 larger/paid runner, system-dependency installer or shared workstation is used.
+The Linux Hermes job extracts squashfs-tools into runner-local storage if missing.
+Windows Hermes and Kiro include their future private bin in the configured PATH.
 
 Each case preconfigures a disabled canonical row with an explicit private PATH
 before recording the configuration baseline. The PATH includes the selected
@@ -56,7 +62,7 @@ Preparation records and the two SDK initialize records use separate paths.
 Only bounded JSON/hash/diagnostic evidence is retained, for seven days; downloaded
 payloads stay in ephemeral runners and are not uploaded. The strict aggregate
 requires all 64 actual preparation cells and eight SDK initialize records at the
-same source head. Windows Grok and raw Antigravity additionally require original-launch initialization
+same source head. Windows Grok, Antigravity, Hermes and Kiro additionally require original-launch initialization
 with its actual native job image, reported version and payload hash recorded. Its
 installation and this launch verdict stay separate: missing authentication cannot
 turn successful package preparation into an installation failure. Missing, stale,

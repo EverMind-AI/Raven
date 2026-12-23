@@ -228,6 +228,17 @@ def _installed_bins():
             if not isinstance(relative, str):
                 continue
             entry = receipt.parent / "current" / relative
+            if _on_windows() and receipt.parent.name in ("kiro", "hermes"):
+                from dataclasses import asdict
+
+                from raven.agent.subagent.native_assets import native_asset
+                from raven.utils.native_install import ready
+
+                expected = asdict(native_asset(receipt.parent.name, "win32", "x64", ""))
+                expected["required"] = list(expected["required"])
+                if asset == expected and ready(receipt.parent, asset, entry):
+                    yield entry.parent
+                continue
             if (
                 entry.is_file()
                 and entry.resolve().is_relative_to(receipt.parent.resolve())
