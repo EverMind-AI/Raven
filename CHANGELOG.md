@@ -543,6 +543,11 @@ All notable changes to Raven are documented here.
 
 ### Fixed
 
+- Weixin channel POST requests and CDN media download/upload fallback URLs now
+  strip trailing slashes from `base_url` and `cdn_base_url`, matching `_get`
+  and avoiding double-slash paths (`//ilink/bot/...`, `//download`, `//upload`)
+  when a configured base URL ends with `/`.
+
 - Proactive compaction no longer replaces parallel `read_file` images with
   placeholders before the model has seen them. The proactive prune keeps the
   newest configured tool exchanges whole

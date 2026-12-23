@@ -1186,3 +1186,87 @@ def test_a_turn_that_ended_without_a_reply_stops_typing_the_way_send_does():
     asyncio.run(ch.end_turn("u1"))
 
     ch._stop_typing.assert_awaited_once_with("u1", clear_remote=True)
+
+
+async def test_post_strips_trailing_slash_from_base_url():
+    ch = _channel()
+    ch._base_url = "https://ilinkai.weixin.qq.com/"
+    seen_urls: list[str] = []
+
+    class _FakeResp:
+        def raise_for_status(self) -> None:
+            pass
+
+        def json(self) -> dict:
+            return {"ret": 0}
+
+    class _FakeClient:
+        async def post(self, url: str, **kwargs):
+            seen_urls.append(url)
+            return _FakeResp()
+
+    ch._client = _FakeClient()
+    await ch._post("ilink/bot/getupdates", {"get_updates_buf": ""})
+    assert seen_urls == ["https://ilinkai.weixin.qq.com/ilink/bot/getupdates"]
+
+
+async def test_download_media_strips_trailing_slash_from_cdn_base_url(tmp_path, monkeypatch):
+    ch = _channel()
+    ch.config = with_channel_fields(ch.config, cdn_base_url="https://novac2c.cdn.weixin.qq.com/c2c/")
+    seen_urls: list[str] = []
+
+    class _FakeResp:
+        content = b"raw-image-bytes"
+
+        def raise_for_status(self) -> None:
+            pass
+
+    class _FakeClient:
+        async def get(self, url: str, **kwargs):
+            seen_urls.append(url)
+            return _FakeResp()
+
+    ch._client = _FakeClient()
+    monkeypatch.setattr(
+        "raven.channels.adapters.weixin.channel.save_media_bytes", lambda ch_name, data, name: tmp_path / name
+    )
+    saved = await ch._download_media({"media": {"encrypt_query_param": "abc"}}, "image")
+    assert saved is not None
+    assert seen_urls == ["https://novac2c.cdn.weixin.qq.com/c2c/download?encrypted_query_param=abc"]
+
+
+async def test_upload_media_strips_trailing_slash_from_base_and_cdn_urls(tmp_path):
+    ch = _channel()
+    ch._base_url = "https://ilinkai.weixin.qq.com/"
+    ch.config = with_channel_fields(ch.config, cdn_base_url="https://novac2c.cdn.weixin.qq.com/c2c/")
+    media_file = tmp_path / "photo.jpg"
+    media_file.write_bytes(b"fake-jpeg-data")
+    seen_urls: list[str] = []
+
+    class _FakeResp:
+        status_code = 200
+
+        def __init__(self, body: dict | None = None, headers: dict | None = None):
+            self._body = body or {}
+            self.headers = headers or {}
+
+        def raise_for_status(self) -> None:
+            pass
+
+        def json(self) -> dict:
+            return self._body
+
+    class _FakeClient:
+        async def post(self, url: str, **kwargs):
+            seen_urls.append(url)
+            if url.endswith("/getuploadurl"):
+                return _FakeResp(body={"upload_param": "up123"})
+            if "/upload?" in url:
+                return _FakeResp(headers={"x-encrypted-param": "dl456"})
+            return _FakeResp(body={"ret": 0})
+
+    ch._client = _FakeClient()
+    await ch._send_media_file("u1", str(media_file), "ctx1")
+    assert seen_urls[0] == "https://ilinkai.weixin.qq.com/ilink/bot/getuploadurl"
+    assert seen_urls[1].startswith("https://novac2c.cdn.weixin.qq.com/c2c/upload?encrypted_query_param=up123&filekey=")
+    assert seen_urls[2] == "https://ilinkai.weixin.qq.com/ilink/bot/sendmessage"
