@@ -19810,6 +19810,13 @@ fn knowledge_chunks_panel(state: &State) -> Option<El> {
                 .truncate(),
             )
             .child(button(
+                "knowledge-chunk-write",
+                "Write a piece",
+                false,
+                !state.knowledge_chunks_busy,
+                State::draft_knowledge_chunk,
+            ))
+            .child(button(
                 "knowledge-chunks-close",
                 "Close",
                 false,
@@ -19817,6 +19824,13 @@ fn knowledge_chunks_panel(state: &State) -> Option<El> {
                 State::close_knowledge_chunks,
             )),
     );
+    if state.knowledge_chunk_drafting {
+        panel = panel.child(knowledge_chunk_editor(
+            state,
+            "knowledge-chunk-draft",
+            false,
+        ));
+    }
     if state.knowledge_chunks_busy {
         return Some(panel.child(label("Loading chunks...", 12.0, 500.0, MUTED)));
     }
@@ -19841,6 +19855,56 @@ fn knowledge_chunks_panel(state: &State) -> Option<El> {
         panel = panel.child(knowledge_chunk_row(state, &document_id, chunk));
     }
     Some(panel)
+}
+
+/// The box a reader writes a piece into. The draft at the top of the list
+/// and the correction under a piece are the same box: one piece of text,
+/// kept until it is saved or dropped.
+fn knowledge_chunk_editor(state: &State, key: &str, editing: bool) -> El {
+    let ready = !state.knowledge_chunk_input.text.trim().is_empty();
+    let save: fn(&mut State) = if editing {
+        State::save_knowledge_chunk_edit
+    } else {
+        State::save_knowledge_chunk_draft
+    };
+    let cancel: fn(&mut State) = if editing {
+        State::cancel_knowledge_chunk_edit
+    } else {
+        State::cancel_knowledge_chunk_draft
+    };
+    let editor = text_input(
+        &state.knowledge_chunk_input,
+        TextStyle::new(12.0, 450.0).lh(17.0),
+    )
+    .key(format!("{key}-input"))
+    .label(crate::i18n::tr("The text of this piece."))
+    .w_full()
+    .min_h(76.0)
+    .px(8.0)
+    .py(6.0)
+    .color(color(TEXT))
+    .placeholder(crate::i18n::tr("Write the piece here."), color(MUTED))
+    .reveal_caret_on_focus(true)
+    .on_edit(|s: &mut State| &mut s.knowledge_chunk_input);
+    col()
+        .key(format!("{key}-row"))
+        .w_full()
+        .gap(6.0)
+        .child(editor)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(button(&format!("{key}-save"), "Save", true, ready, save))
+                .child(button(
+                    &format!("{key}-cancel"),
+                    "Cancel",
+                    false,
+                    true,
+                    cancel,
+                )),
+        )
 }
 
 /// One indexed piece: where it sits, what it came from, what it says,
@@ -19881,6 +19945,7 @@ fn knowledge_chunk_row(state: &State, document_id: &str, chunk: &KnowledgeChunk)
     if chunk.manual {
         head = head.child(label("written by hand", 10.5, 500.0, GOLD));
     }
+    let editing = state.knowledge_chunk_editing.as_deref() == Some(chunk_id.as_str());
     let mut panel = col()
         .key(format!("knowledge-chunk-{}", chunk.chunk_index))
         .w_full()
@@ -19888,8 +19953,12 @@ fn knowledge_chunk_row(state: &State, document_id: &str, chunk: &KnowledgeChunk)
         .padding(8.0)
         .radius(6.0)
         .fill(color(BASE))
-        .child(head)
-        .child(label(chunk.text.as_str(), 11.5, 450.0, TEXT).wrap_anywhere());
+        .child(head);
+    // While the piece is being corrected, the box holds its text: showing
+    // the old wording beside it says two things about one piece.
+    if !editing {
+        panel = panel.child(label(chunk.text.as_str(), 11.5, 450.0, TEXT).wrap_anywhere());
+    }
     let mut actions = row().w_full().gap(8.0).center_y();
     if chunk.enabled {
         actions = actions.child(caption_button(&toggle_key, "Disable", !busy, move |s| {
@@ -19903,7 +19972,16 @@ fn knowledge_chunk_row(state: &State, document_id: &str, chunk: &KnowledgeChunk)
     actions = actions.child(caption_button(&delete_key, "Delete", !busy, move |s| {
         s.ask_delete_knowledge_chunk(&delete_id);
     }));
+    let edit_key = format!("knowledge-chunk-edit-{}", chunk.chunk_index);
+    let edit_id = chunk_id.clone();
+    let edit_text = chunk.text.clone();
+    actions = actions.child(caption_button(&edit_key, "Edit", !busy, move |s| {
+        s.edit_knowledge_chunk(&edit_id, &edit_text);
+    }));
     panel = panel.child(actions);
+    if editing {
+        panel = panel.child(knowledge_chunk_editor(state, &edit_key, true));
+    }
     if state.knowledge_chunk_delete.as_deref() == Some(chunk_id.as_str()) {
         let cancel_key = format!("knowledge-chunk-delete-cancel-{}", chunk.chunk_index);
         let confirm_key = format!("knowledge-chunk-delete-sure-{}", chunk.chunk_index);

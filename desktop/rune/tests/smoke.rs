@@ -1395,6 +1395,64 @@ fn the_knowledge_page_shows_the_pieces_of_a_document() {
 }
 
 #[test]
+fn a_piece_can_be_written_by_hand_and_corrected() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-chunk-write-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the chunk write directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("chunk-write.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "knowledge"}, {"t": 0.70, "type": "tap", "key": "knowledge-doc-chunks-doc-1"}, {"t": 1.30, "type": "tap", "key": "knowledge-chunk-write"}, {"t": 1.95, "type": "tap", "key": "knowledge-chunk-edit-0"}]}"#,
+    )
+    .expect("write the chunk write script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "1.70,2.40".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted chunk write run must finish");
+    let draft_raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the draft tree");
+    let draft_tree: serde_json::Value =
+        serde_json::from_str(&draft_raw).expect("the draft tree is valid JSON");
+    let draft_keys = tree_keys(&draft_tree);
+    for key in [
+        "knowledge-chunk-write",
+        "knowledge-chunk-draft-row",
+        "knowledge-chunk-draft-input",
+        "knowledge-chunk-draft-save",
+        "knowledge-chunk-draft-cancel",
+    ] {
+        assert!(
+            draft_keys.iter().any(|found| found == key),
+            "the draft tree has no {key}: {draft_keys:?}"
+        );
+    }
+    let edit_raw = std::fs::read_to_string(dir.join("tree.1.json")).expect("read the edit tree");
+    let edit_tree: serde_json::Value =
+        serde_json::from_str(&edit_raw).expect("the edit tree is valid JSON");
+    let edit_keys = tree_keys(&edit_tree);
+    for key in [
+        "knowledge-chunk-edit-0-row",
+        "knowledge-chunk-edit-0-input",
+        "knowledge-chunk-edit-0-save",
+        "knowledge-chunk-edit-0-cancel",
+    ] {
+        assert!(
+            edit_keys.iter().any(|found| found == key),
+            "the edit tree has no {key}: {edit_keys:?}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn removing_a_piece_of_a_document_asks_first() {
     let dir = std::env::temp_dir().join(format!("raven-rune-chunk-del-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the chunk directory");
