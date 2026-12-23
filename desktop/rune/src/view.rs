@@ -16688,6 +16688,13 @@ fn knowledge_page(state: &State) -> El {
                 row()
                     .gap(8.0)
                     .child(button(
+                        "knowledge-add-file",
+                        "Add file",
+                        false,
+                        !state.knowledge_busy && !state.knowledge_add_file_busy,
+                        State::pick_knowledge_document,
+                    ))
+                    .child(button(
                         "knowledge-add-note",
                         "Add note",
                         false,
@@ -16721,6 +16728,9 @@ fn knowledge_page(state: &State) -> El {
                     detail = detail.child(knowledge_add_url_form(state));
                 }
                 None => {}
+            }
+            if let Some(status) = &state.knowledge_add_file_status {
+                detail = detail.child(label(status.as_str(), 11.5, 500.0, MUTED).wrap_anywhere());
             }
             if let Some(sheet) = knowledge_move_sheet(state) {
                 detail = detail.child(sheet);

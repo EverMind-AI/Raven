@@ -7,8 +7,18 @@ use crate::app::Action;
 
 const MAX_UPLOAD_BYTES: usize = 100 * 1024 * 1024;
 
-pub fn pick(sender: UnboundedSender<Action>) {
-    host::pick(sender);
+/// What a picked file is for. The bytes are the same either way; what they
+/// are put to is not.
+#[derive(Clone)]
+pub enum PickPurpose {
+    /// An attachment on the message being written.
+    Attachment,
+    /// A document to add to a knowledge base.
+    Knowledge { base_id: String },
+}
+
+pub fn pick(purpose: PickPurpose, sender: UnboundedSender<Action>) {
+    host::pick(purpose, sender);
 }
 
 pub fn upload_handles(sender: UnboundedSender<Action>, handles: &[rune::FileHandle]) {
@@ -29,6 +39,7 @@ pub fn upload_image(sender: UnboundedSender<Action>, name: &str, png: Vec<u8>) {
 
 fn upload_bytes(
     sender: &UnboundedSender<Action>,
+    purpose: &PickPurpose,
     name: String,
     bytes: Vec<u8>,
     reported: Option<u64>,
@@ -52,11 +63,19 @@ fn upload_bytes(
         return;
     }
     let content_b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-    let _ = sender.send(Action::UploadAttachment {
-        name,
-        content_b64,
-        size: Some(size),
-    });
+    let action = match purpose {
+        PickPurpose::Attachment => Action::UploadAttachment {
+            name,
+            content_b64,
+            size: Some(size),
+        },
+        PickPurpose::Knowledge { base_id } => Action::UploadKnowledgeDocument {
+            base_id: base_id.clone(),
+            name,
+            content_b64,
+        },
+    };
+    let _ = sender.send(action);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -64,11 +83,9 @@ mod host {
     use std::path::PathBuf;
     use std::process::Command;
 
-    use base64::Engine;
-
     use rune::FileHandle;
 
-    use super::{MAX_UPLOAD_BYTES, UnboundedSender, upload_bytes};
+    use super::{MAX_UPLOAD_BYTES, PickPurpose, UnboundedSender, upload_bytes};
     use crate::app::Action;
 
     fn spawn_uploader<F>(sender: UnboundedSender<Action>, label: &'static str, work: F)
@@ -106,7 +123,7 @@ mod host {
             return;
         }
         match handle.read_bytes() {
-            Ok(bytes) => upload_bytes(sender, name, bytes, handle.size()),
+            Ok(bytes) => upload_bytes(sender, &PickPurpose::Attachment, name, bytes, handle.size()),
             Err(error) => {
                 let _ = sender.send(Action::AttachmentRejected {
                     name,
@@ -135,11 +152,11 @@ mod host {
 
     pub fn upload_image(sender: UnboundedSender<Action>, name: String, png: Vec<u8>) {
         spawn_uploader(sender, "pasted image", move |sender| {
-            upload_bytes(&sender, name, png, None);
+            upload_bytes(&sender, &PickPurpose::Attachment, name, png, None);
         });
     }
 
-    pub fn pick(sender: UnboundedSender<Action>) {
+    pub fn pick(purpose: PickPurpose, sender: UnboundedSender<Action>) {
         let spare = sender.clone();
         let spawned = std::thread::Builder::new()
             .name("raven-picker".into())
@@ -182,13 +199,7 @@ mod host {
                     }
                     match std::fs::read(&path) {
                         Ok(bytes) if !bytes.is_empty() => {
-                            let content_b64 =
-                                base64::engine::general_purpose::STANDARD.encode(&bytes);
-                            let _ = sender.send(Action::UploadAttachment {
-                                name,
-                                content_b64,
-                                size: Some(size),
-                            });
+                            upload_bytes(&sender, &purpose, name, bytes, Some(size));
                         }
                         Ok(_) => {
                             let _ = sender.send(Action::AttachmentRejected {
@@ -323,13 +334,14 @@ mod host {
     use wasm_bindgen::closure::Closure;
     use web_sys::{Blob, FileReader, HtmlInputElement};
 
-    use super::{MAX_UPLOAD_BYTES, UnboundedSender, upload_bytes};
+    use super::{MAX_UPLOAD_BYTES, PickPurpose, UnboundedSender, upload_bytes};
     use crate::app::Action;
 
     thread_local! {
         static SENDER: RefCell<Option<UnboundedSender<Action>>> = const { RefCell::new(None) };
         static PICKER: RefCell<Option<HtmlInputElement>> = const { RefCell::new(None) };
         static CHANGE: RefCell<Option<Closure<dyn FnMut()>>> = const { RefCell::new(None) };
+        static PURPOSE: RefCell<Option<PickPurpose>> = const { RefCell::new(None) };
     }
 
     fn send(action: Action) {
@@ -338,6 +350,28 @@ mod host {
                 let _ = sender.send(action);
             }
         });
+    }
+
+    /// Send the bytes the reader picked as what they were picked for.
+    fn send_upload(
+        purpose: Option<&PickPurpose>,
+        name: String,
+        content_b64: String,
+        size: Option<u64>,
+    ) {
+        let action = match purpose {
+            Some(PickPurpose::Knowledge { base_id }) => Action::UploadKnowledgeDocument {
+                base_id: base_id.clone(),
+                name,
+                content_b64,
+            },
+            _ => Action::UploadAttachment {
+                name,
+                content_b64,
+                size,
+            },
+        };
+        send(action);
     }
 
     fn reject(sender: &UnboundedSender<Action>, name: String, message: &str) {
@@ -369,7 +403,13 @@ mod host {
                     return;
                 }
                 match handle.read().await {
-                    Ok(bytes) => upload_bytes(&sender, name, bytes, handle.size()),
+                    Ok(bytes) => upload_bytes(
+                        &sender,
+                        &PickPurpose::Attachment,
+                        name,
+                        bytes,
+                        handle.size(),
+                    ),
                     Err(error) => reject(&sender, name, &format!("cannot read the file: {error}")),
                 }
             });
@@ -395,7 +435,9 @@ mod host {
                     return;
                 }
                 match file.read(MAX_UPLOAD_BYTES).await {
-                    Some(bytes) => upload_bytes(&sender, name, bytes, Some(size)),
+                    Some(bytes) => {
+                        upload_bytes(&sender, &PickPurpose::Attachment, name, bytes, Some(size))
+                    }
                     None => reject(&sender, name, "The file is empty or could not be read."),
                 }
             });
@@ -404,12 +446,13 @@ mod host {
 
     pub fn upload_image(sender: UnboundedSender<Action>, name: String, png: Vec<u8>) {
         wasm_bindgen_futures::spawn_local(async move {
-            upload_bytes(&sender, name, png, None);
+            upload_bytes(&sender, &PickPurpose::Attachment, name, png, None);
         });
     }
 
-    pub fn pick(sender: UnboundedSender<Action>) {
+    pub fn pick(purpose: PickPurpose, sender: UnboundedSender<Action>) {
         SENDER.with(|cell| *cell.borrow_mut() = Some(sender));
+        PURPOSE.with(|cell| *cell.borrow_mut() = Some(purpose));
         let input = PICKER.with(|cell| {
             if let Some(input) = cell.borrow().as_ref() {
                 return Some(input.clone());
@@ -428,6 +471,7 @@ mod host {
                 let Some(files) = input.files() else {
                     return;
                 };
+                let purpose = PURPOSE.with(|cell| cell.borrow().clone());
                 for index in 0..files.length() {
                     let Some(file) = files.get(index) else {
                         continue;
@@ -449,6 +493,7 @@ mod host {
                     };
                     let reader_for_load = reader.clone();
                     let name_for_load = name.clone();
+                    let purpose_for_load = purpose.clone();
                     let on_load = Closure::<dyn FnMut()>::new(move || {
                         let Some(text) = reader_for_load
                             .result()
@@ -468,11 +513,12 @@ mod host {
                             });
                             return;
                         }
-                        send(Action::UploadAttachment {
-                            name: name_for_load.clone(),
+                        send_upload(
+                            purpose_for_load.as_ref(),
+                            name_for_load.clone(),
                             content_b64,
-                            size: Some(size),
-                        });
+                            Some(size),
+                        );
                     });
                     FileReader::set_onload(&reader, Some(on_load.as_ref().unchecked_ref()));
                     // The read resolves after this loop returns, so the callback
@@ -491,5 +537,76 @@ mod host {
         if let Some(input) = input {
             let _ = input.click();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_picked_for_the_message_is_an_attachment() {
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        upload_bytes(
+            &sender,
+            &PickPurpose::Attachment,
+            "notes.md".into(),
+            b"hello".to_vec(),
+            Some(5),
+        );
+        match actions.try_recv() {
+            Ok(Action::UploadAttachment {
+                name,
+                content_b64,
+                size,
+            }) => {
+                assert_eq!(name, "notes.md");
+                assert_eq!(size, Some(5));
+                assert!(!content_b64.is_empty());
+            }
+            _ => panic!("the file must be sent as an attachment"),
+        }
+    }
+
+    #[test]
+    fn a_file_picked_for_a_knowledge_base_names_the_base() {
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        upload_bytes(
+            &sender,
+            &PickPurpose::Knowledge {
+                base_id: "kb-1".into(),
+            },
+            "handbook.pdf".into(),
+            b"hello".to_vec(),
+            Some(5),
+        );
+        match actions.try_recv() {
+            Ok(Action::UploadKnowledgeDocument {
+                base_id,
+                name,
+                content_b64,
+            }) => {
+                assert_eq!(base_id, "kb-1");
+                assert_eq!(name, "handbook.pdf");
+                assert!(!content_b64.is_empty());
+            }
+            _ => panic!("the file must be sent for the base it was picked for"),
+        }
+    }
+
+    #[test]
+    fn an_empty_file_is_refused() {
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        upload_bytes(
+            &sender,
+            &PickPurpose::Attachment,
+            "empty.txt".into(),
+            Vec::new(),
+            None,
+        );
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::AttachmentRejected { .. })
+        ));
     }
 }

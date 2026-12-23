@@ -2357,6 +2357,42 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     .await?;
                 (self.notify)(Update::KnowledgeHits(reply.hits));
             }
+            Action::UploadKnowledgeDocument {
+                base_id,
+                name,
+                content_b64,
+            } => {
+                if base64_decoded_len(&content_b64) > UPLOAD_MAX_BYTES {
+                    (self.notify)(Update::KnowledgeDocumentFailed(
+                        "The file exceeds the 100 MB upload limit.".into(),
+                    ));
+                    return Ok(());
+                }
+                let session = self
+                    .current
+                    .as_ref()
+                    .map(|entry| entry.id.clone())
+                    .unwrap_or_else(|| "tui:".into());
+                let put: FsUpload = self
+                    .rpc
+                    .call(
+                        "fs.upload",
+                        json!({
+                            "name": name,
+                            "content_b64": content_b64,
+                            "session": session,
+                        }),
+                    )
+                    .await?;
+                let _: serde_json::Value = self
+                    .rpc
+                    .call(
+                        "knowledge.documents.add",
+                        json!({"base_id": base_id, "path": put.abs_path}),
+                    )
+                    .await?;
+                self.reload_knowledge(&base_id).await?;
+            }
             Action::AddKnowledgeNote {
                 base_id,
                 title,

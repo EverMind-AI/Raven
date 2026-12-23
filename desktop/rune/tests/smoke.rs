@@ -235,6 +235,7 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 43] = [
             "kb-demo",
             "knowledge-base-settings",
             "knowledge-base-delete",
+            "knowledge-add-file",
             "knowledge-add-note",
             "knowledge-add-url",
             "knowledge-folders-toggle",
