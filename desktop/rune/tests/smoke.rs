@@ -13,7 +13,7 @@ use raven_rune::App;
 /// The checkpoints the script is checked at, the keys each one must show,
 /// and the keys it must not show. The times are the same ones the script
 /// uses, so the trees line up with the taps that precede them.
-const CHECKPOINTS: [(&str, &[&str], &[&str]); 36] = [
+const CHECKPOINTS: [(&str, &[&str], &[&str]); 38] = [
     (
         "0.22",
         &[
@@ -311,6 +311,11 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 36] = [
             "extagents-tab-agents",
             "extagents-tab-machines",
             "extagents-list",
+            "agent-filters",
+            "agent-filter-all",
+            "agent-filter-on",
+            "agent-filter-avail",
+            "agent-filter-missing",
             "agent-claude_code",
             "agent-codex",
             "agent-gemini_cli",
@@ -333,7 +338,29 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 36] = [
         ],
     ),
     (
-        "13.00",
+        "12.92",
+        &["extagents-list", "agent-gemini_cli", "agent-detail"],
+        &["agent-claude_code", "agent-codex", "agent-gpt_agent"],
+    ),
+    (
+        "13.07",
+        &[
+            "agent-detail",
+            "agent-actions",
+            "agent-install",
+            "agent-test",
+            "agent-remove",
+            "agent-remove-ask",
+        ],
+        &[
+            "agent-save",
+            "agent-connect",
+            "agent-disconnect",
+            "agent-api-key",
+        ],
+    ),
+    (
+        "13.30",
         &[
             "extagents-page",
             "extagents-tab-machines",
@@ -346,7 +373,7 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 36] = [
         &["machine-form", "machine-detail", "agent-detail"],
     ),
     (
-        "13.30",
+        "13.55",
         &[
             "machines-page",
             "machine-detail",
@@ -364,7 +391,7 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 36] = [
         &["machine-form"],
     ),
     (
-        "13.55",
+        "13.85",
         &[
             "machines-page",
             "machine-form",

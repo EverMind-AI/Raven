@@ -10,14 +10,15 @@ use rune::{
 use rune_kit::{Kit, Markdown};
 
 use crate::app::{
-    ASK_CLIP_LINES, Action, Connection, CronEdit, DATE_GAP_MINUTES, DeskChange, DeskPane,
-    DeskPaneKind, Entry, ExtAgentsTab, ImportRowKind, KnowledgeAddKind, PERMISSION_TIERS, Role,
-    RoleValue, SettingsTab, SkillFilter, SkillsTab, State, SubagentOrb, Theme, ask_is_clipped,
-    chat_context_pin, chat_effort, chat_iter_cap, role_clearable, role_everos_missing,
-    role_everos_section, role_follows_chat, role_kind, role_locked, role_media_kind, role_name,
-    role_offered_models, role_optional, role_provider_name, role_providers, role_use, role_value,
-    role_visible, split_attachments, tool_blocker, tool_role_of, web_borrowed_key, web_key_on_file,
-    web_vendor, web_vendor_choices, web_vendor_label, web_vendor_serves_pictures, web_vendor_url,
+    ASK_CLIP_LINES, Action, AgentFilter, Connection, CronEdit, DATE_GAP_MINUTES, DeskChange,
+    DeskPane, DeskPaneKind, Entry, ExtAgentsTab, ImportRowKind, KnowledgeAddKind, PERMISSION_TIERS,
+    Role, RoleValue, SettingsTab, SkillFilter, SkillsTab, State, SubagentOrb, Theme,
+    ask_is_clipped, chat_context_pin, chat_effort, chat_iter_cap, role_clearable,
+    role_everos_missing, role_everos_section, role_follows_chat, role_kind, role_locked,
+    role_media_kind, role_name, role_offered_models, role_optional, role_provider_name,
+    role_providers, role_use, role_value, role_visible, split_attachments, tool_blocker,
+    tool_role_of, web_borrowed_key, web_key_on_file, web_vendor, web_vendor_choices,
+    web_vendor_label, web_vendor_serves_pictures, web_vendor_url,
 };
 use crate::clock::Moment;
 use crate::cron::Freq;
@@ -16724,6 +16725,75 @@ fn subagents_page(state: &State) -> El {
     )
 }
 
+/// One of the questions the list answers, with how many rows it holds.
+fn agent_filter_chip(
+    key: &str,
+    title: &str,
+    count: usize,
+    selected: bool,
+    action: impl Fn(&mut State) + 'static,
+) -> El {
+    let title = crate::i18n::localize(title.to_owned());
+    row()
+        .key(key)
+        .role("button")
+        .label(format!("{title} {count}"))
+        .focusable(true)
+        .h(28.0)
+        .px(9.0)
+        .center()
+        .gap(6.0)
+        .radius(14.0)
+        .fill(color(if selected { WASH } else { PANEL }))
+        .border_sides([1.0; 4], color(if selected { GOLD } else { RULE }))
+        .hover_fill(color("#332b21"))
+        .child(label(
+            title.as_str(),
+            11.5,
+            600.0,
+            if selected { TEXT } else { MUTED },
+        ))
+        .child(label(count.to_string(), 11.0, 600.0, MUTED))
+        .on_press(action)
+}
+
+/// The questions the list answers, with how many rows each holds.
+fn agent_filter_row(state: &State) -> El {
+    let (all, on, avail, missing) = state.agent_filter_counts();
+    row()
+        .key("agent-filters")
+        .w_full()
+        .gap(8.0)
+        .child(agent_filter_chip(
+            "agent-filter-all",
+            "All",
+            all,
+            state.agent_filter == AgentFilter::All,
+            |s: &mut State| s.set_agent_filter(AgentFilter::All),
+        ))
+        .child(agent_filter_chip(
+            "agent-filter-on",
+            "Connected",
+            on,
+            state.agent_filter == AgentFilter::On,
+            |s: &mut State| s.set_agent_filter(AgentFilter::On),
+        ))
+        .child(agent_filter_chip(
+            "agent-filter-avail",
+            "Available",
+            avail,
+            state.agent_filter == AgentFilter::Avail,
+            |s: &mut State| s.set_agent_filter(AgentFilter::Avail),
+        ))
+        .child(agent_filter_chip(
+            "agent-filter-missing",
+            "Not installed",
+            missing,
+            state.agent_filter == AgentFilter::Missing,
+            |s: &mut State| s.set_agent_filter(AgentFilter::Missing),
+        ))
+}
+
 /// One agent in the list: who it is, how it is doing, and the one thing to
 /// do about it now. Clicking it opens the sheet beside the list.
 fn agent_row(state: &State, agent: &ExtAgentRow) -> El {
@@ -16802,6 +16872,16 @@ fn agent_row(state: &State, agent: &ExtAgentRow) -> El {
         );
     if !agent.probe_detail.is_empty() {
         panel = panel.child(label(agent.probe_detail.as_str(), 11.0, 450.0, MUTED).wrap_anywhere());
+    }
+    if crate::app::agent_install_running(agent) {
+        panel = panel.child(label("installing", 10.5, 500.0, GOLD));
+    } else if let Some(operation) = agent
+        .installation
+        .as_ref()
+        .and_then(|installation| installation.operation.as_ref())
+        && operation.state == "failed"
+    {
+        panel = panel.child(label("install failed", 10.5, 500.0, ERROR));
     }
     panel.on_press(move |s: &mut State| s.open_agent(&name))
 }
@@ -16953,30 +17033,61 @@ fn agent_detail_view(state: &State) -> El {
                 ),
         );
     }
+    if crate::app::agent_install_running(agent) {
+        let operation = agent
+            .installation
+            .as_ref()
+            .and_then(|installation| installation.operation.as_ref());
+        let mut line = col().key("agent-install-running").gap(3.0).child(label(
+            "Installing...",
+            12.0,
+            600.0,
+            GOLD,
+        ));
+        if let Some(operation) = operation
+            && !operation.detail.is_empty()
+        {
+            line = line.child(label(operation.detail.as_str(), 11.5, 450.0, MUTED).wrap_anywhere());
+        }
+        panel = panel.child(line);
+    } else if let Some(operation) = agent
+        .installation
+        .as_ref()
+        .and_then(|installation| installation.operation.as_ref())
+        && operation.state == "failed"
+    {
+        panel = panel.child(
+            col()
+                .key("agent-install-failed")
+                .gap(3.0)
+                .child(label("The install did not finish.", 12.0, 600.0, ERROR))
+                .child(label(operation.detail.as_str(), 11.5, 450.0, MUTED).wrap_anywhere()),
+        );
+    }
     let mut actions = row().key("agent-actions").w_full().gap(8.0);
-    match stage {
-        "add" => {
-            actions = actions.child(button(
-                "agent-connect",
-                "Connect",
-                true,
-                !busy,
-                State::connect_agent,
-            ));
-        }
-        "live" => {
-            actions = actions.child(button("agent-disconnect", "Disconnect", false, !busy, {
-                let name = name.clone();
-                move |s: &mut State| s.toggle_agent(&name, false)
-            }));
-        }
-        "off" => {
-            actions = actions.child(button("agent-connect", "Connect", true, !busy, {
-                let name = name.clone();
-                move |s: &mut State| s.toggle_agent(&name, true)
-            }));
-        }
-        _ => {}
+    if crate::app::agent_can_install(agent) {
+        actions = actions.child(button("agent-install", "Install", true, !busy, {
+            let name = name.clone();
+            move |s: &mut State| s.install_agent(&name)
+        }));
+    } else if stage == "add" {
+        actions = actions.child(button(
+            "agent-connect",
+            "Connect",
+            true,
+            !busy,
+            State::connect_agent,
+        ));
+    } else if stage == "live" {
+        actions = actions.child(button("agent-disconnect", "Disconnect", false, !busy, {
+            let name = name.clone();
+            move |s: &mut State| s.toggle_agent(&name, false)
+        }));
+    } else if stage == "off" {
+        actions = actions.child(button("agent-connect", "Connect", true, !busy, {
+            let name = name.clone();
+            move |s: &mut State| s.toggle_agent(&name, true)
+        }));
     }
     if !agent.builtin {
         // A preset that is not on the roster yet has no row to write: the
@@ -17811,7 +17922,7 @@ fn extagents_page(state: &State) -> El {
     if let Some(error) = &state.error {
         panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
     }
-    let Some(rows) = &state.extagents_rows else {
+    if state.extagents_rows.is_none() {
         return panel.child(label(
             if state.extagents_busy {
                 "Loading agents..."
@@ -17822,15 +17933,19 @@ fn extagents_page(state: &State) -> El {
             500.0,
             MUTED,
         ));
-    };
-    let mut ordered = rows.clone();
+    }
+    let mut ordered = state.agent_filtered_rows();
     ordered.sort_by(|a, b| a.group.cmp(&b.group).then(a.name.cmp(&b.name)));
+    panel = panel.child(agent_filter_row(state));
     panel = panel.child(label(
         crate::i18n::fill("{count} agents", &[("count", &ordered.len().to_string())]),
         12.0,
         500.0,
         MUTED,
     ));
+    if ordered.is_empty() {
+        panel = panel.child(label("No agent answers this question.", 12.5, 450.0, MUTED));
+    }
     let mut list = col()
         .key("extagents-list")
         .w(320.0)

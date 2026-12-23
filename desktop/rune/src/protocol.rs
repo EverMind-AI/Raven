@@ -1179,6 +1179,51 @@ pub struct ExtAgentRow {
     pub has_api_key: bool,
     #[serde(default)]
     pub test_running: bool,
+    /// How this agent can be installed here, and the install in flight.
+    #[serde(default)]
+    pub installation: Option<AgentInstallation>,
+}
+
+/// What the installer says about one agent: whether this computer may
+/// install it, and how the last install ended.
+#[derive(Clone, Deserialize)]
+pub struct AgentInstallation {
+    #[serde(default)]
+    pub availability: String,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub method: String,
+    /// Whether the install is already in place, when the installer knows.
+    #[serde(default)]
+    pub prepared: Option<bool>,
+    #[serde(default)]
+    pub operation: Option<AgentInstallOperation>,
+}
+
+/// What the installer answers when it takes a request: whether it
+/// started, and what it says about the agent's install.
+#[derive(Clone, Deserialize)]
+pub struct AgentInstallReply {
+    #[serde(default)]
+    pub started: bool,
+    #[serde(default)]
+    pub installation: Option<AgentInstallation>,
+}
+
+/// One install, as the row reports it while it runs and after it ends.
+#[derive(Clone, Deserialize)]
+pub struct AgentInstallOperation {
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub phase: String,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub error_code: String,
+    #[serde(default)]
+    pub retryable: bool,
 }
 
 #[derive(Deserialize)]
