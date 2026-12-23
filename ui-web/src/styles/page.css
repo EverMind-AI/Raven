@@ -848,8 +848,8 @@ body {
     position: fixed; top: 0; bottom: 0; left: 0; width: min(var(--rail), 86vw);
     z-index: var(--z-rail-fold); background: var(--paper); box-shadow: var(--shadow);
   }
-  .app[data-rail="on"] .main::after {
-    content: ""; position: absolute; inset: 0; z-index: var(--z-page);
+  html[data-rail="on"] body::after {
+    content: ""; position: fixed; inset: 0; z-index: var(--z-page);
     background: var(--scrim-soft); pointer-events: auto;
   }
   html[data-rail="on"] #deskHost, html[data-rail="on"].desk-ready .ws:has(.desk-grid[data-solo="true"]) {

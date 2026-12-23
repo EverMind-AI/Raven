@@ -255,13 +255,14 @@ function foldOnPick(aside: HTMLElement | null): void {
    React must not own that child list. */
 export function Rail(): JSX.Element {
   useSyncExternalStore(lang.subscribe, lang.get)
-  /* Under the fold the dimmed page behind the open drawer is the .main
-     scrim pseudo-element, so a tap on it lands on .main itself; that tap
-     closes the drawer the way a pick inside it does. */
+  /* Under the fold the dimmed page behind the open drawer is the body's
+     scrim pseudo-element, so a tap on it lands on the body element itself;
+     that tap closes the drawer the way a pick inside it does, even while a
+     module page fills the window behind it. */
   useEffect(() => {
     const onScrim = (event: MouseEvent): void => {
       const target = event.target as Element | null
-      if (target?.classList.contains('main') && rail.get() && !rail.stands()) rail.set(false)
+      if (target?.tagName === 'BODY' && rail.get() && !rail.stands()) rail.set(false)
     }
     document.addEventListener('click', onScrim)
     return () => document.removeEventListener('click', onScrim)
