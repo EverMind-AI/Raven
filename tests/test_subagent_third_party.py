@@ -40,7 +40,7 @@ from raven.agent.subagent.backends.env import login_shell_env, refresh_login_she
 from raven.agent.subagent.builtin_agents import GENERIC_AGENT
 from raven.agent.subagent.manager import SPAWN_REFUSED_PREFIX, SubagentManager
 from raven.agent.subagent.mcp_grant import GrantedServer, McpGrant
-from raven.agent.subagent.mirasim_presets import MIRASIM_PRESETS
+from raven.agent.subagent.mirasim_presets import mirasim_rows
 from raven.agent.subagent.presets import (
     THIRD_PARTY_SUBAGENT_PRESETS,
     third_party_subagent_preset,
@@ -2931,7 +2931,7 @@ def test_only_the_measured_non_isolating_preset_withholds_session_mcp() -> None:
     # The Mirasim rows are a measured exception of another kind: the Mirasim host
     # takes no MCP servers for one session, so withholding them is the honest
     # declaration there.
-    mirasim = {row["name"] for row in MIRASIM_PRESETS.values()}
+    mirasim = {row["name"] for row in mirasim_rows().values()}
     assert {name for name, isolates in declared.items() if not isolates} == {"OpenCode"} | mirasim
 
 
@@ -3044,9 +3044,9 @@ def test_presets_are_valid_and_complete() -> None:
         "Hermes Agent",
         "OpenCode",
         "DSH",
-    } | {p["name"] for p in ACP_REGISTRY_PRESETS.values()} | {p["name"] for p in MIRASIM_PRESETS.values()}
+    } | {p["name"] for p in ACP_REGISTRY_PRESETS.values()} | {p["name"] for p in mirasim_rows().values()}
     # One row per key: a name collision would silently drop a preset here.
-    assert len(presets) == len(THIRD_PARTY_SUBAGENT_PRESETS)
+    assert len(presets) == len(THIRD_PARTY_SUBAGENT_PRESETS) + len(mirasim_rows())
     # Every preset validates against the schema (discriminated union), so "Add
     # from preset" can never produce a config the write path would reject ...
     cfg = SubagentsConfig(agents=list(presets.values()))
@@ -3069,7 +3069,7 @@ def test_presets_are_valid_and_complete() -> None:
         "Hermes Agent",
         "OpenClaw",
         "DSH",
-    } | {p["name"] for p in ACP_REGISTRY_PRESETS.values()} | {p["name"] for p in MIRASIM_PRESETS.values()}
+    } | {p["name"] for p in ACP_REGISTRY_PRESETS.values()} | {p["name"] for p in mirasim_rows().values()}
     assert presets["MiroThinker"]["kind"] == "openai"
 
     for name, acp in ((n, p) for n, p in presets.items() if p["kind"] == "acp"):
@@ -3113,7 +3113,8 @@ def test_no_preset_downloads_the_agent_itself() -> None:
     A shim raven ships is fetched by nobody: it is a raven module run on raven's
     own interpreter, so its build is raven's and there is nothing to pin.
     """
-    from raven.agent.subagent.presets import BUNDLED_SHIM_PRESETS, SHIM_LAUNCHED_PRESETS
+    from raven.agent.subagent.presets import SHIM_LAUNCHED_PRESETS
+    from raven.config.agent_names import is_bundled_shim_preset_name
 
     for preset in third_party_subagent_presets():
         if preset["kind"] != "acp":
@@ -3122,7 +3123,7 @@ def test_no_preset_downloads_the_agent_itself() -> None:
         argv = shlex.split(preset["command"])
         # Membership is keyed by provenance, not by the row's display name: the
         # set says what the package is, and a name is the user's to change.
-        if preset["preset"] in BUNDLED_SHIM_PRESETS:
+        if is_bundled_shim_preset_name(preset["preset"]):
             assert Path(argv[0]).is_absolute(), f"{name} runs {argv[0]!r}, not an interpreter"
             assert argv[1:3] == ["-P", "-m"] and argv[3].startswith("raven."), f"{name} runs {argv[1:4]}"
             assert not _VERSION_PIN.search(preset["command"]), name
@@ -3339,7 +3340,9 @@ def test_presets_declare_their_own_provenance() -> None:
     # transport-upgrade hint all read.
     for key, preset in THIRD_PARTY_SUBAGENT_PRESETS.items():
         assert preset["preset"] == key, key
-    assert {p["preset"] for p in third_party_subagent_presets()} == set(THIRD_PARTY_SUBAGENT_PRESETS)
+    assert {p["preset"] for p in third_party_subagent_presets()} == set(THIRD_PARTY_SUBAGENT_PRESETS) | set(
+        mirasim_rows()
+    )
 
 
 def test_provenance_survives_a_rename() -> None:

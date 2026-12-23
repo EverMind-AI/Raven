@@ -87,6 +87,14 @@ describe('an agent row s brand mark', () => {
     expect(host.querySelector('svg')).toBeTruthy()
   })
 
+  it('draws a mira row off its agent id, falling back to Mira s own mark', () => {
+    expect(agentMarkPath('mirasim_codex')).toBe('assets/agents/codex-color.svg')
+    expect(agentMarkPath('mirasim_codebuddy')).toBe('assets/agents/codebuddy-color.svg')
+    expect(agentMarkPath('mirasim_minimax')).toBe('assets/agents/minimax-code.svg')
+    expect(agentMarkPath('mirasim_acp-raven-code')).toBe('assets/agents/raven-code.svg')
+    expect(agentMarkPath('mirasim_unknown_agent')).toBe('assets/agents/mirasim.svg')
+  })
+
   /* The whole inherited alphabet, not one representative of it. Every object
      literal answers these from its prototype, so a bare index returns a
      truthy value with no `file` and the row renders a broken image at
