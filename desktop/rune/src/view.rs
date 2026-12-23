@@ -20071,6 +20071,76 @@ fn channel_guide_row(name: &str) -> Option<El> {
 /// The pieces one document was cut into: what the search matches against, so
 /// a reader checking why a document answers the way it does reads the index
 /// rather than a fresh parse of the file.
+/// The file itself, as the pages it has. The pieces below name the page
+/// they were cut from, and this is that page: the gateway draws it, the
+/// reader steps through it.
+fn knowledge_pages_view(state: &State) -> Option<El> {
+    let page = state.knowledge_pages.get(state.knowledge_page_at)?;
+    let number = page.number;
+    let total = state.knowledge_pages.len();
+    let mut panel = col()
+        .key("knowledge-pages")
+        .w_full()
+        .gap(6.0)
+        .padding(8.0)
+        .radius(6.0)
+        .fill(color(BASE));
+    panel = panel.child(
+        row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .child(
+                label(
+                    crate::i18n::fill(
+                        "Page {page} of {total}",
+                        &[("page", &number.to_string()), ("total", &total.to_string())],
+                    ),
+                    12.0,
+                    600.0,
+                    TEXT,
+                )
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
+            )
+            .child(
+                row()
+                    .gap(6.0)
+                    .child(caption_button(
+                        "knowledge-page-prev",
+                        "Previous",
+                        state.knowledge_page_at > 0,
+                        |s| s.step_knowledge_page(false),
+                    ))
+                    .child(caption_button(
+                        "knowledge-page-next",
+                        "Next",
+                        state.knowledge_page_at + 1 < total,
+                        |s| s.step_knowledge_page(true),
+                    )),
+            ),
+    );
+    match state.knowledge_page_image.as_ref() {
+        Some(pixels) => {
+            panel = panel.child(el().w(260.0).h(340.0).pixels_fit(pixels, SurfaceFit::Fit));
+        }
+        None => {
+            panel = panel.child(label(
+                if state.knowledge_page_busy {
+                    "Drawing the page..."
+                } else {
+                    "The gateway drew no picture of this page."
+                },
+                11.5,
+                450.0,
+                MUTED,
+            ));
+        }
+    }
+    Some(panel)
+}
+
 fn knowledge_chunks_panel(state: &State) -> Option<El> {
     let document_id = state.knowledge_chunk_document.clone()?;
     let source = state
@@ -20106,6 +20176,17 @@ fn knowledge_chunks_panel(state: &State) -> Option<El> {
                 .truncate(),
             )
             .child(button(
+                "knowledge-pages-toggle",
+                if state.knowledge_pages_open {
+                    "Hide pages"
+                } else {
+                    "Pages"
+                },
+                state.knowledge_pages_open,
+                !state.knowledge_chunks_busy,
+                State::toggle_knowledge_pages,
+            ))
+            .child(button(
                 "knowledge-chunk-write",
                 "Write a piece",
                 false,
@@ -20126,6 +20207,11 @@ fn knowledge_chunks_panel(state: &State) -> Option<El> {
             "knowledge-chunk-draft",
             false,
         ));
+    }
+    if state.knowledge_pages_open {
+        if let Some(pages) = knowledge_pages_view(state) {
+            panel = panel.child(pages);
+        }
     }
     if state.knowledge_chunks_busy {
         return Some(panel.child(label("Loading chunks...", 12.0, 500.0, MUTED)));
@@ -20274,6 +20360,20 @@ fn knowledge_chunk_row(state: &State, document_id: &str, chunk: &KnowledgeChunk)
     actions = actions.child(caption_button(&edit_key, "Edit", !busy, move |s| {
         s.edit_knowledge_chunk(&edit_id, &edit_text);
     }));
+    // The piece names the page it was cut from, and that page can be brought
+    // up to be looked at.
+    if let Some(page) = chunk.page_number {
+        let page_key = format!("knowledge-chunk-page-{}", chunk.chunk_index);
+        actions = actions.child(caption_button(
+            &page_key,
+            &format!("Page {page}"),
+            !busy,
+            move |s| {
+                s.knowledge_pages_open = true;
+                s.show_knowledge_page(page);
+            },
+        ));
+    }
     panel = panel.child(actions);
     if editing {
         panel = panel.child(knowledge_chunk_editor(state, &edit_key, true));

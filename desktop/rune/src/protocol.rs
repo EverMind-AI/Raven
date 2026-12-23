@@ -1904,6 +1904,24 @@ pub struct TaskBoardCard {
     pub sub_agents: u64,
 }
 
+/// One page of a document, as the reader's side draws it.
+#[derive(Clone, Copy, Default, Deserialize)]
+pub struct KnowledgePageRow {
+    #[serde(default)]
+    pub number: u32,
+    #[serde(default)]
+    pub width: f64,
+    #[serde(default)]
+    pub height: f64,
+}
+
+/// Every page of one document, numbered and measured.
+#[derive(Clone, Default, Deserialize)]
+pub struct KnowledgePagesReply {
+    #[serde(default)]
+    pub pages: Vec<KnowledgePageRow>,
+}
+
 #[derive(Clone, Default, Deserialize)]
 pub struct TaskNode {
     #[serde(default)]

@@ -16050,6 +16050,12 @@
     "This card's board has not come yet.": "这张卡片所属的看板还没有到。",
     "This group has no events yet.": "这个任务组还没有事件。",
     "Setting the question aside...": "正在搁置这个问题...",
-    "Task question set aside.": "这个问题已搁置。"
+    "Task question set aside.": "这个问题已搁置。",
+    "Page {page} of {total}": "第 {page} 页，共 {total} 页",
+    "Drawing the page...": "正在绘制页面...",
+    "The gateway drew no picture of this page.": "网关没有画出这一页的图像。",
+    "Page {page}": "第 {page} 页",
+    "Pages": "页面",
+    "Hide pages": "隐藏页面"
   }
 }

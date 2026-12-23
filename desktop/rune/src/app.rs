@@ -18,13 +18,13 @@ use crate::protocol::{
     Deliverable, DirectTurn, EverosRoles, ExtAgentRow, ExtSkill, ExtTool, FsDirsReply, FsEntry,
     ImportCurrent, ImportPhase, ImportScan, ImportStatus, InstanceRow, InstanceToolCall,
     KnowledgeBase, KnowledgeChunk, KnowledgeDocument, KnowledgeFolder, KnowledgeHit,
-    KnowledgeStatus, MachineAdded, MachineInstallStarted, MachineProblem, MachineRemoved,
-    MachineRow, McpServer, MemoryItem, MemoryStats, ModelChoice, ModelOptions, PictureSearch,
-    PlughubDetailReply, ProjectSkillsReply, ProviderModels, SearchHit, Session, SessionModeOption,
-    SessionOrigin, SettingsUsage, SkillDetail, StoredMessage, SubagentCall, SubagentContext,
-    SubagentInstanceModeReply, SubagentInstanceModelReply, SubagentModeOption, TaskBoardCard,
-    TaskBoardData, TaskBoardDelta, TaskBoardReply, TaskBoards, TaskGroupRow, TaskNode, TaskRow,
-    TaskStepRow, TrajectoryBlockDescriptor, TrajectoryDetail, TrajectoryEntry,
+    KnowledgePageRow, KnowledgeStatus, MachineAdded, MachineInstallStarted, MachineProblem,
+    MachineRemoved, MachineRow, McpServer, MemoryItem, MemoryStats, ModelChoice, ModelOptions,
+    PictureSearch, PlughubDetailReply, ProjectSkillsReply, ProviderModels, SearchHit, Session,
+    SessionModeOption, SessionOrigin, SettingsUsage, SkillDetail, StoredMessage, SubagentCall,
+    SubagentContext, SubagentInstanceModeReply, SubagentInstanceModelReply, SubagentModeOption,
+    TaskBoardCard, TaskBoardData, TaskBoardDelta, TaskBoardReply, TaskBoards, TaskGroupRow,
+    TaskNode, TaskRow, TaskStepRow, TrajectoryBlockDescriptor, TrajectoryDetail, TrajectoryEntry,
     TrajectoryExportStatus, TrajectoryState, TrajectoryTurn, TurnEvent, WireToolCall,
 };
 
@@ -259,6 +259,22 @@ fn demo_qr_code() -> Pixels {
         }
     }
     Pixels::from_rgba(SIDE, SIDE, pixels)
+}
+
+/// A stand-in for a page of a document, so the demo scene can show the
+/// page viewer without a gateway to draw a real one.
+fn demo_page_picture() -> Pixels {
+    const WIDTH: u32 = 120;
+    const HEIGHT: u32 = 160;
+    let mut pixels = Vec::with_capacity((WIDTH * HEIGHT * 4) as usize);
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let on_a_line = (24..116).contains(&x) && y > 16 && y < 144 && y % 12 < 4;
+            let value = if on_a_line { 60 } else { 246 };
+            pixels.extend_from_slice(&[value, value, value, 255]);
+        }
+    }
+    Pixels::from_rgba(WIDTH, HEIGHT, pixels)
 }
 
 /// What a row says under its name: what to do about a failure, how far this
@@ -2089,6 +2105,16 @@ pub enum Action {
         chunk_id: String,
         enabled: bool,
     },
+    /// Read the pages of one document, numbered and measured.
+    LoadKnowledgePages {
+        document_id: String,
+    },
+    /// Read the picture of one page.
+    LoadKnowledgePageImage {
+        document_id: String,
+        page: u32,
+        url: String,
+    },
     /// Remove one piece from the index.
     DeleteKnowledgeChunk {
         document_id: String,
@@ -2688,6 +2714,17 @@ pub enum Update {
         chunks: Vec<KnowledgeChunk>,
         total: usize,
     },
+    /// The pages of one document, numbered and measured.
+    KnowledgePages {
+        document_id: String,
+        pages: Vec<KnowledgePageRow>,
+    },
+    /// The picture of one page, when the gateway drew one.
+    KnowledgePageImage {
+        document_id: String,
+        page: u32,
+        image: Option<Pixels>,
+    },
     KnowledgeHits(Vec<KnowledgeHit>),
     KnowledgeCreated(KnowledgeBase),
     KnowledgeFolders(Vec<KnowledgeFolder>),
@@ -3174,6 +3211,21 @@ pub(crate) fn knowledge_url_allowed(url: &str) -> bool {
         && host
             .chars()
             .all(|ch| !ch.is_whitespace() && !ch.is_control())
+}
+
+/// Percent-encode one value for a query string. Document ids are opaque,
+/// so they are encoded rather than pasted in.
+pub(crate) fn percent_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*byte as char);
+            }
+            other => out.push_str(&format!("%{other:02X}")),
+        }
+    }
+    out
 }
 
 /// Escapes line breaks so a one-line separator field can show them.
@@ -3998,6 +4050,18 @@ pub struct State {
     /// The document whose pieces are open, and the pieces themselves.
     pub knowledge_chunk_document: Option<String>,
     pub knowledge_chunks: Option<Vec<KnowledgeChunk>>,
+    /// The pages of the document being read, and the picture of the one on
+    /// screen.
+    pub knowledge_pages: Vec<KnowledgePageRow>,
+    pub knowledge_page_at: usize,
+    pub knowledge_page_image: Option<Pixels>,
+    pub knowledge_page_busy: bool,
+    /// The page the reader asked for before the pages of the document had
+    /// been read.
+    pub knowledge_page_wanted: Option<u32>,
+    /// Whether the reader has the pages of the document open beside its
+    /// pieces.
+    pub knowledge_pages_open: bool,
     pub knowledge_chunk_total: usize,
     pub knowledge_chunks_busy: bool,
     /// The piece waiting for a second press before it is removed.
@@ -4512,6 +4576,12 @@ impl Default for State {
             knowledge_docs: None,
             knowledge_chunk_document: None,
             knowledge_chunks: None,
+            knowledge_pages: Vec::new(),
+            knowledge_page_at: 0,
+            knowledge_page_image: None,
+            knowledge_page_busy: false,
+            knowledge_page_wanted: None,
+            knowledge_pages_open: false,
             knowledge_chunk_total: 0,
             knowledge_chunks_busy: false,
             knowledge_chunk_delete: None,
@@ -8076,6 +8146,97 @@ impl State {
         }
     }
 
+    /// Open or close the pages of the document beside its pieces. The pages
+    /// are read the first time they are asked for: a document that is not
+    /// pages has none, and the reader is not troubled with that beforehand.
+    pub fn toggle_knowledge_pages(&mut self) {
+        self.knowledge_pages_open = !self.knowledge_pages_open;
+        if !self.knowledge_pages_open || !self.knowledge_pages.is_empty() {
+            return;
+        }
+        let Some(document_id) = self.knowledge_chunk_document.clone() else {
+            return;
+        };
+        self.load_knowledge_pages(&document_id);
+    }
+
+    /// Read the pages of the document whose pieces are on screen. A document
+    /// that is not pages has none, and the panel says so.
+    pub fn load_knowledge_pages(&mut self, document_id: &str) {
+        if self.commands.is_none() {
+            return;
+        }
+        self.knowledge_pages = Vec::new();
+        self.knowledge_page_at = 0;
+        self.knowledge_page_image = None;
+        self.knowledge_page_busy = true;
+        if !self.dispatch(Action::LoadKnowledgePages {
+            document_id: document_id.to_owned(),
+        }) {
+            self.knowledge_page_busy = false;
+        }
+    }
+
+    /// The address the gateway draws one page of a document at.
+    pub fn knowledge_page_url(&self, document_id: &str, page: u32) -> String {
+        self.resolve_download_url(&format!(
+            "/knowledge/page?document={}&page={page}",
+            percent_encode(document_id)
+        ))
+    }
+
+    /// Draw one page of the document. The gateway draws it; the client only
+    /// shows what came back.
+    pub fn show_knowledge_page(&mut self, page: u32) {
+        let Some(document_id) = self.knowledge_chunk_document.clone() else {
+            return;
+        };
+        if self.knowledge_pages.is_empty() {
+            // The pages are not read yet, so the page asked for cannot be
+            // found among them. Read them and come back to it.
+            self.knowledge_page_wanted = Some(page);
+            self.knowledge_pages_open = true;
+            self.load_knowledge_pages(&document_id);
+            return;
+        }
+        let Some(at) = self
+            .knowledge_pages
+            .iter()
+            .position(|row| row.number == page)
+        else {
+            return;
+        };
+        self.knowledge_page_at = at;
+        if self.commands.is_none() {
+            return;
+        }
+        self.knowledge_page_image = None;
+        let url = self.knowledge_page_url(&document_id, page);
+        self.knowledge_page_busy = true;
+        if !self.dispatch(Action::LoadKnowledgePageImage {
+            document_id,
+            page,
+            url,
+        }) {
+            self.knowledge_page_busy = false;
+        }
+    }
+
+    /// The page before the one on screen, or the one after it.
+    pub fn step_knowledge_page(&mut self, forward: bool) {
+        if self.knowledge_pages.is_empty() {
+            return;
+        }
+        let last = self.knowledge_pages.len() - 1;
+        let at = if forward {
+            (self.knowledge_page_at + 1).min(last)
+        } else {
+            self.knowledge_page_at.saturating_sub(1)
+        };
+        let page = self.knowledge_pages[at].number;
+        self.show_knowledge_page(page);
+    }
+
     pub fn close_knowledge_chunks(&mut self) {
         self.knowledge_chunk_document = None;
         self.knowledge_chunks = None;
@@ -8085,6 +8246,12 @@ impl State {
         self.knowledge_chunk_drafting = false;
         self.knowledge_chunk_editing = None;
         self.knowledge_chunk_input = TextEdit::new("");
+        self.knowledge_pages = Vec::new();
+        self.knowledge_page_at = 0;
+        self.knowledge_page_image = None;
+        self.knowledge_page_busy = false;
+        self.knowledge_page_wanted = None;
+        self.knowledge_pages_open = false;
     }
 
     /// Take one piece out of the search, or put it back. A piece that is
@@ -12418,6 +12585,42 @@ impl State {
                     self.knowledge_chunk_total = total;
                 }
             }
+            Update::KnowledgePages { document_id, pages } => {
+                self.knowledge_page_busy = false;
+                if self.knowledge_chunk_document.as_deref() != Some(document_id.as_str()) {
+                    return;
+                }
+                self.knowledge_pages = pages;
+                self.knowledge_page_at = 0;
+                self.knowledge_page_image = None;
+                // The page that was asked for comes first; the first page of
+                // the document is what a reader wants to see otherwise.
+                let wanted = self.knowledge_page_wanted.take();
+                let page = wanted
+                    .filter(|number| self.knowledge_pages.iter().any(|row| row.number == *number))
+                    .or_else(|| self.knowledge_pages.first().map(|row| row.number));
+                if let Some(page) = page {
+                    self.show_knowledge_page(page);
+                }
+            }
+            Update::KnowledgePageImage {
+                document_id,
+                page,
+                image,
+            } => {
+                self.knowledge_page_busy = false;
+                if self.knowledge_chunk_document.as_deref() != Some(document_id.as_str()) {
+                    return;
+                }
+                let on_screen = self
+                    .knowledge_pages
+                    .get(self.knowledge_page_at)
+                    .map(|row| row.number == page)
+                    .unwrap_or(false);
+                if on_screen {
+                    self.knowledge_page_image = image;
+                }
+            }
             Update::KnowledgeDocs(documents) => {
                 self.knowledge_docs = Some(documents);
                 self.knowledge_busy = false;
@@ -14433,7 +14636,7 @@ impl State {
                 total_chunks: 2,
                 text: "The release captain reads the checklist from the top: the build, the migration, and the note to the on-call.".into(),
                 layout_type: "text".into(),
-                page_number: None,
+                page_number: Some(1),
                 page_end: None,
                 heading_path: vec!["Release checks".into()],
                 chunk_id: "chunk-1".into(),
@@ -14446,7 +14649,7 @@ impl State {
                 total_chunks: 2,
                 text: "A build that is green on the branch is not green on the release, and the second run is the one that counts.".into(),
                 layout_type: "text".into(),
-                page_number: None,
+                page_number: Some(2),
                 page_end: None,
                 heading_path: vec!["Release checks".into(), "The build".into()],
                 chunk_id: "chunk-2".into(),
@@ -14455,6 +14658,19 @@ impl State {
                 has_crop: false,
             },
         ]);
+        self.knowledge_pages = vec![
+            KnowledgePageRow {
+                number: 1,
+                width: 595.0,
+                height: 842.0,
+            },
+            KnowledgePageRow {
+                number: 2,
+                width: 595.0,
+                height: 842.0,
+            },
+        ];
+        self.knowledge_page_image = Some(demo_page_picture());
         self.knowledge_chunk_total = 2;
         // A recorded turn, so the trajectory page has an entry and its
         // blocks to show.
@@ -20730,5 +20946,115 @@ mod task_board_tests {
             }
             _ => panic!("the question must be set aside with the step it belongs to"),
         }
+    }
+}
+
+#[cfg(test)]
+mod knowledge_pages_tests {
+    use super::*;
+
+    fn page(number: u32) -> KnowledgePageRow {
+        KnowledgePageRow {
+            number,
+            width: 595.0,
+            height: 842.0,
+        }
+    }
+
+    #[test]
+    fn the_first_page_of_a_document_is_drawn_when_the_pages_arrive() {
+        let mut state = State::default();
+        state.knowledge_chunk_document = Some("doc-1".into());
+        state.origin = "http://127.0.0.1:18792".into();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.apply(
+            Update::KnowledgePages {
+                document_id: "doc-1".into(),
+                pages: vec![page(1)],
+            },
+            &mut Tx::default(),
+        );
+        assert_eq!(state.knowledge_pages.len(), 1);
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::LoadKnowledgePageImage { page: 1, .. })
+        ));
+    }
+
+    #[test]
+    fn the_page_a_piece_names_can_be_brought_up() {
+        let mut state = State::default();
+        state.origin = "http://127.0.0.1:18792".into();
+        state.knowledge_chunk_document = Some("doc 1".into());
+        state.knowledge_pages = vec![page(1), page(2)];
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.show_knowledge_page(2);
+        assert_eq!(state.knowledge_page_at, 1);
+        match actions.try_recv() {
+            Ok(Action::LoadKnowledgePageImage {
+                document_id,
+                page,
+                url,
+            }) => {
+                assert_eq!(document_id, "doc 1");
+                assert_eq!(page, 2);
+                assert_eq!(
+                    url,
+                    "http://127.0.0.1:18792/knowledge/page?document=doc%201&page=2"
+                );
+            }
+            _ => panic!("the picture must be asked for by its address"),
+        }
+    }
+
+    #[test]
+    fn the_pages_are_read_when_the_reader_asks_for_them() {
+        let mut state = State::default();
+        state.knowledge_chunk_document = Some("doc-1".into());
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.toggle_knowledge_pages();
+        assert!(state.knowledge_pages_open);
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::LoadKnowledgePages { document_id }) if document_id == "doc-1"
+        ));
+    }
+
+    #[test]
+    fn a_document_that_is_not_pages_leaves_the_page_viewer_empty() {
+        let mut state = State::default();
+        state.knowledge_chunk_document = Some("doc-1".into());
+        state.apply(
+            Update::KnowledgePages {
+                document_id: "doc-1".into(),
+                pages: Vec::new(),
+            },
+            &mut Tx::default(),
+        );
+        assert!(state.knowledge_pages.is_empty());
+        assert!(state.knowledge_page_image.is_none());
+    }
+
+    #[test]
+    fn stepping_through_the_pages_stops_at_the_ends() {
+        let mut state = State::default();
+        state.knowledge_chunk_document = Some("doc-1".into());
+        state.knowledge_pages = vec![page(1), page(2)];
+        state.step_knowledge_page(false);
+        assert_eq!(state.knowledge_page_at, 0);
+        state.step_knowledge_page(true);
+        assert_eq!(state.knowledge_page_at, 1);
+        state.step_knowledge_page(true);
+        assert_eq!(state.knowledge_page_at, 1);
+    }
+
+    #[test]
+    fn a_document_id_is_encoded_into_the_page_address() {
+        assert_eq!(percent_encode("doc 1"), "doc%201");
+        assert_eq!(percent_encode("a&b=c"), "a%26b%3Dc");
+        assert_eq!(percent_encode("plain-id_1.0~"), "plain-id_1.0~");
     }
 }
