@@ -14,15 +14,16 @@ use crate::protocol::{
     Approval, BrowserConsoleLine, BrowserRef, BrowserState, BrowserTab, BugReportDecision,
     BugReportItemResult, BugReportProbe, BugReportProblem, BugReportStatus, ChannelRow,
     ClarifyRequest, ConfirmRequest, CredentialRequest, CronJob, CronRunEntry, CronSaved, CtxParts,
-    DagDoneFile, DagRunRow, DagRunSnapshot, DagStartedNode, Decision, Deliverable, EverosRoles,
-    ExtAgentRow, ExtSkill, ExtTool, FsDirsReply, FsEntry, ImportCurrent, ImportPhase, ImportScan,
-    ImportStatus, KnowledgeBase, KnowledgeDocument, KnowledgeFolder, KnowledgeHit, KnowledgeStatus,
-    MachineAdded, MachineInstallStarted, MachineProblem, MachineRemoved, MachineRow, McpServer,
-    MemoryItem, MemoryStats, ModelChoice, ModelOptions, PictureSearch, PlughubDetailReply,
-    ProjectSkillsReply, ProviderModels, SearchHit, Session, SessionModeOption, SessionOrigin,
-    SettingsUsage, SkillDetail, StoredMessage, SubagentCall, SubagentContext, TaskBoards, TaskNode,
-    TaskRow, TrajectoryDetail, TrajectoryEntry, TrajectoryExportStatus, TrajectoryState,
-    TrajectoryTurn, TurnEvent, WireToolCall,
+    DagDoneFile, DagRunRow, DagRunSnapshot, DagStartedNode, Decision, Deliverable, DirectTurn,
+    EverosRoles, ExtAgentRow, ExtSkill, ExtTool, FsDirsReply, FsEntry, ImportCurrent, ImportPhase,
+    ImportScan, ImportStatus, InstanceRow, InstanceToolCall, KnowledgeBase, KnowledgeDocument,
+    KnowledgeFolder, KnowledgeHit, KnowledgeStatus, MachineAdded, MachineInstallStarted,
+    MachineProblem, MachineRemoved, MachineRow, McpServer, MemoryItem, MemoryStats, ModelChoice,
+    ModelOptions, PictureSearch, PlughubDetailReply, ProjectSkillsReply, ProviderModels, SearchHit,
+    Session, SessionModeOption, SessionOrigin, SettingsUsage, SkillDetail, StoredMessage,
+    SubagentCall, SubagentContext, TaskBoards, TaskNode, TaskRow, TrajectoryDetail,
+    TrajectoryEntry, TrajectoryExportStatus, TrajectoryState, TrajectoryTurn, TurnEvent,
+    WireToolCall,
 };
 
 #[derive(Clone, Copy)]
@@ -30,6 +31,16 @@ pub enum AskKind {
     Clarify,
     Credential,
     Confirm,
+}
+
+/// Which of the two things the subagents page shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum SubagentsTab {
+    /// The delegated calls the main agent made.
+    #[default]
+    Calls,
+    /// The instances this session has used, which a reader can talk to.
+    Instances,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1805,6 +1816,18 @@ pub enum Action {
     InterruptSubagent {
         id: String,
     },
+    /// Read the sub-agent instances this session has used.
+    LoadSubagentInstances,
+    /// Read one instance's own conversation.
+    LoadSubagentInstanceTurns {
+        agent: String,
+        handle: String,
+    },
+    /// Drop one instance's registry row. The records it wrote stay on disk.
+    ForgetSubagentInstance {
+        agent: String,
+        handle: String,
+    },
     LoadExtAgents,
     /// Write an agent's description and the key it needs. The description
     /// travels only when the reader changed it.
@@ -2290,6 +2313,25 @@ pub enum Update {
     Subagents(Vec<SubagentCall>),
     SubagentContext(Box<SubagentContext>),
     SubagentStatus(String),
+    /// The sub-agent instances this session has used, and how many direct-chat
+    /// entries it still owes its main agent.
+    SubagentInstances {
+        instances: Vec<InstanceRow>,
+        pending_handoff: usize,
+    },
+    /// One instance's own conversation.
+    SubagentInstanceTurns {
+        agent: String,
+        handle: String,
+        turns: Vec<DirectTurn>,
+    },
+    /// One instance's registry row was dropped, or was not there to drop.
+    SubagentInstanceForgotten {
+        agent: String,
+        handle: String,
+        removed: bool,
+    },
+    SubagentInstanceStatus(String),
     ExtAgents(Vec<ExtAgentRow>),
     /// A write on an agent landed, or the server refused it.
     AgentSaved {
@@ -3551,6 +3593,19 @@ pub struct State {
     pub subagent_context: Option<SubagentContext>,
     pub subagent_context_busy: bool,
     pub subagent_status: Option<String>,
+    pub subagents_tab: SubagentsTab,
+    /// The sub-agent instances this session has used.
+    pub subagent_instances: Option<Vec<InstanceRow>>,
+    pub subagent_instances_busy: bool,
+    /// The instance whose conversation is open, by (agent, handle).
+    pub subagent_instance_selected: Option<(String, String)>,
+    pub subagent_instance_turns: Option<Vec<DirectTurn>>,
+    pub subagent_instance_turns_busy: bool,
+    /// The instance a reader asked to forget, waiting for the second word.
+    pub subagent_instance_forget: Option<(String, String)>,
+    pub subagent_instance_status: Option<String>,
+    /// How many direct-chat entries this session still owes its main agent.
+    pub subagent_pending_handoff: usize,
     pub extagents_open: bool,
     pub extagents_rows: Option<Vec<ExtAgentRow>>,
     pub extagents_busy: bool,
@@ -3998,6 +4053,15 @@ impl Default for State {
             subagent_context: None,
             subagent_context_busy: false,
             subagent_status: None,
+            subagents_tab: SubagentsTab::Calls,
+            subagent_instances: None,
+            subagent_instances_busy: false,
+            subagent_instance_selected: None,
+            subagent_instance_turns: None,
+            subagent_instance_turns_busy: false,
+            subagent_instance_forget: None,
+            subagent_instance_status: None,
+            subagent_pending_handoff: 0,
             extagents_open: false,
             extagents_rows: None,
             extagents_busy: false,
@@ -7559,12 +7623,85 @@ impl State {
         if self.subagent_calls.is_none() && !self.subagent_busy {
             self.subagent_busy = self.dispatch(Action::LoadSubagents);
         }
+        if self.subagents_tab == SubagentsTab::Instances {
+            self.load_subagent_instances();
+        }
     }
 
     pub fn close_subagents(&mut self) {
         self.subagents_open = false;
         self.subagent_busy = false;
         self.subagent_context_busy = false;
+    }
+
+    /// Which of the two things the page shows.
+    pub fn set_subagents_tab(&mut self, tab: SubagentsTab) {
+        if self.subagents_tab == tab {
+            return;
+        }
+        self.subagents_tab = tab;
+        if tab == SubagentsTab::Instances {
+            self.load_subagent_instances();
+        }
+    }
+
+    /// Read the instances this session has used.
+    pub fn load_subagent_instances(&mut self) {
+        if self.selected.is_none() {
+            return;
+        }
+        if self.subagent_instances.is_none() && !self.subagent_instances_busy {
+            self.subagent_instances_busy = self.dispatch(Action::LoadSubagentInstances);
+        }
+    }
+
+    /// Open one instance's own conversation.
+    pub fn open_subagent_instance(&mut self, agent: &str, handle: &str) {
+        self.subagent_instance_selected = Some((agent.to_owned(), handle.to_owned()));
+        self.subagent_instance_turns = None;
+        self.subagent_instance_turns_busy = true;
+        self.subagent_instance_forget = None;
+        self.subagent_instance_status = None;
+        if !self.dispatch(Action::LoadSubagentInstanceTurns {
+            agent: agent.to_owned(),
+            handle: handle.to_owned(),
+        }) {
+            self.subagent_instance_turns_busy = false;
+        }
+    }
+
+    pub fn close_subagent_instance(&mut self) {
+        self.subagent_instance_selected = None;
+        self.subagent_instance_turns = None;
+        self.subagent_instance_turns_busy = false;
+        self.subagent_instance_forget = None;
+    }
+
+    /// The instance whose conversation is open.
+    pub fn selected_subagent_instance(&self) -> Option<&InstanceRow> {
+        let (agent, handle) = self.subagent_instance_selected.as_ref()?;
+        self.subagent_instances
+            .as_ref()?
+            .iter()
+            .find(|row| row.agent == *agent && row.handle == *handle)
+    }
+
+    /// Ask to forget one instance, then forget it for good.
+    pub fn ask_forget_subagent_instance(&mut self, agent: &str, handle: &str) {
+        self.subagent_instance_forget = Some((agent.to_owned(), handle.to_owned()));
+    }
+
+    pub fn cancel_forget_subagent_instance(&mut self) {
+        self.subagent_instance_forget = None;
+    }
+
+    pub fn confirm_forget_subagent_instance(&mut self) {
+        let Some((agent, handle)) = self.subagent_instance_forget.clone() else {
+            return;
+        };
+        self.subagent_instance_forget = None;
+        self.subagent_instance_status = Some("Forgetting the instance...".into());
+        self.dispatch(Action::ForgetSubagentInstance { agent, handle });
     }
 
     pub fn select_subagent(&mut self, id: &str) {
@@ -10271,6 +10408,8 @@ impl State {
                 self.knowledge_busy = false;
                 self.subagent_busy = false;
                 self.subagent_context_busy = false;
+                self.subagent_instances_busy = false;
+                self.subagent_instance_turns_busy = false;
                 self.extagents_busy = false;
                 self.agent_busy = None;
                 self.agent_busy_note = None;
@@ -11122,6 +11261,54 @@ impl State {
             Update::SubagentStatus(message) => {
                 self.subagent_status = Some(message);
                 self.subagent_busy = false;
+            }
+            Update::SubagentInstances {
+                instances,
+                pending_handoff,
+            } => {
+                self.subagent_pending_handoff = pending_handoff;
+                self.subagent_instances = Some(instances);
+                self.subagent_instances_busy = false;
+            }
+            Update::SubagentInstanceTurns {
+                agent,
+                handle,
+                turns,
+            } => {
+                if self.subagent_instance_selected.as_ref()
+                    == Some(&(agent.clone(), handle.clone()))
+                {
+                    self.subagent_instance_turns = Some(turns);
+                    self.subagent_instance_turns_busy = false;
+                }
+            }
+            Update::SubagentInstanceForgotten {
+                agent,
+                handle,
+                removed,
+            } => {
+                if removed {
+                    if let Some(rows) = self.subagent_instances.as_mut() {
+                        rows.retain(|row| row.agent != agent || row.handle != handle);
+                    }
+                    if self.subagent_instance_selected.as_ref()
+                        == Some(&(agent.clone(), handle.clone()))
+                    {
+                        self.subagent_instance_selected = None;
+                        self.subagent_instance_turns = None;
+                    }
+                }
+                self.subagent_instance_status = Some(
+                    if removed {
+                        "The instance was forgotten. Its records stay on disk."
+                    } else {
+                        "There was no such instance to forget."
+                    }
+                    .into(),
+                );
+            }
+            Update::SubagentInstanceStatus(message) => {
+                self.subagent_instance_status = Some(message);
             }
             Update::ExtAgents(rows) => {
                 self.agent_install_watching = rows.iter().any(agent_install_running);
@@ -12449,6 +12636,66 @@ impl State {
         );
         self.fold_turns();
         self.composer = TextEdit::new("Show me the session test results.");
+        self.subagent_instances = Some(vec![
+            InstanceRow {
+                agent: "hermes".into(),
+                handle: "hermes-1".into(),
+                kind: "cli".into(),
+                status: "ok".into(),
+                title: Some("Check the release notes".into()),
+                run_title: None,
+                resumable: true,
+                updated_at_ms: Some(1_767_000_000_000),
+                created_at_ms: Some(1_766_000_000_000),
+                run_id: None,
+                node_id: None,
+            },
+            InstanceRow {
+                agent: "researcher".into(),
+                handle: "researcher-1".into(),
+                kind: "acp".into(),
+                status: "running".into(),
+                title: Some("Look up the signing policy".into()),
+                run_title: Some("Check the release checks".into()),
+                resumable: false,
+                updated_at_ms: Some(1_767_000_060_000),
+                created_at_ms: Some(1_766_000_000_000),
+                run_id: Some("run-7".into()),
+                node_id: Some("look-up".into()),
+            },
+        ]);
+        self.subagent_instance_selected = Some(("hermes".into(), "hermes-1".into()));
+        self.subagent_instance_turns = Some(vec![
+            DirectTurn {
+                call_id: "log-0".into(),
+                role: "user".into(),
+                content: "Check the release notes and flag anything stale.".into(),
+                at_ms: Some(1_767_000_000_000),
+                reasoning_content: None,
+                tool_call_id: None,
+                tool_calls: Vec::new(),
+                live: false,
+                steer: false,
+                interrupted: false,
+            },
+            DirectTurn {
+                call_id: "log-1".into(),
+                role: "assistant".into(),
+                content: "The notes name version 1.4 while the build is 1.5.".into(),
+                at_ms: Some(1_767_000_030_000),
+                reasoning_content: None,
+                tool_call_id: None,
+                tool_calls: vec![InstanceToolCall {
+                    id: "call-1".into(),
+                    name: "read_file".into(),
+                    arguments: "{}".into(),
+                }],
+                live: false,
+                steer: false,
+                interrupted: false,
+            },
+        ]);
+        self.subagent_pending_handoff = 2;
         self.extagents_rows = Some(vec![
             ExtAgentRow {
                 name: "claude_code".into(),
@@ -13277,6 +13524,117 @@ mod agent_sheet_tests {
         assert_eq!(agent_stage(&agent), "add");
         agent.builtin = true;
         assert_eq!(agent_stage(&agent), "builtin");
+    }
+}
+
+#[cfg(test)]
+mod subagent_instance_tests {
+    use super::*;
+
+    fn instance_for(agent: &str, handle: &str) -> InstanceRow {
+        InstanceRow {
+            agent: agent.into(),
+            handle: handle.into(),
+            kind: "cli".into(),
+            status: "ok".into(),
+            title: Some("Check the release notes".into()),
+            run_title: None,
+            resumable: true,
+            updated_at_ms: Some(1_767_000_000_000),
+            created_at_ms: Some(1_766_000_000_000),
+            run_id: None,
+            node_id: None,
+        }
+    }
+
+    #[test]
+    fn the_instances_tab_reads_the_instances_of_the_session() {
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = State::default();
+        state.commands = Some(sender);
+        state.selected = Some(Session::new("demo:one".into(), "One"));
+        state.set_subagents_tab(SubagentsTab::Instances);
+        assert_eq!(state.subagents_tab, SubagentsTab::Instances);
+        match actions.try_recv() {
+            Ok(Action::LoadSubagentInstances) => {}
+            _ => panic!("expected the instances to be read"),
+        }
+    }
+
+    #[test]
+    fn an_instance_already_read_is_not_read_again() {
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = State::default();
+        state.commands = Some(sender);
+        state.selected = Some(Session::new("demo:one".into(), "One"));
+        state.subagent_instances = Some(vec![instance_for("hermes", "hermes-1")]);
+        state.set_subagents_tab(SubagentsTab::Instances);
+        assert!(actions.try_recv().is_err());
+    }
+
+    #[test]
+    fn opening_an_instance_reads_its_conversation() {
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = State::default();
+        state.commands = Some(sender);
+        state.open_subagent_instance("hermes", "hermes-1");
+        assert_eq!(
+            state.subagent_instance_selected,
+            Some(("hermes".into(), "hermes-1".into()))
+        );
+        match actions.try_recv() {
+            Ok(Action::LoadSubagentInstanceTurns { agent, handle }) => {
+                assert_eq!(agent, "hermes");
+                assert_eq!(handle, "hermes-1");
+            }
+            _ => panic!("expected the conversation to be read"),
+        }
+    }
+
+    #[test]
+    fn forgetting_an_instance_waits_for_the_second_word() {
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = State::default();
+        state.commands = Some(sender);
+        state.ask_forget_subagent_instance("hermes", "hermes-1");
+        assert_eq!(
+            state.subagent_instance_forget,
+            Some(("hermes".into(), "hermes-1".into()))
+        );
+        assert!(actions.try_recv().is_err());
+        state.confirm_forget_subagent_instance();
+        match actions.try_recv() {
+            Ok(Action::ForgetSubagentInstance { agent, handle }) => {
+                assert_eq!(agent, "hermes");
+                assert_eq!(handle, "hermes-1");
+            }
+            _ => panic!("expected the instance to be forgotten"),
+        }
+    }
+
+    #[test]
+    fn a_forgotten_instance_leaves_the_list() {
+        let mut state = State::default();
+        state.subagent_instances = Some(vec![
+            instance_for("hermes", "hermes-1"),
+            instance_for("researcher", "researcher-1"),
+        ]);
+        state.subagent_instance_selected = Some(("hermes".into(), "hermes-1".into()));
+        state.apply(
+            Update::SubagentInstanceForgotten {
+                agent: "hermes".into(),
+                handle: "hermes-1".into(),
+                removed: true,
+            },
+            &mut Tx::default(),
+        );
+        let rows = state
+            .subagent_instances
+            .as_ref()
+            .expect("the list is still there");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].handle, "researcher-1");
+        assert!(state.subagent_instance_selected.is_none());
     }
 }
 

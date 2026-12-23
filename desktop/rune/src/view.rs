@@ -12,7 +12,7 @@ use rune_kit::{Kit, Markdown};
 use crate::app::{
     ASK_CLIP_LINES, Action, AgentFilter, Connection, CronEdit, DATE_GAP_MINUTES, DeskChange,
     DeskPane, DeskPaneKind, Entry, ExtAgentsTab, ImportRowKind, KnowledgeAddKind, PERMISSION_TIERS,
-    Role, RoleValue, SettingsTab, SkillFilter, SkillsTab, State, SubagentOrb, Theme,
+    Role, RoleValue, SettingsTab, SkillFilter, SkillsTab, State, SubagentOrb, SubagentsTab, Theme,
     ask_is_clipped, chat_context_pin, chat_effort, chat_iter_cap, role_clearable,
     role_everos_missing, role_everos_section, role_follows_chat, role_kind, role_locked,
     role_media_kind, role_name, role_offered_models, role_optional, role_provider_name,
@@ -26,10 +26,11 @@ use crate::icons;
 use crate::protocol::{
     AgentPluginRow, AgentPluginServer, Approval, BrowserRef, BrowserTab, BugReportItem, ChannelRow,
     ClarifyRequest, ConfirmRequest, CredentialRequest, CronJob, CtxParts, DagRunRow,
-    DagSnapshotNode, Decision, Deliverable, ExtAgentRow, ExtSkill, ExtTool, KnowledgeBase,
-    KnowledgeDocument, KnowledgeHit, MachineRow, McpServer, MemoryItem, ProviderModels, SearchHit,
-    Session, SessionOrigin, SubagentCall, SubagentMessage, TaskBoardCard,
-    TrajectoryBlockDescriptor, TrajectoryEntry, TrajectoryTurn, UsageModel, UsageTotals,
+    DagSnapshotNode, Decision, Deliverable, DirectTurn, ExtAgentRow, ExtSkill, ExtTool,
+    InstanceRow, KnowledgeBase, KnowledgeDocument, KnowledgeHit, MachineRow, McpServer, MemoryItem,
+    ProviderModels, SearchHit, Session, SessionOrigin, SubagentCall, SubagentMessage,
+    TaskBoardCard, TrajectoryBlockDescriptor, TrajectoryEntry, TrajectoryTurn, UsageModel,
+    UsageTotals,
 };
 
 const BASE: &str = "#1a1713";
@@ -16571,11 +16572,21 @@ fn subagents_page(state: &State) -> El {
                 State::close_subagents,
             )),
     );
+    panel = panel.child(subagents_tab_row(state));
     if let Some(error) = &state.error {
         panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
     }
+    panel = panel.child(match state.subagents_tab {
+        SubagentsTab::Calls => subagent_calls_body(state),
+        SubagentsTab::Instances => subagent_instances_body(state),
+    });
+    panel
+}
+
+/// The delegated calls the main agent made, and the record of the one open.
+fn subagent_calls_body(state: &State) -> El {
     if state.selected.is_none() {
-        return panel.child(label(
+        return col().grow(1.0).center().child(label(
             "Open a session to see its subagent calls.",
             13.0,
             500.0,
@@ -16583,7 +16594,7 @@ fn subagents_page(state: &State) -> El {
         ));
     }
     let Some(calls) = &state.subagent_calls else {
-        return panel.child(label(
+        return col().grow(1.0).center().child(label(
             if state.subagent_busy {
                 "Loading subagent calls..."
             } else {
@@ -16594,6 +16605,7 @@ fn subagents_page(state: &State) -> El {
             MUTED,
         ));
     };
+    let mut panel = col().w_full().grow(1.0).min_h(0.0).gap(10.0);
     panel = panel.child(label(
         crate::i18n::fill(
             "{count} subagent calls",
@@ -16723,6 +16735,353 @@ fn subagents_page(state: &State) -> El {
             .child(el().w(1.0).h_full().fill(color(RULE)))
             .child(detail),
     )
+}
+
+/// The two things the page shows, and which one is open.
+fn subagents_tab_row(state: &State) -> El {
+    row()
+        .key("subagents-tabs")
+        .w_full()
+        .gap(8.0)
+        .child(subagents_tab_chip(
+            "subagents-tab-calls",
+            "Calls",
+            state.subagents_tab == SubagentsTab::Calls,
+            |s: &mut State| s.set_subagents_tab(SubagentsTab::Calls),
+        ))
+        .child(subagents_tab_chip(
+            "subagents-tab-instances",
+            "Instances",
+            state.subagents_tab == SubagentsTab::Instances,
+            |s: &mut State| s.set_subagents_tab(SubagentsTab::Instances),
+        ))
+}
+
+fn subagents_tab_chip(
+    key: &str,
+    title: &str,
+    selected: bool,
+    action: impl Fn(&mut State) + 'static,
+) -> El {
+    let title = crate::i18n::localize(title.to_owned());
+    row()
+        .key(key)
+        .role("button")
+        .label(title.as_str())
+        .focusable(true)
+        .h(28.0)
+        .px(12.0)
+        .center()
+        .radius(14.0)
+        .fill(color(if selected { WASH } else { PANEL }))
+        .border_sides([1.0; 4], color(if selected { GOLD } else { RULE }))
+        .hover_fill(color("#332b21"))
+        .child(label(
+            title.as_str(),
+            11.5,
+            600.0,
+            if selected { TEXT } else { MUTED },
+        ))
+        .on_press(action)
+}
+
+/// The instances this session has used, and the conversation of the one open.
+fn subagent_instances_body(state: &State) -> El {
+    if state.selected.is_none() {
+        return col().grow(1.0).center().child(label(
+            "Open a session to see its subagent instances.",
+            13.0,
+            500.0,
+            MUTED,
+        ));
+    }
+    let Some(instances) = &state.subagent_instances else {
+        return col().grow(1.0).center().child(label(
+            if state.subagent_instances_busy {
+                "Loading subagent instances..."
+            } else {
+                "No subagent instances loaded."
+            },
+            14.0,
+            500.0,
+            MUTED,
+        ));
+    };
+    let mut list = col()
+        .key("subagent-instances")
+        .w(380.0)
+        .h_full()
+        .scroll(ScrollSpec::default())
+        .gap(3.0);
+    if instances.is_empty() {
+        list = list.child(label(
+            "No subagent instances in this session.",
+            12.0,
+            450.0,
+            MUTED,
+        ));
+    }
+    for instance in instances {
+        list = list.child(instance_row(state, instance));
+    }
+    let mut panel = col().w_full().grow(1.0).min_h(0.0).gap(10.0);
+    panel = panel.child(label(
+        crate::i18n::fill(
+            "{count} subagent instances",
+            &[("count", &instances.len().to_string())],
+        ),
+        12.0,
+        500.0,
+        MUTED,
+    ));
+    if state.subagent_pending_handoff > 0 {
+        panel = panel.child(label(
+            crate::i18n::fill(
+                "{count} messages still to report to Raven",
+                &[("count", &state.subagent_pending_handoff.to_string())],
+            ),
+            11.5,
+            500.0,
+            GOLD,
+        ));
+    }
+    panel.child(
+        row()
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .gap(18.0)
+            .child(list)
+            .child(el().w(1.0).h_full().fill(color(RULE)))
+            .child(instance_detail_view(state)),
+    )
+}
+
+/// The ink a status wears, the same ladder the delegated calls use.
+fn instance_status_ink(status: &str) -> &'static str {
+    match status {
+        "run" | "running" | "pending" => GOLD,
+        "ok" | "done" | "completed" => GREEN,
+        "error" | "failed" | "cancelled" | "interrupted" => ERROR,
+        _ => MUTED,
+    }
+}
+
+/// One instance the session has used.
+fn instance_row(state: &State, instance: &InstanceRow) -> El {
+    let selected = state
+        .subagent_instance_selected
+        .as_ref()
+        .is_some_and(|(agent, handle)| agent == &instance.agent && handle == &instance.handle);
+    let agent = instance.agent.clone();
+    let handle = instance.handle.clone();
+    let title = instance
+        .title
+        .clone()
+        .filter(|title| !title.trim().is_empty())
+        .unwrap_or_else(|| instance.handle.clone());
+    let mut item = row()
+        .key(format!("instance-{}-{}", instance.agent, instance.handle))
+        .role("button")
+        .label(title.as_str())
+        .focusable(true)
+        .h(46.0)
+        .center_y()
+        .gap(8.0)
+        .px(9.0)
+        .radius(7.0)
+        .fill(if selected {
+            color(WASH)
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover_fill(color(WASH))
+        .child(
+            el().size(6.0, 6.0)
+                .radius(3.0)
+                .fill(color(instance_status_ink(instance.status.as_str()))),
+        )
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(1.0)
+                .child(
+                    label(
+                        title.as_str(),
+                        12.5,
+                        550.0,
+                        if selected { TEXT } else { MUTED },
+                    )
+                    .truncate(),
+                )
+                .child(label(instance.agent.as_str(), 10.5, 450.0, MUTED)),
+        )
+        .child(label(instance.status.as_str(), 10.5, 600.0, MUTED));
+    if instance.resumable {
+        item = item.child(label("resumable", 10.0, 500.0, GREEN));
+    }
+    if instance.run_title.is_some() {
+        item = item.child(label("from graph", 10.0, 500.0, GOLD));
+    }
+    item.on_press(move |s: &mut State| s.open_subagent_instance(&agent, &handle))
+}
+
+/// One instance's own conversation, and the one action its state calls for.
+fn instance_detail_view(state: &State) -> El {
+    let Some((agent, handle)) = state.subagent_instance_selected.clone() else {
+        return col()
+            .grow(1.0)
+            .center()
+            .child(label("Select an instance", 13.0, 500.0, MUTED));
+    };
+    let instance = state.selected_subagent_instance().cloned();
+    let title = instance
+        .as_ref()
+        .and_then(|row| row.title.clone())
+        .filter(|title| !title.trim().is_empty())
+        .unwrap_or_else(|| handle.clone());
+    let status = instance
+        .as_ref()
+        .map(|row| row.status.clone())
+        .unwrap_or_default();
+    let mut panel = col()
+        .key("instance-detail")
+        .w_full()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(8.0)
+        .child(label(title.as_str(), 15.0, 620.0, TEXT).wrap_anywhere())
+        .child(
+            row()
+                .w_full()
+                .gap(10.0)
+                .child(label(agent.as_str(), 11.0, 500.0, MUTED))
+                .child(label(handle.as_str(), 11.0, 500.0, MUTED))
+                .child(label(
+                    status.as_str(),
+                    11.0,
+                    600.0,
+                    instance_status_ink(status.as_str()),
+                )),
+        );
+    if let Some(run_title) = instance.as_ref().and_then(|row| row.run_title.clone()) {
+        panel = panel.child(label(run_title.as_str(), 11.5, 450.0, MUTED).wrap_anywhere());
+    }
+    if state.subagent_instance_forget.as_ref() == Some(&(agent.clone(), handle.clone())) {
+        panel = panel.child(
+            row()
+                .key("instance-forget-row")
+                .w_full()
+                .gap(8.0)
+                .child(
+                    label(
+                        "Forget this instance? Its records stay on disk.",
+                        11.5,
+                        600.0,
+                        ERROR,
+                    )
+                    .grow(1.0)
+                    .wrap_anywhere(),
+                )
+                .child(caption_button(
+                    "instance-forget-cancel",
+                    "Cancel",
+                    true,
+                    State::cancel_forget_subagent_instance,
+                ))
+                .child(caption_button(
+                    "instance-forget-confirm",
+                    "Forget",
+                    true,
+                    State::confirm_forget_subagent_instance,
+                )),
+        );
+    } else {
+        panel = panel.child(row().key("instance-forget").w_full().child(caption_button(
+            "instance-forget-ask",
+            "Forget",
+            true,
+            {
+                let agent = agent.clone();
+                let handle = handle.clone();
+                move |s: &mut State| s.ask_forget_subagent_instance(&agent, &handle)
+            },
+        )));
+    }
+    let mut turns = col()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .gap(5.0);
+    match &state.subagent_instance_turns {
+        Some(loaded) if !loaded.is_empty() => {
+            for (index, turn) in loaded.iter().enumerate() {
+                turns = turns.child(instance_turn_row(turn, index));
+            }
+        }
+        Some(_) => {
+            turns = turns.child(label("No turns yet.", 12.0, 450.0, MUTED));
+        }
+        None => {
+            turns = turns.child(label(
+                if state.subagent_instance_turns_busy {
+                    "Loading the conversation..."
+                } else {
+                    "No conversation loaded."
+                },
+                12.0,
+                450.0,
+                MUTED,
+            ));
+        }
+    }
+    panel = panel.child(turns);
+    if let Some(status) = &state.subagent_instance_status {
+        panel = panel.child(label(status.as_str(), 12.0, 450.0, MUTED).wrap_anywhere());
+    }
+    panel
+}
+
+/// One turn of one instance's conversation.
+fn instance_turn_row(turn: &DirectTurn, index: usize) -> El {
+    let role = if turn.role.is_empty() {
+        "message"
+    } else {
+        turn.role.as_str()
+    };
+    let mut panel = col()
+        .key(format!("instance-turn-{index}"))
+        .w_full()
+        .gap(2.0)
+        .padding(8.0)
+        .radius(6.0)
+        .fill(color(PANEL))
+        .child(label(role, 10.5, 600.0, MUTED));
+    if let Some(thought) = &turn.reasoning_content {
+        if !thought.trim().is_empty() {
+            panel = panel.child(label(thought.as_str(), 11.5, 450.0, MUTED).wrap_anywhere());
+        }
+    }
+    if !turn.content.is_empty() {
+        panel = panel.child(label(turn.content.as_str(), 12.0, 450.0, TEXT).wrap_anywhere());
+    }
+    for call in &turn.tool_calls {
+        panel = panel.child(label(
+            crate::i18n::fill("Called {name}", &[("name", call.name.as_str())]),
+            10.5,
+            500.0,
+            GOLD,
+        ));
+    }
+    if turn.interrupted {
+        panel = panel.child(label("This turn was interrupted.", 10.5, 500.0, ERROR));
+    }
+    if turn.live {
+        panel = panel.child(label("running", 10.5, 500.0, GOLD));
+    }
+    panel
 }
 
 /// One of the questions the list answers, with how many rows it holds.

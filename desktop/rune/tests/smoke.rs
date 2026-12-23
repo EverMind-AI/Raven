@@ -999,3 +999,76 @@ fn the_cron_page_edits_a_schedule_and_shows_its_runs() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn the_subagents_page_lists_the_instances_of_the_session() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-instances-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the instances directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("instances.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "subagents"}, {"t": 0.45, "type": "tap", "key": "subagents-tab-instances"}, {"t": 1.25, "type": "tap", "key": "instance-forget-ask"}]}"#,
+    )
+    .expect("write the instances script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.35,0.95,1.60".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted instances run must finish");
+    let calls_raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the calls tree");
+    let calls_tree: serde_json::Value =
+        serde_json::from_str(&calls_raw).expect("the calls tree is valid JSON");
+    let calls_keys = tree_keys(&calls_tree);
+    for key in ["subagents-page", "subagents-tabs", "subagents-tab-calls"] {
+        assert!(
+            calls_keys.iter().any(|found| found == key),
+            "the subagents tree has no {key}: {calls_keys:?}"
+        );
+    }
+    let list_raw =
+        std::fs::read_to_string(dir.join("tree.1.json")).expect("read the instances tree");
+    let list_tree: serde_json::Value =
+        serde_json::from_str(&list_raw).expect("the instances tree is valid JSON");
+    let list_keys = tree_keys(&list_tree);
+    for key in [
+        "subagents-tab-instances",
+        "subagent-instances",
+        "instance-hermes-hermes-1",
+        "instance-researcher-researcher-1",
+        "instance-detail",
+        "instance-turn-0",
+        "instance-turn-1",
+        "instance-forget",
+        "instance-forget-ask",
+    ] {
+        assert!(
+            list_keys.iter().any(|found| found == key),
+            "the instances tree has no {key}: {list_keys:?}"
+        );
+    }
+    let forget_raw =
+        std::fs::read_to_string(dir.join("tree.2.json")).expect("read the forget tree");
+    let forget_tree: serde_json::Value =
+        serde_json::from_str(&forget_raw).expect("the forget tree is valid JSON");
+    let forget_keys = tree_keys(&forget_tree);
+    for key in [
+        "instance-forget-row",
+        "instance-forget-cancel",
+        "instance-forget-confirm",
+    ] {
+        assert!(
+            forget_keys.iter().any(|found| found == key),
+            "the forget tree has no {key}: {forget_keys:?}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
