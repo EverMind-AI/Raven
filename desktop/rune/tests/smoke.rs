@@ -1079,6 +1079,7 @@ fn the_subagents_page_lists_the_instances_of_the_session() {
         "instance-mode-toggle",
         "instance-field-model",
         "instance-model-toggle",
+        "instance-clock-researcher-researcher-1",
     ] {
         assert!(
             list_keys.iter().any(|found| found == key),

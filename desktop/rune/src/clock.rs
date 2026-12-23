@@ -210,6 +210,37 @@ pub fn instant_label(ms: u64, now: &Moment) -> String {
     )
 }
 
+/// The current instant in milliseconds since the epoch.
+pub fn now_ms() -> u64 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        js_sys::Date::now() as u64
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|since| since.as_millis() as u64)
+            .unwrap_or(0)
+    }
+}
+
+/// A duration in one compact spelling: whole seconds under a minute, minutes
+/// and seconds past it, hours and minutes past an hour.
+pub fn duration_text(ms: u64) -> String {
+    let total = ms / 1000;
+    let hours = total / 3600;
+    let minutes = (total % 3600) / 60;
+    let seconds = total % 60;
+    if hours > 0 {
+        format!("{hours}h {minutes}m")
+    } else if minutes > 0 {
+        format!("{minutes}m {seconds}s")
+    } else {
+        format!("{seconds}s")
+    }
+}
+
 /// A Unix timestamp read beside a row, or nothing when none was measured.
 pub fn when_label(epoch_s: f64, now: &Moment) -> String {
     if !epoch_s.is_finite() || epoch_s <= 0.0 {
@@ -306,6 +337,14 @@ fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_duration_is_spelled_in_one_way() {
+        assert_eq!(super::duration_text(45_000), "45s");
+        assert_eq!(super::duration_text(200_000), "3m 20s");
+        assert_eq!(super::duration_text(7_500_000), "2h 5m");
+        assert_eq!(super::duration_text(0), "0s");
+    }
 
     fn moment(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> Moment {
         Moment {
