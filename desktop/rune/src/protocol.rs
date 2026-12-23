@@ -1144,11 +1144,26 @@ pub struct TrajectoryBlockDescriptor {
     pub reason: Option<String>,
 }
 
+/// One block of a trajectory entry, read in full.
+#[derive(Clone, Deserialize)]
+pub struct TrajectoryBlockReply {
+    #[serde(default)]
+    pub block_id: String,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub data: Option<Value>,
+}
+
 #[derive(Clone, Deserialize)]
 pub struct TrajectoryDetail {
     pub entry_id: String,
     #[serde(default)]
     pub entry_revision: u64,
+    /// The version of the entry this detail answers for. A block is read
+    /// against it, so a block never belongs to another version.
+    #[serde(default)]
+    pub epoch: String,
     #[serde(default)]
     pub kind: String,
     #[serde(default)]

@@ -23,8 +23,8 @@ use crate::protocol::{
     PlughubDetailReply, ProjectSkillsReply, ProviderModels, SearchHit, Session, SessionModeOption,
     SessionOrigin, SettingsUsage, SkillDetail, StoredMessage, SubagentCall, SubagentContext,
     SubagentInstanceModeReply, SubagentInstanceModelReply, SubagentModeOption, TaskBoards,
-    TaskNode, TaskRow, TrajectoryDetail, TrajectoryEntry, TrajectoryExportStatus, TrajectoryState,
-    TrajectoryTurn, TurnEvent, WireToolCall,
+    TaskNode, TaskRow, TrajectoryBlockDescriptor, TrajectoryDetail, TrajectoryEntry,
+    TrajectoryExportStatus, TrajectoryState, TrajectoryTurn, TurnEvent, WireToolCall,
 };
 
 #[derive(Clone, Copy)]
@@ -2063,6 +2063,14 @@ pub enum Action {
     LoadKnowledgeChunks {
         document_id: String,
     },
+    /// Read one block of a trajectory entry in full.
+    LoadTrajectoryBlock {
+        session_key: String,
+        entry_id: String,
+        entry_revision: u64,
+        epoch: String,
+        block_id: String,
+    },
     /// Take one piece out of the search, or put it back.
     SetKnowledgeChunkEnabled {
         document_id: String,
@@ -2698,6 +2706,12 @@ pub enum Update {
     },
     /// The server refused to take a turn for one instance.
     InstanceTurnFailed(String),
+    /// One block of a trajectory entry, read in full.
+    TrajectoryBlock {
+        block_id: String,
+        reason: Option<String>,
+        data: Option<Value>,
+    },
     /// One instance's mode override, and the rungs it may take.
     SubagentInstanceMode(SubagentInstanceModeReply),
     /// One instance's model override, and the models it may take.
@@ -4167,6 +4181,9 @@ pub struct State {
     pub trajectory_selected: Option<String>,
     pub trajectory_detail: Option<TrajectoryDetail>,
     pub trajectory_detail_busy: bool,
+    /// The bodies of the blocks that have been read, by the block.
+    pub trajectory_blocks: BTreeMap<String, String>,
+    pub trajectory_block_busy: bool,
     pub trajectory_status: Option<String>,
     pub models: Option<ModelOptions>,
     pub model_busy: bool,
@@ -4633,6 +4650,8 @@ impl Default for State {
             trajectory_selected: None,
             trajectory_detail: None,
             trajectory_detail_busy: false,
+            trajectory_blocks: BTreeMap::new(),
+            trajectory_block_busy: false,
             trajectory_status: None,
             models: None,
             model_busy: false,
@@ -9359,11 +9378,42 @@ impl State {
         self.trajectory_selected = Some(entry_id.to_owned());
         self.trajectory_detail = None;
         self.trajectory_detail_busy = true;
+        // The blocks on screen belong to the entry that was open before.
+        self.trajectory_blocks.clear();
         if !self.dispatch(Action::LoadTrajectoryDetail {
             entry_id: entry_id.to_owned(),
             revision,
         }) {
             self.trajectory_detail_busy = false;
+        }
+    }
+
+    /// Read one block of the trajectory entry in full. The descriptor holds
+    /// a preview of it; the body is read on a press.
+    pub fn open_trajectory_block(&mut self, block_id: &str) {
+        if self.trajectory_block_busy {
+            return;
+        }
+        let Some(detail) = self.trajectory_detail.clone() else {
+            return;
+        };
+        let Some(session) = self.trajectory_session.clone() else {
+            return;
+        };
+        if detail.epoch.trim().is_empty() {
+            self.trajectory_status =
+                Some("This gateway does not say which version of the entry this is.".into());
+            return;
+        }
+        self.trajectory_block_busy = self.commands.is_some();
+        if self.trajectory_block_busy {
+            self.dispatch(Action::LoadTrajectoryBlock {
+                session_key: session,
+                entry_id: detail.entry_id,
+                entry_revision: detail.entry_revision,
+                epoch: detail.epoch,
+                block_id: block_id.to_owned(),
+            });
         }
     }
 
@@ -12659,6 +12709,25 @@ impl State {
                 self.trajectory_detail_busy = false;
                 self.trajectory_busy = false;
             }
+            Update::TrajectoryBlock {
+                block_id,
+                reason,
+                data,
+            } => {
+                self.trajectory_block_busy = false;
+                match data {
+                    Some(value) => {
+                        let body = serde_json::to_string_pretty(&value).unwrap_or_default();
+                        self.trajectory_blocks.insert(block_id, body);
+                    }
+                    None => {
+                        self.trajectory_blocks.remove(&block_id);
+                        self.trajectory_status = Some(
+                            reason.unwrap_or_else(|| "This block has nothing to show.".into()),
+                        );
+                    }
+                }
+            }
             Update::TrajectoryStatus(message) => {
                 self.trajectory_status = Some(message);
                 self.trajectory_busy = false;
@@ -14289,6 +14358,62 @@ impl State {
             },
         ]);
         self.knowledge_chunk_total = 2;
+        // A recorded turn, so the trajectory page has an entry and its
+        // blocks to show.
+        self.trajectory_session = Some("demo:checks".into());
+        self.trajectory_state = Some(TrajectoryState {
+            enabled: true,
+            recording_enabled: true,
+        });
+        self.trajectory_phase = "ready".into();
+        self.trajectory_entries = Some(vec![TrajectoryEntry {
+            entry_id: "entry-1".into(),
+            revision: 3,
+            kind: "model_call".into(),
+            span_name: "model.turn".into(),
+            slot: "main".into(),
+            turn_number: Some(1),
+            origin: "assistant".into(),
+            event_time: "2026-12-17T06:00:00Z".into(),
+            operation_status: "ok".into(),
+            failure_entry: false,
+        }]);
+        self.trajectory_selected = Some("entry-1".into());
+        self.trajectory_detail = Some(TrajectoryDetail {
+            entry_id: "entry-1".into(),
+            entry_revision: 3,
+            epoch: "demo-epoch".into(),
+            kind: "model_call".into(),
+            span_name: "model.turn".into(),
+            slot: "main".into(),
+            operation_status: "ok".into(),
+            failure_entry: false,
+            integrity: Vec::new(),
+            notes: Vec::new(),
+            blocks: vec![
+                TrajectoryBlockDescriptor {
+                    id: "block-1".into(),
+                    renderer: "json".into(),
+                    availability: "available".into(),
+                    preview: Some(json!({"model": "raven-chat", "tokens": 812})),
+                    total_items: Some(2),
+                    reason: None,
+                },
+                TrajectoryBlockDescriptor {
+                    id: "block-2".into(),
+                    renderer: "json".into(),
+                    availability: "unavailable".into(),
+                    preview: None,
+                    total_items: None,
+                    reason: Some("The gateway kept only a preview of this block.".into()),
+                },
+            ],
+            truncated: false,
+        });
+        self.trajectory_blocks.insert(
+            "block-1".into(),
+            "{\n  \"model\": \"raven-chat\",\n  \"tokens\": 812\n}".into(),
+        );
         self.channels_gateway = true;
         self.channel_qr = Some(ChannelQr {
             name: "weixin".into(),
@@ -20216,5 +20341,131 @@ mod channel_page_tests {
             names,
             vec!["slack", "qq", "feishu", "weixin", "telegram", "email"]
         );
+    }
+}
+
+#[cfg(test)]
+mod trajectory_block_tests {
+    use super::*;
+
+    fn state_with_entry() -> State {
+        let mut state = State::default();
+        state.connection = Connection::Online;
+        state.selected = Some(Session::new("s1".into(), "Session one"));
+        state.trajectory_session = Some("s1".into());
+        state.trajectory_detail = Some(TrajectoryDetail {
+            entry_id: "entry-1".into(),
+            entry_revision: 3,
+            epoch: "epoch-1".into(),
+            kind: "model_call".into(),
+            span_name: "model.turn".into(),
+            slot: "main".into(),
+            operation_status: "ok".into(),
+            failure_entry: false,
+            integrity: Vec::new(),
+            notes: Vec::new(),
+            blocks: vec![TrajectoryBlockDescriptor {
+                id: "block-1".into(),
+                renderer: "json".into(),
+                availability: "available".into(),
+                preview: None,
+                total_items: None,
+                reason: None,
+            }],
+            truncated: false,
+        });
+        state
+    }
+
+    #[test]
+    fn a_block_is_read_against_the_version_of_its_entry() {
+        let mut state = state_with_entry();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.open_trajectory_block("block-1");
+        assert!(state.trajectory_block_busy);
+        match actions.try_recv() {
+            Ok(Action::LoadTrajectoryBlock {
+                session_key,
+                entry_id,
+                entry_revision,
+                epoch,
+                block_id,
+            }) => {
+                assert_eq!(session_key, "s1");
+                assert_eq!(entry_id, "entry-1");
+                assert_eq!(entry_revision, 3);
+                assert_eq!(epoch, "epoch-1");
+                assert_eq!(block_id, "block-1");
+            }
+            _ => panic!("the block read must name the entry it belongs to"),
+        }
+    }
+
+    #[test]
+    fn an_entry_without_a_version_sends_no_request() {
+        let mut state = state_with_entry();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        if let Some(detail) = state.trajectory_detail.as_mut() {
+            detail.epoch = String::new();
+        }
+        state.open_trajectory_block("block-1");
+        assert!(!state.trajectory_block_busy);
+        assert!(actions.try_recv().is_err());
+        assert_eq!(
+            state.trajectory_status.as_deref(),
+            Some("This gateway does not say which version of the entry this is.")
+        );
+    }
+
+    #[test]
+    fn the_body_of_a_block_is_kept_as_it_arrives() {
+        let mut state = state_with_entry();
+        state.apply(
+            Update::TrajectoryBlock {
+                block_id: "block-1".into(),
+                reason: None,
+                data: Some(json!({"model": "raven-chat", "tokens": 812})),
+            },
+            &mut Tx::default(),
+        );
+        let body = state
+            .trajectory_blocks
+            .get("block-1")
+            .map(String::as_str)
+            .unwrap_or_default();
+        assert!(body.contains("\"model\""));
+        assert!(body.contains("raven-chat"));
+    }
+
+    #[test]
+    fn a_block_with_nothing_in_it_says_so() {
+        let mut state = state_with_entry();
+        state.apply(
+            Update::TrajectoryBlock {
+                block_id: "block-1".into(),
+                reason: Some("The gateway kept only a preview of this block.".into()),
+                data: None,
+            },
+            &mut Tx::default(),
+        );
+        assert!(!state.trajectory_blocks.contains_key("block-1"));
+        assert_eq!(
+            state.trajectory_status.as_deref(),
+            Some("The gateway kept only a preview of this block.")
+        );
+    }
+
+    #[test]
+    fn another_entry_takes_the_blocks_of_the_last_one_off_the_screen() {
+        let mut state = state_with_entry();
+        let (sender, _actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state
+            .trajectory_blocks
+            .insert("block-1".into(), "{}".into());
+        state.select_trajectory("entry-2", 1);
+        assert!(state.trajectory_blocks.is_empty());
     }
 }
