@@ -15952,6 +15952,8 @@
     "The agent's own default": "智能体自己的默认模型",
     "Use the agent's own": "用智能体自己的",
     "Use": "使用",
-    "The agent runs on the model it ships with.": "这个智能体用它自带的模型运行。"
+    "The agent runs on the model it ships with.": "这个智能体用它自带的模型运行。",
+    "Hand it to Raven": "交给 Raven 处理",
+    "The agent {name} did not work: {reason}. Look into it and fix what you can yourself; tell me only when something needs me.": "智能体 {name} 没有正常工作：{reason}。帮我排查一下，能修的直接修好，确实需要我操作的时候再告诉我。"
   }
 }

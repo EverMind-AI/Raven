@@ -320,6 +320,7 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 41] = [
             "agent-codex",
             "agent-gemini_cli",
             "agent-gpt_agent",
+            "agent-mira_agent",
             "agent-detail",
             "agent-field-description",
             "agent-description",
@@ -329,6 +330,8 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 41] = [
             "agent-test",
             "agent-remove",
             "agent-remove-ask",
+            "agent-refusal",
+            "agent-hand-raven",
         ],
         &[
             "agent-api-key",

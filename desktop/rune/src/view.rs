@@ -17311,7 +17311,17 @@ fn agent_detail_view(state: &State) -> El {
                 .key("agent-refusal")
                 .gap(3.0)
                 .child(label("That did not work:", 12.0, 600.0, ERROR))
-                .child(label(failed.as_str(), 12.0, 450.0, ERROR).wrap_anywhere()),
+                .child(label(failed.as_str(), 12.0, 450.0, ERROR).wrap_anywhere())
+                .child(caption_button(
+                    "agent-hand-raven",
+                    "Hand it to Raven",
+                    true,
+                    {
+                        let name = name.clone();
+                        let failed = failed.clone();
+                        move |s: &mut State| s.hand_to_raven(&name, &failed)
+                    },
+                )),
         );
     }
     panel
