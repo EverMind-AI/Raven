@@ -1925,6 +1925,60 @@
           ]
         }
       ]
+    },
+    {
+      "id": "magic-hour",
+      "version": "1.0.0",
+      "name": {
+        "zh": "Magic Hour",
+        "en": "Magic Hour"
+      },
+      "summary": {
+        "zh": "生成与编辑视频、图片和语音",
+        "en": "Generate and edit video, images, and speech"
+      },
+      "description": {
+        "zh": "Magic Hour 官方远程 MCP 服务:文字或图片生成视频、图片生成与编辑、视频换脸、对口型、视频翻译配音和文字转语音。需要 Magic Hour API key。生成内容会消耗账户积分。",
+        "en": "Magic Hour's official remote MCP server: text or image to video, image generation and editing, video face swap, lip sync, video dubbing, and text-to-speech. Requires a Magic Hour API key. Generation spends credits from your account."
+      },
+      "category": "media",
+      "publisher": {
+        "name": "Magic Hour",
+        "verified": true
+      },
+      "homepage": "https://magichour.ai/mcp",
+      "risk_tier": 2,
+      "contributes": [
+        {
+          "kind": "mcp",
+          "connection": {
+            "type": "streamableHttp",
+            "url": "https://mcp.magichour.ai/?profile=core",
+            "toolTimeout": 300
+          },
+          "auth": {
+            "mode": "apikey",
+            "fields": [
+              {
+                "key": "MAGIC_HOUR_API_KEY",
+                "label": {
+                  "zh": "Magic Hour API Key",
+                  "en": "Magic Hour API key"
+                },
+                "secret": true,
+                "into": "headers.Authorization",
+                "template": "Bearer {value}",
+                "help_url": "https://magichour.ai/developer?tab=api-keys"
+              }
+            ]
+          },
+          "tools_preview": [
+            "create_video_from_image",
+            "generate_image",
+            "create_lip_sync_video"
+          ]
+        }
+      ]
     }
   ]
 }
