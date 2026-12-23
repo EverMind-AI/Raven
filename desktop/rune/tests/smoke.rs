@@ -13,7 +13,7 @@ use raven_rune::App;
 /// The checkpoints the script is checked at, the keys each one must show,
 /// and the keys it must not show. The times are the same ones the script
 /// uses, so the trees line up with the taps that precede them.
-const CHECKPOINTS: [(&str, &[&str], &[&str]); 39] = [
+const CHECKPOINTS: [(&str, &[&str], &[&str]); 41] = [
     (
         "0.22",
         &[
@@ -371,7 +371,28 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 39] = [
         &["agent-api-key"],
     ),
     (
-        "14.10",
+        "14.35",
+        &[
+            "agent-detail",
+            "agent-field-model",
+            "agent-model-toggle",
+            "agent-model-clear",
+        ],
+        &["agent-model-list", "agent-install"],
+    ),
+    (
+        "14.85",
+        &[
+            "agent-detail",
+            "agent-field-model",
+            "agent-model-list",
+            "agent-model-gpt-5",
+            "agent-model-claude-sonnet",
+        ],
+        &["agent-install"],
+    ),
+    (
+        "15.10",
         &[
             "extagents-page",
             "extagents-tab-machines",
@@ -384,7 +405,7 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 39] = [
         &["machine-form", "machine-detail", "agent-detail"],
     ),
     (
-        "14.35",
+        "15.35",
         &[
             "machines-page",
             "machine-detail",
@@ -402,7 +423,7 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 39] = [
         &["machine-form"],
     ),
     (
-        "14.60",
+        "15.65",
         &[
             "machines-page",
             "machine-form",

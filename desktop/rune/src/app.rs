@@ -18,11 +18,11 @@ use crate::protocol::{
     ExtAgentRow, ExtSkill, ExtTool, FsDirsReply, FsEntry, ImportCurrent, ImportPhase, ImportScan,
     ImportStatus, KnowledgeBase, KnowledgeDocument, KnowledgeFolder, KnowledgeHit, KnowledgeStatus,
     MachineAdded, MachineInstallStarted, MachineProblem, MachineRemoved, MachineRow, McpServer,
-    MemoryItem, MemoryStats, ModelOptions, PictureSearch, PlughubDetailReply, ProjectSkillsReply,
-    ProviderModels, SearchHit, Session, SessionModeOption, SessionOrigin, SettingsUsage,
-    SkillDetail, StoredMessage, SubagentCall, SubagentContext, TaskBoards, TaskNode, TaskRow,
-    TrajectoryDetail, TrajectoryEntry, TrajectoryExportStatus, TrajectoryState, TrajectoryTurn,
-    TurnEvent, WireToolCall,
+    MemoryItem, MemoryStats, ModelChoice, ModelOptions, PictureSearch, PlughubDetailReply,
+    ProjectSkillsReply, ProviderModels, SearchHit, Session, SessionModeOption, SessionOrigin,
+    SettingsUsage, SkillDetail, StoredMessage, SubagentCall, SubagentContext, TaskBoards, TaskNode,
+    TaskRow, TrajectoryDetail, TrajectoryEntry, TrajectoryExportStatus, TrajectoryState,
+    TrajectoryTurn, TurnEvent, WireToolCall,
 };
 
 #[derive(Clone, Copy)]
@@ -1837,6 +1837,11 @@ pub enum Action {
         name: String,
         source: String,
     },
+    /// The model this agent runs on, or none for the agent's own default.
+    SetAgentModel {
+        name: String,
+        model: Option<String>,
+    },
     /// Ask the installer to put a preset on this computer. The work runs in
     /// the background on the server; the list reports it until it ends.
     InstallAgent {
@@ -3567,6 +3572,8 @@ pub struct State {
     pub agent_remove_ask: Option<String>,
     /// Which of the reader's three questions the list answers.
     pub agent_filter: AgentFilter,
+    /// Whether the model's own menu is open in the sheet.
+    pub agent_model_open: bool,
     /// Whether an install is on its way, so the list is read again.
     pub agent_install_watching: bool,
     /// When the list is read again for that install.
@@ -4002,6 +4009,7 @@ impl Default for State {
             agent_failed: BTreeMap::new(),
             agent_remove_ask: None,
             agent_filter: AgentFilter::All,
+            agent_model_open: false,
             agent_install_watching: false,
             agent_install_poll_at: 0.0,
             machines: None,
@@ -7762,6 +7770,28 @@ impl State {
             api_key,
             machine,
             remote_cwd,
+        }) {
+            self.agent_busy = None;
+            self.agent_busy_note = None;
+        }
+    }
+
+    /// Show or hide the model's own menu in the sheet.
+    pub fn toggle_agent_model_list(&mut self) {
+        self.agent_model_open = !self.agent_model_open;
+    }
+
+    /// The model this agent runs on, or none for the agent's own default.
+    pub fn set_agent_model(&mut self, name: &str, model: Option<String>) {
+        if self.agent_busy.is_some() {
+            return;
+        }
+        self.agent_busy = Some(name.to_owned());
+        self.agent_busy_note = Some("Saving.".into());
+        self.agent_failed.remove(name);
+        if !self.dispatch(Action::SetAgentModel {
+            name: name.to_owned(),
+            model,
         }) {
             self.agent_busy = None;
             self.agent_busy_note = None;
@@ -12425,6 +12455,9 @@ impl State {
                 has_api_key: false,
                 test_running: false,
                 installation: None,
+                model: None,
+                model_choices: Vec::new(),
+                model_source: String::new(),
             },
             ExtAgentRow {
                 name: "codex".into(),
@@ -12443,6 +12476,9 @@ impl State {
                 has_api_key: false,
                 test_running: false,
                 installation: None,
+                model: None,
+                model_choices: Vec::new(),
+                model_source: String::new(),
             },
             ExtAgentRow {
                 name: "gemini_cli".into(),
@@ -12467,6 +12503,41 @@ impl State {
                     prepared: None,
                     operation: None,
                 }),
+                model: None,
+                model_choices: Vec::new(),
+                model_source: String::new(),
+            },
+            ExtAgentRow {
+                name: "mira_agent".into(),
+                preset: Some("mira".into()),
+                kind: "acp".into(),
+                description: "An agent reached over ACP.".into(),
+                enabled: true,
+                configured: true,
+                builtin: false,
+                vendored: false,
+                own: false,
+                machine: None,
+                probe_status: "ready".into(),
+                probe_detail: String::new(),
+                group: "installed".into(),
+                has_api_key: false,
+                test_running: false,
+                installation: None,
+                model: Some("gpt-5".into()),
+                model_choices: vec![
+                    ModelChoice {
+                        value: "gpt-5".into(),
+                        name: "GPT-5".into(),
+                        group: "OpenAI".into(),
+                    },
+                    ModelChoice {
+                        value: "claude-sonnet".into(),
+                        name: "Claude Sonnet".into(),
+                        group: "Anthropic".into(),
+                    },
+                ],
+                model_source: "agent".into(),
             },
             ExtAgentRow {
                 name: "gpt_agent".into(),
@@ -12485,6 +12556,9 @@ impl State {
                 has_api_key: false,
                 test_running: false,
                 installation: None,
+                model: None,
+                model_choices: Vec::new(),
+                model_source: String::new(),
             },
         ]);
         self.machines = Some(vec![
@@ -12793,6 +12867,9 @@ mod agent_sheet_tests {
             has_api_key: false,
             test_running: false,
             installation: None,
+            model: None,
+            model_choices: Vec::new(),
+            model_source: String::new(),
         }
     }
 
@@ -12979,6 +13056,36 @@ mod agent_sheet_tests {
         match actions.try_recv() {
             Ok(Action::ConnectAgent { remote_cwd, .. }) => assert!(remote_cwd.is_empty()),
             _ => panic!("expected a ConnectAgent action"),
+        }
+    }
+
+    #[test]
+    fn a_model_pick_is_written_with_the_value_the_menu_names() {
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = State::default();
+        state.commands = Some(sender);
+        state.set_agent_model("mira_agent", Some("claude-sonnet".into()));
+        match actions.try_recv() {
+            Ok(Action::SetAgentModel { name, model }) => {
+                assert_eq!(name, "mira_agent");
+                assert_eq!(model.as_deref(), Some("claude-sonnet"));
+            }
+            _ => panic!("expected a SetAgentModel action"),
+        }
+    }
+
+    #[test]
+    fn a_model_can_be_given_back_to_the_agent() {
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = State::default();
+        state.commands = Some(sender);
+        state.set_agent_model("mira_agent", None);
+        match actions.try_recv() {
+            Ok(Action::SetAgentModel { name, model }) => {
+                assert_eq!(name, "mira_agent");
+                assert!(model.is_none());
+            }
+            _ => panic!("expected a SetAgentModel action"),
         }
     }
 
@@ -13536,6 +13643,9 @@ mod orb_tests {
             has_api_key: false,
             test_running: false,
             installation: None,
+            model: None,
+            model_choices: Vec::new(),
+            model_source: String::new(),
         }
     }
 

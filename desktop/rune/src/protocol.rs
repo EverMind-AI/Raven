@@ -1182,6 +1182,26 @@ pub struct ExtAgentRow {
     /// How this agent can be installed here, and the install in flight.
     #[serde(default)]
     pub installation: Option<AgentInstallation>,
+    /// The model this agent runs on, when one was picked.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// The models this agent may run on, as its own menu names them.
+    #[serde(default)]
+    pub model_choices: Vec<ModelChoice>,
+    /// What a write of a model may set on this row: the agent's own menu, the
+    /// host's catalogue, or nothing at all.
+    #[serde(default)]
+    pub model_source: String,
+}
+
+/// One model an agent can run on, as the menu that offers it names it.
+#[derive(Clone, Deserialize)]
+pub struct ModelChoice {
+    pub value: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub group: String,
 }
 
 /// What the installer says about one agent: whether this computer may

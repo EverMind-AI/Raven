@@ -16989,6 +16989,108 @@ fn agent_detail_view(state: &State) -> El {
                 ),
         );
     }
+    if agent.model_source != "fixed" {
+        let current = agent.model.clone().unwrap_or_default();
+        let shown = agent
+            .model_choices
+            .iter()
+            .find(|choice| choice.value == current)
+            .map(|choice| choice.name.clone())
+            .unwrap_or_else(|| current.clone());
+        let mut line = row().w_full().gap(8.0).child(
+            label(
+                if shown.is_empty() {
+                    "The agent's own default"
+                } else {
+                    shown.as_str()
+                },
+                12.0,
+                450.0,
+                TEXT,
+            )
+            .grow(1.0)
+            .truncate(),
+        );
+        if !current.is_empty() {
+            line = line.child(caption_button(
+                "agent-model-clear",
+                "Use the agent's own",
+                !busy,
+                {
+                    let name = name.clone();
+                    move |s: &mut State| s.set_agent_model(&name, None)
+                },
+            ));
+        }
+        if !agent.model_choices.is_empty() {
+            line = line.child(caption_button(
+                "agent-model-toggle",
+                if state.agent_model_open {
+                    "Done"
+                } else {
+                    "Change"
+                },
+                true,
+                State::toggle_agent_model_list,
+            ));
+        }
+        let mut model_box = col()
+            .key("agent-field-model")
+            .gap(4.0)
+            .child(label("Model", 11.0, 500.0, MUTED))
+            .child(line);
+        if state.agent_model_open {
+            let mut list = col()
+                .key("agent-model-list")
+                .w_full()
+                .max_h(200.0)
+                .scroll(ScrollSpec::default())
+                .gap(4.0);
+            for choice in &agent.model_choices {
+                let value = choice.value.clone();
+                let title = choice.name.clone();
+                let selected = choice.value == current;
+                list = list.child(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .child(
+                            label(title.as_str(), 12.0, 450.0, TEXT)
+                                .grow(1.0)
+                                .truncate(),
+                        )
+                        .child(caption_button(
+                            &format!("agent-model-{value}"),
+                            "Use",
+                            !selected && !busy,
+                            {
+                                let name = name.clone();
+                                let value = value.clone();
+                                move |s: &mut State| s.set_agent_model(&name, Some(value.clone()))
+                            },
+                        )),
+                );
+            }
+            model_box = model_box.child(list);
+        }
+        panel = panel.child(model_box);
+    } else {
+        panel = panel.child(
+            col()
+                .key("agent-field-model")
+                .gap(3.0)
+                .child(label("Model", 11.0, 500.0, MUTED))
+                .child(
+                    label(
+                        "The agent runs on the model it ships with.",
+                        12.0,
+                        450.0,
+                        TEXT,
+                    )
+                    .wrap_anywhere(),
+                ),
+        );
+    }
     if stage == "add"
         && let Some(form) = form
     {
