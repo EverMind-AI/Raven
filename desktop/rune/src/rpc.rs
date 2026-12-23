@@ -29,9 +29,9 @@ use crate::protocol::{
     SubagentContext, SubagentInstanceCreateReply, SubagentInstanceForgetReply,
     SubagentInstanceModeReply, SubagentInstanceModelReply, SubagentInstanceTurnsReply,
     SubagentInstancesReply, SubagentList, Subscription, SystemUpgrade, SystemVersion,
-    TaskBoardReply, TaskBoards, TaskList, TrajectoryBlockReply, TrajectoryDetail,
-    TrajectoryExportJob, TrajectoryExportStatus, TrajectoryList, TrajectoryState, TrajectoryTurns,
-    parse_board_reply,
+    TaskBoardReply, TaskBoards, TaskList, TrajectoryBlockReply, TrajectoryChangesReply,
+    TrajectoryDetail, TrajectoryExportJob, TrajectoryExportStatus, TrajectoryList, TrajectoryState,
+    TrajectoryTurns, parse_board_reply,
 };
 
 /// The tools the reader switched off, as the config holds them.
@@ -3194,6 +3194,8 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     (self.notify)(Update::TrajectoryEntries {
                         entries: Vec::new(),
                         phase: "idle".into(),
+                        epoch: String::new(),
+                        revision: 0,
                     });
                     return Ok(());
                 };
@@ -3209,7 +3211,28 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 (self.notify)(Update::TrajectoryEntries {
                     entries: list.entries,
                     phase: list.index_state.phase,
+                    epoch: list.epoch,
+                    revision: list.snapshot_revision,
                 });
+            }
+            Action::LoadTrajectoryChanges {
+                session_key,
+                epoch,
+                after_revision,
+            } => {
+                let reply: TrajectoryChangesReply = self
+                    .rpc
+                    .call(
+                        "trajectory.changes",
+                        json!({
+                            "session_key": session_key,
+                            "epoch": epoch,
+                            "after_revision": after_revision,
+                            "limit": 500,
+                        }),
+                    )
+                    .await?;
+                (self.notify)(Update::TrajectoryChanges(reply));
             }
             Action::LoadTrajectoryDetail { entry_id, revision } => {
                 let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {

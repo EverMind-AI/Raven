@@ -24,8 +24,9 @@ use crate::protocol::{
     SessionModeOption, SessionOrigin, SettingsUsage, SkillDetail, StoredMessage, SubagentCall,
     SubagentContext, SubagentInstanceModeReply, SubagentInstanceModelReply, SubagentModeOption,
     TaskBoardCard, TaskBoardData, TaskBoardDelta, TaskBoardReply, TaskBoards, TaskGroupRow,
-    TaskNode, TaskRow, TaskStepRow, TrajectoryBlockDescriptor, TrajectoryDetail, TrajectoryEntry,
-    TrajectoryExportStatus, TrajectoryState, TrajectoryTurn, TurnEvent, WireToolCall,
+    TaskNode, TaskRow, TaskStepRow, TrajectoryBlockDescriptor, TrajectoryChangesReply,
+    TrajectoryDetail, TrajectoryEntry, TrajectoryExportStatus, TrajectoryState, TrajectoryTurn,
+    TurnEvent, WireToolCall,
 };
 
 #[derive(Clone, Copy)]
@@ -2099,6 +2100,12 @@ pub enum Action {
         epoch: String,
         block_id: String,
     },
+    /// Ask the trajectory what changed since the last read.
+    LoadTrajectoryChanges {
+        session_key: String,
+        epoch: String,
+        after_revision: u64,
+    },
     /// Take one piece out of the search, or put it back.
     SetKnowledgeChunkEnabled {
         document_id: String,
@@ -2831,7 +2838,11 @@ pub enum Update {
     TrajectoryEntries {
         entries: Vec<TrajectoryEntry>,
         phase: String,
+        epoch: String,
+        revision: u64,
     },
+    /// What the trajectory changed by since the last read.
+    TrajectoryChanges(TrajectoryChangesReply),
     TrajectoryDetail(Box<TrajectoryDetail>),
     TrajectoryStatus(String),
     ExportDone {
@@ -3221,6 +3232,57 @@ pub(crate) fn knowledge_url_allowed(url: &str) -> bool {
         && host
             .chars()
             .all(|ch| !ch.is_whitespace() && !ch.is_control())
+}
+
+/// The order the trajectory index puts its entries in. The tuple it
+/// carries says: element by element, a shorter tuple first. Null stands for
+/// "no parent" and sorts before a number; anything else the wire grows sorts
+/// after both.
+fn sort_rank(value: &Value) -> u8 {
+    match value {
+        Value::Null => 0,
+        Value::Number(_) => 1,
+        Value::String(_) => 2,
+        _ => 3,
+    }
+}
+
+fn sort_element(a: &Value, b: &Value) -> std::cmp::Ordering {
+    let (left, right) = (sort_rank(a), sort_rank(b));
+    if left != right {
+        return left.cmp(&right);
+    }
+    match (a, b) {
+        (Value::Number(a), Value::Number(b)) => a
+            .as_f64()
+            .unwrap_or(f64::NAN)
+            .partial_cmp(&b.as_f64().unwrap_or(f64::NAN))
+            .unwrap_or(std::cmp::Ordering::Equal),
+        (Value::String(a), Value::String(b)) => a.cmp(b),
+        _ => std::cmp::Ordering::Equal,
+    }
+}
+
+fn sort_key_cmp(a: &[Value], b: &[Value]) -> std::cmp::Ordering {
+    for (left, right) in a.iter().zip(b.iter()) {
+        let order = sort_element(left, right);
+        if order != std::cmp::Ordering::Equal {
+            return order;
+        }
+    }
+    a.len().cmp(&b.len())
+}
+
+/// Put one entry where the index would have put it: the first position whose
+/// entry sorts after it. An entry that is already on the screen is dropped
+/// first, because an update may move it.
+fn insert_sorted(entries: &mut Vec<TrajectoryEntry>, entry: TrajectoryEntry) {
+    entries.retain(|row| row.entry_id != entry.entry_id);
+    let at = entries
+        .iter()
+        .position(|row| sort_key_cmp(&row.sort_key, &entry.sort_key) == std::cmp::Ordering::Greater)
+        .unwrap_or(entries.len());
+    entries.insert(at, entry);
 }
 
 /// Percent-encode one value for a query string. Document ids are opaque,
@@ -4285,6 +4347,12 @@ pub struct State {
     /// The bodies of the blocks that have been read, by the block.
     pub trajectory_blocks: BTreeMap<String, String>,
     pub trajectory_block_busy: bool,
+    /// The index the snapshot on screen answers for, and the revision it
+    /// ends at: the watermark the change feed starts from.
+    pub trajectory_epoch: String,
+    pub trajectory_revision: u64,
+    pub trajectory_poll_at: f64,
+    pub trajectory_live_busy: bool,
     pub trajectory_status: Option<String>,
     pub models: Option<ModelOptions>,
     pub model_busy: bool,
@@ -4764,6 +4832,10 @@ impl Default for State {
             trajectory_detail_busy: false,
             trajectory_blocks: BTreeMap::new(),
             trajectory_block_busy: false,
+            trajectory_epoch: String::new(),
+            trajectory_revision: 0,
+            trajectory_poll_at: 0.0,
+            trajectory_live_busy: false,
             trajectory_status: None,
             models: None,
             model_busy: false,
@@ -9076,6 +9148,35 @@ impl State {
         true
     }
 
+    /// Ask the trajectory what changed since the last read. The page follows
+    /// the conversation it is about, the way a reader expects.
+    pub fn poll_trajectory(&mut self, seconds: f64) -> bool {
+        // A poll nobody asked for must not raise an error bar of its own.
+        if !self.trajectory_open || self.commands.is_none() {
+            return false;
+        }
+        let Some(session) = self.trajectory_session.clone() else {
+            return false;
+        };
+        if self.trajectory_entries.is_none() || self.trajectory_epoch.is_empty() {
+            return false;
+        }
+        if self.trajectory_live_busy {
+            return true;
+        }
+        if seconds < self.trajectory_poll_at {
+            return true;
+        }
+        self.trajectory_poll_at = seconds + 2.0;
+        self.trajectory_live_busy = true;
+        self.dispatch(Action::LoadTrajectoryChanges {
+            session_key: session,
+            epoch: self.trajectory_epoch.clone(),
+            after_revision: self.trajectory_revision,
+        });
+        true
+    }
+
     pub fn open_extagents(&mut self) {
         self.extagents_open = true;
         self.browser_open = false;
@@ -13030,10 +13131,55 @@ impl State {
             Update::TrajectoryState(state) => {
                 self.trajectory_state = Some(state);
             }
-            Update::TrajectoryEntries { entries, phase } => {
+            Update::TrajectoryEntries {
+                entries,
+                phase,
+                epoch,
+                revision,
+            } => {
                 self.trajectory_entries = Some(entries);
                 self.trajectory_phase = phase;
+                self.trajectory_epoch = epoch;
+                self.trajectory_revision = revision;
                 self.trajectory_busy = false;
+            }
+            Update::TrajectoryChanges(batch) => {
+                self.trajectory_live_busy = false;
+                // The index was rebuilt under the reader, or another index
+                // answered: the snapshot on screen is not this one, so it is
+                // read over rather than patched.
+                if batch.reset_required || batch.epoch != self.trajectory_epoch {
+                    self.trajectory_epoch = String::new();
+                    self.trajectory_revision = 0;
+                    self.dispatch(Action::LoadTrajectory);
+                    return;
+                }
+                self.trajectory_revision = batch.to_revision;
+                if let Some(entries) = self.trajectory_entries.as_mut() {
+                    for entry in &batch.upserts {
+                        insert_sorted(entries, entry.clone());
+                    }
+                    entries.retain(|row| {
+                        !batch
+                            .removed
+                            .iter()
+                            .any(|gone| gone.entry_id == row.entry_id)
+                    });
+                }
+                // The entry on screen may be one that moved on.
+                let moved = self
+                    .trajectory_detail
+                    .as_ref()
+                    .filter(|detail| {
+                        batch
+                            .upserts
+                            .iter()
+                            .any(|entry| entry.entry_id == detail.entry_id)
+                    })
+                    .map(|detail| (detail.entry_id.clone(), detail.entry_revision));
+                if let Some((entry_id, revision)) = moved {
+                    self.select_trajectory(&entry_id, revision);
+                }
             }
             Update::TrajectoryDetail(detail) => {
                 self.trajectory_detail = Some(*detail);
@@ -14721,6 +14867,7 @@ impl State {
         self.trajectory_entries = Some(vec![TrajectoryEntry {
             entry_id: "entry-1".into(),
             revision: 3,
+            sort_key: vec![json!("2026-12-17T06:00:00Z"), json!(1)],
             kind: "model_call".into(),
             span_name: "model.turn".into(),
             slot: "main".into(),
@@ -21131,5 +21278,116 @@ mod knowledge_pages_tests {
         assert_eq!(percent_encode("doc 1"), "doc%201");
         assert_eq!(percent_encode("a&b=c"), "a%26b%3Dc");
         assert_eq!(percent_encode("plain-id_1.0~"), "plain-id_1.0~");
+    }
+}
+
+#[cfg(test)]
+mod trajectory_live_tests {
+    use super::*;
+    use crate::protocol::TrajectoryRemoved;
+
+    fn entry(id: &str, revision: u64, at: u64) -> TrajectoryEntry {
+        TrajectoryEntry {
+            entry_id: id.into(),
+            revision,
+            sort_key: vec![json!("2026-12-17T06:00:00Z"), json!(at)],
+            kind: "model_call".into(),
+            span_name: "model.turn".into(),
+            slot: "main".into(),
+            turn_number: Some(1),
+            origin: "assistant".into(),
+            event_time: "2026-12-17T06:00:00Z".into(),
+            operation_status: "ok".into(),
+            failure_entry: false,
+        }
+    }
+
+    fn ids(entries: &Option<Vec<TrajectoryEntry>>) -> Vec<String> {
+        entries
+            .as_ref()
+            .map(|rows| rows.iter().map(|row| row.entry_id.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_change_lands_the_entry_where_the_index_puts_it() {
+        let mut entries = vec![entry("a", 1, 1), entry("c", 3, 3)];
+        insert_sorted(&mut entries, entry("b", 2, 2));
+        let names: Vec<&str> = entries.iter().map(|row| row.entry_id.as_str()).collect();
+        assert_eq!(names, vec!["a", "b", "c"]);
+    }
+
+    #[test]
+    fn an_entry_that_moved_is_placed_again() {
+        let mut entries = vec![entry("a", 1, 1), entry("b", 2, 2)];
+        insert_sorted(&mut entries, entry("b", 3, 0));
+        let names: Vec<&str> = entries.iter().map(|row| row.entry_id.as_str()).collect();
+        assert_eq!(names, vec!["b", "a"]);
+    }
+
+    #[test]
+    fn the_page_asks_what_changed_since_the_last_read() {
+        let mut state = State::default();
+        state.trajectory_open = true;
+        state.trajectory_session = Some("s1".into());
+        state.trajectory_epoch = "epoch-1".into();
+        state.trajectory_revision = 7;
+        state.trajectory_entries = Some(vec![entry("a", 1, 1)]);
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        assert!(state.poll_trajectory(10.0));
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::LoadTrajectoryChanges { session_key, epoch, after_revision })
+                if session_key == "s1" && epoch == "epoch-1" && after_revision == 7
+        ));
+    }
+
+    #[test]
+    fn a_change_lands_on_the_list_on_screen() {
+        let mut state = State::default();
+        state.trajectory_entries = Some(vec![entry("a", 1, 1)]);
+        state.trajectory_epoch = "epoch-1".into();
+        state.trajectory_revision = 1;
+        state.apply(
+            Update::TrajectoryChanges(TrajectoryChangesReply {
+                epoch: "epoch-1".into(),
+                from_revision: 1,
+                to_revision: 3,
+                upserts: vec![entry("b", 2, 2)],
+                removed: vec![TrajectoryRemoved {
+                    entry_id: "a".into(),
+                    revision: 1,
+                    replaced_by: None,
+                }],
+                has_more: false,
+                reset_required: false,
+            }),
+            &mut Tx::default(),
+        );
+        assert_eq!(ids(&state.trajectory_entries), vec!["b"]);
+        assert_eq!(state.trajectory_revision, 3);
+    }
+
+    #[test]
+    fn an_index_that_was_rebuilt_is_read_over() {
+        let mut state = State::default();
+        state.trajectory_epoch = "epoch-1".into();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.apply(
+            Update::TrajectoryChanges(TrajectoryChangesReply {
+                epoch: "epoch-2".into(),
+                from_revision: 0,
+                to_revision: 0,
+                upserts: Vec::new(),
+                removed: Vec::new(),
+                has_more: false,
+                reset_required: true,
+            }),
+            &mut Tx::default(),
+        );
+        assert!(state.trajectory_epoch.is_empty());
+        assert!(matches!(actions.try_recv(), Ok(Action::LoadTrajectory)));
     }
 }
