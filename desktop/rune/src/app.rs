@@ -3677,7 +3677,7 @@ pub struct State {
     /// The instance whose turn is in flight, by (agent, handle).
     pub subagent_instance_running: Option<(String, String)>,
     pub subagent_instance_send_busy: bool,
-    /// When the open instance's conversation is read again.
+    /// When the instance list is read again.
     pub subagent_instance_poll_at: f64,
     /// How many times the running instance's conversation has been read.
     pub subagent_instance_polls: u32,
@@ -7898,25 +7898,28 @@ impl State {
         });
     }
 
-    /// The instance is answering, so its conversation is read again until the
-    /// answer lands.
+    /// The instance list moves while the page is open: a run finishes, a
+    /// clock ticks, and the reader sees both.
     pub fn poll_subagent_instance(&mut self, seconds: f64) -> bool {
-        if self.subagent_instance_running.is_none()
-            || self.subagent_instance_turns_busy
-            || seconds < self.subagent_instance_poll_at
-        {
+        if !self.subagents_open || self.subagents_tab != SubagentsTab::Instances {
             return false;
         }
-        if self.subagent_instance_polls >= 150 {
-            self.subagent_instance_running = None;
-            return false;
+        if seconds < self.subagent_instance_poll_at {
+            return true;
         }
-        self.subagent_instance_polls += 1;
         self.subagent_instance_poll_at = seconds + 2.0;
-        let Some((agent, handle)) = self.subagent_instance_running.clone() else {
-            return false;
-        };
-        self.dispatch(Action::LoadSubagentInstanceTurns { agent, handle })
+        self.dispatch(Action::LoadSubagentInstances);
+        if self.subagent_instance_running.is_some() {
+            if self.subagent_instance_polls >= 150 {
+                self.subagent_instance_running = None;
+            } else if !self.subagent_instance_turns_busy {
+                self.subagent_instance_polls += 1;
+                if let Some((agent, handle)) = self.subagent_instance_running.clone() {
+                    self.dispatch(Action::LoadSubagentInstanceTurns { agent, handle });
+                }
+            }
+        }
+        true
     }
 
     pub fn confirm_forget_subagent_instance(&mut self) {
@@ -12922,6 +12925,7 @@ impl State {
                 created_at_ms: Some(1_766_000_000_000),
                 run_id: None,
                 node_id: None,
+                turn_started_at_ms: None,
             },
             InstanceRow {
                 agent: "researcher".into(),
@@ -12935,6 +12939,7 @@ impl State {
                 created_at_ms: Some(1_766_000_000_000),
                 run_id: Some("run-7".into()),
                 node_id: Some("look-up".into()),
+                turn_started_at_ms: Some(crate::clock::now_ms().saturating_sub(65_000)),
             },
         ]);
         self.subagent_instance_selected = Some(("hermes".into(), "hermes-1".into()));
@@ -13872,6 +13877,7 @@ mod subagent_instance_tests {
             created_at_ms: Some(1_766_000_000_000),
             run_id: None,
             node_id: None,
+            turn_started_at_ms: None,
         }
     }
 
@@ -13946,6 +13952,30 @@ mod subagent_instance_tests {
     }
 
     #[test]
+    fn the_instance_list_is_read_again_while_the_page_is_open() {
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = State::default();
+        state.commands = Some(sender);
+        state.subagents_open = true;
+        state.subagents_tab = SubagentsTab::Instances;
+        assert!(state.poll_subagent_instance(10.0));
+        match actions.try_recv() {
+            Ok(Action::LoadSubagentInstances) => {}
+            _ => panic!("expected the instances to be read again"),
+        }
+    }
+
+    #[test]
+    fn a_closed_page_reads_no_instances() {
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = State::default();
+        state.commands = Some(sender);
+        state.subagents_open = false;
+        assert!(!state.poll_subagent_instance(10.0));
+        assert!(actions.try_recv().is_err());
+    }
+
+    #[test]
     fn a_fresh_instance_is_started_for_one_agent() {
         let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
         let mut state = State::default();
@@ -13982,6 +14012,7 @@ mod subagent_instance_tests {
                 created_at_ms: None,
                 run_id: None,
                 node_id: None,
+                turn_started_at_ms: None,
             })),
             &mut Tx::default(),
         );

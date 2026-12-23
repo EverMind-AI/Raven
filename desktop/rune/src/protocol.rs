@@ -1465,6 +1465,10 @@ pub struct InstanceRow {
     pub created_at_ms: Option<u64>,
     #[serde(default, rename = "runId")]
     pub run_id: Option<String>,
+    /// When the turn this instance is answering right now began. Absent when
+    /// it is answering none, so presence is what says it is working.
+    #[serde(default, rename = "turnStartedAtMs")]
+    pub turn_started_at_ms: Option<u64>,
     #[serde(default, rename = "nodeId")]
     pub node_id: Option<String>,
 }

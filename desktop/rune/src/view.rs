@@ -16921,6 +16921,24 @@ fn instance_new_row(state: &State) -> El {
     ))
 }
 
+/// How long the turn an instance is answering has been running. The turn's
+/// own start is what the server publishes, and only while there is a turn.
+fn instance_turn_clock(instance: &InstanceRow) -> Option<String> {
+    let began = instance.turn_started_at_ms?;
+    if began == 0 {
+        return None;
+    }
+    let now = crate::clock::now_ms();
+    if now <= began {
+        return None;
+    }
+    let elapsed = now - began;
+    if elapsed < 1000 {
+        return None;
+    }
+    Some(crate::clock::duration_text(elapsed))
+}
+
 /// The ink a status wears, the same ladder the delegated calls use.
 fn instance_status_ink(status: &str) -> &'static str {
     match status {
@@ -16985,6 +17003,12 @@ fn instance_row(state: &State, instance: &InstanceRow) -> El {
     if instance.resumable {
         item = item.child(label("resumable", 10.0, 500.0, GREEN));
     }
+    if let Some(clock) = instance_turn_clock(instance) {
+        item = item.child(label(clock.as_str(), 10.5, 500.0, GOLD).key(format!(
+            "instance-clock-{}-{}",
+            instance.agent, instance.handle
+        )));
+    }
     if instance.run_title.is_some() {
         item = item.child(label("from graph", 10.0, 500.0, GOLD));
     }
@@ -17029,6 +17053,9 @@ fn instance_detail_view(state: &State) -> El {
                     instance_status_ink(status.as_str()),
                 )),
         );
+    if let Some(clock) = instance.as_ref().and_then(instance_turn_clock) {
+        panel = panel.child(label(clock.as_str(), 11.0, 600.0, GOLD));
+    }
     if let Some(run_title) = instance.as_ref().and_then(|row| row.run_title.clone()) {
         panel = panel.child(label(run_title.as_str(), 11.5, 450.0, MUTED).wrap_anywhere());
     }
