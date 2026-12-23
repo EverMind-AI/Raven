@@ -53,6 +53,11 @@
     { "t": 11.30, "type": "tap", "key": "cron-dow-3" },
     { "t": 11.50, "type": "tap", "key": "cron-freq-month" },
     { "t": 11.70, "type": "tap", "key": "cron-freq-cron" },
-    { "t": 11.90, "type": "tap", "key": "cron-new" }
+    { "t": 11.90, "type": "tap", "key": "cron-new" },
+    { "t": 12.10, "type": "tap", "key": "settings-close" },
+    { "t": 12.35, "type": "tap", "key": "agents" },
+    { "t": 12.60, "type": "tap", "key": "extagents-tab-machines" },
+    { "t": 12.85, "type": "tap", "key": "machine-lab-box" },
+    { "t": 13.10, "type": "tap", "key": "machines-register" }
   ]
 }

@@ -11,8 +11,8 @@ use rune_kit::{Kit, Markdown};
 
 use crate::app::{
     ASK_CLIP_LINES, Action, Connection, CronEdit, DATE_GAP_MINUTES, DeskChange, DeskPane,
-    DeskPaneKind, Entry, ImportRowKind, KnowledgeAddKind, PERMISSION_TIERS, Role, RoleValue,
-    SettingsTab, SkillFilter, SkillsTab, State, SubagentOrb, Theme, ask_is_clipped,
+    DeskPaneKind, Entry, ExtAgentsTab, ImportRowKind, KnowledgeAddKind, PERMISSION_TIERS, Role,
+    RoleValue, SettingsTab, SkillFilter, SkillsTab, State, SubagentOrb, Theme, ask_is_clipped,
     chat_context_pin, chat_effort, chat_iter_cap, role_clearable, role_everos_missing,
     role_everos_section, role_follows_chat, role_kind, role_locked, role_media_kind, role_name,
     role_offered_models, role_optional, role_provider_name, role_providers, role_use, role_value,
@@ -26,9 +26,9 @@ use crate::protocol::{
     AgentPluginRow, AgentPluginServer, Approval, BrowserRef, BrowserTab, BugReportItem, ChannelRow,
     ClarifyRequest, ConfirmRequest, CredentialRequest, CronJob, CtxParts, DagRunRow,
     DagSnapshotNode, Decision, Deliverable, ExtAgentRow, ExtSkill, ExtTool, KnowledgeBase,
-    KnowledgeDocument, KnowledgeHit, McpServer, MemoryItem, ProviderModels, SearchHit, Session,
-    SessionOrigin, SubagentCall, SubagentMessage, TaskBoardCard, TrajectoryBlockDescriptor,
-    TrajectoryEntry, TrajectoryTurn, UsageModel, UsageTotals,
+    KnowledgeDocument, KnowledgeHit, MachineRow, McpServer, MemoryItem, ProviderModels, SearchHit,
+    Session, SessionOrigin, SubagentCall, SubagentMessage, TaskBoardCard,
+    TrajectoryBlockDescriptor, TrajectoryEntry, TrajectoryTurn, UsageModel, UsageTotals,
 };
 
 const BASE: &str = "#1a1713";
@@ -16796,6 +16796,688 @@ fn extagent_row(agent: &ExtAgentRow) -> El {
     panel
 }
 
+/// The link's dot: only there when there is something to say, as on an
+/// agent card -- a link that is up, down, or in error.
+fn machine_led(machine: &MachineRow) -> El {
+    let ink = match machine.state.as_str() {
+        "connected" | "idle" => GREEN,
+        "lost" => GOLD,
+        "error" => ERROR,
+        _ => RULE,
+    };
+    el().size(7.0, 7.0).radius(3.5).fill(color(ink))
+}
+
+/// How the machine's link is doing, in one line.
+fn machine_state_line(machine: &MachineRow) -> String {
+    match machine.state.as_str() {
+        "connected" => {
+            crate::i18n::fill("{n} agents running", &[("n", &machine.agents.to_string())])
+        }
+        "idle" => "Link up, no agent running".into(),
+        "lost" => {
+            if machine.detail.is_empty() {
+                "Link down; agents wait".into()
+            } else {
+                machine.detail.clone()
+            }
+        }
+        "error" => {
+            if machine.detail.is_empty() {
+                "Error".into()
+            } else {
+                machine.detail.clone()
+            }
+        }
+        _ => {
+            if machine.transport == "local" {
+                "This computer".into()
+            } else {
+                "Not connected; the link opens when work is sent".into()
+            }
+        }
+    }
+}
+
+/// The node's line: what is on the machine, and whether it is this Raven's
+/// own code, which a dispatch there needs.
+fn machine_node_line(machine: &MachineRow) -> String {
+    if machine
+        .install
+        .as_ref()
+        .is_some_and(|install| install.running)
+    {
+        return "Installing the node".into();
+    }
+    if machine.transport == "local" {
+        return "This computer".into();
+    }
+    if machine.node_current {
+        return crate::i18n::fill(
+            "Node {v}",
+            &[("v", machine.node_version.as_deref().unwrap_or(""))],
+        );
+    }
+    if let Some(version) = machine.node_version.as_deref().filter(|v| !v.is_empty()) {
+        return crate::i18n::fill("Node {v}, needs updating", &[("v", version)]);
+    }
+    "Node not installed".into()
+}
+
+/// Which agent entries run on the machine: the connected ones, then the
+/// switched-off ones, which still hold the machine for an add.
+fn machine_agents_line(machine: &MachineRow) -> String {
+    let mut names = machine.agents_here.clone();
+    for name in &machine.agents_off_here {
+        names.push(crate::i18n::fill(
+            "{name} (switched off)",
+            &[("name", name)],
+        ));
+    }
+    if names.is_empty() {
+        return "No agent connected here yet".into();
+    }
+    crate::i18n::fill(
+        "{n} on this machine: {names}",
+        &[
+            ("n", &names.len().to_string()),
+            ("names", &names.join(", ")),
+        ],
+    )
+}
+
+/// Why a machine was not registered, as the page says it: the reader's own
+/// words for the kind, with the server's sentence under it.
+fn machine_reason_line(reason: &str) -> &'static str {
+    match reason {
+        "unreachable" => {
+            "The machine could not be reached: check the address and port, and that the machine is on."
+        }
+        "login" => "The machine refused the login: check the user name and the key or password.",
+        "prompt" => {
+            "The machine asked for something the kept password does not answer, so the password was not sent."
+        }
+        "hostkey" => {
+            "The machine's host key differs from the one on record: check the machine, then take the old line out of ~/.ssh/known_hosts."
+        }
+        "timeout" => {
+            "The machine did not answer in time: check that it is on and that the port is open."
+        }
+        "nossh" => "ssh is not installed on this computer: install OpenSSH, then try again.",
+        "platform" => {
+            "This computer is Windows, where registering with a password is not available: pick a key instead."
+        }
+        "duplicate" => {
+            "That id is taken: pick another, or remove the machine listed under it first."
+        }
+        "registry" => "The registry file cannot be changed: fix it first, as the line below says.",
+        _ => "A field is missing or cannot be used: see the line below.",
+    }
+}
+
+/// One machine in the list: who it is, how its link is doing, and the one
+/// thing to do about it now.
+fn machine_card(state: &State, machine: &MachineRow) -> El {
+    let selected = state.machine_selected.as_deref() == Some(machine.id.as_str());
+    let id = machine.id.clone();
+    let installing = machine
+        .install
+        .as_ref()
+        .is_some_and(|install| install.running);
+    let needs_node = machine.transport == "ssh" && !machine.node_current && !installing;
+    let mut card = col()
+        .key(format!("machine-{}", machine.id))
+        .w_full()
+        .padding(12.0)
+        .gap(5.0)
+        .radius(8.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(if selected { GOLD } else { RULE }))
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(8.0)
+                .child(
+                    label(machine.name.as_str(), 14.0, 600.0, TEXT)
+                        .grow(1.0)
+                        .truncate(),
+                )
+                .child(machine_led(machine)),
+        )
+        .child(label(machine.id.as_str(), 11.0, 450.0, MUTED).truncate())
+        .child(label(machine_node_line(machine).as_str(), 11.5, 450.0, MUTED).wrap_anywhere());
+    if machine.transport == "ssh" {
+        card = card.child(
+            label(machine_agents_line(machine).as_str(), 11.5, 450.0, MUTED).wrap_anywhere(),
+        );
+    }
+    let said = state
+        .machine_failed
+        .get(machine.id.as_str())
+        .cloned()
+        .unwrap_or_else(|| machine_state_line(machine));
+    let bad = state.machine_failed.contains_key(machine.id.as_str()) || machine.state == "error";
+    card = card
+        .child(label(said.as_str(), 11.5, 500.0, if bad { ERROR } else { MUTED }).wrap_anywhere());
+    if needs_node {
+        let install_id = machine.id.clone();
+        card = card.child(button(
+            &format!("machine-install-{}", machine.id),
+            if machine.node_version.is_some() {
+                "Update node"
+            } else {
+                "Install node"
+            },
+            false,
+            !state.machines_busy,
+            move |s: &mut State| s.install_machine_node(&install_id, ""),
+        ));
+    }
+    card.on_press(move |s: &mut State| s.select_machine(&id))
+}
+
+/// The register form: the fields that reach a machine once and write it.
+fn machine_form_view(state: &State) -> El {
+    let Some(form) = &state.machine_form else {
+        return col()
+            .grow(1.0)
+            .center()
+            .child(label("Select a machine", 14.0, 500.0, MUTED));
+    };
+    let busy = state.machines_busy;
+    let field = |key: &'static str, title: &'static str, input: El| {
+        col()
+            .key(key)
+            .gap(3.0)
+            .child(label(title, 11.0, 500.0, MUTED))
+            .child(input)
+    };
+    let name = text_input(&form.name, TextStyle::new(12.5, 450.0))
+        .key("machine-form-name")
+        .label(crate::i18n::tr("Name"))
+        .single_line()
+        .w(220.0)
+        .h(32.0)
+        .px(9.0)
+        .color(color(TEXT))
+        .placeholder("GPU box 1", color(MUTED))
+        .on_edit(|s: &mut State| {
+            &mut s
+                .machine_form
+                .as_mut()
+                .expect("the register form is open")
+                .name
+        });
+    let id = text_input(&form.id, TextStyle::new(12.5, 450.0))
+        .key("machine-form-id")
+        .label(crate::i18n::tr("Id"))
+        .single_line()
+        .w(180.0)
+        .h(32.0)
+        .px(9.0)
+        .color(color(TEXT))
+        .placeholder("gpu1", color(MUTED))
+        .on_edit(|s: &mut State| {
+            &mut s
+                .machine_form
+                .as_mut()
+                .expect("the register form is open")
+                .id
+        });
+    let host = text_input(&form.host, TextStyle::new(12.5, 450.0))
+        .key("machine-form-host")
+        .label(crate::i18n::tr("Address"))
+        .single_line()
+        .w_full()
+        .h(32.0)
+        .px(9.0)
+        .color(color(TEXT))
+        .placeholder("203.0.113.7", color(MUTED))
+        .on_edit(|s: &mut State| {
+            &mut s
+                .machine_form
+                .as_mut()
+                .expect("the register form is open")
+                .host
+        });
+    let port = text_input(&form.port, TextStyle::new(12.5, 450.0))
+        .key("machine-form-port")
+        .label(crate::i18n::tr("Port"))
+        .single_line()
+        .w(120.0)
+        .h(32.0)
+        .px(9.0)
+        .color(color(TEXT))
+        .placeholder("22", color(MUTED))
+        .on_edit(|s: &mut State| {
+            &mut s
+                .machine_form
+                .as_mut()
+                .expect("the register form is open")
+                .port
+        });
+    let user = text_input(&form.user, TextStyle::new(12.5, 450.0))
+        .key("machine-form-user")
+        .label(crate::i18n::tr("User"))
+        .single_line()
+        .w(180.0)
+        .h(32.0)
+        .px(9.0)
+        .color(color(TEXT))
+        .placeholder("alice", color(MUTED))
+        .on_edit(|s: &mut State| {
+            &mut s
+                .machine_form
+                .as_mut()
+                .expect("the register form is open")
+                .user
+        });
+    let key = text_input(&form.key, TextStyle::new(12.5, 450.0))
+        .key("machine-form-key")
+        .label(crate::i18n::tr("Private key path"))
+        .single_line()
+        .w_full()
+        .h(32.0)
+        .px(9.0)
+        .color(color(TEXT))
+        .placeholder("~/.ssh/id_ed25519", color(MUTED))
+        .on_edit(|s: &mut State| {
+            &mut s
+                .machine_form
+                .as_mut()
+                .expect("the register form is open")
+                .key
+        });
+    let password = text_input(&form.password, TextStyle::new(12.5, 450.0))
+        .key("machine-form-password")
+        .label(crate::i18n::tr("Password"))
+        .single_line()
+        .w_full()
+        .h(32.0)
+        .px(9.0)
+        .color(color(TEXT))
+        .placeholder("the account's password", color(MUTED))
+        .on_edit(|s: &mut State| {
+            &mut s
+                .machine_form
+                .as_mut()
+                .expect("the register form is open")
+                .password
+        });
+    let paths = text_input(&form.paths, TextStyle::new(12.5, 450.0).lh(18.0))
+        .key("machine-form-paths")
+        .label(crate::i18n::tr("Work directories"))
+        .w_full()
+        .h(64.0)
+        .px(9.0)
+        .color(color(TEXT))
+        .placeholder("/data/alice/projects", color(MUTED))
+        .on_edit(|s: &mut State| {
+            &mut s
+                .machine_form
+                .as_mut()
+                .expect("the register form is open")
+                .paths
+        });
+    let auth = row()
+        .key("machine-form-auth")
+        .gap(6.0)
+        .child(cron_chip(
+            "machine-form-auth-key",
+            "Key",
+            !form.password_auth,
+            |s: &mut State| s.set_machine_auth(false),
+        ))
+        .child(cron_chip(
+            "machine-form-auth-password",
+            "Password",
+            form.password_auth,
+            |s: &mut State| s.set_machine_auth(true),
+        ));
+    let mut panel = col()
+        .key("machine-form")
+        .w_full()
+        .gap(10.0)
+        .child(label("Register a machine", 15.0, 600.0, TEXT))
+        .child(
+            label(
+                "An ssh login, with a key or with a password. The machine's host key is recorded at the first contact and checked after.",
+                12.0,
+                450.0,
+                MUTED,
+            )
+            .wrap_anywhere(),
+        )
+        .child(field("machine-field-name", "Name", name))
+        .child(field("machine-field-id", "Id", id))
+        .child(field("machine-field-host", "Address", host))
+        .child(
+            row()
+                .w_full()
+                .gap(10.0)
+                .child(field("machine-field-port", "Port", port))
+                .child(field("machine-field-user", "User", user)),
+        )
+        .child(field("machine-field-auth", "Login", auth));
+    if form.password_auth {
+        panel = panel.child(field("machine-field-password", "Password", password));
+        panel = panel.child(
+            label(
+                "The password is kept on this computer and handed to ssh on every connection: never on a command line, never in a log.",
+                11.5,
+                450.0,
+                MUTED,
+            )
+            .wrap_anywhere(),
+        );
+    } else {
+        panel = panel.child(field("machine-field-key", "Private key path", key));
+        panel = panel.child(
+            label(
+                "Only the path is stored. The key never leaves this computer.",
+                11.5,
+                450.0,
+                MUTED,
+            )
+            .wrap_anywhere(),
+        );
+    }
+    panel = panel.child(field("machine-field-paths", "Work directories", paths));
+    if let Some(reason) = &state.machine_add_reason {
+        panel = panel.child(
+            col()
+                .key("machine-form-refusal")
+                .gap(4.0)
+                .child(label(machine_reason_line(reason), 12.0, 500.0, ERROR).wrap_anywhere())
+                .child(
+                    label(
+                        state.machine_add_detail.as_deref().unwrap_or(""),
+                        11.5,
+                        450.0,
+                        MUTED,
+                    )
+                    .wrap_anywhere(),
+                ),
+        );
+    }
+    panel.child(
+        row()
+            .w_full()
+            .gap(8.0)
+            .child(button(
+                "machine-form-submit",
+                "Reach it once and register",
+                true,
+                !busy,
+                State::submit_machine,
+            ))
+            .child(button(
+                "machine-form-cancel",
+                "Cancel",
+                false,
+                !busy,
+                State::close_machine_form,
+            )),
+    )
+}
+
+/// The machine's own sheet: what it is, how it is doing, and the presses
+/// that change it.
+fn machine_detail_view(state: &State, machine: &MachineRow) -> El {
+    let busy = state.machines_busy;
+    let install_id = machine.id.clone();
+    let probe_id = machine.id.clone();
+    let remove_id = machine.id.clone();
+    let field = |key: &'static str, title: &'static str, value: String| {
+        col()
+            .key(key)
+            .gap(3.0)
+            .child(label(title, 11.0, 500.0, MUTED))
+            .child(label(value.as_str(), 12.5, 450.0, TEXT).wrap_anywhere())
+    };
+    let installing = machine
+        .install
+        .as_ref()
+        .is_some_and(|install| install.running);
+    let problems: Vec<String> = state
+        .machine_problems
+        .iter()
+        .filter(|problem| problem.id == machine.id)
+        .map(|problem| problem.detail.clone())
+        .collect();
+    let shown: Vec<String> = if state.machine_problems_asked {
+        problems
+    } else {
+        machine.problems.clone()
+    };
+    let mut panel = col()
+        .key("machine-detail")
+        .w_full()
+        .gap(10.0)
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(8.0)
+                .child(
+                    label(machine.name.as_str(), 20.0, 650.0, TEXT)
+                        .grow(1.0)
+                        .truncate(),
+                )
+                .child(machine_led(machine)),
+        )
+        .child(label(machine_state_line(machine).as_str(), 12.5, 500.0, MUTED).wrap_anywhere())
+        .child(field("machine-detail-id", "Id", machine.id.clone()))
+        .child(field(
+            "machine-detail-transport",
+            "Connection",
+            if machine.transport == "local" {
+                "This computer".into()
+            } else {
+                "ssh".into()
+            },
+        ));
+    if machine.transport == "ssh" {
+        panel = panel.child(field(
+            "machine-detail-auth",
+            "Login",
+            if machine.auth.as_deref() == Some("password") {
+                "Password (kept on this computer)".into()
+            } else {
+                "Key".into()
+            },
+        ));
+    }
+    panel = panel.child(field(
+        "machine-detail-node",
+        "Node",
+        machine_node_line(machine),
+    ));
+    if machine.transport == "ssh" {
+        let mut names = machine.agents_here.clone();
+        for name in &machine.agents_off_here {
+            names.push(crate::i18n::fill(
+                "{name} (switched off)",
+                &[("name", name)],
+            ));
+        }
+        panel = panel.child(field(
+            "machine-detail-agents",
+            "Agents on this machine",
+            if names.is_empty() {
+                "None yet".into()
+            } else {
+                names.join("\n")
+            },
+        ));
+    }
+    panel = panel.child(field(
+        "machine-detail-paths",
+        "Work directories",
+        if machine.paths.is_empty() {
+            "None listed".into()
+        } else {
+            machine.paths.join("\n")
+        },
+    ));
+    panel = panel.child(field(
+        "machine-detail-problems",
+        "Doctor results",
+        if shown.is_empty() {
+            "Nothing to report".into()
+        } else {
+            shown.join("\n")
+        },
+    ));
+    if let Some(failed) = state.machine_failed.get(machine.id.as_str()) {
+        panel = panel.child(
+            label(failed.as_str(), 12.0, 500.0, ERROR)
+                .key("machine-detail-failed")
+                .wrap_anywhere(),
+        );
+    }
+    let mut actions = row().w_full().gap(8.0).wrap();
+    if machine.transport == "ssh" && !machine.node_current {
+        actions = actions.child(button(
+            "machine-detail-install",
+            if machine.node_version.is_some() {
+                "Update node"
+            } else {
+                "Install node"
+            },
+            true,
+            !busy && !installing,
+            move |s: &mut State| s.install_machine_node(&install_id, ""),
+        ));
+    }
+    if machine.transport == "ssh" {
+        actions = actions.child(button(
+            "machine-detail-probe",
+            "Test link",
+            false,
+            !busy,
+            move |s: &mut State| s.probe_machine(&probe_id),
+        ));
+    }
+    actions = actions
+        .child(button(
+            "machine-detail-doctor",
+            "Check",
+            false,
+            !busy,
+            State::run_machine_doctor,
+        ))
+        .child(button(
+            "machine-detail-remove",
+            "Remove machine",
+            false,
+            !busy,
+            move |s: &mut State| s.remove_machine(&remove_id),
+        ))
+        .child(button(
+            "machine-detail-close",
+            "Done",
+            false,
+            true,
+            State::close_machine,
+        ));
+    panel.child(actions)
+}
+
+/// The machines half of the Agent Hub: the list on the left, the machine or
+/// the register form on the right.
+fn machines_page(state: &State) -> El {
+    let mut panel = col()
+        .key("machines-page")
+        .w_full()
+        .h_full()
+        .padding(28.0)
+        .gap(14.0)
+        .fill(color(BASE));
+    if let Some(error) = &state.machines_error {
+        panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
+    }
+    let register = button(
+        "machines-register",
+        "Register a machine",
+        true,
+        !state.machines_busy,
+        State::open_machine_form,
+    );
+    let mut list = col()
+        .key("machines-list-scroll")
+        .w(300.0)
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .gap(8.0)
+        .child(register);
+    let Some(rows) = &state.machines else {
+        list = list.child(label(
+            if state.machines_busy {
+                "Loading machines..."
+            } else {
+                "No machines loaded."
+            },
+            13.0,
+            500.0,
+            MUTED,
+        ));
+        return panel.child(
+            row()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .gap(18.0)
+                .child(list)
+                .child(el().w(1.0).h_full().fill(color(RULE)))
+                .child(col().grow(1.0).center().child(label(
+                    "Select a machine",
+                    14.0,
+                    500.0,
+                    MUTED,
+                ))),
+        );
+    };
+    if rows.is_empty() {
+        list = list.child(
+            label(
+                "No machine is registered yet. Register one, then install the node on it.",
+                12.5,
+                450.0,
+                MUTED,
+            )
+            .wrap_anywhere(),
+        );
+    }
+    for machine in rows {
+        list = list.child(machine_card(state, machine));
+    }
+    let detail = if state.machine_form.is_some() {
+        machine_form_view(state)
+    } else if let Some(id) = state.machine_selected.as_deref()
+        && let Some(machine) = rows.iter().find(|machine| machine.id == id)
+    {
+        machine_detail_view(state, machine)
+    } else {
+        col()
+            .grow(1.0)
+            .center()
+            .child(label("Select a machine", 14.0, 500.0, MUTED))
+    };
+    panel.child(
+        row()
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .gap(18.0)
+            .child(list)
+            .child(el().w(1.0).h_full().fill(color(RULE)))
+            .child(detail),
+    )
+}
+
 fn extagents_page(state: &State) -> El {
     let mut panel = col()
         .key("extagents-page")
@@ -16817,8 +17499,16 @@ fn extagents_page(state: &State) -> El {
                         "extagents-refresh",
                         "Refresh",
                         false,
-                        !state.extagents_busy,
-                        State::refresh_extagents,
+                        if state.extagents_tab == ExtAgentsTab::Agents {
+                            !state.extagents_busy
+                        } else {
+                            !state.machines_busy
+                        },
+                        if state.extagents_tab == ExtAgentsTab::Agents {
+                            State::refresh_extagents as fn(&mut State)
+                        } else {
+                            State::refresh_machines as fn(&mut State)
+                        },
                     ))
                     .child(icon_button(
                         "extagents-close",
@@ -16830,6 +17520,29 @@ fn extagents_page(state: &State) -> El {
                     )),
             ),
     );
+    panel = panel.child(
+        row()
+            .key("extagents-tabs")
+            .w_full()
+            .gap(8.0)
+            .child(button(
+                "extagents-tab-agents",
+                "Agents",
+                state.extagents_tab == ExtAgentsTab::Agents,
+                true,
+                |s: &mut State| s.set_extagents_tab(ExtAgentsTab::Agents),
+            ))
+            .child(button(
+                "extagents-tab-machines",
+                "Machines",
+                state.extagents_tab == ExtAgentsTab::Machines,
+                true,
+                |s: &mut State| s.set_extagents_tab(ExtAgentsTab::Machines),
+            )),
+    );
+    if state.extagents_tab == ExtAgentsTab::Machines {
+        return panel.child(machines_page(state));
+    }
     if let Some(error) = &state.error {
         panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
     }

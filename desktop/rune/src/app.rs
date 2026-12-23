@@ -17,11 +17,12 @@ use crate::protocol::{
     DagDoneFile, DagRunRow, DagRunSnapshot, DagStartedNode, Decision, Deliverable, EverosRoles,
     ExtAgentRow, ExtSkill, ExtTool, FsDirsReply, FsEntry, ImportCurrent, ImportPhase, ImportScan,
     ImportStatus, KnowledgeBase, KnowledgeDocument, KnowledgeFolder, KnowledgeHit, KnowledgeStatus,
-    McpServer, MemoryItem, MemoryStats, ModelOptions, PictureSearch, PlughubDetailReply,
-    ProjectSkillsReply, ProviderModels, SearchHit, Session, SessionModeOption, SessionOrigin,
-    SettingsUsage, SkillDetail, StoredMessage, SubagentCall, SubagentContext, TaskBoards, TaskNode,
-    TaskRow, TrajectoryDetail, TrajectoryEntry, TrajectoryExportStatus, TrajectoryState,
-    TrajectoryTurn, TurnEvent, WireToolCall,
+    MachineAdded, MachineInstallStarted, MachineProblem, MachineRemoved, MachineRow, McpServer,
+    MemoryItem, MemoryStats, ModelOptions, PictureSearch, PlughubDetailReply, ProjectSkillsReply,
+    ProviderModels, SearchHit, Session, SessionModeOption, SessionOrigin, SettingsUsage,
+    SkillDetail, StoredMessage, SubagentCall, SubagentContext, TaskBoards, TaskNode, TaskRow,
+    TrajectoryDetail, TrajectoryEntry, TrajectoryExportStatus, TrajectoryState, TrajectoryTurn,
+    TurnEvent, WireToolCall,
 };
 
 #[derive(Clone, Copy)]
@@ -1805,6 +1806,35 @@ pub enum Action {
         id: String,
     },
     LoadExtAgents,
+    /// The registered machines, with the state of each one's link and node.
+    /// `refresh` reaches them first, all of them or the one `id` names.
+    LoadMachines {
+        refresh: bool,
+        id: Option<String>,
+    },
+    /// Reach a machine once with the form's login and write its row.
+    AddMachine {
+        id: String,
+        name: String,
+        host: String,
+        port: Option<u16>,
+        user: String,
+        auth: String,
+        key: String,
+        password: String,
+        paths: Vec<String>,
+    },
+    /// Put this Raven's node on a machine; the list reports it until it ends.
+    InstallMachineNode {
+        id: String,
+        node_dir: String,
+    },
+    /// The registry's doctor, for every row at once.
+    MachineDoctor,
+    /// Take a machine out of the registry.
+    RemoveMachine {
+        id: String,
+    },
     LoadTrajectory,
     LoadExportTurns {
         session_key: String,
@@ -2217,6 +2247,12 @@ pub enum Update {
     SubagentContext(Box<SubagentContext>),
     SubagentStatus(String),
     ExtAgents(Vec<ExtAgentRow>),
+    Machines(Vec<MachineRow>),
+    MachinesFailed(String),
+    MachineAdded(Box<MachineAdded>),
+    MachineInstallStarted(Box<MachineInstallStarted>),
+    MachineProblems(Vec<MachineProblem>),
+    MachineRemoved(Box<MachineRemoved>),
     TrajectoryState(TrajectoryState),
     TrajectoryEntries {
         entries: Vec<TrajectoryEntry>,
@@ -2398,6 +2434,31 @@ pub enum Update {
     AskAnswered(AskKind),
     AskError(String),
     Failed(String),
+}
+
+/// The halves of the Agent Hub page: the agents themselves, and the
+/// machines their work may run on.
+#[derive(Clone, Copy, PartialEq)]
+pub enum ExtAgentsTab {
+    Agents,
+    Machines,
+}
+
+/// The register form's fields, as the reader types them. The password is
+/// never read back: it travels once, in the write that registers the
+/// machine, and the form holds it only until that write has gone.
+#[derive(Clone)]
+pub struct MachineForm {
+    pub id: TextEdit,
+    pub name: TextEdit,
+    pub host: TextEdit,
+    pub port: TextEdit,
+    pub user: TextEdit,
+    /// Whether Raven logs in with the key at `key` or with the password.
+    pub password_auth: bool,
+    pub key: TextEdit,
+    pub password: TextEdit,
+    pub paths: TextEdit,
 }
 
 /// The tabs of the skills and tools page.
@@ -3293,6 +3354,27 @@ pub struct State {
     pub extagents_open: bool,
     pub extagents_rows: Option<Vec<ExtAgentRow>>,
     pub extagents_busy: bool,
+    /// Which half of the Agent Hub the page shows: the agents themselves, or
+    /// the machines their work may run on.
+    pub extagents_tab: ExtAgentsTab,
+    pub machines: Option<Vec<MachineRow>>,
+    pub machines_busy: bool,
+    pub machines_error: Option<String>,
+    /// The machine whose sheet is open, by its id.
+    pub machine_selected: Option<String>,
+    /// The register form, open for a machine that is not registered yet.
+    pub machine_form: Option<MachineForm>,
+    /// The writes in flight on the machines page, by the machine's id.
+    pub machine_busy: Option<String>,
+    /// The last refusal per machine, one sentence each.
+    pub machine_failed: BTreeMap<String, String>,
+    /// The register form's own refusal: the kind the page explains, and the
+    /// server's sentence under it.
+    pub machine_add_reason: Option<String>,
+    pub machine_add_detail: Option<String>,
+    /// The doctor's answer for every row at once.
+    pub machine_problems: Vec<MachineProblem>,
+    pub machine_problems_asked: bool,
     pub browser_open: bool,
     pub browser: Option<BrowserState>,
     pub browser_tabs: Option<Vec<BrowserTab>>,
@@ -3698,6 +3780,18 @@ impl Default for State {
             extagents_open: false,
             extagents_rows: None,
             extagents_busy: false,
+            extagents_tab: ExtAgentsTab::Agents,
+            machines: None,
+            machines_busy: false,
+            machines_error: None,
+            machine_selected: None,
+            machine_form: None,
+            machine_busy: None,
+            machine_failed: BTreeMap::new(),
+            machine_add_reason: None,
+            machine_add_detail: None,
+            machine_problems: Vec::new(),
+            machine_problems_asked: false,
             browser_open: false,
             browser: None,
             browser_tabs: None,
@@ -7329,6 +7423,202 @@ impl State {
         self.extagents_busy = self.dispatch(Action::LoadExtAgents);
     }
 
+    /// Which half of the Agent Hub the page shows.
+    pub fn set_extagents_tab(&mut self, tab: ExtAgentsTab) {
+        self.extagents_tab = tab;
+        if tab == ExtAgentsTab::Machines && self.machines.is_none() && !self.machines_busy {
+            self.load_machines(false, None);
+        }
+    }
+
+    /// The registered machines, with the state of each one's link and node.
+    fn load_machines(&mut self, refresh: bool, id: Option<String>) {
+        if self.machines_busy {
+            return;
+        }
+        self.machines_busy = self.dispatch(Action::LoadMachines { refresh, id });
+    }
+
+    pub fn refresh_machines(&mut self) {
+        self.load_machines(false, None);
+    }
+
+    /// The machine's own sheet: what it is, and what to do about it.
+    pub fn select_machine(&mut self, id: &str) {
+        self.machine_selected = Some(id.to_owned());
+        self.machine_form = None;
+        self.machine_add_reason = None;
+        self.machine_add_detail = None;
+    }
+
+    pub fn close_machine(&mut self) {
+        self.machine_selected = None;
+        self.machine_form = None;
+        self.machine_add_reason = None;
+        self.machine_add_detail = None;
+    }
+
+    /// The register form, empty: a machine that is not registered yet.
+    pub fn open_machine_form(&mut self) {
+        self.machine_form = Some(MachineForm {
+            id: TextEdit::new(""),
+            name: TextEdit::new(""),
+            host: TextEdit::new(""),
+            port: TextEdit::new("22"),
+            user: TextEdit::new(""),
+            password_auth: false,
+            key: TextEdit::new(""),
+            password: TextEdit::new(""),
+            paths: TextEdit::new(""),
+        });
+        self.machine_selected = None;
+        self.machine_add_reason = None;
+        self.machine_add_detail = None;
+    }
+
+    pub fn close_machine_form(&mut self) {
+        self.machine_form = None;
+        self.machine_add_reason = None;
+        self.machine_add_detail = None;
+    }
+
+    /// Which way Raven logs in: with the key at its path, or with the
+    /// password kept on this computer. Switching empties the other field:
+    /// what was typed for one way in does not travel with the other.
+    pub fn set_machine_auth(&mut self, password_auth: bool) {
+        if let Some(form) = &mut self.machine_form {
+            form.password_auth = password_auth;
+            if password_auth {
+                form.key = TextEdit::new("");
+            } else {
+                form.password = TextEdit::new("");
+            }
+        }
+        self.machine_add_reason = None;
+        self.machine_add_detail = None;
+    }
+
+    /// Reach the machine once with the form's login and write its row.
+    pub fn submit_machine(&mut self) {
+        let Some(form) = self.machine_form.clone() else {
+            return;
+        };
+        if self.machines_busy {
+            return;
+        }
+        let id = form.id.text.trim().to_owned();
+        let name = form.name.text.trim().to_owned();
+        let host = form.host.text.trim().to_owned();
+        let user = form.user.text.trim().to_owned();
+        if id.is_empty() || name.is_empty() || host.is_empty() || user.is_empty() {
+            self.machine_add_reason = Some("invalid".into());
+            self.machine_add_detail = Some("Give an id, a name, an address and a user.".into());
+            return;
+        }
+        let port = match form.port.text.trim() {
+            "" => None,
+            text => match text.parse::<u16>() {
+                Ok(port) if port > 0 => Some(port),
+                _ => {
+                    self.machine_add_reason = Some("invalid".into());
+                    self.machine_add_detail = Some("The port must be a number.".into());
+                    return;
+                }
+            },
+        };
+        let (auth, key, password) = if form.password_auth {
+            let password = form.password.text.clone();
+            if password.is_empty() {
+                self.machine_add_reason = Some("invalid".into());
+                self.machine_add_detail =
+                    Some("Registering with a password needs the password.".into());
+                return;
+            }
+            ("password".to_owned(), String::new(), password)
+        } else {
+            let key = form.key.text.trim().to_owned();
+            if key.is_empty() {
+                self.machine_add_reason = Some("invalid".into());
+                self.machine_add_detail =
+                    Some("Registering with a key needs the private key's path.".into());
+                return;
+            }
+            ("key".to_owned(), key, String::new())
+        };
+        let paths = form
+            .paths
+            .text
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect();
+        self.machine_add_reason = None;
+        self.machine_add_detail = None;
+        // The password travels once, in this write: the form keeps the rest
+        // of what the reader typed, so a refusal can be answered without
+        // typing it all again, but the password does not stay behind.
+        if let Some(form) = &mut self.machine_form {
+            form.password = TextEdit::new("");
+        }
+        self.machines_busy = self.dispatch(Action::AddMachine {
+            id,
+            name,
+            host,
+            port,
+            user,
+            auth,
+            key,
+            password,
+            paths,
+        });
+    }
+
+    /// Put this Raven's node on a machine. The gateway runs the install in
+    /// the background and the list reports it until it ends.
+    pub fn install_machine_node(&mut self, id: &str, node_dir: &str) {
+        if self.machines_busy {
+            return;
+        }
+        self.machine_busy = Some(id.to_owned());
+        self.machine_failed.remove(id);
+        self.machines_busy = self.dispatch(Action::InstallMachineNode {
+            id: id.to_owned(),
+            node_dir: node_dir.trim().to_owned(),
+        });
+    }
+
+    /// Reach this one machine and ask its node who it is.
+    pub fn probe_machine(&mut self, id: &str) {
+        if self.machines_busy {
+            return;
+        }
+        self.machine_busy = Some(id.to_owned());
+        self.machine_failed.remove(id);
+        self.machines_busy = self.dispatch(Action::LoadMachines {
+            refresh: true,
+            id: Some(id.to_owned()),
+        });
+    }
+
+    /// The registry's doctor, for every row at once.
+    pub fn run_machine_doctor(&mut self) {
+        if self.machines_busy {
+            return;
+        }
+        self.machines_busy = self.dispatch(Action::MachineDoctor);
+    }
+
+    /// Take a machine out of the registry. A refusal stays on its row.
+    pub fn remove_machine(&mut self, id: &str) {
+        if self.machines_busy {
+            return;
+        }
+        self.machine_busy = Some(id.to_owned());
+        self.machine_failed.remove(id);
+        self.machines_busy = self.dispatch(Action::RemoveMachine { id: id.to_owned() });
+    }
+
     pub fn open_trajectory(&mut self) {
         self.trajectory_open = true;
         self.browser_open = false;
@@ -9454,6 +9744,8 @@ impl State {
                 self.subagent_busy = false;
                 self.subagent_context_busy = false;
                 self.extagents_busy = false;
+                self.machines_busy = false;
+                self.machine_busy = None;
                 self.trajectory_busy = false;
                 self.trajectory_detail_busy = false;
                 self.browser_busy = false;
@@ -10304,6 +10596,70 @@ impl State {
             Update::ExtAgents(rows) => {
                 self.extagents_rows = Some(rows);
                 self.extagents_busy = false;
+            }
+            Update::Machines(rows) => {
+                self.machines = Some(rows);
+                self.machines_busy = false;
+                self.machines_error = None;
+            }
+            Update::MachinesFailed(message) => {
+                self.machines_busy = false;
+                self.machine_busy = None;
+                self.machines_error = Some(message);
+            }
+            Update::MachineAdded(added) => {
+                self.machines_busy = false;
+                if added.ok {
+                    self.machine_add_reason = None;
+                    self.machine_add_detail = None;
+                    self.machine_form = None;
+                    // The row the server wrote names the machine; its own
+                    // sentence is what the reader is told about it.
+                    self.machine_selected = added.row.as_ref().map(|row| row.id.clone());
+                    self.notify("Machine registered.");
+                } else {
+                    // The form stays open: the reader has to fix what the
+                    // server refused and try again.
+                    self.machine_add_reason = Some(added.reason.clone());
+                    self.machine_add_detail = Some(added.detail.clone());
+                }
+            }
+            Update::MachineInstallStarted(started) => {
+                self.machines_busy = false;
+                if started.started {
+                    self.notify(&started.detail);
+                } else {
+                    let id = self.machine_busy.clone().unwrap_or_default();
+                    if !id.is_empty() {
+                        self.machine_failed.insert(id, started.detail.clone());
+                    }
+                }
+            }
+            Update::MachineProblems(problems) => {
+                self.machines_busy = false;
+                self.machine_problems = problems;
+                self.machine_problems_asked = true;
+            }
+            Update::MachineRemoved(removed) => {
+                self.machines_busy = false;
+                let id = self.machine_busy.clone().unwrap_or_default();
+                self.machine_busy = None;
+                if removed.removed {
+                    self.machine_selected = None;
+                    self.notify("Machine removed.");
+                } else {
+                    let said = if removed.agents.is_empty() {
+                        removed.detail.clone()
+                    } else {
+                        crate::i18n::fill(
+                            "Not removed: {agents} still run on this machine.",
+                            &[("agents", &removed.agents.join(", "))],
+                        )
+                    };
+                    if !id.is_empty() {
+                        self.machine_failed.insert(id, said);
+                    }
+                }
             }
             Update::TrajectoryState(state) => {
                 self.trajectory_state = Some(state);
@@ -11467,6 +11823,57 @@ impl State {
         );
         self.fold_turns();
         self.composer = TextEdit::new("Show me the session test results.");
+        self.extagents_rows = Some(vec![ExtAgentRow {
+            name: "claude_code".into(),
+            preset: Some("claude_code".into()),
+            kind: "cli".into(),
+            description: "Claude Code on the command line.".into(),
+            enabled: true,
+            configured: true,
+            builtin: false,
+            vendored: false,
+            own: false,
+            machine: Some("lab-box".into()),
+            probe_status: "ready".into(),
+            probe_detail: String::new(),
+            group: "Connected".into(),
+            has_api_key: false,
+            test_running: false,
+        }]);
+        self.machines = Some(vec![
+            MachineRow {
+                id: "lab-box".into(),
+                name: "Lab box".into(),
+                transport: "ssh".into(),
+                state: "idle".into(),
+                detail: String::new(),
+                agents: 0,
+                node_version: Some("1.5.0".into()),
+                node_current: true,
+                auth: Some("key".into()),
+                install: None,
+                paths: vec!["/data/alice/projects".into()],
+                problems: Vec::new(),
+                agents_here: vec!["claude_code@lab-box".into()],
+                agents_off_here: Vec::new(),
+            },
+            MachineRow {
+                id: "gpu-box".into(),
+                name: "GPU box".into(),
+                transport: "ssh".into(),
+                state: "off".into(),
+                detail: String::new(),
+                agents: 0,
+                node_version: None,
+                node_current: false,
+                auth: Some("password".into()),
+                install: None,
+                paths: Vec::new(),
+                problems: vec!["No Raven node on it yet.".into()],
+                agents_here: Vec::new(),
+                agents_off_here: vec!["codex@gpu-box".into()],
+            },
+        ]);
         self.skill_hub_on = true;
         self.project_skills_on = true;
         self.ext_skills = vec![
@@ -11714,6 +12121,159 @@ mod onboard_state_tests {
             oauth_completed_attempts: BTreeMap::new(),
         });
         assert!(state.onboard_model_done());
+    }
+}
+
+#[cfg(test)]
+mod machine_state_tests {
+    use super::*;
+
+    fn form() -> MachineForm {
+        MachineForm {
+            id: TextEdit::new("gpu1"),
+            name: TextEdit::new("GPU box 1"),
+            host: TextEdit::new("203.0.113.7"),
+            port: TextEdit::new("22"),
+            user: TextEdit::new("alice"),
+            password_auth: false,
+            key: TextEdit::new("~/.ssh/id_gpu1"),
+            password: TextEdit::new(""),
+            paths: TextEdit::new("/data/alice/projects\n/data/alice/models"),
+        }
+    }
+
+    #[test]
+    fn a_register_form_without_its_fields_is_refused_before_the_write() {
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = State::default();
+        state.commands = Some(sender);
+        state.open_machine_form();
+        state.submit_machine();
+        assert_eq!(state.machine_add_reason.as_deref(), Some("invalid"));
+        assert!(actions.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_register_form_carries_the_machine_it_names() {
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = State::default();
+        state.commands = Some(sender);
+        state.machine_form = Some(form());
+        state.submit_machine();
+        match actions.try_recv() {
+            Ok(Action::AddMachine {
+                id,
+                name,
+                host,
+                port,
+                user,
+                auth,
+                key,
+                password,
+                paths,
+            }) => {
+                assert_eq!(id, "gpu1");
+                assert_eq!(name, "GPU box 1");
+                assert_eq!(host, "203.0.113.7");
+                assert_eq!(port, Some(22));
+                assert_eq!(user, "alice");
+                assert_eq!(auth, "key");
+                assert_eq!(key, "~/.ssh/id_gpu1");
+                assert!(password.is_empty());
+                assert_eq!(paths, vec!["/data/alice/projects", "/data/alice/models"]);
+            }
+            _ => panic!("expected an AddMachine action"),
+        }
+        // The form keeps what the reader typed, so a refusal can be answered
+        // without typing it all again; the password does not stay behind.
+        let form = state.machine_form.as_ref().expect("the form is open");
+        assert_eq!(form.id.text, "gpu1");
+        assert_eq!(form.host.text, "203.0.113.7");
+    }
+
+    #[test]
+    fn a_password_registration_asks_for_the_password_and_keeps_the_key_out() {
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = State::default();
+        state.commands = Some(sender);
+        state.machine_form = Some(form());
+        state.set_machine_auth(true);
+        let form = state.machine_form.as_ref().expect("the form is open");
+        assert!(form.key.text.is_empty());
+        assert_eq!(form.password.text, "");
+        state.submit_machine();
+        assert_eq!(state.machine_add_reason.as_deref(), Some("invalid"));
+        assert!(actions.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_port_that_is_not_a_number_is_refused_before_the_write() {
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = State::default();
+        state.commands = Some(sender);
+        let mut form = form();
+        form.port = TextEdit::new("ssh");
+        state.machine_form = Some(form);
+        state.submit_machine();
+        assert_eq!(state.machine_add_reason.as_deref(), Some("invalid"));
+        assert!(actions.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_refusal_keeps_its_kind_and_the_servers_sentence() {
+        let mut state = State::default();
+        state.apply(
+            Update::MachineAdded(Box::new(MachineAdded {
+                ok: false,
+                detail: "could not reach the machine: Permission denied.".into(),
+                reason: "login".into(),
+                row: None,
+            })),
+            &mut Tx::default(),
+        );
+        assert_eq!(state.machine_add_reason.as_deref(), Some("login"));
+        assert_eq!(
+            state.machine_add_detail.as_deref(),
+            Some("could not reach the machine: Permission denied.")
+        );
+    }
+
+    #[test]
+    fn a_removal_that_names_agents_says_which_ones() {
+        let mut state = State::default();
+        state.machine_busy = Some("lab-box".into());
+        state.apply(
+            Update::MachineRemoved(Box::new(MachineRemoved {
+                removed: false,
+                detail: "1 connected agent entry names machine 'Lab box'.".into(),
+                agents: vec!["claude_code@lab-box".into()],
+            })),
+            &mut Tx::default(),
+        );
+        let said = state
+            .machine_failed
+            .get("lab-box")
+            .expect("the row says why");
+        assert!(
+            said.contains("claude_code@lab-box"),
+            "the sentence names them: {said}"
+        );
+    }
+
+    #[test]
+    fn the_machines_tab_opens_with_the_list_once() {
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = State::default();
+        state.commands = Some(sender);
+        state.set_extagents_tab(ExtAgentsTab::Machines);
+        assert!(state.extagents_tab == ExtAgentsTab::Machines);
+        match actions.try_recv() {
+            Ok(Action::LoadMachines { refresh, id }) => {
+                assert!(!refresh);
+                assert!(id.is_none());
+            }
+            _ => panic!("expected a LoadMachines action"),
+        }
     }
 }
 

@@ -13,7 +13,7 @@ use raven_rune::App;
 /// The checkpoints the script is checked at, the keys each one must show,
 /// and the keys it must not show. The times are the same ones the script
 /// uses, so the trees line up with the taps that precede them.
-const CHECKPOINTS: [(&str, &[&str], &[&str]); 32] = [
+const CHECKPOINTS: [(&str, &[&str], &[&str]); 35] = [
     (
         "0.22",
         &[
@@ -303,6 +303,58 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 32] = [
             "cron-expr",
             "cron-dow-0",
         ],
+    ),
+    (
+        "12.72",
+        &[
+            "extagents-page",
+            "extagents-tab-agents",
+            "extagents-tab-machines",
+            "machines-page",
+            "machines-list-scroll",
+            "machines-register",
+            "machine-lab-box",
+            "machine-gpu-box",
+        ],
+        &["machine-form", "machine-detail"],
+    ),
+    (
+        "13.00",
+        &[
+            "machines-page",
+            "machine-detail",
+            "machine-detail-id",
+            "machine-detail-transport",
+            "machine-detail-auth",
+            "machine-detail-node",
+            "machine-detail-agents",
+            "machine-detail-paths",
+            "machine-detail-problems",
+            "machine-detail-probe",
+            "machine-detail-doctor",
+            "machine-detail-remove",
+        ],
+        &["machine-form"],
+    ),
+    (
+        "13.25",
+        &[
+            "machines-page",
+            "machine-form",
+            "machine-form-name",
+            "machine-form-id",
+            "machine-form-host",
+            "machine-form-port",
+            "machine-form-user",
+            "machine-form-auth",
+            "machine-form-auth-key",
+            "machine-form-auth-password",
+            "machine-form-key",
+            "machine-form-paths",
+            "machine-form-submit",
+            "machine-form-cancel",
+        ],
+        &["machine-detail"],
     ),
 ];
 

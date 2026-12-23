@@ -17,7 +17,8 @@ use crate::protocol::{
     DeliverablesList, EverosRoles, ExtAgentRows, ExtList, FsDirsReply, FsList, FsRead, FsUpload,
     ImportRun, ImportScan, ImportStatus, ImportStop, InputHistoryList, KnowledgeBaseReply,
     KnowledgeBases, KnowledgeDocuments, KnowledgeFolderReply, KnowledgeFolders, KnowledgeSearch,
-    KnowledgeStatus, MemoryList, MemoryStats, ModelCheckKey, ModelDisconnect, ModelOptions,
+    KnowledgeStatus, MachineAdded, MachineInstallStarted, MachineProblems, MachineRemoved,
+    MachineRows, MemoryList, MemoryStats, ModelCheckKey, ModelDisconnect, ModelOptions,
     ModelSaveKey, OauthLoginReply, PlugReply, PlughubDetailReply, ProjectSkillsReply, Push, Sent,
     Session, SessionBranch, SessionCleared, SessionCompressed, SessionDelete, SessionEffortReply,
     SessionExport, SessionKnowledge, SessionList, SessionModeReply, SessionOpen, SessionPinned,
@@ -435,6 +436,22 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
     async fn load_cron(&mut self) -> Result<()> {
         let reply: CronList = self.rpc.call("cron.list", json!({})).await?;
         (self.notify)(Update::Cron(reply.jobs));
+        Ok(())
+    }
+
+    /// The registered machines, with the state of each one's link and node.
+    async fn load_machines(&mut self, refresh: bool, id: Option<String>) -> Result<()> {
+        let mut params = json!({"refresh": refresh});
+        if let Some(id) = id {
+            params["id"] = json!(id);
+        }
+        match self.rpc.call::<MachineRows>("machines.list", params).await {
+            Ok(reply) => (self.notify)(Update::Machines(reply.rows)),
+            Err(error @ Failure::Rejected { .. }) => {
+                (self.notify)(Update::MachinesFailed(error.message()));
+            }
+            Err(error) => return Err(error),
+        }
         Ok(())
     }
 
@@ -2382,6 +2399,63 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     .call("subagents.list", json!({"probe": false}))
                     .await?;
                 (self.notify)(Update::ExtAgents(reply.rows));
+            }
+            Action::LoadMachines { refresh, id } => {
+                self.load_machines(refresh, id).await?;
+            }
+            Action::AddMachine {
+                id,
+                name,
+                host,
+                port,
+                user,
+                auth,
+                key,
+                password,
+                paths,
+            } => {
+                let mut params = json!({
+                    "id": id,
+                    "name": name,
+                    "host": host,
+                    "user": user,
+                    "auth": auth,
+                });
+                if let Some(port) = port {
+                    params["port"] = json!(port);
+                }
+                if !key.is_empty() {
+                    params["key"] = json!(key);
+                }
+                if !password.is_empty() {
+                    params["password"] = json!(password);
+                }
+                if !paths.is_empty() {
+                    params["paths"] = json!(paths);
+                }
+                let reply: MachineAdded = self.rpc.call("machines.add", params).await?;
+                (self.notify)(Update::MachineAdded(Box::new(reply)));
+                self.load_machines(false, None).await?;
+            }
+            Action::InstallMachineNode { id, node_dir } => {
+                let mut params = json!({"id": id});
+                if !node_dir.is_empty() {
+                    params["node_dir"] = json!(node_dir);
+                }
+                let reply: MachineInstallStarted =
+                    self.rpc.call("machines.install_node", params).await?;
+                (self.notify)(Update::MachineInstallStarted(Box::new(reply)));
+                self.load_machines(false, None).await?;
+            }
+            Action::MachineDoctor => {
+                let reply: MachineProblems = self.rpc.call("machines.doctor", json!({})).await?;
+                (self.notify)(Update::MachineProblems(reply.problems));
+            }
+            Action::RemoveMachine { id } => {
+                let reply: MachineRemoved =
+                    self.rpc.call("machines.remove", json!({"id": id})).await?;
+                (self.notify)(Update::MachineRemoved(Box::new(reply)));
+                self.load_machines(false, None).await?;
             }
             Action::LoadTrajectory => {
                 let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {
