@@ -885,6 +885,10 @@ _SEARCH_PAYLOADS: dict[str, tuple[dict, dict]] = {
         {"results": [{"title": "T", "url": "https://e.com/a", "content": "S", "description": None}]},
         {"title": "T", "link": "https://e.com/a", "snippet": "S"},
     ),
+    "searchapi": (
+        {"organic_results": [{"title": "T", "link": "https://e.com/a", "snippet": "S", "domain": "e.com"}]},
+        {"title": "T", "link": "https://e.com/a", "snippet": "S"},
+    ),
 }
 
 
@@ -1040,7 +1044,7 @@ async def test_a_paginating_vendor_sends_its_own_offset_parameter(monkeypatch):
     in results, Brave a page index under a third name. One page number, three
     encodings, and sending the wrong one reads as a duplicate first page."""
     seen: dict[str, httpx.Request] = {}
-    for vendor in ("serper", "serpapi", "brave", "serply"):
+    for vendor in ("serper", "serpapi", "brave", "serply", "searchapi"):
         transport = _CaptureTransport(_SEARCH_PAYLOADS[vendor][0])
         # One patch per vendor, undone before the next: patching the already
         # patched factory would pass ``transport`` twice and the request would
@@ -1060,6 +1064,8 @@ async def test_a_paginating_vendor_sends_its_own_offset_parameter(monkeypatch):
     assert seen["brave"].url.params["offset"] == "1"
     # A result offset again, under Google's own parameter name.
     assert seen["serply"].url.params["start"] == "3"
+    # Google's own page number, with no count beside it.
+    assert seen["searchapi"].url.params["page"] == "2" and "num" not in seen["searchapi"].url.params
 
 
 @pytest.mark.parametrize("status", [401, 429])
@@ -1146,6 +1152,66 @@ async def test_each_fetch_vendor_reads_a_page_its_own_way(monkeypatch, vendor, p
     # The extractor column is an instrument, not a label: the backends are not
     # interchangeable, so a row must say which one served the page.
     assert answer["extractor"] == FETCH_PROVIDERS[vendor].extractor
+
+
+@pytest.mark.asyncio
+async def test_searchapi_searches_google_with_a_bearer_key(monkeypatch):
+    rows = [{"title": f"T{i}", "link": f"https://e.com/{i}", "snippet": f"S{i}"} for i in range(1, 11)]
+    transport = _CaptureTransport({"organic_results": rows})
+    _patch_client(monkeypatch, transport)
+    set_current_session("t")
+
+    rendered = await WebSearchTool(api_key="searchapi_test", provider="searchapi").execute(query="q", count=3)
+
+    sent = transport.seen[0]
+    assert (sent.method, sent.url.path) == ("GET", "/api/v1/search")
+    assert sent.url.host == "www.searchapi.io"
+    # No count and no page at page 1: Google answers ten rows whatever is asked,
+    # so the cut to ``count`` happens here.
+    assert dict(sent.url.params) == {"engine": "google", "q": "q"}
+    assert sent.headers["Authorization"] == "Bearer searchapi_test"
+    assert "https://e.com/3" in rendered and "https://e.com/4" not in rendered
+
+
+@pytest.mark.asyncio
+async def test_searchapi_names_the_site_behind_a_google_redirect_link(monkeypatch):
+    goto = "https://www.google.com/goto?url=CAESabc&gsessionid=xyz"
+    payload = {"organic_results": [{"title": "T", "link": goto, "domain": "www.e.com", "snippet": "S"}]}
+    _patch_client(monkeypatch, _CaptureTransport(payload))
+    set_current_session("t")
+
+    rendered = await WebSearchTool(api_key="K", provider="searchapi").execute(query="q", count=3)
+
+    assert goto in rendered and "[www.e.com] S" in rendered
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"search_metadata": {"status": "Success"}, "error": "Google didn't return any results."},
+        {"search_metadata": {"status": "Success"}},
+    ],
+    ids=["error-says-no-results", "no-error-no-rows"],
+)
+@pytest.mark.asyncio
+async def test_searchapi_with_no_results_is_a_dry_search(monkeypatch, payload):
+    _patch_client(monkeypatch, _CaptureTransport(payload))
+    set_current_session("t")
+
+    rendered = await WebSearchTool(api_key="K", provider="searchapi").execute(query="q", count=3)
+
+    assert "No results for: q" in rendered
+
+
+@pytest.mark.asyncio
+async def test_a_searchapi_error_inside_a_200_is_an_error_not_a_dry_search(monkeypatch):
+    """A zero-hit advances the saturation streak; a failed request must not."""
+    _patch_client(monkeypatch, _CaptureTransport({"error": "Something went wrong."}))
+    set_current_session("t")
+
+    rendered = await WebSearchTool(api_key="K", provider="searchapi").execute(query="q", count=3)
+
+    assert "SearchApi: Something went wrong." in rendered and "No results" not in rendered
 
 
 @pytest.mark.asyncio

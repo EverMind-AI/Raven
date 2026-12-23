@@ -1,7 +1,7 @@
 """Web tools: ``web_search`` and ``web_fetch`` for the research flow.
 
 These replace the kernel's built-in tools of the same names. Both route through a
-vendor the deployment picks, the same eleven search and eight fetch backends the
+vendor the deployment picks, the same twelve search and eight fetch backends the
 built-ins offer, declared in :data:`SEARCH_PROVIDERS` and
 :data:`FETCH_PROVIDERS`; Serper and Jina remain the defaults and their wire
 traffic is byte-identical to what this pair has always sent. What the pair adds
@@ -208,6 +208,8 @@ DEFAULT_SEARCH_PROVIDER = "serper"
 # DeepSeek's Search API accepts 1-128 Unicode characters in ``query``; longer
 # answers HTTP 400, which the ledger's status-only error path cannot explain.
 DEEPSEEK_SEARCH_QUERY_MAX_CHARS = 128
+# SearchApi's answer to a Google search with no hits: HTTP 200 with this ``error``.
+SEARCHAPI_NO_RESULTS = "Google didn't return any results."
 
 SEARCH_PROVIDERS: dict[str, SearchProviderSpec] = {
     "serper": SearchProviderSpec(
@@ -293,6 +295,13 @@ SEARCH_PROVIDERS: dict[str, SearchProviderSpec] = {
         env_var="SOFYA_API_KEY",
         # No result offset; ``max_results`` is honoured up to 20.
         paginates=False,
+    ),
+    "searchapi": SearchProviderSpec(
+        vendor="searchapi",
+        label="SearchApi",
+        env_var="SEARCHAPI_API_KEY",
+        # ``page`` is a 1-based page index over Google's pages of up to ten rows.
+        paginates=True,
     ),
 }
 
@@ -1343,6 +1352,20 @@ class WebSearchTool(Tool):
                 },
                 timeout=10.0,
             )
+        if self.provider == "searchapi":
+            # No ``num``: Google answers up to ten rows a page whatever it says and
+            # may answer fewer when it is sent, so the count is cut on this side.
+            # ``page`` is Google's own page, so page 2 starts at row 11 even when
+            # page 1 was cut shorter. Omitted at page 1 like SerpApi's ``start``.
+            params = {"engine": "google", "q": query}
+            if page > 1:
+                params["page"] = page
+            return await client.get(
+                "https://www.searchapi.io/api/v1/search",
+                params=params,
+                headers={"Accept": "application/json", "Authorization": f"Bearer {self.api_key}"},
+                timeout=10.0,
+            )
         if self.provider == "sofya":
             return await client.post(
                 "https://sofya.co/v1/search",
@@ -1466,6 +1489,8 @@ class WebSearchTool(Tool):
                     if isinstance(item, dict)
                 ]
             }
+        if self.provider == "searchapi":
+            return _searchapi_payload(data)
         # AnySearch publishes the request shape but not the response. Parse
         # tolerantly: results may sit at the top level or inside the
         # ``{code, message, data}`` envelope its auth endpoint uses, and an item
@@ -1484,6 +1509,38 @@ class WebSearchTool(Tool):
                 }
             )
         return {"organic": organic}
+
+
+def _searchapi_payload(data: dict[str, Any]) -> dict[str, Any]:
+    """SearchApi's Google payload in the Serper shape this tool renders from.
+
+    No hits is a 200 whose ``error`` says so, or a 200 with neither ``error``
+    nor ``organic_results``; any other ``error`` on a 200 is a failure and must
+    not read as a dry search, since a zero-hit advances the saturation streak.
+    Google serves most links, top results included, as
+    ``https://www.google.com/goto?url=...`` redirects. The row keeps that link,
+    the only one to the page, and names the site in front of the snippet, from
+    ``domain`` or, on a row without one, ``source``: the link itself names Google
+    for every result.
+    """
+    error = data.get("error")
+    if error and error != SEARCHAPI_NO_RESULTS:
+        raise ValueError(f"SearchApi: {error}")
+    organic = []
+    for item in data.get("organic_results") or []:
+        if not isinstance(item, dict):
+            continue
+        link = str(item.get("link") or "")
+        snippet = str(item.get("snippet") or "")
+        if (site := item.get("domain") or item.get("source")) and link.startswith("https://www.google.com/goto?"):
+            snippet = f"[{site}] {snippet}".rstrip()
+        organic.append({"title": str(item.get("title") or ""), "link": link, "snippet": snippet})
+    out: dict[str, Any] = {"organic": organic}
+    if box := data.get("answer_box"):
+        out["answerBox"] = box
+    if kg := data.get("knowledge_graph"):
+        out["knowledgeGraph"] = kg
+    return out
 
 
 def _rows(items: Any, *, url: str, snippet: str) -> list[dict[str, Any]]:

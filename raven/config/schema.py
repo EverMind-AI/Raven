@@ -1120,7 +1120,18 @@ class GatewayConfig(Base):
 
 
 WebSearchProvider = Literal[
-    "serper", "anysearch", "serpapi", "tavily", "exa", "brave", "firecrawl", "serply", "keenable", "deepseek", "sofya"
+    "serper",
+    "anysearch",
+    "serpapi",
+    "tavily",
+    "exa",
+    "brave",
+    "firecrawl",
+    "serply",
+    "keenable",
+    "deepseek",
+    "sofya",
+    "searchapi",
 ]
 WebFetchProvider = Literal["jina", "anysearch", "tavily", "exa", "firecrawl", "keenable", "deepseek", "sofya"]
 
@@ -1139,6 +1150,7 @@ WEB_VENDOR_ENV_VARS: dict[str, str] = {
     "keenable": "KEENABLE_API_KEY",
     "deepseek": "DEEPSEEK_API_KEY",
     "sofya": "SOFYA_API_KEY",
+    "searchapi": "SEARCHAPI_API_KEY",
 }
 
 
@@ -1174,6 +1186,7 @@ class WebProvidersConfig(Base):
     keenable: WebProviderKey = Field(default_factory=WebProviderKey)
     deepseek: WebProviderKey = Field(default_factory=WebProviderKey)
     sofya: WebProviderKey = Field(default_factory=WebProviderKey)
+    searchapi: WebProviderKey = Field(default_factory=WebProviderKey)
 
     def key_for(self, vendor: str) -> str:
         """One vendor's configured key, or an empty string for an unknown vendor."""

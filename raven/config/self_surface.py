@@ -171,6 +171,7 @@ _WEB_SEARCH = (
     "keenable",
     "deepseek",
     "sofya",
+    "searchapi",
 )
 _WEB_FETCH = ("jina", "anysearch", "tavily", "exa", "firecrawl", "keenable", "deepseek", "sofya")
 _WEB_VENDORS = (
@@ -186,6 +187,7 @@ _WEB_VENDORS = (
     "keenable",
     "deepseek",
     "sofya",
+    "searchapi",
 )
 
 _E = Effect
@@ -1302,6 +1304,7 @@ _VENDOR_NAMES = {
     "keenable": "Keenable",
     "deepseek": "DeepSeek",
     "sofya": "Sofya",
+    "searchapi": "SearchApi",
 }
 
 
