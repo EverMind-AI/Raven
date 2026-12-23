@@ -16018,6 +16018,10 @@
     "Raven isn't running in the background. The code appears once it is.": "Raven 后台没在运行，运行后这里会出现二维码",
     "Getting a code...": "正在生成二维码...",
     "Waiting for the scan. Closing this won't stop it.": "等待扫码，关掉这张卡片不会中断",
-    "Try again": "重试"
+    "Try again": "重试",
+    "Create these in {name}'s developer console, then paste them below.": "凭据要在{name}的开发者后台创建，拿到后填在下面",
+    "Open console": "前往",
+    "Receiving (IMAP)": "收件（IMAP）",
+    "Sending (SMTP)": "发件（SMTP）"
   }
 }

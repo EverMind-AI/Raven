@@ -173,6 +173,62 @@ pub fn channel_sort_key(row: &ChannelRow, host_up: bool) -> (u8, usize) {
     }
 }
 
+/// Where the credentials for a channel come from. A channel whose secrets
+/// are minted in a console gets a jump straight to it; the alternative is
+/// the reader guessing which of a vendor's portals issues the token this
+/// form wants. A channel with no single place to apply is absent on purpose.
+pub fn channel_console_url(name: &str) -> Option<&'static str> {
+    match name {
+        "feishu" => Some("https://open.feishu.cn/app"),
+        "slack" => Some("https://api.slack.com/apps"),
+        "telegram" => Some("https://t.me/BotFather"),
+        "discord" => Some("https://discord.com/developers/applications"),
+        "wecom" => Some("https://work.weixin.qq.com"),
+        "dingtalk" => Some("https://open-dev.dingtalk.com"),
+        "qq" => Some("https://q.qq.com"),
+        "matrix" => Some("https://app.element.io"),
+        _ => None,
+    }
+}
+
+/// The fields of one channel, split into the groups it has. Channels that
+/// are two of something -- mail is a receiving server and a sending server
+/// -- are split by key prefix, so a schema that grows a field keeps its
+/// halves.
+pub fn channel_edit_groups<'a>(
+    name: &str,
+    edits: &'a [ChannelEdit],
+) -> Vec<(Option<(&'static str, &'static str)>, Vec<&'a ChannelEdit>)> {
+    let Some(table) = channel_field_table(name) else {
+        return vec![(None, edits.iter().collect())];
+    };
+    let rest: Vec<&ChannelEdit> = edits
+        .iter()
+        .filter(|edit| !table.iter().any(|(prefix, _)| edit.key.starts_with(prefix)))
+        .collect();
+    let mut out: Vec<(Option<(&'static str, &'static str)>, Vec<&ChannelEdit>)> = Vec::new();
+    if !rest.is_empty() {
+        out.push((None, rest));
+    }
+    for (prefix, label) in table {
+        let hit: Vec<&ChannelEdit> = edits
+            .iter()
+            .filter(|edit| edit.key.starts_with(prefix))
+            .collect();
+        if !hit.is_empty() {
+            out.push((Some((prefix, label)), hit));
+        }
+    }
+    out
+}
+
+fn channel_field_table(name: &str) -> Option<&'static [(&'static str, &'static str)]> {
+    match name {
+        "email" => Some(&[("imap_", "Receiving (IMAP)"), ("smtp_", "Sending (SMTP)")]),
+        _ => None,
+    }
+}
+
 /// The row's foot: one word for the three states, so a list of a dozen can
 /// be scanned for the one in trouble.
 pub fn channel_foot(row: &ChannelRow, host_up: bool) -> &'static str {
@@ -18929,6 +18985,58 @@ mod channel_page_tests {
             !state.poll_channel_qr(10.0),
             "a panel with no gateway to ask is not read"
         );
+    }
+
+    #[test]
+    fn the_console_of_a_channel_is_where_its_credentials_come_from() {
+        assert_eq!(
+            channel_console_url("slack"),
+            Some("https://api.slack.com/apps")
+        );
+        assert_eq!(
+            channel_console_url("telegram"),
+            Some("https://t.me/BotFather")
+        );
+        assert_eq!(channel_console_url("email"), None);
+    }
+
+    #[test]
+    fn the_mail_fields_are_split_into_receiving_and_sending() {
+        let edits = vec![
+            ChannelEdit {
+                key: "imap_host".into(),
+                label: "IMAP host".into(),
+                required: true,
+                secret: false,
+                stored: false,
+                value: TextEdit::new(""),
+            },
+            ChannelEdit {
+                key: "smtp_host".into(),
+                label: "SMTP host".into(),
+                required: false,
+                secret: false,
+                stored: false,
+                value: TextEdit::new(""),
+            },
+            ChannelEdit {
+                key: "port".into(),
+                label: "Port".into(),
+                required: false,
+                secret: false,
+                stored: false,
+                value: TextEdit::new(""),
+            },
+        ];
+        let groups = channel_edit_groups("email", &edits);
+        assert_eq!(groups.len(), 3);
+        assert_eq!(groups[0].0, None);
+        assert_eq!(groups[1].0, Some(("imap_", "Receiving (IMAP)")));
+        assert_eq!(groups[2].0, Some(("smtp_", "Sending (SMTP)")));
+        assert_eq!(groups[1].1.len(), 1);
+        let plain = channel_edit_groups("slack", &edits);
+        assert_eq!(plain.len(), 1);
+        assert_eq!(plain[0].0, None);
     }
 
     #[test]

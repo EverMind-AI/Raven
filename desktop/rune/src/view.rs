@@ -10,15 +10,16 @@ use rune::{
 use rune_kit::{Kit, Markdown};
 
 use crate::app::{
-    ASK_CLIP_LINES, Action, AgentFilter, ChannelQrPhase, ChannelShown, ChannelTab, Connection,
-    CronEdit, DATE_GAP_MINUTES, DeskChange, DeskPane, DeskPaneKind, Entry, ExtAgentsTab,
-    ImportRowKind, KnowledgeAddKind, PERMISSION_TIERS, Role, RoleValue, SettingsTab, SkillFilter,
-    SkillsTab, State, SubagentOrb, SubagentsTab, Theme, ask_is_clipped, channel_foot, channel_line,
-    channel_scan_login, channel_shown, chat_context_pin, chat_effort, chat_iter_cap,
-    role_clearable, role_everos_missing, role_everos_section, role_follows_chat, role_kind,
-    role_locked, role_media_kind, role_name, role_offered_models, role_optional,
-    role_provider_name, role_providers, role_use, role_value, role_visible, split_attachments,
-    tool_blocker, tool_role_of, web_borrowed_key, web_key_on_file, web_vendor, web_vendor_choices,
+    ASK_CLIP_LINES, Action, AgentFilter, ChannelEdit, ChannelQrPhase, ChannelShown, ChannelTab,
+    Connection, CronEdit, DATE_GAP_MINUTES, DeskChange, DeskPane, DeskPaneKind, Entry,
+    ExtAgentsTab, ImportRowKind, KnowledgeAddKind, PERMISSION_TIERS, Role, RoleValue, SettingsTab,
+    SkillFilter, SkillsTab, State, SubagentOrb, SubagentsTab, Theme, ask_is_clipped,
+    channel_console_url, channel_edit_groups, channel_foot, channel_line, channel_scan_login,
+    channel_shown, chat_context_pin, chat_effort, chat_iter_cap, role_clearable,
+    role_everos_missing, role_everos_section, role_follows_chat, role_kind, role_locked,
+    role_media_kind, role_name, role_offered_models, role_optional, role_provider_name,
+    role_providers, role_use, role_value, role_visible, split_attachments, tool_blocker,
+    tool_role_of, web_borrowed_key, web_key_on_file, web_vendor, web_vendor_choices,
     web_vendor_label, web_vendor_serves_pictures, web_vendor_url,
 };
 use crate::clock::Moment;
@@ -10136,16 +10137,17 @@ fn connections_page(state: &State) -> El {
             600.0,
             TEXT,
         ));
-        if let Some(row) = state
+        let entry = state
             .channels
             .as_ref()
-            .and_then(|rows| rows.iter().find(|row| &row.name == name))
-            && !row.missing.is_empty()
+            .and_then(|rows| rows.iter().find(|row| &row.name == name));
+        if let Some(entry) = entry
+            && !entry.missing.is_empty()
         {
-            let labels: Vec<String> = row
+            let labels: Vec<String> = entry
                 .missing
                 .iter()
-                .map(|key| channel_field_label(row, key))
+                .map(|key| channel_field_label(entry, key))
                 .collect();
             panel = panel.child(
                 label(
@@ -10166,60 +10168,22 @@ fn connections_page(state: &State) -> El {
             .radius(10.0)
             .fill(color(PANEL))
             .border_sides([1.0; 4], color(GOLD));
-        for edit in edits {
-            let key = edit.key.clone();
-            let title = if edit.label.is_empty() {
-                edit.key.clone()
-            } else {
-                edit.label.clone()
-            };
-            let title = if edit.required {
-                format!("{title} *")
-            } else {
-                title
-            };
-            let mut field = col()
-                .w_full()
-                .gap(3.0)
-                .child(label(title, 12.0, 600.0, TEXT));
-            if edit.stored {
-                field = field.child(label(
-                    "A value is stored. Leave blank to keep it.",
-                    11.0,
-                    450.0,
-                    MUTED,
-                ));
+        let live = entry
+            .is_some_and(|row| channel_shown(row, state.channels_gateway) == ChannelShown::Live);
+        if !live && let Some(guide) = channel_guide_row(name) {
+            form = form.child(guide);
+        }
+        for (group, fields) in channel_edit_groups(name, edits) {
+            if let Some((prefix, group)) = group {
+                form = form.child(
+                    row()
+                        .key(format!("channel-group-{}", prefix.trim_end_matches('_')))
+                        .child(label(group, 11.0, 600.0, GOLD)),
+                );
             }
-            let mut input = text_input(&edit.value, TextStyle::new(13.0, 450.0).lh(19.0))
-                .key(format!("channel-field-{}", edit.key))
-                .label(edit.label.clone())
-                .w_full()
-                .h(34.0)
-                .px(9.0)
-                .color(color(TEXT))
-                .placeholder(
-                    if edit.stored {
-                        "Stored"
-                    } else if edit.required {
-                        "Required"
-                    } else {
-                        "Optional"
-                    },
-                    color(MUTED),
-                )
-                .on_edit(move |s: &mut State| s.channel_field(&key));
-            if edit.secret {
-                input = input.secure();
+            for edit in fields {
+                form = form.child(channel_edit_field(edit));
             }
-            field = field.child(
-                col()
-                    .w_full()
-                    .radius(6.0)
-                    .fill(color(BASE))
-                    .border_sides([1.0; 4], color(RULE))
-                    .child(input),
-            );
-            form = form.child(field);
         }
         form = form.child(
             row()
@@ -19517,4 +19481,105 @@ fn channel_qr_footer(state: &State, channel: &ChannelRow, up: bool, paired: bool
         ));
     }
     foot
+}
+
+/// One box of the configure form, drawn from the field's own schema.
+fn channel_edit_field(edit: &ChannelEdit) -> El {
+    let key = edit.key.clone();
+    let title = if edit.label.is_empty() {
+        edit.key.clone()
+    } else {
+        edit.label.clone()
+    };
+    let title = if edit.required {
+        format!("{title} *")
+    } else {
+        title
+    };
+    let mut field = col()
+        .w_full()
+        .gap(3.0)
+        .child(label(title, 12.0, 600.0, TEXT));
+    if edit.stored {
+        field = field.child(label(
+            "A value is stored. Leave blank to keep it.",
+            11.0,
+            450.0,
+            MUTED,
+        ));
+    }
+    let mut input = text_input(&edit.value, TextStyle::new(13.0, 450.0).lh(19.0))
+        .key(format!("channel-field-{}", edit.key))
+        .label(edit.label.clone())
+        .w_full()
+        .h(34.0)
+        .px(9.0)
+        .color(color(TEXT))
+        .placeholder(
+            if edit.stored {
+                "Stored"
+            } else if edit.required {
+                "Required"
+            } else {
+                "Optional"
+            },
+            color(MUTED),
+        )
+        .on_edit(move |s: &mut State| s.channel_field(&key));
+    if edit.secret {
+        input = input.secure();
+    }
+    field.child(
+        col()
+            .w_full()
+            .radius(6.0)
+            .fill(color(BASE))
+            .border_sides([1.0; 4], color(RULE))
+            .child(input),
+    )
+}
+
+/// Where the credentials come from, for an entrance still to get in: the
+/// first question a reader has, answered above the boxes it is about, with
+/// the console one press away.
+fn channel_guide_row(name: &str) -> Option<El> {
+    let url = channel_console_url(name)?;
+    let said = crate::i18n::fill(
+        "Create these in {name}'s developer console, then paste them below.",
+        &[("name", &channel_label(name))],
+    );
+    let open = crate::i18n::localize("Open console".into());
+    Some(
+        row()
+            .key("channel-guide")
+            .w_full()
+            .center_y()
+            .gap(12.0)
+            .px(10.0)
+            .py(8.0)
+            .radius(8.0)
+            .fill(color(BASE))
+            .border_sides([1.0; 4], color(RULE))
+            .child(
+                label(said, 11.5, 450.0, MUTED)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .wrap_anywhere(),
+            )
+            .child(
+                row()
+                    .key("channel-guide-open")
+                    .role("button")
+                    .label(open.as_str())
+                    .focusable(true)
+                    .h(30.0)
+                    .px(11.0)
+                    .center()
+                    .radius(7.0)
+                    .fill(color(PANEL))
+                    .hover_fill(color("#332b21"))
+                    .child(label(open.clone(), 12.0, 600.0, GOLD))
+                    .on_press(move |s: &mut State, tx: &mut rune::Tx| s.open_link(url, tx)),
+            ),
+    )
 }

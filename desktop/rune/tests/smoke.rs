@@ -1226,6 +1226,89 @@ fn the_connections_page_filters_and_sorts_its_entrances() {
 }
 
 #[test]
+fn the_configure_form_points_at_the_console_where_the_keys_are_made() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-guide-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the guide directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("guide.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "settings"}, {"t": 0.45, "type": "tap", "key": "settings-nav-connections"}, {"t": 1.05, "type": "tap", "key": "channel-configure-telegram"}]}"#,
+    )
+    .expect("write the guide script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "1.70".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted guide run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the guide tree");
+    let tree: serde_json::Value = serde_json::from_str(&raw).expect("the guide tree is valid JSON");
+    let keys = tree_keys(&tree);
+    for key in [
+        "channel-guide",
+        "channel-guide-open",
+        "channel-field-bot_token",
+        "channel-save",
+        "channel-cancel",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the guide tree has no {key}: {keys:?}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_mail_form_splits_receiving_from_sending() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-mail-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the mail directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("mail.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "settings"}, {"t": 0.45, "type": "tap", "key": "settings-nav-connections"}, {"t": 1.05, "type": "tap", "key": "channel-configure-email"}]}"#,
+    )
+    .expect("write the mail script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "1.70".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted mail run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the mail tree");
+    let tree: serde_json::Value = serde_json::from_str(&raw).expect("the mail tree is valid JSON");
+    let keys = tree_keys(&tree);
+    for key in [
+        "channel-group-imap",
+        "channel-group-smtp",
+        "channel-field-imap_host",
+        "channel-field-smtp_host",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the mail tree has no {key}: {keys:?}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn the_sign_in_panel_walks_through_the_three_steps() {
     let dir = std::env::temp_dir().join(format!("raven-rune-qr-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the sign-in directory");
