@@ -1150,6 +1150,48 @@ fn the_subagents_page_lists_the_instances_of_the_session() {
 }
 
 #[test]
+fn the_saved_key_of_a_provider_can_be_shown() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-provider-key-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the provider key directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("provider-key.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "settings"}, {"t": 0.60, "type": "tap", "key": "settings-nav-providers"}]}"#,
+    )
+    .expect("write the provider key script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "1.20".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted provider key run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the provider key tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the provider key tree is valid JSON");
+    let keys = tree_keys(&tree);
+    for key in [
+        "settings-providers-page",
+        "provider-acme",
+        "provider-key-show",
+        "provider-key",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the provider key tree has no {key}: {keys:?}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_file_can_be_sent_to_an_instance() {
     let dir = std::env::temp_dir().join(format!("raven-rune-instance-file-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the instance file directory");

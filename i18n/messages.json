@@ -16037,6 +16037,11 @@
     "Instance": "实例",
     "Write a piece": "手写一块",
     "The text of this piece.": "这一块的内容。",
-    "Write the piece here.": "在这里写下这一块。"
+    "Write the piece here.": "在这里写下这一块。",
+    "Show key": "显示密钥",
+    "Hide key": "隐藏密钥",
+    "The key this provider saved.": "这个供应商保存的密钥。",
+    "Reading the saved key...": "正在读取已保存的密钥...",
+    "This provider keeps no key of its own.": "这个供应商自己没有保存密钥。"
   }
 }

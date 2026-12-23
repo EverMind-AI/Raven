@@ -2459,6 +2459,10 @@ pub enum Action {
         key: String,
         base: String,
     },
+    /// Read back the key one provider saved.
+    RevealProviderKey {
+        slug: String,
+    },
     Disconnect {
         slug: String,
     },
@@ -2868,6 +2872,11 @@ pub enum Update {
         options: Vec<String>,
     },
     ProviderStatus(String),
+    /// The key one provider saved, read back on request.
+    ProviderKeyRevealed {
+        slug: String,
+        api_key: Option<String>,
+    },
     ProviderOauth {
         slug: String,
         verification_uri: String,
@@ -4191,6 +4200,9 @@ pub struct State {
     pub context_window_tokens: Option<u64>,
     pub provider_oauth: Option<ProviderOauth>,
     pub provider_status: Option<String>,
+    /// The key a provider saved, read back on request, by the provider it
+    /// belongs to.
+    pub provider_key_shown: Option<(String, String)>,
     pub provider_busy: bool,
     drafts: BTreeMap<String, TextEdit>,
 }
@@ -4653,6 +4665,7 @@ impl Default for State {
             role_context_input: TextEdit::new(""),
             context_window_tokens: None,
             provider_oauth: None,
+            provider_key_shown: None,
             provider_status: None,
             provider_busy: false,
             drafts: BTreeMap::new(),
@@ -11029,6 +11042,8 @@ impl State {
     pub fn select_provider(&mut self, slug: &str) {
         self.provider = Some(slug.to_owned());
         self.provider_key = TextEdit::new("");
+        // The key on screen belongs to the provider the reader just left.
+        self.provider_key_shown = None;
         self.provider_model = TextEdit::new("");
         self.provider_header_name = TextEdit::new("");
         self.provider_header_value = TextEdit::new("");
@@ -11081,6 +11096,25 @@ impl State {
             key: self.provider_key.text.trim().to_owned(),
             base: self.provider_base.text.trim().to_owned(),
         });
+    }
+
+    /// Read back the key one provider saved. The gateway keeps it in the
+    /// provider's own section, so it is asked for on a press rather than
+    /// carried along on every read of the provider list.
+    pub fn reveal_provider_key(&mut self, slug: &str) {
+        if self.provider_busy {
+            return;
+        }
+        self.provider_key_shown = None;
+        self.provider_status = Some("Reading the saved key...".into());
+        self.provider_busy = self.dispatch(Action::RevealProviderKey {
+            slug: slug.to_owned(),
+        });
+    }
+
+    /// Put the key away again.
+    pub fn hide_provider_key(&mut self) {
+        self.provider_key_shown = None;
     }
 
     pub fn disconnect_provider(&mut self) {
@@ -12675,6 +12709,13 @@ impl State {
                 self.provider_status = Some(message);
                 self.provider_busy = false;
             }
+            Update::ProviderKeyRevealed { slug, api_key } => {
+                self.provider_busy = false;
+                self.provider_key_shown = api_key.map(|key| (slug, key));
+                if self.provider_key_shown.is_none() {
+                    self.provider_status = Some("This provider keeps no key of its own.".into());
+                }
+            }
             Update::ProviderOauth {
                 slug,
                 verification_uri,
@@ -13774,6 +13815,35 @@ impl State {
         );
         self.fold_turns();
         self.composer = TextEdit::new("Show me the session test results.");
+        self.models = Some(ModelOptions {
+            model: String::new(),
+            provider: String::new(),
+            providers: vec![ProviderModels {
+                slug: "acme".into(),
+                name: "Acme".into(),
+                authenticated: false,
+                has_key: true,
+                is_current: false,
+                api_base: None,
+                default_api_base: None,
+                models: vec!["acme-chat-1".into()],
+                configured_models: Vec::new(),
+                accepts_api_key: true,
+                needs_api_base: false,
+                auth_type: String::new(),
+                key_url: None,
+                extra_headers: BTreeMap::new(),
+                protocols: BTreeMap::new(),
+                protocol_overrides: BTreeMap::new(),
+                model_labels: BTreeMap::new(),
+                warning: String::new(),
+                total_models: 1,
+                image_api: false,
+                video_api: false,
+            }],
+            oauth_completed_attempts: BTreeMap::new(),
+        });
+        self.provider = Some("acme".into());
         self.subagent_instances = Some(vec![
             InstanceRow {
                 agent: "hermes".into(),
@@ -17321,6 +17391,58 @@ mod parity_tests {
         assert!(pane.body.contains("check the diff"));
         state.open_subagent_in_desk();
         assert_eq!(state.desk_panes.len(), 1);
+    }
+
+    #[test]
+    fn the_saved_key_is_asked_for_on_a_press() {
+        let mut state = online_state();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.reveal_provider_key("openrouter");
+        assert!(state.provider_busy);
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::RevealProviderKey { slug }) if slug == "openrouter"
+        ));
+    }
+
+    #[test]
+    fn the_key_on_screen_belongs_to_the_provider_that_asked_for_it() {
+        let mut state = online_state();
+        state.apply(
+            Update::ProviderKeyRevealed {
+                slug: "openrouter".into(),
+                api_key: Some("sk-saved".into()),
+            },
+            &mut Tx::default(),
+        );
+        assert_eq!(
+            state
+                .provider_key_shown
+                .as_ref()
+                .map(|(_, key)| key.as_str()),
+            Some("sk-saved")
+        );
+        // The provider the reader left takes its key with it.
+        state.select_provider("anthropic");
+        assert!(state.provider_key_shown.is_none());
+    }
+
+    #[test]
+    fn a_provider_that_keeps_no_key_shows_nothing() {
+        let mut state = online_state();
+        state.apply(
+            Update::ProviderKeyRevealed {
+                slug: "openrouter".into(),
+                api_key: None,
+            },
+            &mut Tx::default(),
+        );
+        assert!(state.provider_key_shown.is_none());
+        assert_eq!(
+            state.provider_status.as_deref(),
+            Some("This provider keeps no key of its own.")
+        );
     }
 
     #[test]
