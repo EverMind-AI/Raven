@@ -45,6 +45,14 @@
     { "t": 9.50, "type": "tap", "key": "trajectory" },
     { "t": 9.75, "type": "tap", "key": "trajectory-close" },
     { "t": 10.00, "type": "tap", "key": "desk-toggle" },
-    { "t": 10.25, "type": "tap", "key": "desk-toggle" }
+    { "t": 10.25, "type": "tap", "key": "desk-toggle" },
+    { "t": 10.50, "type": "tap", "key": "settings" },
+    { "t": 10.70, "type": "tap", "key": "settings-nav-cron" },
+    { "t": 10.90, "type": "tap", "key": "cron-digest" },
+    { "t": 11.10, "type": "tap", "key": "cron-freq-week" },
+    { "t": 11.30, "type": "tap", "key": "cron-dow-3" },
+    { "t": 11.50, "type": "tap", "key": "cron-freq-month" },
+    { "t": 11.70, "type": "tap", "key": "cron-freq-cron" },
+    { "t": 11.90, "type": "tap", "key": "cron-new" }
   ]
 }

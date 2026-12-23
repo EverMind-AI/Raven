@@ -1997,6 +1997,34 @@ pub struct CronRun {
     pub ok: bool,
 }
 
+/// One recorded run of a job, as `cron.runs` sends it.
+#[derive(Clone, Deserialize)]
+pub struct CronRunEntry {
+    #[serde(default)]
+    pub at_ms: Option<u64>,
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub preview: String,
+}
+
+#[derive(Deserialize)]
+pub struct CronRuns {
+    #[serde(default)]
+    pub runs: Vec<CronRunEntry>,
+    #[serde(default)]
+    pub session_id: String,
+}
+
+/// What `cron.save` answers: the job as it now stands, and how the write
+/// landed.
+#[derive(Deserialize)]
+pub struct CronSaved {
+    pub job: CronJob,
+    #[serde(default)]
+    pub outcome: String,
+}
+
 #[derive(Clone, Deserialize)]
 pub struct SettingsUsage {
     pub days: u64,

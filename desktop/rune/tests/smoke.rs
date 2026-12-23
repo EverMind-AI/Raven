@@ -13,7 +13,7 @@ use raven_rune::App;
 /// The checkpoints the script is checked at, the keys each one must show,
 /// and the keys it must not show. The times are the same ones the script
 /// uses, so the trees line up with the taps that precede them.
-const CHECKPOINTS: [(&str, &[&str], &[&str]); 26] = [
+const CHECKPOINTS: [(&str, &[&str], &[&str]); 32] = [
     (
         "0.22",
         &[
@@ -226,6 +226,84 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 26] = [
     ("9.87", &["raven-window", "session-rail", "settings"], &[]),
     ("10.12", &["desk-palette", "desk-panes"], &[]),
     ("10.37", &["raven-window", "session-rail"], &[]),
+    (
+        "10.85",
+        &[
+            "settings-cron-page",
+            "cron-list",
+            "cron-search",
+            "cron-new",
+            "cron-digest",
+            "cron-standup",
+        ],
+        &["cron-form"],
+    ),
+    (
+        "11.05",
+        &[
+            "settings-cron-page",
+            "cron-form",
+            "cron-name",
+            "cron-message",
+            "cron-at",
+            "cron-freq-hour-1",
+            "cron-freq-hour-6",
+            "cron-freq-day",
+            "cron-freq-week",
+            "cron-freq-month",
+            "cron-freq-once",
+            "cron-freq-cron",
+            "cron-save",
+            "cron-cancel",
+            "cron-run",
+            "cron-session",
+            "cron-toggle",
+            "cron-delete",
+            "cron-history-0",
+            "cron-history-1",
+        ],
+        &["cron-create", "cron-dow-0", "cron-dom", "cron-expr"],
+    ),
+    (
+        "11.35",
+        &[
+            "cron-form",
+            "cron-at",
+            "cron-dow-0",
+            "cron-dow-3",
+            "cron-dow-6",
+        ],
+        &["cron-dom", "cron-expr", "cron-at-local"],
+    ),
+    (
+        "11.65",
+        &["cron-form", "cron-at", "cron-dom"],
+        &["cron-dow-0", "cron-expr"],
+    ),
+    (
+        "11.85",
+        &["cron-form", "cron-expr", "cron-expr-echo"],
+        &["cron-at", "cron-dom", "cron-dow-0"],
+    ),
+    (
+        "12.05",
+        &[
+            "cron-form",
+            "cron-name",
+            "cron-message",
+            "cron-at",
+            "cron-create",
+        ],
+        &[
+            "cron-save",
+            "cron-run",
+            "cron-session",
+            "cron-delete",
+            "cron-history-0",
+            "cron-expr",
+            "cron-dow-0",
+        ],
+    ),
 ];
 
 fn script_path() -> PathBuf {
@@ -723,6 +801,59 @@ fn the_knowledge_base_settings_form_opens_from_the_detail_page() {
         assert!(
             form_keys.iter().any(|found| found == key),
             "the knowledge settings tree has no {key}: {form_keys:?}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_cron_page_edits_a_schedule_and_shows_its_runs() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-cron-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the cron directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("cron.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "settings"}, {"t": 0.35, "type": "tap", "key": "settings-nav-cron"}, {"t": 0.60, "type": "tap", "key": "cron-digest"}, {"t": 0.85, "type": "tap", "key": "cron-freq-week"}]}"#,
+    )
+    .expect("write the cron script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "1.05".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted cron run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the cron tree");
+    let tree: serde_json::Value = serde_json::from_str(&raw).expect("the cron tree is valid JSON");
+    let keys = tree_keys(&tree);
+    for key in [
+        "settings-cron-page",
+        "cron-list",
+        "cron-search",
+        "cron-new",
+        "cron-form",
+        "cron-name",
+        "cron-message",
+        "cron-at",
+        "cron-dow-0",
+        "cron-dow-6",
+        "cron-save",
+        "cron-cancel",
+        "cron-run",
+        "cron-session",
+        "cron-delete",
+        "cron-history-0",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the cron tree has no {key}: {keys:?}"
         );
     }
     std::fs::remove_dir_all(&dir).ok();

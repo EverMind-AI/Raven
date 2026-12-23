@@ -10,16 +10,17 @@ use rune::{
 use rune_kit::{Kit, Markdown};
 
 use crate::app::{
-    ASK_CLIP_LINES, Action, Connection, DATE_GAP_MINUTES, DeskChange, DeskPane, DeskPaneKind,
-    Entry, ImportRowKind, KnowledgeAddKind, PERMISSION_TIERS, Role, RoleValue, SettingsTab,
-    SkillFilter, SkillsTab, State, SubagentOrb, Theme, ask_is_clipped, chat_context_pin,
-    chat_effort, chat_iter_cap, role_clearable, role_everos_missing, role_everos_section,
-    role_follows_chat, role_kind, role_locked, role_media_kind, role_name, role_offered_models,
-    role_optional, role_provider_name, role_providers, role_use, role_value, role_visible,
-    split_attachments, tool_blocker, tool_role_of, web_borrowed_key, web_key_on_file, web_vendor,
-    web_vendor_choices, web_vendor_label, web_vendor_serves_pictures, web_vendor_url,
+    ASK_CLIP_LINES, Action, Connection, CronEdit, DATE_GAP_MINUTES, DeskChange, DeskPane,
+    DeskPaneKind, Entry, ImportRowKind, KnowledgeAddKind, PERMISSION_TIERS, Role, RoleValue,
+    SettingsTab, SkillFilter, SkillsTab, State, SubagentOrb, Theme, ask_is_clipped,
+    chat_context_pin, chat_effort, chat_iter_cap, role_clearable, role_everos_missing,
+    role_everos_section, role_follows_chat, role_kind, role_locked, role_media_kind, role_name,
+    role_offered_models, role_optional, role_provider_name, role_providers, role_use, role_value,
+    role_visible, split_attachments, tool_blocker, tool_role_of, web_borrowed_key, web_key_on_file,
+    web_vendor, web_vendor_choices, web_vendor_label, web_vendor_serves_pictures, web_vendor_url,
 };
 use crate::clock::Moment;
+use crate::cron::Freq;
 use crate::icons;
 use crate::protocol::{
     AgentPluginRow, AgentPluginServer, Approval, BrowserRef, BrowserTab, BugReportItem, ChannelRow,
@@ -9161,29 +9162,127 @@ fn relative_time(ms: u64) -> String {
 }
 
 fn schedule_label(job: &CronJob) -> String {
-    match job.kind.as_str() {
-        "cron" => {
-            if job.tz.is_empty() {
-                job.expr.clone()
-            } else {
-                format!("{} ({})", job.expr, job.tz)
-            }
-        }
-        "every" => crate::i18n::fill(
-            "every {value}s",
-            &[("value", &(job.every_ms.unwrap_or(0) / 1_000).to_string())],
-        ),
-        "at" => match job.at_ms {
-            Some(ms) => format!("at {}", relative_time(ms)),
-            None => "at -".into(),
-        },
-        other => other.into(),
+    let words = crate::cron::schedule_words(job);
+    if job.kind == "cron" && !job.tz.is_empty() {
+        format!("{words} ({})", job.tz)
+    } else {
+        words
     }
+}
+
+/// One choice the editor offers, as a chip the reader picks.
+fn cron_chip(key: &str, text: &str, selected: bool, action: impl Fn(&mut State) + 'static) -> El {
+    let text = crate::i18n::localize(text.to_owned());
+    row()
+        .key(key)
+        .role("button")
+        .label(text.clone())
+        .focusable(true)
+        .h(28.0)
+        .px(9.0)
+        .center()
+        .radius(14.0)
+        .fill(color(if selected { WASH } else { PANEL }))
+        .border_sides([1.0; 4], color(if selected { GOLD } else { RULE }))
+        .hover_fill(color("#332b21"))
+        .child(label(
+            text.as_str(),
+            11.5,
+            600.0,
+            if selected { TEXT } else { MUTED },
+        ))
+        .on_press(action)
+}
+
+/// The list: the search, the button that adds one, and the jobs in two runs
+/// -- the ones that are on, then the ones that are not.
+fn cron_side(state: &State, jobs: &[CronJob]) -> El {
+    let term = state.cron_search.text.trim().to_lowercase();
+    let mut on: Vec<&CronJob> = Vec::new();
+    let mut off: Vec<&CronJob> = Vec::new();
+    for job in jobs {
+        if !term.is_empty()
+            && !job.name.to_lowercase().contains(&term)
+            && !job.message.to_lowercase().contains(&term)
+        {
+            continue;
+        }
+        if job.enabled {
+            on.push(job);
+        } else {
+            off.push(job);
+        }
+    }
+    let search = text_input(&state.cron_search, TextStyle::new(13.0, 450.0).lh(19.0))
+        .key("cron-search")
+        .label(crate::i18n::tr("Search schedules"))
+        .single_line()
+        .w_full()
+        .h(32.0)
+        .px(9.0)
+        .color(color(TEXT))
+        .placeholder(crate::i18n::tr("Search schedules"), color(MUTED))
+        .on_edit(|s: &mut State| &mut s.cron_search);
+    let add = row()
+        .key("cron-new")
+        .role("button")
+        .label(crate::i18n::tr("New schedule"))
+        .focusable(true)
+        .h(32.0)
+        .px(11.0)
+        .gap(6.0)
+        .center()
+        .radius(7.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .hover_fill(color("#332b21"))
+        .child(glyph(&icons::PLUS, 12.0, TEXT))
+        .child(label(crate::i18n::tr("New schedule"), 12.5, 600.0, TEXT))
+        .on_press(|s: &mut State| s.open_cron_new());
+    let mut rows = col()
+        .key("cron-rows")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .gap(3.0);
+    if on.is_empty() && off.is_empty() {
+        rows = rows.child(
+            label(
+                if jobs.is_empty() {
+                    "No scheduled jobs."
+                } else {
+                    "No schedule matches."
+                },
+                12.0,
+                450.0,
+                MUTED,
+            )
+            .key("cron-empty"),
+        );
+    }
+    if !on.is_empty() {
+        rows = rows.child(label("On", 11.0, 600.0, MUTED).key("cron-group-on"));
+        rows = rows.children(on.iter().copied().map(|job| cron_row(state, job)));
+    }
+    if !off.is_empty() {
+        rows = rows.child(label("Off", 11.0, 600.0, MUTED).key("cron-group-off"));
+        rows = rows.children(off.iter().copied().map(|job| cron_row(state, job)));
+    }
+    col()
+        .key("cron-list")
+        .w(260.0)
+        .h_full()
+        .gap(8.0)
+        .child(search)
+        .child(add)
+        .child(rows)
 }
 
 fn cron_row(state: &State, job: &CronJob) -> El {
     let selected = state.cron_selected.as_deref() == Some(job.id.as_str());
     let id = job.id.clone();
+    let broke = job.last_status.as_deref() == Some("error");
     let mut item = row()
         .key(format!("cron-{}", job.id))
         .role("button")
@@ -9220,10 +9319,18 @@ fn cron_row(state: &State, job: &CronJob) -> El {
                     )
                     .truncate(),
                 )
-                .child(label(schedule_label(job), 11.0, 450.0, MUTED).truncate()),
+                .child(
+                    label(
+                        schedule_label(job).as_str(),
+                        11.0,
+                        450.0,
+                        if broke { ERROR } else { MUTED },
+                    )
+                    .truncate(),
+                ),
         )
         .child(label(
-            if job.enabled { "on" } else { "off" },
+            if job.enabled { "On" } else { "Off" },
             11.0,
             500.0,
             MUTED,
@@ -9232,80 +9339,377 @@ fn cron_row(state: &State, job: &CronJob) -> El {
     item
 }
 
-fn cron_detail(state: &State, job: &CronJob) -> El {
+/// The editor: the name, the frequency, and what the job says when it fires.
+fn cron_form(state: &State, edit: &CronEdit) -> El {
+    let field = |key: &'static str, title: &'static str, input: El| {
+        col()
+            .key(key)
+            .gap(3.0)
+            .child(label(title, 11.0, 500.0, MUTED))
+            .child(input)
+    };
+    let name = text_input(&state.cron_name, TextStyle::new(12.5, 450.0))
+        .key("cron-name")
+        .label(crate::i18n::tr("Name"))
+        .single_line()
+        .w(220.0)
+        .h(32.0)
+        .px(9.0)
+        .color(color(TEXT))
+        .placeholder(crate::i18n::tr("Name"), color(MUTED))
+        .on_edit(|s: &mut State| &mut s.cron_name)
+        .on_submit(|s: &mut State, _| s.save_cron());
+    let message = text_input(&state.cron_message, TextStyle::new(12.5, 450.0).lh(18.0))
+        .key("cron-message")
+        .label(crate::i18n::tr("Instruction"))
+        .w_full()
+        .h(72.0)
+        .px(9.0)
+        .color(color(TEXT))
+        .placeholder(
+            crate::i18n::tr("What to send Raven when it fires"),
+            color(MUTED),
+        )
+        .on_edit(|s: &mut State| &mut s.cron_message);
+    let clock = text_input(&state.cron_at, TextStyle::new(12.5, 450.0))
+        .key("cron-at")
+        .label(crate::i18n::tr("Time"))
+        .single_line()
+        .w(120.0)
+        .h(32.0)
+        .px(9.0)
+        .color(color(TEXT))
+        .placeholder("09:00", color(MUTED))
+        .on_edit(|s: &mut State| &mut s.cron_at);
+    let dom = text_input(&state.cron_dom, TextStyle::new(12.5, 450.0))
+        .key("cron-dom")
+        .label(crate::i18n::tr("Day of month"))
+        .single_line()
+        .w(90.0)
+        .h(32.0)
+        .px(9.0)
+        .color(color(TEXT))
+        .placeholder("1", color(MUTED))
+        .on_edit(|s: &mut State| &mut s.cron_dom);
+    let instant = text_input(&state.cron_at_local, TextStyle::new(12.5, 450.0))
+        .key("cron-at-local")
+        .label(crate::i18n::tr("Once"))
+        .single_line()
+        .w(200.0)
+        .h(32.0)
+        .px(9.0)
+        .color(color(TEXT))
+        .placeholder("2026-12-24T09:30", color(MUTED))
+        .on_edit(|s: &mut State| &mut s.cron_at_local);
+    let expr = text_input(&state.cron_expr, TextStyle::new(12.5, 450.0))
+        .key("cron-expr")
+        .label(crate::i18n::tr("Expression"))
+        .single_line()
+        .w(220.0)
+        .h(32.0)
+        .px(9.0)
+        .color(color(TEXT))
+        .placeholder("0 8 * * *", color(MUTED))
+        .on_edit(|s: &mut State| &mut s.cron_expr);
+    let hours: Vec<(String, u64)> = vec![
+        (crate::i18n::tr("Hourly"), 3_600_000),
+        (crate::i18n::fill("every {n} h", &[("n", "2")]), 7_200_000),
+        (crate::i18n::fill("every {n} h", &[("n", "3")]), 10_800_000),
+        (crate::i18n::fill("every {n} h", &[("n", "4")]), 14_400_000),
+        (crate::i18n::fill("every {n} h", &[("n", "6")]), 21_600_000),
+        (crate::i18n::fill("every {n} h", &[("n", "12")]), 43_200_000),
+    ];
+    let mut hourly = row().key("cron-hours").w_full().gap(6.0);
+    let mut hourly_more = row().key("cron-hours-more").w_full().gap(6.0);
+    for (index, (text, every_ms)) in hours.iter().enumerate() {
+        let key = format!("cron-freq-hour-{}", index + 1);
+        let ms = *every_ms;
+        let chip = cron_chip(
+            &key,
+            text.as_str(),
+            edit.freq == Freq::Hour && edit.every_ms == ms,
+            move |s: &mut State| s.set_cron_every(ms),
+        );
+        if index < 3 {
+            hourly = hourly.child(chip);
+        } else {
+            hourly_more = hourly_more.child(chip);
+        }
+    }
+    let mut freq = row().key("cron-freqs").w_full().gap(6.0);
+    freq = freq
+        .child(cron_chip(
+            "cron-freq-day",
+            "Daily",
+            edit.freq == Freq::Day,
+            |s: &mut State| s.set_cron_freq(Freq::Day),
+        ))
+        .child(cron_chip(
+            "cron-freq-week",
+            "Weekly",
+            edit.freq == Freq::Week,
+            |s: &mut State| s.set_cron_freq(Freq::Week),
+        ))
+        .child(cron_chip(
+            "cron-freq-month",
+            "Monthly",
+            edit.freq == Freq::Month,
+            |s: &mut State| s.set_cron_freq(Freq::Month),
+        ))
+        .child(cron_chip(
+            "cron-freq-once",
+            "Once",
+            edit.freq == Freq::Once,
+            |s: &mut State| s.set_cron_freq(Freq::Once),
+        ))
+        .child(cron_chip(
+            "cron-freq-cron",
+            "Custom",
+            edit.freq == Freq::Cron,
+            |s: &mut State| s.set_cron_freq(Freq::Cron),
+        ));
+    let mut controls = col().key("cron-controls").w_full().gap(8.0);
+    match edit.freq {
+        Freq::Hour => {}
+        Freq::Day => controls = controls.child(field("cron-field-time", "Time", clock)),
+        Freq::Week => {
+            let mut days = row().key("cron-weekdays").w_full().gap(6.0);
+            for (index, name) in ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+                .iter()
+                .enumerate()
+            {
+                let wd = index as u32;
+                let key = format!("cron-dow-{index}");
+                days = days.child(cron_chip(
+                    &key,
+                    name,
+                    edit.wd == wd,
+                    move |s: &mut State| s.set_cron_weekday(wd),
+                ));
+            }
+            controls = controls
+                .child(field("cron-field-weekday", "Weekday", days))
+                .child(field("cron-field-time", "Time", clock));
+        }
+        Freq::Month => {
+            controls = controls
+                .child(field("cron-field-dom", "Day of month", dom))
+                .child(field("cron-field-time", "Time", clock));
+        }
+        Freq::Once => controls = controls.child(field("cron-field-once", "Once", instant)),
+        Freq::Cron => {
+            let echo = label(
+                crate::cron::expr_human(state.cron_expr.text.as_str()),
+                12.0,
+                450.0,
+                MUTED,
+            )
+            .key("cron-expr-echo");
+            controls = controls
+                .child(field("cron-field-expr", "Expression", expr))
+                .child(echo);
+        }
+    }
+    col()
+        .key("cron-form")
+        .w_full()
+        .gap(10.0)
+        .child(field("cron-field-name", "Name", name))
+        .child(field(
+            "cron-field-frequency",
+            "Frequency",
+            col().gap(6.0).child(hourly).child(hourly_more).child(freq),
+        ))
+        .child(controls)
+        .child(field("cron-field-instruction", "Instruction", message))
+}
+
+/// What the job has done, as far as the gateway remembers.
+fn cron_runs(state: &State, job: &CronJob) -> El {
+    let mut section = col().key("cron-runs").w_full().gap(6.0);
+    section = section.child(label("Recent runs", 12.0, 600.0, MUTED).key("cron-runs-title"));
+    if state.cron_runs_id.as_deref() != Some(job.id.as_str()) {
+        section = section.child(
+            label(
+                if state.cron_runs_busy {
+                    "Reading runs..."
+                } else {
+                    "Never run."
+                },
+                12.0,
+                450.0,
+                MUTED,
+            )
+            .key("cron-runs-empty"),
+        );
+        return section;
+    }
+    if state.cron_runs.is_empty() {
+        section = section.child(label("Never run.", 12.0, 450.0, MUTED).key("cron-runs-empty"));
+        return section;
+    }
+    for (index, run) in state.cron_runs.iter().enumerate() {
+        let at = crate::cron::instant_words(run.at_ms);
+        let note = if run.preview.is_empty() {
+            if run.ok {
+                crate::i18n::tr("Done")
+            } else {
+                crate::i18n::tr("Failed")
+            }
+        } else {
+            run.preview.clone()
+        };
+        section = section.child(
+            row()
+                .key(format!("cron-history-{index}"))
+                .w_full()
+                .gap(8.0)
+                .child(el().size(6.0, 6.0).radius(3.0).fill(color(if run.ok {
+                    GREEN
+                } else {
+                    ERROR
+                })))
+                .child(label(at.as_str(), 12.0, 500.0, MUTED))
+                .child(
+                    label(
+                        note.as_str(),
+                        12.0,
+                        450.0,
+                        if run.ok { TEXT } else { ERROR },
+                    )
+                    .grow(1.0)
+                    .min_w(0.0),
+                ),
+        );
+    }
+    section
+}
+
+/// The job itself: what it says, what it is set to, and what it has done.
+fn cron_editor(state: &State, edit: &CronEdit, job: Option<&CronJob>) -> El {
+    let creating = job.is_none();
     let mut panel = col()
+        .key("cron-detail")
         .w_full()
         .grow(1.0)
         .min_w(0.0)
-        .gap(10.0)
-        .child(label(job.name.as_str(), 18.0, 620.0, TEXT))
-        .child(label(schedule_label(job), 13.0, 500.0, MUTED))
-        .child(label(
-            if job.enabled { "Enabled" } else { "Disabled" },
-            12.5,
-            500.0,
-            if job.enabled { GREEN } else { MUTED },
-        ));
-    if !job.message.is_empty() {
-        panel = panel
-            .child(label("Message", 12.0, 600.0, MUTED))
-            .child(label(job.message.as_str(), 13.0, 450.0, TEXT).wrap_anywhere());
+        .gap(10.0);
+    let title = match job {
+        Some(job) => job.name.clone(),
+        None => crate::i18n::tr("New schedule"),
+    };
+    panel = panel.child(label(title.as_str(), 18.0, 620.0, TEXT).key("cron-detail-name"));
+    if let Some(job) = job {
+        panel = panel.child(
+            label(schedule_label(job).as_str(), 13.0, 500.0, MUTED).key("cron-detail-schedule"),
+        );
+        if let Some(next) = job.next_run_at_ms {
+            panel = panel.child(
+                label(
+                    crate::i18n::fill("Next run {value}", &[("value", &relative_time(next))])
+                        .as_str(),
+                    12.0,
+                    450.0,
+                    MUTED,
+                )
+                .key("cron-detail-next"),
+            );
+        }
+        if let Some(status) = &job.last_status {
+            let ink = if status == "ok" {
+                GREEN
+            } else if status == "error" {
+                ERROR
+            } else {
+                MUTED
+            };
+            panel = panel.child(
+                label(
+                    crate::i18n::fill("Last run: {value}", &[("value", status)]).as_str(),
+                    12.0,
+                    500.0,
+                    ink,
+                )
+                .key("cron-detail-status"),
+            );
+        }
+        if let Some(error) = &job.last_error {
+            panel = panel.child(
+                label(error.as_str(), 12.0, 450.0, ERROR)
+                    .key("cron-detail-error")
+                    .wrap_anywhere(),
+            );
+        }
     }
-    if let Some(next) = job.next_run_at_ms {
-        panel = panel.child(label(
-            crate::i18n::fill("Next run {value}", &[("value", &relative_time(next))]),
-            12.0,
-            450.0,
-            MUTED,
-        ));
-    }
-    if let Some(status) = &job.last_status {
-        let ink = if status == "ok" {
-            GREEN
-        } else if status == "error" {
-            ERROR
-        } else {
-            MUTED
-        };
-        panel = panel.child(label(
-            crate::i18n::fill("Last run: {value}", &[("value", &status)]),
-            12.0,
-            500.0,
-            ink,
-        ));
-    }
-    if let Some(error) = &job.last_error {
-        panel = panel.child(label(error.as_str(), 12.0, 450.0, ERROR).wrap_anywhere());
+    panel = panel.child(cron_form(state, edit));
+    if let Some(error) = &state.cron_error {
+        panel = panel.child(
+            label(error.as_str(), 12.5, 500.0, ERROR)
+                .key("cron-error")
+                .wrap_anywhere(),
+        );
     }
     panel = panel.child(
         row()
+            .key("cron-actions")
             .w_full()
             .gap(8.0)
             .child(button(
-                "cron-toggle",
-                if job.enabled { "Disable" } else { "Enable" },
-                false,
+                if creating { "cron-create" } else { "cron-save" },
+                if creating { "Create" } else { "Save" },
+                true,
                 !state.cron_busy,
-                State::toggle_cron,
+                State::save_cron,
             ))
             .child(button(
-                "cron-run",
-                "Run now",
+                "cron-cancel",
+                "Cancel",
                 false,
-                !state.cron_busy,
-                State::run_cron,
-            ))
-            .child(button(
-                "cron-delete",
-                "Delete",
-                false,
-                !state.cron_busy,
-                State::ask_delete_cron,
+                true,
+                State::close_cron_edit,
             )),
     );
+    if let Some(job) = job {
+        panel = panel.child(cron_runs(state, job));
+        panel = panel.child(
+            row()
+                .key("cron-job-actions")
+                .w_full()
+                .gap(8.0)
+                .child(button(
+                    "cron-run",
+                    "Run now",
+                    false,
+                    !state.cron_busy,
+                    State::run_cron,
+                ))
+                .child(button(
+                    "cron-session",
+                    "Open its session",
+                    false,
+                    !state.cron_busy,
+                    State::open_cron_session,
+                ))
+                .child(button(
+                    "cron-toggle",
+                    if job.enabled { "Disable" } else { "Enable" },
+                    false,
+                    !state.cron_busy,
+                    State::toggle_cron,
+                ))
+                .child(button(
+                    "cron-delete",
+                    "Delete",
+                    false,
+                    !state.cron_busy,
+                    State::ask_delete_cron,
+                )),
+        );
+    }
     if state.cron_confirm {
         panel = panel.child(
             col()
+                .key("cron-delete-panel")
                 .w_full()
                 .padding(8.0)
                 .gap(6.0)
@@ -9342,7 +9746,9 @@ fn cron_detail(state: &State, job: &CronJob) -> El {
     }
     if let Some(status) = &state.cron_status {
         panel = panel.child(
-            label(&crate::i18n::localize(status.clone()), 12.5, 500.0, MUTED).wrap_anywhere(),
+            label(&crate::i18n::localize(status.clone()), 12.5, 500.0, MUTED)
+                .key("cron-status")
+                .wrap_anywhere(),
         );
     }
     panel
@@ -9373,22 +9779,15 @@ fn cron_page(state: &State) -> El {
             MUTED,
         ));
     };
-    if jobs.is_empty() {
-        return panel.child(label("No scheduled jobs.", 13.0, 500.0, MUTED));
-    }
-    let list = col()
-        .key("cron-list")
-        .w(300.0)
-        .h_full()
-        .scroll(ScrollSpec::default())
-        .gap(3.0)
-        .children(jobs.iter().map(|job| cron_row(state, job)));
-    let detail = match state
-        .cron_selected
-        .as_deref()
-        .and_then(|id| jobs.iter().find(|job| job.id.as_str() == id))
-    {
-        Some(job) => cron_detail(state, job),
+    let list = cron_side(state, jobs);
+    let detail = match state.cron_edit.as_ref() {
+        Some(edit) => {
+            let job = edit
+                .id
+                .as_deref()
+                .and_then(|id| jobs.iter().find(|job| job.id.as_str() == id));
+            cron_editor(state, edit, job)
+        }
         None => col()
             .grow(1.0)
             .center()

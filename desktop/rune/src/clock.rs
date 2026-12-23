@@ -184,6 +184,32 @@ pub fn from_epoch(seconds: f64) -> Option<Moment> {
     })
 }
 
+/// An instant worded against today: today, yesterday, tomorrow, or a date.
+pub fn instant_label(ms: u64, now: &Moment) -> String {
+    let Some(when) = from_epoch(ms as f64 / 1000.0) else {
+        return String::new();
+    };
+    let clock = format!("{:02}:{:02}", when.hour, when.minute);
+    if when.same_day(now) {
+        return crate::i18n::fill("today {hm}", &[("hm", &clock)]);
+    }
+    let days = now.days_since(&when);
+    if days == 1 {
+        return crate::i18n::fill("yesterday {hm}", &[("hm", &clock)]);
+    }
+    if days == -1 {
+        return crate::i18n::fill("tomorrow {hm}", &[("hm", &clock)]);
+    }
+    crate::i18n::fill(
+        "{m}/{d} {hm}",
+        &[
+            ("m", &when.month.to_string()),
+            ("d", &when.day.to_string()),
+            ("hm", &clock),
+        ],
+    )
+}
+
 /// A Unix timestamp read beside a row, or nothing when none was measured.
 pub fn when_label(epoch_s: f64, now: &Moment) -> String {
     if !epoch_s.is_finite() || epoch_s <= 0.0 {
@@ -359,6 +385,27 @@ mod tests {
         assert_eq!(when_text(&moment(2026, 12, 20, 9, 5), &now), "2 days ago");
         assert_eq!(when_text(&moment(2026, 12, 10, 9, 5), &now), "12-10");
         assert_eq!(when_text(&moment(2025, 12, 10, 9, 5), &now), "2025-12-10");
+    }
+
+    #[test]
+    fn an_instant_is_worded_against_today() {
+        crate::i18n::set_language("en");
+        let ms = 1_767_000_000_000_u64;
+        let now = from_epoch(ms as f64 / 1000.0).expect("the instant is here");
+        let yesterday = now.days_ago(-1);
+        let tomorrow = now.days_ago(1);
+        assert_eq!(
+            instant_label(ms, &now),
+            format!("today {:02}:{:02}", now.hour, now.minute)
+        );
+        assert_eq!(
+            instant_label(ms, &yesterday),
+            format!("yesterday {:02}:{:02}", now.hour, now.minute)
+        );
+        assert_eq!(
+            instant_label(ms, &tomorrow),
+            format!("tomorrow {:02}:{:02}", now.hour, now.minute)
+        );
     }
 
     #[test]
