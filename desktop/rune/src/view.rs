@@ -4,8 +4,8 @@ use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rune::{
-    Color, Cx, El, GrowthSpec, Icon, Pixels, ScrollSpec, SurfaceFit, TextStyle, col, el, row, text,
-    text_input,
+    Color, Cx, El, GrowthSpec, Icon, Pixels, ScrollSpec, SurfaceFit, TextEdit, TextStyle, col, el,
+    row, text, text_input,
 };
 use rune_kit::{Kit, Markdown};
 
@@ -6542,7 +6542,7 @@ fn desk_palette(state: &State) -> El {
     panel.child(list)
 }
 
-fn desk_pane_view(pane: &DeskPane, solo: bool) -> El {
+fn desk_pane_view(state: &State, pane: &DeskPane, solo: bool) -> El {
     let id = pane.id;
     let drag_start = [pane.x, pane.y, pane.w, pane.h];
     let kind = match pane.kind {
@@ -6550,6 +6550,26 @@ fn desk_pane_view(pane: &DeskPane, solo: bool) -> El {
         DeskPaneKind::Change => "Change",
         DeskPaneKind::Task => "Task",
         DeskPaneKind::Agent => "Agent",
+        DeskPaneKind::Instance => "Instance",
+    };
+    // The pane of an instance is headed by the instance as the list has it
+    // now, not by what it was called when the pane opened: a reader who
+    // started the instance himself has no name for it until its first
+    // message lands. The pane keeps the name it was given for an instance
+    // the list has since dropped.
+    let instance: Option<InstanceRow> = if pane.kind == DeskPaneKind::Instance {
+        state.desk_instance(&pane.agent, &pane.handle).cloned()
+    } else {
+        None
+    };
+    let title = match &instance {
+        Some(row) => row
+            .title
+            .clone()
+            .or_else(|| row.node_id.clone())
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or_else(|| pane.title.clone()),
+        None => pane.title.clone(),
     };
     let mut grip = row()
         .key(format!("desk-pane-{id}-drag"))
@@ -6560,11 +6580,27 @@ fn desk_pane_view(pane: &DeskPane, solo: bool) -> El {
         .gap(8.0)
         .child(label(kind, 11.0, 650.0, GOLD))
         .child(
-            label(pane.title.as_str(), 12.5, 600.0, TEXT)
+            label(title.as_str(), 12.5, 600.0, TEXT)
                 .grow(1.0)
                 .min_w(0.0)
                 .truncate(),
         );
+    if pane.kind == DeskPaneKind::Instance {
+        // What the graph it belongs to was dispatched for, and the agent
+        // behind it: the pane says which work this is.
+        let meta = instance
+            .as_ref()
+            .and_then(|row| row.run_title.clone())
+            .filter(|run| !run.trim().is_empty())
+            .map(|run| format!("{run} · {}", pane.agent))
+            .unwrap_or_else(|| pane.agent.clone());
+        grip = grip.child(label(meta.as_str(), 11.0, 500.0, MUTED));
+        if let Some(clock) = instance.as_ref().and_then(instance_turn_clock) {
+            grip = grip.child(
+                label(clock.as_str(), 11.0, 600.0, GOLD).key(format!("desk-pane-{id}-clock")),
+            );
+        }
+    }
     if !solo {
         grip = grip
             .hit()
@@ -6603,7 +6639,47 @@ fn desk_pane_view(pane: &DeskPane, solo: bool) -> El {
             true,
             move |s: &mut State| s.desk_close_pane(id),
         ));
-    let body = if pane.loading {
+    let mut composer: Option<El> = None;
+    let body = if pane.kind == DeskPaneKind::Instance {
+        let mut conversation = col().w_full().gap(6.0);
+        match state.desk_instance_turns.get(&id) {
+            Some(turns) if !turns.is_empty() => {
+                for (index, turn) in turns.iter().enumerate() {
+                    conversation = conversation.child(instance_turn_row(turn, index));
+                }
+            }
+            Some(_) => {
+                conversation = conversation.child(label(
+                    "This instance has not said anything yet.",
+                    12.0,
+                    500.0,
+                    MUTED,
+                ));
+            }
+            None => {
+                conversation = conversation.child(label(
+                    if pane.loading {
+                        "Loading the conversation..."
+                    } else {
+                        "No conversation loaded."
+                    },
+                    12.0,
+                    500.0,
+                    MUTED,
+                ));
+            }
+        }
+        if instance.as_ref().is_some_and(|row| row.resumable) {
+            composer = Some(desk_instance_composer(
+                state,
+                id,
+                &pane.agent,
+                &pane.handle,
+                &title,
+            ));
+        }
+        conversation
+    } else if pane.loading {
         label("Loading...", 12.5, 500.0, MUTED)
     } else if pane.kind == DeskPaneKind::Change {
         let mut lines = col().w_full().gap(1.0);
@@ -6643,6 +6719,9 @@ fn desk_pane_view(pane: &DeskPane, solo: bool) -> El {
                 .scroll(ScrollSpec::default())
                 .child(body),
         );
+    if let Some(composer) = composer {
+        card = card.child(composer);
+    }
     if solo {
         card = card.absolute(0.0, 0.0).w(1248.0).h(680.0);
     } else {
@@ -6671,6 +6750,92 @@ fn desk_pane_view(pane: &DeskPane, solo: bool) -> El {
             .child(resize);
     }
     card
+}
+
+/// The box a reader talks to the instance a desk pane holds. Each pane keeps
+/// its own: two instances can be open at once, and each has its own words.
+fn desk_instance_composer(
+    state: &State,
+    pane_id: u64,
+    agent: &str,
+    handle: &str,
+    name: &str,
+) -> El {
+    let running =
+        state
+            .subagent_instance_running
+            .as_ref()
+            .is_some_and(|(running_agent, running_handle)| {
+                running_agent == agent && running_handle == handle
+            });
+    let title = crate::i18n::localize(format!("Message to {name}"));
+    let placeholder = crate::i18n::localize(format!("Message {name}"));
+    let empty = TextEdit::new("");
+    let edit = state.desk_instance_input.get(&pane_id).unwrap_or(&empty);
+    let editor = text_input(edit, TextStyle::new(12.5, 450.0).lh(18.0))
+        .key(format!("desk-instance-input-{pane_id}"))
+        .label(title)
+        .w_full()
+        .min_h(40.0)
+        .px(8.0)
+        .py(5.0)
+        .color(color(TEXT))
+        .placeholder(placeholder, color(MUTED))
+        .reveal_caret_on_focus(true)
+        .on_edit(move |s: &mut State| {
+            s.desk_instance_input
+                .entry(pane_id)
+                .or_insert_with(|| TextEdit::new(""))
+        })
+        .on_submit({
+            let agent = agent.to_owned();
+            let handle = handle.to_owned();
+            move |s: &mut State, _| s.send_to_desk_instance(pane_id, &agent, &handle)
+        });
+    let mut actions = row().w_full().gap(8.0).center_y();
+    if running {
+        actions = actions
+            .child(label("The instance is answering.", 11.5, 500.0, GOLD))
+            .child(button(
+                &format!("desk-instance-stop-{pane_id}"),
+                "Stop",
+                false,
+                true,
+                {
+                    let agent = agent.to_owned();
+                    let handle = handle.to_owned();
+                    move |s: &mut State| s.stop_subagent_instance_turn(&agent, &handle)
+                },
+            ));
+    } else {
+        actions = actions.child(label(
+            "Enter sends this message to the instance.",
+            11.0,
+            450.0,
+            MUTED,
+        ));
+    }
+    let ready = state
+        .desk_instance_input
+        .get(&pane_id)
+        .is_some_and(|edit| !edit.text.trim().is_empty());
+    actions = actions.child(button(
+        &format!("desk-instance-send-{pane_id}"),
+        "Send",
+        true,
+        ready,
+        {
+            let agent = agent.to_owned();
+            let handle = handle.to_owned();
+            move |s: &mut State| s.send_to_desk_instance(pane_id, &agent, &handle)
+        },
+    ));
+    col()
+        .key(format!("desk-instance-composer-{pane_id}"))
+        .w_full()
+        .gap(6.0)
+        .child(editor)
+        .child(actions)
 }
 
 fn desk_panes(state: &State) -> El {
@@ -6706,7 +6871,11 @@ fn desk_panes(state: &State) -> El {
             {
                 continue;
             }
-            area = area.child(desk_pane_view(pane, state.desk_solo == Some(pane.id)));
+            area = area.child(desk_pane_view(
+                state,
+                pane,
+                state.desk_solo == Some(pane.id),
+            ));
         }
     }
     area
@@ -17110,6 +17279,17 @@ fn instance_detail_view(state: &State) -> El {
     }
     panel = panel.child(instance_mode_row(state, &agent, &handle));
     panel = panel.child(instance_model_row(state, &agent, &handle));
+    panel = panel.child(
+        row()
+            .key("instance-desk-row")
+            .w_full()
+            .gap(8.0)
+            .child(button("instance-open-desk", "Open in desk", false, true, {
+                let agent = agent.clone();
+                let handle = handle.clone();
+                move |s: &mut State| s.open_instance_in_desk(&agent, &handle)
+            })),
+    );
     if state.subagent_instance_forget.as_ref() == Some(&(agent.clone(), handle.clone())) {
         panel = panel.child(
             row()
