@@ -26,6 +26,7 @@ from pydantic import ValidationError
 
 from raven.agent.subagent.backends import acp_menus, acp_snapshot_for, agent_meta
 from raven.agent.subagent.backends.env import refresh_login_shell_env
+from raven.agent.subagent.installer import INSTALL_RECIPES, INSTALLATIONS, installation_status
 from raven.agent.subagent.mirasim_presets import MIRASIM_LEGACY_NAMES, holds_legacy_name
 from raven.agent.subagent.presets import (
     BUNDLED_SHIM_PRESETS,
@@ -60,6 +61,7 @@ from raven.rpc.errors import (
     SubagentNotFoundError,
     SubagentNotReadyError,
 )
+from raven.rpc.models import SubagentsInstallParams
 
 if TYPE_CHECKING:
     from raven.rpc.dispatcher import Dispatcher
@@ -454,6 +456,9 @@ async def _rows(*, probe: bool = True) -> list[dict]:
                 "upgrade_to": _upgrade_transport(cfg, source),
                 "probe_status": result.status,
                 "probe_detail": result.detail,
+                "installation": INSTALLATIONS.status(
+                    getattr(cfg, "preset", None), machine=getattr(cfg, "machine", None), own=own, configuration=cfg
+                ),
                 # What to install, as the executable the lookup did not find: for
                 # a shim preset that is `npx`, which Node.js brings and the
                 # agent's own installer does not. Only on a row still `missing`
@@ -515,6 +520,27 @@ async def subagents_list(params: dict) -> dict:
         await asyncio.to_thread(refresh_login_shell_env)
     probe = params.get("probe", True)
     return {"rows": await _rows(probe=bool(probe))}
+
+
+async def subagents_install(params: dict) -> dict:
+    """Request a local preset installation without changing runtime or provider configuration."""
+    try:
+        parsed = SubagentsInstallParams.model_validate(params, strict=True)
+    except ValidationError as exc:
+        raise ConfigValidationError(
+            "expected only a canonical preset identifier", data={"reason": "invalid_install_request"}
+        ) from exc
+    status = installation_status(parsed.preset)
+    if status["availability"] == "excluded":
+        if parsed.preset not in THIRD_PARTY_SUBAGENT_PRESETS:
+            raise SubagentNotFoundError("unknown installation preset", data={"preset": parsed.preset})
+        raise ConfigValidationError(
+            "this preset is excluded from local installation", data={"reason": status["reason"]}
+        )
+    if parsed.preset not in INSTALL_RECIPES:
+        raise SubagentNotFoundError("unknown installation preset", data={"preset": parsed.preset})
+    configurations = tuple(cfg for cfg in _as_configs(_read_agents()) if getattr(cfg, "preset", None) == parsed.preset)
+    return await INSTALLATIONS.start(parsed.preset, configurations=configurations)
 
 
 async def subagents_probe(params: dict) -> dict:
@@ -2326,6 +2352,7 @@ def register_subagents_methods(
 ) -> None:
     """Register the ``subagents.*`` methods on a dispatcher instance."""
     dispatcher.register("subagents.list", subagents_list)
+    dispatcher.register("subagents.install", subagents_install)
     dispatcher.register("subagents.probe", subagents_probe)
     dispatcher.register("subagents.presets", subagents_presets)
 
@@ -2368,6 +2395,7 @@ def register_subagents_methods(
 
 __all__ = [
     "subagents_list",
+    "subagents_install",
     "subagents_probe",
     "subagents_add",
     "subagents_update",

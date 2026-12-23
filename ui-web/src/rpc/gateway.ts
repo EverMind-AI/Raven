@@ -1,3 +1,5 @@
+import { resetInstallationCapability } from './capabilities'
+
 import type { RpcTransport } from './transport'
 
 /* The one data entry point. Nothing builds its own transport: the page
@@ -12,5 +14,6 @@ export function gateway(): RpcTransport {
 }
 
 export function setGateway(transport: RpcTransport | null): void {
+  if (current !== transport) resetInstallationCapability()
   current = transport
 }

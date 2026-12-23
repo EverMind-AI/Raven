@@ -3238,6 +3238,7 @@ export const UI_TEXT: Record<Locale, Record<string, string>> = {
     'gui.set.version': 'Version',
     'gui.set.prm.file_only': 'Changed only in the config file, then restart raven:',
     'gui.agent.installing': 'Installing...',
+    'gui.agent.npm_upgrade_required': 'Upgrade npm to 11.16.0 or later, then retry.',
     'gui.agent.install_note':
       "Downloads this build's dependencies (a few hundred MB) and takes a few minutes. It keeps running if you leave this page.",
     'gui.agent.rename': 'Rename this agent',
@@ -6929,6 +6930,7 @@ export const UI_TEXT: Record<Locale, Record<string, string>> = {
     'gui.set.version': '版本',
     'gui.set.prm.file_only': '只能在配置文件里修改，改完重启 raven 生效：',
     'gui.agent.installing': '正在安装…',
+    'gui.agent.npm_upgrade_required': '请将 npm 升级至 11.16.0 或更高版本后重试。',
     'gui.agent.install_note': '会下载这个构建的依赖（几百 MB），要几分钟。离开这个页面也会继续跑。',
     'gui.agent.rename': '重命名这个智能体',
     'gui.agent.redescribe': '编辑这个智能体的用途说明',

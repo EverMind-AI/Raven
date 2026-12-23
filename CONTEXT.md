@@ -422,6 +422,51 @@ still apply. The ACP journal protects Raven's outgoing credentials without rewri
 incoming frames or stderr.
 _Avoid_: conflating with a Turn — a Subagent lives outside the main turn and re-enters via Spine.
 
+**Agent installation recipe** (`agent/subagent/installer.py`):
+A declared local third-party distribution candidate, identified by preset provenance.
+It records its package or native installer source, candidate version, executable,
+runtime intervals and outstanding platform checks. Candidate platforms are not a
+claim of successful installation. `subagents.list` carries a separate `installation`
+status; its nullable `prepared` and `operation` do not change the availability probe,
+credentials, Model configuration or Agent table. `subagents.install` strictly accepts
+only the canonical preset identifier. `InstallationService` executes only accepted
+preset/OS/architecture/variant tuples. The production service limits execution to
+64 measured preparation successes across four host profiles. A standalone service
+defaults to no targets. Windows x64 Kiro is eligible for installation even though
+its separate ACP initialization check failed in the isolated profile.
+Linux variants include the exact libc name/version. Native variants also include
+the selected publisher digest, so acceptance cannot spread to another ABI or payload.
+Managed npm executables are appended to the captured local launch PATH without
+replacing an explicit entry PATH. Installation receipts verify package identity,
+version and executable, independently of connectivity. `utils/install_process.py`
+owns the resource lock in a detached worker and, on POSIX, hands that lock to the
+actual installer too. An npx waiter can leave without releasing a live downloader's
+lock. A missing npm cache override uses the platform default only after npm
+confirms it for installation. Standard npx cache identities use the actual launch directory. Readiness
+requires package/bin evidence and a free resource. The mirror prefix prepares its
+manifest, chooses reuse/update and publishes completion inside that worker lock.
+Conflicting managed versions are refused again inside the critical section.
+The Windows raw native route shares the managed npm-prefix resource and publishes
+an independent regular-file alias. Its fixed generation marker, authoritative
+alias identity and bounded journal distinguish recoverable interrupted publication
+from unknown ownership. The derived PATH receipt is not authority and cannot make
+an incomplete native target prepared.
+Matching package identity/version permits repair of an incomplete entry. Mirror
+updates and managed repairs are tainted before mutation and clear that taint only
+after validated success publication; a previous receipt cannot bless failed writes.
+Web host ownership prevents a retiring generation from closing another
+generation's service. Remote machines, Raven's own agents, Mira routes
+and MiroThinker are excluded from this local installation surface.
+
+**Native installation generation** (`utils/native_install.py`):
+A pinned native payload extracted into a new private `generations/g-<uuid>` directory.
+The installer publishes `current` and a validated ownership record before exposing
+its command link, and never mutates that generation in place. Same-pin repairs use
+a new generation; older published generations remain available to potential readers.
+This is artifact state, not a persistent operation queue or a reader lease. A changed
+entry is treated as a possible user/self-update and is not silently downgraded.
+
+
 **Sub-agent role** (`RAVEN_SUBAGENT` → `agent/subagent/role.py`):
 What a raven process knows about why it was started. The host sets it on every child it
 launches, beside the `RAVEN_HOME` it already sends, and a process that reads it as set

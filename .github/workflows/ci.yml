@@ -162,6 +162,21 @@ jobs:
           tests/integration/test_acp_workspace_e2e.py -m integration
           -q -n 0 --tb=short
 
+      - name: Cover installer lifecycle against local fake processes
+        if: matrix.shard == '1/4'
+        run: >-
+          uv run --frozen --python ${{ matrix.python }} --no-sync pytest
+          tests/integration/test_agent_install_real_process.py
+          tests/integration/test_install_process_real_process.py -m integration
+          -q -n 0 --tb=short --cov=raven --cov-branch --cov-append --cov-report=
+
+      - name: Check repair with real npm and an inert loopback package
+        if: matrix.shard == '1/4'
+        run: >-
+          uv run --frozen --python ${{ matrix.python }} --no-sync pytest
+          tests/integration/test_agent_install_real_npm.py -m integration
+          -q -n 0 --tb=short --cov=raven --cov-branch --cov-append --cov-report=
+
       - name: Name the data file after the shard
         run: mv .coverage .coverage.shard-${{ strategy.job-index }}
 
@@ -469,6 +484,26 @@ jobs:
       # Ubuntu shards skip the Windows-only cases, so they run here.
       - name: Test the Windows job object and the on-call hand-off
         run: uv run --frozen --python 3.13 --no-sync pytest tests/test_acp_windows.py tests/test_agents_oncall_flow_windows_backend.py -q -n 0 --tb=short
+
+      - name: Test installer receipts and portable installation checks
+        run: >-
+          uv run --frozen --python 3.13 --no-sync pytest tests/test_install_process.py
+          tests/test_native_installer.py tests/test_subagent_installer.py tests/test_acp_npx_fetch.py
+          -q -n 0 --tb=short
+
+      - name: Test installer batch output and process-tree cleanup
+        if: ${{ !cancelled() }}
+        run: >-
+          uv run --frozen --python 3.13 --no-sync pytest
+          tests/integration/test_install_process_real_process.py -m integration
+          -q -n 0 --tb=short
+
+      - name: Check installer repair with native npm
+        if: ${{ !cancelled() }}
+        run: >-
+          uv run --frozen --python 3.13 --no-sync pytest
+          tests/integration/test_agent_install_real_npm.py -m integration
+          -q -n 0 --tb=short
 
       - name: Test conditional DAG paths
         run: uv run --frozen --python 3.13 --no-sync pytest tests/test_subagent_dag_core.py -k at_nodes -q -n 0 --tb=short

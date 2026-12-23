@@ -85,6 +85,8 @@ const ROSTER: Row[] = [
     group: 'uninstalled', probe_status: 'missing', probe_detail: 'codex: command not found', probe_missing: 'codex',
     has_api_key: false, needs_auth: false, mcps: [], allow_mcp_secrets: false, test_running: false,
     own: false, model_source: 'fixed', model_choices: [],
+    installation: { availability: 'blocked', reason: 'execution_unavailable', method: 'npx',
+      candidate_version: '2.14.1', prepared: null, operation: null },
     last_test_detail: '', description: 'OpenAI Codex CLI - coding tasks.' },
   { name: 'hermes', preset: 'hermes', kind: 'cli', configured: false, enabled: false,
     group: 'uninstalled', probe_status: 'ready', probe_detail: '', has_api_key: false, needs_auth: false,
@@ -132,6 +134,10 @@ export function createSubagents(env: FixtureEnv): SubagentsFixture {
   return {
     fixtures: {
       'subagents.list': () => ({ rows: rows.map((r) => ({ effort: null, effort_choices: [], ...r })) }),
+      'subagents.install': () => ({ started: false, installation: {
+        availability: 'blocked', reason: 'execution_unavailable', method: null,
+        candidate_version: null, prepared: null, operation: null,
+      } }),
       /* The free menu read. The fixture has one set of choices per row and no
          agent behind it to ask again, so it answers the menu it holds. */
       'subagents.refresh_models': (p) => {

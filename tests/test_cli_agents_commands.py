@@ -1196,3 +1196,77 @@ def test_the_generated_installer_on_older_raven_checks_paths_before_registering(
         expected = "python run.py --acp" if spaced == "cwd" else f"{python} {target}/run.py --acp"
         assert row["command"] == expected
         assert row["cwd"] == str(target)
+
+
+@pytest.mark.parametrize(
+    "preset,versions,expected",
+    [
+        ("codex", ["2.14.2"], "update available"),
+        ("pi", ["1.10.0", "0.0.37"], "pi-acp"),
+        ("dsh", ["0.3.0"], "update available"),
+        ("qwen_code", ["0.30.5"], "current"),
+        ("kiro", ["3.12.0"], "update available"),
+        ("hermes", ["1.0.9"], "update available"),
+        ("antigravity", ["1.0.0"], "ahead"),
+    ],
+)
+def test_check_updates_reads_only_publisher_metadata(raven_home, monkeypatch, preset, versions, expected):
+    import httpx
+
+    from raven.agent.subagent import installer
+
+    pin = installer.INSTALL_RECIPES[preset]
+    calls = []
+
+    def respond(request):
+        assert request.method == "GET"
+        calls.append(request.url)
+        version = versions[len(calls) - 1]
+        if request.url.host == "api.github.com":
+            data = {"tag_name": "v" + version}
+        elif request.url.host == "prod.download.cli.kiro.dev":
+            data = {"versions": [{"version": version}]}
+        else:
+            assert request.url.host == "registry.npmjs.org"
+            name = pin.package if len(calls) == 1 else "pi-acp"
+            assert request.url.path == f"/{name}/latest"
+            data = {"version": version, "name": name}
+        return httpx.Response(200, json=data)
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", lambda self, request: respond(request))
+    monkeypatch.setattr(installer, "start_install_process", lambda *_a, **_k: pytest.fail("cannot run an installer"))
+    result = runner.invoke(app, ["agents", "check-updates", preset])
+    assert result.exit_code == 0, result.output
+    assert expected in result.output
+    assert len(calls) == len(versions)
+    assert installer.INSTALL_RECIPES[preset] is pin
+
+
+@pytest.mark.parametrize("case", ["unknown", "redirect", "invalid", "oversize", "offline", "wrong_package"])
+def test_check_updates_rejects_untrusted_or_unavailable_metadata(raven_home, monkeypatch, case):
+    import httpx
+
+    def request(self, request):
+        if case == "unknown":
+            pytest.fail("unexpected network call")
+        if case == "redirect":
+            return httpx.Response(302, headers={"Location": "https://elsewhere.invalid/"})
+        if case == "offline":
+            raise httpx.ConnectError("private diagnostics")
+        if case == "oversize":
+            return httpx.Response(200, content=b"x" * (4 * 1024 * 1024 + 1))
+        return httpx.Response(
+            200,
+            json={
+                "version": "bad[red]" if case == "invalid" else "99.0.0",
+                "name": "@qwen-code/qwen-code" if case == "invalid" else "wrong",
+            },
+        )
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", request)
+    result = runner.invoke(
+        app, ["agents", "check-updates", "https://example.org" if case == "unknown" else "qwen_code"]
+    )
+    assert result.exit_code != 0
+    assert "private diagnostics" not in result.output and "bad[red]" not in result.output
+    assert "update available" not in result.output

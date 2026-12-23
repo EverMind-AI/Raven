@@ -2336,6 +2336,51 @@
       ]
     },
     {
+      "name": "subagents.install",
+      "summary": "Request installation of a local preset without configuring a model, authenticating or connecting it. Returns started false with a blocked reason when execution is unavailable.",
+      "params": [
+        {
+          "name": "preset",
+          "required": true,
+          "schema": {
+            "minLength": 1,
+            "pattern": "^[a-z][a-z0-9_]*$",
+            "title": "Preset",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "SubagentsInstallResult",
+        "schema": {
+          "additionalProperties": false,
+          "properties": {
+            "started": {
+              "title": "Started",
+              "type": "boolean"
+            },
+            "installation": {
+              "$ref": "#/components/schemas/SubagentInstallation"
+            }
+          },
+          "required": [
+            "started",
+            "installation"
+          ],
+          "title": "SubagentsInstallResult",
+          "type": "object"
+        }
+      },
+      "errors": [
+        {
+          "$ref": "#/components/errors/ConfigValidationError"
+        },
+        {
+          "$ref": "#/components/errors/SubagentNotFoundError"
+        }
+      ]
+    },
+    {
       "name": "subagents.presets",
       "summary": "The presets an agent entry can be made from on a registered machine, whether or not one already holds them, and where each already runs.",
       "description": "What the machines tab's connect form chooses from. A preset connected on this computer is listed too: an entry is one preset on one machine, so it is still to be had on each machine, under the add's default <preset>@<machine id> (claude_code@gpu1). Only the kinds a machine's node starts (acp, cli): no built-in agent, no Mira adapter, no openai endpoint.",
@@ -15371,6 +15416,17 @@
                 }
               }
             }
+          },
+          "installation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SubagentInstallation"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Local installation capability and operation, independent of the probe. Absent on older servers."
           }
         }
       },
@@ -20642,6 +20698,159 @@
           "path",
           "reason"
         ],
+        "type": "object"
+      },
+      "SubagentInstallOperation": {
+        "additionalProperties": false,
+        "description": "One local installation attempt, independent of agent tasks and connectivity.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "queued",
+              "running",
+              "succeeded",
+              "failed"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "phase": {
+            "enum": [
+              "preflight",
+              "install",
+              "detect"
+            ],
+            "title": "Phase",
+            "type": "string"
+          },
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          },
+          "retryable": {
+            "title": "Retryable",
+            "type": "boolean"
+          },
+          "started_at_ms": {
+            "title": "Started At Ms",
+            "type": "integer"
+          },
+          "finished_at_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At Ms"
+          }
+        },
+        "required": [
+          "id",
+          "state",
+          "phase",
+          "detail",
+          "error_code",
+          "retryable",
+          "started_at_ms",
+          "finished_at_ms"
+        ],
+        "title": "SubagentInstallOperation",
+        "type": "object"
+      },
+      "SubagentInstallation": {
+        "additionalProperties": false,
+        "description": "Installation capability and last attempt; neither implies authentication or readiness.",
+        "properties": {
+          "availability": {
+            "enum": [
+              "auto",
+              "blocked",
+              "manual",
+              "excluded"
+            ],
+            "title": "Availability",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "method": {
+            "anyOf": [
+              {
+                "enum": [
+                  "npm",
+                  "npx",
+                  "native"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Method"
+          },
+          "candidate_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Version"
+          },
+          "prepared": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prepared"
+          },
+          "operation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SubagentInstallOperation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "availability",
+          "reason",
+          "method",
+          "candidate_version",
+          "prepared",
+          "operation"
+        ],
+        "title": "SubagentInstallation",
         "type": "object"
       }
     },

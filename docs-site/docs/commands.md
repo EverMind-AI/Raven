@@ -17,6 +17,7 @@ lists its subcommands and options.
 | `raven --version` | Show the installed Raven version |
 | `raven upgrade --check` / `raven upgrade` | Check for updates or upgrade a managed installation |
 | `raven agents new <name>` | Create a specialized agent from Raven's modular templates |
+| `raven agents check-updates <preset>` | Compare a third-party installation pin with the latest published version |
 | `raven acp` | Serve Raven as an ACP agent over stdio |
 | `raven a2a enable` / `raven a2a disable` | Enable or disable the gateway-mounted A2A face; restart the host afterward |
 | `raven a2a serve` | Start a standalone A2A HTTP listener (loopback port 8710 by default) |

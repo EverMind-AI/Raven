@@ -901,6 +901,22 @@ def _mount_imported(app: web.Application) -> None:
     app.on_shutdown.append(release)
 
 
+def _mount_agent_installations(app: web.Application) -> None:
+    """Close this web host's installation observers and owned installer processes."""
+    from raven.agent.subagent.installer import INSTALLATIONS
+
+    owner = object()
+
+    async def acquire(_app: web.Application) -> None:
+        INSTALLATIONS.attach(owner)
+
+    async def release(_app: web.Application) -> None:
+        await INSTALLATIONS.detach(owner)
+
+    app.on_startup.append(acquire)
+    app.on_shutdown.append(release)
+
+
 def build_app(
     gateway: WsGateway,
     static_dir: Path | None,
@@ -943,6 +959,7 @@ def build_app(
     _mount_trajectory_exports(app, guard_delivery)
     _mount_bug_report_sessions(app)
     _mount_imported(app)
+    _mount_agent_installations(app)
 
     if static_dir is not None and (static_dir / "index.html").exists():
 

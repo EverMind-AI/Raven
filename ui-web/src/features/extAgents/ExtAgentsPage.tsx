@@ -13,9 +13,10 @@ import { defaultProviders as hostProviders, loadDefaultProviders } from '../mode
 import { offered, withCurrent } from '../model/types'
 import { byOf, familyOf, installOf, isOwnRow, signInNoteOf } from './catalogue'
 import { badOf, healthOf, kindOf, ledClass, pendingLabel, refusedWrite, shownOf } from './health'
+import { installationView } from './installation'
 import { MachineConnectSheet, MachineSheet, MachinesGrid, RegisterSheet, WhereField } from './MachineCards'
 import * as machines from './machines'
-import { CardGrid, Spin, Tile, WaitGrid, connect, oneLine, ordered, refusedLabel, whyOf } from './Rows'
+import { CardGrid, InstallControl, InstallStatus, Spin, Tile, WaitGrid, connect, oneLine, ordered, refusedLabel, whyOf } from './Rows'
 import { gridEntries, hasEntry, sectionOf, stageOf } from './source'
 import * as store from './store'
 
@@ -895,7 +896,10 @@ function AgentSheet({ row, s, press }: { row: ExtAgentRow; s: ExtAgentsState; pr
   const machinePicked = ms.rows.find(m => m.id === store.whereOf(row.name).machine)
   const offersMachines = ms.rows.some(m => m.transport === 'ssh') && !row.configured && !row.builtin && !row.vendored
   let actions: JSX.Element | null
-  if (shown === 'missing') {
+  const installation = installationView(row, s)
+  if (installation?.action && !store.whereOf(row.name).machine) {
+    actions = <InstallControl row={row} s={s} />
+  } else if (shown === 'missing') {
     actions = (
       <>
         <button
@@ -976,6 +980,7 @@ function AgentSheet({ row, s, press }: { row: ExtAgentRow; s: ExtAgentsState; pr
       </div>
       <div className="extAgents-body">
         {strip}
+        <InstallStatus row={row} s={s} />
         {shown === 'missing' ? (
           <>
             {row.description ? <div className="extAgents-about">{row.description}</div> : null}

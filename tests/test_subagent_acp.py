@@ -1299,7 +1299,12 @@ def _through_npx(tmp_path: Path, mode: str, **kw: Any) -> ThirdPartyAcpSubagentC
         "      npm_*) ;;\n"
         "      *)\n"
         '        sleep "${STAND_IN_DELAY:-0}"\n'
-        '        if [ -n "$STAND_IN_ENTRY" ]; then mkdir -p "$STAND_IN_ENTRY" && echo "{}" > "$STAND_IN_ENTRY/package.json"; fi\n'
+        '        entry="${STAND_IN_ENTRY:-$npm_config_cache/_npx/523186a76b483a0d}"\n'
+        '        package="$entry/node_modules/@agentclientprotocol/claude-agent-acp"\n'
+        '        mkdir -p "$package"\n'
+        '        echo \'{"name":"@agentclientprotocol/claude-agent-acp","version":"0.79.0","bin":{"adapter":"index.js"}}\' > "$package/package.json"\n'
+        '        echo "// Fake cached adapter entry." > "$package/index.js"\n'
+        '        echo "{}" > "$entry/package.json"\n'
         "        exit 0 ;;\n"
         "    esac ;;\n"
         "esac\n"
