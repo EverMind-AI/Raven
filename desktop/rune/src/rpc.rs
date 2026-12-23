@@ -2502,6 +2502,64 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     removed: reply.removed,
                 });
             }
+            Action::SendToInstance {
+                session,
+                agent,
+                handle,
+                text,
+            } if active == Some(session.as_str()) => {
+                let params = json!({
+                    "session_key": session,
+                    "content": text,
+                    "target": {"agent": agent, "handle": handle},
+                });
+                let sent: Sent = match self.rpc.call("turn.send", params).await {
+                    Ok(sent) => sent,
+                    Err(Failure::Rejected { code: -32003, .. }) => {
+                        (self.notify)(Update::InstanceTurnFailed(
+                            "This instance is still answering the turn before.".into(),
+                        ));
+                        return Ok(());
+                    }
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::InstanceTurnFailed(error.message()));
+                        return Ok(());
+                    }
+                    Err(error) => return Err(error),
+                };
+                if sent.accepted {
+                    (self.notify)(Update::InstanceTurnSent { agent, handle });
+                } else {
+                    (self.notify)(Update::InstanceTurnFailed(
+                        "The instance did not take the message.".into(),
+                    ));
+                }
+            }
+            Action::StopInstanceTurn {
+                session,
+                agent,
+                handle,
+            } if active == Some(session.as_str()) => {
+                let params = json!({
+                    "session_key": session,
+                    "target": {"agent": agent, "handle": handle},
+                });
+                let reply: Cancelled = match self.rpc.call("turn.cancel", params).await {
+                    Ok(reply) => reply,
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::InstanceTurnFailed(error.message()));
+                        return Ok(());
+                    }
+                    Err(error) => return Err(error),
+                };
+                if reply.cancelled {
+                    (self.notify)(Update::InstanceTurnStopped { agent, handle });
+                } else {
+                    (self.notify)(Update::InstanceTurnFailed(
+                        "That turn is no longer available to stop.".into(),
+                    ));
+                }
+            }
 
             Action::LoadExtAgents => {
                 self.load_ext_agents(true).await?;

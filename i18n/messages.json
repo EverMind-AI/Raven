@@ -15972,6 +15972,15 @@
     "Loading the conversation...": "正在加载对话……",
     "No conversation loaded.": "没有加载到对话。",
     "This turn was interrupted.": "这一轮被中断了。",
-    "Called {name}": "调用了 {name}"
+    "Called {name}": "调用了 {name}",
+    "Sent.": "已发送。",
+    "Message to {name}": "发给 {name} 的消息",
+    "Message {name}": "给 {name} 发消息",
+    "The instance is answering.": "这个实例正在回答。",
+    "Enter sends this message to the instance.": "回车把这条消息发给这个实例。",
+    "The turn was stopped.": "这一轮已被停止。",
+    "This instance is still answering the turn before.": "这个实例还在回答上一轮。",
+    "The instance did not take the message.": "这个实例没有接收这条消息。",
+    "That turn is no longer available to stop.": "那一轮已经无法停止。"
   }
 }

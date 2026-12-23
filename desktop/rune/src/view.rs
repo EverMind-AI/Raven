@@ -17038,10 +17038,80 @@ fn instance_detail_view(state: &State) -> El {
         }
     }
     panel = panel.child(turns);
+    if instance.as_ref().is_some_and(|row| row.resumable) {
+        panel = panel.child(instance_composer(state, &agent, &handle, &title));
+    }
     if let Some(status) = &state.subagent_instance_status {
         panel = panel.child(label(status.as_str(), 12.0, 450.0, MUTED).wrap_anywhere());
     }
     panel
+}
+
+/// The box a reader talks to an instance through. Only a stateful instance
+/// has one: against a stateless agent every turn starts from nothing.
+fn instance_composer(state: &State, agent: &str, handle: &str, name: &str) -> El {
+    let running =
+        state
+            .subagent_instance_running
+            .as_ref()
+            .is_some_and(|(running_agent, running_handle)| {
+                running_agent == agent && running_handle == handle
+            });
+    let title = crate::i18n::localize(format!("Message to {name}"));
+    let placeholder = crate::i18n::localize(format!("Message {name}"));
+    let editor = text_input(
+        &state.subagent_instance_input,
+        TextStyle::new(13.0, 450.0).lh(19.0),
+    )
+    .key("instance-input")
+    .label(title)
+    .w_full()
+    .min_h(44.0)
+    .px(9.0)
+    .py(6.0)
+    .color(color(TEXT))
+    .placeholder(placeholder, color(MUTED))
+    .reveal_caret_on_focus(true)
+    .on_edit(|s: &mut State| &mut s.subagent_instance_input)
+    .on_submit({
+        let agent = agent.to_owned();
+        let handle = handle.to_owned();
+        move |s: &mut State, _| s.send_to_subagent_instance(&agent, &handle)
+    });
+    let mut actions = row().w_full().gap(8.0).center_y();
+    if running {
+        actions = actions
+            .child(label("The instance is answering.", 11.5, 500.0, GOLD))
+            .child(button("instance-stop", "Stop", false, true, {
+                let agent = agent.to_owned();
+                let handle = handle.to_owned();
+                move |s: &mut State| s.stop_subagent_instance_turn(&agent, &handle)
+            }));
+    } else {
+        actions = actions.child(label(
+            "Enter sends this message to the instance.",
+            11.0,
+            450.0,
+            MUTED,
+        ));
+    }
+    actions = actions.child(button(
+        "instance-send",
+        "Send",
+        true,
+        !state.subagent_instance_send_busy && !state.subagent_instance_input.text.trim().is_empty(),
+        {
+            let agent = agent.to_owned();
+            let handle = handle.to_owned();
+            move |s: &mut State| s.send_to_subagent_instance(&agent, &handle)
+        },
+    ));
+    col()
+        .key("instance-composer")
+        .w_full()
+        .gap(6.0)
+        .child(editor)
+        .child(actions)
 }
 
 /// One turn of one instance's conversation.
