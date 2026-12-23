@@ -5,6 +5,35 @@ prerequisites and production enablement. It covers all sixteen local presets.
 Mira, MiroThinker, custom/remote Agents and Model/provider reuse are excluded.
 No cell is approved merely by changing `accepted_targets`.
 
+## Current installation scope
+
+The [four-host run after retry](https://github.com/EverMind-AI/Raven/actions/runs/51240275588/attempts/2)
+established 63 preparation, detection and warm-reuse successes. Four macOS
+cases had no runner on the first attempt. The retry supplied those results.
+All eight Claude and Codex SDK handshakes passed. The aggregate failed because
+Windows Kiro failed twice after cabinet extraction. A later extraction change
+has local fixture coverage only. Its Windows automatic route stays closed.
+
+| Host | Automatic installation | Manual only |
+| --- | ---: | --- |
+| Linux x64, glibc 2.39 | 16 | None |
+| Linux ARM64, glibc 2.39 | 16 | None |
+| macOS ARM64 | 16 | None |
+| Windows x64 | 15 | Kiro |
+
+The Windows Grok command timed out on the first attempt and passed on retry.
+The [separate cold-start diagnostic](https://github.com/EverMind-AI/Raven/actions/runs/51240237250)
+also timed out at 30 seconds. Both warm controls responded. The new default
+for local Windows Grok is 60 seconds. Explicit values, remote launches and
+the diagnostic budget remain unchanged. Cold startup at the new default has
+not been remeasured.
+
+The release list matches the recorded host variants and native digests.
+Preparation does not establish authentication, model responses or support for
+all runtime configurations. The run used an explicit PATH and private cache.
+The default-cache change has fixture coverage. The following historical
+tables retain their original scope and results.
+
 ## Initial retained evidence
 
 The 2026-12-21 developer runs used Linux x64, glibc 2.39, Python 3.12,
@@ -12,7 +41,7 @@ and private Node 26.13.1/npm 11.20.0. All installs used the real service/worker
 under existing UID/GID 65534 with private homes, caches and configuration.
 Fifteen recipes completed preparation, static re-detection, overlapping-request
 deduplication and warm repeat without changing Raven configuration. Hermes was
-blocked before download because the current recipe has no reviewed Linux asset.
+blocked before download because that revision lacked a reviewed Linux asset.
 
 OpenClaw and DSH first failed on npm 11's cold global-prefix preflight, then on
 unapproved dependency scripts. Those failed records are retained. After guarded
@@ -78,7 +107,7 @@ inventories, all 136 raw JSON hashes and eighteen source hashes against that run
 frozen source. Preparation, static re-detection, overlapping-request deduplication
 and warm reuse passed in 59 cells; five native-route cells were blocked. The eight
 separate Claude/Codex original launch/initialize checks passed. The cohort as a
-whole did not pass, and production targets remain empty.
+whole did not pass, and production targets were empty at that point.
 
 Here `P` means those preparation checks passed in this specific cohort, and `R`
 means the cohort's frozen source had no reviewed usable native route. Neither
@@ -133,7 +162,7 @@ original initialize now pass: protocol1, version1.6.1, actual managed alias imag
 and publisher SHA512, unchanged configuration and complete targets were verified.
 The per-host preparation totals are 15/16, 15/16, 16/16 and 14/16 respectively.
 
-Current frozen-cohort preparation matrix; `P` remains preparation-only:
+Third-cohort preparation matrix; `P` remains preparation-only:
 
 | Agent | Linux x64 glibc | Linux ARM64 glibc | macOS ARM64 | Windows x64 |
 | --- | --- | --- | --- | --- |
@@ -165,9 +194,7 @@ diagnostics must preserve this distinction and all existing assertions.
 
 ## Additional candidates after the third cohort
 
-The four missing routes now have pinned candidates. The historical matrix above
-continues to describe its original source. Each new route requires fresh native
-acceptance. Approximate sizes below exclude filesystem overhead and worker logs.
+These four routes were added after the third cohort. Approximate sizes below exclude filesystem overhead and worker logs.
 
 | Candidate | Publisher input | Download | Installed payload |
 | --- | --- | ---: | ---: |
@@ -188,7 +215,7 @@ or native Windows startup is inferred from those checks.
   exclude Windows ARM64. Its npm wrapper's existence does not remove that limit.
 - [Grok's official requirements](https://docs.grok.com/build/overview)
   exclude musl. Windows preparation and repair now have separate evidence above;
-  its complete original-launch proof is still pending, not officially unsupported.
+  the later original-launch check passed on retry.
 - The frozen [lancedb 0.34.0 distribution metadata](https://pypi.org/pypi/lancedb/0.34.0/json)
   contains macOS ARM64, Linux glibc x64/ARM64 and Windows x64 wheels, with no sdist.
   No native Intel macOS, Windows ARM64 or musl wheel exists in that release.
@@ -196,7 +223,7 @@ or native Windows startup is inferred from those checks.
   dependencies or assuming emulation is outside this installation repair.
 - [Hermes installation documentation](https://hermesagent.com/docs/getting-started/installation)
   describes more platforms than the reviewed macOS ARM64 bundle route.
-  The Linux AppImage and Windows MSIX candidates require native runtime evidence.
+  Both Linux architectures and Windows x64 passed preparation in the later cohort.
 - [Antigravity](https://antigravity.google/docs/getting-started/?tab=cli)
   Windows passed the original launch gate in the third cohort.
   [Kiro](https://kiro.dev/docs/cli/installation/) Windows publishes MSI assets;
@@ -210,8 +237,7 @@ unsupported vendor tuples and unexecuted cases remain distinct blockers.
 
 ## Remaining release gates
 
-Complete the remaining host runs, missing routes and explicit independent result
-review before approving any production tuple. Verify the selected libc/native
+Complete native testing and independent result review before expanding the release list. Verify the selected libc/native
 digest and runtime/cache identity on the actual host. Preserve original Connect,
 authentication, Retry, Raven handoff and Model behavior; installation completion
 does not require an authenticated model response.

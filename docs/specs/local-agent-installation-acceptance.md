@@ -90,7 +90,8 @@ independent acceptance verdict. Real distribution downloads require explicit ope
 authorization and an isolated test environment. Preserve the source/runtime snapshot
 for each result; a completed test runner does not imply reviewer approval.
 
-The production `accepted_targets` set starts empty. A test process may instantiate
+The production `accepted_targets` set covers the 63 successful preparation
+combinations in the latest recorded cohort. Windows Kiro remains excluded. A test process may instantiate
 `InstallationService` with exactly the selected preset's current host tuple. This
 does not enable production execution and does not replace the installer, its
 worker, network client, integrity check or target validator with fakes. Production
@@ -165,7 +166,7 @@ All macOS, Windows, ARM64 and Linux musl tuples remain untested on this host.
 | Order | Preset and pinned candidate | Installation evidence required | Current host plan and platform limits |
 |---|---|---|---|
 | A1 | Qwen Code: `@qwen-code/qwen-code@0.30.5` | Real managed npm install with scripts disabled; exact package/version, `qwen` link, static re-detection, warm repeat, repair and original Connect path. | First core-flow subject; Node >=22 is available. Other tuples need their own evidence. |
-| B1 | Claude Code: `@agentclientprotocol/claude-agent-acp@0.117.1` | Real npx preparation and actual SDK/platform runtime components; capture resolved SDK version and workspace cache identity. A global Claude CLI is insufficient. | Node >=22 available. Only absolute private process cache accepted; default/relative/project cache remains blocked. |
+| B1 | Claude Code: `@agentclientprotocol/claude-agent-acp@0.117.1` | Real npx preparation and actual SDK/platform runtime components; capture resolved SDK version and workspace cache identity. A global Claude CLI is insufficient. | Node >=22 available. The reference run used a private absolute cache. The installer also verifies the platform default. |
 | B2 | Codex: `@agentclientprotocol/codex-acp@2.14.1` | Real adapter preparation with its published `@openai/codex` dependency `^0.177.3`; record actual resolution and verify that the native package has the same resolved version and host suffix. | Node >=20 required. Compatible 0.177.x patches are accepted; missing files or a mismatched native version are not. Existing Connect caches are not subjected to the installation-only validator. |
 | B3 | Pi: `@earendil-works/pi-coding-agent@1.10.0` + `pi-acp@0.0.36` | Real two-stage installation, nested Pi PATH and exact adapter target. Also preserve a compatible CLI from an earlier private installation and prepare only its missing adapter. | Node >=22.19 available. During isolated acceptance, do not use or alter the operator's pre-existing Pi; test product reuse with a separate compatible fixture installation. Absolute adapter cache required. |
 | C1 | GitHub Copilot: `@github/copilot@1.0.128` | Real script-disabled managed npm route and platform executable, not only the JS wrapper. | Node >=22 available. Authentication/subscription and ACP authorization are separate, untested results. |
@@ -268,8 +269,7 @@ Execution acceptance now includes a fourth variant field. Linux variants contain
 the exact libc name/version, and native variants additionally contain the selected
 publisher algorithm/digest. Old three-part keys cannot enable execution. Switching
 to musl, another glibc version or different native bytes therefore requires separate
-acceptance. Production remains closed pending independent review and the remaining
-P6 boundaries; passing a unit test does not enable a production tuple.
+acceptance. A unit test alone cannot add a production tuple.
 
 The second real batch runs script-enabled OpenCode, MiniMax and Grok through the
 same RPC/worker/npm route under existing UID/GID 65534 with no supplementary groups,

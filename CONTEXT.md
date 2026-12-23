@@ -430,7 +430,9 @@ claim of successful installation. `subagents.list` carries a separate `installat
 status; its nullable `prepared` and `operation` do not change the availability probe,
 credentials, Model configuration or Agent table. `subagents.install` strictly accepts
 only the canonical preset identifier. `InstallationService` executes only accepted
-preset/OS/architecture/variant tuples; its production acceptance set is initially empty.
+preset/OS/architecture/variant tuples. The production service limits execution to
+the 63 measured preparation successes. A standalone service defaults to no targets.
+Windows x64 Kiro stays manual until its actual installation passes.
 Linux variants include the exact libc name/version. Native variants also include
 the selected publisher digest, so acceptance cannot spread to another ABI or payload.
 Managed npm executables are appended to the captured local launch PATH without
@@ -438,7 +440,8 @@ replacing an explicit entry PATH. Installation receipts verify package identity,
 version and executable, independently of connectivity. `utils/install_process.py`
 owns the resource lock in a detached worker and, on POSIX, hands that lock to the
 actual installer too. An npx waiter can leave without releasing a live downloader's
-lock. Standard npx cache identities use the actual launch directory; readiness
+lock. A missing npm cache override uses the platform default only after npm
+confirms it for installation. Standard npx cache identities use the actual launch directory. Readiness
 requires package/bin evidence and a free resource. The mirror prefix prepares its
 manifest, chooses reuse/update and publishes completion inside that worker lock.
 Conflicting managed versions are refused again inside the critical section.

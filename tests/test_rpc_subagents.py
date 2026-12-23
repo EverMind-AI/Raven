@@ -803,8 +803,12 @@ async def test_probe_returns_the_same_row_shape_as_list(config_path: Path) -> No
 
 
 @pytest.mark.parametrize("preset", ["qwen_code", "claude_code", "pi"])
-async def test_install_contract_is_available_without_a_model_or_agent_loop(preset: str) -> None:
+async def test_install_contract_is_available_without_a_model_or_agent_loop(preset: str, monkeypatch) -> None:
+    from raven.agent.subagent.installer import InstallationService
+    from raven.rpc.methods import subagents as api
     from raven.rpc.models import SubagentsInstallResult
+
+    monkeypatch.setattr(api, "INSTALLATIONS", InstallationService())
 
     def unavailable_loop():
         raise AssertionError("installation must not build an agent loop")
@@ -867,7 +871,7 @@ async def test_list_exposes_installation_without_changing_probe_or_configuration
 
     import jsonschema
 
-    from raven.rpc.methods.subagents import subagents_install
+    from raven.agent.subagent.installer import INSTALLATIONS
 
     def forbidden(*args, **kwargs):
         raise AssertionError("installation metadata must not spawn or download")
@@ -877,9 +881,10 @@ async def test_list_exposes_installation_without_changing_probe_or_configuration
     monkeypatch.setattr(urllib.request, "urlopen", forbidden)
 
     before = config_path.read_bytes()
-    assert (await subagents_install({"preset": "qwen_code"}))["started"] is False
+    attempts = dict(INSTALLATIONS.attempts)
     result = await subagents_list({"probe": False})
     by_preset = {row["preset"]: row for row in result["rows"] if row["preset"]}
+    assert INSTALLATIONS.attempts == attempts
     assert by_preset["qwen_code"]["probe_status"] == "unknown"
     assert by_preset["claude_code"]["installation"]["prepared"] is None
     assert by_preset["mirothinker"]["installation"]["availability"] == "excluded"
@@ -5681,3 +5686,28 @@ async def test_installation_never_requires_authentication_or_connects(config_pat
     result = await api.subagents_install({"preset": preset})
     assert result["installation"]["prepared"] is True
     assert calls == [preset] and config_path.read_bytes() == before
+
+
+async def test_install_rpc_uses_the_release_matrix_and_keeps_windows_kiro_manual(config_path, monkeypatch, tmp_path):
+    from raven.agent.subagent import installer
+    from raven.rpc.methods import subagents as api
+
+    monkeypatch.setattr(installer, "_target_key", lambda key: (key, "win32", "x64"))
+    monkeypatch.setattr(installer, "captured_login_env", lambda: {"PATH": str(tmp_path)})
+    monkeypatch.setattr(api, "_read_agents", lambda: [])
+    seen = []
+
+    async def simulate(recipe, attempt, configurations):
+        seen.append(recipe.preset)
+        attempt.operation.update(state="succeeded")
+
+    service = installer.InstallationService(accepted_targets=installer.INSTALLATIONS.accepted_targets)
+    monkeypatch.setattr(api, "INSTALLATIONS", service)
+    monkeypatch.setattr(service, "_run", simulate)
+    rows = {r["preset"]: r for r in (await api.subagents_list({"probe": False}))["rows"]}
+    assert rows["kiro"]["installation"]["availability"] == "manual"
+    assert rows["qwen_code"]["installation"]["availability"] == "auto"
+    assert not (await api.subagents_install({"preset": "kiro"}))["started"]
+    assert (await api.subagents_install({"preset": "qwen_code"}))["started"]
+    await asyncio.gather(*(a.task for a in service.attempts.values()))
+    assert seen == ["qwen_code"]

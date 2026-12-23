@@ -90,7 +90,7 @@ _RECIPES = (
         (NodeRange((22, 0, 0)),),
         ("https://github.com/agentclientprotocol/claude-agent-acp",),
         requirements=("Prepare the preset's adapter and SDK runtime, not a separate global Claude CLI.",),
-        blockers=("Real adapter/SDK native runtime acceptance remains required on each platform.",),
+        blockers=("New SDK and platform combinations require separate acceptance.",),
     ),
     InstallRecipe(
         "codex",
@@ -137,7 +137,7 @@ _RECIPES = (
             "Use only the reviewed relocatable bundle CLI payload with packaged Python and ACP.",
             "POSIX requires Bash and Git. Linux also requires unsquashfs with zstd support.",
         ),
-        blockers=("Linux AppImage, Windows MSIX and real signed macOS payload startup remain unaccepted.",),
+        blockers=("Only measured bundle layouts can be used for automatic installation.",),
     ),
     InstallRecipe(
         "openclaw",
@@ -210,7 +210,7 @@ _RECIPES = (
         (),
         ("https://antigravity.google/docs/getting-started/?tab=cli",),
         requirements=("Extract fixed publisher bytes without calling agy install or changing shell profiles.",),
-        blockers=("Native Windows activation, system-library floors and real startup remain unverified.",),
+        blockers=("Windows ARM64 activation remains unverified.",),
     ),
     InstallRecipe(
         "github_copilot",
@@ -445,7 +445,10 @@ class InstallationService:
         status = installation_status(preset, configuration=configuration, machine=machine, own=own)
         if status["availability"] == "excluded" or status["reason"] == "launch_mismatch":
             return status
-        if _acceptance_key(preset) not in self.accepted_targets:
+        key = _acceptance_key(preset)
+        if key not in self.accepted_targets:
+            if key[:3] == ("kiro", "win32", "x64"):
+                status.update(availability="manual", reason="platform_unverified")
             return status
         status.update(availability="auto", reason="")
         recipe = INSTALL_RECIPES[preset]
@@ -578,8 +581,6 @@ class InstallationService:
                 raise ValueError("recipe_pending: native installation needs its separate acceptance checks")
             _platform_preflight(recipe)
             env = dict(await asyncio.to_thread(login_shell_env))
-            if recipe.method == "npx" or recipe.adapter:
-                attempt.cache_root = _adapter_cache(env)
             explicit = {
                 str(cfg.env["PATH"]) for cfg in configurations if getattr(cfg, "env", None) and "PATH" in cfg.env
             }
@@ -605,6 +606,8 @@ class InstallationService:
             npm_version = await asyncio.to_thread(_program_version, npm, env)
             if not _npm_accepts_node(npm_version, version):
                 raise ValueError("runtime_incompatible: Node.js does not satisfy the selected npm runtime range")
+            if recipe.method == "npx" or recipe.adapter:
+                attempt.cache_root = await asyncio.to_thread(_verified_adapter_cache, env)
             env = _install_environment(recipe, env, npm_version)
             attempt.runtime[node] = _file_identity(Path(node))
             attempt.runtime[npm] = _file_identity(Path(npm))
@@ -632,7 +635,10 @@ class InstallationService:
 
             await asyncio.to_thread(refresh_login_shell_env)
             current = {**dict(await asyncio.to_thread(login_shell_env)), **({"PATH": env["PATH"]} if explicit else {})}
-            if attempt.cache_root is not None and _adapter_cache(current) != attempt.cache_root:
+            if (
+                attempt.cache_root is not None
+                and await asyncio.to_thread(_verified_adapter_cache, current) != attempt.cache_root
+            ):
                 raise ValueError("cache_identity_unproven: npm cache changed during preparation")
             if not _same_programs(attempt, current):
                 raise ValueError("runtime_changed: the refreshed PATH selects a different Node/npm/npx runtime")
@@ -895,6 +901,10 @@ class InstallationService:
         if not npx or not npm:
             raise ValueError("dependency_missing: npm and npx must already be available")
         cache = _adapter_cache(env)
+        if cache != attempt.cache_root:
+            raise ValueError("cache_identity_unproven: npm cache changed before preparation")
+        if not any(key.lower() == "npm_config_cache" for key in env):
+            env = {**env, "npm_config_cache": str(cache)}
         attempt.programs["npx"] = npx
         attempt.runtime[npx] = _file_identity(Path(npx))
         raven_home().mkdir(parents=True, exist_ok=True)
@@ -1020,14 +1030,52 @@ def _same_programs(attempt: _Attempt, env: dict[str, str]) -> bool:
 
 
 def _adapter_cache(env: dict[str, str]) -> Path:
-    """Automatic preparation requires a cache independent of the eventual workspace."""
+    """Resolve the explicit or default cache without launching npm during status reads."""
+    from raven.acp_client.npx_fetch import _default_cache_root
+
     values = {value for key, value in env.items() if key.lower() == "npm_config_cache"}
-    if len(values) != 1 or not next(iter(values), "") or not Path(next(iter(values))).is_absolute():
-        raise ValueError("cache_identity_unproven: adapter preparation needs an existing absolute npm_config_cache")
     try:
-        return Path(next(iter(values))).resolve()
+        if values:
+            if len(values) == 1 and (path := Path(next(iter(values)))).is_absolute():
+                return path.resolve()
+            raise ValueError("cache_identity_unproven: npm_config_cache must be one absolute path")
+        root = _default_cache_root(env)
+        if not root or not root.is_absolute() or root.is_symlink() or root.is_junction():
+            raise ValueError("cache_identity_unproven: the default npm cache has no stable location")
+        home = raven_home().resolve()
+        settings = {k.lower(): v for k, v in env.items() if k.lower().startswith("npm_config_")}
+        configs = {directory / ".npmrc" for directory in (home, *home.parents)}
+        user_home = env.get("USERPROFILE" if os.name == "nt" else "HOME")
+        if user_home and not settings.get("npm_config_userconfig"):
+            configs.add(Path(user_home) / ".npmrc")
+        for key in ("npm_config_userconfig", "npm_config_globalconfig"):
+            if settings.get(key):
+                configs.add(Path(settings[key]))
+        for config in configs:
+            if not config.is_absolute():
+                raise ValueError("cache_identity_unproven: relative npm configuration")
+            if config.exists():
+                if not config.is_file() or config.stat().st_size > 65536:
+                    raise ValueError("cache_identity_unproven: cannot inspect npm configuration")
+                with config.open("rb") as stream:
+                    contents = stream.read(65537)
+                if len(contents) > 65536 or re.search(rb"(?im)^\s*cache\s*=", contents):
+                    raise ValueError("cache_identity_unproven: npm configuration overrides the default cache")
+        return root.resolve()
     except (OSError, RuntimeError) as exc:
         raise ValueError("cache_identity_unproven: npm cache cannot be resolved") from exc
+
+
+def _verified_adapter_cache(env: dict[str, str]) -> Path:
+    from raven.acp_client.npx_fetch import _ask_npm_for_its_cache
+
+    candidate = _adapter_cache(env)
+    if not any(key.lower() == "npm_config_cache" for key in env):
+        raven_home().mkdir(parents=True, exist_ok=True)
+        actual = _ask_npm_for_its_cache(env, str(raven_home()))
+        if not actual or not actual.is_absolute() or actual.resolve() != candidate:
+            raise ValueError("cache_identity_unproven: npm did not confirm the default cache")
+    return candidate
 
 
 def _cache_environment(env: dict[str, str]) -> dict[str, str]:
@@ -1237,4 +1285,96 @@ def _npm_target(recipe: InstallRecipe) -> dict[str, Any]:
     return target
 
 
-INSTALLATIONS = InstallationService()
+def _release_targets() -> frozenset[tuple[str, str, str, str]]:
+    """Only the measured combinations. New recipes, package versions and native digests need fresh evidence."""
+    hosts = (
+        ("darwin", "arm64", ""),
+        ("linux", "arm64", "glibc@2.39"),
+        ("linux", "x64", "glibc@2.39"),
+        ("win32", "x64", ""),
+    )
+    packages = {
+        "claude_code": ("@agentclientprotocol/claude-agent-acp", "0.117.1", None),
+        "codex": ("@agentclientprotocol/codex-acp", "2.14.1", None),
+        "opencode": ("opencode-ai", "1.18.25", None),
+        "openclaw": ("openclaw", "2026.12.13", None),
+        "minimax_code": ("@minimax-ai/code", "0.8.8", None),
+        "dsh": ("@deepseek-ai/dsh", "0.3.0-rc.3", None),
+        "github_copilot": ("@github/copilot", "1.0.128", None),
+        "qwen_code": ("@qwen-code/qwen-code", "0.30.5", None),
+        "codebuddy": ("@tencent-ai/codebuddy-code", "2.191.3", None),
+        "qoder": ("@qoder-ai/qodercli", "1.1.114", None),
+        "grok": ("@xai-official/grok", "1.0.112", None),
+        "kimi_code": ("@moonshot-ai/kimi-code", "2.10.1", None),
+        "pi": ("@earendil-works/pi-coding-agent", "1.10.0", "pi-acp@0.0.36"),
+    }
+    targets = {
+        (key, *host)
+        for key, pin in packages.items()
+        if (recipe := INSTALL_RECIPES.get(key)) and (recipe.package, recipe.candidate_version, recipe.adapter) == pin
+        for host in hosts
+    }
+    targets.update(
+        {
+            (
+                "antigravity",
+                "linux",
+                "x64",
+                "glibc@2.39:sha512:f6ad9a71eaedf44327e9923336b5997566d2c42a960871b7dc900b38fd6a8087b37f5d2a69d155ef885292c76de655cd70d0c4c29c9e0f5592bb7f6895125545",
+            ),
+            (
+                "hermes",
+                "linux",
+                "x64",
+                "glibc@2.39:sha512:0f6f8b2299a1310df5f6eecbc5e2c0ed72a6895bd8aed535233bb9b92b209443c07396f0f2148685872ad56297fbf92e704fc66c07ac2d68fa5fe6da73949c54",
+            ),
+            (
+                "kiro",
+                "linux",
+                "x64",
+                "glibc@2.39:sha256:9600ed7d296461452a401481e54ad725d76db3286ff8100de61c3f3cf781e3d6",
+            ),
+            (
+                "antigravity",
+                "linux",
+                "arm64",
+                "glibc@2.39:sha512:b70c88fcc428517080a2b3978b517a85bcbded6ce90d72feb7b377ee3561536fcb58a18e4a250cc853ca2ee06a338a592541c940ae51c905bf6beec41232ee16",
+            ),
+            (
+                "hermes",
+                "linux",
+                "arm64",
+                "glibc@2.39:sha512:54a8a0f8e1cad7480970115e059056ddd1fa68d99bd3a07e92aaaa981e09cefd29f2bb7ca917cc8bdfb0943b2830e9cb9f0d774621d8b94bb0345e35ae3dd09e",
+            ),
+            (
+                "kiro",
+                "linux",
+                "arm64",
+                "glibc@2.39:sha256:a0d3dbb52995f6ce9fb472f615b8dddcce68f532acab7e54b9112f06b5b52f2d",
+            ),
+            (
+                "antigravity",
+                "darwin",
+                "arm64",
+                ":sha512:deb377d78df310c2a03dfa93092bc56f20db4152a14d9eda9f81615334a2808f3869e27b4ddc63985dcabc23e88169f5b4a73db9aa26f9b93a3a3069dca09ec6",
+            ),
+            (
+                "hermes",
+                "darwin",
+                "arm64",
+                ":sha512:14e2f504b47c9bdd6661f978190bb2350d0f64d7f3dfe69bbc48fd1ce867b7e9c693a29f829f6f387b660064909608defdf0f9394436a9933a31e803780bdbf0",
+            ),
+            ("kiro", "darwin", "arm64", ":sha256:11f6217f62b3e0d4b60a510ba85cf2ece5c5f081c4fb206da454d1ff18eb8b2f"),
+            (
+                "antigravity",
+                "win32",
+                "x64",
+                ":sha512:1bc7d46da13a31c3520b108b31409274403a8dcb54266cd72e83e7415d5803d2542364e1880f0ddb51aa8de537a6e989bc4f0265a854c127e3ef2d5cfa31c410",
+            ),
+            ("hermes", "win32", "x64", ":sha256:579b5eb36f17863a7403b6337a058b3563efb3438bcd74e9f9e21c8a1e398f07"),
+        }
+    )
+    return frozenset(targets)
+
+
+INSTALLATIONS = InstallationService(accepted_targets=_release_targets())

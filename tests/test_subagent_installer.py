@@ -464,7 +464,7 @@ def test_matrix_summary_refuses_missing_stale_blocked_or_prompt_evidence(tmp_pat
 
 
 @pytest.mark.parametrize("preset", sorted(INSTALL_RECIPES))
-def test_unimplemented_execution_never_claims_to_have_started_or_prepared_an_agent(preset: str) -> None:
+def test_unapproved_recipe_never_claims_to_have_started_or_prepared_an_agent(preset: str) -> None:
     status = installation_status(preset)
     assert status["availability"] == "blocked"
     assert status["reason"] == "execution_unavailable"
@@ -1814,14 +1814,11 @@ def _write_official_grok_layout(target, grok_home):
     assert not (optional / "bin/grok").exists()
 
 
-@pytest.mark.parametrize("cache", [None, "cache", "../cache", "~/cache"])
+@pytest.mark.parametrize("cache", ["", "cache", "../cache", "~/cache"])
 @pytest.mark.parametrize("preset", ["claude_code", "codex", "pi"])
 async def test_adapter_preparation_refuses_workspace_dependent_cache_before_download(recipes_env, cache, preset):
     env = recipes_env
-    if cache is None:
-        env.shell.pop("npm_config_cache")
-    else:
-        env.shell["npm_config_cache"] = cache
+    env.shell["npm_config_cache"] = cache
     status = env.service.status(preset)
     assert status["availability"] == "blocked"
     assert status["reason"] == "cache_identity_unproven"
@@ -1978,7 +1975,7 @@ def test_grok_installation_home_never_overrides_the_original_launch_home(tmp_pat
     assert incoming == {"GROK_HOME": str(tmp_path / "original-user-home")}
     assert result["GROK_INSTALL_COMPLETIONS"] == "0"
     assert not (tmp_path / "original-user-home").exists()
-    assert installer.INSTALLATIONS.accepted_targets == frozenset()
+    assert installer.InstallationService().accepted_targets == frozenset()
 
 
 @pytest.mark.parametrize("missing", ["bin/grok.exe.br", "bin/grok.exe", "bin/grok-1.0.112.exe"])
@@ -2467,3 +2464,139 @@ def test_windows_grok_comparison_requires_closed_client_and_same_native_bytes(tm
     result = acceptance._grok_base_control(tmp_path, sha, env, tmp_path, proof)
     assert result["outcome"] == ("responded" if case == "response" else "not_run")
     assert (len(calls) == 2) == (case == "response")
+
+
+@pytest.mark.parametrize(
+    "system,arch,libc,count",
+    [
+        ("linux", "x64", "2.39", 16),
+        ("linux", "arm64", "2.39", 16),
+        ("darwin", "arm64", "", 16),
+        ("win32", "x64", "", 15),
+        ("linux", "x64", "2.38", 0),
+        ("linux", "arm64", "2.40", 0),
+        ("win32", "arm64", "", 0),
+        ("darwin", "x64", "", 0),
+    ],
+)
+def test_production_installation_targets_follow_the_measured_matrix(monkeypatch, tmp_path, system, arch, libc, count):
+    from raven.agent.subagent import installer
+    from raven.utils import install_components
+
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    monkeypatch.setattr(installer, "_target_key", lambda key: (key, system, arch))
+    monkeypatch.setattr(install_components, "platform_libc", lambda: ("glibc", libc))
+    monkeypatch.setattr(installer.platform, "mac_ver", lambda: ("15.0", "", ""))
+    monkeypatch.setattr(installer, "captured_login_env", lambda: {"npm_config_cache": str(tmp_path / "cache")})
+    allowed = {key for key in INSTALL_RECIPES if installer.INSTALLATIONS.status(key)["availability"] == "auto"}
+    assert len(allowed) == count
+    if count:
+        assert allowed == set(INSTALL_RECIPES) - ({"kiro"} if system == "win32" else set())
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("preset", ["claude_code", "codex", "pi"])
+async def test_default_adapter_cache_is_proven_at_install_and_rechecked_after_refresh(recipes_env, monkeypatch, preset):
+    from raven.acp_client import npx_fetch
+
+    env = recipes_env
+    env.shell.pop("npm_config_cache")
+    cache = env.home.parent / ".npm"
+    calls = []
+
+    def lookup(settings, cwd):
+        calls.append(cwd)
+        return cache
+
+    monkeypatch.setattr(npx_fetch, "_ask_npm_for_its_cache", lookup)
+    assert env.service.status(preset)["availability"] == "auto"
+    assert not calls
+    assert (await env.service.start(preset))["started"]
+    assert (await _finished(env, preset))["prepared"] is True
+    assert len(calls) == 2
+    assert env.service.attempts[env.service._key(preset)].cache_root == cache
+    assert "npm_config_cache" not in env.shell
+    (env.home / ".npmrc").write_text("cache=./local")
+    assert env.service.status(preset)["prepared"] is None
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("answer", [None, "relative", "other"])
+async def test_unproven_npm_default_cache_cannot_start_a_writer(recipes_env, monkeypatch, answer):
+    from pathlib import Path
+
+    from raven.acp_client import npx_fetch
+
+    env = recipes_env
+    env.shell.pop("npm_config_cache")
+    monkeypatch.setattr(
+        npx_fetch,
+        "_ask_npm_for_its_cache",
+        lambda *_: None if not answer else Path("relative") if answer == "relative" else env.home / "custom",
+    )
+    await env.service.start("pi")
+    assert (await _finished(env, "pi"))["operation"]["error_code"] == "cache_identity_unproven"
+    assert not env.installs and not env.adapters
+
+
+@pytest.mark.parametrize(
+    "system,overrides,expected",
+    [
+        ("win32", {}, 60000),
+        ("linux", {}, 30000),
+        ("win32", {"readyTimeoutMs": 30000}, 30000),
+        ("win32", {"ready_timeout_ms": 42000}, 42000),
+        ("win32", {"machine": "other"}, 30000),
+        ("win32", {"command": "custom"}, 30000),
+    ],
+)
+def test_windows_grok_bootstrap_preserves_explicit_and_remote_budgets(monkeypatch, system, overrides, expected):
+    from raven.config import schema
+
+    monkeypatch.setattr(schema, "sys", SimpleNamespace(platform=system))
+    cfg = schema.ThirdPartyAcpSubagentConfig.model_validate(
+        {"name": "Grok Build", "preset": "grok", "kind": "acp", "command": "grok agent stdio", **overrides}
+    )
+    assert cfg.ready_timeout_ms == expected
+
+
+def test_updating_a_pin_does_not_inherit_the_old_release_targets(monkeypatch):
+    from dataclasses import replace
+
+    from raven.agent.subagent import installer
+
+    recipes = dict(INSTALL_RECIPES)
+    recipes["qwen_code"] = replace(recipes["qwen_code"], candidate_version="99.0.0")
+    recipes["pi"] = replace(recipes["pi"], adapter="pi-acp@9.0.0")
+    monkeypatch.setattr(installer, "INSTALL_RECIPES", recipes)
+    assert {key[0] for key in installer._release_targets()} == set(recipes) - {"qwen_code", "pi"}
+
+
+@pytest.mark.parametrize("setting", ["npm_config_userconfig", "NPM_CONFIG_GLOBALCONFIG"])
+def test_status_detects_cache_overrides_without_spawning_npm(recipes_env, setting, tmp_path):
+    env = recipes_env
+    env.shell.pop("npm_config_cache")
+    config = tmp_path / "override.npmrc"
+    env.shell[setting] = str(config)
+    config.write_text("registry=https://example.invalid/\n")
+    assert env.service.status("codex")["availability"] == "auto"
+    config.write_text("  Cache = ./workspace\n")
+    assert env.service.status("codex")["reason"] == "cache_identity_unproven"
+    config.write_bytes(b"#" * 65537)
+    assert env.service.status("codex")["availability"] == "blocked"
+    env.shell[setting] = "relative"
+    assert env.service.status("codex")["availability"] == "blocked"
+    assert env.queries == []
+
+
+async def test_default_cache_drift_after_refresh_does_not_claim_prepared(recipes_env, monkeypatch):
+    from raven.acp_client import npx_fetch
+
+    env = recipes_env
+    env.shell.pop("npm_config_cache")
+    answers = iter([env.home.parent / ".npm", env.home / "changed"])
+    monkeypatch.setattr(npx_fetch, "_ask_npm_for_its_cache", lambda *_: next(answers))
+    assert (await env.service.start("codex"))["started"]
+    status = await _finished(env, "codex")
+    assert status["prepared"] is False
+    assert status["operation"]["error_code"] == "cache_identity_unproven"

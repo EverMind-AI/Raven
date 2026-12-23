@@ -65,12 +65,12 @@ metadata, real execution and independent approval are separate evidence.
 | OpenClaw | managed 2026.12.13 | Node >=24.16 <25 or >=26.1; approved scripts; no gateway/onboarding |
 | MiniMax Code | managed 0.8.8 | Reviewed Node unions, SQLite scripts and native library floors |
 | DSH | managed 0.3.0-rc.3 | Node ^24.22.3 or >=26.13.1; RC acceptance remains explicit |
-| Antigravity | pinned native 1.5.32 on POSIX; raw 1.6.1 Windows x64 candidate | Windows publication and actual original-launch acceptance remain required |
+| Antigravity | pinned native 1.5.32 on POSIX; raw 1.6.1 Windows x64 candidate | Windows original launch passed on the measured host |
 | GitHub Copilot | managed 1.0.128 loader and platform executable | Existing platform libraries and runtime required |
 | Qwen Code | managed 0.30.5 | Node >=22, JS CLI entries and normal re-detection |
 | CodeBuddy | managed 2.191.3 | Node >=18.20, canonical entry and working-directory behavior |
 | Qoder | managed 1.1.114 compatibility entry | Node >=20.9, Koffi/Sharp; official Windows ARM64 exclusion |
-| Grok | managed 1.0.112 plus approved postinstall products | Node >=20, glibc >=2.28; official musl exclusion; Windows original-bootstrap acceptance required |
+| Grok | managed 1.0.112 plus approved postinstall products | Node >=20, glibc >=2.28; official musl exclusion; Local Windows startup defaults to 60 seconds unless explicitly configured |
 | Kimi Code | managed npm 2.10.1 | Fixed package requires Node >=24.15; skip old Python/completion takeover |
 | Kiro | pinned 3.11.1 POSIX ZIP or Windows x64 embedded cabinet | Windows uses expand.exe without starting Windows Installer |
 | Pi | compatible body plus adapter 0.0.36 | Reuse a compatible user Pi without replacing it; prepare only missing adapter |
@@ -172,8 +172,9 @@ known missing-file repairs can still offer installation.
 
 ## Acceptance and open limits
 
-Production acceptance remains closed until real installation and independent review
-approve the concrete preset/OS/architecture/ABI combination. Candidate metadata or a
+The production service admits the 63 successful preparation combinations in the
+[measured matrix](local-agent-installation-platforms.md). Windows x64 Kiro stays
+manual. New versions, native bytes and host tuples require separate acceptance. Candidate metadata or a
 mock platform is not execution evidence; inert process tests are not real Agent startup.
 The full 16-Agent matrix must distinguish passed, failed, blocked, not run,
 inconclusive and a vendor-documented unsupported platform.
@@ -187,9 +188,18 @@ has no native Intel macOS, Windows ARM64 or musl wheel/source distribution. That
 host execution blocker requiring explicit scope confirmation, not proof those Agents
 are unsupported. Emulation or source builds must be labelled and validated separately.
 
-Existing absolute process caches remain required for adapter installation until the
-launch cache can be proven independent of workspace configuration. No user npmrc,
-shell profile, provider, credential or Agent configuration is rewritten to bypass this.
+For Claude Code, Codex and Pi, an explicit absolute npm cache wins. If the
+environment has no override, Raven checks the platform default against
+`npm config get cache` before writing and after refreshing the login environment.
+Only the installation child receives the resolved default. Relative overrides,
+conflicting project settings and mismatched answers block preparation.
+Status reads never launch npm. Connect continues to resolve the actual workspace
+independently and may need a separate fetch for a workspace with a custom cache.
+
+Use `raven agents check-updates <preset>` to compare the reviewed version with
+publisher metadata. Pi reports its CLI and adapter separately. The check neither
+executes a vendor binary nor changes a pin. A new release needs validation before
+Raven can install it. Existing user installations keep priority on PATH.
 
 Active readers versus cache repair and bounded safe collection of worker records,
 quarantined trees and retained generations remain separate limitations. The private
