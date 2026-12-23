@@ -6793,6 +6793,21 @@ fn desk_instance_composer(
             move |s: &mut State, _| s.send_to_desk_instance(pane_id, &agent, &handle)
         });
     let mut actions = row().w_full().gap(8.0).center_y();
+    let tray_open = state
+        .instance_attach
+        .get(&(agent.to_owned(), handle.to_owned()))
+        .is_some_and(|entry| entry.open);
+    actions = actions.child(button(
+        &format!("desk-instance-attach-{pane_id}"),
+        "Path",
+        tray_open,
+        true,
+        {
+            let agent = agent.to_owned();
+            let handle = handle.to_owned();
+            move |s: &mut State| s.toggle_instance_attach(&agent, &handle)
+        },
+    ));
     if running {
         actions = actions
             .child(label("The instance is answering.", 11.5, 500.0, GOLD))
@@ -6830,12 +6845,17 @@ fn desk_instance_composer(
             move |s: &mut State| s.send_to_desk_instance(pane_id, &agent, &handle)
         },
     ));
-    col()
+    let mut composer = col()
         .key(format!("desk-instance-composer-{pane_id}"))
         .w_full()
         .gap(6.0)
-        .child(editor)
-        .child(actions)
+        .child(editor);
+    if let Some(tray) =
+        instance_attach_view(state, agent, handle, &format!("desk-instance-{pane_id}"))
+    {
+        composer = composer.child(tray);
+    }
+    composer.child(actions)
 }
 
 fn desk_panes(state: &State) -> El {
@@ -17558,6 +17578,108 @@ fn instance_model_row(state: &State, agent: &str, handle: &str) -> El {
     field
 }
 
+/// The files one instance is about to receive with its next message: the
+/// path being typed, the files waiting, and the way out of them.
+fn instance_attach_view(state: &State, agent: &str, handle: &str, key: &str) -> Option<El> {
+    let entry = state
+        .instance_attach
+        .get(&(agent.to_owned(), handle.to_owned()));
+    let open = entry.is_some_and(|entry| entry.open);
+    let files = entry.map(|entry| entry.files.clone()).unwrap_or_default();
+    if !open && files.is_empty() {
+        return None;
+    }
+    let mut tray = col().key(format!("{key}-attach-tray")).w_full().gap(4.0);
+    if open {
+        let path_input = text_input(
+            &entry.map(|entry| entry.input.clone()).unwrap_or_default(),
+            TextStyle::new(12.5, 450.0).lh(18.0),
+        )
+        .key(format!("{key}-attach-path"))
+        .label(crate::i18n::tr("Attachment path"))
+        .w_full()
+        .h(32.0)
+        .px(8.0)
+        .color(color(TEXT))
+        .placeholder(
+            crate::i18n::tr("File path on the gateway host"),
+            color(MUTED),
+        )
+        .on_edit({
+            let agent = agent.to_owned();
+            let handle = handle.to_owned();
+            move |s: &mut State| {
+                &mut s
+                    .instance_attach
+                    .entry((agent.clone(), handle.clone()))
+                    .or_default()
+                    .input
+            }
+        })
+        .on_submit({
+            let agent = agent.to_owned();
+            let handle = handle.to_owned();
+            move |s: &mut State, _| s.add_instance_attachment(&agent, &handle)
+        });
+        tray = tray.child(path_input);
+        tray = tray.child(
+            row()
+                .w_full()
+                .justify_end()
+                .gap(6.0)
+                .child(button(
+                    &format!("{key}-attach-cancel"),
+                    "Cancel",
+                    false,
+                    true,
+                    {
+                        let agent = agent.to_owned();
+                        let handle = handle.to_owned();
+                        move |s: &mut State| s.toggle_instance_attach(&agent, &handle)
+                    },
+                ))
+                .child(button(&format!("{key}-attach-add"), "Add", true, true, {
+                    let agent = agent.to_owned();
+                    let handle = handle.to_owned();
+                    move |s: &mut State| s.add_instance_attachment(&agent, &handle)
+                })),
+        );
+    }
+    if !files.is_empty() {
+        let mut list = col().w_full().gap(3.0);
+        for (index, path) in files.iter().enumerate() {
+            let remove_index = index;
+            list = list.child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .gap(6.0)
+                    .child(
+                        label(path.as_str(), 11.5, 450.0, MUTED)
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .truncate(),
+                    )
+                    .child(button(
+                        &format!("{key}-attach-remove-{index}"),
+                        "Remove",
+                        false,
+                        true,
+                        {
+                            let agent = agent.to_owned();
+                            let handle = handle.to_owned();
+                            move |s: &mut State| {
+                                s.remove_instance_attachment(&agent, &handle, remove_index)
+                            }
+                        },
+                    )),
+            );
+        }
+        tray = tray.child(list);
+    }
+    Some(tray)
+}
+
 /// The box a reader talks to an instance through. Only a stateful instance
 /// has one: against a stateless agent every turn starts from nothing.
 fn instance_composer(state: &State, agent: &str, handle: &str, name: &str) -> El {
@@ -17590,6 +17712,15 @@ fn instance_composer(state: &State, agent: &str, handle: &str, name: &str) -> El
         move |s: &mut State, _| s.send_to_subagent_instance(&agent, &handle)
     });
     let mut actions = row().w_full().gap(8.0).center_y();
+    let tray_open = state
+        .instance_attach
+        .get(&(agent.to_owned(), handle.to_owned()))
+        .is_some_and(|entry| entry.open);
+    actions = actions.child(button("instance-attach", "Path", tray_open, true, {
+        let agent = agent.to_owned();
+        let handle = handle.to_owned();
+        move |s: &mut State| s.toggle_instance_attach(&agent, &handle)
+    }));
     if running {
         actions = actions
             .child(label("The instance is answering.", 11.5, 500.0, GOLD))
@@ -17617,12 +17748,15 @@ fn instance_composer(state: &State, agent: &str, handle: &str, name: &str) -> El
             move |s: &mut State| s.send_to_subagent_instance(&agent, &handle)
         },
     ));
-    col()
+    let mut composer = col()
         .key("instance-composer")
         .w_full()
         .gap(6.0)
-        .child(editor)
-        .child(actions)
+        .child(editor);
+    if let Some(tray) = instance_attach_view(state, agent, handle, "instance") {
+        composer = composer.child(tray);
+    }
+    composer.child(actions)
 }
 
 /// One turn of one instance's conversation.
