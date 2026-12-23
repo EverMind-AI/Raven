@@ -26,12 +26,12 @@ use crate::protocol::{
     SessionCompressed, SessionDelete, SessionEffortReply, SessionExport, SessionKnowledge,
     SessionList, SessionModeReply, SessionOpen, SessionPinned, SessionSearch, SessionTitle,
     SettingsGet, SettingsSet, SettingsUsage, SetupStatus, SkillDetail, SkillhubRemoveReply,
-    SubagentContext, SubagentInstanceCreateReply, SubagentInstanceForgetReply,
-    SubagentInstanceModeReply, SubagentInstanceModelReply, SubagentInstanceTurnsReply,
-    SubagentInstancesReply, SubagentList, Subscription, SystemUpgrade, SystemVersion,
-    TaskBoardReply, TaskBoards, TaskList, TrajectoryBlockReply, TrajectoryChangesReply,
-    TrajectoryDetail, TrajectoryExportJob, TrajectoryExportStatus, TrajectoryList, TrajectoryState,
-    TrajectoryTurns, parse_board_reply,
+    SubagentCancelInstanceReply, SubagentContext, SubagentInstanceCreateReply,
+    SubagentInstanceForgetReply, SubagentInstanceModeReply, SubagentInstanceModelReply,
+    SubagentInstanceTurnsReply, SubagentInstancesReply, SubagentList, Subscription, SystemUpgrade,
+    SystemVersion, TaskBoardReply, TaskBoards, TaskList, TrajectoryBlockReply,
+    TrajectoryChangesReply, TrajectoryDetail, TrajectoryExportJob, TrajectoryExportStatus,
+    TrajectoryList, TrajectoryState, TrajectoryTurns, parse_board_reply,
 };
 
 /// The tools the reader switched off, as the config holds them.
@@ -2178,6 +2178,24 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 });
             }
             Action::LoadBoards => self.load_boards().await?,
+            Action::CancelTask {
+                session_key,
+                agent,
+                handle,
+            } => {
+                let reply: SubagentCancelInstanceReply = self
+                    .rpc
+                    .call(
+                        "subagent.cancel_instance",
+                        json!({
+                            "session_key": session_key,
+                            "agent": agent,
+                            "handle": handle,
+                        }),
+                    )
+                    .await?;
+                (self.notify)(Update::TaskStopped { found: reply.found });
+            }
             Action::LoadTasks { epoch } => match self.load_tasks(epoch).await {
                 Ok(()) => {}
                 Err(Failure::Rejected { code: -32601, .. }) => (self.notify)(Update::Tasks {

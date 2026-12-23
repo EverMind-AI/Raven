@@ -46,6 +46,15 @@ pub enum SubagentsTab {
     Instances,
 }
 
+/// Which of the two things the tasks page shows: the groups every
+/// conversation is pushing, or the work of the open conversation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum TasksView {
+    #[default]
+    Groups,
+    Tasks,
+}
+
 /// Which of the three views the connections page shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum ChannelTab {
@@ -785,6 +794,8 @@ pub fn apply_subagent_status(
                 id,
                 kind: "spawn".into(),
                 agent: agent_field,
+                handle: None,
+                task_summary: None,
                 status: node_status.into(),
                 started_at: started,
                 ended_at: ended,
@@ -795,6 +806,8 @@ pub fn apply_subagent_status(
             id,
             kind: "spawn".into(),
             agent: (!agent.is_empty()).then(|| agent.to_owned()),
+            handle: None,
+            task_summary: None,
             status: node_status.into(),
             started_at: node.started_at,
             ended_at: node.ended_at,
@@ -827,6 +840,8 @@ pub fn apply_dag_started(rows: &mut Vec<TaskRow>, run_id: &str, started: &[DagSt
             id: run_id.to_owned(),
             kind: "dag".into(),
             agent: None,
+            handle: None,
+            task_summary: None,
             status: "running".into(),
             started_at: start_of_run_id(run_id),
             ended_at: None,
@@ -2100,6 +2115,12 @@ pub enum Action {
         epoch: String,
         block_id: String,
     },
+    /// Stop the work behind one task of the conversation.
+    CancelTask {
+        session_key: String,
+        agent: String,
+        handle: String,
+    },
     /// Ask the trajectory what changed since the last read.
     LoadTrajectoryChanges {
         session_key: String,
@@ -2699,6 +2720,10 @@ pub enum Update {
     },
     /// The groups one board write changed.
     TaskBoardDelta(TaskBoardDelta),
+    /// The answer to a stop: whether the work was still there to stop.
+    TaskStopped {
+        found: bool,
+    },
     Tasks {
         rows: Vec<TaskRow>,
         epoch: u64,
@@ -4088,6 +4113,8 @@ pub struct State {
     pub boards: Option<TaskBoards>,
     pub boards_busy: bool,
     pub boards_status: Option<String>,
+    /// Which of the two things the tasks page shows.
+    pub tasks_view: TasksView,
     /// The boards of the sessions whose cards are open, by session.
     pub task_boards: BTreeMap<String, TaskBoardReply>,
     /// The cards the reader has unfolded, by the card's key.
@@ -4628,6 +4655,7 @@ impl Default for State {
             boards: None,
             boards_busy: false,
             boards_status: None,
+            tasks_view: TasksView::default(),
             task_boards: BTreeMap::new(),
             board_cards_open: BTreeSet::new(),
             task_board_busy: false,
@@ -7782,6 +7810,44 @@ impl State {
 
     pub fn set_tasks_filter(&mut self, filter: &str) {
         self.tasks_filter = filter.to_owned();
+    }
+
+    /// Show the groups every conversation is pushing, or the work of the open
+    /// conversation.
+    pub fn set_tasks_view(&mut self, view: TasksView) {
+        self.tasks_view = view;
+        if view == TasksView::Tasks {
+            // The work is the one thing on this page that moves while the
+            // reader is on it, so it is read again.
+            self.task_epoch += 1;
+            let epoch = self.task_epoch;
+            self.dispatch(Action::LoadTasks { epoch });
+        }
+    }
+
+    /// Stop the work behind one task. A dag is stopped by its run id; a
+    /// spawn by the handle it committed under.
+    pub fn stop_task(&mut self, row: &TaskRow) {
+        if self.commands.is_none() {
+            return;
+        }
+        if row.kind == "dag" {
+            self.dispatch(Action::InterruptDag {
+                run_id: row.id.clone(),
+            });
+            return;
+        }
+        let (Some(agent), Some(handle)) = (row.agent.clone(), row.handle.clone()) else {
+            return;
+        };
+        let Some(session) = self.selected.as_ref().map(|entry| entry.id.clone()) else {
+            return;
+        };
+        self.dispatch(Action::CancelTask {
+            session_key: session,
+            agent,
+            handle,
+        });
     }
 
     pub fn set_group_status(&mut self, session: &str, group: &str, completed: bool) {
@@ -12608,6 +12674,13 @@ impl State {
                 self.task_board_busy = false;
                 self.task_boards.insert(session_key, board);
             }
+            Update::TaskStopped { found } => {
+                self.boards_status = Some(if found {
+                    "The work was stopped.".into()
+                } else {
+                    "That work was already done.".into()
+                });
+            }
             Update::TaskBoardDelta(delta) => {
                 self.task_board_busy = false;
                 if let Some(board) = self.task_boards.get_mut(&delta.session_key) {
@@ -14915,6 +14988,33 @@ impl State {
         );
         // A task group waiting on the reader, so the board has a card with a
         // question of its own.
+        // The work the conversation delegated, so the tasks page has
+        // something of its own to show.
+        let now = crate::clock::now_ms() as i64;
+        self.task_rows = vec![
+            TaskRow {
+                id: "call-1".into(),
+                kind: "spawn".into(),
+                agent: Some("Raven-Code".into()),
+                handle: Some("handle-1".into()),
+                task_summary: Some("Read the release notes".into()),
+                status: "running".into(),
+                started_at: Some(now - 45_000),
+                ended_at: None,
+                nodes: Vec::new(),
+            },
+            TaskRow {
+                id: "call-2".into(),
+                kind: "spawn".into(),
+                agent: Some("claude_code".into()),
+                handle: Some("handle-2".into()),
+                task_summary: Some("Check the build output".into()),
+                status: "completed".into(),
+                started_at: Some(now - 120_000),
+                ended_at: Some(now - 60_000),
+                nodes: Vec::new(),
+            },
+        ];
         self.boards = Some(TaskBoards {
             cards: vec![TaskBoardCard {
                 session_key: "demo:checks".into(),
@@ -16511,6 +16611,8 @@ mod orb_tests {
             id: id.into(),
             kind: "spawn".into(),
             agent: Some(agent.into()),
+            handle: None,
+            task_summary: None,
             status: "running".into(),
             started_at,
             ended_at: None,
@@ -16562,6 +16664,8 @@ mod orb_tests {
                 id: "20261215T101500123456Z-ab".into(),
                 kind: "dag".into(),
                 agent: None,
+                handle: None,
+                task_summary: None,
                 status: "running".into(),
                 started_at: Some(1),
                 ended_at: None,
@@ -21369,6 +21473,69 @@ mod trajectory_live_tests {
         assert_eq!(state.trajectory_revision, 3);
     }
 
+    #[cfg(test)]
+    mod task_view_tests {
+        use super::*;
+
+        fn spawn_row(id: &str, handle: &str) -> TaskRow {
+            TaskRow {
+                id: id.into(),
+                kind: "spawn".into(),
+                agent: Some("Raven-Code".into()),
+                handle: Some(handle.into()),
+                task_summary: Some("Read the notes".into()),
+                status: "running".into(),
+                started_at: Some(0),
+                ended_at: None,
+                nodes: Vec::new(),
+            }
+        }
+
+        #[test]
+        fn a_running_task_is_stopped_by_the_handle_it_committed_under() {
+            let mut state = State::default();
+            state.selected = Some(Session::new("s1".into(), "One"));
+            let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+            state.commands = Some(sender);
+            state.stop_task(&spawn_row("call-1", "handle-1"));
+            match actions.try_recv() {
+                Ok(Action::CancelTask {
+                    session_key,
+                    agent,
+                    handle,
+                }) => {
+                    assert_eq!(session_key, "s1");
+                    assert_eq!(agent, "Raven-Code");
+                    assert_eq!(handle, "handle-1");
+                }
+                _ => panic!("the work must be stopped by the handle it committed under"),
+            }
+        }
+
+        #[test]
+        fn a_dag_is_stopped_by_its_run() {
+            let mut state = State::default();
+            let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+            state.commands = Some(sender);
+            let mut row = spawn_row("run-1", "handle-1");
+            row.kind = "dag".into();
+            state.stop_task(&row);
+            assert!(matches!(
+                actions.try_recv(),
+                Ok(Action::InterruptDag { run_id }) if run_id == "run-1"
+            ));
+        }
+
+        #[test]
+        fn the_tasks_of_the_conversation_are_read_again_when_they_are_asked_for() {
+            let mut state = State::default();
+            let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+            state.commands = Some(sender);
+            state.set_tasks_view(TasksView::Tasks);
+            assert_eq!(state.tasks_view, TasksView::Tasks);
+            assert!(matches!(actions.try_recv(), Ok(Action::LoadTasks { .. })));
+        }
+    }
     #[test]
     fn an_index_that_was_rebuilt_is_read_over() {
         let mut state = State::default();

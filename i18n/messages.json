@@ -16059,6 +16059,10 @@
     "Hide pages": "隐藏页面",
     "Add file": "添加文件",
     "{name} was added.": "{name} 已添加。",
-    "The file exceeds the 100 MB upload limit.": "文件超过了 100 MB 的上传上限。"
+    "The file exceeds the 100 MB upload limit.": "文件超过了 100 MB 的上传上限。",
+    "Groups": "任务组",
+    "This conversation has delegated no work.": "这个会话没有派发过任何工作。",
+    "The work was stopped.": "工作已停止。",
+    "That work was already done.": "那份工作已经结束了。"
   }
 }
