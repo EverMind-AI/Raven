@@ -559,6 +559,13 @@ All notable changes to Raven are documented here.
   split on those characters, so the event holding the reply did not parse, and a
   Claude run that reported an error with exit code 0 was taken as a success.
 
+- PinchBench's LLM judge response parser (`_parse_judge_response_text` in both
+  `benchmarks/pinchbench/direct/grading.py` and
+  `benchmarks/pinchbench/bot_runner/grading.py`) now extracts JSON objects with
+  `json.JSONDecoder.raw_decode` instead of character-level brace counting, so
+  braces inside JSON string values and stray `{` or `}` characters in
+  surrounding prose no longer corrupt or drop the parsed judge score payload.
+
 - A message containing U+2028, U+2029 or another Unicode line separator (common
   in pasted text) no longer splits its record when trajectory tools read
   `session.jsonl` and `spans.jsonl`: bug reports keep the message instead of

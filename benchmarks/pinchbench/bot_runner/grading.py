@@ -312,37 +312,30 @@ def _parse_judge_response_text(raw_text: str) -> Dict[str, Any]:
         except json.JSONDecodeError:
             pass
 
-    # Extract JSON objects by balanced braces
-    candidates: List[str] = []
-    depth = 0
-    current: List[str] = []
-    for ch in raw_text:
-        if ch == "{":
-            if depth == 0:
-                current = []
-            depth += 1
-        if depth > 0:
-            current.append(ch)
-        if ch == "}":
-            depth -= 1
-            if depth == 0 and current:
-                candidates.append("".join(current))
-
-    for c in reversed(candidates):
+    # Extract JSON objects via raw_decode so braces inside strings and stray
+    # braces in surrounding prose do not break object boundaries.
+    decoder = json.JSONDecoder()
+    candidates: List[Dict[str, Any]] = []
+    idx = 0
+    while True:
+        start = raw_text.find("{", idx)
+        if start == -1:
+            break
         try:
-            parsed = json.loads(c)
-            if isinstance(parsed, dict) and "scores" in parsed:
-                return parsed
+            parsed, end = decoder.raw_decode(raw_text, start)
         except json.JSONDecodeError:
+            idx = start + 1
             continue
+        if isinstance(parsed, dict):
+            candidates.append(parsed)
+        idx = end
 
-    for c in reversed(candidates):
-        try:
-            parsed = json.loads(c)
-            if isinstance(parsed, dict):
-                return parsed
-        except json.JSONDecodeError:
-            continue
+    for parsed in reversed(candidates):
+        if "scores" in parsed:
+            return parsed
+
+    if candidates:
+        return candidates[-1]
 
     # Fallback: regex for total score
     sm = re.search(
