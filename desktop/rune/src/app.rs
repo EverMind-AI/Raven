@@ -7776,6 +7776,18 @@ impl State {
         }
     }
 
+    /// Hand the reader's problem to the main Raven: the ask is written in
+    /// the chat, ready to be sent.
+    pub fn hand_to_raven(&mut self, name: &str, reason: &str) {
+        let ask = crate::i18n::fill(
+            "The agent {name} did not work: {reason}. Look into it and fix what you can yourself; tell me only when something needs me.",
+            &[("name", name), ("reason", reason)],
+        );
+        self.close_extagents();
+        let typed = self.composer.text.trim_end().to_owned();
+        self.composer = TextEdit::new(&format!("{typed}\n\n{ask}\n"));
+    }
+
     /// Show or hide the model's own menu in the sheet.
     pub fn toggle_agent_model_list(&mut self) {
         self.agent_model_open = !self.agent_model_open;
@@ -12561,6 +12573,10 @@ impl State {
                 model_source: String::new(),
             },
         ]);
+        self.agent_failed.insert(
+            "claude_code".into(),
+            "the key this agent uses was refused.".into(),
+        );
         self.machines = Some(vec![
             MachineRow {
                 id: "lab-box".into(),
@@ -13057,6 +13073,19 @@ mod agent_sheet_tests {
             Ok(Action::ConnectAgent { remote_cwd, .. }) => assert!(remote_cwd.is_empty()),
             _ => panic!("expected a ConnectAgent action"),
         }
+    }
+
+    #[test]
+    fn a_problem_is_handed_to_raven_in_the_chat() {
+        let mut state = State::default();
+        state.composer = TextEdit::new("what I had typed");
+        state.extagents_open = true;
+        state.hand_to_raven("codex", "the key was refused.");
+        assert!(!state.extagents_open);
+        let typed = &state.composer.text;
+        assert!(typed.starts_with("what I had typed"));
+        assert!(typed.contains("codex"));
+        assert!(typed.contains("the key was refused."));
     }
 
     #[test]
