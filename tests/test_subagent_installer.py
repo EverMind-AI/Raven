@@ -89,20 +89,32 @@ def test_acceptance_environment_does_not_forward_credentials_or_user_configurati
 
 
 @pytest.mark.parametrize("preset", sorted(INSTALL_RECIPES))
-def test_configured_acceptance_profile_is_a_disabled_canonical_row(tmp_path, monkeypatch, preset):
+@pytest.mark.parametrize("windows", [False, True])
+def test_configured_acceptance_profile_is_a_disabled_canonical_row(tmp_path, monkeypatch, preset, windows):
     import json
-    import os
 
-    from tests.integration.install_environment import configured_launch
+    from tests.integration import install_environment
 
     monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
-    cfg = configured_launch(preset, {"RAVEN_HOME": str(tmp_path), "PATH": str(tmp_path / "runtime")})
+    monkeypatch.setattr(install_environment.backend_env, "_on_windows", lambda: windows)
+    monkeypatch.setattr(
+        install_environment, "os", SimpleNamespace(name="nt" if windows else "posix", pathsep=os.pathsep)
+    )
+    cfg = install_environment.configured_launch(
+        preset, {"RAVEN_HOME": str(tmp_path), "PATH": str(tmp_path / "runtime")}
+    )
     original = third_party_subagent_preset(preset)
     assert matches_launch(cfg)
     assert cfg.enabled is False and cfg.command == original["command"]
     assert {key: value for key, value in cfg.env.items() if key != "PATH"} == original.get("env", {})
-    assert cfg.env["PATH"].split(os.pathsep)[0] == str(tmp_path / "runtime")
-    assert len(cfg.env["PATH"].split(os.pathsep)) == 3
+    expected = [
+        tmp_path / "runtime",
+        tmp_path / ("tools/npm" if windows else "tools/npm/bin"),
+        tmp_path / "tools/native/bin",
+    ]
+    if windows and preset in ("hermes", "kiro"):
+        expected.append(tmp_path / "tools/native" / preset / "current/bin")
+    assert cfg.env["PATH"].split(os.pathsep) == [str(path) for path in expected]
     stored = json.loads((tmp_path / "config.json").read_text())["subagents"]["agents"][0]
     assert stored["enabled"] is False and stored["env"] == cfg.env
 
