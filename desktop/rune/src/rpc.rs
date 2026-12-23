@@ -11,7 +11,7 @@ use crate::app::{
 };
 use crate::protocol::{
     AgentInstallReply, AgentPluginList, AgentTest, AgentWrite, ApprovalList, ApprovalResult,
-    AskResult, BrowserFrameReply, BrowserReadReply, BrowserState, BrowserTabsReply,
+    AskResult, BoardReply, BrowserFrameReply, BrowserReadReply, BrowserState, BrowserTabsReply,
     BugReportItemResult, BugReportOk, BugReportProbe, BugReportStart, BugReportStatus, Cancelled,
     ChannelsConfigure, ChannelsQrReply, ChannelsStatus, ConfigGet, ConfigSet, CronDeleted,
     CronEnabled, CronList, CronRun, CronRuns, CronSaved, DagGet, DagRunList,
@@ -28,9 +28,9 @@ use crate::protocol::{
     SettingsSet, SettingsUsage, SetupStatus, SkillDetail, SkillhubRemoveReply, SubagentContext,
     SubagentInstanceCreateReply, SubagentInstanceForgetReply, SubagentInstanceModeReply,
     SubagentInstanceModelReply, SubagentInstanceTurnsReply, SubagentInstancesReply, SubagentList,
-    Subscription, SystemUpgrade, SystemVersion, TaskBoards, TaskList, TrajectoryBlockReply,
-    TrajectoryDetail, TrajectoryExportJob, TrajectoryExportStatus, TrajectoryList, TrajectoryState,
-    TrajectoryTurns,
+    Subscription, SystemUpgrade, SystemVersion, TaskBoardReply, TaskBoards, TaskList,
+    TrajectoryBlockReply, TrajectoryDetail, TrajectoryExportJob, TrajectoryExportStatus,
+    TrajectoryList, TrajectoryState, TrajectoryTurns, parse_board_reply,
 };
 
 /// The tools the reader switched off, as the config holds them.
@@ -2198,6 +2198,44 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 } else {
                     "Task group reopened.".into()
                 }));
+                self.load_boards().await?;
+            }
+            Action::LoadTaskBoard { session_key } => {
+                let reply: TaskBoardReply = self
+                    .rpc
+                    .call("tasks.board", json!({"session_key": session_key}))
+                    .await?;
+                (self.notify)(Update::TaskBoard {
+                    session_key,
+                    board: reply,
+                });
+            }
+            Action::IgnoreTaskQuestion {
+                session_key,
+                group_id,
+                step_id,
+                question,
+            } => {
+                let reply: Value = self
+                    .rpc
+                    .call(
+                        "tasks.ignore_question",
+                        json!({
+                            "session_key": session_key,
+                            "group_id": group_id,
+                            "step_id": step_id,
+                            "question": question,
+                        }),
+                    )
+                    .await?;
+                (self.notify)(Update::BoardsStatus("Task question set aside.".into()));
+                match parse_board_reply(reply) {
+                    Some(BoardReply::Snapshot(board)) => {
+                        (self.notify)(Update::TaskBoard { session_key, board })
+                    }
+                    Some(BoardReply::Delta(delta)) => (self.notify)(Update::TaskBoardDelta(delta)),
+                    None => {}
+                }
                 self.load_boards().await?;
             }
             Action::LoadDagRuns => self.load_dag_runs().await?,

@@ -1970,6 +1970,94 @@ pub struct TaskBoards {
     pub needs_you_count: u64,
 }
 
+/// One step of a task group, with the questions it waits on.
+#[derive(Clone, Default, Deserialize)]
+pub struct TaskStepRow {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub turn_at: String,
+    #[serde(default)]
+    pub turn_id: Option<String>,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub questions: Vec<String>,
+}
+
+/// One task group on a session's board.
+#[derive(Clone, Default, Deserialize)]
+pub struct TaskGroupRow {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub updated_at: i64,
+    #[serde(default)]
+    pub steps: Vec<TaskStepRow>,
+}
+
+/// The groups of one session's board.
+#[derive(Clone, Default, Deserialize)]
+pub struct TaskBoardData {
+    #[serde(default)]
+    pub version: u64,
+    #[serde(default)]
+    pub groups: Vec<TaskGroupRow>,
+}
+
+/// One session's task board, read in full.
+#[derive(Clone, Default, Deserialize)]
+pub struct TaskBoardReply {
+    #[serde(default)]
+    pub board: TaskBoardData,
+    #[serde(default)]
+    pub updating: bool,
+}
+
+/// What one board write changed.
+#[derive(Clone, Default, Deserialize)]
+pub struct TaskBoardDelta {
+    #[serde(default)]
+    pub session_key: String,
+    #[serde(default)]
+    pub change_seq: i64,
+    #[serde(default)]
+    pub upserted_groups: Vec<TaskGroupRow>,
+    #[serde(default)]
+    pub removed_groups: Vec<String>,
+}
+
+/// What a board write answers with: the whole board for a client that does
+/// not read deltas, the groups it changed for one that does.
+#[derive(Clone, Deserialize)]
+pub enum BoardReply {
+    Snapshot(TaskBoardReply),
+    Delta(TaskBoardDelta),
+}
+
+/// Read what a board write answered with.
+pub fn parse_board_reply(value: Value) -> Option<BoardReply> {
+    if value.get("board").is_some() {
+        serde_json::from_value::<TaskBoardReply>(value)
+            .ok()
+            .map(BoardReply::Snapshot)
+    } else {
+        serde_json::from_value::<TaskBoardDelta>(value)
+            .ok()
+            .map(BoardReply::Delta)
+    }
+}
+
 #[derive(Clone, Deserialize)]
 pub struct FsEntry {
     pub name: String,
@@ -2905,6 +2993,45 @@ mod tests {
             }
             _ => panic!("expected a confirm request"),
         }
+    }
+}
+
+#[cfg(test)]
+mod board_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn reads_a_board_write_as_a_delta_or_as_the_whole_board() {
+        let delta = parse_board_reply(json!({
+            "session_key": "s1",
+            "change_seq": 4,
+            "upserted_groups": [{
+                "id": "g1",
+                "title": "Cut the release",
+                "status": "needs_you",
+                "steps": [{"id": "s1", "title": "Checked", "questions": ["Which fix?"]}]
+            }],
+            "removed_groups": []
+        }))
+        .expect("the delta reads");
+        let BoardReply::Delta(delta) = delta else {
+            panic!("a delta reads as a delta");
+        };
+        assert_eq!(delta.session_key, "s1");
+        assert_eq!(delta.upserted_groups.len(), 1);
+        assert_eq!(delta.upserted_groups[0].steps[0].questions[0], "Which fix?");
+
+        let snapshot = parse_board_reply(json!({
+            "board": {"version": 2, "groups": []},
+            "lineage": {},
+            "updating": false
+        }))
+        .expect("the snapshot reads");
+        let BoardReply::Snapshot(snapshot) = snapshot else {
+            panic!("a snapshot reads as a snapshot");
+        };
+        assert_eq!(snapshot.board.version, 2);
     }
 }
 
