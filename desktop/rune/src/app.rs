@@ -372,6 +372,15 @@ pub struct ComposerAttachment {
     pub size: Option<u64>,
 }
 
+/// One instance's file tray: the path being typed, the files waiting to go
+/// with the next message, and whether the tray is open.
+#[derive(Clone, Default)]
+pub struct InstanceAttach {
+    pub open: bool,
+    pub input: TextEdit,
+    pub files: Vec<String>,
+}
+
 #[derive(Clone)]
 pub struct DeckTemplate {
     pub name: String,
@@ -2122,6 +2131,8 @@ pub enum Action {
         agent: String,
         handle: String,
         text: String,
+        /// The files that go with the message.
+        media: Vec<String>,
     },
     /// Stop the turn one instance is answering.
     StopInstanceTurn {
@@ -4000,6 +4011,8 @@ pub struct State {
     pub subagent_instance_input: TextEdit,
     /// The instance whose turn is in flight, by (agent, handle).
     pub subagent_instance_running: Option<(String, String)>,
+    /// The files each instance is about to receive, by the instance.
+    pub instance_attach: BTreeMap<(String, String), InstanceAttach>,
     pub subagent_instance_send_busy: bool,
     /// When the instance list is read again.
     pub subagent_instance_poll_at: f64,
@@ -4497,6 +4510,7 @@ impl Default for State {
             subagent_pending_handoff: 0,
             subagent_instance_input: TextEdit::new(""),
             subagent_instance_running: None,
+            instance_attach: BTreeMap::new(),
             subagent_instance_send_busy: false,
             subagent_instance_poll_at: 0.0,
             subagent_instance_polls: 0,
@@ -8437,6 +8451,7 @@ impl State {
         let Some(session) = self.selected.as_ref().map(|entry| entry.id.clone()) else {
             return;
         };
+        let media = self.instance_files(agent, handle);
         self.subagent_instance_send_busy = true;
         self.subagent_instance_status = None;
         if !self.dispatch(Action::SendToInstance {
@@ -8444,8 +8459,63 @@ impl State {
             agent: agent.to_owned(),
             handle: handle.to_owned(),
             text,
+            media,
         }) {
             self.subagent_instance_send_busy = false;
+        }
+    }
+
+    /// The files one instance is about to receive with its next message.
+    pub fn instance_files(&self, agent: &str, handle: &str) -> Vec<String> {
+        self.instance_attach
+            .get(&(agent.to_owned(), handle.to_owned()))
+            .map(|entry| entry.files.clone())
+            .unwrap_or_default()
+    }
+
+    /// Open the file tray of one instance, or close it.
+    pub fn toggle_instance_attach(&mut self, agent: &str, handle: &str) {
+        let entry = self
+            .instance_attach
+            .entry((agent.to_owned(), handle.to_owned()))
+            .or_default();
+        entry.open = !entry.open;
+        if !entry.open {
+            entry.input = TextEdit::new("");
+        }
+    }
+
+    /// Put one file in the tray of one instance. The file must exist on the
+    /// gateway host: a path is what the turn carries.
+    pub fn add_instance_attachment(&mut self, agent: &str, handle: &str) {
+        let path = self
+            .instance_attach
+            .get(&(agent.to_owned(), handle.to_owned()))
+            .map(|entry| entry.input.text.trim().to_owned())
+            .unwrap_or_default();
+        if path.is_empty() {
+            return;
+        }
+        let entry = self
+            .instance_attach
+            .entry((agent.to_owned(), handle.to_owned()))
+            .or_default();
+        if entry.files.iter().any(|file| file == &path) {
+            return;
+        }
+        entry.files.push(path);
+        entry.input = TextEdit::new("");
+    }
+
+    pub fn remove_instance_attachment(&mut self, agent: &str, handle: &str, index: usize) {
+        let Some(entry) = self
+            .instance_attach
+            .get_mut(&(agent.to_owned(), handle.to_owned()))
+        else {
+            return;
+        };
+        if index < entry.files.len() {
+            entry.files.remove(index);
         }
     }
 
@@ -8643,11 +8713,13 @@ impl State {
         if text.is_empty() {
             return;
         }
+        let media = self.instance_files(agent, handle);
         self.dispatch(Action::SendToInstance {
             session,
             agent: agent.to_owned(),
             handle: handle.to_owned(),
             text,
+            media,
         });
     }
 
@@ -12290,6 +12362,14 @@ impl State {
                 self.subagent_instance_running = Some((agent.clone(), handle.clone()));
                 self.subagent_instance_polls = 0;
                 self.subagent_instance_status = Some("Sent.".into());
+                // The files went with the message, so the tray is empty again:
+                // they are the next message's business now.
+                if let Some(entry) = self
+                    .instance_attach
+                    .get_mut(&(agent.clone(), handle.clone()))
+                {
+                    entry.files.clear();
+                }
                 // The desk pane that sent it empties its own box: the words
                 // have been sent, and leaving them there reads as unsent.
                 let panes: Vec<u64> = self
@@ -15065,11 +15145,13 @@ mod subagent_instance_tests {
                 agent,
                 handle,
                 text,
+                media,
             }) => {
                 assert_eq!(session, "demo:one");
                 assert_eq!(agent, "hermes");
                 assert_eq!(handle, "hermes-1");
                 assert_eq!(text, "Any blockers?");
+                assert!(media.is_empty());
             }
             _ => panic!("expected the message to be sent"),
         }
@@ -15203,6 +15285,123 @@ mod subagent_instance_tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].handle, "researcher-1");
         assert!(state.subagent_instance_selected.is_none());
+    }
+
+    #[test]
+    fn a_file_waits_in_the_tray_of_the_instance() {
+        let mut state = State::default();
+        state.toggle_instance_attach("hermes", "hermes-1");
+        let entry = state
+            .instance_attach
+            .get_mut(&("hermes".to_owned(), "hermes-1".to_owned()))
+            .expect("the tray is there");
+        assert!(entry.open);
+        entry.input.text = "/tmp/demo/spec.md".into();
+        state.add_instance_attachment("hermes", "hermes-1");
+        assert_eq!(
+            state.instance_files("hermes", "hermes-1"),
+            vec!["/tmp/demo/spec.md".to_owned()]
+        );
+        assert!(
+            state
+                .instance_attach
+                .get(&("hermes".to_owned(), "hermes-1".to_owned()))
+                .is_some_and(|entry| entry.input.text.is_empty())
+        );
+    }
+
+    #[test]
+    fn the_same_file_does_not_wait_twice() {
+        let mut state = State::default();
+        state.toggle_instance_attach("hermes", "hermes-1");
+        for _ in 0..2 {
+            state
+                .instance_attach
+                .get_mut(&("hermes".to_owned(), "hermes-1".to_owned()))
+                .expect("the tray is there")
+                .input
+                .text = "/tmp/demo/spec.md".into();
+            state.add_instance_attachment("hermes", "hermes-1");
+        }
+        assert_eq!(state.instance_files("hermes", "hermes-1").len(), 1);
+    }
+
+    #[test]
+    fn a_removed_file_is_no_longer_sent() {
+        let mut state = State::default();
+        state.toggle_instance_attach("hermes", "hermes-1");
+        state
+            .instance_attach
+            .get_mut(&("hermes".to_owned(), "hermes-1".to_owned()))
+            .expect("the tray is there")
+            .input
+            .text = "/tmp/demo/spec.md".into();
+        state.add_instance_attachment("hermes", "hermes-1");
+        state.remove_instance_attachment("hermes", "hermes-1", 0);
+        assert!(state.instance_files("hermes", "hermes-1").is_empty());
+    }
+
+    #[test]
+    fn a_message_to_an_instance_carries_its_files() {
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = State::default();
+        state.commands = Some(sender);
+        state.selected = Some(Session::new("demo:one".into(), "One"));
+        state.subagent_instance_input.text = "Look at this".into();
+        state.toggle_instance_attach("hermes", "hermes-1");
+        state
+            .instance_attach
+            .get_mut(&("hermes".to_owned(), "hermes-1".to_owned()))
+            .expect("the tray is there")
+            .input
+            .text = "/tmp/demo/spec.md".into();
+        state.add_instance_attachment("hermes", "hermes-1");
+        state.send_to_subagent_instance("hermes", "hermes-1");
+        match actions.try_recv() {
+            Ok(Action::SendToInstance { media, .. }) => {
+                assert_eq!(media, vec!["/tmp/demo/spec.md".to_owned()]);
+            }
+            _ => panic!("the message was not sent"),
+        }
+    }
+
+    #[test]
+    fn a_sent_message_empties_the_tray() {
+        let mut state = State::default();
+        state.toggle_instance_attach("hermes", "hermes-1");
+        state
+            .instance_attach
+            .get_mut(&("hermes".to_owned(), "hermes-1".to_owned()))
+            .expect("the tray is there")
+            .input
+            .text = "/tmp/demo/spec.md".into();
+        state.add_instance_attachment("hermes", "hermes-1");
+        state.apply(
+            Update::InstanceTurnSent {
+                agent: "hermes".into(),
+                handle: "hermes-1".into(),
+            },
+            &mut Tx::default(),
+        );
+        assert!(state.instance_files("hermes", "hermes-1").is_empty());
+    }
+
+    #[test]
+    fn one_instance_tray_holds_another_instances_files_apart() {
+        let mut state = State::default();
+        state.toggle_instance_attach("hermes", "hermes-1");
+        state
+            .instance_attach
+            .get_mut(&("hermes".to_owned(), "hermes-1".to_owned()))
+            .expect("the tray is there")
+            .input
+            .text = "/tmp/demo/one.md".into();
+        state.add_instance_attachment("hermes", "hermes-1");
+        assert!(
+            state
+                .instance_files("researcher", "researcher-1")
+                .is_empty()
+        );
     }
 }
 
@@ -16591,11 +16790,13 @@ mod desk_instance_tests {
                 agent,
                 handle,
                 text,
+                media,
             }) => {
                 assert_eq!(session, "demo:one");
                 assert_eq!(agent, "hermes");
                 assert_eq!(handle, "hermes-1");
                 assert_eq!(text, "Any blockers?");
+                assert!(media.is_empty());
             }
             _ => panic!("the message was not sent"),
         }

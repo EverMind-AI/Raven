@@ -2627,12 +2627,16 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 agent,
                 handle,
                 text,
+                media,
             } if active == Some(session.as_str()) => {
-                let params = json!({
+                let mut params = json!({
                     "session_key": session,
                     "content": text,
                     "target": {"agent": agent, "handle": handle},
                 });
+                if !media.is_empty() {
+                    params["media"] = json!(media);
+                }
                 let sent: Sent = match self.rpc.call("turn.send", params).await {
                     Ok(sent) => sent,
                     Err(Failure::Rejected { code: -32003, .. }) => {
