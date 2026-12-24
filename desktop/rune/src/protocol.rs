@@ -365,6 +365,38 @@ pub struct ModelSaveKey {
     pub provider: ProviderModels,
 }
 
+/// One model a provider reports, as the picker draws it.
+#[derive(Clone, Deserialize)]
+pub struct ModelCandidate {
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub kind: String,
+    /// Whether this provider's own list already holds it.
+    #[serde(default)]
+    pub added: bool,
+    /// `live` when the vendor named it just now, `registry` when only the
+    /// bundled catalogue does.
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+/// What a provider says it serves right now, or why it did not answer.
+#[derive(Deserialize)]
+pub struct ModelFetchModelsReply {
+    #[serde(default)]
+    pub models: Vec<ModelCandidate>,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub refused: bool,
+}
+
 #[derive(Deserialize)]
 pub struct OauthLoginReply {
     #[serde(default)]

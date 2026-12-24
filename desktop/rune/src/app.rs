@@ -19,14 +19,15 @@ use crate::protocol::{
     ImportCurrent, ImportPhase, ImportScan, ImportStatus, InstanceRow, InstanceToolCall,
     KnowledgeBase, KnowledgeChunk, KnowledgeDocument, KnowledgeFolder, KnowledgeHit,
     KnowledgePageRow, KnowledgeStatus, MachineAdded, MachineInstallStarted, MachineProblem,
-    MachineRemoved, MachineRow, McpServer, MemoryItem, MemoryStats, ModelChoice, ModelOptions,
-    PictureSearch, PlughubDetailReply, PresetChoice, PresetOffEntry, ProjectSkillsReply,
-    ProviderModels, SearchHit, Session, SessionModeOption, SessionOrigin, SettingsUsage,
-    SkillDetail, StoredMessage, SubagentCall, SubagentContext, SubagentInstanceModeReply,
-    SubagentInstanceModelReply, SubagentModeOption, TaskBoardCard, TaskBoardData, TaskBoardDelta,
-    TaskBoardReply, TaskBoards, TaskGroupRow, TaskNode, TaskRow, TaskStepRow,
-    TrajectoryBlockDescriptor, TrajectoryChangesReply, TrajectoryDetail, TrajectoryEntry,
-    TrajectoryExportStatus, TrajectoryState, TrajectoryTurn, TurnEvent, WireToolCall,
+    MachineRemoved, MachineRow, McpServer, MemoryItem, MemoryStats, ModelCandidate, ModelChoice,
+    ModelOptions, PictureSearch, PlughubDetailReply, PresetChoice, PresetOffEntry,
+    ProjectSkillsReply, ProviderModels, SearchHit, Session, SessionModeOption, SessionOrigin,
+    SettingsUsage, SkillDetail, StoredMessage, SubagentCall, SubagentContext,
+    SubagentInstanceModeReply, SubagentInstanceModelReply, SubagentModeOption, TaskBoardCard,
+    TaskBoardData, TaskBoardDelta, TaskBoardReply, TaskBoards, TaskGroupRow, TaskNode, TaskRow,
+    TaskStepRow, TrajectoryBlockDescriptor, TrajectoryChangesReply, TrajectoryDetail,
+    TrajectoryEntry, TrajectoryExportStatus, TrajectoryState, TrajectoryTurn, TurnEvent,
+    WireToolCall,
 };
 
 #[derive(Clone, Copy)]
@@ -2489,6 +2490,15 @@ pub enum Action {
         slug: String,
         model: String,
     },
+    /// Ask a provider what it serves right now.
+    FetchProviderModels {
+        slug: String,
+    },
+    /// Put several models on a provider's own list in one write.
+    AddProviderModels {
+        slug: String,
+        models: Vec<String>,
+    },
     RemoveProviderModel {
         slug: String,
         model: String,
@@ -3006,6 +3016,19 @@ pub enum Update {
         options: Vec<String>,
     },
     ProviderStatus(String),
+    /// What a provider says it serves, and what the reader picked from it.
+    ProviderModelsFetched {
+        slug: String,
+        models: Vec<ModelCandidate>,
+        status: String,
+        error: Option<String>,
+    },
+    /// The picked models landed on the provider's own list.
+    ProviderModelsAdded {
+        slug: String,
+        name: String,
+        count: usize,
+    },
     /// The key one provider saved, read back on request.
     ProviderKeyRevealed {
         slug: String,
@@ -4472,6 +4495,14 @@ pub struct State {
     /// belongs to.
     pub provider_key_shown: Option<(String, String)>,
     pub provider_busy: bool,
+    /// The models a provider named when it was asked, as the picker draws them.
+    pub provider_candidates: Vec<ModelCandidate>,
+    /// The provider those candidates belong to.
+    pub provider_candidates_for: Option<String>,
+    /// What the answer said: `ok`, or why the vendor did not answer.
+    pub provider_candidates_status: String,
+    /// The candidates the reader has picked to add at once.
+    pub provider_picked: BTreeSet<String>,
     drafts: BTreeMap<String, TextEdit>,
 }
 
@@ -4961,6 +4992,10 @@ impl Default for State {
             provider_key_shown: None,
             provider_status: None,
             provider_busy: false,
+            provider_candidates: Vec::new(),
+            provider_candidates_for: None,
+            provider_candidates_status: String::new(),
+            provider_picked: BTreeSet::new(),
             drafts: BTreeMap::new(),
         }
     }
@@ -11750,6 +11785,43 @@ impl State {
         self.provider_busy = self.dispatch(Action::AddProviderModel { slug, model });
     }
 
+    /// Ask the provider what it serves right now. The answer is the vendor's
+    /// own list; a vendor that does not answer still leaves the bundled
+    /// catalogue to read.
+    pub fn fetch_provider_models(&mut self) {
+        let Some(slug) = self.provider.clone() else {
+            return;
+        };
+        if self.provider_busy {
+            return;
+        }
+        self.provider_status = Some("Asking the vendor what it serves...".into());
+        self.provider_busy = self.dispatch(Action::FetchProviderModels { slug });
+    }
+
+    /// Pick or unpick one model the vendor named.
+    pub fn toggle_provider_candidate(&mut self, model: &str) {
+        if !self.provider_picked.remove(model) {
+            self.provider_picked.insert(model.to_owned());
+        }
+    }
+
+    /// Put the picked models on the provider's own list, in one write.
+    pub fn add_picked_provider_models(&mut self) {
+        let Some(slug) = self.provider.clone() else {
+            return;
+        };
+        if self.provider_busy {
+            return;
+        }
+        let models: Vec<String> = self.provider_picked.iter().cloned().collect();
+        if models.is_empty() {
+            return;
+        }
+        self.provider_status = Some("Adding models...".into());
+        self.provider_busy = self.dispatch(Action::AddProviderModels { slug, models });
+    }
+
     pub fn remove_provider_model(&mut self, model: &str) {
         let Some(slug) = self.provider.clone() else {
             return;
@@ -13471,6 +13543,36 @@ impl State {
                 self.provider_status = Some(message);
                 self.provider_busy = false;
             }
+            Update::ProviderModelsFetched {
+                slug,
+                models,
+                status,
+                error,
+            } => {
+                self.provider_busy = false;
+                self.provider_candidates_for = Some(slug);
+                self.provider_candidates = models;
+                self.provider_candidates_status = match (status.as_str(), error) {
+                    ("ok", _) => String::new(),
+                    ("", _) => "The vendor did not answer.".into(),
+                    (_, Some(error)) => format!("The vendor did not answer: {error}"),
+                    (_, None) => format!("The vendor did not answer: {status}"),
+                };
+            }
+            Update::ProviderModelsAdded { slug, name, count } => {
+                self.provider_busy = false;
+                if self.provider.as_deref() == Some(slug.as_str()) {
+                    self.provider_picked.clear();
+                }
+                self.provider_status = Some(if count == 1 {
+                    crate::i18n::fill("Added 1 model to {name}.", &[("name", &name)])
+                } else {
+                    crate::i18n::fill(
+                        "Added {count} models to {name}.",
+                        &[("count", &count.to_string()), ("name", &name)],
+                    )
+                });
+            }
             Update::ProviderKeyRevealed { slug, api_key } => {
                 self.provider_busy = false;
                 self.provider_key_shown = api_key.map(|key| (slug, key));
@@ -14614,6 +14716,25 @@ impl State {
             oauth_completed_attempts: BTreeMap::new(),
         });
         self.provider = Some("acme".into());
+        self.provider_candidates_for = Some("acme".into());
+        self.provider_candidates = vec![
+            ModelCandidate {
+                id: "acme-chat-1".into(),
+                label: "Acme Chat 1".into(),
+                kind: "chat".into(),
+                added: true,
+                source: "live".into(),
+                description: None,
+            },
+            ModelCandidate {
+                id: "acme-chat-2".into(),
+                label: "Acme Chat 2".into(),
+                kind: "chat".into(),
+                added: false,
+                source: "live".into(),
+                description: None,
+            },
+        ];
         self.subagent_instances = Some(vec![
             InstanceRow {
                 agent: "hermes".into(),
@@ -21895,5 +22016,116 @@ mod machine_keys_tests {
             Ok(Action::LoadMachines { .. })
         ));
         assert!(matches!(actions.try_recv(), Ok(Action::LoadLocalKeys)));
+    }
+}
+
+#[cfg(test)]
+mod provider_models_tests {
+    use super::*;
+
+    fn candidate(id: &str, added: bool) -> ModelCandidate {
+        ModelCandidate {
+            id: id.into(),
+            label: String::new(),
+            kind: "chat".into(),
+            added,
+            source: "live".into(),
+            description: None,
+        }
+    }
+
+    #[test]
+    fn a_model_the_vendor_named_is_picked_and_unpicked() {
+        let mut state = State::default();
+        state.toggle_provider_candidate("acme-chat-2");
+        assert!(state.provider_picked.contains("acme-chat-2"));
+        state.toggle_provider_candidate("acme-chat-2");
+        assert!(state.provider_picked.is_empty());
+    }
+
+    #[test]
+    fn the_picked_models_are_added_in_one_write() {
+        let mut state = State::default();
+        state.provider = Some("acme".into());
+        state.toggle_provider_candidate("acme-chat-2");
+        state.toggle_provider_candidate("acme-chat-3");
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.add_picked_provider_models();
+        match actions.try_recv() {
+            Ok(Action::AddProviderModels { slug, models }) => {
+                assert_eq!(slug, "acme");
+                assert_eq!(
+                    models,
+                    vec!["acme-chat-2".to_owned(), "acme-chat-3".to_owned()]
+                );
+            }
+            _ => panic!("the picked models must be added in one write"),
+        }
+    }
+
+    #[test]
+    fn nothing_is_added_when_nothing_was_picked() {
+        let mut state = State::default();
+        state.provider = Some("acme".into());
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.add_picked_provider_models();
+        assert!(actions.try_recv().is_err());
+    }
+
+    #[test]
+    fn the_vendor_list_lands_with_its_verdict() {
+        let mut state = State::default();
+        state.apply(
+            Update::ProviderModelsFetched {
+                slug: "acme".into(),
+                models: vec![candidate("acme-chat-1", true)],
+                status: "ok".into(),
+                error: None,
+            },
+            &mut Tx::default(),
+        );
+        assert_eq!(state.provider_candidates.len(), 1);
+        assert_eq!(state.provider_candidates_for.as_deref(), Some("acme"));
+        assert!(state.provider_candidates_status.is_empty());
+    }
+
+    #[test]
+    fn a_vendor_that_did_not_answer_says_so() {
+        let mut state = State::default();
+        state.apply(
+            Update::ProviderModelsFetched {
+                slug: "acme".into(),
+                models: Vec::new(),
+                status: "not_configured".into(),
+                error: None,
+            },
+            &mut Tx::default(),
+        );
+        assert_eq!(
+            state.provider_candidates_status,
+            "The vendor did not answer: not_configured"
+        );
+    }
+
+    #[test]
+    fn the_picks_are_cleared_when_the_models_land() {
+        let mut state = State::default();
+        state.provider = Some("acme".into());
+        state.toggle_provider_candidate("acme-chat-2");
+        state.apply(
+            Update::ProviderModelsAdded {
+                slug: "acme".into(),
+                name: "Acme".into(),
+                count: 1,
+            },
+            &mut Tx::default(),
+        );
+        assert!(state.provider_picked.is_empty());
+        assert_eq!(
+            state.provider_status.as_deref(),
+            Some("Added 1 model to Acme.")
+        );
     }
 }

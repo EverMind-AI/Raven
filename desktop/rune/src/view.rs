@@ -30,9 +30,9 @@ use crate::protocol::{
     ClarifyRequest, ConfirmRequest, CredentialRequest, CronJob, CtxParts, DagRunRow,
     DagSnapshotNode, Decision, Deliverable, DirectTurn, ExtAgentRow, ExtSkill, ExtTool,
     InstanceRow, KnowledgeBase, KnowledgeChunk, KnowledgeDocument, KnowledgeHit, MachineRow,
-    McpServer, MemoryItem, PresetChoice, ProviderModels, SearchHit, Session, SessionOrigin,
-    SubagentCall, SubagentMessage, TaskBoardCard, TaskRow, TrajectoryBlockDescriptor,
-    TrajectoryEntry, TrajectoryTurn, UsageModel, UsageTotals,
+    McpServer, MemoryItem, ModelCandidate, PresetChoice, ProviderModels, SearchHit, Session,
+    SessionOrigin, SubagentCall, SubagentMessage, TaskBoardCard, TaskRow,
+    TrajectoryBlockDescriptor, TrajectoryEntry, TrajectoryTurn, UsageModel, UsageTotals,
 };
 
 const BASE: &str = "#1a1713";
@@ -8021,6 +8021,102 @@ fn provider_row(state: &State, provider: &ProviderModels) -> El {
     item
 }
 
+/// What the provider says it serves, and the models the reader has picked
+/// from that list to put on its own list in one write.
+fn provider_candidates_view(state: &State, provider: &ProviderModels) -> El {
+    let mut panel = col().key("provider-candidates").w_full().gap(6.0);
+    let mut head = row().w_full().center_y().gap(8.0);
+    head = head
+        .child(label("What this provider serves", 13.0, 600.0, MUTED).grow(1.0))
+        .child(caption_button(
+            "provider-models-fetch",
+            "Ask the vendor",
+            !state.provider_busy,
+            State::fetch_provider_models,
+        ));
+    panel = panel.child(head);
+    if state.provider_candidates_for.as_deref() != Some(provider.slug.as_str()) {
+        return panel;
+    }
+    if !state.provider_candidates_status.is_empty() {
+        panel = panel.child(
+            label(
+                state.provider_candidates_status.as_str(),
+                11.5,
+                450.0,
+                MUTED,
+            )
+            .wrap_anywhere(),
+        );
+    }
+    if state.provider_candidates.is_empty() {
+        return panel;
+    }
+    for candidate in &state.provider_candidates {
+        panel = panel.child(provider_candidate_row(state, candidate));
+    }
+    let picked = state.provider_picked.len();
+    if picked > 0 {
+        let label = crate::i18n::fill("Add {count} models", &[("count", &picked.to_string())]);
+        panel = panel.child(row().w_full().gap(8.0).child(button(
+            "provider-models-add",
+            label.as_str(),
+            true,
+            !state.provider_busy,
+            State::add_picked_provider_models,
+        )));
+    }
+    panel
+}
+
+/// One model the provider named: what it is, and whether the reader has
+/// picked it for the list.
+fn provider_candidate_row(state: &State, candidate: &ModelCandidate) -> El {
+    let picked = state.provider_picked.contains(&candidate.id);
+    let id = candidate.id.clone();
+    let title = if candidate.label.is_empty() {
+        candidate.id.clone()
+    } else {
+        candidate.label.clone()
+    };
+    let mut item = row()
+        .key(format!("provider-candidate-{}", candidate.id))
+        .role("button")
+        .label(candidate.id.as_str())
+        .focusable(true)
+        .w_full()
+        .gap(8.0)
+        .px(8.0)
+        .h(34.0)
+        .radius(6.0)
+        .fill(if picked {
+            color(WASH)
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover_fill(color(WASH))
+        .child(
+            el().size(6.0, 6.0)
+                .radius(3.0)
+                .fill(color(if picked { GOLD } else { MUTED })),
+        )
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(1.0)
+                .child(label(title.as_str(), 12.0, 550.0, TEXT).truncate())
+                .child(label(candidate.id.as_str(), 10.5, 450.0, MUTED).truncate()),
+        );
+    if candidate.added {
+        item = item.child(label("added", 10.0, 450.0, GREEN));
+    }
+    if candidate.source == "live" {
+        item = item.child(label("live", 10.0, 450.0, GOLD));
+    }
+    item.on_press(move |s: &mut State| s.toggle_provider_candidate(&id))
+}
+
 fn provider_detail(state: &State, provider: &ProviderModels) -> El {
     let mut key = text_input(&state.provider_key, TextStyle::new(13.0, 450.0))
         .key("provider-key")
@@ -8277,6 +8373,7 @@ fn provider_detail(state: &State, provider: &ProviderModels) -> El {
             MUTED,
         ));
     }
+    panel = panel.child(provider_candidates_view(state, provider));
     let mut model_input = text_input(&state.provider_model, TextStyle::new(13.0, 450.0).lh(19.0))
         .key("provider-model-input")
         .label(crate::i18n::localize("Add model".into()))

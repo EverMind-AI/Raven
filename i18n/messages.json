@@ -16075,6 +16075,18 @@
     "Switch back on": "重新开启",
     "{name} is connected.": "{name} 已连接。",
     "Keys on this computer": "这台电脑上的密钥",
-    "This computer has no private key to offer. The password login is the other way in.": "这台电脑没有可以使用的私钥。可以改用密码登录。"
+    "This computer has no private key to offer. The password login is the other way in.": "这台电脑没有可以使用的私钥。可以改用密码登录。",
+    "What this provider serves": "这个供应商提供的模型",
+    "Ask the vendor": "询问供应商",
+    "Add {count} models": "加入 {count} 个模型",
+    "added": "已加入",
+    "live": "实时",
+    "The vendor did not answer.": "供应商没有回应。",
+    "The vendor did not answer: {error}": "供应商没有回应：{error}",
+    "The vendor did not answer: {status}": "供应商没有回应：{status}",
+    "Asking the vendor what it serves...": "正在询问供应商提供哪些模型…",
+    "Adding models...": "正在加入模型…",
+    "Added {count} models to {name}.": "已向 {name} 加入 {count} 个模型。",
+    "Added 1 model to {name}.": "已向 {name} 加入 1 个模型。"
   }
 }
