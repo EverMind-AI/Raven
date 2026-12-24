@@ -6,16 +6,18 @@
  * publishes as `--lift` (features/composer/store.ts). Inside the workspace
  * panel it is less the panel's own pinned header (`.ws > .ws-top`). Inside a
  * module page it is less the page's own header strip and its visible PageBar
- * (`.page-bar`). Inside a desk pane it is less the pane's header
+ * (`.page-bar`). Chat and module pages also clear the visible phone tabs.
+ * Inside a desk pane it is less the pane's header
  * (`.desk-pane > header`), and a standalone file preview is less its header
  * (`.workspace-preview-head`). Modal layers cover the bars, so a trigger
  * inside a veil -- or a measured box while a veil is open -- stays on the
  * window's own bounds.
  *
- * A popover hung off a bar also stays inside the room horizontally: fitPopover
- * caps it to the room width and shifts its inline left edge relative to the
- * anchor or segment it hangs from, and usePopoverFit repeats that on open and
- * resize.
+ * A popover hung off a bar also stays inside the room: fitPopover caps it to
+ * the room width and to the height between its own bottom edge and the room's
+ * top, and shifts its inline left edge relative to the anchor or segment it
+ * hangs from; usePopoverFit repeats that on open, resize and whenever the
+ * anchor or segment it hangs from changes size.
  */
 
 import { useEffect, useLayoutEffect } from 'react'
@@ -49,6 +51,7 @@ function child(el: HTMLElement, selector: string): HTMLElement | null {
 
 /* The page regions the room is read from, looked up once per measurement pass. */
 export interface Screen {
+  readonly tabs: HTMLElement | null
   readonly chat: HTMLElement | null
   readonly page: HTMLElement | null
   readonly veil: HTMLElement | null
@@ -61,9 +64,10 @@ export interface Screen {
 /** Reads the page regions once; callers measuring several anchors reuse it. */
 export function screen(): Screen {
   const roots = [...document.querySelectorAll<HTMLElement>(
-    '.chat, .ws, .page[data-open="true"], .veil[data-open="true"], .page-bar, .workspace-preview-head, .desk-pane',
+    '.chrome-tabs, .chat, .ws, .page[data-open="true"], .veil[data-open="true"], .page-bar, .workspace-preview-head, .desk-pane',
   )]
   return {
+    tabs: roots.find((el) => el.matches('.chrome-tabs')) ?? null,
     chat: roots.find((el) => el.matches('.chat')) ?? null,
     page: roots.find((el) => el.matches('.page[data-open="true"]')) ?? null,
     veil: roots.find((el) => el.matches('.veil[data-open="true"]')) ?? null,
@@ -143,6 +147,10 @@ export function visibleBounds(anchor?: Anchor | null, dom: Screen = screen()): B
   let top = 0
   let bottom = vh
   const col = column(anchor, dom)
+  if ((col === 'chat' || col === 'page') && shown(dom.tabs) && getComputedStyle(dom.tabs).visibility !== 'hidden') {
+    const tabs = dom.tabs.getBoundingClientRect()
+    if (tabs.height > 0) bottom = Math.min(bottom, tabs.top)
+  }
   if (col === 'chat') {
     const chat = dom.chat
     if (chat && shown(chat)) {
@@ -199,21 +207,34 @@ export function overlayRoom(anchor?: Anchor | null): Box {
 /** Which edge of its containing block a composer popover lines up with. */
 export type PopoverAlign = 'start' | 'end'
 
-/* Cap the popover to the room between the window's edges and shift it inside.
- * The stylesheet still owns its vertical side: the popover keeps its CSS
- * bottom offset and the height cap above the docked chrome. */
-export function fitPopover(pop: HTMLElement, align: PopoverAlign = 'start'): void {
+/* The block a popover's CSS anchors it to: its own wrapper, or the session
+ * segment when the anchor inside that segment is static so the popover hangs
+ * off the segment instead. */
+function popoverBlock(pop: HTMLElement): HTMLElement | null {
   const anchor = pop.parentElement
-  if (!anchor) return
-  const block = anchor.classList.contains('chrome-anch') && anchor.parentElement?.classList.contains('chrome-seg')
+  if (!anchor) return null
+  return anchor.classList.contains('chrome-anch') && anchor.parentElement?.classList.contains('chrome-seg')
     ? anchor.parentElement
     : anchor
+}
+
+/* Cap the popover to the room between the window's edges and shift it inside.
+ * The stylesheet owns the bottom offset; the vertical cap ends at the room's
+ * top above the popover's own bottom edge, because chip-anchored menus hang
+ * below the card's top and cannot subtract the whole docked chrome. */
+export function fitPopover(pop: HTMLElement, align: PopoverAlign = 'start'): void {
+  const block = popoverBlock(pop)
+  if (!block) return
   const room = overlayRoom(pop)
   const roomWidth = Math.max(0, room.right - room.left)
   pop.style.maxWidth = `${roomWidth}px`
-  const rect = pop.getBoundingClientRect()
-  const width = Math.max(0, Math.min(pop.offsetWidth || rect.width, roomWidth))
   const blockBox = block.getBoundingClientRect()
+  /* Layout offsets exclude the entrance transition's scale and translation. */
+  const bottom = pop.offsetParent === block
+    ? blockBox.top + block.clientTop + pop.offsetTop + pop.offsetHeight
+    : pop.getBoundingClientRect().bottom
+  pop.style.maxHeight = `${Math.max(0, Math.min(bottom, room.bottom) - room.top)}px`
+  const width = Math.max(0, Math.min(pop.offsetWidth || pop.getBoundingClientRect().width, roomWidth))
   const blockLeft = blockBox.left + block.clientLeft
   const blockRight = blockLeft + (block.clientWidth || blockBox.width)
   const natural = align === 'end' ? blockRight - width : blockLeft
@@ -234,10 +255,23 @@ export function usePopoverFit(
   }, [open, align, version, ref])
   useEffect(() => {
     if (!open) return
-    const onResize = (): void => {
+    const pop = ref.current
+    if (!pop) return
+    const fit = (): void => {
       if (ref.current) fitPopover(ref.current, align)
     }
-    window.addEventListener('resize', onResize)
-    return () => window.removeEventListener('resize', onResize)
+    window.addEventListener('resize', fit)
+    let watcher: ResizeObserver | null = null
+    if (typeof ResizeObserver === 'function') {
+      const host = pop.parentElement
+      const block = popoverBlock(pop)
+      watcher = new ResizeObserver(fit)
+      if (host) watcher.observe(host)
+      if (block && block !== host) watcher.observe(block)
+    }
+    return () => {
+      window.removeEventListener('resize', fit)
+      watcher?.disconnect()
+    }
   }, [open, align, ref])
 }

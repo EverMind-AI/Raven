@@ -18,7 +18,7 @@ import { Icon } from '../../components/Icon'
 import { TipWrap } from '../../components/TipWrap'
 import { t } from '../../i18n/t'
 import { overlayRoom } from '../../state/room'
-import { inPillLayer } from '../../state/tooltip'
+import { inPillLayer, inScrollableTip } from '../../state/tooltip'
 import { IconTile, Pill, Switch } from './Parts'
 import * as store from './store'
 
@@ -219,7 +219,7 @@ function PickerPopover({ currentDir, trigger }: {
     if (!s.pickerOpen) return
     const onPointer = (e: MouseEvent): void => {
       const target = e.target as Node | null
-      if (!target) return
+      if (!target || inScrollableTip(target)) return
       const inside = !!popRef.current?.contains(target) || !!trigger.current?.contains(target)
       if (!inside) store.closePicker()
     }
@@ -235,7 +235,7 @@ function PickerPopover({ currentDir, trigger }: {
     }
     const onScroll = (e: Event): void => {
       const target = e.target as Node | null
-      if (target && popRef.current?.contains(target)) return
+      if (target && (popRef.current?.contains(target) || inScrollableTip(target))) return
       store.closePicker()
     }
     const onResize = (): void => {

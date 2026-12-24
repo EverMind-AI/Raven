@@ -1528,6 +1528,43 @@ describe('a turn’s summary on hover', () => {
     }
   })
 
+  it('leaves the tree arrows and double-click alone on a focused clipped breakdown', async () => {
+    await draw([
+      E('a', 0, { operation_start: at2(0), operation_end: at2(15) }),
+      E('b', 30, { turn_span_id: 'T2', operation_start: at2(30), operation_end: at2(40) }),
+    ])
+    const turnRow = document.querySelector<HTMLElement>('[data-row="turn"]')!
+    Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 280 })
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 200 })
+    try {
+      act(() => { fireEvent.pointerEnter(turnRow) })
+      const tip = document.querySelector<HTMLElement>('.trajectory-wf-tip')!
+      Object.defineProperty(tip, 'offsetWidth', { configurable: true, value: 262 })
+      Object.defineProperty(tip, 'offsetHeight', { configurable: true, value: 220 })
+      Object.defineProperty(tip, 'scrollHeight', { configurable: true, value: 220 })
+      Object.defineProperty(tip, 'clientHeight', { configurable: true, value: 168 })
+      act(() => { window.dispatchEvent(new Event('resize')) })
+      expect(tip.dataset.scroll).toBe('true')
+      expect(tip.tabIndex).toBe(0)
+      const picked = { a: base, b: base + 60_000 }
+      act(() => { store.setPicked(picked) })
+      act(() => { tip.focus() })
+      expect(document.activeElement).toBe(tip)
+      for (const key of ['ArrowDown', 'ArrowUp', 'Home', 'End']) {
+        const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+        act(() => { tip.dispatchEvent(event) })
+        expect(event.defaultPrevented, key).toBe(false)
+        expect(store.get().selectedId, key).toBeNull()
+      }
+      act(() => { fireEvent.doubleClick(tip) })
+      expect(store.get().picked).toEqual(picked)
+      act(() => { fireEvent.pointerLeave(turnRow) })
+    } finally {
+      Reflect.deleteProperty(document.documentElement, 'clientWidth')
+      Reflect.deleteProperty(document.documentElement, 'clientHeight')
+    }
+  })
+
   it('closes a clipped turn breakdown on Escape, restores the row and leaves the turn running', async () => {
     const stop = vi.fn()
     setSources({ composer: { stop } as unknown as ComposerSource })

@@ -725,10 +725,11 @@ describe('the anchored popovers', () => {
     }
   })
 
-  it('caps a popover to the room above the docked chrome, not a fixed lift', () => {
+  it('bounds a popover by the room without charging the docked chrome twice', () => {
     const css = readFileSync('src/styles/page.css', 'utf8') as string
     const pop = /^\.pop \{([\s\S]*?)^\}/m.exec(css)?.[1] ?? ''
-    expect(pop).toContain('max-height: calc(100dvh - var(--topbar-h, 52px) - var(--lift-dock, 96px) - 24px)')
+    expect(pop).toContain('max-height: calc(100dvh - var(--topbar-h, 52px) - 32px)')
+    expect(pop).not.toContain('--lift-dock')
   })
 
   /* A press on the chip has to toggle once. React's delegated click and an
@@ -971,9 +972,13 @@ describe('fitting composer popovers to a narrow room', () => {
       toJSON: () => ({}),
     }) as DOMRect
   }
-  const viewport = (width: number): void => {
+  afterEach(() => {
+    Reflect.deleteProperty(document.documentElement, 'clientWidth')
+    Reflect.deleteProperty(document.documentElement, 'clientHeight')
+  })
+  const viewport = (width: number, height = 800): void => {
     Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: width })
-    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 800 })
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: height })
   }
   const edges = (pop: HTMLElement, block: HTMLElement, declared: number): { left: number; right: number } => {
     const left = block.getBoundingClientRect().left + parseFloat(pop.style.left)
@@ -987,13 +992,14 @@ describe('fitting composer popovers to a narrow room', () => {
     const pop = el('slashPop')
     const block = pop.parentElement as HTMLElement
     expect(block.className).toBe('dock-in')
-    box(pop, 0, 0, 320, 200)
+    box(pop, 0, 192, 320, 200)
     viewport(360)
     box(block, 36, 400, 288, 120)
 
     act(() => { store.drawSlash('/') })
     expect(pop.dataset.open).toBe('true')
     expect(pop.style.maxWidth).toBe('328px')
+    expect(pop.style.maxHeight).toBe('376px')
     expect(edges(pop, block, 320)).toEqual({ left: 24, right: 344 })
 
     viewport(320)
@@ -1043,5 +1049,50 @@ describe('fitting composer popovers to a narrow room', () => {
     expect(pop.dataset.open).toBe('true')
     expect(pop.style.maxWidth).toBe('288px')
     expect(edges(pop, block, 288)).toEqual({ left: 16, right: 304 })
+  })
+
+  const tallRoom = (): void => {
+    const chat = document.querySelector<HTMLElement>('.chat')!
+    const top = chat.querySelector<HTMLElement>(':scope > .top')!
+    const card = document.querySelector<HTMLElement>('.dock-in')!
+    box(chat, 0, 0, 1000, 800)
+    box(top, 0, 0, 1000, 52)
+    box(el('sheetRack'), 0, 380, 1000, 60)
+    box(card, 0, 440, 1000, 360)
+    viewport(1000, 800)
+  }
+
+  it('caps a long anchored list from the bottom edge of its own chip', () => {
+    render()
+    tallRoom()
+    const anchor = el('atBtn').closest('.chrome-anch') as HTMLElement
+    box(anchor, 46, 740, 30, 32)
+    const pop = el('wdPop')
+    box(pop, 0, 734 - 900, 300, 900)
+    const long = Array.from({ length: 40 }, (_, index) => ({
+      name: `dir-${index}`, path: `/dir-${index}`, ok: true,
+    }))
+    act(() => { wd.open() })
+    act(() => {
+      wd.set({ ...wd.get(), view: 'browse', listing: { path: '/', home: '/', ok: true, entries: long } })
+    })
+    expect(pop.querySelectorAll('.chrome-wd-list .prow')).toHaveLength(40)
+    /* Room top: 52px bar + 16px edge. The popover hangs 6px above its chip at
+       740px, so its floor is 734px, not the 440px card top or the 380px sheets
+       top that --lift-dock used to charge as well. */
+    expect(pop.style.maxHeight).toBe('666px')
+  })
+
+  it('caps the context card from the segment it hangs off, below the stacked sheet', () => {
+    render()
+    tallRoom()
+    const segment = el('permChip').closest('.chrome-seg') as HTMLElement
+    box(segment, 620, 700, 240, 32)
+    const pop = el('ctxPop')
+    box(pop, 0, 692 - 500, 288, 500)
+    act(() => { ctx.set(68_000, 100_000) })
+    act(() => { el('ctxChip').click() })
+    expect(pop.dataset.open).toBe('true')
+    expect(pop.style.maxHeight).toBe('624px')
   })
 })

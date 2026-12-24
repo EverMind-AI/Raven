@@ -413,13 +413,7 @@ function publish(chat: HTMLElement, name: string, px: number): void {
    field at its resting height. The turn nav stands on that one, since it sits
    in the gutter beside the card and has nothing to clear when the field grows
    (features/transcript/styles.css): dragging the field taller moves the
-   transcript's edge and leaves the nav's marks where they were.
-
-   A third, `--lift-dock`, is the same distance without an open popover: the
-   composer card and any sheets over it, which is what a popover hangs above
-   and sizes itself against. The popover cannot use `--lift` for that, because
-   an open slash palette is itself counted in `--lift` and would feed its own
-   cap. */
+   transcript's edge and leaves the nav's marks where they were. */
 export function dockLift(): void {
   const chat = document.querySelector<HTMLElement>('.chat')
   const dock = document.querySelector<HTMLElement>('.dock')
@@ -428,14 +422,13 @@ export function dockLift(): void {
      lifts nothing. Measured as it is below, its zero box would read as a dock
      the height of the whole column, and the transcript would fade out under it. */
   if (!dock.getClientRects().length) {
-    publishLift(chat, 0, 0, 0)
+    publishLift(chat, 0, 0)
     return
   }
   /* Measured against what the reader SEES, not the dock's box: the dock carries
      padding and an empty hint strip under the field, and offsetting against
      those parks the pill a finger's width above the composer for no reason. */
   let top = dock.getBoundingClientRect().bottom
-  let dockTop = top
   let drawn = false
   /* Scoped to the dock on purpose: a clarify sheet lives in the transcript, so
      a global match would anchor the pill to wherever that sheet has scrolled.
@@ -456,19 +449,17 @@ export function dockLift(): void {
     if (r.height > 0 && getComputedStyle(n).visibility !== 'hidden') {
       drawn = true
       top = Math.min(top, r.top)
-      if (!n.classList.contains('pop')) dockTop = Math.min(dockTop, r.top)
     }
   })
   /* Every docked child hidden (the trajectory view leaves only an empty sheet
      rack) draws no box at all; the dock's own zero-height box still sits one
      gutter above the column's bottom, which is not something to lift over. */
   if (!drawn) {
-    publishLift(chat, 0, 0, 0)
+    publishLift(chat, 0, 0)
     return
   }
   const bottom = chat.getBoundingClientRect().bottom
   const lift = bottom - top
-  const liftDock = bottom - dockTop
   /* Everything measured above rides on top of the field -- the sheets and the
      chip in flow, the slash popover off the card's top edge -- so the field's
      growth over its floor is exactly how far it pushed the highest of them up.
@@ -478,18 +469,16 @@ export function dockLift(): void {
   const grown = ta ? Math.max(0, ta.getBoundingClientRect().height - fieldFloor(ta)) : 0
   /* All published after every read: a write to .chat between two reads would
      lay the page out a second time. */
-  publishLift(chat, Math.round(lift), Math.round(lift - grown), Math.round(liftDock))
+  publishLift(chat, Math.round(lift), Math.round(lift - grown))
 }
 
-/* The same three numbers on the root: the toasts host stands at the body,
+/* The same two numbers on the root: the toasts host stands at the body,
    outside .chat, and could not inherit the column's own variables. */
-function publishLift(chat: HTMLElement, lift: number, rest: number, dock: number): void {
+function publishLift(chat: HTMLElement, lift: number, rest: number): void {
   publish(chat, '--lift', lift)
   publish(chat, '--lift-rest', rest)
-  publish(chat, '--lift-dock', dock)
   publish(document.documentElement, '--lift', lift)
   publish(document.documentElement, '--lift-rest', rest)
-  publish(document.documentElement, '--lift-dock', dock)
 }
 
 /* ── the quick-jump pills ─────────────────────────────────────────────── */

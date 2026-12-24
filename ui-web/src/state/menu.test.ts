@@ -226,6 +226,30 @@ describe('the menu writer', () => {
     expect(menu.dataset.open).toBe('false')
   })
 
+  it('leaves the menu standing for a scroll or press on a clipped tooltip', () => {
+    document.body.innerHTML = '<div id="menu"></div>'
+    const menu = document.getElementById('menu')!
+    show(20, 30, [{ label: 'Pick', fn: () => {} }])
+    const tip = document.createElement('div')
+    tip.className = 'tipp'
+    tip.dataset.on = 'true'
+    tip.dataset.scroll = 'true'
+    const line = document.createElement('span')
+    tip.appendChild(line)
+    document.body.appendChild(tip)
+    onScroll({ target: tip } as unknown as Event)
+    expect(menu.dataset.open).toBe('true')
+    document.addEventListener('pointerdown', onPointerDown, true)
+    try {
+      line.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+      expect(menu.dataset.open).toBe('true')
+      document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+      expect(menu.dataset.open).toBe('false')
+    } finally {
+      document.removeEventListener('pointerdown', onPointerDown, true)
+    }
+  })
+
   it('places the menu again when the window resizes', () => {
     document.body.innerHTML = '<div id="menu"></div>'
     const menu = document.getElementById('menu')!

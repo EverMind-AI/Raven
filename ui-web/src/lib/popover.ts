@@ -3,7 +3,7 @@
  * The composer's own popovers -- the "+" menu, the workspace, the permission
  * modes, the context card and the slash palette -- hang off the bar with the
  * stylesheet (`.chrome-anch`, `.chrome-seg` and `.pop` in page.css) and get
- * their horizontal fit from state/room.ts's fitPopover; the model picker
+ * their width and height limits from state/room.ts's fitPopover; the model picker
  * opened from the composer chip measures its own chip
  * (features/model/ModelPicker.tsx). What is left here is the one placement
  * that has to know about a dialog: `anchorRow` serves

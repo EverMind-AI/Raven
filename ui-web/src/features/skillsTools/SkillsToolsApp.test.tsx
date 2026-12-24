@@ -421,6 +421,26 @@ describe('SkillsToolsApp', () => {
     expect(document.querySelector('.skillsTools-proj-pop')).toBeNull()
   })
 
+  it('keeps the project picker open for a press or scroll on a clipped tooltip', async () => {
+    setup()
+    await mountPage('skills')
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.skills.project_choose')) })
+    const tip = document.createElement('div')
+    tip.className = 'tipp'
+    tip.dataset.on = 'true'
+    tip.dataset.scroll = 'true'
+    const line = document.createElement('span')
+    tip.appendChild(line)
+    document.body.appendChild(tip)
+    await act(async () => { fireEvent.mouseDown(line) })
+    expect(document.querySelector('.skillsTools-proj-pop')).not.toBeNull()
+    await act(async () => { tip.dispatchEvent(new Event('scroll')) })
+    expect(document.querySelector('.skillsTools-proj-pop')).not.toBeNull()
+    await act(async () => { fireEvent.mouseDown(document.body) })
+    expect(document.querySelector('.skillsTools-proj-pop')).toBeNull()
+    tip.remove()
+  })
+
   it('closes the project picker on Escape from a focused closed outline summary', async () => {
     setup()
     await mountPage('skills')
