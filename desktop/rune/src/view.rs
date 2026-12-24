@@ -2764,6 +2764,34 @@ fn exit_chip(id: u64, code: i64) -> El {
         .child(label(text, 10.5, 600.0, ink))
 }
 
+/// The address a call read, as the link the web client draws under its
+/// output: pressable, and it opens where it points.
+fn link_chip(id: u64, url: &str) -> El {
+    let shown = url
+        .trim_start_matches("https://")
+        .trim_start_matches("http://");
+    let shown = if shown.chars().count() > 48 {
+        let head: String = shown.chars().take(47).collect();
+        format!("{head}\u{2026}")
+    } else {
+        shown.to_owned()
+    };
+    let address = url.to_owned();
+    row()
+        .key(format!("tool-call-link-{id}"))
+        .role("button")
+        .label(url)
+        .focusable(true)
+        .self_start()
+        .h(18.0)
+        .px(6.0)
+        .center()
+        .radius(8.0)
+        .fill(color("#24301f"))
+        .child(label(shown.as_str(), 10.5, 600.0, GOLD))
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| s.open_page(&address, tx))
+}
+
 /// One picture a tool call made: the file the host drew, or the name of
 /// the file while it is on its way.
 fn tool_picture(state: &State, id: u64, path: &str, width: Option<f32>) -> El {
@@ -2929,6 +2957,11 @@ fn tool_entry_card(state: &State, entry: &crate::app::Entry, copied: bool) -> El
                     body = body.child(tool_picture(state, entry.id, path, None));
                 }
             }
+        }
+        // The address the call read: the link the web client draws under
+        // its output, and the reader can follow it.
+        if let Some(url) = &call.url {
+            body = body.child(link_chip(entry.id, url));
         }
         // The words the tool said, unless the pictures are all of it.
         if !output.is_empty() && call.media.as_ref().is_none_or(|media| media.says_more) {
