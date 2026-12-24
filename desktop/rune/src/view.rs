@@ -15225,22 +15225,51 @@ fn workspace_page(state: &State) -> El {
         };
         files = files.child(item);
     }
+    let reveal_label = match state.host_platform.as_str() {
+        "mac" => "Reveal in Finder",
+        "windows" => "Show in File Explorer",
+        _ => "Show in file manager",
+    };
     let preview = match &state.workspace_preview {
-        Some((path, content)) => col()
-            .w_full()
-            .grow(1.0)
-            .min_w(0.0)
-            .gap(6.0)
-            .child(label(path.as_str(), 12.5, 600.0, TEXT).truncate())
-            .child(
-                col()
-                    .key("workspace-preview")
-                    .w_full()
-                    .grow(1.0)
-                    .min_h(0.0)
-                    .scroll(ScrollSpec::default())
-                    .child(label(content.as_str(), 12.0, 450.0, MUTED).wrap_anywhere()),
-            ),
+        Some((path, content)) => {
+            let reveal = path.clone();
+            let open = path.clone();
+            col()
+                .w_full()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(6.0)
+                .child(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .center_y()
+                        .child(label(path.as_str(), 12.5, 600.0, TEXT).grow(1.0).truncate())
+                        .child(button(
+                            "workspace-reveal",
+                            reveal_label,
+                            false,
+                            state.can_switch(),
+                            move |s: &mut State| s.reveal_file(reveal.clone()),
+                        ))
+                        .child(button(
+                            "workspace-open",
+                            "Open in default app",
+                            false,
+                            state.can_switch(),
+                            move |s: &mut State| s.open_file(open.clone()),
+                        )),
+                )
+                .child(
+                    col()
+                        .key("workspace-preview")
+                        .w_full()
+                        .grow(1.0)
+                        .min_h(0.0)
+                        .scroll(ScrollSpec::default())
+                        .child(label(content.as_str(), 12.0, 450.0, MUTED).wrap_anywhere()),
+                )
+        }
         None => col().w_full().grow(1.0).center().child(label(
             "Select a file to preview",
             13.0,
