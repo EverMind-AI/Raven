@@ -6945,20 +6945,24 @@ fn desk_pane_view(state: &State, pane: &DeskPane, solo: bool) -> El {
         let reveal = path.clone();
         let open = path.clone();
         let copy = path.clone();
+        let show = path.clone();
         let open_label = open_title(state, &pane.path);
         col()
             .w_full()
             .gap(6.0)
+            .child(label(path.as_str(), 11.0, 450.0, MUTED).w_full().truncate())
             .child(
                 row()
                     .w_full()
                     .gap(8.0)
+                    .flex_wrap()
                     .center_y()
-                    .child(
-                        label(path.as_str(), 11.0, 450.0, MUTED)
-                            .grow(1.0)
-                            .truncate(),
-                    )
+                    .child(caption_button(
+                        &format!("desk-pane-{id}-change-file"),
+                        "Show file",
+                        true,
+                        move |s: &mut State| s.desk_open_path(&show),
+                    ))
                     .child(button_tx(
                         &format!("desk-pane-{id}-change-copy"),
                         "Copy path",
@@ -15860,56 +15864,64 @@ fn preview_header(state: &State, path: &str) -> El {
     let rendered = is_markdown(path) || is_json(path);
     let apps = state.open_with_apps();
     let open_label = open_title(state, path);
-    row()
+    // The path takes a line of its own: the actions are wide, and a row that
+    // held both left the path too short to read.
+    col()
         .w_full()
-        .gap(8.0)
-        .center_y()
-        .child(label(path, 12.5, 600.0, TEXT).grow(1.0).truncate())
-        .child(if rendered {
-            caption_button(
-                "workspace-source",
-                if state.file_source {
-                    "Show rendered"
+        .gap(6.0)
+        .child(label(path, 12.5, 600.0, TEXT).w_full().truncate())
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .flex_wrap()
+                .center_y()
+                .child(if rendered {
+                    caption_button(
+                        "workspace-source",
+                        if state.file_source {
+                            "Show rendered"
+                        } else {
+                            "Show source"
+                        },
+                        true,
+                        State::toggle_file_source,
+                    )
                 } else {
-                    "Show source"
-                },
-                true,
-                State::toggle_file_source,
-            )
-        } else {
-            col()
-        })
-        .child(button_tx(
-            "workspace-copy",
-            "Copy path",
-            false,
-            state.can_switch(),
-            move |s: &mut State, tx: &mut rune::Tx| s.copy_path(&copy, tx),
-        ))
-        .child(button(
-            "workspace-reveal",
-            reveal_label(&state.host_platform),
-            false,
-            state.can_switch(),
-            move |s: &mut State| s.reveal_file(reveal.clone()),
-        ))
-        .child(button(
-            "workspace-open",
-            open_label.as_str(),
-            false,
-            state.can_switch(),
-            move |s: &mut State| s.open_file(open.clone()),
-        ))
-        .child(if apps.is_empty() {
-            col()
-        } else {
-            caption_button(
-                "workspace-open-with",
-                "Open with...",
-                true,
-                State::toggle_open_with_menu,
-            )
-        })
+                    col()
+                })
+                .child(button_tx(
+                    "workspace-copy",
+                    "Copy path",
+                    false,
+                    state.can_switch(),
+                    move |s: &mut State, tx: &mut rune::Tx| s.copy_path(&copy, tx),
+                ))
+                .child(button(
+                    "workspace-reveal",
+                    reveal_label(&state.host_platform),
+                    false,
+                    state.can_switch(),
+                    move |s: &mut State| s.reveal_file(reveal.clone()),
+                ))
+                .child(button(
+                    "workspace-open",
+                    open_label.as_str(),
+                    false,
+                    state.can_switch(),
+                    move |s: &mut State| s.open_file(open.clone()),
+                ))
+                .child(if apps.is_empty() {
+                    col()
+                } else {
+                    caption_button(
+                        "workspace-open-with",
+                        "Open with...",
+                        true,
+                        State::toggle_open_with_menu,
+                    )
+                }),
+        )
 }
 
 /// The preview of the file the reader picked: a picture drawn, a file read
@@ -16199,44 +16211,59 @@ fn change_header(state: &State, path: &str) -> El {
     let copy = path.to_owned();
     let reveal = path.to_owned();
     let open = path.to_owned();
+    let show = path.to_owned();
     let apps = state.open_with_apps();
     let open_label = open_title(state, path);
-    row()
+    // The path takes a line of its own: the actions are wide, and a row that
+    // held both pushed the last of them off the pane, out of reach.
+    col()
         .w_full()
-        .gap(8.0)
-        .center_y()
-        .child(label(path, 12.5, 600.0, TEXT).grow(1.0).truncate())
-        .child(button_tx(
-            "workspace-change-copy",
-            "Copy path",
-            false,
-            state.can_switch(),
-            move |s: &mut State, tx: &mut rune::Tx| s.copy_path(&copy, tx),
-        ))
-        .child(button(
-            "workspace-change-reveal",
-            reveal_label(&state.host_platform),
-            false,
-            state.can_switch(),
-            move |s: &mut State| s.reveal_file(reveal.clone()),
-        ))
-        .child(button(
-            "workspace-change-open",
-            open_label.as_str(),
-            false,
-            state.can_switch(),
-            move |s: &mut State| s.open_file(open.clone()),
-        ))
-        .child(if apps.is_empty() {
-            col()
-        } else {
-            caption_button(
-                "workspace-change-open-with",
-                "Open with...",
-                true,
-                State::toggle_open_with_menu,
-            )
-        })
+        .gap(6.0)
+        .child(label(path, 12.5, 600.0, TEXT).w_full().truncate())
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .flex_wrap()
+                .center_y()
+                .child(button_tx(
+                    "workspace-change-copy",
+                    "Copy path",
+                    false,
+                    state.can_switch(),
+                    move |s: &mut State, tx: &mut rune::Tx| s.copy_path(&copy, tx),
+                ))
+                .child(button(
+                    "workspace-change-reveal",
+                    reveal_label(&state.host_platform),
+                    false,
+                    state.can_switch(),
+                    move |s: &mut State| s.reveal_file(reveal.clone()),
+                ))
+                .child(button(
+                    "workspace-change-open",
+                    open_label.as_str(),
+                    false,
+                    state.can_switch(),
+                    move |s: &mut State| s.open_file(open.clone()),
+                ))
+                .child(caption_button(
+                    "workspace-change-file",
+                    "Show file",
+                    true,
+                    move |s: &mut State| s.workspace_show_file(&show),
+                ))
+                .child(if apps.is_empty() {
+                    col()
+                } else {
+                    caption_button(
+                        "workspace-change-open-with",
+                        "Open with...",
+                        true,
+                        State::toggle_open_with_menu,
+                    )
+                }),
+        )
 }
 
 fn workspace_page(state: &State) -> El {

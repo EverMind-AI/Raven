@@ -8399,6 +8399,13 @@ impl State {
         self.workspace_change = Some(path.to_owned());
     }
 
+    /// Show the file a change names, in the workspace's own file list.
+    pub fn workspace_show_file(&mut self, path: &str) {
+        self.workspace_tab = "files".into();
+        self.workspace_change = None;
+        self.read_file(path.to_owned());
+    }
+
     pub fn read_file(&mut self, path: String) {
         if self.workspace_busy {
             return;
@@ -11559,7 +11566,7 @@ impl State {
             .to_owned();
         let id = self.desk_next_id;
         self.desk_next_id += 1;
-        let dispatched = self.desk_push(DeskPane {
+        let pane = DeskPane {
             id,
             kind: DeskPaneKind::File,
             title,
@@ -11574,7 +11581,17 @@ impl State {
             y: 0.0,
             w: 624.0,
             h: 330.0,
-        }) != 0
+        };
+        // The preview scene has no worker: the file it opens is the one it
+        // already holds.
+        if let Some(body) = self.demo_files.get(path).cloned() {
+            let mut pane = pane;
+            pane.loading = false;
+            pane.body = body;
+            self.desk_push(pane);
+            return;
+        }
+        let dispatched = self.desk_push(pane) != 0
             && self.dispatch(Action::LoadDeskFile {
                 pane_id: id,
                 path: path.to_owned(),
@@ -16518,6 +16535,35 @@ mod tests {
         state.record_change("/tmp/b.rs", "write", 1, 0, Some("+two"));
         assert_eq!(state.desk_changes[0].turn, 1);
         assert_eq!(state.desk_changes[1].turn, 0);
+    }
+
+    #[test]
+    fn the_desk_opens_the_file_a_change_names() {
+        let mut state = State::default();
+        state.demo();
+        state.desk_open_path("/work/raven/main.rs");
+        let pane = state
+            .desk_panes
+            .iter()
+            .find(|pane| pane.path == "/work/raven/main.rs")
+            .expect("the desk holds the file the change named");
+        assert!(!pane.loading);
+        assert!(pane.body.contains("fn main()"));
+    }
+
+    #[test]
+    fn the_workspace_shows_the_file_a_change_names() {
+        let mut state = State::default();
+        state.demo();
+        state.workspace_show_file("/work/raven/main.rs");
+        assert_eq!(state.workspace_tab, "files");
+        assert!(state.workspace_change.is_none());
+        let (path, body) = state
+            .workspace_preview
+            .clone()
+            .expect("the workspace previews the file the change named");
+        assert_eq!(path, "/work/raven/main.rs");
+        assert!(body.contains("fn main()"));
     }
 }
 
