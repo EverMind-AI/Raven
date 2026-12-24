@@ -7040,7 +7040,13 @@ fn desk_pane_view(state: &State, pane: &DeskPane, solo: bool) -> El {
                         move |s: &mut State| s.open_file(open.clone()),
                     )),
             )
-            .child(file_body(&pane.path, &pane.body, state.file_source, true))
+            .child(file_body(
+                state,
+                &pane.path,
+                &pane.body,
+                state.file_source,
+                true,
+            ))
     } else {
         text(pane.body.as_str())
             .color(color(TEXT))
@@ -15617,18 +15623,9 @@ fn code_lines(content: &str) -> El {
 /// The body of a file: a markdown file is read as the prose it is, the
 /// way the web client reads it, and every other file is shown as the text it
 /// holds.
-fn file_body(path: &str, content: &str, source: bool, mono: bool) -> El {
+fn file_body(state: &State, path: &str, content: &str, source: bool, mono: bool) -> El {
     if looks_binary(content) {
-        return col()
-            .key("file-binary")
-            .gap(6.0)
-            .child(label("This file is not text.", 13.0, 500.0, MUTED))
-            .child(label(
-                "Hand it to an application on the host to read it.",
-                12.0,
-                450.0,
-                MUTED,
-            ));
+        return undrawn_file(state, path);
     }
     if !source && is_spreadsheet(path) {
         return csv_table(path, content);
@@ -15692,6 +15689,50 @@ fn reveal_label(platform: &str) -> &'static str {
         "windows" => "Show in File Explorer",
         _ => "Show in file manager",
     }
+}
+
+/// The card a file the client cannot draw wears: the mark of its kind,
+/// what kind of file it is, and the way to open it on the host.
+fn undrawn_file(state: &State, path: &str) -> El {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let extension = file_extension(name);
+    let letters: String = extension.chars().take(4).collect::<String>().to_uppercase();
+    let upper = extension.to_uppercase();
+    let kind = if extension.is_empty() {
+        "This file is not text.".to_owned()
+    } else {
+        crate::i18n::fill("{kind} file", &[("kind", upper.as_str())])
+    };
+    let open = path.to_owned();
+    let open_label = open_title(state, path);
+    col()
+        .key("file-undrawn")
+        .w_full()
+        .gap(8.0)
+        .child(
+            col()
+                .size(48.0, 60.0)
+                .radius(6.0)
+                .fill(color(PANEL))
+                .border_sides([1.0; 4], color(RULE))
+                .center()
+                .child(label(letters.as_str(), 13.0, 650.0, GOLD)),
+        )
+        .child(label("This file is not text.", 13.5, 600.0, TEXT))
+        .child(label(kind.as_str(), 12.0, 450.0, MUTED))
+        .child(label(
+            "Hand it to an application on the host to read it.",
+            12.0,
+            450.0,
+            MUTED,
+        ))
+        .child(button(
+            "file-undrawn-open",
+            open_label.as_str(),
+            true,
+            state.can_switch(),
+            move |s: &mut State| s.open_file(open.clone()),
+        ))
 }
 
 /// Whether a file is a markdown document: the three extensions the web
@@ -15918,7 +15959,7 @@ fn workspace_preview(state: &State) -> El {
                     .grow(1.0)
                     .min_h(0.0)
                     .scroll(ScrollSpec::default())
-                    .child(file_body(path, content, state.file_source, false)),
+                    .child(file_body(state, path, content, state.file_source, false)),
             ),
         None => col().w_full().grow(1.0).center().child(label(
             "Select a file to preview",

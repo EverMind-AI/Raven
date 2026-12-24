@@ -16353,6 +16353,12 @@ impl State {
         );
         self.demo_files
             .insert("/work/raven/diagram.png".into(), String::new());
+        // A file the client cannot draw, so the preview shows what it says
+        // about a file of that kind.
+        self.demo_files.insert(
+            "/work/raven/guide.pdf".into(),
+            "\u{0}PDF-1.7\n%the bytes of a document\n".into(),
+        );
         self.workspace_entries = Some(vec![
             FsEntry {
                 name: "notes.md".into(),
@@ -16378,6 +16384,11 @@ impl State {
                 name: "release.json".into(),
                 dir: false,
                 size: 128,
+            },
+            FsEntry {
+                name: "guide.pdf".into(),
+                dir: false,
+                size: 4096,
             },
             FsEntry {
                 name: "docs".into(),
