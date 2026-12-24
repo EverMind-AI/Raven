@@ -879,6 +879,15 @@ pub struct CredentialRequest {
     pub replaces: bool,
 }
 
+/// A folder chosen in the host's own folder dialog: the path, and
+/// whether the host would let a conversation run there.
+#[derive(Deserialize)]
+pub struct FsPickDirReply {
+    #[serde(default)]
+    pub path: String,
+    pub ok: bool,
+}
+
 /// The credential cards still open on the host, for a session that was
 /// reopened: the turn is still stopped on them.
 #[derive(Deserialize)]

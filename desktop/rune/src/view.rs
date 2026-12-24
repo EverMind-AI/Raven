@@ -872,6 +872,26 @@ fn new_session_menu(state: &State) -> El {
             .on_press(|s: &mut State| s.new_session_in(None))
             .help(default_help),
     );
+    if state.folder_dialog {
+        // The host's own folder dialog: the only way to a folder the reader
+        // has not worked in before.
+        menu = menu.child(
+            row()
+                .key("new-session-pick")
+                .role("button")
+                .label("Choose a local folder...")
+                .focusable(true)
+                .w_full()
+                .gap(6.0)
+                .h(20.0)
+                .px(4.5)
+                .radius(5.0)
+                .hover_fill(color("#332b21"))
+                .child(glyph(&icons::FOLDER, 11.0, MUTED))
+                .child(label("Choose a local folder...", 10.5, 600.0, MUTED))
+                .on_press(State::pick_workdir),
+        );
+    }
     for dir in state.recent_workdirs() {
         let name = workdir_base(&dir).to_owned();
         let path = dir.clone();
@@ -1079,7 +1099,7 @@ fn rail(state: &State) -> El {
                 &icons::PLUS,
                 "New session",
                 true,
-                state.can_switch(),
+                state.can_open(),
                 State::toggle_new_session_menu,
             )
             .w_full(),

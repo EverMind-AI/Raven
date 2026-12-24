@@ -2618,6 +2618,9 @@ pub enum Action {
     Revoke {
         approval: String,
     },
+    /// Open the host's own folder dialog, for the folder a new conversation
+    /// runs in.
+    PickWorkdir,
     AnswerClarify {
         request_id: String,
         answer: String,
@@ -3120,6 +3123,14 @@ pub enum Update {
     /// The rule one answer wrote was taken back, or could not be.
     ApprovalRevoked {
         approval: String,
+        ok: bool,
+    },
+    /// What the host says it can do: the rows a reader is offered.
+    Capabilities(Vec<String>),
+    /// The folder the host's dialog chose, and whether a conversation may
+    /// run there.
+    WorkdirPicked {
+        path: String,
         ok: bool,
     },
     Clarify(Box<ClarifyRequest>),
@@ -3971,6 +3982,9 @@ pub struct State {
     pub trajectory_export_downloaded_job: Option<String>,
     pub sessions: Vec<Session>,
     pub selected: Option<Session>,
+    /// Whether the host has a folder dialog to open: the reader is offered
+    /// it only where one can come up.
+    pub folder_dialog: bool,
     pub entries: Vec<Entry>,
     /// The preview scene's other conversations: each keeps the transcript it
     /// was given, so a reader can walk between them the way the web
@@ -4571,6 +4585,7 @@ impl Default for State {
             trajectory_export_downloaded_job: None,
             sessions: Vec::new(),
             selected: None,
+            folder_dialog: false,
             entries: Vec::new(),
             demo_transcripts: BTreeMap::new(),
             live: None,
@@ -5333,6 +5348,16 @@ impl State {
     pub fn new_session_in(&mut self, workdir: Option<String>) {
         self.new_session_menu_open = false;
         self.open(Action::New { workdir });
+    }
+
+    /// Open the host's own folder dialog, for a folder the reader has not
+    /// worked in before.
+    pub fn pick_workdir(&mut self) {
+        if !self.can_switch() {
+            return;
+        }
+        self.new_session_menu_open = false;
+        self.dispatch(Action::PickWorkdir);
     }
 
     /// The folders the rail's conversations were pinned to, latest first,
@@ -14165,6 +14190,22 @@ impl State {
                 self.template_pages_busy = false;
             }
             Update::Event(event) => self.event(event),
+            Update::Capabilities(capabilities) => {
+                self.folder_dialog = capabilities
+                    .iter()
+                    .any(|capability| capability == "folder-dialog-v1");
+            }
+            Update::WorkdirPicked { path, ok } => {
+                if ok && !path.is_empty() {
+                    self.new_session_in(Some(path));
+                } else if path.is_empty() {
+                    self.new_session_menu_open = true;
+                } else {
+                    self.new_session_menu_open = true;
+                    self.error =
+                        Some("Not a workspace: Raven's own data is here or beneath it.".into());
+                }
+            }
             Update::Approval(approval) => {
                 self.approvals
                     .insert(approval.approval_id.clone(), approval);
@@ -14903,6 +14944,9 @@ impl State {
 
     pub fn demo(&mut self) {
         self.connection = Connection::Demo;
+        // The preview host has a folder dialog, so the row that opens it is
+        // there for the reader to see.
+        self.folder_dialog = true;
         let session = Session::new("demo:checks".into(), "Review the release checks");
         let mut pinned = Session::new("demo:plan".into(), "Plan the next release");
         pinned.pinned = true;
@@ -22996,5 +23040,51 @@ mod waiting_tests {
         state.apply(Update::Approval(approval("session-b")), &mut Tx::default());
         assert!(state.waiting_in("session-b"));
         assert!(!state.waiting_in("session-a"));
+    }
+}
+
+#[cfg(test)]
+mod folder_dialog_tests {
+    use super::*;
+
+    #[test]
+    fn a_host_with_a_folder_dialog_offers_it() {
+        let mut state = State::default();
+        state.apply(
+            Update::Capabilities(vec!["folder-dialog-v1".into()]),
+            &mut Tx::default(),
+        );
+        assert!(state.folder_dialog);
+    }
+
+    #[test]
+    fn a_host_without_one_does_not() {
+        let mut state = State::default();
+        state.apply(
+            Update::Capabilities(vec!["task-board-delta-v1".into()]),
+            &mut Tx::default(),
+        );
+        assert!(!state.folder_dialog);
+    }
+
+    #[test]
+    fn the_folder_the_dialog_chose_is_where_the_conversation_runs() {
+        let mut state = State::default();
+        state.connection = Connection::Online;
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.apply(
+            Update::WorkdirPicked {
+                path: "/work/notes".into(),
+                ok: true,
+            },
+            &mut Tx::default(),
+        );
+        match actions.try_recv() {
+            Ok(Action::New { workdir }) => {
+                assert_eq!(workdir.as_deref(), Some("/work/notes"));
+            }
+            _ => panic!("the conversation must start in the folder that was chosen"),
+        }
     }
 }

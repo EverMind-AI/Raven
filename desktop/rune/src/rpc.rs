@@ -17,8 +17,8 @@ use crate::protocol::{
     CredentialPendingReply, CronDeleted, CronEnabled, CronList, CronRun, CronRuns, CronSaved,
     DagGet, DagNodeReply, DagRunList, Decision, DeckTemplatePagesReply, DeckTemplatePickReply,
     DeckTemplatesListReply, DeliverablesList, EverosRoles, ExtAgentRows, ExtList, FsDirsReply,
-    FsList, FsRead, FsUpload, ImportRun, ImportScan, ImportStatus, ImportStop, InputHistoryList,
-    KnowledgeBaseReply, KnowledgeBases, KnowledgeChunksReply, KnowledgeDocuments,
+    FsList, FsPickDirReply, FsRead, FsUpload, ImportRun, ImportScan, ImportStatus, ImportStop,
+    InputHistoryList, KnowledgeBaseReply, KnowledgeBases, KnowledgeChunksReply, KnowledgeDocuments,
     KnowledgeFolderReply, KnowledgeFolders, KnowledgePagesReply, KnowledgeSearch, KnowledgeStatus,
     MachineAdded, MachineInstallStarted, MachineProblems, MachineRemoved, MachineRows,
     MachinesLocalKeysReply, MemoryList, MemoryStats, ModelCheckKey, ModelDisconnect,
@@ -336,17 +336,29 @@ impl<W: Wire> Rpc<W> {
         self.wire.fetch_image(url).await
     }
 
-    pub async fn hello(&mut self, surface: &'static str) -> Result<()> {
-        self.call::<Value>(
-            "system.hello",
-            json!({
-                "client_version": env!("CARGO_PKG_VERSION"),
-                "surface": surface,
-                "client_capabilities": ["task-board-delta-v1"]
-            }),
-        )
-        .await?;
-        Ok(())
+    /// The handshake, and what the host says it can do: the capabilities
+    /// it announces are the rows a reader is offered.
+    pub async fn hello(&mut self, surface: &'static str) -> Result<Vec<String>> {
+        let reply: Value = self
+            .call::<Value>(
+                "system.hello",
+                json!({
+                    "client_version": env!("CARGO_PKG_VERSION"),
+                    "surface": surface,
+                    "client_capabilities": ["task-board-delta-v1"]
+                }),
+            )
+            .await?;
+        Ok(reply
+            .get("server_capabilities")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default())
     }
 
     pub async fn receive(&mut self) -> Result<Incoming> {
@@ -3961,6 +3973,13 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 } else {
                     (self.notify)(Update::ApprovalFailed(approval));
                 }
+            }
+            Action::PickWorkdir => {
+                let reply: FsPickDirReply = self.rpc.call("fs.pick_dir", json!({})).await?;
+                (self.notify)(Update::WorkdirPicked {
+                    path: reply.path,
+                    ok: reply.ok,
+                });
             }
             Action::Revoke { approval } => {
                 let result: ApprovalResult = self

@@ -2175,3 +2175,44 @@ fn a_conversation_waiting_on_the_reader_says_so_and_keeps_its_card() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_new_conversation_can_be_started_in_a_folder_the_host_opens() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-workdir-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the workdir directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("workdir.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "new-session"}]}"#,
+    )
+    .expect("write the workdir script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.80".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted workdir run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the workdir tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the workdir tree is valid JSON");
+    let keys = tree_keys(&tree);
+    for key in [
+        "new-session-menu",
+        "new-session-default",
+        "new-session-pick",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the folder menu has no {key}: {keys:?}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
