@@ -728,6 +728,18 @@ pub fn citations_in(metadata: &Value) -> Vec<Citation> {
         .collect()
 }
 
+/// How a question the agent asked ended: the answer came back, it came
+/// back in part, or it never came at all. The turn's metadata says which,
+/// the way the web client reads it.
+pub fn ask_user_outcome(metadata: &Value) -> Option<&'static str> {
+    match metadata.get("ask_user_outcome").and_then(Value::as_str) {
+        Some("timed_out") => Some("timed_out"),
+        Some("unanswered") => Some("unanswered"),
+        Some("partial") => Some("partial"),
+        _ => None,
+    }
+}
+
 /// The files a piece of text names, the way the web client finds the paths
 /// inside a tool's output: an absolute path or one under the home
 /// directory, with an extension, standing on its own.
@@ -4302,6 +4314,9 @@ pub struct ToolCall {
     pub url: Option<String>,
     /// The passages the call read from a knowledge base.
     pub citations: Vec<Citation>,
+    /// How a question ended: the answer came back, came back in part, or
+    /// never came at all.
+    pub ask_user_outcome: Option<&'static str>,
 }
 
 /// A passage a call read from a knowledge base: the document it came
@@ -15350,6 +15365,7 @@ impl State {
                         media: None,
                         path,
                         url,
+                        ask_user_outcome: None,
                         citations: Vec::new(),
                     };
                     for removed in message.file_removed.unwrap_or_default() {
@@ -15525,6 +15541,7 @@ impl State {
                         media: None,
                         path,
                         url,
+                        ask_user_outcome: None,
                         citations: Vec::new(),
                     },
                 );
@@ -15554,6 +15571,7 @@ impl State {
                         media: None,
                         path: None,
                         url: None,
+                        ask_user_outcome: None,
                         citations: Vec::new(),
                     });
                 call.ok = ok;
@@ -15563,6 +15581,11 @@ impl State {
                 // carries names them, and the card shows them.
                 if let Some(metadata) = metadata.as_ref() {
                     call.citations = citations_in(metadata);
+                    // A question says how it ended: the answer came back, it
+                    // came back in part, or it never came.
+                    if call.name == "ask_user" {
+                        call.ask_user_outcome = ask_user_outcome(metadata);
+                    }
                 }
                 // A call that made pictures names them in its result: the
                 // card shows them, so the host is asked to draw them.
@@ -15848,6 +15871,7 @@ impl State {
             media: None,
             path: None,
             url: None,
+            ask_user_outcome: None,
             citations: Vec::new(),
         });
         self.add(
@@ -16948,6 +16972,7 @@ impl State {
             media: None,
             path: None,
             url: None,
+            ask_user_outcome: None,
             citations: Vec::new(),
         });
         self.add(
@@ -16969,6 +16994,7 @@ impl State {
             media: None,
             path: None,
             url: None,
+            ask_user_outcome: None,
             citations: Vec::new(),
         });
         // A call that was about a file, so a reader can press the name of
@@ -16993,6 +17019,7 @@ impl State {
             media: None,
             path: Some("/work/raven/main.rs".into()),
             url: None,
+            ask_user_outcome: None,
             citations: Vec::new(),
         });
         // A call that made a picture, so a reader meets the picture the
@@ -17009,6 +17036,7 @@ impl State {
             media: tool_media(poster),
             path: None,
             url: None,
+            ask_user_outcome: None,
             citations: Vec::new(),
         });
         // A call that read a page, so a reader meets the address the card
@@ -17028,6 +17056,7 @@ impl State {
             media: None,
             path: None,
             url: Some("https://raven.evermind.ai/docs/checks".into()),
+            ask_user_outcome: None,
             citations: Vec::new(),
         });
         // A call that read from a knowledge base, so a reader meets the
@@ -17048,6 +17077,7 @@ impl State {
             media: None,
             path: None,
             url: None,
+            ask_user_outcome: None,
             citations: vec![Citation {
                 base_id: "demo".into(),
                 document_id: "doc-1".into(),
@@ -17055,6 +17085,22 @@ impl State {
                 page: Some(1),
                 chunk_index: 0,
             }],
+        });
+        // A question that was only partly answered, so a reader meets the
+        // word that says how the question ended.
+        self.add_tool(ToolCall {
+            name: "ask_user".into(),
+            label: "Which order should the checks run in?".into(),
+            ok: true,
+            truncated: false,
+            changes: Vec::new(),
+            diff: String::new(),
+            preview: "Answered: the source checks first.".into(),
+            media: None,
+            path: None,
+            url: None,
+            ask_user_outcome: Some("partial"),
+            citations: Vec::new(),
         });
         // The picture the preview scene draws for itself.
         if let Some(picture) = demo_picture() {
@@ -17229,6 +17275,29 @@ mod tests {
         assert!(citations_in(&nameless).is_empty());
         // Metadata that names no passages is no passages.
         assert!(citations_in(&serde_json::json!({})).is_empty());
+    }
+
+    #[test]
+    fn a_question_says_how_it_ended() {
+        assert_eq!(
+            ask_user_outcome(&serde_json::json!({ "ask_user_outcome": "partial" })),
+            Some("partial")
+        );
+        assert_eq!(
+            ask_user_outcome(&serde_json::json!({ "ask_user_outcome": "timed_out" })),
+            Some("timed_out")
+        );
+        assert_eq!(
+            ask_user_outcome(&serde_json::json!({ "ask_user_outcome": "unanswered" })),
+            Some("unanswered")
+        );
+        // A word the reader does not know is no outcome.
+        assert_eq!(
+            ask_user_outcome(&serde_json::json!({ "ask_user_outcome": "maybe" })),
+            None
+        );
+        // Metadata that names no outcome is no outcome.
+        assert_eq!(ask_user_outcome(&serde_json::json!({})), None);
     }
 
     #[test]
@@ -19501,6 +19570,7 @@ mod fold_tests {
             media: None,
             path: None,
             url: None,
+            ask_user_outcome: None,
             citations: Vec::new(),
         });
         state.add(Role::Raven, "Writing them now.".into());
@@ -19549,6 +19619,7 @@ mod fold_tests {
             media: None,
             path: None,
             url: None,
+            ask_user_outcome: None,
             citations: Vec::new(),
         });
         state.add(Role::Raven, "The diff looks good.".into());
