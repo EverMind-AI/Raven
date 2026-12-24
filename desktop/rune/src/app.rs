@@ -432,6 +432,26 @@ const NOTICE_SECONDS: f64 = 2.6;
 /// How long the branch notice stays on screen, in seconds.
 const BRANCH_NOTICE_SECONDS: f64 = 6.0;
 
+/// The applications a file can be handed to on the host, by the platform the
+/// gateway runs on: the ones the web client offers, which are the ones a
+/// reader of either front end expects to find.
+fn open_with_apps(platform: &str) -> &'static [&'static str] {
+    match platform {
+        "mac" => &[
+            "Cursor",
+            "Visual Studio Code",
+            "Xcode",
+            "Keynote",
+            "Numbers",
+            "Pages",
+            "Preview",
+            "TextEdit",
+        ],
+        "linux" => &["cursor", "code", "libreoffice", "gedit"],
+        _ => &[],
+    }
+}
+
 const LIVE_VERBS: [&str; 14] = [
     "Circling",
     "Scouting",
@@ -2634,9 +2654,11 @@ pub enum Action {
     RevealFile {
         path: String,
     },
-    /// Hand one file to the host's own application for it.
+    /// Hand one file to the host's own application for it, or to the one
+    /// the reader names.
     OpenFile {
         path: String,
+        app: Option<String>,
     },
     AnswerClarify {
         request_id: String,
@@ -4271,6 +4293,8 @@ pub struct State {
     /// Whether the preview shows the file's own words rather than the prose
     /// they are drawn as.
     pub workspace_source: bool,
+    /// Whether the applications a file can be handed to are on show.
+    pub open_with_menu: bool,
     pub workspace_status: Option<String>,
     pub tasks_open: bool,
     pub boards: Option<TaskBoards>,
@@ -4849,6 +4873,7 @@ impl Default for State {
             workspace_busy: false,
             workspace_preview: None,
             workspace_source: false,
+            open_with_menu: false,
             workspace_status: None,
             tasks_open: false,
             boards: None,
@@ -5429,7 +5454,29 @@ impl State {
     /// Hand one file to the host's own application for it: a kind the page
     /// cannot render opens in whatever the host has for it.
     pub fn open_file(&mut self, path: String) {
-        self.dispatch(Action::OpenFile { path });
+        self.open_with_menu = false;
+        self.dispatch(Action::OpenFile { path, app: None });
+    }
+
+    /// Hand one file to an application the reader names, the way the web
+    /// client hands a file to the app it picked for that kind of file.
+    pub fn open_file_with(&mut self, path: String, app: String) {
+        self.open_with_menu = false;
+        self.dispatch(Action::OpenFile {
+            path,
+            app: Some(app),
+        });
+    }
+
+    /// The applications the host may open a file with: the ones the web
+    /// client offers, by the platform of the machine the gateway runs on.
+    pub fn open_with_apps(&self) -> &'static [&'static str] {
+        open_with_apps(&self.host_platform)
+    }
+
+    /// Show the applications a file can be handed to, or put them away.
+    pub fn toggle_open_with_menu(&mut self) {
+        self.open_with_menu = !self.open_with_menu;
     }
 
     /// Show the previewed file's own words, or the prose they are drawn as:
@@ -15068,6 +15115,9 @@ impl State {
         // The preview host has a folder dialog, so the row that opens it is
         // there for the reader to see.
         self.folder_dialog = true;
+        // The preview host is a mac: the file actions name the file manager
+        // it has, and the applications a file can be handed to.
+        self.host_platform = "mac".into();
         let session = Session::new("demo:checks".into(), "Review the release checks");
         let mut pinned = Session::new("demo:plan".into(), "Plan the next release");
         pinned.pinned = true;
@@ -23303,6 +23353,45 @@ mod copy_path_tests {
             state.notices.last().map(|notice| notice.text.as_str()),
             Some("Could not copy the path.")
         );
+    }
+}
+
+#[cfg(test)]
+mod open_with_tests {
+    use super::*;
+
+    #[test]
+    fn a_mac_host_offers_the_applications_a_reader_expects() {
+        let mut state = State::default();
+        state.host_platform = "mac".into();
+        let apps = state.open_with_apps();
+        assert!(apps.contains(&"Keynote"));
+        assert!(apps.contains(&"TextEdit"));
+    }
+
+    #[test]
+    fn a_windows_host_offers_no_application_by_name() {
+        let mut state = State::default();
+        state.host_platform = "windows".into();
+        assert!(state.open_with_apps().is_empty());
+    }
+
+    #[test]
+    fn the_application_a_file_is_handed_to_is_the_one_the_reader_picked() {
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = State::default();
+        state.commands = Some(sender);
+        state.toggle_open_with_menu();
+        assert!(state.open_with_menu);
+        state.open_file_with("/work/raven/notes.md".into(), "Keynote".into());
+        match actions.try_recv() {
+            Ok(Action::OpenFile { path, app }) => {
+                assert_eq!(path, "/work/raven/notes.md");
+                assert_eq!(app.as_deref(), Some("Keynote"));
+            }
+            _ => panic!("expected an OpenFile action"),
+        }
+        assert!(!state.open_with_menu);
     }
 }
 

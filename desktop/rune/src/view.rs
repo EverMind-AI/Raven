@@ -15122,10 +15122,70 @@ fn file_size(size: u64) -> String {
     }
 }
 
+/// The applications a file can be handed to on the host, the way the
+/// web client offers the ones the host has.
+fn open_with_menu(path: &str, apps: &[&str]) -> El {
+    let mut menu = col()
+        .key("open-with-menu")
+        .w(220.0)
+        .padding(7.0)
+        .gap(4.0)
+        .radius(7.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE));
+    for app in apps {
+        let name = (*app).to_owned();
+        let taken = name.clone();
+        let file = path.to_owned();
+        menu = menu.child(
+            row()
+                .key(format!(
+                    "open-with-{}",
+                    name.to_lowercase().replace(' ', "-")
+                ))
+                .role("button")
+                .label(name.as_str())
+                .focusable(true)
+                .w_full()
+                .gap(6.0)
+                .h(20.0)
+                .px(4.5)
+                .radius(5.0)
+                .hover_fill(color("#332b21"))
+                .child(label(name.as_str(), 10.5, 600.0, MUTED))
+                .on_press(move |s: &mut State| s.open_file_with(file.clone(), taken.clone())),
+        );
+    }
+    menu
+}
+
+/// Whether a file's text is text at all: a byte that cannot be a character
+/// says the file is something else, the way the web client reads it.
+fn looks_binary(content: &str) -> bool {
+    if content.contains('\u{0}') {
+        return true;
+    }
+    let total = content.chars().count();
+    let bad = content.chars().filter(|ch| *ch == '\u{fffd}').count();
+    bad * 100 > total * 2
+}
+
 /// The body of a file in the workspace: a markdown file is read as the
 /// prose it is, the way the web client reads it, and every other file is
 /// shown as the text it holds.
 fn workspace_body(path: &str, content: &str, source: bool) -> El {
+    if looks_binary(content) {
+        return col()
+            .key("workspace-binary")
+            .gap(6.0)
+            .child(label("This file is not text.", 13.0, 500.0, MUTED))
+            .child(label(
+                "Hand it to an application on the host to read it.",
+                12.0,
+                450.0,
+                MUTED,
+            ));
+    }
     if !source && is_markdown(path) {
         let mut kit = Kit::neutral(!light_mode());
         kit.c.text_base = color(TEXT);
@@ -15151,7 +15211,7 @@ fn is_markdown(path: &str) -> bool {
 
 #[cfg(test)]
 mod workspace_tests {
-    use super::is_markdown;
+    use super::{is_markdown, looks_binary};
 
     #[test]
     fn a_markdown_file_is_read_as_prose() {
@@ -15161,6 +15221,13 @@ mod workspace_tests {
         assert!(!is_markdown("/work/raven/notes.txt"));
         assert!(!is_markdown("/work/raven/README"));
         assert!(!is_markdown("/work/v1.2/notes"));
+    }
+
+    #[test]
+    fn a_file_that_is_not_text_says_so() {
+        assert!(looks_binary("a\0b"));
+        assert!(looks_binary("\u{fffd}\u{fffd}ab"));
+        assert!(!looks_binary("plain text"));
     }
 }
 
@@ -15303,7 +15370,8 @@ fn workspace_page(state: &State) -> El {
         "windows" => "Show in File Explorer",
         _ => "Show in file manager",
     };
-    let preview = match &state.workspace_preview {
+    let apps = state.open_with_apps();
+    let mut preview = match &state.workspace_preview {
         Some((path, content)) => {
             let reveal = path.clone();
             let open = path.clone();
@@ -15354,7 +15422,17 @@ fn workspace_page(state: &State) -> El {
                             false,
                             state.can_switch(),
                             move |s: &mut State| s.open_file(open.clone()),
-                        )),
+                        ))
+                        .child(if apps.is_empty() {
+                            col()
+                        } else {
+                            caption_button(
+                                "workspace-open-with",
+                                "Open with...",
+                                true,
+                                State::toggle_open_with_menu,
+                            )
+                        }),
                 )
                 .child(
                     col()
@@ -15373,6 +15451,12 @@ fn workspace_page(state: &State) -> El {
             MUTED,
         )),
     };
+    if state.open_with_menu
+        && !apps.is_empty()
+        && let Some((path, _)) = &state.workspace_preview
+    {
+        preview = preview.child(open_with_menu(path, apps));
+    }
     panel = panel.child(
         row()
             .w_full()
