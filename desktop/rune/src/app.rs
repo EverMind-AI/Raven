@@ -691,6 +691,52 @@ pub fn tool_url(name: &str, arguments: &Map<String, Value>) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// The addresses a piece of text names, the way the web client finds the
+/// links inside a tool's output: an http address, whole, without the
+/// punctuation that ends the sentence rather than the address.
+pub fn urls_in(text: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        let Some(at) = text[index..].find("http") else {
+            break;
+        };
+        let start = index + at;
+        let after = start + 4;
+        // The scheme is http or https: the "s" of https is part of it.
+        let scheme = if text[after..].starts_with("s://") {
+            after + 1
+        } else {
+            after
+        };
+        if !text[scheme..].starts_with("://") {
+            index = after;
+            continue;
+        }
+        let body = scheme + 3;
+        let mut end = body;
+        while end < bytes.len() {
+            let byte = bytes[end];
+            if byte.is_ascii_whitespace()
+                || matches!(byte, b'<' | b'>' | b'"' | b'\'' | b')' | b']')
+            {
+                break;
+            }
+            end += 1;
+        }
+        while end > body && matches!(bytes[end - 1], b'.' | b',' | b';' | b':' | b'!' | b'?') {
+            end -= 1;
+        }
+        let address = &text[start..end];
+        if address.len() > "https://".len() && !found.iter().any(|seen| seen == address) {
+            found.push(address.to_owned());
+        }
+        index = end.max(body);
+    }
+    found
+}
+
 /// The line that says what a failure was, the way the page reads it: the
 /// first line that looks like an error, or the first line at all.
 pub fn first_error_line(text: &str, cap: usize) -> String {
@@ -16841,8 +16887,11 @@ impl State {
             truncated: false,
             changes: Vec::new(),
             diff: String::new(),
-            preview: "The checklist names the source checks, the session tests and the bundle smoke test."
-                .into(),
+            preview: concat!(
+                "The checklist names the source checks, the session tests and the bundle smoke test.\n",
+                "The signing guide lives at https://raven.evermind.ai/docs/signing."
+            )
+            .into(),
             media: None,
             path: None,
             url: Some("https://raven.evermind.ai/docs/checks".into()),
@@ -16993,6 +17042,30 @@ mod tests {
         let empty: Map<String, Value> =
             serde_json::from_value(json!({ "url": "  " })).expect("arguments parse");
         assert_eq!(tool_url("web_fetch", &empty), None);
+    }
+
+    #[test]
+    fn a_result_names_the_addresses_it_read() {
+        assert_eq!(
+            urls_in("See https://raven.evermind.ai/docs/checks for the list."),
+            vec!["https://raven.evermind.ai/docs/checks".to_owned()]
+        );
+        // The punctuation that ends a sentence is not part of the address.
+        assert_eq!(
+            urls_in("Read http://example.com/a."),
+            vec!["http://example.com/a".to_owned()]
+        );
+        // Two addresses are two addresses, and the same one twice is one.
+        assert_eq!(
+            urls_in("https://a.example https://b.example https://a.example"),
+            vec![
+                "https://a.example".to_owned(),
+                "https://b.example".to_owned()
+            ]
+        );
+        // Words that begin like an address are not one.
+        assert!(urls_in("the http server said no").is_empty());
+        assert!(urls_in("https://").is_empty());
     }
 
     #[test]

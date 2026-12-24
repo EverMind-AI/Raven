@@ -2764,19 +2764,25 @@ fn exit_chip(id: u64, code: i64) -> El {
         .child(label(text, 10.5, 600.0, ink))
 }
 
-/// The address a call read, as the link the web client draws under its
-/// output: pressable, and it opens where it points.
-fn link_chip(id: u64, url: &str) -> El {
+/// How an address reads on a chip: without its scheme, and short
+/// enough for one line.
+fn short_address(url: &str) -> String {
     let shown = url
         .trim_start_matches("https://")
         .trim_start_matches("http://");
-    let shown = if shown.chars().count() > 48 {
+    if shown.chars().count() > 48 {
         let head: String = shown.chars().take(47).collect();
         format!("{head}\u{2026}")
     } else {
         shown.to_owned()
-    };
+    }
+}
+
+/// The address a call read, as the link the web client draws under its
+/// output: pressable, and it opens where it points.
+fn link_chip(id: u64, url: &str) -> El {
     let address = url.to_owned();
+    let shown = short_address(url);
     row()
         .key(format!("tool-call-link-{id}"))
         .role("button")
@@ -2790,6 +2796,32 @@ fn link_chip(id: u64, url: &str) -> El {
         .fill(color("#24301f"))
         .child(label(shown.as_str(), 10.5, 600.0, GOLD))
         .on_press(move |s: &mut State, tx: &mut rune::Tx| s.open_page(&address, tx))
+}
+
+/// The addresses a tool's output names, drawn as the links the web client
+/// draws inside the output: each one opens where it points.
+fn url_chips(id: u64, urls: &[String]) -> El {
+    let mut line = row().w_full().gap(6.0);
+    for (index, url) in urls.iter().take(3).enumerate() {
+        let address = url.clone();
+        let shown = short_address(url);
+        line = line.child(
+            row()
+                .key(format!("tool-call-url-{id}-{index}"))
+                .role("button")
+                .label(url.as_str())
+                .focusable(true)
+                .self_start()
+                .h(18.0)
+                .px(6.0)
+                .center()
+                .radius(8.0)
+                .fill(color("#24301f"))
+                .child(label(shown.as_str(), 10.5, 600.0, GOLD))
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| s.open_page(&address, tx)),
+        );
+    }
+    line
 }
 
 /// One picture a tool call made: the file the host drew, or the name of
@@ -2964,16 +2996,24 @@ fn tool_entry_card(state: &State, entry: &crate::app::Entry, copied: bool) -> El
             body = body.child(link_chip(entry.id, url));
         }
         // The words the tool said, unless the pictures are all of it.
-        if !output.is_empty() && call.media.as_ref().is_none_or(|media| media.says_more) {
-            let mut preview: String = output.lines().take(8).collect::<Vec<&str>>().join("\n");
-            if call.truncated {
-                preview.push('\u{2026}');
-            }
+        let mut preview: String = output.lines().take(8).collect::<Vec<&str>>().join("\n");
+        // The addresses those words name, read from the lines the reader
+        // can see: an address cut in half is not an address.
+        let addresses = crate::app::urls_in(&preview);
+        if call.truncated {
+            preview.push('\u{2026}');
+        }
+        if !preview.is_empty() && call.media.as_ref().is_none_or(|media| media.says_more) {
             body = body.child(
                 label(preview.as_str(), 11.5, 450.0, MUTED)
                     .wrap_anywhere()
                     .selectable(true),
             );
+        }
+        // The addresses the output names, each one openable: a reader who
+        // reads an address in the words can follow it.
+        if !addresses.is_empty() {
+            body = body.child(url_chips(entry.id, &addresses));
         }
         // The exit code as its own chip: the output a reader reads does not
         // have to carry the code in its last line to say how it ended.
