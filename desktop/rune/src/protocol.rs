@@ -2004,6 +2004,42 @@ pub struct DagGet {
     pub run: DagRunSnapshot,
 }
 
+/// One node of a graph run, read in full: what it was asked, what it did and
+/// what it answered.
+#[derive(Clone, Deserialize)]
+pub struct DagNodeDetail {
+    pub run_id: String,
+    #[serde(default)]
+    pub node: String,
+    /// What the node was asked.
+    #[serde(default)]
+    pub prompt: Option<String>,
+    #[serde(default)]
+    pub prompt_file: Option<String>,
+    /// What the node answered.
+    #[serde(default)]
+    pub output: Option<String>,
+    #[serde(default)]
+    pub output_file: Option<String>,
+    #[serde(default)]
+    pub output_chars: usize,
+    #[serde(default)]
+    pub output_truncated: bool,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+    /// The node's own conversation, in the shape the delegated calls carry.
+    #[serde(default)]
+    pub messages: Vec<SubagentMessage>,
+}
+
+/// What `dag.node` answers: the node it read.
+#[derive(Deserialize)]
+pub struct DagNodeReply {
+    pub node: DagNodeDetail,
+}
+
 #[derive(Clone, Deserialize)]
 pub struct TaskBoardCard {
     pub session_key: String,
