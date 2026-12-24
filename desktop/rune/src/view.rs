@@ -7895,7 +7895,7 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
     } else if state.memory_open {
         memory_page(state)
     } else if state.dag_open {
-        dag_page(state)
+        dag_page(state, cx)
     } else if state.tasks_open {
         tasks_page(state)
     } else if state.workspace_open {
@@ -17425,9 +17425,9 @@ const DAG_NODE_H: f32 = 54.0;
 const DAG_GAP_X: f32 = 74.0;
 const DAG_GAP_Y: f32 = 22.0;
 
-/// The graph of a run: its nodes in the layers they belong to, and the lines
-/// that say which node waits for which.
-fn dag_graph(run_id: &str, snapshot: &DagRunSnapshot) -> El {
+/// The size the graph of a run takes on its own: as many columns as it
+/// has layers, as many rows as the busiest layer has nodes.
+fn dag_graph_size(snapshot: &DagRunSnapshot) -> [f32; 2] {
     let placements = crate::app::dag_layers(&snapshot.files);
     let layers = placements
         .iter()
@@ -17436,8 +17436,17 @@ fn dag_graph(run_id: &str, snapshot: &DagRunSnapshot) -> El {
         .unwrap_or(0)
         + 1;
     let rows = placements.iter().map(|place| place.row).max().unwrap_or(0) + 1;
-    let width = layers as f32 * (DAG_NODE_W + DAG_GAP_X);
-    let height = rows as f32 * (DAG_NODE_H + DAG_GAP_Y);
+    [
+        layers as f32 * (DAG_NODE_W + DAG_GAP_X),
+        rows as f32 * (DAG_NODE_H + DAG_GAP_Y),
+    ]
+}
+
+/// The graph of a run: its nodes in the layers they belong to, and the lines
+/// that say which node waits for which.
+fn dag_graph(run_id: &str, snapshot: &DagRunSnapshot) -> El {
+    let placements = crate::app::dag_layers(&snapshot.files);
+    let [width, height] = dag_graph_size(snapshot);
     let at = |name: &str| -> Option<(f32, f32)> {
         placements
             .iter()
@@ -17702,7 +17711,7 @@ fn dag_node_detail_view(state: &State) -> El {
     panel
 }
 
-fn dag_page(state: &State) -> El {
+fn dag_page(state: &State, cx: &mut Cx<State>) -> El {
     let mut panel = col()
         .key("dag-page")
         .w_full()
@@ -17818,12 +17827,21 @@ fn dag_page(state: &State) -> El {
                     State::interrupt_dag,
                 ));
             }
-            // The shape of the graph, before the nodes one by one.
+            // The shape of the graph, before the nodes one by one. It is
+            // read in a pane of its own, so a reader can pan it and go
+            // closer to it, the way the web client does.
+            let pane = cx.layout_size("dag-canvas").unwrap_or([620.0, 320.0]);
             detail = detail.child(
-                col()
-                    .w_full()
-                    .scroll(ScrollSpec::default())
-                    .child(dag_graph(snapshot.run_id.as_str(), snapshot)),
+                col().h(320.0).child(
+                    rune_kit::Canvas::new(
+                        |s: &mut State| &mut s.dag_zoom,
+                        dag_graph_size(snapshot),
+                        dag_graph(snapshot.run_id.as_str(), snapshot),
+                    )
+                    .key("dag-canvas")
+                    .label(crate::i18n::localize("Task graph".into()))
+                    .build(&state.dag_zoom, pane),
+                ),
             );
             detail = detail.child(dag_node_detail_view(state));
             let mut nodes = col()

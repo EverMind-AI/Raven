@@ -752,6 +752,21 @@ fn a11y_node<'a>(node: &'a serde_json::Value, key: &str) -> Option<&'a serde_jso
     None
 }
 
+fn a11y_bounds(tree: &serde_json::Value, key: &str) -> Option<[f64; 4]> {
+    let accessibility = tree.get("accessibility")?;
+    let node = a11y_node(accessibility, key)?;
+    let bounds = node.get("bounds")?.as_array()?;
+    if bounds.len() != 4 {
+        return None;
+    }
+    Some([
+        bounds[0].as_f64()?,
+        bounds[1].as_f64()?,
+        bounds[2].as_f64()?,
+        bounds[3].as_f64()?,
+    ])
+}
+
 fn element_rect(tree: &serde_json::Value, key: &str) -> Option<[f64; 4]> {
     let elements = tree.get("elements")?.as_array()?;
     let element = elements
@@ -2313,6 +2328,51 @@ fn a_picture_opens_on_its_own_and_a_press_puts_it_away() {
     assert!(
         !keys.iter().any(|found| found == "image-preview"),
         "the picture is put away: {keys:?}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_graph_of_a_run_can_be_zoomed_into() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-dag-zoom-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the dag zoom directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("dag-zoom.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.20, "type": "tap", "key": "dag"}, {"t": 0.60, "focus_key": "dag-canvas"}, {"t": 0.80, "type": "key", "name": "+"}, {"t": 1.00, "type": "key", "name": "+"}]}"#,
+    )
+    .expect("write the dag zoom script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.40,1.60".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted dag zoom run must finish");
+    let fitted: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.0.json")).expect("read the fitted tree"),
+    )
+    .expect("the fitted tree is valid JSON");
+    let zoomed: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.1.json")).expect("read the zoomed tree"),
+    )
+    .expect("the zoomed tree is valid JSON");
+    let before = a11y_bounds(&fitted, "dag-graph-node-read_notes")
+        .expect("the node of the graph is on the canvas");
+    let after = a11y_bounds(&zoomed, "dag-graph-node-read_notes")
+        .expect("the node of the graph is on the canvas");
+    assert!(
+        after[2] > before[2],
+        "the node grows when the graph is zoomed into, got {} and {}",
+        before[2],
+        after[2]
     );
     std::fs::remove_dir_all(&dir).ok();
 }
