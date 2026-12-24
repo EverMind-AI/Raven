@@ -2954,6 +2954,48 @@ fn a_command_says_how_it_ended() {
 }
 
 #[test]
+fn a_tool_call_shows_the_picture_it_made() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-tool-picture-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the tool picture directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("tool-picture.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.60, "type": "tap", "key": "tool-call-detail-16"}]}"#,
+    )
+    .expect("write the tool picture script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "1.30".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted tool picture run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the tool picture tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the tool picture tree is valid JSON");
+    assert!(
+        tree_has_name(&tree, "shot.png"),
+        "the tool call does not show the picture it made: {:?}",
+        tree_keys(&tree)
+    );
+    // The picture is the result: the words that describe it are not read
+    // out as well.
+    assert!(
+        !tree_has_name(&tree, "paths"),
+        "the tool call reads out the words that describe the picture: {:?}",
+        tree_keys(&tree)
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_tool_call_says_what_it_did() {
     let dir = std::env::temp_dir().join(format!("raven-rune-tool-verb-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the tool verb directory");
