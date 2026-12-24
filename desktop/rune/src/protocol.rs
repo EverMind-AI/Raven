@@ -3056,6 +3056,10 @@ pub enum TurnEvent {
         truncated: bool,
         #[serde(default = "default_true")]
         ok: bool,
+        /// What the call wants a reader to know beside its words: the
+        /// passages a knowledge search found, and the like.
+        #[serde(default)]
+        metadata: Option<Value>,
         #[serde(default)]
         diff: Option<String>,
         #[serde(default)]
