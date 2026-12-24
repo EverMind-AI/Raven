@@ -3506,6 +3506,23 @@ fn graph_words(counts: &crate::app::GraphCounts) -> Option<String> {
     Some(words.join(" · "))
 }
 
+/// The name of a result: the run it came from, which the reader can
+/// open from the card the way the web client opens it.
+fn delivery_title(entry: &crate::app::Entry, delivery: &crate::app::Delivery) -> El {
+    let title = delivery.label.clone();
+    let Some(run_id) = delivery.run_id.clone() else {
+        return label(title.as_str(), 13.0, 650.0, TEXT).wrap_anywhere();
+    };
+    row()
+        .key(format!("delivery-open-{}", entry.id))
+        .role("button")
+        .label(title.as_str())
+        .focusable(true)
+        .w_full()
+        .on_press(move |s: &mut State| s.open_dag_run(&run_id))
+        .child(label(title.as_str(), 13.0, 650.0, TEXT).wrap_anywhere())
+}
+
 /// The nodes of a graph, one row each: the name a node ran under, the
 /// state it ended in, and what it said.
 fn receipt_rows(nodes: &[crate::app::ReceiptNode]) -> El {
@@ -3606,7 +3623,7 @@ fn delivered_entry_card(entry: &crate::app::Entry, open: bool) -> El {
                 .child(glyph(&icons::AGENTS, 13.0, GOLD))
                 .child(from),
         )
-        .child(label(delivery.label.as_str(), 13.0, 650.0, TEXT).wrap_anywhere());
+        .child(delivery_title(entry, delivery));
     // The row that says how it went: the word, and for a graph the cells of
     // its nodes and the words that count them.
     let mut verdict_row = row()

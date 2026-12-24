@@ -4434,6 +4434,8 @@ pub struct Delivery {
     pub status: String,
     pub body: String,
     pub truncated: bool,
+    /// The run the result came from, when it names one.
+    pub run_id: Option<String>,
 }
 
 /// What a delegated run's result says to a reader: the node's own words when
@@ -9226,6 +9228,15 @@ impl State {
             return;
         }
         self.dag_busy = self.dispatch(Action::LoadDagRuns);
+    }
+
+    /// Open the run a result came from: the graph it names, with that run
+    /// the one on show.
+    pub fn open_dag_run(&mut self, run_id: &str) {
+        self.open_dag();
+        if self.dag_selected.as_deref() != Some(run_id) {
+            self.select_dag(run_id);
+        }
     }
 
     pub fn select_dag(&mut self, run_id: &str) {
@@ -15528,6 +15539,7 @@ impl State {
                             agent: run.agent,
                             status: run.status,
                             truncated: run.output_truncated.unwrap_or(false),
+                            run_id: run.run_id,
                             body,
                         });
                         continue;
@@ -15925,6 +15937,7 @@ impl State {
                 label,
                 agent,
                 status,
+                run_id,
                 content,
                 output,
                 output_truncated,
@@ -15938,6 +15951,7 @@ impl State {
                     agent,
                     status,
                     truncated: output_truncated.unwrap_or(false),
+                    run_id,
                     body,
                 });
             }
@@ -16061,6 +16075,7 @@ impl State {
             status: "ok".into(),
             body: "The release notes read well.".into(),
             truncated: false,
+            run_id: None,
         });
         self.add_artifact(Deliverable {
             path: "/tmp/demo/release-notes.md".into(),
@@ -17343,9 +17358,10 @@ impl State {
         // meets the word that says how it went.
         self.add_delivery(Delivery {
             kind: "dag".into(),
-            label: "Release checks".into(),
+            label: "Check the release checks".into(),
             agent: None,
             status: "ok".into(),
+            run_id: Some("run-1".into()),
             body: concat!(
                 "1 completed, 2 failed, 0 cancelled, 0 skipped (of 3)\n",
                 "\n",
