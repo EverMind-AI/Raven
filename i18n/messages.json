@@ -16127,6 +16127,11 @@
     "Changes": "改动",
     "No files changed in this session yet.": "本次会话还没有改动文件。",
     "Select a change to read its diff.": "选一项改动来读它的差异。",
-    "This change is not in the record.": "这项改动不在记录里。"
+    "This change is not in the record.": "这项改动不在记录里。",
+    "Deleted": "已删除",
+    "New file": "新建文件",
+    "Whole file written": "整文件写入",
+    "Edited in place": "局部修改",
+    "No diff was captured for this change.": "没有为这项改动抓到差异。"
   }
 }

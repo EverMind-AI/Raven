@@ -6600,7 +6600,7 @@ fn desk_task_row(card: &TaskBoardCard) -> El {
 
 fn desk_change_row(change: &DeskChange) -> El {
     let path = change.path.clone();
-    let glyph = change_glyph(change.kind.as_str());
+    let (glyph, meaning) = change_mark(change.kind.as_str());
     row()
         .key(format!("desk-change-{}", change.path))
         .role("button")
@@ -6613,7 +6613,7 @@ fn desk_change_row(change: &DeskChange) -> El {
         .radius(6.0)
         .fill(color(BASE))
         .border_sides([1.0; 4], color(RULE))
-        .child(label(glyph, 11.0, 650.0, GOLD))
+        .child(label(glyph, 11.0, 650.0, GOLD).help(crate::i18n::localize(meaning.into())))
         .child(
             col()
                 .grow(1.0)
@@ -6939,11 +6939,50 @@ fn desk_pane_view(state: &State, pane: &DeskPane, solo: bool) -> El {
     } else if pane.loading {
         label("Loading...", 12.5, 500.0, MUTED)
     } else if pane.kind == DeskPaneKind::Change {
-        if pane.body.trim().is_empty() {
-            label("No diff was captured for this change.", 12.0, 500.0, MUTED)
-        } else {
-            diff_body(&pane.body, 400)
-        }
+        // The change's own header: the path it sits at, and the actions that
+        // act on it, the way a file pane carries them.
+        let path = pane.path.clone();
+        let reveal = path.clone();
+        let open = path.clone();
+        let copy = path.clone();
+        col()
+            .w_full()
+            .gap(6.0)
+            .child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .center_y()
+                    .child(
+                        label(path.as_str(), 11.0, 450.0, MUTED)
+                            .grow(1.0)
+                            .truncate(),
+                    )
+                    .child(button_tx(
+                        &format!("desk-pane-{id}-change-copy"),
+                        "Copy path",
+                        false,
+                        true,
+                        move |s: &mut State, tx: &mut rune::Tx| s.copy_path(&copy, tx),
+                    ))
+                    .child(caption_button(
+                        &format!("desk-pane-{id}-change-reveal"),
+                        reveal_label(&state.host_platform),
+                        true,
+                        move |s: &mut State| s.reveal_file(reveal.clone()),
+                    ))
+                    .child(caption_button(
+                        &format!("desk-pane-{id}-change-open"),
+                        "Open in default app",
+                        true,
+                        move |s: &mut State| s.open_file(open.clone()),
+                    )),
+            )
+            .child(if pane.body.trim().is_empty() {
+                label("No diff was captured for this change.", 12.0, 500.0, MUTED)
+            } else {
+                diff_body(&pane.body, 400)
+            })
     } else if pane.kind == DeskPaneKind::File {
         // The file's own header: the path it sits at, and the actions that
         // act on it, the way the workspace preview carries them.
@@ -15947,7 +15986,11 @@ fn workspace_changes(state: &State) -> El {
                     Color::TRANSPARENT
                 })
                 .hover_fill(color(WASH))
-                .child(label(change_glyph(change.kind.as_str()), 11.0, 650.0, GOLD))
+                .child(
+                    label(change_glyph(change.kind.as_str()), 11.0, 650.0, GOLD).help(
+                        crate::i18n::localize(change_mark(change.kind.as_str()).1.into()),
+                    ),
+                )
                 .child(label(path.as_str(), 12.0, 500.0, TEXT).grow(1.0).truncate())
                 .child(label(
                     format!("+{} -{}", change.added, change.deleted),
@@ -15961,15 +16004,20 @@ fn workspace_changes(state: &State) -> El {
     list
 }
 
-/// The mark a change wears: the four kinds of change the web client tells
-/// apart.
-fn change_glyph(kind: &str) -> &'static str {
+/// The mark a change wears, and what it says: the four kinds of change
+/// the web client tells apart.
+fn change_mark(kind: &str) -> (&'static str, &'static str) {
     match kind {
-        "delete" => "D",
-        "add" => "A",
-        "write" => "W",
-        _ => "M",
+        "delete" => ("D", "Deleted"),
+        "add" => ("A", "New file"),
+        "write" => ("W", "Whole file written"),
+        _ => ("M", "Edited in place"),
     }
+}
+
+/// The mark a change wears.
+fn change_glyph(kind: &str) -> &'static str {
+    change_mark(kind).0
 }
 
 /// The diff of the change the reader picked.

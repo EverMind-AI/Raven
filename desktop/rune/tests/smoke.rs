@@ -2558,6 +2558,13 @@ fn a_change_in_the_desk_is_read_as_a_numbered_diff() {
             "the diff tree has no {key}: {keys:?}"
         );
     }
+    // The pane's own keys carry its number, which the demo's own panes may
+    // have taken before it.
+    assert!(
+        keys.iter()
+            .any(|found| found.starts_with("desk-pane-") && found.ends_with("-change-copy")),
+        "the diff tree has no change pane header: {keys:?}"
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 
