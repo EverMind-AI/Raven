@@ -2006,6 +2006,9 @@ pub struct DagSnapshotNode {
     pub node: String,
     #[serde(default)]
     pub subagent: String,
+    /// The nodes this one waits for: the edges of the graph.
+    #[serde(default)]
+    pub depends_on: Vec<String>,
     #[serde(default)]
     pub status: String,
     #[serde(default)]

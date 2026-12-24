@@ -2192,6 +2192,80 @@ fn a_node_of_a_graph_can_be_read_in_full() {
 }
 
 #[test]
+fn the_graph_of_a_run_shows_its_nodes_in_the_layers_they_belong_to() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-dag-graph-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the dag graph directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("dag-graph.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "dag"}]}"#,
+    )
+    .expect("write the dag graph script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.80".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted dag graph run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the dag graph tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the dag graph tree is valid JSON");
+    let keys = tree_keys(&tree);
+    for key in [
+        "dag-graph",
+        "dag-graph-node-read_notes",
+        "dag-graph-node-compare",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the dag graph tree has no {key}: {keys:?}"
+        );
+    }
+    let accessibility = tree
+        .get("accessibility")
+        .expect("the tree carries accessibility nodes");
+    let first = a11y_node(accessibility, "dag-graph-node-read_notes")
+        .expect("the first node of the graph is on the canvas");
+    let second = a11y_node(accessibility, "dag-graph-node-compare")
+        .expect("the second node of the graph is on the canvas");
+    assert_eq!(
+        first.get("role").and_then(serde_json::Value::as_str),
+        Some("button"),
+        "a node of the graph can be pressed"
+    );
+    let first_bounds = first
+        .get("bounds")
+        .and_then(serde_json::Value::as_array)
+        .expect("the first node has bounds");
+    let second_bounds = second
+        .get("bounds")
+        .and_then(serde_json::Value::as_array)
+        .expect("the second node has bounds");
+    let first_right = first_bounds[0]
+        .as_f64()
+        .expect("the first node has a left edge")
+        + first_bounds[2]
+            .as_f64()
+            .expect("the first node has a width");
+    let second_left = second_bounds[0]
+        .as_f64()
+        .expect("the second node has a left edge");
+    assert!(
+        second_left >= first_right,
+        "a node that waits for another sits to the right of it, got {second_left} and {first_right}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_credential_card_waits_in_the_conversation_that_asked_for_it() {
     let dir = std::env::temp_dir().join(format!("raven-rune-credential-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the credential directory");
