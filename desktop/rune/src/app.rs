@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use rune::{Key, KeyEvent, Pixels, TextEdit, Tx};
-use rune_kit::ImageZoom;
+use rune_kit::{ImageZoom, ZoomPan};
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -5005,6 +5005,9 @@ pub struct State {
     /// The pictures the client has drawn, by the path they live at: the
     /// ones a tool call made and the ones a question carried.
     pub pictures: BTreeMap<String, Pixels>,
+    /// The view the graph of a run is read in: where it sits and at what
+    /// scale.
+    pub dag_zoom: ZoomPan,
     /// The picture opened on its own, over everything else.
     pub lightbox: Option<Lightbox>,
     /// The zoom the opened picture is shown at.
@@ -5611,6 +5614,7 @@ impl Default for State {
             workspace_picture: None,
             pictures: BTreeMap::new(),
             pictures_asked: BTreeSet::new(),
+            dag_zoom: ZoomPan::new(),
             lightbox: None,
             lightbox_zoom: ImageZoom::new(),
             workspace_tab: "files".into(),
