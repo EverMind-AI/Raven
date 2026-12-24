@@ -2012,6 +2012,65 @@ fn the_work_of_a_conversation_can_be_seen_and_stopped() {
 }
 
 #[test]
+fn a_search_hit_opens_the_conversation_at_the_message_it_matched() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-search-jump-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the search jump directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("search-jump.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.20, "type": "tap", "key": "session-search"}, {"t": 0.60, "type": "type", "text": "release"}, {"t": 1.00, "type": "key", "name": "Enter"}, {"t": 1.60, "type": "tap", "key": "hit-demo:checks-0"}]}"#,
+    )
+    .expect("write the search jump script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "1.40,2.40".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted search jump run must finish");
+    let found: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.0.json")).expect("read the found tree"),
+    )
+    .expect("the found tree is valid JSON");
+    let found_keys = tree_keys(&found);
+    assert!(
+        found_keys.iter().any(|key| key == "hit-demo:checks-0"),
+        "the search lists the message it matched: {found_keys:?}"
+    );
+    let accessibility = found
+        .get("accessibility")
+        .expect("the tree carries accessibility nodes");
+    let last = a11y_node(accessibility, "turn-nav-mark-21").expect("the last turn's mark is there");
+    assert_eq!(
+        last.get("current").and_then(serde_json::Value::as_str),
+        Some("true"),
+        "the reader is at the end of the conversation before the hit is opened"
+    );
+    let opened: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.1.json")).expect("read the opened tree"),
+    )
+    .expect("the opened tree is valid JSON");
+    let accessibility = opened
+        .get("accessibility")
+        .expect("the tree carries accessibility nodes");
+    let first =
+        a11y_node(accessibility, "turn-nav-mark-1").expect("the first turn's mark is there");
+    assert_eq!(
+        first.get("current").and_then(serde_json::Value::as_str),
+        Some("true"),
+        "the hit opened the conversation at the message it matched"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn the_composer_shows_the_picture_it_carries() {
     let dir = std::env::temp_dir().join(format!("raven-rune-attach-thumb-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the attach thumbnail directory");

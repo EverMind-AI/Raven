@@ -662,10 +662,19 @@ fn hit_row(state: &State, hit: &SearchHit) -> Option<El> {
         .find(|entry| entry.id == hit.session_id)?
         .clone();
     let snippet: String = hit.text.chars().take(160).collect();
-    let opened = session.clone();
+    let who = match hit.role.as_deref() {
+        Some("user") => crate::i18n::localize("You".into()),
+        Some("assistant") => crate::i18n::localize("Raven".into()),
+        _ => String::new(),
+    };
+    let found = hit.clone();
     Some(
         col()
-            .key(format!("hit-{}", hit.session_id))
+            .key(format!(
+                "hit-{}-{}",
+                hit.session_id,
+                hit.message_index.unwrap_or_default()
+            ))
             .role("button")
             .label(format!("{}: {snippet}", session.label()))
             .focusable(true)
@@ -677,8 +686,19 @@ fn hit_row(state: &State, hit: &SearchHit) -> Option<El> {
             .fill(Color::TRANSPARENT)
             .hover_fill(color(WASH))
             .child(label(session.label(), 12.5, 600.0, TEXT).truncate())
-            .child(label(snippet.as_str(), 11.5, 450.0, MUTED).wrap_anywhere())
-            .on_press(move |s: &mut State| s.open(Action::Open(opened.clone()))),
+            .child(
+                row()
+                    .w_full()
+                    .gap(6.0)
+                    .child(label(who.as_str(), 11.0, 600.0, GOLD))
+                    .child(
+                        label(snippet.as_str(), 11.5, 450.0, MUTED)
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .wrap_anywhere(),
+                    ),
+            )
+            .on_press(move |s: &mut State, tx: &mut rune::Tx| s.open_hit(&found, tx)),
     )
 }
 
@@ -970,7 +990,7 @@ fn rail(state: &State) -> El {
         )
         .on_edit(|s: &mut State| &mut s.search)
         .on_submit(|s: &mut State, _| s.search_sessions());
-    if !state.can_switch() {
+    if !state.can_open() {
         search = search.disabled(true);
     }
 
