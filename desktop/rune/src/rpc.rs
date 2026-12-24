@@ -21,17 +21,18 @@ use crate::protocol::{
     KnowledgeChunksReply, KnowledgeDocuments, KnowledgeFolderReply, KnowledgeFolders,
     KnowledgePagesReply, KnowledgeSearch, KnowledgeStatus, MachineAdded, MachineInstallStarted,
     MachineProblems, MachineRemoved, MachineRows, MachinesLocalKeysReply, MemoryList, MemoryStats,
-    ModelCheckKey, ModelDisconnect, ModelOptions, ModelSaveKey, OauthLoginReply, PlugReply,
-    PlughubDetailReply, ProjectSkillsReply, ProviderKeyReply, Push, Sent, Session, SessionBranch,
-    SessionCleared, SessionCompressed, SessionDelete, SessionEffortReply, SessionExport,
-    SessionKnowledge, SessionList, SessionModeReply, SessionOpen, SessionPinned, SessionSearch,
-    SessionTitle, SettingsGet, SettingsSet, SettingsUsage, SetupStatus, SkillDetail,
-    SkillhubRemoveReply, SubagentCancelInstanceReply, SubagentContext, SubagentInstanceCreateReply,
-    SubagentInstanceForgetReply, SubagentInstanceModeReply, SubagentInstanceModelReply,
-    SubagentInstanceTurnsReply, SubagentInstancesReply, SubagentList, SubagentPresetsReply,
-    Subscription, SystemUpgrade, SystemVersion, TaskBoardReply, TaskBoards, TaskList,
-    TrajectoryBlockReply, TrajectoryChangesReply, TrajectoryDetail, TrajectoryExportJob,
-    TrajectoryExportStatus, TrajectoryList, TrajectoryState, TrajectoryTurns, parse_board_reply,
+    ModelCheckKey, ModelDisconnect, ModelFetchModelsReply, ModelOptions, ModelSaveKey,
+    OauthLoginReply, PlugReply, PlughubDetailReply, ProjectSkillsReply, ProviderKeyReply, Push,
+    Sent, Session, SessionBranch, SessionCleared, SessionCompressed, SessionDelete,
+    SessionEffortReply, SessionExport, SessionKnowledge, SessionList, SessionModeReply,
+    SessionOpen, SessionPinned, SessionSearch, SessionTitle, SettingsGet, SettingsSet,
+    SettingsUsage, SetupStatus, SkillDetail, SkillhubRemoveReply, SubagentCancelInstanceReply,
+    SubagentContext, SubagentInstanceCreateReply, SubagentInstanceForgetReply,
+    SubagentInstanceModeReply, SubagentInstanceModelReply, SubagentInstanceTurnsReply,
+    SubagentInstancesReply, SubagentList, SubagentPresetsReply, Subscription, SystemUpgrade,
+    SystemVersion, TaskBoardReply, TaskBoards, TaskList, TrajectoryBlockReply,
+    TrajectoryChangesReply, TrajectoryDetail, TrajectoryExportJob, TrajectoryExportStatus,
+    TrajectoryList, TrajectoryState, TrajectoryTurns, parse_board_reply,
 };
 
 /// The tools the reader switched off, as the config holds them.
@@ -3494,6 +3495,40 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     slug,
                     api_key: reply.api_key,
                 });
+            }
+            Action::FetchProviderModels { slug } => {
+                let reply: ModelFetchModelsReply = self
+                    .rpc
+                    .call("model.fetch_models", json!({"slug": slug}))
+                    .await?;
+                (self.notify)(Update::ProviderModelsFetched {
+                    slug,
+                    models: reply.models,
+                    status: reply.status,
+                    error: reply.error,
+                });
+            }
+            Action::AddProviderModels { slug, models } => {
+                let count = models.len();
+                match self
+                    .rpc
+                    .call::<ModelSaveKey>(
+                        "model.add_models",
+                        json!({"slug": slug, "models": models}),
+                    )
+                    .await
+                {
+                    Ok(reply) => (self.notify)(Update::ProviderModelsAdded {
+                        slug,
+                        name: reply.provider.name,
+                        count,
+                    }),
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::Failed(error.message()));
+                    }
+                    Err(error) => return Err(error),
+                }
+                self.load_models().await?;
             }
             Action::AddProviderModel { slug, model } => {
                 let reply: ModelSaveKey = self

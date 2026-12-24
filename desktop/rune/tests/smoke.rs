@@ -1987,3 +1987,49 @@ fn a_key_on_this_computer_can_be_picked_for_the_machine() {
     );
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn the_models_a_provider_serves_can_be_picked_at_once() {
+    let dir =
+        std::env::temp_dir().join(format!("raven-rune-provider-models-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the provider models directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("provider-models.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "settings"}, {"t": 0.60, "type": "tap", "key": "settings-nav-providers"}, {"t": 1.00, "type": "tap", "key": "provider-candidate-acme-chat-2"}]}"#,
+    )
+    .expect("write the provider models script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "1.50".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted provider models run must finish");
+    let raw =
+        std::fs::read_to_string(dir.join("tree.0.json")).expect("read the provider models tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the provider models tree is valid JSON");
+    let keys = tree_keys(&tree);
+    for key in [
+        "settings-providers-page",
+        "provider-candidates",
+        "provider-models-fetch",
+        "provider-candidate-acme-chat-1",
+        "provider-candidate-acme-chat-2",
+        "provider-models-add",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the provider models tree has no {key}: {keys:?}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
