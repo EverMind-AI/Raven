@@ -6751,7 +6751,7 @@ fn desk_pane_view(state: &State, pane: &DeskPane, solo: bool) -> El {
             MUTED,
         ));
     }
-    if matches!(pane.kind, DeskPaneKind::Change | DeskPaneKind::File) && !pane.path.is_empty() {
+    if pane.kind == DeskPaneKind::Change && !pane.path.is_empty() {
         let path = pane.path.clone();
         head = head.child(button_tx(
             &format!("desk-pane-{id}-copy"),
@@ -6828,11 +6828,61 @@ fn desk_pane_view(state: &State, pane: &DeskPane, solo: bool) -> El {
         }
         lines
     } else if pane.kind == DeskPaneKind::File {
-        text(pane.body.as_str())
-            .color(color(TEXT))
-            .font(TextStyle::new(11.5, 450.0).mono().lh(17.0))
-            .wrap_anywhere()
-            .selectable(true)
+        // The file's own header: the path it sits at, and the actions that
+        // act on it, the way the workspace preview carries them.
+        let path = pane.path.clone();
+        let reveal = path.clone();
+        let open = path.clone();
+        let copy = path.clone();
+        let prose = is_markdown(&pane.path);
+        col()
+            .w_full()
+            .gap(6.0)
+            .child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .center_y()
+                    .child(
+                        label(path.as_str(), 11.0, 450.0, MUTED)
+                            .grow(1.0)
+                            .truncate(),
+                    )
+                    .child(if prose {
+                        caption_button(
+                            &format!("desk-pane-{id}-source"),
+                            if state.file_source {
+                                "Show rendered"
+                            } else {
+                                "Show source"
+                            },
+                            true,
+                            State::toggle_file_source,
+                        )
+                    } else {
+                        col()
+                    })
+                    .child(button_tx(
+                        &format!("desk-pane-{id}-copy"),
+                        "Copy path",
+                        false,
+                        true,
+                        move |s: &mut State, tx: &mut rune::Tx| s.copy_path(&copy, tx),
+                    ))
+                    .child(caption_button(
+                        &format!("desk-pane-{id}-reveal"),
+                        reveal_label(&state.host_platform),
+                        true,
+                        move |s: &mut State| s.reveal_file(reveal.clone()),
+                    ))
+                    .child(caption_button(
+                        &format!("desk-pane-{id}-open"),
+                        "Open in default app",
+                        true,
+                        move |s: &mut State| s.open_file(open.clone()),
+                    )),
+            )
+            .child(file_body(&pane.path, &pane.body, state.file_source, true))
     } else {
         text(pane.body.as_str())
             .color(color(TEXT))
@@ -15170,13 +15220,13 @@ fn looks_binary(content: &str) -> bool {
     bad * 100 > total * 2
 }
 
-/// The body of a file in the workspace: a markdown file is read as the
-/// prose it is, the way the web client reads it, and every other file is
-/// shown as the text it holds.
-fn workspace_body(path: &str, content: &str, source: bool) -> El {
+/// The body of a file: a markdown file is read as the prose it is, the
+/// way the web client reads it, and every other file is shown as the text it
+/// holds.
+fn file_body(path: &str, content: &str, source: bool, mono: bool) -> El {
     if looks_binary(content) {
         return col()
-            .key("workspace-binary")
+            .key("file-binary")
             .gap(6.0)
             .child(label("This file is not text.", 13.0, 500.0, MUTED))
             .child(label(
@@ -15194,12 +15244,29 @@ fn workspace_body(path: &str, content: &str, source: bool) -> El {
         kit.c.bg_base = color(BASE);
         kit.c.layer_01 = color(PANEL);
         return Markdown::new(content)
-            .key("workspace-markdown")
+            .key("file-markdown")
             .selectable(true)
             .wrap_code(true)
             .build(&kit);
     }
+    if mono {
+        return text(content)
+            .color(color(TEXT))
+            .font(TextStyle::new(11.5, 450.0).mono().lh(17.0))
+            .wrap_anywhere()
+            .selectable(true);
+    }
     label(content, 12.0, 450.0, MUTED).wrap_anywhere()
+}
+
+/// The name the host's file manager has, so the button that shows a file
+/// there says what it will do.
+fn reveal_label(platform: &str) -> &'static str {
+    match platform {
+        "mac" => "Reveal in Finder",
+        "windows" => "Show in File Explorer",
+        _ => "Show in file manager",
+    }
 }
 
 /// Whether a file is a markdown document: the three extensions the web
@@ -15365,11 +15432,7 @@ fn workspace_page(state: &State) -> El {
         };
         files = files.child(item);
     }
-    let reveal_label = match state.host_platform.as_str() {
-        "mac" => "Reveal in Finder",
-        "windows" => "Show in File Explorer",
-        _ => "Show in file manager",
-    };
+    let reveal_label = reveal_label(&state.host_platform);
     let apps = state.open_with_apps();
     let mut preview = match &state.workspace_preview {
         Some((path, content)) => {
@@ -15391,13 +15454,13 @@ fn workspace_page(state: &State) -> El {
                         .child(if prose {
                             caption_button(
                                 "workspace-source",
-                                if state.workspace_source {
+                                if state.file_source {
                                     "Show rendered"
                                 } else {
                                     "Show source"
                                 },
                                 true,
-                                State::toggle_workspace_source,
+                                State::toggle_file_source,
                             )
                         } else {
                             col()
@@ -15441,7 +15504,7 @@ fn workspace_page(state: &State) -> El {
                         .grow(1.0)
                         .min_h(0.0)
                         .scroll(ScrollSpec::default())
-                        .child(workspace_body(path, content, state.workspace_source)),
+                        .child(file_body(path, content, state.file_source, false)),
                 )
         }
         None => col().w_full().grow(1.0).center().child(label(
