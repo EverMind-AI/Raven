@@ -15852,7 +15852,14 @@ impl State {
         });
         self.add(
             Role::Raven,
-            "The release notes still name version 1.4, and the build is 1.5.".into(),
+            concat!(
+                "The release notes still name version 1.4, and the build is 1.5.\n\n",
+                "The checks run like this:\n\n",
+                "```sh\n",
+                "cargo test --workspace\n",
+                "```"
+            )
+            .into(),
         );
         self.add(
             Role::User,
