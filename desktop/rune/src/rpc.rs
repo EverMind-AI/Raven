@@ -2267,11 +2267,14 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 let _reply: FsOkReply = self.rpc.call("fs.reveal", params).await?;
                 (self.notify)(Update::WorkspaceNotice("Shown in the file manager.".into()));
             }
-            Action::OpenFile { path } => {
+            Action::OpenFile { path, app } => {
                 let session = self.current.as_ref().map(|entry| entry.id.clone());
                 let mut params = json!({"path": path});
                 if let Some(id) = session {
                     params["session"] = json!(id);
+                }
+                if let Some(app) = app {
+                    params["app"] = json!(app);
                 }
                 let _reply: FsOkReply = self.rpc.call("fs.open", params).await?;
                 (self.notify)(Update::WorkspaceNotice("Opened on the host.".into()));
