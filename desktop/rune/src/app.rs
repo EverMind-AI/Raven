@@ -3246,8 +3246,8 @@ pub enum Action {
     ReadImage {
         path: String,
     },
-    /// Read one picture a tool call made: its own bytes, drawn.
-    ReadToolImage {
+    /// Read one picture: its own bytes, drawn.
+    ReadPicture {
         path: String,
     },
     AnswerClarify {
@@ -3380,8 +3380,8 @@ pub enum Update {
         path: String,
         image: Option<Pixels>,
     },
-    /// The picture a tool call made, or nothing when it could not be drawn.
-    ToolImage {
+    /// A picture the client asked for, or nothing when it could not be drawn.
+    Picture {
         path: String,
         image: Option<Pixels>,
     },
@@ -5002,15 +5002,16 @@ pub struct State {
     /// host could draw it.
     pub workspace_image: Option<String>,
     pub workspace_picture: Option<Pixels>,
-    /// The pictures the tool calls made, by the path they live at.
-    pub tool_images: BTreeMap<String, Pixels>,
+    /// The pictures the client has drawn, by the path they live at: the
+    /// ones a tool call made and the ones a question carried.
+    pub pictures: BTreeMap<String, Pixels>,
     /// The picture opened on its own, over everything else.
     pub lightbox: Option<Lightbox>,
     /// The zoom the opened picture is shown at.
     pub lightbox_zoom: ImageZoom,
-    /// The pictures that have been asked for, so a card that is rebuilt
+    /// The pictures that have been asked for, so a row that is rebuilt
     /// does not ask again.
-    pub tool_images_asked: BTreeSet<String>,
+    pub pictures_asked: BTreeSet<String>,
     /// Which of the two things the workspace shows: the files the session
     /// changed, or the folders the host holds.
     pub workspace_tab: String,
@@ -5608,8 +5609,8 @@ impl Default for State {
             file_source: false,
             workspace_image: None,
             workspace_picture: None,
-            tool_images: BTreeMap::new(),
-            tool_images_asked: BTreeSet::new(),
+            pictures: BTreeMap::new(),
+            pictures_asked: BTreeSet::new(),
             lightbox: None,
             lightbox_zoom: ImageZoom::new(),
             workspace_tab: "files".into(),
@@ -14186,9 +14187,9 @@ impl State {
             Update::WorkspaceNotice(message) => {
                 self.workspace_status = Some(message);
             }
-            Update::ToolImage { path, image } => {
+            Update::Picture { path, image } => {
                 if let Some(pixels) = image {
-                    self.tool_images.insert(path, pixels);
+                    self.pictures.insert(path, pixels);
                 }
             }
             Update::WorkspaceImage { path, image } => {
@@ -15461,6 +15462,11 @@ impl State {
 
     /// Add a row with the moment it was written.
     fn add_at(&mut self, role: Role, text: String, when: Option<Moment>) {
+        if role == Role::User {
+            // A picture the reader sent is a thing to look at, so the host is
+            // asked to draw it.
+            self.ask_message_pictures(&text);
+        }
         self.revision += 1;
         self.entries.push(Entry {
             id: self.revision,
@@ -15479,6 +15485,7 @@ impl State {
 
     /// Add a bubble the reader typed into a turn already under way.
     fn add_mid_turn(&mut self, text: String) {
+        self.ask_message_pictures(&text);
         self.revision += 1;
         self.entries.push(Entry {
             id: self.revision,
@@ -15719,11 +15726,22 @@ impl State {
         self.fold_turns();
     }
 
-    /// Ask the host to draw a picture a tool call made. A picture is asked
-    /// for once: a card that is drawn again does not ask again.
-    fn ask_tool_image(&mut self, path: String) {
-        if self.tool_images_asked.insert(path.clone()) {
-            self.dispatch(Action::ReadToolImage { path });
+    /// Ask the host to draw a picture. A picture is asked for once: a row
+    /// that is drawn again does not ask again.
+    fn ask_picture(&mut self, path: String) {
+        if self.pictures_asked.insert(path.clone()) {
+            self.dispatch(Action::ReadPicture { path });
+        }
+    }
+
+    /// Ask the host to draw the pictures a message carries, so the question
+    /// they belong to can show them.
+    fn ask_message_pictures(&mut self, text: &str) {
+        let (_, attachments) = split_attachments(text);
+        for path in attachments {
+            if is_image_path(&path) {
+                self.ask_picture(path);
+            }
         }
     }
 
@@ -15938,7 +15956,7 @@ impl State {
                 // card shows them, so the host is asked to draw them.
                 if let Some(media) = tool_media(&call.preview) {
                     for path in media.images.clone() {
-                        self.ask_tool_image(path);
+                        self.ask_picture(path);
                     }
                     call.media = Some(media);
                 }
@@ -17306,7 +17324,22 @@ impl State {
         // The preview keeps a second conversation, so a reader can walk
         // between them and meet the card a tool asked for.
         let checks = std::mem::take(&mut self.entries);
-        self.add(Role::User, "Plan the next release.".into());
+        // A picture the reader sent, so a reader meets it where the web
+        // client shows it: above the question it belongs to.
+        self.add(
+            Role::User,
+            concat!(
+                "Plan the next release.\n\n",
+                "[Image: build-failure.png (path: /work/raven/build-failure.png)]"
+            )
+            .into(),
+        );
+        if let Some(picture) = demo_poster() {
+            self.pictures
+                .insert("/work/raven/build-failure.png".into(), picture);
+            self.pictures_asked
+                .insert("/work/raven/build-failure.png".into());
+        }
         // A command that failed, so a reader sees what a failure says about
         // itself without opening its detail.
         self.add_tool(ToolCall {
@@ -17399,9 +17432,8 @@ impl State {
         // The picture the call made, drawn, so a reader can open it on its
         // own.
         if let Some(picture) = demo_poster() {
-            self.tool_images
-                .insert("/work/raven/shot.png".into(), picture);
-            self.tool_images_asked.insert("/work/raven/shot.png".into());
+            self.pictures.insert("/work/raven/shot.png".into(), picture);
+            self.pictures_asked.insert("/work/raven/shot.png".into());
         }
         // A call that read a page, so a reader meets the address the card
         // names and can follow it.
@@ -17762,6 +17794,39 @@ mod tests {
             node_summary: None,
             error: None,
         }
+    }
+
+    #[test]
+    fn a_question_asks_for_the_pictures_it_carries() {
+        let mut state = State::default();
+        state.add_at(
+            Role::User,
+            concat!(
+                "What is wrong with this build?\n\n",
+                "[Image: build.png (path: /work/raven/build.png)]"
+            )
+            .into(),
+            None,
+        );
+        assert!(
+            state.pictures_asked.contains("/work/raven/build.png"),
+            "the picture the reader sent is asked for: {:?}",
+            state.pictures_asked
+        );
+        // A file is not a picture, so the host is not asked to draw it.
+        state.add_at(
+            Role::User,
+            concat!(
+                "And this one?\n\n",
+                "[Attachment: notes.md (path: /work/raven/notes.md)]"
+            )
+            .into(),
+            None,
+        );
+        assert!(
+            !state.pictures_asked.contains("/work/raven/notes.md"),
+            "a file is not drawn as a picture"
+        );
     }
 
     #[test]

@@ -2318,6 +2318,48 @@ fn a_picture_opens_on_its_own_and_a_press_puts_it_away() {
 }
 
 #[test]
+fn a_picture_the_reader_sent_stands_above_the_question() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-ask-photo-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the ask photo directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("ask-photo.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.20, "type": "tap", "key": "session-demo:plan"}, {"t": 0.60, "type": "wheel", "dy": 700, "x": 400, "y": 120}, {"t": 1.00, "type": "tap", "key": "ask-photo-12-build-failure.png"}]}"#,
+    )
+    .expect("write the ask photo script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "1.60".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted ask photo run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the ask photo tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the ask photo tree is valid JSON");
+    let keys = tree_keys(&tree);
+    for key in ["image-preview", "lightbox-image"] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the ask photo tree has no {key}: {keys:?}"
+        );
+    }
+    assert_eq!(
+        tree_name(&tree, "lightbox-image").as_deref(),
+        Some("build-failure.png"),
+        "the picture that opened carries the name the reader gave it"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_credential_card_waits_in_the_conversation_that_asked_for_it() {
     let dir = std::env::temp_dir().join(format!("raven-rune-credential-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the credential directory");
