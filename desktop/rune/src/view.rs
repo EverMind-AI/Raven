@@ -11075,6 +11075,54 @@ fn browser_ref_row(state: &State, entry: &BrowserRef) -> El {
     .w_full()
 }
 
+/// The pages the session looked at, the way the web client lists them.
+fn session_pages(state: &State) -> El {
+    let mut list = col().key("browser-pages").w_full().gap(2.0);
+    list = list.child(label("Pages this session looked at", 12.5, 650.0, TEXT));
+    for page in &state.session_pages {
+        let open = page.url.clone();
+        let key = format!("browser-page-{}", page.url);
+        let shown = page
+            .url
+            .trim_start_matches("https://")
+            .trim_start_matches("http://")
+            .to_owned();
+        list = list.child(
+            row()
+                .key(key)
+                .role("button")
+                .label(page.url.as_str())
+                .w_full()
+                .center_y()
+                .gap(8.0)
+                .px(8.0)
+                .py(6.0)
+                .radius(6.0)
+                .fill(color(BASE))
+                .border_sides([1.0; 4], color(RULE))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(label(shown.as_str(), 12.0, 500.0, TEXT).truncate())
+                        .child(label(
+                            if page.kind == "search" {
+                                "Searched"
+                            } else {
+                                "Fetched"
+                            },
+                            11.0,
+                            450.0,
+                            MUTED,
+                        )),
+                )
+                .on_press(move |s: &mut State| s.browser_open_page(open.clone())),
+        );
+    }
+    list
+}
+
 fn browser_page(state: &State) -> El {
     let mut panel = col()
         .key("browser-page")
@@ -11112,8 +11160,18 @@ fn browser_page(state: &State) -> El {
     if let Some(error) = &state.error {
         panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
     }
+    let mut body = col()
+        .key("browser-body")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(12.0)
+        .scroll(ScrollSpec::default());
+    if !state.session_pages.is_empty() {
+        body = body.child(session_pages(state));
+    }
     let Some(browser) = &state.browser else {
-        return panel.child(label(
+        body = body.child(label(
             if state.browser_busy {
                 "Reading the browser state..."
             } else {
@@ -11123,19 +11181,13 @@ fn browser_page(state: &State) -> El {
             500.0,
             MUTED,
         ));
+        return panel.child(body);
     };
 
     let available = browser.available != Some(false);
     let started = browser.started.unwrap_or(false);
     let headful = browser.headful.unwrap_or(false);
     let loading = browser.loading.unwrap_or(false);
-    let mut body = col()
-        .key("browser-body")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .gap(12.0)
-        .scroll(ScrollSpec::default());
 
     let mut facts = vec![if started {
         "running".to_owned()

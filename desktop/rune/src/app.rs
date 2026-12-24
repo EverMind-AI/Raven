@@ -366,6 +366,14 @@ pub struct DeskChange {
     pub diff: String,
 }
 
+/// One page the session looked at: the url it fetched or the words it
+/// searched for.
+#[derive(Clone)]
+pub struct PageRow {
+    pub url: String,
+    pub kind: String,
+}
+
 #[derive(Clone)]
 pub struct ProviderOverlay {
     pub model: String,
@@ -4562,6 +4570,9 @@ pub struct State {
     pub browser_refs: Option<Vec<BrowserRef>>,
     pub browser_console: Option<Vec<BrowserConsoleLine>>,
     pub browser_pixels: Option<Pixels>,
+    /// The pages this session looked at, the way the web client records
+    /// them: the url it fetched or the words it searched for.
+    pub session_pages: Vec<PageRow>,
     pub browser_url: TextEdit,
     pub browser_busy: bool,
     pub browser_status: Option<String>,
@@ -5090,6 +5101,7 @@ impl Default for State {
             browser_refs: None,
             browser_console: None,
             browser_pixels: None,
+            session_pages: Vec::new(),
             browser_url: TextEdit::new(""),
             browser_busy: false,
             browser_status: None,
@@ -11762,6 +11774,44 @@ impl State {
         self.browser_busy = self.dispatch(Action::BrowserOpen { url });
     }
 
+    /// Open one page the session looked at in the gateway's browser.
+    pub fn browser_open_page(&mut self, url: String) {
+        if self.browser_busy {
+            return;
+        }
+        let url = url.trim().to_owned();
+        if url.is_empty() {
+            return;
+        }
+        self.browser_status = Some("Opening page...".into());
+        self.browser_busy = self.dispatch(Action::BrowserOpen { url });
+    }
+
+    /// The page a tool looked at, the way the web client records it: the url
+    /// it fetched or the words it searched for.
+    fn record_page(&mut self, name: &str, arguments: &Map<String, Value>) {
+        let (field, kind) = match name {
+            "web_fetch" => ("url", "fetch"),
+            "web_search" => ("query", "search"),
+            _ => return,
+        };
+        let Some(text) = arguments.get(field).and_then(Value::as_str) else {
+            return;
+        };
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        self.session_pages.retain(|page| page.url != text);
+        self.session_pages.insert(
+            0,
+            PageRow {
+                url: text.to_owned(),
+                kind: kind.to_owned(),
+            },
+        );
+    }
+
     pub fn browser_nav(&mut self, action: &str) {
         if self.browser_busy {
             return;
@@ -14876,6 +14926,7 @@ impl State {
                         .as_ref()
                         .map(|call| parse_arguments(&call.arguments))
                         .unwrap_or_default();
+                    self.record_page(&name, &arguments);
                     let mut entry = ToolCall {
                         label: tool_label(&name, &arguments, None),
                         name,
@@ -15032,6 +15083,7 @@ impl State {
                 display,
             } => {
                 self.live = None;
+                self.record_page(&name, &arguments);
                 let label = tool_label(&name, &arguments, display.as_deref());
                 self.tools.insert(
                     tool_call_id,
@@ -16263,6 +16315,20 @@ impl State {
                 cannot_start_reason: None,
             },
         ]);
+        // The pages the session looked at, the way the web client records
+        // them: a url it fetched and the words it searched for.
+        let mut fetched = Map::new();
+        fetched.insert(
+            "url".into(),
+            Value::String("https://raven.evermind.ai/docs".into()),
+        );
+        self.record_page("web_fetch", &fetched);
+        let mut searched = Map::new();
+        searched.insert(
+            "query".into(),
+            Value::String("release notes template".into()),
+        );
+        self.record_page("web_search", &searched);
         // The workspace the preview shows: a folder with a file in it, so
         // the file actions have something to act on.
         self.workspace_path = "/work/raven".into();
@@ -23636,6 +23702,23 @@ mod open_with_tests {
         let mut state = State::default();
         state.host_platform = "windows".into();
         assert!(state.open_with_apps().is_empty());
+    }
+
+    #[test]
+    fn the_pages_a_session_looked_at_are_recorded() {
+        let mut state = State::default();
+        let mut arguments = Map::new();
+        arguments.insert(
+            "url".into(),
+            Value::String("https://example.com/docs".into()),
+        );
+        state.record_page("web_fetch", &arguments);
+        assert_eq!(state.session_pages.len(), 1);
+        assert_eq!(state.session_pages[0].url, "https://example.com/docs");
+        assert_eq!(state.session_pages[0].kind, "fetch");
+        // A tool that looked at nothing adds nothing.
+        state.record_page("read_file", &arguments);
+        assert_eq!(state.session_pages.len(), 1);
     }
 
     #[test]
