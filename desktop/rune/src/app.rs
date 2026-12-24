@@ -1639,6 +1639,10 @@ pub fn ask_is_clipped(body: &str) -> bool {
 
 pub const ATTACHMENT_NOTE: &str = "[attachments, saved in the workspace]";
 
+/// How far under the transcript's top a message lands when a search hit
+/// opens it.
+pub const JUMP_LEAD: f32 = 16.0;
+
 pub fn split_attachments(text: &str) -> (String, Vec<String>) {
     let mut marker_paths: Vec<String> = Vec::new();
     let mut kept_lines: Vec<&str> = Vec::new();
@@ -4657,6 +4661,14 @@ pub struct Lightbox {
     pub name: String,
 }
 
+/// Where a search hit lands: the conversation it was found in and the
+/// message it matched.
+#[derive(Clone, Debug, PartialEq)]
+pub struct JumpTarget {
+    pub session: String,
+    pub message: usize,
+}
+
 /// What a media call produced, read once: the pictures it made, and whether
 /// the pictures are the whole of it.
 pub struct ToolMedia {
@@ -4790,6 +4802,12 @@ pub struct State {
     pub task_rows: Vec<TaskRow>,
     /// The task whose steps are open on the board.
     pub task_fork: Option<String>,
+    /// The conversation a search hit named and the message it matched: the
+    /// reader is taken to that message when the conversation opens.
+    pub jump: Option<JumpTarget>,
+    /// The rows the stored messages opened, by the position of the message
+    /// in the list the session resumes with.
+    pub message_entries: BTreeMap<usize, u64>,
     /// The view the board of a task's steps is read in.
     pub task_zoom: ZoomPan,
     pub task_epoch: u64,
@@ -5430,6 +5448,8 @@ impl Default for State {
             turn_verb_seed: 0,
             task_rows: Vec::new(),
             task_fork: None,
+            jump: None,
+            message_entries: BTreeMap::new(),
             task_zoom: ZoomPan::new(),
             task_epoch: 0,
             subagent_roster: None,
@@ -6899,9 +6919,31 @@ impl State {
             self.clear_search();
             return;
         }
+        if self.connection == Connection::Demo {
+            self.demo_search(&query);
+            return;
+        }
         if self.can_switch() {
             self.dispatch(Action::Search { query });
         }
+    }
+
+    /// The demo answers a search with the one hit its transcript holds, so a
+    /// reader can see what a match opens.
+    fn demo_search(&mut self, query: &str) {
+        let said = "Review the release checks and flag anything that could block the build.";
+        self.hits = if said.to_lowercase().contains(&query.to_lowercase()) {
+            vec![SearchHit {
+                session_id: "demo:checks".into(),
+                text: said.into(),
+                message_index: Some(0),
+                role: Some("user".into()),
+            }]
+        } else {
+            Vec::new()
+        };
+        self.searched = true;
+        self.search_truncated = false;
     }
 
     pub fn clear_search(&mut self) {
@@ -15147,7 +15189,9 @@ impl State {
                 self.permission_busy = self.dispatch(Action::LoadPermission);
                 let _ = self.dispatch(Action::LoadArtifacts { seed: true });
                 self.restore_messages(messages);
-                tx.scroll_to_bottom_instant("conversation");
+                if !self.reveal_jump(tx) {
+                    tx.scroll_to_bottom_instant("conversation");
+                }
                 if changed {
                     tx.focus("composer", false);
                 }
@@ -15657,124 +15701,182 @@ impl State {
     /// the tool calls it made and the messages themselves.
     fn restore_messages(&mut self, messages: Vec<StoredMessage>) {
         let mut calls: BTreeMap<String, WireToolCall> = BTreeMap::new();
-        for message in messages {
+        self.message_entries.clear();
+        for (index, message) in messages.into_iter().enumerate() {
+            let before = self.entries.len();
             let when = message.timestamp.as_deref().and_then(crate::clock::parse);
-            match message.role.as_str() {
-                "user" => {
-                    if let Some(origin) = message.origin {
-                        let body = message.text.clone().unwrap_or_default();
-                        let (said, note) = match origin.as_str() {
-                            "cron" => cron_reminder(&body).unwrap_or_default(),
-                            _ => (String::new(), String::new()),
+            'message: {
+                match message.role.as_str() {
+                    "user" => {
+                        if let Some(origin) = message.origin {
+                            let body = message.text.clone().unwrap_or_default();
+                            let (said, note) = match origin.as_str() {
+                                "cron" => cron_reminder(&body).unwrap_or_default(),
+                                _ => (String::new(), String::new()),
+                            };
+                            self.add_runtime_turn(origin, said, note, when);
+                            self.remember_message_row(index, before);
+                            break 'message;
+                        }
+                        if let Some(run) = message.delegated {
+                            let body = delivered_body(
+                                message.text.as_deref().unwrap_or_default(),
+                                run.output.as_deref(),
+                            );
+                            self.add_delivery(Delivery {
+                                kind: run.kind,
+                                label: run.label,
+                                agent: run.agent,
+                                status: run.status,
+                                truncated: run.output_truncated.unwrap_or(false),
+                                run_id: run.run_id,
+                                body,
+                            });
+                            self.remember_message_row(index, before);
+                            break 'message;
+                        }
+                        if let Some(body) = message.text
+                            && !body.trim().is_empty()
+                        {
+                            self.add_at(Role::User, body, when);
+                        }
+                    }
+                    "assistant" => {
+                        if let Some(notice) = message.notice {
+                            self.add_notice(Notice {
+                                kind: notice.kind,
+                                detail: notice.detail.unwrap_or_default(),
+                            });
+                            break 'message;
+                        }
+                        if let Some(thought) = message.reasoning_content
+                            && !thought.trim().is_empty()
+                        {
+                            self.add_at(Role::Thinking, thought, when);
+                        }
+                        if let Some(body) = message.text
+                            && !body.trim().is_empty()
+                        {
+                            self.add_at(Role::Raven, body, when);
+                        }
+                        for call in message.tool_calls.unwrap_or_default() {
+                            calls.insert(call.id.clone(), call);
+                        }
+                    }
+                    "tool" => {
+                        let call = message
+                            .tool_call_id
+                            .as_ref()
+                            .and_then(|id| calls.get(id))
+                            .cloned();
+                        let name = call
+                            .as_ref()
+                            .map(|call| call.name.clone())
+                            .or_else(|| message.name.clone())
+                            .unwrap_or_default();
+                        let arguments = call
+                            .as_ref()
+                            .map(|call| parse_arguments(&call.arguments))
+                            .unwrap_or_default();
+                        self.record_page(&name, &arguments);
+                        let path = tool_path(&name, &arguments);
+                        let url = tool_url(&name, &arguments);
+                        let question = ask_user_question(&arguments);
+                        let mut entry = ToolCall {
+                            label: tool_label(&name, &arguments, None),
+                            name,
+                            ok: true,
+                            truncated: false,
+                            changes: Vec::new(),
+                            diff: message.diff.clone().unwrap_or_default(),
+                            preview: message.text.clone().unwrap_or_default(),
+                            media: None,
+                            path,
+                            url,
+                            question,
+                            ask_user_outcome: None,
+                            citations: Vec::new(),
                         };
-                        self.add_runtime_turn(origin, said, note, when);
-                        continue;
+                        for removed in message.file_removed.unwrap_or_default() {
+                            let deleted = removed
+                                .before
+                                .as_deref()
+                                .map_or(0, |before| before.lines().count() as u64);
+                            entry.changes.push(ToolChange {
+                                path: removed.path.clone(),
+                                kind: "delete".into(),
+                                added: 0,
+                                removed: deleted,
+                            });
+                        }
+                        for written in message.file_written.unwrap_or_default() {
+                            let kind = if written.created { "add" } else { "write" };
+                            entry.changes.push(ToolChange {
+                                path: written.path.clone(),
+                                kind: kind.to_owned(),
+                                added: written.added.unwrap_or(0),
+                                removed: written.removed.unwrap_or(0),
+                            });
+                        }
+                        self.add_tool(entry);
                     }
-                    if let Some(run) = message.delegated {
-                        let body = delivered_body(
-                            message.text.as_deref().unwrap_or_default(),
-                            run.output.as_deref(),
-                        );
-                        self.add_delivery(Delivery {
-                            kind: run.kind,
-                            label: run.label,
-                            agent: run.agent,
-                            status: run.status,
-                            truncated: run.output_truncated.unwrap_or(false),
-                            run_id: run.run_id,
-                            body,
-                        });
-                        continue;
-                    }
-                    if let Some(body) = message.text
-                        && !body.trim().is_empty()
-                    {
-                        self.add_at(Role::User, body, when);
-                    }
+                    _ => {}
                 }
-                "assistant" => {
-                    if let Some(notice) = message.notice {
-                        self.add_notice(Notice {
-                            kind: notice.kind,
-                            detail: notice.detail.unwrap_or_default(),
-                        });
-                        continue;
-                    }
-                    if let Some(thought) = message.reasoning_content
-                        && !thought.trim().is_empty()
-                    {
-                        self.add_at(Role::Thinking, thought, when);
-                    }
-                    if let Some(body) = message.text
-                        && !body.trim().is_empty()
-                    {
-                        self.add_at(Role::Raven, body, when);
-                    }
-                    for call in message.tool_calls.unwrap_or_default() {
-                        calls.insert(call.id.clone(), call);
-                    }
-                }
-                "tool" => {
-                    let call = message
-                        .tool_call_id
-                        .as_ref()
-                        .and_then(|id| calls.get(id))
-                        .cloned();
-                    let name = call
-                        .as_ref()
-                        .map(|call| call.name.clone())
-                        .or_else(|| message.name.clone())
-                        .unwrap_or_default();
-                    let arguments = call
-                        .as_ref()
-                        .map(|call| parse_arguments(&call.arguments))
-                        .unwrap_or_default();
-                    self.record_page(&name, &arguments);
-                    let path = tool_path(&name, &arguments);
-                    let url = tool_url(&name, &arguments);
-                    let question = ask_user_question(&arguments);
-                    let mut entry = ToolCall {
-                        label: tool_label(&name, &arguments, None),
-                        name,
-                        ok: true,
-                        truncated: false,
-                        changes: Vec::new(),
-                        diff: message.diff.clone().unwrap_or_default(),
-                        preview: message.text.clone().unwrap_or_default(),
-                        media: None,
-                        path,
-                        url,
-                        question,
-                        ask_user_outcome: None,
-                        citations: Vec::new(),
-                    };
-                    for removed in message.file_removed.unwrap_or_default() {
-                        let deleted = removed
-                            .before
-                            .as_deref()
-                            .map_or(0, |before| before.lines().count() as u64);
-                        entry.changes.push(ToolChange {
-                            path: removed.path.clone(),
-                            kind: "delete".into(),
-                            added: 0,
-                            removed: deleted,
-                        });
-                    }
-                    for written in message.file_written.unwrap_or_default() {
-                        let kind = if written.created { "add" } else { "write" };
-                        entry.changes.push(ToolChange {
-                            path: written.path.clone(),
-                            kind: kind.to_owned(),
-                            added: written.added.unwrap_or(0),
-                            removed: written.removed.unwrap_or(0),
-                        });
-                    }
-                    self.add_tool(entry);
-                }
-                _ => continue,
+                self.remember_message_row(index, before);
             }
         }
         self.fold_turns();
+    }
+
+    /// The row a stored message opened, kept so that a search hit can be
+    /// read at it: the row that says what the message said.
+    fn remember_message_row(&mut self, index: usize, before: usize) {
+        if let Some(entry) = self.entries[before..]
+            .iter()
+            .find(|entry| matches!(entry.role, Role::User | Role::Raven))
+        {
+            self.message_entries.insert(index, entry.id);
+        }
+    }
+
+    /// Take the reader to the message a search hit matched, when the
+    /// conversation holding it is the one on the page. Whether the reader
+    /// was taken there.
+    fn reveal_jump(&mut self, tx: &mut rune::Tx) -> bool {
+        let Some(target) = self.jump.clone() else {
+            return false;
+        };
+        let Some(selected) = self.selected.as_ref().map(|entry| entry.id.clone()) else {
+            return false;
+        };
+        if selected != target.session {
+            return false;
+        }
+        let Some(entry) = self.message_entries.get(&target.message).copied() else {
+            return false;
+        };
+        self.jump = None;
+        tx.release_stick_bottom("conversation");
+        tx.scroll_key_to(entry.to_string(), JUMP_LEAD);
+        true
+    }
+
+    /// Open the conversation a search hit was found in, at the message it
+    /// matched.
+    pub fn open_hit(&mut self, hit: &SearchHit, tx: &mut rune::Tx) {
+        self.jump = hit.message_index.map(|message| JumpTarget {
+            session: hit.session_id.clone(),
+            message,
+        });
+        if let Some(session) = self
+            .sessions
+            .iter()
+            .find(|entry| entry.id == hit.session_id)
+            .cloned()
+        {
+            self.open(Action::Open(session));
+        }
+        self.reveal_jump(tx);
     }
 
     /// Ask the host to draw a picture. A picture is asked for once: a row
@@ -16225,6 +16327,11 @@ impl State {
             Role::User,
             "Review the release checks and flag anything that could block the build.".into(),
         );
+        // The message a search hit names, so the demo can open the
+        // conversation at it.
+        if let Some(entry) = self.entries.last() {
+            self.message_entries.insert(0, entry.id);
+        }
         self.add(
             Role::Raven,
             concat!(
@@ -20789,6 +20896,42 @@ mod timestamp_tests {
             notice: None,
             timestamp: timestamp.map(str::to_owned),
         }
+    }
+
+    #[test]
+    fn a_stored_message_is_remembered_by_the_row_it_opened() {
+        let mut state = State::default();
+        state.restore_messages(vec![
+            stamped("user", "Where is the bundle key?", None),
+            stamped("assistant", "It is in the host config.", None),
+        ]);
+        let question = state
+            .message_entries
+            .get(&0)
+            .copied()
+            .expect("the question opened a row");
+        let answer = state
+            .message_entries
+            .get(&1)
+            .copied()
+            .expect("the answer opened a row");
+        assert_ne!(question, answer);
+        assert_eq!(
+            state
+                .entries
+                .iter()
+                .find(|entry| entry.id == question)
+                .map(|entry| entry.text.as_str()),
+            Some("Where is the bundle key?")
+        );
+        assert_eq!(
+            state
+                .entries
+                .iter()
+                .find(|entry| entry.id == answer)
+                .map(|entry| entry.text.as_str()),
+            Some("It is in the host config.")
+        );
     }
 
     #[test]

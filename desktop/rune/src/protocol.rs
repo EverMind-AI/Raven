@@ -89,11 +89,18 @@ pub struct SessionList {
     pub sessions: Vec<Session>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 pub struct SearchHit {
     pub session_id: String,
     #[serde(default)]
     pub text: String,
+    /// The position of the message in the list the session resumes with, so
+    /// a client can open the conversation at it.
+    #[serde(default)]
+    pub message_index: Option<usize>,
+    /// Who said the message that matched.
+    #[serde(default)]
+    pub role: Option<String>,
 }
 
 #[derive(Deserialize)]
