@@ -3585,6 +3585,16 @@ fn a_task_graph_says_how_it_went() {
         "the graph does not say how it went: {:?}",
         tree_names(&tree)
     );
+    assert!(
+        tree_has_name(&tree, "1/3 done"),
+        "the graph does not count its nodes: {:?}",
+        tree_names(&tree)
+    );
+    assert!(
+        tree_has_name(&tree, "2 failed"),
+        "the graph does not say how many nodes failed: {:?}",
+        tree_names(&tree)
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 
