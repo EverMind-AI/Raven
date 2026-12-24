@@ -2782,6 +2782,10 @@ pub enum Action {
     ReadImage {
         path: String,
     },
+    /// Read one picture a tool call made: its own bytes, drawn.
+    ReadToolImage {
+        path: String,
+    },
     AnswerClarify {
         request_id: String,
         answer: String,
@@ -2909,6 +2913,11 @@ pub enum Update {
     /// The picture the host drew for a file, or nothing when it could not
     /// draw it.
     WorkspaceImage {
+        path: String,
+        image: Option<Pixels>,
+    },
+    /// The picture a tool call made, or nothing when it could not be drawn.
+    ToolImage {
         path: String,
         image: Option<Pixels>,
     },
@@ -4127,6 +4136,74 @@ pub struct ToolCall {
     pub changes: Vec<ToolChange>,
     pub diff: String,
     pub preview: String,
+    /// The pictures the call made, when what it made was a picture.
+    pub media: Option<ToolMedia>,
+}
+
+/// What a media call produced, read once: the pictures it made, and whether
+/// the pictures are the whole of it.
+pub struct ToolMedia {
+    pub images: Vec<String>,
+    pub says_more: bool,
+}
+
+/// The pictures a tool's result names, read the way the web client reads
+/// them: a tool that says it succeeded and lists its paths, or a tool that
+/// says it is fine and names one file or a list of them. A result that
+/// carries an error is not a picture: what went wrong is what the reader
+/// needs, and it is already words.
+pub fn tool_media(text: &str) -> Option<ToolMedia> {
+    let seen: Value = serde_json::from_str(text.trim()).ok()?;
+    let bag = seen.as_object()?;
+    if bag.get("error").is_some_and(|error| !error.is_null()) {
+        return None;
+    }
+    let mut images: Vec<String> = Vec::new();
+    if bag.get("success").and_then(Value::as_bool) == Some(true) {
+        if let Some(list) = bag.get("paths").and_then(Value::as_array) {
+            for item in list {
+                if let Some(path) = item.as_str().filter(|path| !path.is_empty()) {
+                    images.push(path.to_owned());
+                }
+            }
+        }
+    }
+    if bag.get("ok").and_then(Value::as_bool) == Some(true) {
+        let mut take = |value: &Value| {
+            if let Some(path) = value
+                .get("path")
+                .and_then(Value::as_str)
+                .filter(|path| !path.is_empty())
+            {
+                images.push(path.to_owned());
+            }
+        };
+        take(&seen);
+        if let Some(list) = bag.get("results").and_then(Value::as_array) {
+            for item in list {
+                take(item);
+            }
+        }
+    }
+    if images.is_empty() {
+        return None;
+    }
+    // A batch where one entry failed has both a picture to show and
+    // something to read, so the words stay.
+    let failed = bag
+        .get("results")
+        .and_then(Value::as_array)
+        .is_some_and(|list| {
+            list.iter()
+                .any(|item| item.get("error").is_some_and(|error| !error.is_null()))
+        });
+    let says_more = failed
+        || bag.get("next_step").is_some_and(|step| match step {
+            Value::Null => false,
+            Value::String(text) => !text.is_empty(),
+            _ => true,
+        });
+    Some(ToolMedia { images, says_more })
 }
 
 /// One file a tool call touched.
@@ -4430,6 +4507,11 @@ pub struct State {
     /// host could draw it.
     pub workspace_image: Option<String>,
     pub workspace_picture: Option<Pixels>,
+    /// The pictures the tool calls made, by the path they live at.
+    pub tool_images: BTreeMap<String, Pixels>,
+    /// The pictures that have been asked for, so a card that is rebuilt
+    /// does not ask again.
+    pub tool_images_asked: BTreeSet<String>,
     /// Which of the two things the workspace shows: the files the session
     /// changed, or the folders the host holds.
     pub workspace_tab: String,
@@ -5027,6 +5109,8 @@ impl Default for State {
             file_source: false,
             workspace_image: None,
             workspace_picture: None,
+            tool_images: BTreeMap::new(),
+            tool_images_asked: BTreeSet::new(),
             workspace_tab: "files".into(),
             workspace_change: None,
             demo_files: BTreeMap::new(),
@@ -13558,6 +13642,11 @@ impl State {
             Update::WorkspaceNotice(message) => {
                 self.workspace_status = Some(message);
             }
+            Update::ToolImage { path, image } => {
+                if let Some(pixels) = image {
+                    self.tool_images.insert(path, pixels);
+                }
+            }
             Update::WorkspaceImage { path, image } => {
                 let drawn = image.is_some();
                 self.workspace_image = Some(path);
@@ -15046,6 +15135,7 @@ impl State {
                         changes: Vec::new(),
                         diff: message.diff.clone().unwrap_or_default(),
                         preview: message.text.clone().unwrap_or_default(),
+                        media: None,
                     };
                     for removed in message.file_removed.unwrap_or_default() {
                         let deleted = removed
@@ -15074,6 +15164,14 @@ impl State {
             }
         }
         self.fold_turns();
+    }
+
+    /// Ask the host to draw a picture a tool call made. A picture is asked
+    /// for once: a card that is drawn again does not ask again.
+    fn ask_tool_image(&mut self, path: String) {
+        if self.tool_images_asked.insert(path.clone()) {
+            self.dispatch(Action::ReadToolImage { path });
+        }
     }
 
     fn add_tool(&mut self, call: ToolCall) {
@@ -15207,6 +15305,7 @@ impl State {
                         changes: Vec::new(),
                         diff: String::new(),
                         preview: String::new(),
+                        media: None,
                     },
                 );
             }
@@ -15231,10 +15330,19 @@ impl State {
                         changes: Vec::new(),
                         diff: String::new(),
                         preview: String::new(),
+                        media: None,
                     });
                 call.ok = ok;
                 call.truncated = truncated;
                 call.preview = result_preview;
+                // A call that made pictures names them in its result: the
+                // card shows them, so the host is asked to draw them.
+                if let Some(media) = tool_media(&call.preview) {
+                    for path in media.images.clone() {
+                        self.ask_tool_image(path);
+                    }
+                    call.media = Some(media);
+                }
                 if let Some(change) = file_change {
                     let (added, deleted) = match &change.before {
                         Some(before) => line_delta(before, &change.after),
@@ -15507,6 +15615,7 @@ impl State {
             changes: Vec::new(),
             diff: String::new(),
             preview: "Release notes for 1.4\nExit code: 0".into(),
+            media: None,
         });
         self.add(
             Role::Raven,
@@ -16596,6 +16705,7 @@ impl State {
                 "Exit code: 1\n",
             )
             .into(),
+            media: None,
         });
         self.add(
             Role::Raven,
@@ -16613,7 +16723,26 @@ impl State {
             changes: Vec::new(),
             diff: String::new(),
             preview: "1.4 ships the bundle key on Friday.".into(),
+            media: None,
         });
+        // A call that made a picture, so a reader meets the picture the
+        // card names.
+        let poster = "{\"success\": true, \"paths\": [\"/work/raven/shot.png\"]}";
+        self.add_tool(ToolCall {
+            name: "image_generate".into(),
+            label: "a poster for release 1.5".into(),
+            ok: true,
+            truncated: false,
+            changes: Vec::new(),
+            diff: String::new(),
+            preview: poster.into(),
+            media: tool_media(poster),
+        });
+        // The picture the preview scene draws for itself.
+        if let Some(picture) = demo_picture() {
+            self.tool_images
+                .insert("/work/raven/shot.png".into(), picture);
+        }
     }
 }
 
@@ -16715,6 +16844,43 @@ mod tests {
         assert_eq!(split_mcp_name("mcp_acme"), (None, "mcp_acme".to_owned()));
         assert_eq!(split_mcp_name("mcp__tool"), (None, "mcp__tool".to_owned()));
         assert_eq!(split_mcp_name("mcp_acme_"), (None, "mcp_acme_".to_owned()));
+    }
+
+    #[test]
+    fn a_result_names_the_pictures_it_made() {
+        let media =
+            tool_media("{\"success\": true, \"paths\": [\"/work/a.png\", \"/work/b.png\"]}")
+                .expect("the pictures are named");
+        assert_eq!(
+            media.images,
+            vec!["/work/a.png".to_owned(), "/work/b.png".to_owned()]
+        );
+        assert!(!media.says_more);
+        // A tool that says it is fine and names one file.
+        let one =
+            tool_media("{\"ok\": true, \"path\": \"/work/a.png\"}").expect("the picture is named");
+        assert_eq!(one.images, vec!["/work/a.png".to_owned()]);
+        // A batch of them.
+        let batch =
+            tool_media("{\"ok\": true, \"results\": [{\"path\": \"/work/a.png\"}, {\"path\": \"/work/b.png\"}]}")
+                .expect("the pictures are named");
+        assert_eq!(batch.images.len(), 2);
+        // A result that failed is not a picture: what went wrong is the words.
+        assert!(
+            tool_media("{\"success\": true, \"paths\": [\"/work/a.png\"], \"error\": \"no key\"}")
+                .is_none()
+        );
+        // A result that says nothing about pictures is not a picture either.
+        assert!(tool_media("just words").is_none());
+        assert!(tool_media("{\"success\": true, \"paths\": []}").is_none());
+        // A batch where one entry failed has both a picture and something to
+        // read.
+        let mixed = tool_media(
+            "{\"ok\": true, \"results\": [{\"path\": \"/work/a.png\"}, {\"error\": \"no slide\"}]}",
+        )
+        .expect("the picture is named");
+        assert_eq!(mixed.images.len(), 1);
+        assert!(mixed.says_more);
     }
 
     #[test]
@@ -18904,6 +19070,7 @@ mod fold_tests {
             changes: Vec::new(),
             diff: String::new(),
             preview: "wrote 1 line".into(),
+            media: None,
         });
         state.add(Role::Raven, "Writing them now.".into());
         state
@@ -18948,6 +19115,7 @@ mod fold_tests {
             changes: Vec::new(),
             diff: String::new(),
             preview: String::new(),
+            media: None,
         });
         state.add(Role::Raven, "The diff looks good.".into());
         state.fold_turns();

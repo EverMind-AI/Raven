@@ -1296,6 +1296,23 @@ fn row_marks(state: &State, entry: &Entry) -> Vec<(u64, u8)> {
     marks
 }
 
+/// The pictures a row shows, and how many of them have landed: a row that
+/// waits for a picture has to be drawn again when it arrives.
+fn row_pictures(state: &State, entry: &Entry) -> usize {
+    entry
+        .tool
+        .as_ref()
+        .and_then(|call| call.media.as_ref())
+        .map(|media| {
+            media
+                .images
+                .iter()
+                .filter(|path| state.tool_images.contains_key(*path))
+                .count()
+        })
+        .unwrap_or_default()
+}
+
 /// One row of the transcript. A row inside a fold is drawn by the same code
 /// as a row on its own.
 fn entry_card(state: &State, entry: &Entry, live: bool, previous: Option<Moment>) -> El {
@@ -1312,13 +1329,16 @@ fn entry_card(state: &State, entry: &Entry, live: bool, previous: Option<Moment>
             // them carries its own toggles: a fold that does not know they
             // were opened paints them as they were.
             let mut marks: Vec<(u64, u8)> = Vec::new();
+            let mut pictures: Vec<(u64, usize)> = Vec::new();
             for step in &fold.steps {
                 marks.extend(row_marks(state, step));
+                pictures.push((step.id, row_pictures(state, step)));
             }
-            (fold.open, fold.steps.len(), marks)
+            (fold.open, fold.steps.len(), marks, pictures)
         })
-        .unwrap_or((false, 0, Vec::new()));
+        .unwrap_or((false, 0, Vec::new(), Vec::new()));
     let tool_open = state.tool_open.contains(&entry.id);
+    let pictures = row_pictures(state, entry);
     let now = crate::clock::now();
     rune::memo(
         format!(
@@ -1336,6 +1356,7 @@ fn entry_card(state: &State, entry: &Entry, live: bool, previous: Option<Moment>
             expanded,
             folded,
             tool_open,
+            pictures,
             (now.year, now.month, now.day),
             previous.map(|when| (when.year, when.month, when.day, when.hour, when.minute)),
         ),
@@ -2740,6 +2761,38 @@ fn exit_chip(id: u64, code: i64) -> El {
         .child(label(text, 10.5, 600.0, ink))
 }
 
+/// One picture a tool call made: the file the host drew, or the name of
+/// the file while it is on its way.
+fn tool_picture(state: &State, id: u64, path: &str, width: Option<f32>) -> El {
+    let name = path.rsplit('/').next().unwrap_or(path).to_owned();
+    let key = format!("tool-call-image-{id}-{name}");
+    match state.tool_images.get(path) {
+        Some(pixels) => {
+            let mut shot = el()
+                .key(key)
+                .label(name.as_str())
+                .h(200.0)
+                .radius(8.0)
+                .fill(color(BASE))
+                .pixels_fit(pixels, SurfaceFit::Fit);
+            shot = match width {
+                Some(width) => shot.w(width).h(width),
+                None => shot.w_full(),
+            };
+            shot
+        }
+        None => row()
+            .key(key)
+            .label(name.as_str())
+            .h(28.0)
+            .px(10.0)
+            .center()
+            .radius(6.0)
+            .fill(color(BASE))
+            .child(label(name.as_str(), 11.5, 500.0, MUTED)),
+    }
+}
+
 /// A tool call in the transcript: what it was called, what it was about,
 /// what it changed and whether it worked.
 fn tool_entry_card(state: &State, entry: &crate::app::Entry, copied: bool) -> El {
@@ -2843,7 +2896,23 @@ fn tool_entry_card(state: &State, entry: &crate::app::Entry, copied: bool) -> El
         if !call.diff.is_empty() {
             body = body.child(diff_body(&call.diff, 120));
         }
-        if !output.is_empty() {
+        // The pictures the call made: the picture is the result, the way
+        // the web client shows it instead of the words that describe it.
+        if let Some(media) = &call.media {
+            if media.images.len() > 1 {
+                let mut shots = row().w_full().gap(8.0);
+                for path in &media.images {
+                    shots = shots.child(tool_picture(state, entry.id, path, Some(160.0)));
+                }
+                body = body.child(shots);
+            } else {
+                for path in &media.images {
+                    body = body.child(tool_picture(state, entry.id, path, None));
+                }
+            }
+        }
+        // The words the tool said, unless the pictures are all of it.
+        if !output.is_empty() && call.media.as_ref().is_none_or(|media| media.says_more) {
             let mut preview: String = output.lines().take(8).collect::<Vec<&str>>().join("\n");
             if call.truncated {
                 preview.push('\u{2026}');
