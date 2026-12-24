@@ -15540,6 +15540,124 @@ mod workspace_tests {
     }
 }
 
+/// The header of a preview: the path of the file, and the actions that
+/// act on it.
+fn preview_header(state: &State, path: &str) -> El {
+    let reveal = path.to_owned();
+    let open = path.to_owned();
+    let copy = path.to_owned();
+    let rendered = is_markdown(path) || is_json(path);
+    let apps = state.open_with_apps();
+    row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(label(path, 12.5, 600.0, TEXT).grow(1.0).truncate())
+        .child(if rendered {
+            caption_button(
+                "workspace-source",
+                if state.file_source {
+                    "Show rendered"
+                } else {
+                    "Show source"
+                },
+                true,
+                State::toggle_file_source,
+            )
+        } else {
+            col()
+        })
+        .child(button_tx(
+            "workspace-copy",
+            "Copy path",
+            false,
+            state.can_switch(),
+            move |s: &mut State, tx: &mut rune::Tx| s.copy_path(&copy, tx),
+        ))
+        .child(button(
+            "workspace-reveal",
+            reveal_label(&state.host_platform),
+            false,
+            state.can_switch(),
+            move |s: &mut State| s.reveal_file(reveal.clone()),
+        ))
+        .child(button(
+            "workspace-open",
+            "Open in default app",
+            false,
+            state.can_switch(),
+            move |s: &mut State| s.open_file(open.clone()),
+        ))
+        .child(if apps.is_empty() {
+            col()
+        } else {
+            caption_button(
+                "workspace-open-with",
+                "Open with...",
+                true,
+                State::toggle_open_with_menu,
+            )
+        })
+}
+
+/// The preview of the file the reader picked: a picture drawn, a file read
+/// in the way its kind is read, and nothing yet when no file is picked.
+fn workspace_preview(state: &State) -> El {
+    if let Some(path) = state.workspace_image.as_deref() {
+        let head = preview_header(state, path);
+        return match state.workspace_picture.as_ref() {
+            Some(pixels) => col()
+                .w_full()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(6.0)
+                .child(head)
+                .child(
+                    el().key("workspace-picture")
+                        .w_full()
+                        .grow(1.0)
+                        .min_h(0.0)
+                        .pixels_fit(pixels, SurfaceFit::Fit),
+                ),
+            None => col()
+                .w_full()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(6.0)
+                .child(head)
+                .child(label(
+                    "This picture could not be drawn here.",
+                    13.0,
+                    500.0,
+                    MUTED,
+                )),
+        };
+    }
+    match &state.workspace_preview {
+        Some((path, content)) => col()
+            .w_full()
+            .grow(1.0)
+            .min_w(0.0)
+            .gap(6.0)
+            .child(preview_header(state, path))
+            .child(
+                col()
+                    .key("workspace-preview")
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .scroll(ScrollSpec::default())
+                    .child(file_body(path, content, state.file_source, false)),
+            ),
+        None => col().w_full().grow(1.0).center().child(label(
+            "Select a file to preview",
+            13.0,
+            500.0,
+            MUTED,
+        )),
+    }
+}
+
 fn workspace_page(state: &State) -> El {
     let mut panel = col()
         .key("workspace-page")
@@ -15618,9 +15736,13 @@ fn workspace_page(state: &State) -> El {
         let target = child_path.clone();
         let is_dir = entry.dir;
         let selected = state
-            .workspace_preview
-            .as_ref()
-            .is_some_and(|(path, _)| path == &child_path);
+            .workspace_image
+            .as_deref()
+            .is_some_and(|path| path == child_path)
+            || state
+                .workspace_preview
+                .as_ref()
+                .is_some_and(|(path, _)| path == &child_path);
         let mut item = row()
             .key(format!("fs-{child_path}"))
             .role("button")
@@ -15674,91 +15796,14 @@ fn workspace_page(state: &State) -> El {
         };
         files = files.child(item);
     }
-    let reveal_label = reveal_label(&state.host_platform);
     let apps = state.open_with_apps();
-    let mut preview = match &state.workspace_preview {
-        Some((path, content)) => {
-            let reveal = path.clone();
-            let open = path.clone();
-            let copy = path.clone();
-            let rendered = is_markdown(path) || is_json(path);
-            col()
-                .w_full()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(6.0)
-                .child(
-                    row()
-                        .w_full()
-                        .gap(8.0)
-                        .center_y()
-                        .child(label(path.as_str(), 12.5, 600.0, TEXT).grow(1.0).truncate())
-                        .child(if rendered {
-                            caption_button(
-                                "workspace-source",
-                                if state.file_source {
-                                    "Show rendered"
-                                } else {
-                                    "Show source"
-                                },
-                                true,
-                                State::toggle_file_source,
-                            )
-                        } else {
-                            col()
-                        })
-                        .child(button_tx(
-                            "workspace-copy",
-                            "Copy path",
-                            false,
-                            state.can_switch(),
-                            move |s: &mut State, tx: &mut rune::Tx| s.copy_path(&copy, tx),
-                        ))
-                        .child(button(
-                            "workspace-reveal",
-                            reveal_label,
-                            false,
-                            state.can_switch(),
-                            move |s: &mut State| s.reveal_file(reveal.clone()),
-                        ))
-                        .child(button(
-                            "workspace-open",
-                            "Open in default app",
-                            false,
-                            state.can_switch(),
-                            move |s: &mut State| s.open_file(open.clone()),
-                        ))
-                        .child(if apps.is_empty() {
-                            col()
-                        } else {
-                            caption_button(
-                                "workspace-open-with",
-                                "Open with...",
-                                true,
-                                State::toggle_open_with_menu,
-                            )
-                        }),
-                )
-                .child(
-                    col()
-                        .key("workspace-preview")
-                        .w_full()
-                        .grow(1.0)
-                        .min_h(0.0)
-                        .scroll(ScrollSpec::default())
-                        .child(file_body(path, content, state.file_source, false)),
-                )
-        }
-        None => col().w_full().grow(1.0).center().child(label(
-            "Select a file to preview",
-            13.0,
-            500.0,
-            MUTED,
-        )),
-    };
+    let mut preview = workspace_preview(state);
     if state.open_with_menu
         && !apps.is_empty()
-        && let Some((path, _)) = &state.workspace_preview
+        && let Some(path) = state.workspace_image.as_deref().or(state
+            .workspace_preview
+            .as_ref()
+            .map(|(path, _)| path.as_str()))
     {
         preview = preview.child(open_with_menu(path, apps));
     }

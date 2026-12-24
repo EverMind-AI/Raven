@@ -2453,6 +2453,43 @@ fn a_code_file_in_the_workspace_is_read_as_its_lines() {
 }
 
 #[test]
+fn a_picture_in_the_workspace_is_drawn() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-picture-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the picture directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("picture.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "workspace"}, {"t": 0.30, "type": "tap", "key": "fs-/work/raven/diagram.png"}]}"#,
+    )
+    .expect("write the picture script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.80".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted picture run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the picture tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the picture tree is valid JSON");
+    let keys = tree_keys(&tree);
+    for key in ["workspace-picture", "workspace-copy"] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the picture tree has no {key}: {keys:?}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_workspace_file_can_be_handed_to_an_application() {
     let dir = std::env::temp_dir().join(format!("raven-rune-apps-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the apps directory");

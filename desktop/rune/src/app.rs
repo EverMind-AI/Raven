@@ -432,6 +432,33 @@ const NOTICE_SECONDS: f64 = 2.6;
 /// How long the branch notice stays on screen, in seconds.
 const BRANCH_NOTICE_SECONDS: f64 = 6.0;
 
+/// The extensions a file name is a picture by: the ones the web client
+/// draws as pictures.
+const IMAGE_EXTENSIONS: [&str; 8] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "avif"];
+
+/// Whether a file is a picture: the kinds the web client draws as one.
+pub fn is_image_path(path: &str) -> bool {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let extension = name.rsplit('.').next().unwrap_or_default();
+    if extension == name {
+        return false;
+    }
+    IMAGE_EXTENSIONS.contains(&extension.to_ascii_lowercase().as_str())
+}
+
+/// The picture the preview scene shows for an image file: a checkerboard,
+/// drawn from the bytes a picture of that kind is made of.
+fn demo_picture() -> Option<Pixels> {
+    use base64::Engine as _;
+
+    const PICTURE: &str = "iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAYAAADgdz34AAAANUlEQVR42mN4sCXqPzLWUpJAwZTKM4xaQNACahuILj9qAWELRpPpaD4YtWA0mY7mg1ELgBgAKHnaPRmdVkoAAAAASUVORK5CYII=";
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(PICTURE)
+        .ok()?;
+    let (width, height, rgba) = crate::rpc::decode_image_bytes(&bytes)?;
+    Some(Pixels::from_rgba(width, height, rgba))
+}
+
 /// The applications a file can be handed to on the host, by the platform the
 /// gateway runs on: the ones the web client offers, which are the ones a
 /// reader of either front end expects to find.
@@ -2660,6 +2687,10 @@ pub enum Action {
         path: String,
         app: Option<String>,
     },
+    /// Read one file of the workspace as a picture: its own bytes, drawn.
+    ReadImage {
+        path: String,
+    },
     AnswerClarify {
         request_id: String,
         answer: String,
@@ -2783,6 +2814,12 @@ pub enum Update {
         path: String,
         content: String,
         truncated: bool,
+    },
+    /// The picture the host drew for a file, or nothing when it could not
+    /// draw it.
+    WorkspaceImage {
+        path: String,
+        image: Option<Pixels>,
     },
     Boards(TaskBoards),
     BoardsStatus(String),
@@ -4293,6 +4330,10 @@ pub struct State {
     /// Whether a file is shown as its own words rather than the prose
     /// they are drawn as.
     pub file_source: bool,
+    /// The picture the preview is showing, and the picture itself when the
+    /// host could draw it.
+    pub workspace_image: Option<String>,
+    pub workspace_picture: Option<Pixels>,
     /// The files the preview scene reads for itself.
     pub demo_files: BTreeMap<String, String>,
     /// Whether the applications a file can be handed to are on show.
@@ -4875,6 +4916,8 @@ impl Default for State {
             workspace_busy: false,
             workspace_preview: None,
             file_source: false,
+            workspace_image: None,
+            workspace_picture: None,
             demo_files: BTreeMap::new(),
             open_with_menu: false,
             workspace_status: None,
@@ -8284,6 +8327,13 @@ impl State {
             self.demo_read_file(&path);
             return;
         }
+        self.workspace_image = None;
+        self.workspace_picture = None;
+        if is_image_path(&path) {
+            self.workspace_image = Some(path.clone());
+            self.workspace_busy = self.dispatch(Action::ReadImage { path });
+            return;
+        }
         self.workspace_busy = self.dispatch(Action::ReadFile { path });
     }
 
@@ -8294,9 +8344,17 @@ impl State {
             self.workspace_status = Some("That file is not in the preview.".into());
             return;
         };
-        self.workspace_preview = Some((path.to_owned(), content));
         self.file_source = false;
         self.workspace_status = None;
+        if is_image_path(path) {
+            self.workspace_preview = None;
+            self.workspace_image = Some(path.to_owned());
+            self.workspace_picture = demo_picture();
+            return;
+        }
+        self.workspace_image = None;
+        self.workspace_picture = None;
+        self.workspace_preview = Some((path.to_owned(), content));
     }
 
     pub fn open_tasks(&mut self) {
@@ -13282,6 +13340,17 @@ impl State {
             Update::WorkspaceNotice(message) => {
                 self.workspace_status = Some(message);
             }
+            Update::WorkspaceImage { path, image } => {
+                let drawn = image.is_some();
+                self.workspace_image = Some(path);
+                self.workspace_picture = image;
+                self.workspace_busy = false;
+                self.workspace_status = if drawn {
+                    None
+                } else {
+                    Some("This picture could not be drawn here.".into())
+                };
+            }
             Update::WorkspaceFile {
                 path,
                 content,
@@ -16159,11 +16228,18 @@ impl State {
             "/work/raven/release.json".into(),
             "{\n  \"name\": \"Release 1.4\",\n  \"checks\": [\"unit\", \"smoke\"],\n  \"ready\": true\n}".into(),
         );
+        self.demo_files
+            .insert("/work/raven/diagram.png".into(), String::new());
         self.workspace_entries = Some(vec![
             FsEntry {
                 name: "notes.md".into(),
                 dir: false,
                 size: 1284,
+            },
+            FsEntry {
+                name: "diagram.png".into(),
+                dir: false,
+                size: 110,
             },
             FsEntry {
                 name: "main.rs".into(),
@@ -23447,6 +23523,20 @@ mod copy_path_tests {
             state.notices.last().map(|notice| notice.text.as_str()),
             Some("Could not copy the path.")
         );
+    }
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::is_image_path;
+
+    #[test]
+    fn a_picture_is_the_kind_the_web_client_draws() {
+        assert!(is_image_path("/work/raven/diagram.png"));
+        assert!(is_image_path("/work/raven/photo.JPG"));
+        assert!(is_image_path("shot.webp"));
+        assert!(!is_image_path("/work/raven/notes.md"));
+        assert!(!is_image_path("/work/raven/README"));
     }
 }
 
