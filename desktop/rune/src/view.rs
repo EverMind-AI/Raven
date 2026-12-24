@@ -15352,6 +15352,51 @@ fn json_value(value: &serde_json::Value) -> String {
     }
 }
 
+/// The kinds of file the web client reads as code: the ones it numbers
+/// the lines of.
+const CODE_EXTENSIONS: [&str; 36] = [
+    "c", "cfg", "conf", "cpp", "css", "diff", "env", "go", "h", "ini", "java", "js", "json",
+    "jsonl", "jsx", "kt", "log", "lua", "patch", "php", "pl", "py", "pyi", "rb", "rs", "sh", "sql",
+    "swift", "toml", "ts", "tsx", "txt", "vue", "yaml", "yml", "zsh",
+];
+
+/// Whether a file is a code file: the kinds the web client numbers the
+/// lines of.
+fn is_code(path: &str) -> bool {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    CODE_EXTENSIONS.contains(&file_extension(name).as_str())
+}
+
+/// A code file reads as the lines it is: each line numbered, the way the
+/// web client draws it.
+fn code_lines(content: &str) -> El {
+    let mut lines = col().key("code-lines").w_full().gap(0.0);
+    for (index, line) in content.lines().take(2000).enumerate() {
+        let number = format!("{:>4}", index + 1);
+        lines = lines.child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .child(
+                    text(number.as_str())
+                        .font(TextStyle::new(10.5, 450.0).mono().lh(16.0))
+                        .color(color(MUTED))
+                        .w(28.0),
+                )
+                .child(
+                    text(line)
+                        .font(TextStyle::new(11.5, 450.0).mono().lh(16.0))
+                        .color(color(TEXT))
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .wrap_anywhere()
+                        .selectable(true),
+                ),
+        );
+    }
+    lines
+}
+
 /// The body of a file: a markdown file is read as the prose it is, the
 /// way the web client reads it, and every other file is shown as the text it
 /// holds.
@@ -15400,6 +15445,9 @@ fn file_body(path: &str, content: &str, source: bool, mono: bool) -> El {
             .wrap_code(true)
             .build(&kit);
     }
+    if is_code(path) {
+        return code_lines(content);
+    }
     if mono {
         return text(content)
             .color(color(TEXT))
@@ -15429,7 +15477,7 @@ fn is_markdown(path: &str) -> bool {
 
 #[cfg(test)]
 mod workspace_tests {
-    use super::{csv_rows, is_markdown, is_spreadsheet, json_lines, looks_binary};
+    use super::{csv_rows, is_code, is_markdown, is_spreadsheet, json_lines, looks_binary};
 
     #[test]
     fn a_markdown_file_is_read_as_prose() {
@@ -15439,6 +15487,14 @@ mod workspace_tests {
         assert!(!is_markdown("/work/raven/notes.txt"));
         assert!(!is_markdown("/work/raven/README"));
         assert!(!is_markdown("/work/v1.2/notes"));
+    }
+
+    #[test]
+    fn a_code_file_is_read_as_its_lines() {
+        assert!(is_code("/work/raven/main.rs"));
+        assert!(is_code("/work/raven/checks.sh"));
+        assert!(!is_code("/work/raven/notes.md"));
+        assert!(!is_code("/work/raven/README"));
     }
 
     #[test]

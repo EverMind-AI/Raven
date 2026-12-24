@@ -2417,6 +2417,42 @@ fn a_file_in_the_desk_reads_the_way_the_workspace_reads_it() {
 }
 
 #[test]
+fn a_code_file_in_the_workspace_is_read_as_its_lines() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-code-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the code directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("code.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "workspace"}, {"t": 0.30, "type": "tap", "key": "fs-/work/raven/main.rs"}]}"#,
+    )
+    .expect("write the code script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.80".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted code run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the code tree");
+    let tree: serde_json::Value = serde_json::from_str(&raw).expect("the code tree is valid JSON");
+    let keys = tree_keys(&tree);
+    for key in ["workspace-preview", "code-lines"] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the code tree has no {key}: {keys:?}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_workspace_file_can_be_handed_to_an_application() {
     let dir = std::env::temp_dir().join(format!("raven-rune-apps-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the apps directory");

@@ -4293,6 +4293,8 @@ pub struct State {
     /// Whether a file is shown as its own words rather than the prose
     /// they are drawn as.
     pub file_source: bool,
+    /// The files the preview scene reads for itself.
+    pub demo_files: BTreeMap<String, String>,
     /// Whether the applications a file can be handed to are on show.
     pub open_with_menu: bool,
     pub workspace_status: Option<String>,
@@ -4873,6 +4875,7 @@ impl Default for State {
             workspace_busy: false,
             workspace_preview: None,
             file_source: false,
+            demo_files: BTreeMap::new(),
             open_with_menu: false,
             workspace_status: None,
             tasks_open: false,
@@ -8277,7 +8280,23 @@ impl State {
         if self.workspace_busy {
             return;
         }
+        if self.connection == Connection::Demo {
+            self.demo_read_file(&path);
+            return;
+        }
         self.workspace_busy = self.dispatch(Action::ReadFile { path });
+    }
+
+    /// The preview scene reads its own files: the folder it shows has files
+    /// in it, and opening one shows it, the way the gateway would answer.
+    fn demo_read_file(&mut self, path: &str) {
+        let Some(content) = self.demo_files.get(path).cloned() else {
+            self.workspace_status = Some("That file is not in the preview.".into());
+            return;
+        };
+        self.workspace_preview = Some((path.to_owned(), content));
+        self.file_source = false;
+        self.workspace_status = None;
     }
 
     pub fn open_tasks(&mut self) {
@@ -16122,6 +16141,24 @@ impl State {
         // the file actions have something to act on.
         self.workspace_path = "/work/raven".into();
         self.workspace_root = Some("/work".into());
+        // The files the preview reads for itself: a few of the kinds the
+        // workspace reads in their own ways.
+        self.demo_files.insert(
+            "/work/raven/notes.md".into(),
+            "# Release notes\n\nThe checks pass, the notes read well, and the bundle reads its key from the host.\n\n- The checks run on every push.\n- The notes ship with the tag.\n".into(),
+        );
+        self.demo_files.insert(
+            "/work/raven/main.rs".into(),
+            "fn main() {\n    let checks = run_checks();\n    if checks.failed() {\n        eprintln!(\"the checks did not pass\");\n    }\n}\n".into(),
+        );
+        self.demo_files.insert(
+            "/work/raven/release.csv".into(),
+            "name,kind,size\nnotes.md,document,1284\nrelease.md,document,2048\nchecks.sh,script,312\n".into(),
+        );
+        self.demo_files.insert(
+            "/work/raven/release.json".into(),
+            "{\n  \"name\": \"Release 1.4\",\n  \"checks\": [\"unit\", \"smoke\"],\n  \"ready\": true\n}".into(),
+        );
         self.workspace_entries = Some(vec![
             FsEntry {
                 name: "notes.md".into(),
@@ -16129,15 +16166,32 @@ impl State {
                 size: 1284,
             },
             FsEntry {
+                name: "main.rs".into(),
+                dir: false,
+                size: 512,
+            },
+            FsEntry {
+                name: "release.csv".into(),
+                dir: false,
+                size: 96,
+            },
+            FsEntry {
+                name: "release.json".into(),
+                dir: false,
+                size: 128,
+            },
+            FsEntry {
                 name: "docs".into(),
                 dir: true,
                 size: 0,
             },
         ]);
-        self.workspace_preview = Some((
-            "/work/raven/notes.md".into(),
-            "# Release notes\n\nThe checks pass, the notes read well, and the bundle reads its key from the host.\n\n- The checks run on every push.\n- The notes ship with the tag.\n".into(),
-        ));
+        let notes = self
+            .demo_files
+            .get("/work/raven/notes.md")
+            .cloned()
+            .unwrap_or_default();
+        self.workspace_preview = Some(("/work/raven/notes.md".into(), notes));
         // A file open in the desk, so the pane shows a file the way the
         // workspace shows one.
         let pane_id = self.desk_next_id;
