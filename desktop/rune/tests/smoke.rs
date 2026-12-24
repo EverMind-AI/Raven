@@ -1304,18 +1304,23 @@ fn an_instance_can_be_watched_in_the_desk() {
     let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the desk tree");
     let tree: serde_json::Value = serde_json::from_str(&raw).expect("the desk tree is valid JSON");
     let keys = tree_keys(&tree);
-    for key in [
-        "desk-panes",
-        "desk-pane-1",
-        "desk-instance-composer-1",
-        "desk-instance-input-1",
-        "desk-instance-send-1",
-        "instance-turn-0",
-        "instance-turn-1",
-    ] {
+    for key in ["desk-panes", "instance-turn-0", "instance-turn-1"] {
         assert!(
             keys.iter().any(|found| found == key),
             "the desk tree has no {key}: {keys:?}"
+        );
+    }
+    // The pane's own keys carry its number, which the demo's own panes may
+    // have taken before it.
+    for prefix in [
+        "desk-pane-",
+        "desk-instance-composer-",
+        "desk-instance-input-",
+        "desk-instance-send-",
+    ] {
+        assert!(
+            keys.iter().any(|found| found.starts_with(prefix)),
+            "the desk tree has no {prefix}: {keys:?}"
         );
     }
     std::fs::remove_dir_all(&dir).ok();
@@ -2359,14 +2364,47 @@ fn a_markdown_file_is_read_as_prose_in_the_workspace() {
     let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the prose tree");
     let tree: serde_json::Value = serde_json::from_str(&raw).expect("the prose tree is valid JSON");
     let keys = tree_keys(&tree);
-    for key in [
-        "workspace-preview",
-        "workspace-markdown",
-        "workspace-source",
-    ] {
+    for key in ["workspace-preview", "file-markdown", "workspace-source"] {
         assert!(
             keys.iter().any(|found| found == key),
             "the workspace tree has no {key}: {keys:?}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_file_in_the_desk_reads_the_way_the_workspace_reads_it() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-desk-file-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the desk file directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("desk-file.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "desk-toggle"}]}"#,
+    )
+    .expect("write the desk file script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.80".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted desk file run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the desk file tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the desk file tree is valid JSON");
+    let keys = tree_keys(&tree);
+    for key in ["desk-panes", "file-markdown", "desk-pane-1-copy"] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the desk tree has no {key}: {keys:?}"
         );
     }
     std::fs::remove_dir_all(&dir).ok();

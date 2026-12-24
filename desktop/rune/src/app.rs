@@ -4290,9 +4290,9 @@ pub struct State {
     pub workspace_entries: Option<Vec<FsEntry>>,
     pub workspace_busy: bool,
     pub workspace_preview: Option<(String, String)>,
-    /// Whether the preview shows the file's own words rather than the prose
+    /// Whether a file is shown as its own words rather than the prose
     /// they are drawn as.
-    pub workspace_source: bool,
+    pub file_source: bool,
     /// Whether the applications a file can be handed to are on show.
     pub open_with_menu: bool,
     pub workspace_status: Option<String>,
@@ -4872,7 +4872,7 @@ impl Default for State {
             workspace_entries: None,
             workspace_busy: false,
             workspace_preview: None,
-            workspace_source: false,
+            file_source: false,
             open_with_menu: false,
             workspace_status: None,
             tasks_open: false,
@@ -5479,10 +5479,10 @@ impl State {
         self.open_with_menu = !self.open_with_menu;
     }
 
-    /// Show the previewed file's own words, or the prose they are drawn as:
-    /// a markdown file reads as a document, and as the source it came from.
-    pub fn toggle_workspace_source(&mut self) {
-        self.workspace_source = !self.workspace_source;
+    /// Show a file's own words, or the prose they are drawn as: a
+    /// markdown file reads as a document, and as the source it came from.
+    pub fn toggle_file_source(&mut self) {
+        self.file_source = !self.file_source;
     }
 
     /// The folders the rail's conversations were pinned to, latest first,
@@ -13269,7 +13269,7 @@ impl State {
                 truncated,
             } => {
                 self.workspace_preview = Some((path, content));
-                self.workspace_source = false;
+                self.file_source = false;
                 self.workspace_status = if truncated {
                     Some("Preview truncated.".into())
                 } else {
@@ -16138,6 +16138,26 @@ impl State {
             "/work/raven/notes.md".into(),
             "# Release notes\n\nThe checks pass, the notes read well, and the bundle reads its key from the host.\n\n- The checks run on every push.\n- The notes ship with the tag.\n".into(),
         ));
+        // A file open in the desk, so the pane shows a file the way the
+        // workspace shows one.
+        let pane_id = self.desk_next_id;
+        self.desk_next_id += 1;
+        self.desk_push(DeskPane {
+            id: pane_id,
+            kind: DeskPaneKind::File,
+            title: "release-notes.md".into(),
+            path: "/work/raven/release-notes.md".into(),
+            body: "# Release notes\n\nThe checks pass, the notes read well, and the bundle reads its key from the host.\n\n- The checks run on every push.\n- The notes ship with the tag.\n".into(),
+            agent: String::new(),
+            handle: String::new(),
+            loading: false,
+            added: 0,
+            deleted: 0,
+            x: 0.0,
+            y: 0.0,
+            w: 624.0,
+            h: 330.0,
+        });
         // The preview keeps a second conversation, so a reader can walk
         // between them and meet the card a tool asked for.
         let checks = std::mem::take(&mut self.entries);
@@ -23402,17 +23422,17 @@ mod workspace_source_tests {
     #[test]
     fn a_file_can_be_read_as_its_own_words() {
         let mut state = State::default();
-        assert!(!state.workspace_source);
-        state.toggle_workspace_source();
-        assert!(state.workspace_source);
-        state.toggle_workspace_source();
-        assert!(!state.workspace_source);
+        assert!(!state.file_source);
+        state.toggle_file_source();
+        assert!(state.file_source);
+        state.toggle_file_source();
+        assert!(!state.file_source);
     }
 
     #[test]
     fn another_file_starts_as_the_prose_it_is() {
         let mut state = State::default();
-        state.toggle_workspace_source();
+        state.toggle_file_source();
         state.apply(
             Update::WorkspaceFile {
                 path: "/work/raven/notes.md".into(),
@@ -23421,6 +23441,6 @@ mod workspace_source_tests {
             },
             &mut Tx::default(),
         );
-        assert!(!state.workspace_source);
+        assert!(!state.file_source);
     }
 }
