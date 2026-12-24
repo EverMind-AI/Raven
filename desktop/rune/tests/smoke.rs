@@ -73,6 +73,7 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 45] = [
             "turn-nav-mark-3",
             "turn-nav-mark-5",
             "turn-nav-mark-10",
+            "turn-nav-mark-21",
         ],
         &["turn-nav-tip"],
     ),
@@ -680,7 +681,7 @@ fn the_scripted_run_opens_and_closes_every_surface() {
         }
         if *time == "0.75" {
             let reading =
-                element_rect(&tree, "turn-nav-bar-10").expect("the last turn's mark is laid out");
+                element_rect(&tree, "turn-nav-bar-21").expect("the last turn's mark is laid out");
             let resting =
                 element_rect(&tree, "turn-nav-bar-1").expect("the first turn's mark is laid out");
             assert!(
@@ -696,7 +697,7 @@ fn the_scripted_run_opens_and_closes_every_surface() {
             let accessibility = tree
                 .get("accessibility")
                 .expect("the tree carries accessibility nodes");
-            let current = a11y_node(accessibility, "turn-nav-mark-10")
+            let current = a11y_node(accessibility, "turn-nav-mark-21")
                 .expect("the turn being read has a mark node");
             assert_eq!(
                 current.get("current").and_then(serde_json::Value::as_str),
@@ -725,7 +726,7 @@ fn the_scripted_run_opens_and_closes_every_surface() {
                 Some("true"),
                 "the first turn is the one being read at the top of the transcript"
             );
-            let last = a11y_node(accessibility, "turn-nav-mark-10")
+            let last = a11y_node(accessibility, "turn-nav-mark-21")
                 .expect("the last turn has a mark node");
             assert!(
                 last.get("current").is_none(),
@@ -2872,7 +2873,7 @@ fn a_tool_call_can_be_copied() {
     let script = dir.join("tool-copy.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 700, "x": 600, "y": 300}, {"t": 0.50, "type": "tap", "key": "fold-11"}, {"t": 1.30, "type": "tap", "key": "tool-call-copy-8"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 850, "x": 600, "y": 300}, {"t": 0.50, "type": "tap", "key": "fold-11"}, {"t": 1.30, "type": "tap", "key": "tool-call-copy-8"}]}"#,
     )
     .expect("write the tool copy script");
     App::new(raven_rune::spec())
@@ -2943,7 +2944,7 @@ fn a_command_says_how_it_ended() {
     let script = dir.join("exit-code.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 700, "x": 600, "y": 300}, {"t": 0.50, "type": "tap", "key": "fold-11"}, {"t": 1.30, "type": "tap", "key": "tool-call-detail-8"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 850, "x": 600, "y": 300}, {"t": 0.50, "type": "tap", "key": "fold-11"}, {"t": 1.30, "type": "tap", "key": "tool-call-detail-8"}]}"#,
     )
     .expect("write the exit code script");
     App::new(raven_rune::spec())
@@ -3090,7 +3091,7 @@ fn a_tool_call_says_what_it_did() {
     let script = dir.join("tool-verb.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 700, "x": 600, "y": 300}, {"t": 0.50, "type": "tap", "key": "fold-11"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 850, "x": 600, "y": 300}, {"t": 0.50, "type": "tap", "key": "fold-11"}]}"#,
     )
     .expect("write the tool verb script");
     App::new(raven_rune::spec())
@@ -3171,7 +3172,7 @@ fn a_tool_call_detail_opens_and_closes() {
     let script = dir.join("tool-detail.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 700, "x": 600, "y": 300}, {"t": 0.50, "type": "tap", "key": "fold-11"}, {"t": 1.30, "type": "tap", "key": "tool-call-detail-8"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 850, "x": 600, "y": 300}, {"t": 0.50, "type": "tap", "key": "fold-11"}, {"t": 1.30, "type": "tap", "key": "tool-call-detail-8"}]}"#,
     )
     .expect("write the tool detail script");
     App::new(raven_rune::spec())
@@ -3557,6 +3558,32 @@ fn a_question_reads_in_its_detail() {
         heading < question && question < output && output < answer,
         "the detail does not put the answer under its own heading: {:?}",
         names
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_task_graph_says_how_it_went() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-graph-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the graph directory");
+    let tree = dir.join("tree.json");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--at".to_owned(),
+            "1.20".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the demo run must finish");
+    let raw = std::fs::read_to_string(&tree).expect("read the graph tree");
+    let tree: serde_json::Value = serde_json::from_str(&raw).expect("the graph tree is valid JSON");
+    assert!(
+        tree_has_name(&tree, "Partly done"),
+        "the graph does not say how it went: {:?}",
+        tree_names(&tree)
     );
     std::fs::remove_dir_all(&dir).ok();
 }
