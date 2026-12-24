@@ -16071,49 +16071,75 @@ fn workspace_changes(state: &State) -> El {
         .scroll(ScrollSpec::default())
         .gap(2.0);
     if state.desk_changes.is_empty() {
-        list = list.child(label(
+        return list.child(label(
             "No files changed in this session yet.",
             12.0,
             450.0,
             MUTED,
         ));
     }
-    for change in &state.desk_changes {
-        let path = change.path.clone();
-        let selected = state.workspace_change.as_deref() == Some(path.as_str());
-        list = list.child(
-            row()
-                .key(format!("workspace-change-{path}"))
-                .role("button")
-                .label(path.as_str())
-                .w_full()
-                .center_y()
-                .gap(8.0)
-                .px(8.0)
-                .py(6.0)
-                .radius(6.0)
-                .fill(if selected {
-                    color(WASH)
-                } else {
-                    Color::TRANSPARENT
-                })
-                .hover_fill(color(WASH))
-                .child(
-                    label(change_glyph(change.kind.as_str()), 11.0, 650.0, GOLD).help(
-                        crate::i18n::localize(change_mark(change.kind.as_str()).1.into()),
-                    ),
-                )
-                .child(label(path.as_str(), 12.0, 500.0, TEXT).grow(1.0).truncate())
-                .child(label(
-                    format!("+{} -{}", change.added, change.deleted),
-                    11.0,
-                    450.0,
-                    MUTED,
-                ))
-                .on_press(move |s: &mut State| s.workspace_open_change(&path)),
-        );
+    // The changes of the turn being read come first, and the ones of the
+    // turns before it follow, the way the web client groups them.
+    let now: Vec<&DeskChange> = state
+        .desk_changes
+        .iter()
+        .filter(|change| change.turn == state.turn_index)
+        .collect();
+    let earlier: Vec<&DeskChange> = state
+        .desk_changes
+        .iter()
+        .filter(|change| change.turn != state.turn_index)
+        .collect();
+    if !now.is_empty() {
+        list = list.child(label("This turn", 11.5, 650.0, GOLD).key("workspace-changes-now"));
+        for change in now {
+            list = list.child(workspace_change_row(change, state));
+        }
+    }
+    if !earlier.is_empty() {
+        list =
+            list.child(label("Earlier turns", 11.5, 650.0, MUTED).key("workspace-changes-earlier"));
+        for change in earlier {
+            list = list.child(workspace_change_row(change, state));
+        }
     }
     list
+}
+
+/// One changed file: the mark of its kind, its path, and the lines it added
+/// and removed.
+fn workspace_change_row(change: &DeskChange, state: &State) -> El {
+    let path = change.path.clone();
+    let selected = state.workspace_change.as_deref() == Some(path.as_str());
+    row()
+        .key(format!("workspace-change-{path}"))
+        .role("button")
+        .label(path.as_str())
+        .w_full()
+        .center_y()
+        .gap(8.0)
+        .px(8.0)
+        .py(6.0)
+        .radius(6.0)
+        .fill(if selected {
+            color(WASH)
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover_fill(color(WASH))
+        .child(
+            label(change_glyph(change.kind.as_str()), 11.0, 650.0, GOLD).help(
+                crate::i18n::localize(change_mark(change.kind.as_str()).1.into()),
+            ),
+        )
+        .child(label(path.as_str(), 12.0, 500.0, TEXT).grow(1.0).truncate())
+        .child(label(
+            format!("+{} -{}", change.added, change.deleted),
+            11.0,
+            450.0,
+            MUTED,
+        ))
+        .on_press(move |s: &mut State| s.workspace_open_change(&path))
 }
 
 /// The mark a change wears, and what it says: the four kinds of change

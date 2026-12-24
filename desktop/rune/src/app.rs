@@ -364,6 +364,9 @@ pub struct DeskChange {
     pub added: u64,
     pub deleted: u64,
     pub diff: String,
+    /// The turn the change belongs to, so the list can say which turn a
+    /// change came from.
+    pub turn: u64,
 }
 
 /// One page the session looked at: the url it fetched or the words it
@@ -4181,6 +4184,9 @@ pub struct State {
     pub sending: bool,
     pub stopping: bool,
     pub turn: Option<String>,
+    /// How many turns this session has run, so a change can say which turn
+    /// it belongs to.
+    pub turn_index: u64,
     pub search: TextEdit,
     /// Whether the menu that says where a new conversation runs is open.
     pub new_session_menu_open: bool,
@@ -4793,6 +4799,7 @@ impl Default for State {
             sending: false,
             stopping: false,
             turn: None,
+            turn_index: 0,
             search: TextEdit::new(""),
             new_session_menu_open: false,
             hits: Vec::new(),
@@ -11720,6 +11727,7 @@ impl State {
                     added,
                     deleted,
                     diff: diff.unwrap_or("").to_owned(),
+                    turn: self.turn_index,
                 },
             );
         }
@@ -13466,7 +13474,7 @@ impl State {
                 self.workspace_preview = Some((path, content));
                 self.file_source = false;
                 self.workspace_status = if truncated {
-                    Some("Preview truncated.".into())
+                    Some("This file is too large to read here.".into())
                 } else {
                     None
                 };
@@ -14987,6 +14995,7 @@ impl State {
         if self.turn.as_deref() != Some(id.as_str()) {
             self.turn_started = None;
             self.turn_verb_seed = verb_seed(&id);
+            self.turn_index += 1;
         }
         self.turn_start = Some(self.entries.len());
         self.live = None;
@@ -16498,6 +16507,17 @@ mod tests {
         assert_eq!(change.added, 3);
         assert_eq!(change.deleted, 1);
         assert!(change.diff.contains("+three"));
+    }
+
+    #[test]
+    fn a_change_says_the_turn_it_belongs_to() {
+        let mut state = State::default();
+        state.record_change("/tmp/a.rs", "write", 1, 0, Some("+one"));
+        assert_eq!(state.desk_changes[0].turn, 0);
+        state.begin_turn("turn-1".into());
+        state.record_change("/tmp/b.rs", "write", 1, 0, Some("+two"));
+        assert_eq!(state.desk_changes[0].turn, 1);
+        assert_eq!(state.desk_changes[1].turn, 0);
     }
 }
 
