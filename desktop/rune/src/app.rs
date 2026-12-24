@@ -641,6 +641,21 @@ pub fn split_exit_code(text: &str) -> (String, Option<i64>) {
     (head.to_owned(), Some(code))
 }
 
+/// The server a call came through and the tool's own name: the wire
+/// carries `mcp_<server>_<tool>`, and the reader wants "[acme] search".
+pub fn split_mcp_name(name: &str) -> (Option<String>, String) {
+    let Some(rest) = name.strip_prefix("mcp_") else {
+        return (None, name.to_owned());
+    };
+    let Some((server, tool)) = rest.split_once('_') else {
+        return (None, name.to_owned());
+    };
+    if server.is_empty() || tool.is_empty() {
+        return (None, name.to_owned());
+    }
+    (Some(server.to_owned()), tool.replace('_', " "))
+}
+
 /// The line that says what a failure was, the way the page reads it: the
 /// first line that looks like an error, or the first line at all.
 pub fn first_error_line(text: &str, cap: usize) -> String {
@@ -16581,6 +16596,17 @@ impl State {
         );
         let plan = std::mem::replace(&mut self.entries, checks);
         self.demo_transcripts.insert("demo:plan".into(), plan);
+        // A call that came through a server, so a reader meets the name the
+        // wire carries and the name the reader wants.
+        self.add_tool(ToolCall {
+            name: "mcp_docs_search_changelog".into(),
+            label: "release 1.4".into(),
+            ok: true,
+            truncated: false,
+            changes: Vec::new(),
+            diff: String::new(),
+            preview: "1.4 ships the bundle key on Friday.".into(),
+        });
     }
 }
 
@@ -16662,6 +16688,26 @@ mod tests {
             ("just output\n".to_owned(), None)
         );
         assert_eq!(split_exit_code(""), (String::new(), None));
+    }
+
+    #[test]
+    fn a_call_says_which_server_it_came_from() {
+        assert_eq!(
+            split_mcp_name("mcp_acme_search"),
+            (Some("acme".to_owned()), "search".to_owned())
+        );
+        // The tool's own name may hold more than one word.
+        assert_eq!(
+            split_mcp_name("mcp_docs_search_changelog"),
+            (Some("docs".to_owned()), "search changelog".to_owned())
+        );
+        // A name that is not a call from a server keeps its own.
+        assert_eq!(split_mcp_name("read_file"), (None, "read_file".to_owned()));
+        // A name that only says "mcp_" names no server.
+        assert_eq!(split_mcp_name("mcp_"), (None, "mcp_".to_owned()));
+        assert_eq!(split_mcp_name("mcp_acme"), (None, "mcp_acme".to_owned()));
+        assert_eq!(split_mcp_name("mcp__tool"), (None, "mcp__tool".to_owned()));
+        assert_eq!(split_mcp_name("mcp_acme_"), (None, "mcp_acme_".to_owned()));
     }
 
     #[test]
