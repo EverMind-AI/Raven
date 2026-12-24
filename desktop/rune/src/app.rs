@@ -740,6 +740,51 @@ pub fn ask_user_outcome(metadata: &Value) -> Option<&'static str> {
     }
 }
 
+/// The questions a call asked, read from its arguments: a batch keeps
+/// every question, the way the web client reads them.
+pub fn ask_user_question(arguments: &Map<String, Value>) -> Option<String> {
+    let raw = arguments.get("questions")?;
+    // A model writes an array argument as a JSON string now and then, so
+    // the wire can carry the questions as text.
+    let mut parsed = raw.clone();
+    for _ in 0..3 {
+        let Some(text) = parsed.as_str() else {
+            break;
+        };
+        let Ok(value) = serde_json::from_str::<Value>(text) else {
+            return None;
+        };
+        parsed = value;
+    }
+    let entries: Vec<Value> = match parsed {
+        Value::Array(items) => items,
+        other @ Value::Object(_) => vec![other],
+        _ => return None,
+    };
+    // A list of objects holds the questions under a name; a list of plain
+    // strings holds them as they are.
+    let objects: Vec<&Value> = entries.iter().filter(|entry| entry.is_object()).collect();
+    let mut questions: Vec<String> = Vec::new();
+    if objects.is_empty() {
+        for entry in &entries {
+            if let Some(text) = entry.as_str() {
+                questions.push(text.trim().to_owned());
+            }
+        }
+    } else {
+        for entry in objects {
+            if let Some(text) = entry.get("question").and_then(Value::as_str) {
+                questions.push(text.trim().to_owned());
+            }
+        }
+    }
+    questions.retain(|question| !question.is_empty());
+    if questions.is_empty() {
+        return None;
+    }
+    Some(questions.join("\n\n"))
+}
+
 /// The files a piece of text names, the way the web client finds the paths
 /// inside a tool's output: an absolute path or one under the home
 /// directory, with an extension, standing on its own.
@@ -4317,6 +4362,8 @@ pub struct ToolCall {
     /// How a question ended: the answer came back, came back in part, or
     /// never came at all.
     pub ask_user_outcome: Option<&'static str>,
+    /// The question the call asked, when it asked one.
+    pub question: Option<String>,
 }
 
 /// A passage a call read from a knowledge base: the document it came
@@ -15354,6 +15401,7 @@ impl State {
                     self.record_page(&name, &arguments);
                     let path = tool_path(&name, &arguments);
                     let url = tool_url(&name, &arguments);
+                    let question = ask_user_question(&arguments);
                     let mut entry = ToolCall {
                         label: tool_label(&name, &arguments, None),
                         name,
@@ -15365,6 +15413,7 @@ impl State {
                         media: None,
                         path,
                         url,
+                        question,
                         ask_user_outcome: None,
                         citations: Vec::new(),
                     };
@@ -15528,6 +15577,7 @@ impl State {
                 let label = tool_label(&name, &arguments, display.as_deref());
                 let path = tool_path(&name, &arguments);
                 let url = tool_url(&name, &arguments);
+                let question = ask_user_question(&arguments);
                 self.tools.insert(
                     tool_call_id,
                     ToolCall {
@@ -15541,6 +15591,7 @@ impl State {
                         media: None,
                         path,
                         url,
+                        question,
                         ask_user_outcome: None,
                         citations: Vec::new(),
                     },
@@ -15571,6 +15622,7 @@ impl State {
                         media: None,
                         path: None,
                         url: None,
+                        question: None,
                         ask_user_outcome: None,
                         citations: Vec::new(),
                     });
@@ -15871,6 +15923,7 @@ impl State {
             media: None,
             path: None,
             url: None,
+            question: None,
             ask_user_outcome: None,
             citations: Vec::new(),
         });
@@ -16972,6 +17025,7 @@ impl State {
             media: None,
             path: None,
             url: None,
+            question: None,
             ask_user_outcome: None,
             citations: Vec::new(),
         });
@@ -16994,6 +17048,7 @@ impl State {
             media: None,
             path: None,
             url: None,
+            question: None,
             ask_user_outcome: None,
             citations: Vec::new(),
         });
@@ -17019,6 +17074,7 @@ impl State {
             media: None,
             path: Some("/work/raven/main.rs".into()),
             url: None,
+            question: None,
             ask_user_outcome: None,
             citations: Vec::new(),
         });
@@ -17036,6 +17092,7 @@ impl State {
             media: tool_media(poster),
             path: None,
             url: None,
+            question: None,
             ask_user_outcome: None,
             citations: Vec::new(),
         });
@@ -17056,6 +17113,7 @@ impl State {
             media: None,
             path: None,
             url: Some("https://raven.evermind.ai/docs/checks".into()),
+            question: None,
             ask_user_outcome: None,
             citations: Vec::new(),
         });
@@ -17077,6 +17135,7 @@ impl State {
             media: None,
             path: None,
             url: None,
+            question: None,
             ask_user_outcome: None,
             citations: vec![Citation {
                 base_id: "demo".into(),
@@ -17099,6 +17158,7 @@ impl State {
             media: None,
             path: None,
             url: None,
+            question: Some("Which order should the checks run in?".into()),
             ask_user_outcome: Some("partial"),
             citations: Vec::new(),
         });
@@ -17298,6 +17358,47 @@ mod tests {
         );
         // Metadata that names no outcome is no outcome.
         assert_eq!(ask_user_outcome(&serde_json::json!({})), None);
+    }
+
+    #[test]
+    fn a_call_names_the_question_it_asked() {
+        let mut arguments = serde_json::Map::new();
+        arguments.insert(
+            "questions".to_owned(),
+            serde_json::json!([
+                { "question": "Which order should the checks run in?" },
+                { "question": "Who reads the notes?" }
+            ]),
+        );
+        assert_eq!(
+            ask_user_question(&arguments),
+            Some("Which order should the checks run in?\n\nWho reads the notes?".to_owned())
+        );
+        // A question written as plain text is a question too.
+        let mut plain = serde_json::Map::new();
+        plain.insert(
+            "questions".to_owned(),
+            serde_json::json!(["Who reads the notes?"]),
+        );
+        assert_eq!(
+            ask_user_question(&plain),
+            Some("Who reads the notes?".to_owned())
+        );
+        // A model writes an array argument as a JSON string now and then.
+        let mut written = serde_json::Map::new();
+        written.insert(
+            "questions".to_owned(),
+            serde_json::json!("[{\"question\": \"Who reads the notes?\"}]"),
+        );
+        assert_eq!(
+            ask_user_question(&written),
+            Some("Who reads the notes?".to_owned())
+        );
+        // A call that asked nothing is no question.
+        assert_eq!(ask_user_question(&serde_json::Map::new()), None);
+        let mut empty = serde_json::Map::new();
+        empty.insert("questions".to_owned(), serde_json::json!([]));
+        assert_eq!(ask_user_question(&empty), None);
     }
 
     #[test]
@@ -19570,6 +19671,7 @@ mod fold_tests {
             media: None,
             path: None,
             url: None,
+            question: None,
             ask_user_outcome: None,
             citations: Vec::new(),
         });
@@ -19619,6 +19721,7 @@ mod fold_tests {
             media: None,
             path: None,
             url: None,
+            question: None,
             ask_user_outcome: None,
             citations: Vec::new(),
         });

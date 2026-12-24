@@ -3511,3 +3511,52 @@ fn a_question_says_how_it_ended() {
     );
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_question_reads_in_its_detail() {
+    let dir =
+        std::env::temp_dir().join(format!("raven-rune-question-detail-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the question detail directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("question-detail.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.60, "type": "tap", "key": "tool-call-detail-20"}]}"#,
+    )
+    .expect("write the question detail script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "1.40".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted question run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the question tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the question tree is valid JSON");
+    let names = tree_names(&tree);
+    let at = |needle: &str| names.iter().position(|name| name == needle);
+    let question = names
+        .iter()
+        .rposition(|name| name == "Which order should the checks run in?");
+    let heading = at("Question");
+    let output = at("Output");
+    let answer = at("Answered: the source checks first.");
+    assert!(
+        heading.is_some() && question.is_some() && output.is_some() && answer.is_some(),
+        "the detail does not say what was asked and what came back: {:?}",
+        names
+    );
+    assert!(
+        heading < question && question < output && output < answer,
+        "the detail does not put the answer under its own heading: {:?}",
+        names
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}

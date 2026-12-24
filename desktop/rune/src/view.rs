@@ -2919,6 +2919,12 @@ fn tool_picture(state: &State, id: u64, path: &str, width: Option<f32>) -> El {
     }
 }
 
+/// A heading inside a detail: what the words below it are.
+fn detail_head(key: &str) -> El {
+    let word = crate::i18n::shared(key).unwrap_or_default();
+    label(word.as_str(), 10.5, 600.0, MUTED)
+}
+
 /// A tool call in the transcript: what it was called, what it was about,
 /// what it changed and whether it worked.
 fn tool_entry_card(state: &State, entry: &crate::app::Entry, copied: bool) -> El {
@@ -3019,6 +3025,16 @@ fn tool_entry_card(state: &State, entry: &crate::app::Entry, copied: bool) -> El
         }
     }
     if open {
+        // A question the agent asked: the detail says what was asked before
+        // it says what came back.
+        if let Some(question) = &call.question {
+            body = body.child(detail_head("gui.qa.q"));
+            body = body.child(
+                label(question.as_str(), 11.5, 450.0, MUTED)
+                    .wrap_anywhere()
+                    .selectable(true),
+            );
+        }
         // The diff names the files it touches, so the file rows only stand in
         // for a call that changed something without leaving a diff behind.
         if call.diff.is_empty() {
@@ -3081,6 +3097,11 @@ fn tool_entry_card(state: &State, entry: &crate::app::Entry, copied: bool) -> El
             preview.push('\u{2026}');
         }
         if !preview.is_empty() && call.media.as_ref().is_none_or(|media| media.says_more) {
+            // The answer to a question says so, the way the web client labels
+            // what came back.
+            if call.question.is_some() {
+                body = body.child(detail_head("gui.dtl.output"));
+            }
             body = body.child(
                 label(preview.as_str(), 11.5, 450.0, MUTED)
                     .wrap_anywhere()
