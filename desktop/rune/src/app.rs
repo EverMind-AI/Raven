@@ -2314,6 +2314,8 @@ pub enum Action {
         password: String,
         paths: Vec<String>,
     },
+    /// Read the private keys on this computer, which the register form offers.
+    LoadLocalKeys,
     /// Put this Raven's node on a machine; the list reports it until it ends.
     InstallMachineNode {
         id: String,
@@ -2873,6 +2875,8 @@ pub enum Update {
     },
     Machines(Vec<MachineRow>),
     MachinesFailed(String),
+    /// The private keys on this computer the register form proposes.
+    LocalKeys(Vec<String>),
     MachineAdded(Box<MachineAdded>),
     MachineInstallStarted(Box<MachineInstallStarted>),
     MachineProblems(Vec<MachineProblem>),
@@ -4321,6 +4325,10 @@ pub struct State {
     pub machines: Option<Vec<MachineRow>>,
     pub machines_busy: bool,
     pub machines_error: Option<String>,
+    /// The private keys on this computer, read once for the machines page.
+    pub local_keys: Vec<String>,
+    /// Whether the keys are on their way.
+    pub local_keys_busy: bool,
     /// The machine whose sheet is open, by its id.
     pub machine_selected: Option<String>,
     /// The register form, open for a machine that is not registered yet.
@@ -4826,6 +4834,8 @@ impl Default for State {
             machines: None,
             machines_busy: false,
             machines_error: None,
+            local_keys: Vec::new(),
+            local_keys_busy: false,
             machine_selected: None,
             machine_form: None,
             machine_busy: None,
@@ -9335,6 +9345,11 @@ impl State {
         if self.machines.is_none() && !self.machines_busy {
             self.load_machines(false, None);
         }
+        // The register form proposes the keys on this computer, so the
+        // machines tab reads them once, not once per form.
+        if tab == ExtAgentsTab::Machines {
+            self.load_local_keys();
+        }
     }
 
     /// The machine an agent is to run on, by its id; empty means this
@@ -9641,6 +9656,22 @@ impl State {
         self.load_machines(false, None);
     }
 
+    /// The private keys on this computer, read once for the machines page:
+    /// the register form fills its key field with one and offers the rest.
+    pub fn load_local_keys(&mut self) {
+        if self.local_keys_busy || self.commands.is_none() {
+            return;
+        }
+        self.local_keys_busy = self.dispatch(Action::LoadLocalKeys);
+    }
+
+    /// Put one of the keys on this computer in the register form's field.
+    pub fn choose_local_key(&mut self, key: &str) {
+        if let Some(form) = &mut self.machine_form {
+            form.key = TextEdit::new(key);
+        }
+    }
+
     /// The machine's own sheet: what it is, and what to do about it.
     pub fn select_machine(&mut self, id: &str) {
         self.machine_selected = Some(id.to_owned());
@@ -9685,6 +9716,9 @@ impl State {
 
     /// The register form, empty: a machine that is not registered yet.
     pub fn open_machine_form(&mut self) {
+        // The key field starts on the key this computer has: ssh's own default
+        // identity first, which is what the form would have used anyway.
+        let key = self.local_keys.first().cloned().unwrap_or_default();
         self.machine_form = Some(MachineForm {
             id: TextEdit::new(""),
             name: TextEdit::new(""),
@@ -9692,7 +9726,7 @@ impl State {
             port: TextEdit::new("22"),
             user: TextEdit::new(""),
             password_auth: false,
-            key: TextEdit::new(""),
+            key: TextEdit::new(&key),
             password: TextEdit::new("").secure(),
             paths: TextEdit::new(""),
         });
@@ -13240,6 +13274,17 @@ impl State {
                 self.machines_busy = false;
                 self.machines_error = None;
             }
+            Update::LocalKeys(keys) => {
+                self.local_keys_busy = false;
+                self.local_keys = keys;
+                // The form may have opened before the read came back.
+                if let Some(form) = &mut self.machine_form
+                    && form.key.text.trim().is_empty()
+                    && let Some(first) = self.local_keys.first().cloned()
+                {
+                    form.key = TextEdit::new(&first);
+                }
+            }
             Update::MachinesFailed(message) => {
                 self.machines_busy = false;
                 self.machine_busy = None;
@@ -14854,6 +14899,7 @@ impl State {
                 off_on_machines: Vec::new(),
             },
         ]);
+        self.local_keys = vec!["~/.ssh/id_ed25519".into(), "~/.ssh/id_rsa".into()];
         self.skill_hub_on = true;
         self.project_skills_on = true;
         self.ext_skills = vec![
@@ -21786,5 +21832,68 @@ mod preset_tests {
         let entry = preset_off_on(&off, "gpu-box").expect("the off entry is on the machine");
         assert_eq!(entry.name, "codex@gpu-box");
         assert!(preset_off_on(&off, "lab-box").is_none());
+    }
+}
+
+#[cfg(test)]
+mod machine_keys_tests {
+    use super::*;
+
+    #[test]
+    fn the_key_field_starts_on_a_key_this_computer_has() {
+        let mut state = State::default();
+        state.local_keys = vec!["~/.ssh/id_ed25519".into(), "~/.ssh/id_rsa".into()];
+        state.open_machine_form();
+        let form = state.machine_form.as_ref().expect("the form is open");
+        assert_eq!(form.key.text, "~/.ssh/id_ed25519");
+    }
+
+    #[test]
+    fn a_key_this_computer_has_is_put_in_the_field() {
+        let mut state = State::default();
+        state.open_machine_form();
+        state.choose_local_key("~/.ssh/id_rsa");
+        let form = state.machine_form.as_ref().expect("the form is open");
+        assert_eq!(form.key.text, "~/.ssh/id_rsa");
+    }
+
+    #[test]
+    fn a_form_opened_before_the_keys_came_back_is_filled() {
+        let mut state = State::default();
+        state.open_machine_form();
+        state.apply(
+            Update::LocalKeys(vec!["~/.ssh/id_ed25519".into()]),
+            &mut Tx::default(),
+        );
+        let form = state.machine_form.as_ref().expect("the form is open");
+        assert_eq!(form.key.text, "~/.ssh/id_ed25519");
+    }
+
+    #[test]
+    fn a_key_the_reader_typed_is_not_replaced_by_one_this_computer_has() {
+        let mut state = State::default();
+        state.open_machine_form();
+        if let Some(form) = &mut state.machine_form {
+            form.key = TextEdit::new("~/.ssh/other");
+        }
+        state.apply(
+            Update::LocalKeys(vec!["~/.ssh/id_ed25519".into()]),
+            &mut Tx::default(),
+        );
+        let form = state.machine_form.as_ref().expect("the form is open");
+        assert_eq!(form.key.text, "~/.ssh/other");
+    }
+
+    #[test]
+    fn the_keys_are_read_once_for_the_page() {
+        let mut state = State::default();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.set_extagents_tab(ExtAgentsTab::Machines);
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::LoadMachines { .. })
+        ));
+        assert!(matches!(actions.try_recv(), Ok(Action::LoadLocalKeys)));
     }
 }

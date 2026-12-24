@@ -16073,6 +16073,8 @@
     "Connected on {machines}.": "已连接在 {machines}。",
     "Already connected here.": "这里已经连接。",
     "Switch back on": "重新开启",
-    "{name} is connected.": "{name} 已连接。"
+    "{name} is connected.": "{name} 已连接。",
+    "Keys on this computer": "这台电脑上的密钥",
+    "This computer has no private key to offer. The password login is the other way in.": "这台电脑没有可以使用的私钥。可以改用密码登录。"
   }
 }
