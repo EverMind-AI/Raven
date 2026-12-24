@@ -4642,6 +4642,7 @@ fn composer(state: &State) -> El {
     if has_asks {
         footer = footer.child(
             col()
+                .key("composer-asks")
                 .w_full()
                 .max_h(360.0)
                 .scroll(ScrollSpec::default())
@@ -4713,7 +4714,11 @@ fn composer(state: &State) -> El {
         );
     }
     if let Some(status) = &state.composer_status {
-        footer = footer.child(label(status.as_str(), 12.5, 500.0, MUTED).wrap_anywhere());
+        footer = footer.child(
+            label(status.as_str(), 12.5, 500.0, MUTED)
+                .key("composer-status")
+                .wrap_anywhere(),
+        );
     }
     let mut editor = text_input(&state.composer, TextStyle::new(14.0, 450.0).lh(21.0))
         .key("composer")
@@ -5031,7 +5036,7 @@ fn composer(state: &State) -> El {
                 })
                 .child(primary),
         );
-    footer.child(panel)
+    footer.child(panel.key("composer-panel"))
 }
 
 fn export_step_names(flow: &str) -> Vec<(&'static str, &'static str)> {
