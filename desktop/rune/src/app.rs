@@ -2620,10 +2620,12 @@ pub enum Action {
     },
     SubmitCredential {
         request_id: String,
+        session: String,
         value: String,
     },
     SkipCredential {
         request_id: String,
+        session: String,
     },
     AnswerConfirm {
         request_id: String,
@@ -3949,6 +3951,10 @@ pub struct State {
     pub sessions: Vec<Session>,
     pub selected: Option<Session>,
     pub entries: Vec<Entry>,
+    /// The preview scene's other conversations: each keeps the transcript it
+    /// was given, so a reader can walk between them the way the web
+    /// client's fixtures let a reader walk between conversations.
+    pub demo_transcripts: BTreeMap<String, Vec<Entry>>,
     pub live: Option<usize>,
     pub revision: u64,
     pub clock_s: f64,
@@ -4010,6 +4016,9 @@ pub struct State {
     pub clarify_answer: TextEdit,
     pub clarify_selected: Vec<String>,
     pub credential: Option<CredentialRequest>,
+    /// The credential requests behind the one on screen: a tool can ask for
+    /// two keys in a row, and the second waits for the first to be answered.
+    pub credential_queue: Vec<CredentialRequest>,
     pub credential_value: TextEdit,
     pub confirm: Option<ConfirmRequest>,
     pub ask_busy: bool,
@@ -4534,6 +4543,7 @@ impl Default for State {
             sessions: Vec::new(),
             selected: None,
             entries: Vec::new(),
+            demo_transcripts: BTreeMap::new(),
             live: None,
             revision: 0,
             clock_s: 0.0,
@@ -4587,6 +4597,7 @@ impl Default for State {
             clarify_answer: TextEdit::new(""),
             clarify_selected: Vec::new(),
             credential: None,
+            credential_queue: Vec::new(),
             credential_value: TextEdit::new(""),
             confirm: None,
             ask_busy: false,
@@ -5024,6 +5035,12 @@ impl State {
             && self.answering.is_none()
     }
 
+    /// Whether a conversation can be opened: the preview scene walks between
+    /// its own conversations without a worker.
+    pub fn can_open(&self) -> bool {
+        self.connection == Connection::Demo || self.can_switch()
+    }
+
     pub fn can_send(&self) -> bool {
         self.can_switch()
             && self.selected.is_some()
@@ -5306,9 +5323,39 @@ impl State {
         out
     }
     pub fn open(&mut self, action: Action) {
+        if self.connection == Connection::Demo {
+            self.open_demo_session(action);
+            return;
+        }
         if self.can_switch() {
             self.opening = self.dispatch(action);
         }
+    }
+
+    /// The preview scene walks between its own conversations without a
+    /// worker: each keeps the transcript it was given, the way the web
+    /// client's fixtures let a reader walk between conversations.
+    fn open_demo_session(&mut self, action: Action) {
+        let Action::Open(session) = action else {
+            return;
+        };
+        let id = session.id.clone();
+        if self
+            .selected
+            .as_ref()
+            .is_some_and(|current| current.id == id)
+        {
+            return;
+        }
+        let current = std::mem::take(&mut self.entries);
+        if let Some(previous) = self.selected.take() {
+            self.demo_transcripts.insert(previous.id, current);
+        }
+        self.entries = self.demo_transcripts.remove(&id).unwrap_or_default();
+        self.selected = Some(session);
+        self.revision += 1;
+        self.update_session_row();
+        self.refile_credentials();
     }
 
     pub fn send(&mut self) {
@@ -6169,17 +6216,55 @@ impl State {
         self.ask_busy = self.dispatch(Action::AnswerClarify { request_id, answer });
     }
 
+    /// Whether a credential request belongs to the conversation on screen: a
+    /// card raised in one conversation waits there, the way the web client
+    /// files a card under the conversation that asked for it.
+    fn credential_belongs_here(&self, request: &CredentialRequest) -> bool {
+        request.conversation_id.is_empty()
+            || self
+                .selected
+                .as_ref()
+                .is_some_and(|session| session.id == request.conversation_id)
+    }
+
+    /// Bring up the credential that waits for the conversation on screen.
+    fn promote_credential(&mut self) {
+        let waiting = self
+            .credential_queue
+            .iter()
+            .position(|request| self.credential_belongs_here(request));
+        if let Some(index) = waiting {
+            self.credential = Some(self.credential_queue.remove(index));
+            self.credential_value = TextEdit::new("");
+        }
+    }
+
+    /// Put away the card of the conversation being left and bring up the one
+    /// that waits for the conversation now on screen.
+    fn refile_credentials(&mut self) {
+        if let Some(request) = self.credential.take() {
+            self.credential_queue.push(request);
+        }
+        self.credential_value = TextEdit::new("");
+        self.promote_credential();
+    }
+
     pub fn submit_credential(&mut self) {
         let Some(request) = &self.credential else {
             return;
         };
         let request_id = request.request_id.clone();
+        let session = request.conversation_id.clone();
         let value = self.credential_value.text.trim().to_owned();
         if value.is_empty() || self.ask_busy {
             return;
         }
         self.ask_error = None;
-        self.ask_busy = self.dispatch(Action::SubmitCredential { request_id, value });
+        self.ask_busy = self.dispatch(Action::SubmitCredential {
+            request_id,
+            session,
+            value,
+        });
     }
 
     pub fn skip_credential(&mut self) {
@@ -6187,11 +6272,15 @@ impl State {
             return;
         };
         let request_id = request.request_id.clone();
+        let session = request.conversation_id.clone();
         if self.ask_busy {
             return;
         }
         self.ask_error = None;
-        self.ask_busy = self.dispatch(Action::SkipCredential { request_id });
+        self.ask_busy = self.dispatch(Action::SkipCredential {
+            request_id,
+            session,
+        });
     }
 
     pub fn answer_confirm(&mut self, answer: bool) {
@@ -13729,8 +13818,6 @@ impl State {
                     self.clarify = None;
                     self.clarify_answer = TextEdit::new("");
                     self.clarify_selected.clear();
-                    self.credential = None;
-                    self.credential_value = TextEdit::new("");
                     self.confirm = None;
                     self.ask_busy = false;
                     self.ask_error = None;
@@ -13753,6 +13840,7 @@ impl State {
                 self.revision += 1;
                 self.selected = Some(session);
                 self.update_session_row();
+                self.refile_credentials();
                 self.task_epoch += 1;
                 if changed {
                     self.task_rows.clear();
@@ -13976,9 +14064,16 @@ impl State {
                 }
             }
             Update::Credential(request) => {
-                self.credential_value = TextEdit::new("");
-                self.ask_error = None;
-                self.credential = Some(*request);
+                let request = *request;
+                if self.credential.is_none() && self.credential_belongs_here(&request) {
+                    self.credential_value = TextEdit::new("");
+                    self.ask_error = None;
+                    self.credential = Some(request);
+                } else {
+                    // A tool that asks for two keys in a row, or a question
+                    // raised in another conversation: both wait their turn.
+                    self.credential_queue.push(request);
+                }
             }
             Update::CredentialClosed(request_id) => {
                 if self
@@ -13989,6 +14084,13 @@ impl State {
                     self.credential = None;
                     self.credential_value = TextEdit::new("");
                     self.ask_busy = false;
+                    self.promote_credential();
+                } else if let Some(index) = self
+                    .credential_queue
+                    .iter()
+                    .position(|request| request.request_id == request_id)
+                {
+                    self.credential_queue.remove(index);
                 }
             }
             Update::Confirm(request) => {
@@ -14005,6 +14107,7 @@ impl State {
                     AskKind::Credential => {
                         self.credential = None;
                         self.credential_value = TextEdit::new("");
+                        self.promote_credential();
                     }
                     AskKind::Confirm => self.confirm = None,
                 }
@@ -15060,6 +15163,16 @@ impl State {
                 off_on_machines: Vec::new(),
             },
         ]);
+        // The card belongs to the conversation that asked for it: a tool
+        // in the plan asked for a key, so the card waits in that
+        // conversation and not in the one on screen.
+        self.credential_queue.push(CredentialRequest {
+            request_id: "cred-1".into(),
+            conversation_id: "demo:plan".into(),
+            label: "The key the release plan tool read".into(),
+            note: "It is written to the settings file on this computer.".into(),
+            replaces: false,
+        });
         self.dag_runs = Some(vec![DagRunRow {
             id: "run-1".into(),
             kind: "dag".into(),
@@ -15595,6 +15708,16 @@ impl State {
                 cannot_start_reason: None,
             },
         ]);
+        // The preview keeps a second conversation, so a reader can walk
+        // between them and meet the card a tool asked for.
+        let checks = std::mem::take(&mut self.entries);
+        self.add(Role::User, "Plan the next release.".into());
+        self.add(
+            Role::Raven,
+            "Three things stand between us and the release: the checks, the notes and the key the bundle reads.".into(),
+        );
+        let plan = std::mem::replace(&mut self.entries, checks);
+        self.demo_transcripts.insert("demo:plan".into(), plan);
     }
 }
 
@@ -22269,5 +22392,197 @@ mod dag_node_tests {
         });
         state.select_dag("run-2");
         assert!(state.dag_node.is_none());
+    }
+}
+
+#[cfg(test)]
+mod credential_tests {
+    use super::*;
+
+    fn request(id: &str) -> CredentialRequest {
+        CredentialRequest {
+            request_id: id.into(),
+            conversation_id: "session-a".into(),
+            label: "A key".into(),
+            note: String::new(),
+            replaces: false,
+        }
+    }
+
+    /// A reader looking at one conversation, with a worker to answer with.
+    fn reading(session: &str) -> State {
+        let mut state = State::default();
+        state.selected = Some(Session::new(session.into(), session));
+        state
+    }
+
+    #[test]
+    fn a_credential_answer_carries_the_conversation_it_belongs_to() {
+        let mut state = State::default();
+        state.credential = Some(request("cred-1"));
+        state.credential_value = TextEdit::new("sk-secret");
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.submit_credential();
+        match actions.try_recv() {
+            Ok(Action::SubmitCredential {
+                request_id,
+                session,
+                value,
+            }) => {
+                assert_eq!(request_id, "cred-1");
+                assert_eq!(session, "session-a");
+                assert_eq!(value, "sk-secret");
+            }
+            _ => panic!("the answer must name the conversation it belongs to"),
+        }
+    }
+
+    #[test]
+    fn a_skipped_credential_carries_the_conversation_too() {
+        let mut state = State::default();
+        state.credential = Some(request("cred-1"));
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.skip_credential();
+        match actions.try_recv() {
+            Ok(Action::SkipCredential {
+                request_id,
+                session,
+            }) => {
+                assert_eq!(request_id, "cred-1");
+                assert_eq!(session, "session-a");
+            }
+            _ => panic!("the skip must name the conversation it belongs to"),
+        }
+    }
+
+    #[test]
+    fn a_second_credential_waits_for_the_first_to_be_answered() {
+        let mut state = reading("session-a");
+        state.apply(
+            Update::Credential(Box::new(request("cred-1"))),
+            &mut Tx::default(),
+        );
+        state.apply(
+            Update::Credential(Box::new(request("cred-2"))),
+            &mut Tx::default(),
+        );
+        assert_eq!(
+            state
+                .credential
+                .as_ref()
+                .map(|card| card.request_id.as_str()),
+            Some("cred-1")
+        );
+        assert_eq!(state.credential_queue.len(), 1);
+        state.apply(
+            Update::CredentialClosed("cred-1".into()),
+            &mut Tx::default(),
+        );
+        assert_eq!(
+            state
+                .credential
+                .as_ref()
+                .map(|card| card.request_id.as_str()),
+            Some("cred-2")
+        );
+        assert!(state.credential_queue.is_empty());
+    }
+
+    #[test]
+    fn a_card_of_another_conversation_waits_in_its_own() {
+        let mut state = reading("session-a");
+        state.apply(
+            Update::Credential(Box::new(request("cred-1"))),
+            &mut Tx::default(),
+        );
+        let mut other = request("cred-2");
+        other.conversation_id = "session-b".into();
+        state.apply(Update::Credential(Box::new(other)), &mut Tx::default());
+        assert_eq!(
+            state
+                .credential
+                .as_ref()
+                .map(|card| card.request_id.as_str()),
+            Some("cred-1")
+        );
+        assert_eq!(state.credential_queue.len(), 1);
+    }
+
+    #[test]
+    fn the_card_comes_up_in_the_conversation_that_asked_for_it() {
+        let mut state = reading("session-a");
+        let mut other = request("cred-2");
+        other.conversation_id = "session-b".into();
+        state.apply(Update::Credential(Box::new(other)), &mut Tx::default());
+        assert!(state.credential.is_none());
+        state.apply(
+            Update::Opened {
+                session: Session::new("session-b".into(), "B"),
+                messages: Vec::new(),
+                knowledge: Vec::new(),
+            },
+            &mut Tx::default(),
+        );
+        assert_eq!(
+            state
+                .credential
+                .as_ref()
+                .map(|card| card.request_id.as_str()),
+            Some("cred-2")
+        );
+    }
+
+    #[test]
+    fn the_credentials_of_one_conversation_leave_with_it() {
+        let mut state = reading("session-a");
+        state.apply(
+            Update::Credential(Box::new(request("cred-1"))),
+            &mut Tx::default(),
+        );
+        state.apply(
+            Update::Opened {
+                session: Session::new("session-b".into(), "B"),
+                messages: Vec::new(),
+                knowledge: Vec::new(),
+            },
+            &mut Tx::default(),
+        );
+        assert!(state.credential.is_none());
+        assert_eq!(state.credential_queue.len(), 1);
+        state.apply(
+            Update::Opened {
+                session: Session::new("session-a".into(), "A"),
+                messages: Vec::new(),
+                knowledge: Vec::new(),
+            },
+            &mut Tx::default(),
+        );
+        assert_eq!(
+            state
+                .credential
+                .as_ref()
+                .map(|card| card.request_id.as_str()),
+            Some("cred-1")
+        );
+    }
+
+    #[test]
+    fn the_demo_card_waits_in_the_conversation_that_asked_for_it() {
+        let mut state = State::default();
+        state.demo();
+        assert!(state.credential.is_none());
+        state.open(Action::Open(Session::new(
+            "demo:plan".into(),
+            "Plan the next release",
+        )));
+        assert_eq!(
+            state
+                .credential
+                .as_ref()
+                .map(|card| card.request_id.as_str()),
+            Some("cred-1")
+        );
     }
 }

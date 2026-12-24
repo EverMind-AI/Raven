@@ -13,26 +13,26 @@ use crate::protocol::{
     AgentInstallReply, AgentPluginList, AgentTest, AgentWrite, ApprovalList, ApprovalResult,
     AskResult, BoardReply, BrowserFrameReply, BrowserReadReply, BrowserState, BrowserTabsReply,
     BugReportItemResult, BugReportOk, BugReportProbe, BugReportStart, BugReportStatus, Cancelled,
-    ChannelsConfigure, ChannelsQrReply, ChannelsStatus, ConfigGet, ConfigSet, CronDeleted,
-    CronEnabled, CronList, CronRun, CronRuns, CronSaved, DagGet, DagNodeReply, DagRunList,
-    DeckTemplatePagesReply, DeckTemplatePickReply, DeckTemplatesListReply, DeliverablesList,
-    EverosRoles, ExtAgentRows, ExtList, FsDirsReply, FsList, FsRead, FsUpload, ImportRun,
-    ImportScan, ImportStatus, ImportStop, InputHistoryList, KnowledgeBaseReply, KnowledgeBases,
-    KnowledgeChunksReply, KnowledgeDocuments, KnowledgeFolderReply, KnowledgeFolders,
-    KnowledgePagesReply, KnowledgeSearch, KnowledgeStatus, MachineAdded, MachineInstallStarted,
-    MachineProblems, MachineRemoved, MachineRows, MachinesLocalKeysReply, MemoryList, MemoryStats,
-    ModelCheckKey, ModelDisconnect, ModelFetchModelsReply, ModelOptions, ModelSaveKey,
-    OauthLoginReply, PlugReply, PlughubDetailReply, ProjectSkillsReply, ProviderKeyReply, Push,
-    Sent, Session, SessionBranch, SessionCleared, SessionCompressed, SessionDelete,
-    SessionEffortReply, SessionExport, SessionKnowledge, SessionList, SessionModeReply,
-    SessionOpen, SessionPinned, SessionSearch, SessionTitle, SettingsGet, SettingsSet,
-    SettingsUsage, SetupStatus, SkillDetail, SkillhubRemoveReply, SubagentCancelInstanceReply,
-    SubagentContext, SubagentInstanceCreateReply, SubagentInstanceForgetReply,
-    SubagentInstanceModeReply, SubagentInstanceModelReply, SubagentInstanceTurnsReply,
-    SubagentInstancesReply, SubagentList, SubagentPresetsReply, Subscription, SystemUpgrade,
-    SystemVersion, TaskBoardReply, TaskBoards, TaskList, TrajectoryBlockReply,
-    TrajectoryChangesReply, TrajectoryDetail, TrajectoryExportJob, TrajectoryExportStatus,
-    TrajectoryList, TrajectoryState, TrajectoryTurns, parse_board_reply,
+    ChannelsConfigure, ChannelsQrReply, ChannelsStatus, ConfigGet, ConfigSet,
+    CredentialPendingReply, CronDeleted, CronEnabled, CronList, CronRun, CronRuns, CronSaved,
+    DagGet, DagNodeReply, DagRunList, DeckTemplatePagesReply, DeckTemplatePickReply,
+    DeckTemplatesListReply, DeliverablesList, EverosRoles, ExtAgentRows, ExtList, FsDirsReply,
+    FsList, FsRead, FsUpload, ImportRun, ImportScan, ImportStatus, ImportStop, InputHistoryList,
+    KnowledgeBaseReply, KnowledgeBases, KnowledgeChunksReply, KnowledgeDocuments,
+    KnowledgeFolderReply, KnowledgeFolders, KnowledgePagesReply, KnowledgeSearch, KnowledgeStatus,
+    MachineAdded, MachineInstallStarted, MachineProblems, MachineRemoved, MachineRows,
+    MachinesLocalKeysReply, MemoryList, MemoryStats, ModelCheckKey, ModelDisconnect,
+    ModelFetchModelsReply, ModelOptions, ModelSaveKey, OauthLoginReply, PlugReply,
+    PlughubDetailReply, ProjectSkillsReply, ProviderKeyReply, Push, Sent, Session, SessionBranch,
+    SessionCleared, SessionCompressed, SessionDelete, SessionEffortReply, SessionExport,
+    SessionKnowledge, SessionList, SessionModeReply, SessionOpen, SessionPinned, SessionSearch,
+    SessionTitle, SettingsGet, SettingsSet, SettingsUsage, SetupStatus, SkillDetail,
+    SkillhubRemoveReply, SubagentCancelInstanceReply, SubagentContext, SubagentInstanceCreateReply,
+    SubagentInstanceForgetReply, SubagentInstanceModeReply, SubagentInstanceModelReply,
+    SubagentInstanceTurnsReply, SubagentInstancesReply, SubagentList, SubagentPresetsReply,
+    Subscription, SystemUpgrade, SystemVersion, TaskBoardReply, TaskBoards, TaskList,
+    TrajectoryBlockReply, TrajectoryChangesReply, TrajectoryDetail, TrajectoryExportJob,
+    TrajectoryExportStatus, TrajectoryList, TrajectoryState, TrajectoryTurns, parse_board_reply,
 };
 
 /// The tools the reader switched off, as the config holds them.
@@ -485,6 +485,21 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             Ok(pending) => {
                 for approval in pending.requests {
                     self.push(Push::Approval(approval));
+                }
+            }
+            Err(Failure::Rejected { code: -32601, .. }) => {}
+            Err(error) => return Err(error),
+        }
+        // The credential cards still open on the host, drawn again for a
+        // session that was reopened: the turn is still stopped on them.
+        match self
+            .rpc
+            .call::<CredentialPendingReply>("credential.pending", json!({"session_id": session.id}))
+            .await
+        {
+            Ok(pending) => {
+                for request in pending.requests {
+                    self.push(Push::Credential(request));
                 }
             }
             Err(Failure::Rejected { code: -32601, .. }) => {}
@@ -3960,12 +3975,16 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     (self.notify)(Update::AskError("This question is no longer open.".into()));
                 }
             }
-            Action::SubmitCredential { request_id, value } => {
+            Action::SubmitCredential {
+                request_id,
+                session,
+                value,
+            } => {
                 let reply: AskResult = self
                     .rpc
                     .call(
                         "credential.submit",
-                        json!({"request_id": request_id, "value": value}),
+                        json!({"request_id": request_id, "session_id": session, "value": value}),
                     )
                     .await?;
                 if reply.ok {
@@ -3976,10 +3995,16 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     })));
                 }
             }
-            Action::SkipCredential { request_id } => {
+            Action::SkipCredential {
+                request_id,
+                session,
+            } => {
                 let reply: AskResult = self
                     .rpc
-                    .call("credential.skip", json!({"request_id": request_id}))
+                    .call(
+                        "credential.skip",
+                        json!({"request_id": request_id, "session_id": session}),
+                    )
                     .await?;
                 if reply.ok {
                     (self.notify)(Update::AskAnswered(AskKind::Credential));

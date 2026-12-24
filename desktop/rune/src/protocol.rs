@@ -879,6 +879,14 @@ pub struct CredentialRequest {
     pub replaces: bool,
 }
 
+/// The credential cards still open on the host, for a session that was
+/// reopened: the turn is still stopped on them.
+#[derive(Deserialize)]
+pub struct CredentialPendingReply {
+    #[serde(default)]
+    pub requests: Vec<CredentialRequest>,
+}
+
 #[derive(Deserialize)]
 pub struct CredentialClosed {
     pub request_id: String,

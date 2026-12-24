@@ -334,7 +334,7 @@ fn session_row(state: &State, entry: &Session) -> El {
         .selected
         .as_ref()
         .is_some_and(|current| current.id == entry.id);
-    let enabled = state.can_switch() && !selected;
+    let enabled = state.can_open() && !selected;
     let id = entry.id.clone();
     let pinned = entry.pinned;
     let editing = state.rail_edit.as_deref() == Some(id.as_str());
