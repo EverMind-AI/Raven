@@ -3299,6 +3299,22 @@ fn a_call_that_read_a_page_names_the_page_it_read() {
                 .any(|action| action.as_str() == Some("click"))),
         "the address cannot be pressed: {chip:?}"
     );
+    // The address the output names is openable too.
+    let said = a11y_node(accessibility, "tool-call-url-18-0")
+        .expect("the address the output names is laid out");
+    assert_eq!(
+        said.get("name").and_then(serde_json::Value::as_str),
+        Some("https://raven.evermind.ai/docs/signing"),
+        "the address in the output names somewhere else: {said:?}"
+    );
+    assert!(
+        said.get("actions")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|actions| actions
+                .iter()
+                .any(|action| action.as_str() == Some("click"))),
+        "the address in the output cannot be pressed: {said:?}"
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 
