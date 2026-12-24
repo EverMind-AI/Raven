@@ -16143,6 +16143,7 @@
     "This file is too large to read here.": "这个文件太大，没法在这里读完。",
     "Show file": "查看文件",
     "Show details": "显示详情",
-    "Hide details": "隐藏详情"
+    "Hide details": "隐藏详情",
+    "Exit code: {code}": "退出码：{code}"
   }
 }

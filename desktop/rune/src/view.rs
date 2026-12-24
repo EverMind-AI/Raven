@@ -2723,6 +2723,23 @@ fn thinking_entry_card(entry: &crate::app::Entry) -> El {
     )
 }
 
+/// The exit code of a command, as the small chip the web client draws
+/// under its output: green when the command succeeded, muted when it did
+/// not.
+fn exit_chip(id: u64, code: i64) -> El {
+    let text = crate::i18n::fill("Exit code: {code}", &[("code", &code.to_string())]);
+    let ink = if code == 0 { GREEN } else { MUTED };
+    row()
+        .key(format!("tool-call-exit-{id}"))
+        .self_start()
+        .h(18.0)
+        .px(6.0)
+        .center()
+        .radius(8.0)
+        .fill(color(if code == 0 { "#24301f" } else { "#2a2620" }))
+        .child(label(text, 10.5, 600.0, ink))
+}
+
 /// A tool call in the transcript: what it was called, what it was about,
 /// what it changed and whether it worked.
 fn tool_entry_card(state: &State, entry: &crate::app::Entry, copied: bool) -> El {
@@ -2761,6 +2778,9 @@ fn tool_entry_card(state: &State, entry: &crate::app::Entry, copied: bool) -> El
     if !said.is_empty() {
         head = head.child(copy_button(entry.id, "tool-call-copy", said, copied));
     }
+    // A command ends by saying how it ended: the exit code is the tool's
+    // own last line, and the output a reader wants is the rest of it.
+    let (output, exit_code) = crate::app::split_exit_code(&call.preview);
     // The detail waits for the reader, the way the web client holds it back:
     // the row says what the call was, and what it said waits behind a button.
     let open = state.tool_open.contains(&entry.id);
@@ -2778,7 +2798,7 @@ fn tool_entry_card(state: &State, entry: &crate::app::Entry, copied: bool) -> El
     // The line that says what failed: a reader wants the reason without
     // opening the detail.
     if !call.ok {
-        let said = crate::app::first_error_line(&call.preview, 62);
+        let said = crate::app::first_error_line(&output, 62);
         if !said.is_empty() {
             body = body.child(label(said.as_str(), 11.5, 500.0, ERROR).wrap_anywhere());
         }
@@ -2812,13 +2832,8 @@ fn tool_entry_card(state: &State, entry: &crate::app::Entry, copied: bool) -> El
         if !call.diff.is_empty() {
             body = body.child(diff_body(&call.diff, 120));
         }
-        if !call.preview.is_empty() {
-            let mut preview: String = call
-                .preview
-                .lines()
-                .take(8)
-                .collect::<Vec<&str>>()
-                .join("\n");
+        if !output.is_empty() {
+            let mut preview: String = output.lines().take(8).collect::<Vec<&str>>().join("\n");
             if call.truncated {
                 preview.push('\u{2026}');
             }
@@ -2827,6 +2842,11 @@ fn tool_entry_card(state: &State, entry: &crate::app::Entry, copied: bool) -> El
                     .wrap_anywhere()
                     .selectable(true),
             );
+        }
+        // The exit code as its own chip: the output a reader reads does not
+        // have to carry the code in its last line to say how it ended.
+        if let Some(code) = exit_code {
+            body = body.child(exit_chip(entry.id, code));
         }
     }
     col().w_full().gap(6.0).pr(24.0).child(

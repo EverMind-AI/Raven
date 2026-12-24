@@ -577,6 +577,29 @@ fn tree_name(tree: &serde_json::Value, key: &str) -> Option<String> {
     walk(tree.get("accessibility")?, key)
 }
 
+/// Every name in the tree, so a test can say what the reader does not
+/// see as well as what they do.
+fn tree_names(tree: &serde_json::Value) -> Vec<String> {
+    fn walk(node: &serde_json::Value, names: &mut Vec<String>) {
+        let Some(map) = node.as_object() else {
+            return;
+        };
+        if let Some(name) = map.get("name").and_then(serde_json::Value::as_str) {
+            names.push(name.to_owned());
+        }
+        if let Some(children) = map.get("children").and_then(serde_json::Value::as_array) {
+            for child in children {
+                walk(child, names);
+            }
+        }
+    }
+    let mut names = Vec::new();
+    if let Some(accessibility) = tree.get("accessibility") {
+        walk(accessibility, &mut names);
+    }
+    names
+}
+
 /// Whether any element of the tree carries a name with this text in it.
 fn tree_has_name(tree: &serde_json::Value, needle: &str) -> bool {
     fn walk(node: &serde_json::Value, needle: &str) -> bool {
@@ -2876,6 +2899,56 @@ fn a_failed_tool_call_says_what_failed() {
         tree_has_name(&tree, "error: the bundle key is not set"),
         "the failed tool call does not say what failed: {:?}",
         tree_keys(&tree)
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_command_says_how_it_ended() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-exit-code-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the exit code directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("exit-code.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 400, "x": 600, "y": 300}, {"t": 0.50, "type": "tap", "key": "fold-11"}, {"t": 1.30, "type": "tap", "key": "tool-call-detail-8"}]}"#,
+    )
+    .expect("write the exit code script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "1.20,1.70".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted exit code run must finish");
+    let shut = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the shut tree");
+    let shut: serde_json::Value = serde_json::from_str(&shut).expect("the shut tree is valid JSON");
+    assert!(
+        !tree_has_name(&shut, "Exit code"),
+        "the exit code shows before the reader asked for the detail: {:?}",
+        tree_keys(&shut)
+    );
+    let open = std::fs::read_to_string(dir.join("tree.1.json")).expect("read the open tree");
+    let open: serde_json::Value = serde_json::from_str(&open).expect("the open tree is valid JSON");
+    assert!(
+        tree_has_name(&open, "Exit code: 0"),
+        "the command does not say how it ended: {:?}",
+        tree_keys(&open)
+    );
+    // The output a reader reads is the output without the code in it: the
+    // chip says the code once.
+    assert!(
+        !tree_names(&open)
+            .iter()
+            .any(|name| name.contains("Exit code") && name.contains("Release notes for 1.4")),
+        "the output repeats the exit code the chip already says: {:?}",
+        tree_names(&open)
     );
     std::fs::remove_dir_all(&dir).ok();
 }
