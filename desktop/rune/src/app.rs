@@ -11522,11 +11522,7 @@ impl State {
         {
             return;
         }
-        let body = if change.diff.trim().is_empty() {
-            "No diff was captured for this change.".to_owned()
-        } else {
-            change.diff
-        };
+        let body = change.diff;
         let id = self.desk_next_id;
         self.desk_next_id += 1;
         self.desk_push(DeskPane {
@@ -16308,6 +16304,27 @@ impl State {
             w: 624.0,
             h: 330.0,
         });
+        // A change the session made, so the desk shows a diff the way the
+        // web client shows one.
+        self.record_change(
+            "/work/raven/main.rs",
+            "write",
+            2,
+            1,
+            Some(
+                r#"--- main.rs
++++ main.rs
+@@ -1,5 +1,6 @@
+ fn main() {
+-    let checks = run_checks();
++    let checks = run_checks();
++    let report = write_report(&checks);
+     if checks.failed() {
+         eprintln!("the checks did not pass");
+     }
+"#,
+            ),
+        );
         // The preview keeps a second conversation, so a reader can walk
         // between them and meet the card a tool asked for.
         let checks = std::mem::take(&mut self.entries);
