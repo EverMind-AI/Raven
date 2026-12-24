@@ -3441,19 +3441,50 @@ fn file_mark_tone(extension: &str) -> &'static str {
 
 /// A delegated run's result, re-entering the conversation: who sent it, what
 /// it was asked to do, how it went and what it said.
+/// The word a delivery carries, read from the shared catalogue so the
+/// reader gets it in their own language.
+fn delivery_word(key: &str) -> String {
+    crate::i18n::shared(key).unwrap_or_else(|| match key {
+        "gui.deleg.delivered" => "Finished".to_owned(),
+        "gui.deleg.delivered_err" => "Failed".to_owned(),
+        "gui.deleg.delivered_exception" => "Waiting on a decision".to_owned(),
+        "gui.deleg.dlv_notice" => "Still running".to_owned(),
+        "gui.deleg.dlv_stopped" => "Stopped".to_owned(),
+        "gui.deleg.dlv_partial" => "Partly done".to_owned(),
+        _ => String::new(),
+    })
+}
+
 fn delivered_entry_card(entry: &crate::app::Entry, open: bool) -> El {
     let Some(delivery) = entry.delivery.as_ref() else {
         return col()
             .w_full()
             .child(label(entry.text.as_str(), 12.0, 450.0, MUTED));
     };
-    let (verdict, ink) = match delivery.status.as_str() {
-        "error" => ("Failed", ERROR),
-        "exception" => ("Waiting on a decision", GOLD),
-        "notice" => ("Still running", MUTED),
-        "cancelled" => ("Stopped", MUTED),
-        _ => ("Finished", GREEN),
+    // A graph's own status says only that the run came back, so the tally
+    // it ends with is what says how it went: without it every failed graph
+    // would read as finished.
+    let (verdict_key, ink) = match delivery.status.as_str() {
+        "error" => ("gui.deleg.delivered_err", ERROR),
+        "exception" => ("gui.deleg.delivered_exception", GOLD),
+        "notice" => ("gui.deleg.dlv_notice", MUTED),
+        "cancelled" => ("gui.deleg.dlv_stopped", MUTED),
+        _ => match crate::app::dag_counts(&delivery.body) {
+            Some((done, failed, cancelled)) if delivery.kind == "dag" => {
+                if cancelled > 0 && failed == 0 {
+                    ("gui.deleg.dlv_stopped", MUTED)
+                } else if failed > 0 && done == 0 {
+                    ("gui.deleg.delivered_err", ERROR)
+                } else if failed > 0 {
+                    ("gui.deleg.dlv_partial", GOLD)
+                } else {
+                    ("gui.deleg.delivered", GREEN)
+                }
+            }
+            _ => ("gui.deleg.delivered", GREEN),
+        },
     };
+    let verdict = delivery_word(verdict_key);
     let from = if delivery.kind == "dag" {
         label("Task graph", 12.0, 600.0, GOLD)
     } else if let Some(agent) = delivery.agent.as_deref().filter(|agent| !agent.is_empty()) {
@@ -3488,7 +3519,7 @@ fn delivered_entry_card(entry: &crate::app::Entry, open: bool) -> El {
                 .gap(7.0)
                 .center_y()
                 .child(col().size(7.0, 7.0).radius(3.5).fill(color(ink)))
-                .child(label(verdict, 12.0, 550.0, ink)),
+                .child(label(verdict.as_str(), 12.0, 550.0, ink)),
         );
     if !delivery.body.trim().is_empty() {
         let id = entry.id;

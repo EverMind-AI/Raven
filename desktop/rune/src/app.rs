@@ -740,6 +740,34 @@ pub fn ask_user_outcome(metadata: &Value) -> Option<&'static str> {
     }
 }
 
+/// The counts a graph's own receipt ends with: how many of its nodes
+/// finished, how many failed and how many were stopped. A graph's own
+/// status says only that the run came back, so this tally is what says how
+/// it went.
+pub fn dag_counts(body: &str) -> Option<(u64, u64, u64)> {
+    let line = body
+        .lines()
+        .find(|line| line.contains("completed") && line.contains("failed"))?;
+    let count = |word: &str| -> Option<u64> {
+        let at = line.find(word)?;
+        let before = &line[..at];
+        let digits: String = before
+            .chars()
+            .rev()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        if digits.is_empty() {
+            return None;
+        }
+        digits.chars().rev().collect::<String>().parse().ok()
+    };
+    Some((
+        count(" completed")?,
+        count(" failed")?,
+        count(" cancelled")?,
+    ))
+}
+
 /// The questions a call asked, read from its arguments: a batch keeps
 /// every question, the way the web client reads them.
 pub fn ask_user_question(arguments: &Map<String, Value>) -> Option<String> {
@@ -17162,6 +17190,28 @@ impl State {
             ask_user_outcome: Some("partial"),
             citations: Vec::new(),
         });
+        // A graph that came back with two of its nodes failed, so a reader
+        // meets the word that says how it went.
+        self.add_delivery(Delivery {
+            kind: "dag".into(),
+            label: "Release checks".into(),
+            agent: None,
+            status: "ok".into(),
+            body: concat!(
+                "1 completed, 2 failed, 0 cancelled, 0 skipped (of 3)\n",
+                "\n",
+                "Run dir: /work/raven/runs/release-checks\n",
+                "\n",
+                "Node output files:\n",
+                "- source-checks [completed]: /work/raven/runs/release-checks/source-checks.md\n",
+                "- session-tests [failed]: (no output file)\n",
+                "  error: the session tests timed out\n",
+                "- bundle-smoke [failed]: (no output file)\n",
+                "  error: the bundle smoke test could not start\n",
+            )
+            .into(),
+            truncated: false,
+        });
         // The picture the preview scene draws for itself.
         if let Some(picture) = demo_picture() {
             self.tool_images
@@ -17396,6 +17446,21 @@ mod tests {
         );
         // A call that asked nothing is no question.
         assert_eq!(ask_user_question(&serde_json::Map::new()), None);
+    }
+
+    #[test]
+    fn a_graph_says_how_its_nodes_went() {
+        assert_eq!(
+            dag_counts("1 completed, 2 failed, 0 cancelled, 0 skipped (of 3)"),
+            Some((1, 2, 0))
+        );
+        assert_eq!(
+            dag_counts("0 completed, 0 failed, 0 cancelled, 1 skipped, 1 not executed (of 2)"),
+            Some((0, 0, 0))
+        );
+        // A body with no tally says nothing.
+        assert_eq!(dag_counts("Run dir: /work/raven/runs/release-checks"), None);
+        assert_eq!(dag_counts(""), None);
         let mut empty = serde_json::Map::new();
         empty.insert("questions".to_owned(), serde_json::json!([]));
         assert_eq!(ask_user_question(&empty), None);
