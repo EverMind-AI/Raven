@@ -15,7 +15,7 @@ use crate::app::{
     ExtAgentsTab, ImportRowKind, KnowledgeAddKind, Lightbox, PERMISSION_TIERS, Role, RoleValue,
     SavedRule, SettingsTab, SkillFilter, SkillsTab, State, SubagentOrb, SubagentsTab, TasksView,
     Theme, ask_is_clipped, channel_console_url, channel_edit_groups, channel_foot, channel_line,
-    channel_scan_login, channel_shown, chat_context_pin, chat_effort, chat_iter_cap,
+    channel_scan_login, channel_shown, chat_context_pin, chat_effort, chat_iter_cap, is_image_path,
     role_clearable, role_everos_missing, role_everos_section, role_follows_chat, role_kind,
     role_locked, role_media_kind, role_name, role_offered_models, role_optional,
     role_provider_name, role_providers, role_use, role_value, role_visible, split_attachments,
@@ -1307,7 +1307,7 @@ fn row_pictures(state: &State, entry: &Entry) -> usize {
             media
                 .images
                 .iter()
-                .filter(|path| state.tool_images.contains_key(*path))
+                .filter(|path| state.pictures.contains_key(*path))
                 .count()
         })
         .unwrap_or_default()
@@ -1375,6 +1375,11 @@ fn entry_card(state: &State, entry: &Entry, live: bool, previous: Option<Moment>
                 match entry.runtime.as_ref() {
                     Some(turn) => column = column.child(runtime_chip(turn)),
                     None => column = column.child(label("You", 12.0, 600.0, MUTED)),
+                }
+                // A picture is a thing to look at, so it stands above the
+                // question rather than inside it.
+                if let Some(photos) = ask_photos(state, entry) {
+                    column = column.child(photos);
                 }
                 if !entry.text.trim().is_empty() {
                     let body = split_attachments(&entry.text).0;
@@ -2241,12 +2246,18 @@ fn credential_card(state: &State, request: &CredentialRequest) -> El {
 
 fn user_content(entry: &Entry, folded: bool, expanded: bool) -> El {
     let (body, attachments) = split_attachments(&entry.text);
+    // The pictures stand on their own above the question; what is left are
+    // the files, which head the sentence the way they headed the draft.
+    let files: Vec<&String> = attachments
+        .iter()
+        .filter(|path| !is_image_path(path))
+        .collect();
     let mut content = col().w_full().gap(6.0);
-    if !attachments.is_empty() {
-        if attachments.len() > 2 && !expanded {
-            content = content.child(ask_files_button(entry.id, attachments.len()));
+    if !files.is_empty() {
+        if files.len() > 2 && !expanded {
+            content = content.child(ask_files_button(entry.id, files.len()));
         } else {
-            for (index, path) in attachments.iter().enumerate() {
+            for (index, path) in files.iter().enumerate() {
                 content = content.child(attachment_chip(entry.id, index, path));
             }
         }
@@ -2263,6 +2274,60 @@ fn user_content(entry: &Entry, folded: bool, expanded: bool) -> El {
         content = content.child(body_text);
     }
     content
+}
+
+/// The pictures a question carries: each one a button that opens it on its
+/// own, the way the web client shows them above the question.
+fn ask_photos(state: &State, entry: &Entry) -> Option<El> {
+    let (_, attachments) = split_attachments(&entry.text);
+    let photos: Vec<&String> = attachments
+        .iter()
+        .filter(|path| is_image_path(path))
+        .collect();
+    if photos.is_empty() {
+        return None;
+    }
+    let mut shots = row()
+        .key(format!("ask-photos-{}", entry.id))
+        .gap(8.0)
+        .items_end();
+    for path in photos {
+        let name = path.rsplit('/').next().unwrap_or(path).to_owned();
+        let key = format!("ask-photo-{}-{}", entry.id, name);
+        let Some(pixels) = state.pictures.get(path) else {
+            // The picture has not arrived yet, so its name stands in for it.
+            shots = shots.child(
+                row()
+                    .key(key)
+                    .label(name.as_str())
+                    .h(28.0)
+                    .px(10.0)
+                    .center()
+                    .radius(6.0)
+                    .fill(color(BASE))
+                    .child(label(name.as_str(), 11.5, 500.0, MUTED)),
+            );
+            continue;
+        };
+        let opened = pixels.clone();
+        let shown = name.clone();
+        shots = shots.child(
+            el().key(key)
+                .label(name.as_str())
+                .role("button")
+                .focusable(true)
+                .cursor(rune::Cursor::Pointer)
+                .w(150.0)
+                .h(150.0)
+                .radius(8.0)
+                .fill(color(BASE))
+                .pixels_fit(pixels, SurfaceFit::Fit)
+                .on_press(move |s: &mut State| {
+                    s.open_lightbox(opened.clone(), shown.clone());
+                }),
+        );
+    }
+    Some(shots)
 }
 
 /// The file a question carries: a button that opens it in the desk.
@@ -2893,7 +2958,7 @@ fn file_chips(id: u64, paths: &[String]) -> El {
 fn tool_picture(state: &State, id: u64, path: &str, width: Option<f32>) -> El {
     let name = path.rsplit('/').next().unwrap_or(path).to_owned();
     let key = format!("tool-call-image-{id}-{name}");
-    match state.tool_images.get(path) {
+    match state.pictures.get(path) {
         Some(pixels) => {
             let opened = pixels.clone();
             let shown = name.clone();

@@ -2312,10 +2312,10 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 let image = self.rpc.fetch_image(&url).await?;
                 (self.notify)(Update::WorkspaceImage { path, image });
             }
-            Action::ReadToolImage { path } => {
+            Action::ReadPicture { path } => {
                 let url = self.file_url(&path);
                 let image = self.rpc.fetch_image(&url).await?;
-                (self.notify)(Update::ToolImage { path, image });
+                (self.notify)(Update::Picture { path, image });
             }
             Action::ReadFile { path } => {
                 let session = self.current.as_ref().map(|entry| entry.id.clone());
