@@ -3599,6 +3599,43 @@ fn a_task_graph_says_how_it_went() {
 }
 
 #[test]
+fn the_card_of_a_result_opens_the_run_it_came_from() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-delivery-run-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the delivery run directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("delivery-run.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.60, "type": "tap", "key": "delivery-open-21"}]}"#,
+    )
+    .expect("write the delivery run script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "1.40".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted delivery run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the delivery run tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the delivery run tree is valid JSON");
+    let keys = tree_keys(&tree);
+    for key in ["dag-page", "dag-run-run-1"] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the run the result came from does not open: {keys:?}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_graph_receipt_reads_as_a_table() {
     let dir = std::env::temp_dir().join(format!("raven-rune-receipt-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the receipt directory");
