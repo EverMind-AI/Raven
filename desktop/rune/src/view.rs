@@ -12,14 +12,14 @@ use rune_kit::{Kit, Markdown};
 use crate::app::{
     ASK_CLIP_LINES, Action, AgentFilter, ChannelEdit, ChannelQrPhase, ChannelShown, ChannelTab,
     Connection, CronEdit, DATE_GAP_MINUTES, DeskChange, DeskPane, DeskPaneKind, Entry,
-    ExtAgentsTab, ImportRowKind, KnowledgeAddKind, PERMISSION_TIERS, Role, RoleValue, SettingsTab,
-    SkillFilter, SkillsTab, State, SubagentOrb, SubagentsTab, TasksView, Theme, ask_is_clipped,
-    channel_console_url, channel_edit_groups, channel_foot, channel_line, channel_scan_login,
-    channel_shown, chat_context_pin, chat_effort, chat_iter_cap, role_clearable,
-    role_everos_missing, role_everos_section, role_follows_chat, role_kind, role_locked,
-    role_media_kind, role_name, role_offered_models, role_optional, role_provider_name,
-    role_providers, role_use, role_value, role_visible, split_attachments, tool_blocker,
-    tool_role_of, web_borrowed_key, web_key_on_file, web_vendor, web_vendor_choices,
+    ExtAgentsTab, ImportRowKind, KnowledgeAddKind, PERMISSION_TIERS, Role, RoleValue, SavedRule,
+    SettingsTab, SkillFilter, SkillsTab, State, SubagentOrb, SubagentsTab, TasksView, Theme,
+    ask_is_clipped, channel_console_url, channel_edit_groups, channel_foot, channel_line,
+    channel_scan_login, channel_shown, chat_context_pin, chat_effort, chat_iter_cap,
+    role_clearable, role_everos_missing, role_everos_section, role_follows_chat, role_kind,
+    role_locked, role_media_kind, role_name, role_offered_models, role_optional,
+    role_provider_name, role_providers, role_use, role_value, role_visible, split_attachments,
+    tool_blocker, tool_role_of, web_borrowed_key, web_key_on_file, web_vendor, web_vendor_choices,
     web_vendor_label, web_vendor_serves_pictures, web_vendor_url,
 };
 use crate::clock::{self, Moment};
@@ -28,7 +28,7 @@ use crate::icons;
 use crate::protocol::{
     AgentPluginRow, AgentPluginServer, Approval, BrowserRef, BrowserTab, BugReportItem, ChannelRow,
     ClarifyRequest, ConfirmRequest, CredentialRequest, CronJob, CtxParts, DagRunRow,
-    DagSnapshotNode, Decision, Deliverable, DirectTurn, ExtAgentRow, ExtSkill, ExtTool,
+    DagSnapshotNode, Decision, Deliverable, DirectTurn, ExtAgentRow, ExtSkill, ExtTool, Grant,
     InstanceRow, KnowledgeBase, KnowledgeChunk, KnowledgeDocument, KnowledgeHit, MachineRow,
     McpServer, MemoryItem, ModelCandidate, PresetChoice, ProviderModels, SearchHit, Session,
     SessionOrigin, SubagentCall, SubagentMessage, TaskBoardCard, TaskRow,
@@ -1833,7 +1833,7 @@ fn approval(state: &State, pending: &Approval) -> El {
                 .selectable(true),
         );
     }
-    col()
+    let mut card = col()
         .key(format!("approval-{}", pending.approval_id))
         .role("group")
         .label(crate::i18n::localize("Tool approval".into()))
@@ -1857,27 +1857,89 @@ fn approval(state: &State, pending: &Approval) -> El {
             )
             .wrap_anywhere(),
         )
-        .child(detail)
+        .child(detail);
+    if let Some(Grant::Always(pattern)) = pending.grant() {
+        card = card.child(
+            label(
+                crate::i18n::fill(
+                    "Always allow saves the rule {pattern}, for every working directory",
+                    &[("pattern", &pattern)],
+                ),
+                12.0,
+                500.0,
+                MUTED,
+            )
+            .wrap_anywhere(),
+        );
+    }
+    let mut buttons = row().w_full().justify_end().gap(8.0).child(button(
+        "deny",
+        "Deny",
+        false,
+        state.can_switch(),
+        move |s| s.respond(&deny_id, Decision::Deny),
+    ));
+    match pending.grant() {
+        Some(Grant::Session) => {
+            let id = allow_id.clone();
+            buttons = buttons.child(button(
+                "allow-session",
+                "Allow for this session",
+                false,
+                state.can_switch(),
+                move |s| s.respond(&id, Decision::AllowSession),
+            ));
+        }
+        Some(Grant::Always(_)) => {
+            let id = allow_id.clone();
+            buttons = buttons.child(button(
+                "allow-always",
+                "Always allow",
+                false,
+                state.can_switch(),
+                move |s| s.respond(&id, Decision::AllowAlways),
+            ));
+        }
+        None => {}
+    }
+    let id = allow_id.clone();
+    card.child(buttons.child(button(
+        "allow",
+        "Allow once",
+        true,
+        state.can_switch(),
+        move |s| s.respond(&id, Decision::Allow),
+    )))
+}
+
+/// The line that says a rule was saved, and the way to take it back.
+fn granted_rule(state: &State, rule: &SavedRule) -> El {
+    let pattern = rule.pattern.clone();
+    row()
+        .key("approval-grant")
+        .w_full()
+        .gap(10.0)
+        .center_y()
         .child(
-            row()
-                .w_full()
-                .justify_end()
-                .gap(8.0)
-                .child(button(
-                    "deny",
-                    "Deny",
-                    false,
-                    state.can_switch(),
-                    move |s| s.respond(&deny_id, Decision::Deny),
-                ))
-                .child(button(
-                    "allow",
-                    "Allow once",
-                    true,
-                    state.can_switch(),
-                    move |s| s.respond(&allow_id, Decision::Allow),
-                )),
+            label(
+                crate::i18n::fill(
+                    "Won't ask again for: {pattern}, in every working directory",
+                    &[("pattern", &pattern)],
+                ),
+                12.5,
+                500.0,
+                MUTED,
+            )
+            .grow(1.0)
+            .wrap_anywhere(),
         )
+        .child(button(
+            "approval-undo",
+            "Undo",
+            false,
+            state.can_switch(),
+            State::revoke_rule,
+        ))
 }
 
 fn confirm_card(state: &State, request: &ConfirmRequest) -> El {
@@ -4313,6 +4375,22 @@ fn composer(state: &State) -> El {
     }
     if let Some(pending) = state.approvals.values().next() {
         footer = footer.child(approval(state, pending));
+    }
+    if let Some(rule) = &state.saved_rule {
+        footer = footer.child(granted_rule(state, rule));
+    } else if let Some(notice) = &state.rule_notice {
+        footer = footer.child(
+            row()
+                .key("approval-grant")
+                .w_full()
+                .gap(10.0)
+                .center_y()
+                .child(
+                    label(notice.as_str(), 12.5, 500.0, MUTED)
+                        .grow(1.0)
+                        .wrap_anywhere(),
+                ),
+        );
     }
     if state.selected.is_none() {
         return footer;

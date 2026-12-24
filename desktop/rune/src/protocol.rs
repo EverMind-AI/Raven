@@ -2849,6 +2849,10 @@ pub struct Approval {
     pub description: String,
     #[serde(default)]
     pub kind: String,
+    /// The prefix the runtime found safe to offer for persisting: the rule an
+    /// "always allow" answer would save. Empty when the request offers none.
+    #[serde(default)]
+    pub suggested_pattern: String,
     pub origin: Option<ApprovalOrigin>,
     #[serde(default)]
     pub evidence: Value,
@@ -2857,6 +2861,23 @@ pub struct Approval {
 #[derive(Clone, Deserialize)]
 pub struct ApprovalOrigin {
     pub name: String,
+}
+
+impl Approval {
+    /// What the reader can answer this request with besides deny and allow
+    /// once. A change to Raven's own configuration asks every time, so it
+    /// carries neither.
+    pub fn grant(&self) -> Option<Grant> {
+        if self.kind == "config.change" {
+            return None;
+        }
+        let pattern = self.suggested_pattern.trim();
+        if pattern.is_empty() {
+            Some(Grant::Session)
+        } else {
+            Some(Grant::Always(pattern.to_owned()))
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -2869,9 +2890,19 @@ pub struct ApprovalResult {
     pub ok: bool,
 }
 
-#[derive(Clone, Copy)]
+/// The broader grant an approval can carry: a saved rule when the runtime
+/// suggested one, the conversation otherwise.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Grant {
+    Session,
+    Always(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Decision {
     Allow,
+    AllowSession,
+    AllowAlways,
     Deny,
 }
 
@@ -2879,6 +2910,8 @@ impl Decision {
     pub fn wire(self) -> &'static str {
         match self {
             Self::Allow => "allow",
+            Self::AllowSession => "allow_session",
+            Self::AllowAlways => "allow_always",
             Self::Deny => "deny",
         }
     }
@@ -3187,6 +3220,61 @@ mod tests {
             }
             _ => panic!("expected a confirm request"),
         }
+    }
+
+    #[test]
+    fn an_approval_carries_the_grant_it_can_offer() {
+        let push: Push = serde_json::from_value(json!({
+            "method": "approval.request",
+            "params": {
+                "approval_id": "ap-1",
+                "conversation_id": "tui:one",
+                "command": "git status",
+                "description": "A read of the working tree.",
+                "suggested_pattern": "git commit *",
+                "kind": "shell.exec"
+            }
+        }))
+        .expect("approval request parses");
+        match push {
+            Push::Approval(approval) => {
+                assert_eq!(
+                    approval.grant(),
+                    Some(Grant::Always("git commit *".to_owned()))
+                );
+            }
+            _ => panic!("expected an approval request"),
+        }
+    }
+
+    #[test]
+    fn an_approval_without_a_rule_offers_the_session_instead() {
+        let approval = Approval {
+            approval_id: "ap-2".into(),
+            conversation_id: None,
+            command: "cat notes.md".into(),
+            description: String::new(),
+            kind: "file.write".into(),
+            suggested_pattern: String::new(),
+            origin: None,
+            evidence: Value::Null,
+        };
+        assert_eq!(approval.grant(), Some(Grant::Session));
+    }
+
+    #[test]
+    fn a_change_to_ravens_own_settings_asks_every_time() {
+        let approval = Approval {
+            approval_id: "ap-3".into(),
+            conversation_id: None,
+            command: "config set agents.default".into(),
+            description: String::new(),
+            kind: "config.change".into(),
+            suggested_pattern: "config ".into(),
+            origin: None,
+            evidence: Value::Null,
+        };
+        assert_eq!(approval.grant(), None);
     }
 }
 
