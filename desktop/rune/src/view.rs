@@ -6600,11 +6600,7 @@ fn desk_task_row(card: &TaskBoardCard) -> El {
 
 fn desk_change_row(change: &DeskChange) -> El {
     let path = change.path.clone();
-    let glyph = match change.kind.as_str() {
-        "delete" => "D",
-        "add" => "A",
-        _ => "M",
-    };
+    let glyph = change_glyph(change.kind.as_str());
     row()
         .key(format!("desk-change-{}", change.path))
         .role("button")
@@ -15823,60 +15819,16 @@ fn workspace_preview(state: &State) -> El {
     }
 }
 
-fn workspace_page(state: &State) -> El {
-    let mut panel = col()
-        .key("workspace-page")
-        .w_full()
+/// The folders the host holds: the files in the folder the reader is in.
+fn workspace_file_list(state: &State) -> El {
+    let mut files = col()
+        .key("workspace-files")
+        .w(380.0)
         .h_full()
-        .padding(28.0)
-        .gap(14.0)
-        .fill(color(BASE));
-    panel = panel.child(
-        row()
-            .w_full()
-            .center_y()
-            .justify_between()
-            .child(label("Workspace", 24.0, 650.0, TEXT))
-            .child(icon_button(
-                "workspace-close",
-                &icons::CLOSE,
-                "Close",
-                false,
-                true,
-                State::close_workspace,
-            )),
-    );
-    if let Some(error) = &state.error {
-        panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
-    }
-    let path_label = if state.workspace_path.is_empty() {
-        "/".to_owned()
-    } else {
-        state.workspace_path.clone()
-    };
-    panel = panel.child(
-        row()
-            .w_full()
-            .center_y()
-            .gap(8.0)
-            .child(button(
-                "workspace-up",
-                "Up",
-                false,
-                !state.workspace_path.is_empty() && !state.workspace_busy,
-                State::up_dir,
-            ))
-            .child(
-                label(path_label.as_str(), 12.5, 500.0, MUTED)
-                    .grow(1.0)
-                    .truncate(),
-            ),
-    );
-    if let Some(root) = &state.workspace_root {
-        panel = panel.child(label(root.as_str(), 11.0, 450.0, MUTED).truncate());
-    }
+        .scroll(ScrollSpec::default())
+        .gap(2.0);
     let Some(entries) = &state.workspace_entries else {
-        return panel.child(label(
+        return files.child(label(
             if state.workspace_busy {
                 "Loading files..."
             } else {
@@ -15887,12 +15839,6 @@ fn workspace_page(state: &State) -> El {
             MUTED,
         ));
     };
-    let mut files = col()
-        .key("workspace-files")
-        .w(380.0)
-        .h_full()
-        .scroll(ScrollSpec::default())
-        .gap(2.0);
     if entries.is_empty() {
         files = files.child(label("This folder is empty.", 12.0, 450.0, MUTED));
     }
@@ -15961,16 +15907,246 @@ fn workspace_page(state: &State) -> El {
         };
         files = files.child(item);
     }
+    files
+}
+
+/// The files the session changed: one row for each, the way the web client
+/// lists them.
+fn workspace_changes(state: &State) -> El {
+    let mut list = col()
+        .key("workspace-changes")
+        .w(380.0)
+        .h_full()
+        .scroll(ScrollSpec::default())
+        .gap(2.0);
+    if state.desk_changes.is_empty() {
+        list = list.child(label(
+            "No files changed in this session yet.",
+            12.0,
+            450.0,
+            MUTED,
+        ));
+    }
+    for change in &state.desk_changes {
+        let path = change.path.clone();
+        let selected = state.workspace_change.as_deref() == Some(path.as_str());
+        list = list.child(
+            row()
+                .key(format!("workspace-change-{path}"))
+                .role("button")
+                .label(path.as_str())
+                .w_full()
+                .center_y()
+                .gap(8.0)
+                .px(8.0)
+                .py(6.0)
+                .radius(6.0)
+                .fill(if selected {
+                    color(WASH)
+                } else {
+                    Color::TRANSPARENT
+                })
+                .hover_fill(color(WASH))
+                .child(label(change_glyph(change.kind.as_str()), 11.0, 650.0, GOLD))
+                .child(label(path.as_str(), 12.0, 500.0, TEXT).grow(1.0).truncate())
+                .child(label(
+                    format!("+{} -{}", change.added, change.deleted),
+                    11.0,
+                    450.0,
+                    MUTED,
+                ))
+                .on_press(move |s: &mut State| s.workspace_open_change(&path)),
+        );
+    }
+    list
+}
+
+/// The mark a change wears: the four kinds of change the web client tells
+/// apart.
+fn change_glyph(kind: &str) -> &'static str {
+    match kind {
+        "delete" => "D",
+        "add" => "A",
+        "write" => "W",
+        _ => "M",
+    }
+}
+
+/// The diff of the change the reader picked.
+fn workspace_change_view(state: &State) -> El {
+    let Some(path) = state.workspace_change.clone() else {
+        return col().w_full().grow(1.0).center().child(label(
+            "Select a change to read its diff.",
+            13.0,
+            500.0,
+            MUTED,
+        ));
+    };
+    let Some(change) = state.desk_changes.iter().find(|change| change.path == path) else {
+        return col().w_full().grow(1.0).center().child(label(
+            "This change is not in the record.",
+            13.0,
+            500.0,
+            MUTED,
+        ));
+    };
+    col()
+        .w_full()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(6.0)
+        .child(change_header(state, path.as_str()))
+        .child(
+            col()
+                .key("workspace-diff")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .child(diff_body(&change.diff, 400)),
+        )
+}
+
+/// The header of a change: the path it sits at, and the actions that act
+/// on it.
+fn change_header(state: &State, path: &str) -> El {
+    let copy = path.to_owned();
+    let reveal = path.to_owned();
+    let open = path.to_owned();
     let apps = state.open_with_apps();
-    let mut preview = workspace_preview(state);
+    row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(label(path, 12.5, 600.0, TEXT).grow(1.0).truncate())
+        .child(button_tx(
+            "workspace-change-copy",
+            "Copy path",
+            false,
+            state.can_switch(),
+            move |s: &mut State, tx: &mut rune::Tx| s.copy_path(&copy, tx),
+        ))
+        .child(button(
+            "workspace-change-reveal",
+            reveal_label(&state.host_platform),
+            false,
+            state.can_switch(),
+            move |s: &mut State| s.reveal_file(reveal.clone()),
+        ))
+        .child(button(
+            "workspace-change-open",
+            "Open in default app",
+            false,
+            state.can_switch(),
+            move |s: &mut State| s.open_file(open.clone()),
+        ))
+        .child(if apps.is_empty() {
+            col()
+        } else {
+            caption_button(
+                "workspace-change-open-with",
+                "Open with...",
+                true,
+                State::toggle_open_with_menu,
+            )
+        })
+}
+
+fn workspace_page(state: &State) -> El {
+    let mut panel = col()
+        .key("workspace-page")
+        .w_full()
+        .h_full()
+        .padding(28.0)
+        .gap(14.0)
+        .fill(color(BASE));
+    panel = panel.child(
+        row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .child(label("Workspace", 24.0, 650.0, TEXT))
+            .child(icon_button(
+                "workspace-close",
+                &icons::CLOSE,
+                "Close",
+                false,
+                true,
+                State::close_workspace,
+            )),
+    );
+    if let Some(error) = &state.error {
+        panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
+    }
+    panel = panel.child(
+        row()
+            .w_full()
+            .gap(8.0)
+            .child(button(
+                "workspace-tab-changes",
+                "Changes",
+                state.workspace_tab == "changes",
+                true,
+                |s: &mut State| s.workspace_show_tab("changes"),
+            ))
+            .child(button(
+                "workspace-tab-files",
+                "Files",
+                state.workspace_tab != "changes",
+                true,
+                |s: &mut State| s.workspace_show_tab("files"),
+            )),
+    );
+    if state.workspace_tab != "changes" {
+        let path_label = if state.workspace_path.is_empty() {
+            "/".to_owned()
+        } else {
+            state.workspace_path.clone()
+        };
+        panel = panel.child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(8.0)
+                .child(button(
+                    "workspace-up",
+                    "Up",
+                    false,
+                    !state.workspace_path.is_empty() && !state.workspace_busy,
+                    State::up_dir,
+                ))
+                .child(
+                    label(path_label.as_str(), 12.5, 500.0, MUTED)
+                        .grow(1.0)
+                        .truncate(),
+                ),
+        );
+        if let Some(root) = &state.workspace_root {
+            panel = panel.child(label(root.as_str(), 11.0, 450.0, MUTED).truncate());
+        }
+    }
+    let changes = state.workspace_tab == "changes";
+    let (list, mut preview) = if changes {
+        (workspace_changes(state), workspace_change_view(state))
+    } else {
+        (workspace_file_list(state), workspace_preview(state))
+    };
+    let apps = state.open_with_apps();
+    let shown = if changes {
+        state.workspace_change.clone()
+    } else {
+        state.workspace_image.clone().or_else(|| {
+            state
+                .workspace_preview
+                .as_ref()
+                .map(|(path, _)| path.clone())
+        })
+    };
     if state.open_with_menu
         && !apps.is_empty()
-        && let Some(path) = state.workspace_image.as_deref().or(state
-            .workspace_preview
-            .as_ref()
-            .map(|(path, _)| path.as_str()))
+        && let Some(path) = shown
     {
-        preview = preview.child(open_with_menu(path, apps));
+        preview = preview.child(open_with_menu(path.as_str(), apps));
     }
     panel = panel.child(
         row()
@@ -15978,7 +16154,7 @@ fn workspace_page(state: &State) -> El {
             .grow(1.0)
             .min_h(0.0)
             .gap(18.0)
-            .child(files)
+            .child(list)
             .child(el().w(1.0).h_full().fill(color(RULE)))
             .child(preview),
     );

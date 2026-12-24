@@ -16123,6 +16123,10 @@
     "Hand it to an application on the host to read it.": "把它交给主机上的应用来读。",
     "This spreadsheet is empty.": "这张表是空的。",
     "This picture could not be drawn here.": "这张图在这里画不出来。",
-    "That file is not in the preview.": "预览里没有这个文件。"
+    "That file is not in the preview.": "预览里没有这个文件。",
+    "Changes": "改动",
+    "No files changed in this session yet.": "本次会话还没有改动文件。",
+    "Select a change to read its diff.": "选一项改动来读它的差异。",
+    "This change is not in the record.": "这项改动不在记录里。"
   }
 }
