@@ -15,7 +15,7 @@ use crate::protocol::{
     BugReportItemResult, BugReportOk, BugReportProbe, BugReportStart, BugReportStatus, Cancelled,
     ChannelsConfigure, ChannelsQrReply, ChannelsStatus, ConfigGet, ConfigSet,
     CredentialPendingReply, CronDeleted, CronEnabled, CronList, CronRun, CronRuns, CronSaved,
-    DagGet, DagNodeReply, DagRunList, DeckTemplatePagesReply, DeckTemplatePickReply,
+    DagGet, DagNodeReply, DagRunList, Decision, DeckTemplatePagesReply, DeckTemplatePickReply,
     DeckTemplatesListReply, DeliverablesList, EverosRoles, ExtAgentRows, ExtList, FsDirsReply,
     FsList, FsRead, FsUpload, ImportRun, ImportScan, ImportStatus, ImportStop, InputHistoryList,
     KnowledgeBaseReply, KnowledgeBases, KnowledgeChunksReply, KnowledgeDocuments,
@@ -3952,14 +3952,36 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 session,
                 approval,
                 decision,
+                pattern,
             } if active == Some(session.as_str()) => {
+                let pattern = if decision == Decision::AllowAlways {
+                    pattern
+                } else {
+                    String::new()
+                };
                 let result: ApprovalResult = self.rpc.call("approval.respond", json!({
-                    "session_id": session, "approval_id": approval, "choice": decision.wire()
+                    "session_id": session, "approval_id": approval, "choice": decision.wire(), "pattern": pattern
                 })).await?;
-                (self.notify)(Update::ApprovalClosed(approval));
-                if !result.ok {
-                    (self.notify)(Update::Failed("This approval is no longer pending.".into()));
+                if result.ok {
+                    (self.notify)(Update::ApprovalClosed(approval));
+                } else {
+                    (self.notify)(Update::ApprovalFailed(approval));
                 }
+            }
+            Action::Revoke { approval } => {
+                let result: ApprovalResult = self
+                    .rpc
+                    .call(
+                        "approval.revoke",
+                        json!({
+                            "approval_id": approval
+                        }),
+                    )
+                    .await?;
+                (self.notify)(Update::ApprovalRevoked {
+                    approval,
+                    ok: result.ok,
+                });
             }
             Action::AnswerClarify { request_id, answer } => {
                 let reply: AskResult = self

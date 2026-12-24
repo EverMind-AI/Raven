@@ -2613,6 +2613,10 @@ pub enum Action {
         session: String,
         approval: String,
         decision: Decision,
+        pattern: String,
+    },
+    Revoke {
+        approval: String,
     },
     AnswerClarify {
         request_id: String,
@@ -3109,6 +3113,15 @@ pub enum Update {
     Event(TurnEvent),
     Approval(Approval),
     ApprovalClosed(String),
+    /// The host would not take the answer: the request had gone, or the
+    /// connection dropped. The card comes down and the rule it would have
+    /// written is not on disk.
+    ApprovalFailed(String),
+    /// The rule one answer wrote was taken back, or could not be.
+    ApprovalRevoked {
+        approval: String,
+        ok: bool,
+    },
     Clarify(Box<ClarifyRequest>),
     ClarifyClosed(String),
     Credential(Box<CredentialRequest>),
@@ -3937,6 +3950,14 @@ pub struct ToolChange {
     pub removed: u64,
 }
 
+/// The rule one answer wrote: the prefix it saved and the answer that saved
+/// it, so the reader can take it back.
+#[derive(Clone)]
+pub struct SavedRule {
+    pub approval_id: String,
+    pub pattern: String,
+}
+
 pub struct State {
     pub connection: Connection,
     pub commands: Option<UnboundedSender<Action>>,
@@ -4011,6 +4032,11 @@ pub struct State {
     pub template_page: usize,
     pub template_pages_busy: bool,
     pub approvals: BTreeMap<String, Approval>,
+    /// The rule an "always allow" answer wrote: the prefix it saved and the
+    /// answer that saved it, so the reader can take it back.
+    pub saved_rule: Option<SavedRule>,
+    /// What became of that rule: taken back, or still on disk.
+    pub rule_notice: Option<String>,
     pub answering: Option<String>,
     pub clarify: Option<ClarifyRequest>,
     pub clarify_answer: TextEdit,
@@ -4592,6 +4618,8 @@ impl Default for State {
             template_page: 0,
             template_pages_busy: false,
             approvals: BTreeMap::new(),
+            saved_rule: None,
+            rule_notice: None,
             answering: None,
             clarify: None,
             clarify_answer: TextEdit::new(""),
@@ -5830,19 +5858,48 @@ impl State {
     }
 
     pub fn respond(&mut self, approval: &str, decision: Decision) {
-        if self.can_switch()
-            && let Some(session) = &self.selected
-            && self.approvals.contains_key(approval)
-        {
-            let id = approval.to_owned();
-            if self.dispatch(Action::Respond {
-                session: session.id.clone(),
-                approval: id.clone(),
-                decision,
-            }) {
-                self.answering = Some(id);
+        if !self.can_switch() {
+            return;
+        }
+        let Some(session) = self.selected.as_ref().map(|entry| entry.id.clone()) else {
+            return;
+        };
+        let Some(pending) = self.approvals.get(approval) else {
+            return;
+        };
+        let pattern = pending.suggested_pattern.trim().to_owned();
+        let id = approval.to_owned();
+        if self.dispatch(Action::Respond {
+            session,
+            approval: id.clone(),
+            decision,
+            pattern: pattern.clone(),
+        }) {
+            self.answering = Some(id);
+            if decision == Decision::AllowAlways {
+                // The rule the answer writes: the reader can take it back
+                // from the line that says so.
+                self.saved_rule = Some(SavedRule {
+                    approval_id: approval.to_owned(),
+                    pattern,
+                });
+                self.rule_notice = None;
             }
         }
+    }
+
+    /// Take back the rule an answer wrote: the engine decides what that
+    /// answer put on disk, so the undo names the answer, not the rule.
+    pub fn revoke_rule(&mut self) {
+        if !self.can_switch() {
+            return;
+        }
+        let Some(rule) = self.saved_rule.clone() else {
+            return;
+        };
+        self.dispatch(Action::Revoke {
+            approval: rule.approval_id,
+        });
     }
 
     pub fn search_sessions(&mut self) {
@@ -14043,6 +14100,41 @@ impl State {
                 self.approvals.remove(&id);
                 if self.answering.as_ref() == Some(&id) {
                     self.answering = None;
+                }
+            }
+            Update::ApprovalFailed(id) => {
+                self.approvals.remove(&id);
+                self.answering = None;
+                if self
+                    .saved_rule
+                    .as_ref()
+                    .is_some_and(|rule| rule.approval_id == id)
+                {
+                    self.saved_rule = None;
+                }
+                self.error = Some("This approval is no longer pending.".into());
+            }
+            Update::ApprovalRevoked { approval, ok } => {
+                if ok {
+                    if self
+                        .saved_rule
+                        .as_ref()
+                        .is_some_and(|rule| rule.approval_id == approval)
+                    {
+                        self.saved_rule = None;
+                    }
+                    self.rule_notice =
+                        Some(crate::i18n::localize("Revoked, it will ask again.".into()));
+                } else {
+                    let pattern = self
+                        .saved_rule
+                        .as_ref()
+                        .map(|rule| rule.pattern.clone())
+                        .unwrap_or_default();
+                    self.rule_notice = Some(crate::i18n::fill(
+                        "Could not take {pattern} back; remove it under permissions.tools.exec in the config",
+                        &[("pattern", &pattern)],
+                    ));
                 }
             }
             Update::Clarify(request) => {
@@ -22583,6 +22675,133 @@ mod credential_tests {
                 .as_ref()
                 .map(|card| card.request_id.as_str()),
             Some("cred-1")
+        );
+    }
+}
+
+#[cfg(test)]
+mod approval_tests {
+    use super::*;
+
+    fn request(pattern: &str) -> Approval {
+        Approval {
+            approval_id: "ap-1".into(),
+            conversation_id: Some("session-a".into()),
+            command: "git status".into(),
+            description: "A read of the working tree.".into(),
+            kind: "shell.exec".into(),
+            suggested_pattern: pattern.into(),
+            origin: None,
+            evidence: Value::Null,
+        }
+    }
+
+    /// A reader in a conversation, with a worker to answer through.
+    fn reading() -> State {
+        let mut state = State::default();
+        state.connection = Connection::Online;
+        state.selected = Some(Session::new("session-a".into(), "A"));
+        state
+            .approvals
+            .insert("ap-1".into(), request("git commit *"));
+        state
+    }
+
+    #[test]
+    fn an_always_allow_answer_carries_the_rule_it_saves() {
+        let mut state = reading();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.respond("ap-1", Decision::AllowAlways);
+        match actions.try_recv() {
+            Ok(Action::Respond {
+                session,
+                approval,
+                decision,
+                pattern,
+            }) => {
+                assert_eq!(session, "session-a");
+                assert_eq!(approval, "ap-1");
+                assert_eq!(decision, Decision::AllowAlways);
+                assert_eq!(pattern, "git commit *");
+            }
+            _ => panic!("the answer must name the rule it saves"),
+        }
+        let rule = state.saved_rule.as_ref().expect("the rule is on screen");
+        assert_eq!(rule.pattern, "git commit *");
+        assert_eq!(rule.approval_id, "ap-1");
+    }
+
+    #[test]
+    fn an_allow_once_answer_saves_no_rule() {
+        let mut state = reading();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.respond("ap-1", Decision::Allow);
+        match actions.try_recv() {
+            Ok(Action::Respond { decision, .. }) => assert_eq!(decision, Decision::Allow),
+            _ => panic!("the answer must reach the host"),
+        }
+        assert!(state.saved_rule.is_none());
+    }
+
+    #[test]
+    fn taking_a_rule_back_names_the_answer_that_wrote_it() {
+        let mut state = reading();
+        state.saved_rule = Some(SavedRule {
+            approval_id: "ap-1".into(),
+            pattern: "git commit *".into(),
+        });
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.revoke_rule();
+        match actions.try_recv() {
+            Ok(Action::Revoke { approval }) => assert_eq!(approval, "ap-1"),
+            _ => panic!("the undo must name the answer that wrote the rule"),
+        }
+    }
+
+    #[test]
+    fn a_taken_back_rule_leaves_the_screen() {
+        let mut state = reading();
+        state.saved_rule = Some(SavedRule {
+            approval_id: "ap-1".into(),
+            pattern: "git commit *".into(),
+        });
+        state.apply(
+            Update::ApprovalRevoked {
+                approval: "ap-1".into(),
+                ok: true,
+            },
+            &mut Tx::default(),
+        );
+        assert!(state.saved_rule.is_none());
+        assert_eq!(
+            state.rule_notice.as_deref(),
+            Some("Revoked, it will ask again.")
+        );
+    }
+
+    #[test]
+    fn a_rule_that_stays_on_disk_says_so() {
+        let mut state = reading();
+        state.saved_rule = Some(SavedRule {
+            approval_id: "ap-1".into(),
+            pattern: "git commit *".into(),
+        });
+        state.apply(
+            Update::ApprovalRevoked {
+                approval: "ap-1".into(),
+                ok: false,
+            },
+            &mut Tx::default(),
+        );
+        assert!(state.saved_rule.is_some());
+        assert_eq!(
+            state.rule_notice.as_deref(),
+            Some(
+                "Could not take git commit * back; remove it under permissions.tools.exec in the config"
+            )
         );
     }
 }
