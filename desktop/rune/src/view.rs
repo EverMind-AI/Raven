@@ -2748,8 +2748,14 @@ fn tool_entry_card(state: &State, entry: &crate::app::Entry, copied: bool) -> El
     };
     let mut body = col().w_full().gap(6.0);
     let mut head = row().w_full().gap(8.0).center_y();
-    if !call.name.is_empty() {
-        head = head.child(label(call.name.as_str(), 12.5, 600.0, GOLD));
+    // A call that came through a server says which one: the wire carries
+    // `mcp_acme_search`, and the reader wants "[acme] search".
+    let (server, bare) = crate::app::split_mcp_name(&call.name);
+    if let Some(server) = server {
+        head = head.child(label(format!("[{server}]"), 11.5, 600.0, MUTED));
+    }
+    if !bare.is_empty() {
+        head = head.child(label(bare.as_str(), 12.5, 600.0, GOLD));
     }
     head = head.child(
         label(call.label.as_str(), 12.0, 450.0, MUTED)

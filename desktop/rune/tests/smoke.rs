@@ -2954,6 +2954,47 @@ fn a_command_says_how_it_ended() {
 }
 
 #[test]
+fn a_tool_call_names_the_server_it_came_from() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-mcp-name-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the mcp name directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("mcp-name.json");
+    std::fs::write(&script, r#"{"events": []}"#).expect("write the mcp name script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.90".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted mcp name run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the mcp name tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the mcp name tree is valid JSON");
+    assert!(
+        tree_has_name(&tree, "[docs]"),
+        "the tool call does not name the server it came from: {:?}",
+        tree_keys(&tree)
+    );
+    assert!(
+        tree_has_name(&tree, "search changelog"),
+        "the tool call does not say what the tool was called: {:?}",
+        tree_keys(&tree)
+    );
+    assert!(
+        !tree_has_name(&tree, "mcp_docs_search_changelog"),
+        "the tool call shows the name the wire carries: {:?}",
+        tree_keys(&tree)
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_tool_call_detail_opens_and_closes() {
     let dir = std::env::temp_dir().join(format!("raven-rune-tool-detail-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the tool detail directory");
