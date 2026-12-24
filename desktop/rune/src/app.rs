@@ -4334,6 +4334,11 @@ pub struct State {
     /// host could draw it.
     pub workspace_image: Option<String>,
     pub workspace_picture: Option<Pixels>,
+    /// Which of the two things the workspace shows: the files the session
+    /// changed, or the folders the host holds.
+    pub workspace_tab: String,
+    /// The change the workspace is reading.
+    pub workspace_change: Option<String>,
     /// The files the preview scene reads for itself.
     pub demo_files: BTreeMap<String, String>,
     /// Whether the applications a file can be handed to are on show.
@@ -4918,6 +4923,8 @@ impl Default for State {
             file_source: false,
             workspace_image: None,
             workspace_picture: None,
+            workspace_tab: "files".into(),
+            workspace_change: None,
             demo_files: BTreeMap::new(),
             open_with_menu: false,
             workspace_status: None,
@@ -8317,6 +8324,21 @@ impl State {
             .unwrap_or_default();
         self.workspace_preview = None;
         self.load_workspace(parent);
+    }
+
+    /// Which of the two things the workspace shows: the files the session
+    /// changed, or the folders the host holds.
+    pub fn workspace_show_tab(&mut self, tab: &str) {
+        self.workspace_tab = tab.to_owned();
+        if tab != "changes" {
+            self.workspace_change = None;
+        }
+    }
+
+    /// The change the reader picked: its diff is what the workspace shows.
+    pub fn workspace_open_change(&mut self, path: &str) {
+        self.workspace_tab = "changes".into();
+        self.workspace_change = Some(path.to_owned());
     }
 
     pub fn read_file(&mut self, path: String) {

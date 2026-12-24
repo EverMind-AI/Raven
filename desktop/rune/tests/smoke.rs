@@ -2560,3 +2560,45 @@ fn a_change_in_the_desk_is_read_as_a_numbered_diff() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn the_workspace_lists_the_files_the_session_changed() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-ws-changes-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the workspace changes directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("changes.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "workspace"}, {"t": 0.30, "type": "tap", "key": "workspace-tab-changes"}, {"t": 0.50, "type": "tap", "key": "workspace-change-/work/raven/main.rs"}]}"#,
+    )
+    .expect("write the workspace changes script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.90".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted workspace changes run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the changes tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the changes tree is valid JSON");
+    let keys = tree_keys(&tree);
+    for key in [
+        "workspace-changes",
+        "workspace-change-/work/raven/main.rs",
+        "workspace-diff",
+        "diff-rows",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the changes tree has no {key}: {keys:?}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
