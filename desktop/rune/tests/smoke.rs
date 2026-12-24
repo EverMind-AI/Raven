@@ -3248,6 +3248,61 @@ fn a_change_can_show_the_file_it_names() {
 }
 
 #[test]
+fn a_call_that_read_a_page_names_the_page_it_read() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-tool-link-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the tool link directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("tool-link.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.60, "type": "tap", "key": "tool-call-detail-18"}]}"#,
+    )
+    .expect("write the tool link script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "1.40".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted tool link run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the tool link tree");
+    let open: serde_json::Value =
+        serde_json::from_str(&raw).expect("the tool link tree is valid JSON");
+    assert!(
+        tree_keys(&open)
+            .iter()
+            .any(|key| key == "tool-call-link-18"),
+        "the call that read a page does not name the page: {:?}",
+        tree_keys(&open)
+    );
+    let accessibility = open
+        .get("accessibility")
+        .expect("the tree carries accessibility nodes");
+    let chip = a11y_node(accessibility, "tool-call-link-18")
+        .expect("the address the call read is laid out");
+    assert_eq!(
+        chip.get("name").and_then(serde_json::Value::as_str),
+        Some("https://raven.evermind.ai/docs/checks"),
+        "the address names somewhere else: {chip:?}"
+    );
+    assert!(
+        chip.get("actions")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|actions| actions
+                .iter()
+                .any(|action| action.as_str() == Some("click"))),
+        "the address cannot be pressed: {chip:?}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_link_in_the_answer_opens_where_it_points() {
     let dir = std::env::temp_dir().join(format!("raven-rune-answer-link-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the answer link directory");

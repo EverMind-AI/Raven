@@ -677,6 +677,20 @@ pub fn tool_path(name: &str, arguments: &Map<String, Value>) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// The address a call read, when it read a page: the URL its arguments
+/// carry, the way the web client reads it.
+pub fn tool_url(name: &str, arguments: &Map<String, Value>) -> Option<String> {
+    if name != "web_fetch" {
+        return None;
+    }
+    arguments
+        .get("url")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .map(str::to_owned)
+}
+
 /// The line that says what a failure was, the way the page reads it: the
 /// first line that looks like an error, or the first line at all.
 pub fn first_error_line(text: &str, cap: usize) -> String {
@@ -4154,6 +4168,8 @@ pub struct ToolCall {
     pub media: Option<ToolMedia>,
     /// The file the call was about, when it named one.
     pub path: Option<String>,
+    /// The address the call read, when it read a page.
+    pub url: Option<String>,
 }
 
 /// What a media call produced, read once: the pictures it made, and whether
@@ -15165,6 +15181,7 @@ impl State {
                         .unwrap_or_default();
                     self.record_page(&name, &arguments);
                     let path = tool_path(&name, &arguments);
+                    let url = tool_url(&name, &arguments);
                     let mut entry = ToolCall {
                         label: tool_label(&name, &arguments, None),
                         name,
@@ -15175,6 +15192,7 @@ impl State {
                         preview: message.text.clone().unwrap_or_default(),
                         media: None,
                         path,
+                        url,
                     };
                     for removed in message.file_removed.unwrap_or_default() {
                         let deleted = removed
@@ -15335,6 +15353,7 @@ impl State {
                 self.record_page(&name, &arguments);
                 let label = tool_label(&name, &arguments, display.as_deref());
                 let path = tool_path(&name, &arguments);
+                let url = tool_url(&name, &arguments);
                 self.tools.insert(
                     tool_call_id,
                     ToolCall {
@@ -15347,6 +15366,7 @@ impl State {
                         preview: String::new(),
                         media: None,
                         path,
+                        url,
                     },
                 );
             }
@@ -15373,6 +15393,7 @@ impl State {
                         preview: String::new(),
                         media: None,
                         path: None,
+                        url: None,
                     });
                 call.ok = ok;
                 call.truncated = truncated;
@@ -15660,6 +15681,7 @@ impl State {
             preview: "Release notes for 1.4\nExit code: 0".into(),
             media: None,
             path: None,
+            url: None,
         });
         self.add(
             Role::Raven,
@@ -16751,6 +16773,7 @@ impl State {
             .into(),
             media: None,
             path: None,
+            url: None,
         });
         self.add(
             Role::Raven,
@@ -16770,6 +16793,7 @@ impl State {
             preview: "1.4 ships the bundle key on Friday.".into(),
             media: None,
             path: None,
+            url: None,
         });
         // A call that was about a file, so a reader can press the name of
         // the file and have it open.
@@ -16791,6 +16815,7 @@ impl State {
             .into(),
             media: None,
             path: Some("/work/raven/main.rs".into()),
+            url: None,
         });
         // A call that made a picture, so a reader meets the picture the
         // card names.
@@ -16805,6 +16830,22 @@ impl State {
             preview: poster.into(),
             media: tool_media(poster),
             path: None,
+            url: None,
+        });
+        // A call that read a page, so a reader meets the address the card
+        // names and can follow it.
+        self.add_tool(ToolCall {
+            name: "web_fetch".into(),
+            label: "raven.evermind.ai/docs/checks".into(),
+            ok: true,
+            truncated: false,
+            changes: Vec::new(),
+            diff: String::new(),
+            preview: "The checklist names the source checks, the session tests and the bundle smoke test."
+                .into(),
+            media: None,
+            path: None,
+            url: Some("https://raven.evermind.ai/docs/checks".into()),
         });
         // The picture the preview scene draws for itself.
         if let Some(picture) = demo_picture() {
@@ -16932,6 +16973,26 @@ mod tests {
         let empty: Map<String, Value> =
             serde_json::from_value(json!({ "path": "  " })).expect("arguments parse");
         assert_eq!(tool_path("read_file", &empty), None);
+    }
+
+    #[test]
+    fn a_call_names_the_page_it_read() {
+        let args: Map<String, Value> =
+            serde_json::from_value(json!({ "url": "https://raven.evermind.ai/docs/checks" }))
+                .expect("arguments parse");
+        assert_eq!(
+            tool_url("web_fetch", &args),
+            Some("https://raven.evermind.ai/docs/checks".to_owned())
+        );
+        // A call that read no page names no address.
+        let none: Map<String, Value> = Map::new();
+        assert_eq!(tool_url("web_fetch", &none), None);
+        // Another tool's arguments are not an address.
+        assert_eq!(tool_url("web_search", &args), None);
+        // An empty address is no address.
+        let empty: Map<String, Value> =
+            serde_json::from_value(json!({ "url": "  " })).expect("arguments parse");
+        assert_eq!(tool_url("web_fetch", &empty), None);
     }
 
     #[test]
@@ -19160,6 +19221,7 @@ mod fold_tests {
             preview: "wrote 1 line".into(),
             media: None,
             path: None,
+            url: None,
         });
         state.add(Role::Raven, "Writing them now.".into());
         state
@@ -19206,6 +19268,7 @@ mod fold_tests {
             preview: String::new(),
             media: None,
             path: None,
+            url: None,
         });
         state.add(Role::Raven, "The diff looks good.".into());
         state.fold_turns();
