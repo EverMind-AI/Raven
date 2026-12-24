@@ -2748,7 +2748,7 @@ fn tool_entry_card(entry: &crate::app::Entry) -> El {
         }
     }
     if !call.diff.is_empty() {
-        body = body.child(diff_lines(&call.diff));
+        body = body.child(diff_body(&call.diff, 120));
     }
     if !call.preview.is_empty() {
         let mut preview: String = call
@@ -2778,26 +2778,163 @@ fn tool_entry_card(entry: &crate::app::Entry) -> El {
     )
 }
 
-/// The lines of a unified diff, drawn the way a diff reads.
-fn diff_lines(diff: &str) -> El {
-    let mut body = col().w_full().gap(1.0);
-    for line in diff.lines().take(30) {
-        let (ink, weight) = if line.starts_with('+') && !line.starts_with("+++") {
-            (GREEN, 500.0)
-        } else if line.starts_with('-') && !line.starts_with("---") {
-            (ERROR, 500.0)
-        } else if line.starts_with("@@") {
-            (GOLD, 500.0)
-        } else {
-            (TEXT, 450.0)
+/// What a line of a diff is: the file's own text, a line the change
+/// added, a line it removed, or the header that opens a run of lines.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum DiffKind {
+    Context,
+    Added,
+    Removed,
+    Header,
+}
+
+/// One line of a diff: what it is, the text it holds, and the line numbers
+/// it carries on either side of the change.
+struct DiffLine {
+    kind: DiffKind,
+    text: String,
+    old_no: Option<u32>,
+    new_no: Option<u32>,
+}
+
+/// The lines of a unified diff, read the way a diff reads: what each line
+/// is, and the number it holds on the side of the change it belongs to.
+fn diff_rows(diff: &str) -> Vec<DiffLine> {
+    let source: Vec<&str> = diff.lines().collect();
+    // The `---`/`+++` pair in front of a hunk names the file, not two
+    // changed lines: a removed line reading `-- note` is written `--- note`,
+    // and matching on the prefix alone dropped it, row and count both.
+    let mut header = vec![false; source.len()];
+    for index in 0..source.len() {
+        let names_file = source[index].starts_with("--- ")
+            && source
+                .get(index + 1)
+                .is_some_and(|line| line.starts_with("+++ "))
+            && source
+                .get(index + 2)
+                .is_none_or(|line| line.starts_with("@@"));
+        if names_file {
+            header[index] = true;
+            header[index + 1] = true;
+        }
+    }
+    let mut rows: Vec<DiffLine> = Vec::new();
+    let mut old_no: Option<u32> = None;
+    let mut new_no: Option<u32> = None;
+    for (index, raw) in source.iter().enumerate() {
+        if header[index] {
+            continue;
+        }
+        let line = *raw;
+        if line.starts_with("@@") {
+            if let Some((old, new)) = hunk_header(line) {
+                old_no = Some(old);
+                new_no = Some(new);
+            }
+            rows.push(DiffLine {
+                kind: DiffKind::Header,
+                text: line.to_owned(),
+                old_no: None,
+                new_no: None,
+            });
+            continue;
+        }
+        if let Some(body) = line.strip_prefix('+') {
+            let number = new_no;
+            new_no = new_no.map(|no| no + 1);
+            rows.push(DiffLine {
+                kind: DiffKind::Added,
+                text: body.to_owned(),
+                old_no: None,
+                new_no: number,
+            });
+            continue;
+        }
+        if let Some(body) = line.strip_prefix('-') {
+            let number = old_no;
+            old_no = old_no.map(|no| no + 1);
+            rows.push(DiffLine {
+                kind: DiffKind::Removed,
+                text: body.to_owned(),
+                old_no: number,
+                new_no: None,
+            });
+            continue;
+        }
+        let old = old_no;
+        let new = new_no;
+        old_no = old_no.map(|no| no + 1);
+        new_no = new_no.map(|no| no + 1);
+        rows.push(DiffLine {
+            kind: DiffKind::Context,
+            text: line.strip_prefix(' ').unwrap_or(line).to_owned(),
+            old_no: old,
+            new_no: new,
+        });
+    }
+    rows
+}
+
+/// The line numbers a hunk header opens at: the old side and the new side.
+fn hunk_header(line: &str) -> Option<(u32, u32)> {
+    let rest = line.strip_prefix("@@ ")?;
+    let mut fields = rest.split_whitespace();
+    let old = fields.next()?.strip_prefix('-')?;
+    let new = fields.next()?.strip_prefix('+')?;
+    Some((hunk_start(old)?, hunk_start(new)?))
+}
+
+/// The number a hunk header starts at, before the count of lines it holds.
+fn hunk_start(field: &str) -> Option<u32> {
+    field.split(',').next()?.parse().ok()
+}
+
+/// The lines of a unified diff, drawn the way a diff reads: each line
+/// numbered on the side of the change it belongs to, and signed with what
+/// the change did to it.
+fn diff_body(diff: &str, limit: usize) -> El {
+    let rows = diff_rows(diff);
+    let mut body = col().key("diff-rows").w_full().gap(0.0);
+    for line in rows.iter().take(limit) {
+        let (ink, sign) = match line.kind {
+            DiffKind::Header => (GOLD, ""),
+            DiffKind::Added => (GREEN, "+"),
+            DiffKind::Removed => (ERROR, "-"),
+            DiffKind::Context => (TEXT, ""),
+        };
+        let gutter = match line.new_no.or(line.old_no) {
+            Some(no) => format!("{no:>4}"),
+            None => "    ".to_owned(),
         };
         body = body.child(
-            text(line.to_owned())
-                .font(TextStyle::new(11.5, weight).mono().lh(17.0))
-                .color(color(ink))
-                .wrap_anywhere()
-                .selectable(true),
+            row()
+                .w_full()
+                .gap(6.0)
+                .child(
+                    text(gutter.as_str())
+                        .font(TextStyle::new(10.5, 450.0).mono().lh(16.0))
+                        .color(color(MUTED))
+                        .w(26.0),
+                )
+                .child(
+                    text(sign)
+                        .font(TextStyle::new(11.5, 500.0).mono().lh(16.0))
+                        .color(color(ink))
+                        .w(10.0),
+                )
+                .child(
+                    text(line.text.as_str())
+                        .font(TextStyle::new(11.5, 450.0).mono().lh(16.0))
+                        .color(color(ink))
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .wrap_anywhere()
+                        .selectable(true),
+                ),
         );
+    }
+    if rows.len() > limit {
+        body = body.child(label("[diff truncated]", 11.0, 450.0, MUTED));
     }
     body
 }
@@ -6375,19 +6512,6 @@ fn onboard_lang(state: &State) -> (El, Vec<El>) {
     (trigger, layer)
 }
 
-fn desk_diff_line(line: &str) -> El {
-    let ink = if line.starts_with("@@") {
-        GOLD
-    } else if line.starts_with('+') && !line.starts_with("+++") {
-        "#7fbf87"
-    } else if line.starts_with('-') && !line.starts_with("---") {
-        ERROR
-    } else {
-        MUTED
-    };
-    label(line, 11.0, 450.0, ink).wrap_anywhere()
-}
-
 fn desk_deliverable_row(file: &Deliverable) -> El {
     let title = file
         .title
@@ -6819,14 +6943,11 @@ fn desk_pane_view(state: &State, pane: &DeskPane, solo: bool) -> El {
     } else if pane.loading {
         label("Loading...", 12.5, 500.0, MUTED)
     } else if pane.kind == DeskPaneKind::Change {
-        let mut lines = col().w_full().gap(1.0);
-        for line in pane.body.lines().take(400) {
-            lines = lines.child(desk_diff_line(line));
+        if pane.body.trim().is_empty() {
+            label("No diff was captured for this change.", 12.0, 500.0, MUTED)
+        } else {
+            diff_body(&pane.body, 400)
         }
-        if pane.body.lines().count() > 400 {
-            lines = lines.child(label("[diff truncated]", 11.0, 450.0, MUTED));
-        }
-        lines
     } else if pane.kind == DeskPaneKind::File {
         // The file's own header: the path it sits at, and the actions that
         // act on it, the way the workspace preview carries them.
@@ -15537,6 +15658,50 @@ mod workspace_tests {
         assert!(looks_binary("a\0b"));
         assert!(looks_binary("\u{fffd}\u{fffd}ab"));
         assert!(!looks_binary("plain text"));
+    }
+}
+
+#[cfg(test)]
+mod diff_tests {
+    use super::{DiffKind, diff_rows};
+
+    #[test]
+    fn a_diff_numbers_its_lines_on_both_sides() {
+        let rows = diff_rows("--- notes.md\n+++ notes.md\n@@ -3,2 +3,2 @@\n keep\n-old\n+new\n");
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0].kind, DiffKind::Header);
+        assert_eq!(rows[0].text, "@@ -3,2 +3,2 @@");
+        assert_eq!(rows[1].kind, DiffKind::Context);
+        assert_eq!(rows[1].text, "keep");
+        assert_eq!(rows[1].old_no, Some(3));
+        assert_eq!(rows[1].new_no, Some(3));
+        assert_eq!(rows[2].kind, DiffKind::Removed);
+        assert_eq!(rows[2].text, "old");
+        assert_eq!(rows[2].old_no, Some(4));
+        assert_eq!(rows[2].new_no, None);
+        assert_eq!(rows[3].kind, DiffKind::Added);
+        assert_eq!(rows[3].text, "new");
+        assert_eq!(rows[3].old_no, None);
+        assert_eq!(rows[3].new_no, Some(4));
+    }
+
+    #[test]
+    fn the_file_header_is_not_a_change() {
+        let rows = diff_rows("--- notes.md\n+++ notes.md\n@@ -1,1 +1,1 @@\n-old\n+new\n");
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].kind, DiffKind::Header);
+        assert_eq!(rows[1].kind, DiffKind::Removed);
+        assert_eq!(rows[2].kind, DiffKind::Added);
+    }
+
+    #[test]
+    fn a_removed_line_that_reads_like_a_header_is_still_a_change() {
+        let rows = diff_rows("@@ -1,3 +1,3 @@\n--- note\n+++ note\n keep\n");
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[1].kind, DiffKind::Removed);
+        assert_eq!(rows[1].text, "-- note");
+        assert_eq!(rows[2].kind, DiffKind::Added);
+        assert_eq!(rows[2].text, "++ note");
     }
 }
 
