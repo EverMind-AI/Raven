@@ -28,10 +28,10 @@ use crate::protocol::{
     SettingsGet, SettingsSet, SettingsUsage, SetupStatus, SkillDetail, SkillhubRemoveReply,
     SubagentCancelInstanceReply, SubagentContext, SubagentInstanceCreateReply,
     SubagentInstanceForgetReply, SubagentInstanceModeReply, SubagentInstanceModelReply,
-    SubagentInstanceTurnsReply, SubagentInstancesReply, SubagentList, Subscription, SystemUpgrade,
-    SystemVersion, TaskBoardReply, TaskBoards, TaskList, TrajectoryBlockReply,
-    TrajectoryChangesReply, TrajectoryDetail, TrajectoryExportJob, TrajectoryExportStatus,
-    TrajectoryList, TrajectoryState, TrajectoryTurns, parse_board_reply,
+    SubagentInstanceTurnsReply, SubagentInstancesReply, SubagentList, SubagentPresetsReply,
+    Subscription, SystemUpgrade, SystemVersion, TaskBoardReply, TaskBoards, TaskList,
+    TrajectoryBlockReply, TrajectoryChangesReply, TrajectoryDetail, TrajectoryExportJob,
+    TrajectoryExportStatus, TrajectoryList, TrajectoryState, TrajectoryTurns, parse_board_reply,
 };
 
 /// The tools the reader switched off, as the config holds them.
@@ -530,6 +530,24 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             .call_within("subagents.list", json!({"probe": probe}), 60)
             .await?;
         (self.notify)(Update::ExtAgents(reply.rows));
+        Ok(())
+    }
+
+    /// The presets a machine's node can start, and where each of them
+    /// already runs. The list is a catalogue, not the roster: a preset is
+    /// here whether or not an entry holds it.
+    async fn load_subagent_presets(&mut self) -> Result<()> {
+        match self
+            .rpc
+            .call::<SubagentPresetsReply>("subagents.presets", json!({}))
+            .await
+        {
+            Ok(reply) => (self.notify)(Update::SubagentPresets(reply.presets)),
+            Err(error @ Failure::Rejected { .. }) => {
+                (self.notify)(Update::SubagentPresetsFailed(error.message()));
+            }
+            Err(error) => return Err(error),
+        }
         Ok(())
     }
 
@@ -2936,6 +2954,47 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             }
             Action::PollExtAgents => {
                 self.load_ext_agents(false).await?;
+            }
+            Action::LoadSubagentPresets => {
+                self.load_subagent_presets().await?;
+            }
+            Action::ConnectPresetOnMachine { machine, preset } => {
+                let pending = format!("{preset}@{machine}");
+                let params = json!({"preset": preset, "machine": machine});
+                let landed = match self
+                    .rpc
+                    .call_within::<AgentWrite>("subagents.add", params, 180)
+                    .await
+                {
+                    Ok(reply) => {
+                        let name = if reply.name.is_empty() {
+                            pending.clone()
+                        } else {
+                            reply.name.clone()
+                        };
+                        (self.notify)(Update::PresetConnected {
+                            name,
+                            ok: true,
+                            detail: String::new(),
+                        });
+                        true
+                    }
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::PresetConnected {
+                            name: pending.clone(),
+                            ok: false,
+                            detail: error.message(),
+                        });
+                        false
+                    }
+                    Err(error) => return Err(error),
+                };
+                if landed {
+                    // The add changed what the roster holds and what the
+                    // catalogue says, so both are read again.
+                    self.load_ext_agents(false).await?;
+                    self.load_subagent_presets().await?;
+                }
             }
             Action::SetAgentModel { name, model } => {
                 let mut params = json!({"name": name});

@@ -13,7 +13,7 @@ use raven_rune::App;
 /// The checkpoints the script is checked at, the keys each one must show,
 /// and the keys it must not show. The times are the same ones the script
 /// uses, so the trees line up with the taps that precede them.
-const CHECKPOINTS: [(&str, &[&str], &[&str]); 43] = [
+const CHECKPOINTS: [(&str, &[&str], &[&str]); 44] = [
     (
         "0.22",
         &[
@@ -462,6 +462,20 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 43] = [
             "machine-detail-probe",
             "machine-detail-doctor",
             "machine-detail-remove",
+        ],
+        &["machine-form"],
+    ),
+    (
+        "15.40",
+        &[
+            "machines-page",
+            "machine-detail",
+            "machine-presets",
+            "machine-presets-toggle",
+            "machine-preset-claude_code",
+            "machine-preset-codex",
+            "machine-preset-gemini_cli",
+            "machine-preset-connect-gemini_cli",
         ],
         &["machine-form"],
     ),
@@ -1863,6 +1877,52 @@ fn the_work_of_a_conversation_can_be_seen_and_stopped() {
         assert!(
             keys.iter().any(|found| found == key),
             "the task rows tree has no {key}: {keys:?}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_preset_can_be_chosen_on_a_machine() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-presets-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the presets directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("presets.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "agents"}, {"t": 0.60, "type": "tap", "key": "extagents-tab-machines"}, {"t": 0.95, "type": "tap", "key": "machine-lab-box"}, {"t": 1.30, "type": "tap", "key": "machine-presets-toggle"}]}"#,
+    )
+    .expect("write the presets script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "1.80".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted presets run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the presets tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the presets tree is valid JSON");
+    let keys = tree_keys(&tree);
+    for key in [
+        "machines-page",
+        "machine-detail",
+        "machine-presets",
+        "machine-presets-toggle",
+        "machine-preset-claude_code",
+        "machine-preset-codex",
+        "machine-preset-gemini_cli",
+        "machine-preset-connect-gemini_cli",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the presets tree has no {key}: {keys:?}"
         );
     }
     std::fs::remove_dir_all(&dir).ok();

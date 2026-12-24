@@ -30,9 +30,9 @@ use crate::protocol::{
     ClarifyRequest, ConfirmRequest, CredentialRequest, CronJob, CtxParts, DagRunRow,
     DagSnapshotNode, Decision, Deliverable, DirectTurn, ExtAgentRow, ExtSkill, ExtTool,
     InstanceRow, KnowledgeBase, KnowledgeChunk, KnowledgeDocument, KnowledgeHit, MachineRow,
-    McpServer, MemoryItem, ProviderModels, SearchHit, Session, SessionOrigin, SubagentCall,
-    SubagentMessage, TaskBoardCard, TaskRow, TrajectoryBlockDescriptor, TrajectoryEntry,
-    TrajectoryTurn, UsageModel, UsageTotals,
+    McpServer, MemoryItem, PresetChoice, ProviderModels, SearchHit, Session, SessionOrigin,
+    SubagentCall, SubagentMessage, TaskBoardCard, TaskRow, TrajectoryBlockDescriptor,
+    TrajectoryEntry, TrajectoryTurn, UsageModel, UsageTotals,
 };
 
 const BASE: &str = "#1a1713";
@@ -19080,6 +19080,150 @@ fn machine_form_view(state: &State) -> El {
     )
 }
 
+/// The presets a machine's node can start, and where each already runs.
+/// The machine sheet is where a reader connects an agent on it, so the
+/// presets are read the first time this section opens.
+fn machine_presets_view(state: &State, machine: &MachineRow) -> El {
+    let mut panel = col().key("machine-presets").w_full().gap(6.0);
+    panel = panel.child(
+        row()
+            .w_full()
+            .center_y()
+            .gap(8.0)
+            .child(
+                label("Connect an agent on this machine", 12.5, 600.0, TEXT)
+                    .grow(1.0)
+                    .wrap_anywhere(),
+            )
+            .child(caption_button(
+                "machine-presets-toggle",
+                if state.presets_open {
+                    "Close"
+                } else {
+                    "Choose"
+                },
+                true,
+                State::toggle_presets,
+            )),
+    );
+    if !state.presets_open {
+        return panel;
+    }
+    if let Some(detail) = &state.presets_failed {
+        panel = panel.child(
+            label(detail.as_str(), 11.5, 500.0, ERROR)
+                .key("machine-presets-failed")
+                .wrap_anywhere(),
+        );
+    }
+    let Some(presets) = state.subagent_presets.as_ref() else {
+        return panel.child(label(
+            if state.presets_busy {
+                "Loading presets..."
+            } else {
+                "No presets to offer."
+            },
+            11.5,
+            450.0,
+            MUTED,
+        ));
+    };
+    if presets.is_empty() {
+        return panel.child(label(
+            "No preset can be started on a machine yet.",
+            11.5,
+            450.0,
+            MUTED,
+        ));
+    }
+    for preset in presets {
+        panel = panel.child(machine_preset_row(state, machine, preset));
+    }
+    panel
+}
+
+/// One preset a machine can start: what it is, where it already runs, and
+/// the one thing to do about it on this machine.
+fn machine_preset_row(state: &State, machine: &MachineRow, preset: &PresetChoice) -> El {
+    let off = crate::app::preset_off_on(preset, &machine.id);
+    let held = crate::app::preset_on_machine(preset, &machine.id);
+    let pending = format!("{}@{}", preset.preset, machine.id);
+    let starting = state.preset_busy.as_deref() == Some(pending.as_str());
+    let busy = state.preset_busy.is_some();
+    let title = if preset.name.is_empty() {
+        preset.preset.clone()
+    } else {
+        preset.name.clone()
+    };
+    let mut panel = col()
+        .key(format!("machine-preset-{}", preset.preset))
+        .w_full()
+        .padding(8.0)
+        .gap(3.0)
+        .radius(6.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(8.0)
+                .child(
+                    label(title.as_str(), 12.5, 600.0, TEXT)
+                        .grow(1.0)
+                        .truncate(),
+                )
+                .child(label(preset.kind.as_str(), 10.5, 450.0, MUTED)),
+        );
+    if !preset.description.is_empty() {
+        panel = panel.child(label(preset.description.as_str(), 11.0, 450.0, MUTED).wrap_anywhere());
+    }
+    if preset.connected_here {
+        panel = panel.child(label("This computer has it too.", 10.5, 450.0, MUTED));
+    }
+    if !preset.on_machines.is_empty() {
+        let machines = preset.on_machines.join(", ");
+        panel = panel.child(
+            label(
+                crate::i18n::fill("Connected on {machines}.", &[("machines", &machines)]).as_str(),
+                10.5,
+                450.0,
+                MUTED,
+            )
+            .wrap_anywhere(),
+        );
+    }
+    let mut actions = row().w_full().gap(8.0);
+    if let Some(entry) = off {
+        actions = actions.child(caption_button(
+            &format!("machine-preset-switch-{}", preset.preset),
+            "Switch back on",
+            !busy,
+            {
+                let name = entry.name.clone();
+                move |s: &mut State| s.toggle_agent(&name, true)
+            },
+        ));
+    } else if held {
+        actions = actions.child(label("Already connected here.", 10.5, 450.0, MUTED));
+    } else {
+        actions = actions.child(caption_button(
+            &format!("machine-preset-connect-{}", preset.preset),
+            "Connect",
+            !busy,
+            {
+                let machine = machine.id.clone();
+                let preset = preset.preset.clone();
+                move |s: &mut State| s.connect_preset(&machine, &preset)
+            },
+        ));
+    }
+    if starting {
+        actions = actions.child(label("Connecting...", 10.5, 500.0, GOLD));
+    }
+    panel.child(actions)
+}
+
 /// The machine's own sheet: what it is, how it is doing, and the presses
 /// that change it.
 fn machine_detail_view(state: &State, machine: &MachineRow) -> El {
@@ -19169,6 +19313,9 @@ fn machine_detail_view(state: &State, machine: &MachineRow) -> El {
                 names.join("\n")
             },
         ));
+    }
+    if machine.transport == "ssh" {
+        panel = panel.child(machine_presets_view(state, machine));
     }
     panel = panel.child(field(
         "machine-detail-paths",

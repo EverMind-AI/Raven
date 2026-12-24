@@ -20,13 +20,13 @@ use crate::protocol::{
     KnowledgeBase, KnowledgeChunk, KnowledgeDocument, KnowledgeFolder, KnowledgeHit,
     KnowledgePageRow, KnowledgeStatus, MachineAdded, MachineInstallStarted, MachineProblem,
     MachineRemoved, MachineRow, McpServer, MemoryItem, MemoryStats, ModelChoice, ModelOptions,
-    PictureSearch, PlughubDetailReply, ProjectSkillsReply, ProviderModels, SearchHit, Session,
-    SessionModeOption, SessionOrigin, SettingsUsage, SkillDetail, StoredMessage, SubagentCall,
-    SubagentContext, SubagentInstanceModeReply, SubagentInstanceModelReply, SubagentModeOption,
-    TaskBoardCard, TaskBoardData, TaskBoardDelta, TaskBoardReply, TaskBoards, TaskGroupRow,
-    TaskNode, TaskRow, TaskStepRow, TrajectoryBlockDescriptor, TrajectoryChangesReply,
-    TrajectoryDetail, TrajectoryEntry, TrajectoryExportStatus, TrajectoryState, TrajectoryTurn,
-    TurnEvent, WireToolCall,
+    PictureSearch, PlughubDetailReply, PresetChoice, PresetOffEntry, ProjectSkillsReply,
+    ProviderModels, SearchHit, Session, SessionModeOption, SessionOrigin, SettingsUsage,
+    SkillDetail, StoredMessage, SubagentCall, SubagentContext, SubagentInstanceModeReply,
+    SubagentInstanceModelReply, SubagentModeOption, TaskBoardCard, TaskBoardData, TaskBoardDelta,
+    TaskBoardReply, TaskBoards, TaskGroupRow, TaskNode, TaskRow, TaskStepRow,
+    TrajectoryBlockDescriptor, TrajectoryChangesReply, TrajectoryDetail, TrajectoryEntry,
+    TrajectoryExportStatus, TrajectoryState, TrajectoryTurn, TurnEvent, WireToolCall,
 };
 
 #[derive(Clone, Copy)]
@@ -2288,6 +2288,14 @@ pub enum Action {
     /// Read the agents list again without probing: the installer's own
     /// progress comes back on the rows.
     PollExtAgents,
+    /// Read the presets a machine's node can start, and where each of them
+    /// already runs.
+    LoadSubagentPresets,
+    /// Put a preset on a machine, under the name the server gives it.
+    ConnectPresetOnMachine {
+        machine: String,
+        preset: String,
+    },
     /// The registered machines, with the state of each one's link and node.
     /// `refresh` reaches them first, all of them or the one `id` names.
     LoadMachines {
@@ -2853,6 +2861,16 @@ pub enum Update {
         reason: String,
         detail: String,
     },
+    /// The presets a machine can start, and where each already runs.
+    SubagentPresets(Vec<PresetChoice>),
+    /// The preset list could not be read.
+    SubagentPresetsFailed(String),
+    /// A preset landed on a machine, or the server refused it.
+    PresetConnected {
+        name: String,
+        ok: bool,
+        detail: String,
+    },
     Machines(Vec<MachineRow>),
     MachinesFailed(String),
     MachineAdded(Box<MachineAdded>),
@@ -3164,6 +3182,25 @@ pub fn agent_stage(agent: &ExtAgentRow) -> &'static str {
     } else {
         "add"
     }
+}
+
+/// Whether a machine already holds a preset: one switched on, or one that
+/// is switched off but still holds the machine for the add.
+pub fn preset_on_machine(preset: &PresetChoice, machine: &str) -> bool {
+    preset.on_machines.iter().any(|id| id == machine)
+        || preset
+            .off_on_machines
+            .iter()
+            .any(|entry| entry.machine == machine)
+}
+
+/// The switched-off entry of a preset on a machine, under the name it has
+/// there: it is what the reader switches back on.
+pub fn preset_off_on<'a>(preset: &'a PresetChoice, machine: &str) -> Option<&'a PresetOffEntry> {
+    preset
+        .off_on_machines
+        .iter()
+        .find(|entry| entry.machine == machine)
 }
 
 /// The source the server knows a row by: a folder it found, a row in the
@@ -4271,6 +4308,16 @@ pub struct State {
     pub agent_install_watching: bool,
     /// When the list is read again for that install.
     pub agent_install_poll_at: f64,
+    /// The presets a machine's node can start, and where each already runs.
+    pub subagent_presets: Option<Vec<PresetChoice>>,
+    /// Whether the preset list is on its way.
+    pub presets_busy: bool,
+    /// The last refusal from the preset list.
+    pub presets_failed: Option<String>,
+    /// Whether the machine sheet's preset section is open.
+    pub presets_open: bool,
+    /// The preset a write is in flight for, as `<preset>@<machine>`.
+    pub preset_busy: Option<String>,
     pub machines: Option<Vec<MachineRow>>,
     pub machines_busy: bool,
     pub machines_error: Option<String>,
@@ -4771,6 +4818,11 @@ impl Default for State {
             agent_model_open: false,
             agent_install_watching: false,
             agent_install_poll_at: 0.0,
+            subagent_presets: None,
+            presets_busy: false,
+            presets_failed: None,
+            presets_open: false,
+            preset_busy: None,
             machines: None,
             machines_busy: false,
             machines_error: None,
@@ -9604,6 +9656,33 @@ impl State {
         self.machine_add_detail = None;
     }
 
+    /// Open or close the machine sheet's preset list. The presets are read
+    /// the first time the section opens: a reader wants them when they are
+    /// about to connect one, not before.
+    pub fn toggle_presets(&mut self) {
+        self.presets_open = !self.presets_open;
+        if self.presets_open && self.subagent_presets.is_none() && self.commands.is_some() {
+            self.presets_busy = self.dispatch(Action::LoadSubagentPresets);
+        }
+    }
+
+    /// Put a preset on a machine's node. The server names it
+    /// `<preset>@<machine>`, so a second entry of one preset on one machine
+    /// is refused before anything is spent.
+    pub fn connect_preset(&mut self, machine: &str, preset: &str) {
+        if self.preset_busy.is_some() || self.commands.is_none() {
+            return;
+        }
+        self.presets_failed = None;
+        self.preset_busy = Some(format!("{preset}@{machine}"));
+        if !self.dispatch(Action::ConnectPresetOnMachine {
+            machine: machine.to_owned(),
+            preset: preset.to_owned(),
+        }) {
+            self.preset_busy = None;
+        }
+    }
+
     /// The register form, empty: a machine that is not registered yet.
     pub fn open_machine_form(&mut self) {
         self.machine_form = Some(MachineForm {
@@ -13068,6 +13147,25 @@ impl State {
                     self.agent_failed.insert(name, detail);
                 }
             }
+            Update::SubagentPresets(presets) => {
+                self.presets_busy = false;
+                self.presets_failed = None;
+                self.subagent_presets = Some(presets);
+            }
+            Update::SubagentPresetsFailed(detail) => {
+                self.presets_busy = false;
+                self.presets_failed = Some(detail);
+            }
+            Update::PresetConnected { name, ok, detail } => {
+                self.preset_busy = None;
+                if ok {
+                    self.presets_failed = None;
+                    let said = crate::i18n::fill("{name} is connected.", &[("name", &name)]);
+                    self.notify(&said);
+                } else {
+                    self.presets_failed = Some(detail);
+                }
+            }
             Update::AgentToggled {
                 name,
                 ok,
@@ -14722,6 +14820,38 @@ impl State {
                 problems: vec!["No Raven node on it yet.".into()],
                 agents_here: Vec::new(),
                 agents_off_here: vec!["codex@gpu-box".into()],
+            },
+        ]);
+        self.subagent_presets = Some(vec![
+            PresetChoice {
+                preset: "claude_code".into(),
+                name: "Claude Code".into(),
+                kind: "cli".into(),
+                description: "Claude Code on the command line.".into(),
+                connected_here: false,
+                on_machines: vec!["lab-box".into()],
+                off_on_machines: Vec::new(),
+            },
+            PresetChoice {
+                preset: "codex".into(),
+                name: "Codex".into(),
+                kind: "cli".into(),
+                description: "OpenAI Codex on the command line.".into(),
+                connected_here: true,
+                on_machines: Vec::new(),
+                off_on_machines: vec![PresetOffEntry {
+                    machine: "gpu-box".into(),
+                    name: "codex@gpu-box".into(),
+                }],
+            },
+            PresetChoice {
+                preset: "gemini_cli".into(),
+                name: "Gemini CLI".into(),
+                kind: "cli".into(),
+                description: "Gemini CLI on the command line.".into(),
+                connected_here: false,
+                on_machines: Vec::new(),
+                off_on_machines: Vec::new(),
             },
         ]);
         self.skill_hub_on = true;
@@ -21556,5 +21686,105 @@ mod trajectory_live_tests {
         );
         assert!(state.trajectory_epoch.is_empty());
         assert!(matches!(actions.try_recv(), Ok(Action::LoadTrajectory)));
+    }
+}
+
+#[cfg(test)]
+mod preset_tests {
+    use super::*;
+
+    fn preset(name: &str) -> PresetChoice {
+        PresetChoice {
+            preset: name.into(),
+            name: name.into(),
+            kind: "cli".into(),
+            description: String::new(),
+            connected_here: false,
+            on_machines: Vec::new(),
+            off_on_machines: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_presets_are_read_when_the_section_opens() {
+        let mut state = State::default();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.toggle_presets();
+        assert!(state.presets_open);
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::LoadSubagentPresets)
+        ));
+    }
+
+    #[test]
+    fn the_presets_are_read_once() {
+        let mut state = State::default();
+        state.subagent_presets = Some(Vec::new());
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.toggle_presets();
+        assert!(actions.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_preset_is_put_on_the_machine_the_reader_named() {
+        let mut state = State::default();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.connect_preset("lab-box", "gemini_cli");
+        assert_eq!(state.preset_busy.as_deref(), Some("gemini_cli@lab-box"));
+        match actions.try_recv() {
+            Ok(Action::ConnectPresetOnMachine { machine, preset }) => {
+                assert_eq!(machine, "lab-box");
+                assert_eq!(preset, "gemini_cli");
+            }
+            _ => panic!("the preset must be put on the machine the reader named"),
+        }
+    }
+
+    #[test]
+    fn a_preset_that_is_being_put_on_is_not_put_on_again() {
+        let mut state = State::default();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.connect_preset("lab-box", "gemini_cli");
+        state.connect_preset("lab-box", "codex");
+        assert!(actions.try_recv().is_ok());
+        assert!(actions.try_recv().is_err());
+    }
+
+    #[test]
+    fn the_presets_land_in_the_list() {
+        let mut state = State::default();
+        state.presets_busy = true;
+        state.apply(
+            Update::SubagentPresets(vec![preset("codex")]),
+            &mut Tx::default(),
+        );
+        assert_eq!(
+            state.subagent_presets.as_ref().map(|rows| rows.len()),
+            Some(1)
+        );
+        assert!(!state.presets_busy);
+    }
+
+    #[test]
+    fn a_machine_that_already_holds_a_preset_is_not_offered_again() {
+        let mut live = preset("claude_code");
+        live.on_machines = vec!["lab-box".into()];
+        assert!(preset_on_machine(&live, "lab-box"));
+        assert!(!preset_on_machine(&live, "gpu-box"));
+
+        let mut off = preset("codex");
+        off.off_on_machines = vec![PresetOffEntry {
+            machine: "gpu-box".into(),
+            name: "codex@gpu-box".into(),
+        }];
+        assert!(preset_on_machine(&off, "gpu-box"));
+        let entry = preset_off_on(&off, "gpu-box").expect("the off entry is on the machine");
+        assert_eq!(entry.name, "codex@gpu-box");
+        assert!(preset_off_on(&off, "lab-box").is_none());
     }
 }
