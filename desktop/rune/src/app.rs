@@ -728,6 +728,53 @@ pub fn citations_in(metadata: &Value) -> Vec<Citation> {
         .collect()
 }
 
+/// The files a piece of text names, the way the web client finds the paths
+/// inside a tool's output: an absolute path or one under the home
+/// directory, with an extension, standing on its own.
+pub fn paths_in(text: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        let starts = byte == b'/' || byte == b'~';
+        let stands_alone = index == 0
+            || bytes[index - 1].is_ascii_whitespace()
+            || matches!(bytes[index - 1], b'(' | b'\'' | b'"' | b'[');
+        if !starts || !stands_alone {
+            index += 1;
+            continue;
+        }
+        let start = index;
+        let mut end = index;
+        while end < bytes.len()
+            && (bytes[end].is_ascii_alphanumeric()
+                || matches!(bytes[end], b'_' | b'.' | b'-' | b'/' | b'@'))
+        {
+            end += 1;
+        }
+        let mut path = &text[start..end];
+        while path.ends_with('.') {
+            path = &path[..path.len() - 1];
+        }
+        let ends_clean = end >= bytes.len()
+            || bytes[end].is_ascii_whitespace()
+            || matches!(bytes[end], b')' | b'\'' | b'"' | b']' | b',' | b';' | b':');
+        let named = path.rsplit_once('.').is_some_and(|(_, extension)| {
+            !extension.is_empty()
+                && extension.len() <= 8
+                && extension
+                    .chars()
+                    .all(|letter| letter.is_ascii_alphanumeric())
+        });
+        if ends_clean && named && !found.iter().any(|seen| seen == path) {
+            found.push(path.to_owned());
+        }
+        index = end.max(start + 1);
+    }
+    found
+}
+
 /// The addresses a piece of text names, the way the web client finds the
 /// links inside a tool's output: an http address, whole, without the
 /// punctuation that ends the sentence rather than the address.
@@ -16933,6 +16980,7 @@ impl State {
                 "        eprintln!(\"the checks did not pass\");\n",
                 "    }\n",
                 "}\n",
+                "// The checks are listed in /work/raven/notes.md.\n",
             )
             .into(),
             media: None,
@@ -17174,6 +17222,25 @@ mod tests {
         assert!(citations_in(&nameless).is_empty());
         // Metadata that names no passages is no passages.
         assert!(citations_in(&serde_json::json!({})).is_empty());
+    }
+
+    #[test]
+    fn a_result_names_the_files_it_read() {
+        assert_eq!(
+            paths_in("The checks are listed in /work/raven/notes.md."),
+            vec!["/work/raven/notes.md".to_owned()]
+        );
+        // A folder is not a file.
+        assert!(paths_in("See /work/raven for the files.").is_empty());
+        // A path that is part of a word is not a path.
+        assert!(paths_in("run 5/6 of the checks").is_empty());
+        // The same file twice is one file.
+        assert_eq!(
+            paths_in("/work/raven/notes.md and /work/raven/notes.md"),
+            vec!["/work/raven/notes.md".to_owned()]
+        );
+        // Words that begin like a path are not one.
+        assert!(paths_in("the http server said no").is_empty());
     }
 
     #[test]
