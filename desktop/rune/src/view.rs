@@ -393,6 +393,14 @@ fn session_row(state: &State, entry: &Session) -> El {
     if pinned {
         item = item.child(glyph(&icons::PIN, 11.0, GOLD));
     }
+    // A turn blocked on a question is still a running turn: the row says so,
+    // because the reader is looking at the rail for the conversations that
+    // are waiting on them.
+    if state.waiting_in(&entry.id) {
+        item = item.child(
+            label("Waiting on you", 10.5, 550.0, GOLD).key(format!("session-waiting-{}", entry.id)),
+        );
+    }
     if enabled {
         let entry = entry.clone();
         item = item.on_press(move |s: &mut State| {
@@ -4373,7 +4381,7 @@ fn composer(state: &State) -> El {
                 .child(asks),
         );
     }
-    if let Some(pending) = state.approvals.values().next() {
+    if let Some(pending) = state.approval_for() {
         footer = footer.child(approval(state, pending));
     }
     if let Some(rule) = &state.saved_rule {

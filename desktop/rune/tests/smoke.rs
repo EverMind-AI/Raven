@@ -2124,3 +2124,54 @@ fn a_credential_card_waits_in_the_conversation_that_asked_for_it() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_conversation_waiting_on_the_reader_says_so_and_keeps_its_card() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-waiting-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the waiting directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("waiting.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "session-demo:plan"}]}"#,
+    )
+    .expect("write the waiting script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.05,0.90".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted waiting run must finish");
+    let before_raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the first tree");
+    let before: serde_json::Value =
+        serde_json::from_str(&before_raw).expect("the first tree is valid JSON");
+    let before_keys = tree_keys(&before);
+    assert!(
+        before_keys
+            .iter()
+            .any(|found| found == "session-waiting-demo:plan"),
+        "the rail does not say the conversation is waiting: {before_keys:?}"
+    );
+    assert!(
+        !before_keys.iter().any(|found| found == "approval-ap-1"),
+        "the approval of another conversation stands in the reader's way: {before_keys:?}"
+    );
+    let after_raw = std::fs::read_to_string(dir.join("tree.1.json")).expect("read the second tree");
+    let after: serde_json::Value =
+        serde_json::from_str(&after_raw).expect("the second tree is valid JSON");
+    let after_keys = tree_keys(&after);
+    for key in ["approval-ap-1", "deny", "allow-always", "allow"] {
+        assert!(
+            after_keys.iter().any(|found| found == key),
+            "the waiting tree has no {key}: {after_keys:?}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

@@ -1033,28 +1033,22 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             } if Some(&subscription_id) == self.subscription.as_ref() => {
                 (self.notify)(Update::Event(event));
             }
-            Push::Approval(approval) if approval.conversation_id.as_ref() == Some(&active.id) => {
+            Push::Approval(approval) => {
                 (self.notify)(Update::Approval(approval));
             }
             Push::ApprovalClosed { approval_id } => {
                 (self.notify)(Update::ApprovalClosed(approval_id))
             }
-            Push::Clarify(request) if request.conversation_id == active.id => {
+            Push::Clarify(request) => {
                 (self.notify)(Update::Clarify(Box::new(request)));
             }
-            Push::ClarifyClosed {
-                conversation_id,
-                request_id,
-            } if conversation_id == active.id => {
+            Push::ClarifyClosed { request_id, .. } => {
                 (self.notify)(Update::ClarifyClosed(request_id));
             }
-            Push::Credential(request) if request.conversation_id == active.id => {
+            Push::Credential(request) => {
                 (self.notify)(Update::Credential(Box::new(request)));
             }
-            Push::CredentialClosed {
-                conversation_id,
-                request_id,
-            } if conversation_id == active.id => {
+            Push::CredentialClosed { request_id, .. } => {
                 (self.notify)(Update::CredentialClosed(request_id));
             }
             Push::Confirm(request) => {

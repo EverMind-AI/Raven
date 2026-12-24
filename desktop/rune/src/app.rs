@@ -4039,6 +4039,9 @@ pub struct State {
     pub rule_notice: Option<String>,
     pub answering: Option<String>,
     pub clarify: Option<ClarifyRequest>,
+    /// The questions raised in another conversation: each waits in the
+    /// conversation that asked it, and comes up when the reader gets there.
+    pub clarify_queue: Vec<ClarifyRequest>,
     pub clarify_answer: TextEdit,
     pub clarify_selected: Vec<String>,
     pub credential: Option<CredentialRequest>,
@@ -4622,6 +4625,7 @@ impl Default for State {
             rule_notice: None,
             answering: None,
             clarify: None,
+            clarify_queue: Vec::new(),
             clarify_answer: TextEdit::new(""),
             clarify_selected: Vec::new(),
             credential: None,
@@ -5383,7 +5387,7 @@ impl State {
         self.selected = Some(session);
         self.revision += 1;
         self.update_session_row();
-        self.refile_credentials();
+        self.refile_questions();
     }
 
     pub fn send(&mut self) {
@@ -5861,12 +5865,19 @@ impl State {
         if !self.can_switch() {
             return;
         }
-        let Some(session) = self.selected.as_ref().map(|entry| entry.id.clone()) else {
-            return;
-        };
         let Some(pending) = self.approvals.get(approval) else {
             return;
         };
+        // The answer belongs to the conversation that asked: the host checks
+        // the two against each other.
+        let session = pending
+            .conversation_id
+            .clone()
+            .or_else(|| self.selected.as_ref().map(|entry| entry.id.clone()))
+            .unwrap_or_default();
+        if session.is_empty() {
+            return;
+        }
         let pattern = pending.suggested_pattern.trim().to_owned();
         let id = approval.to_owned();
         if self.dispatch(Action::Respond {
@@ -6284,6 +6295,29 @@ impl State {
                 .is_some_and(|session| session.id == request.conversation_id)
     }
 
+    /// Whether a question belongs to the conversation on screen: a question
+    /// raised in one conversation waits there.
+    fn clarify_belongs_here(&self, request: &ClarifyRequest) -> bool {
+        request.conversation_id.is_empty()
+            || self
+                .selected
+                .as_ref()
+                .is_some_and(|session| session.id == request.conversation_id)
+    }
+
+    /// Bring up the question that waits for the conversation on screen.
+    fn promote_clarify(&mut self) {
+        let waiting = self
+            .clarify_queue
+            .iter()
+            .position(|request| self.clarify_belongs_here(request));
+        if let Some(index) = waiting {
+            self.clarify = Some(self.clarify_queue.remove(index));
+            self.clarify_answer = TextEdit::new("");
+            self.clarify_selected.clear();
+        }
+    }
+
     /// Bring up the credential that waits for the conversation on screen.
     fn promote_credential(&mut self) {
         let waiting = self
@@ -6296,14 +6330,57 @@ impl State {
         }
     }
 
-    /// Put away the card of the conversation being left and bring up the one
-    /// that waits for the conversation now on screen.
-    fn refile_credentials(&mut self) {
+    /// Put away the questions of the conversation being left and bring up
+    /// the ones that wait for the conversation now on screen.
+    fn refile_questions(&mut self) {
+        if let Some(request) = self.clarify.take() {
+            self.clarify_queue.push(request);
+        }
+        self.clarify_answer = TextEdit::new("");
+        self.clarify_selected.clear();
+        self.promote_clarify();
         if let Some(request) = self.credential.take() {
             self.credential_queue.push(request);
         }
         self.credential_value = TextEdit::new("");
         self.promote_credential();
+    }
+
+    /// The approval waiting in the conversation on screen: a request raised
+    /// in another conversation waits there.
+    pub fn approval_for(&self) -> Option<&Approval> {
+        let session = self.selected.as_ref()?;
+        self.approvals.values().find(|pending| {
+            pending
+                .conversation_id
+                .as_deref()
+                .map(|conversation| conversation == session.id)
+                .unwrap_or(true)
+        })
+    }
+
+    /// Whether a conversation has a question standing on the reader: a turn
+    /// blocked on one of them is still a running turn.
+    pub fn waiting_in(&self, session: &str) -> bool {
+        self.approvals
+            .values()
+            .any(|pending| pending.conversation_id.as_deref() == Some(session))
+            || self
+                .clarify
+                .as_ref()
+                .is_some_and(|request| request.conversation_id == session)
+            || self
+                .clarify_queue
+                .iter()
+                .any(|request| request.conversation_id == session)
+            || self
+                .credential
+                .as_ref()
+                .is_some_and(|request| request.conversation_id == session)
+            || self
+                .credential_queue
+                .iter()
+                .any(|request| request.conversation_id == session)
     }
 
     pub fn submit_credential(&mut self) {
@@ -13872,9 +13949,6 @@ impl State {
                     self.template_pages = None;
                     self.template_pages_busy = false;
                     self.templates_status = None;
-                    self.clarify = None;
-                    self.clarify_answer = TextEdit::new("");
-                    self.clarify_selected.clear();
                     self.confirm = None;
                     self.ask_busy = false;
                     self.ask_error = None;
@@ -13891,13 +13965,12 @@ impl State {
                 }
                 self.reset_requests();
                 self.entries.clear();
-                self.approvals.clear();
                 self.finish_turn();
                 self.running = session.running;
                 self.revision += 1;
                 self.selected = Some(session);
                 self.update_session_row();
-                self.refile_credentials();
+                self.refile_questions();
                 self.task_epoch += 1;
                 if changed {
                     self.task_rows.clear();
@@ -14138,10 +14211,16 @@ impl State {
                 }
             }
             Update::Clarify(request) => {
-                self.clarify_answer = TextEdit::new("");
-                self.clarify_selected.clear();
-                self.ask_error = None;
-                self.clarify = Some(*request);
+                let request = *request;
+                if self.clarify.is_none() && self.clarify_belongs_here(&request) {
+                    self.clarify_answer = TextEdit::new("");
+                    self.clarify_selected.clear();
+                    self.ask_error = None;
+                    self.clarify = Some(request);
+                } else {
+                    // A question raised in another conversation waits there.
+                    self.clarify_queue.push(request);
+                }
             }
             Update::ClarifyClosed(request_id) => {
                 if self
@@ -14153,6 +14232,13 @@ impl State {
                     self.clarify_answer = TextEdit::new("");
                     self.clarify_selected.clear();
                     self.ask_busy = false;
+                    self.promote_clarify();
+                } else if let Some(index) = self
+                    .clarify_queue
+                    .iter()
+                    .position(|request| request.request_id == request_id)
+                {
+                    self.clarify_queue.remove(index);
                 }
             }
             Update::Credential(request) => {
@@ -14195,6 +14281,7 @@ impl State {
                         self.clarify = None;
                         self.clarify_answer = TextEdit::new("");
                         self.clarify_selected.clear();
+                        self.promote_clarify();
                     }
                     AskKind::Credential => {
                         self.credential = None;
@@ -15255,6 +15342,22 @@ impl State {
                 off_on_machines: Vec::new(),
             },
         ]);
+        // A turn in the plan is blocked on a tool call: the approval waits
+        // in that conversation, and the rail says the conversation is
+        // waiting on the reader.
+        self.approvals.insert(
+            "ap-1".into(),
+            Approval {
+                approval_id: "ap-1".into(),
+                conversation_id: Some("demo:plan".into()),
+                command: "git commit -m \"release 1.4\"".into(),
+                description: "A commit of the release notes.".into(),
+                kind: "shell.exec".into(),
+                suggested_pattern: "git commit *".into(),
+                origin: None,
+                evidence: Value::Null,
+            },
+        );
         // The card belongs to the conversation that asked for it: a tool
         // in the plan asked for a key, so the card waits in that
         // conversation and not in the one on screen.
@@ -22803,5 +22906,95 @@ mod approval_tests {
                 "Could not take git commit * back; remove it under permissions.tools.exec in the config"
             )
         );
+    }
+}
+
+#[cfg(test)]
+mod waiting_tests {
+    use super::*;
+
+    fn approval(conversation: &str) -> Approval {
+        Approval {
+            approval_id: "ap-1".into(),
+            conversation_id: Some(conversation.into()),
+            command: "git status".into(),
+            description: "A read of the working tree.".into(),
+            kind: "shell.exec".into(),
+            suggested_pattern: "git commit *".into(),
+            origin: None,
+            evidence: Value::Null,
+        }
+    }
+
+    fn question(conversation: &str) -> ClarifyRequest {
+        ClarifyRequest {
+            conversation_id: conversation.into(),
+            request_id: "ask-1".into(),
+            question: "Which file?".into(),
+            choices: vec!["a.rs".into()],
+            header: "Pick a file".into(),
+            recommended: String::new(),
+            multi_select: false,
+            index: 0,
+            total: 1,
+        }
+    }
+
+    /// A reader in one conversation, with a worker to answer through.
+    fn reading(session: &str) -> State {
+        let mut state = State::default();
+        state.connection = Connection::Online;
+        state.selected = Some(Session::new(session.into(), session));
+        state
+    }
+
+    #[test]
+    fn an_approval_of_another_conversation_waits_there() {
+        let mut state = reading("session-a");
+        state.apply(Update::Approval(approval("session-b")), &mut Tx::default());
+        assert!(state.approval_for().is_none());
+        state.apply(
+            Update::Opened {
+                session: Session::new("session-b".into(), "B"),
+                messages: Vec::new(),
+                knowledge: Vec::new(),
+            },
+            &mut Tx::default(),
+        );
+        assert!(state.approval_for().is_some());
+    }
+
+    #[test]
+    fn a_question_of_another_conversation_waits_there() {
+        let mut state = reading("session-a");
+        state.apply(
+            Update::Clarify(Box::new(question("session-b"))),
+            &mut Tx::default(),
+        );
+        assert!(state.clarify.is_none());
+        assert_eq!(state.clarify_queue.len(), 1);
+        state.apply(
+            Update::Opened {
+                session: Session::new("session-b".into(), "B"),
+                messages: Vec::new(),
+                knowledge: Vec::new(),
+            },
+            &mut Tx::default(),
+        );
+        assert_eq!(
+            state
+                .clarify
+                .as_ref()
+                .map(|request| request.request_id.as_str()),
+            Some("ask-1")
+        );
+    }
+
+    #[test]
+    fn the_rail_knows_a_conversation_is_waiting() {
+        let mut state = reading("session-a");
+        state.apply(Update::Approval(approval("session-b")), &mut Tx::default());
+        assert!(state.waiting_in("session-b"));
+        assert!(!state.waiting_in("session-a"));
     }
 }
