@@ -8526,6 +8526,27 @@ impl State {
         }
     }
 
+    /// Open a link the reader pressed in the transcript, and say what came
+    /// of it where the reader is looking: a notice in the corner of the
+    /// window, not a line on a page they are not on.
+    pub fn open_page(&mut self, url: &str, tx: &mut Tx) {
+        if let Err(error) = tx.open_url_then(url, |s: &mut State, result, _| {
+            if let Err(error) = result {
+                State::link_failed(s, &error.to_string());
+            }
+        }) {
+            State::link_failed(self, &error.to_string());
+        }
+    }
+
+    /// Say that a link did not open, in the reader's own language.
+    fn link_failed(state: &mut State, error: &str) {
+        state.notify(&crate::i18n::fill(
+            "Could not open the link: {error}",
+            &[("error", error)],
+        ));
+    }
+
     pub fn open_workspace(&mut self) {
         self.workspace_open = true;
         self.browser_open = false;
@@ -15583,7 +15604,8 @@ impl State {
                 "The first two cover the code and the third confirms the bundle can launch.\n\n",
                 "1. **Source checks** cover formatting and the RPC contract.\n",
                 "2. **Session tests** cover streaming, cancellation and reconnect.\n",
-                "3. **Bundle smoke test** opens the signed app and starts a session."
+                "3. **Bundle smoke test** opens the signed app and starts a session.\n\n",
+                "The [release checklist](https://raven.evermind.ai/docs/checks) lists all of them."
             )
             .into(),
         );
