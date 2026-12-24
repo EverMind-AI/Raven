@@ -16063,6 +16063,16 @@
     "Groups": "任务组",
     "This conversation has delegated no work.": "这个会话没有派发过任何工作。",
     "The work was stopped.": "工作已停止。",
-    "That work was already done.": "那份工作已经结束了。"
+    "That work was already done.": "那份工作已经结束了。",
+    "Connect an agent on this machine": "在这台机器上接入一个智能体",
+    "Choose": "选择",
+    "Loading presets...": "正在读取预设…",
+    "No presets to offer.": "没有可用的预设。",
+    "No preset can be started on a machine yet.": "目前还没有可在机器上启动的预设。",
+    "This computer has it too.": "这台电脑上也有它。",
+    "Connected on {machines}.": "已连接在 {machines}。",
+    "Already connected here.": "这里已经连接。",
+    "Switch back on": "重新开启",
+    "{name} is connected.": "{name} 已连接。"
   }
 }

@@ -66,6 +66,7 @@
     { "t": 14.65, "type": "tap", "key": "agent-model-toggle" },
     { "t": 14.95, "type": "tap", "key": "extagents-tab-machines" },
     { "t": 15.20, "type": "tap", "key": "machine-lab-box" },
+    { "t": 15.32, "type": "tap", "key": "machine-presets-toggle" },
     { "t": 15.45, "type": "tap", "key": "machines-register" }
   ]
 }

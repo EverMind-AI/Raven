@@ -1333,6 +1333,45 @@ pub struct ExtAgentRows {
     pub rows: Vec<ExtAgentRow>,
 }
 
+/// One preset a machine's node can start, as `subagents.presets` lists it:
+/// what it is, and where an entry of it already runs.
+#[derive(Clone, Deserialize)]
+pub struct PresetChoice {
+    pub preset: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub description: String,
+    /// Whether an entry of this preset runs on this computer.
+    #[serde(default)]
+    pub connected_here: bool,
+    /// The machines a connected entry of this preset runs on.
+    #[serde(default)]
+    pub on_machines: Vec<String>,
+    /// The machines where an entry of it exists but is switched off, with
+    /// that entry's name: it still holds the machine for the add.
+    #[serde(default)]
+    pub off_on_machines: Vec<PresetOffEntry>,
+}
+
+/// One switched-off entry of a preset, with the machine it holds.
+#[derive(Clone, Deserialize)]
+pub struct PresetOffEntry {
+    #[serde(default)]
+    pub machine: String,
+    #[serde(default)]
+    pub name: String,
+}
+
+/// The presets a machine can start, as `subagents.presets` answers them.
+#[derive(Deserialize)]
+pub struct SubagentPresetsReply {
+    #[serde(default)]
+    pub presets: Vec<PresetChoice>,
+}
+
 /// One registered machine, as `machines.list` answers it: what the
 /// machine is and how this computer's link to it is doing. The way onto it
 /// never travels here -- the server hands over no address, account or key.
