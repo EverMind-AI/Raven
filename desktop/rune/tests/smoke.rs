@@ -2012,6 +2012,56 @@ fn the_work_of_a_conversation_can_be_seen_and_stopped() {
 }
 
 #[test]
+fn a_document_shows_its_headings_and_a_press_goes_to_one() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-outline-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the outline directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("outline.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "workspace"}, {"t": 0.40, "type": "tap", "key": "workspace-tab-files"}, {"t": 0.90, "type": "tap", "key": "fs-/work/raven/notes.md"}, {"t": 1.60, "type": "tap", "key": "outline-2"}]}"#,
+    )
+    .expect("write the outline script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "1.40,2.60".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted outline run must finish");
+    let shown: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.0.json")).expect("read the shown tree"),
+    )
+    .expect("the shown tree is valid JSON");
+    let shown_keys = tree_keys(&shown);
+    for key in ["document-outline", "outline-0", "outline-1", "outline-2"] {
+        assert!(
+            shown_keys.iter().any(|found| found == key),
+            "the document shows its headings: {shown_keys:?}"
+        );
+    }
+    let before = a11y_bounds(&shown, "md-h2").expect("the last heading is drawn");
+    let read: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.1.json")).expect("read the read tree"),
+    )
+    .expect("the read tree is valid JSON");
+    let after = a11y_bounds(&read, "md-h2").expect("the last heading is drawn");
+    assert!(
+        after[1] < before[1],
+        "the heading the outline names is read: {} and {}",
+        before[1],
+        after[1]
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_search_hit_opens_the_conversation_at_the_message_it_matched() {
     let dir = std::env::temp_dir().join(format!("raven-rune-search-jump-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the search jump directory");

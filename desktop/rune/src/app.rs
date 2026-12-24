@@ -4669,6 +4669,69 @@ pub struct JumpTarget {
     pub message: usize,
 }
 
+/// One heading of a document: where it starts in the source, how deep it
+/// is, and what it says.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MarkdownHeading {
+    /// The byte the heading's line starts at.
+    pub offset: usize,
+    /// How many hashes the heading wears: one for the biggest, six for the
+    /// smallest.
+    pub level: usize,
+    pub text: String,
+}
+
+/// The fence that opens a block of code, and the one that closes it.
+const FENCE: &str = "```";
+const TILDE_FENCE: &str = "~~~";
+
+/// The headings of a markdown document, in the order they are written. A
+/// line inside a fenced block is text, not a heading, and a heading that
+/// does not stand at the left margin belongs to the block around it, not to
+/// the document.
+pub fn markdown_headings(src: &str) -> Vec<MarkdownHeading> {
+    let mut headings = Vec::new();
+    let mut fenced = false;
+    let mut offset = 0usize;
+    for line in src.split_inclusive('\n') {
+        let start = offset;
+        offset += line.len();
+        let trimmed = line.trim_start();
+        if trimmed.starts_with(FENCE) || trimmed.starts_with(TILDE_FENCE) {
+            fenced = !fenced;
+            continue;
+        }
+        if fenced {
+            continue;
+        }
+        let hashes = trimmed.chars().take_while(|ch| *ch == '#').count();
+        if hashes == 0 || hashes > 6 {
+            continue;
+        }
+        let rest = &trimmed[hashes..];
+        if !rest.starts_with(' ') && !rest.starts_with('\t') {
+            continue;
+        }
+        let mut text = rest.trim().to_owned();
+        if text.ends_with('#') {
+            // A closed heading wears its hashes twice: "## Title ##".
+            let open = text.trim_end_matches('#');
+            if open.len() != text.len() && open.ends_with(' ') {
+                text = open.trim().to_owned();
+            }
+        }
+        if text.is_empty() {
+            continue;
+        }
+        headings.push(MarkdownHeading {
+            offset: start,
+            level: hashes,
+            text,
+        });
+    }
+    headings
+}
+
 /// What a media call produced, read once: the pictures it made, and whether
 /// the pictures are the whole of it.
 pub struct ToolMedia {
@@ -17425,7 +17488,24 @@ impl State {
         // workspace reads in their own ways.
         self.demo_files.insert(
             "/work/raven/notes.md".into(),
-            "# Release notes\n\nThe checks pass, the notes read well, and the bundle reads its key from the host.\n\n- The checks run on every push.\n- The notes ship with the tag.\n".into(),
+            concat!(
+                "# Release notes\n\n",
+                "The checks pass, the notes read well, and the bundle reads its key from the host.\n\n",
+                "The notes below are the ones that ship with the tag.\n\n",
+                "## Install\n\n",
+                "- The checks run on every push.\n",
+                "- The notes ship with the tag.\n",
+                "- The key is read from the host, not from the bundle.\n\n",
+                "The install reads the key first, and the checks read it after.\n\n",
+                "## Verify\n\n",
+                "The bundle reads its key from the host, and the tag says which one.\n\n",
+                "A push that fails the checks does not ship the tag.\n\n",
+                "The key is named in the host config, and the bundle says which one it wants.\n\n",
+                "The checks run on every push, and the tag is written when they pass.\n\n",
+                "A note that is wrong is a note that is read again before the tag is written.\n\n",
+                "The notes ship with the tag, so the reader sees the same words the build saw.\n",
+            )
+            .into(),
         );
         self.demo_files.insert(
             "/work/raven/main.rs".into(),
@@ -20896,6 +20976,28 @@ mod timestamp_tests {
             notice: None,
             timestamp: timestamp.map(str::to_owned),
         }
+    }
+
+    #[test]
+    fn the_headings_of_a_document_are_read_in_order() {
+        let src = format!(
+            "# Release notes\n\nSome prose.\n\n## Install\n\n\
+             - The checks run on every push.\n\n{}\n# not a heading\n{}\n\n### Verify\n",
+            FENCE, FENCE
+        );
+        let headings = markdown_headings(&src);
+        assert_eq!(headings.len(), 3);
+        assert_eq!(headings[0].text, "Release notes");
+        assert_eq!(headings[0].level, 1);
+        assert_eq!(headings[1].text, "Install");
+        assert_eq!(headings[1].level, 2);
+        assert_eq!(headings[2].text, "Verify");
+        assert_eq!(headings[2].level, 3);
+        assert!(
+            src[headings[1].offset..].starts_with("## Install"),
+            "the heading knows where it stands: {}",
+            headings[1].offset
+        );
     }
 
     #[test]

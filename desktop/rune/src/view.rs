@@ -16305,6 +16305,16 @@ fn code_lines(content: &str) -> El {
     lines
 }
 
+/// How far under the top of the document a heading lands when the
+/// outline takes the reader there.
+const OUTLINE_LEAD: f32 = 12.0;
+
+/// The key one heading of a document is drawn under, so that a press on
+/// the outline can take the reader to it.
+fn heading_key(index: usize) -> String {
+    format!("md-h{index}")
+}
+
 /// The body of a file: a markdown file is read as the prose it is, the
 /// way the web client reads it, and every other file is shown as the text it
 /// holds.
@@ -16338,8 +16348,15 @@ fn file_body(state: &State, path: &str, content: &str, source: bool, mono: bool)
         kit.c.text_accent = color(GOLD);
         kit.c.bg_base = color(BASE);
         kit.c.layer_01 = color(PANEL);
+        let headings = crate::app::markdown_headings(content);
         return Markdown::new(content)
             .key("file-markdown")
+            .block_keys(
+                headings
+                    .iter()
+                    .enumerate()
+                    .map(|(index, heading)| (heading.offset, heading_key(index))),
+            )
             .selectable(true)
             .wrap_code(true)
             .on_link_tx(|s: &mut State, url: &str, tx: &mut rune::Tx| s.open_page(url, tx))
@@ -16640,21 +16657,40 @@ fn workspace_preview(state: &State) -> El {
         };
     }
     match &state.workspace_preview {
-        Some((path, content)) => col()
-            .w_full()
-            .grow(1.0)
-            .min_w(0.0)
-            .gap(6.0)
-            .child(preview_header(state, path))
-            .child(
-                col()
-                    .key("workspace-preview")
-                    .w_full()
-                    .grow(1.0)
-                    .min_h(0.0)
-                    .scroll(ScrollSpec::default())
-                    .child(file_body(state, path, content, state.file_source, false)),
-            ),
+        Some((path, content)) => {
+            let headings = if !state.file_source && is_markdown(path) {
+                crate::app::markdown_headings(content)
+            } else {
+                Vec::new()
+            };
+            let body = col()
+                .key("workspace-preview")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .child(file_body(state, path, content, state.file_source, false));
+            let mut pane = col()
+                .w_full()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(6.0)
+                .child(preview_header(state, path));
+            if headings.is_empty() {
+                pane = pane.child(body);
+            } else {
+                pane = pane.child(
+                    row()
+                        .w_full()
+                        .grow(1.0)
+                        .min_h(0.0)
+                        .gap(12.0)
+                        .child(document_outline(&headings))
+                        .child(body),
+                );
+            }
+            pane
+        }
         None => col().w_full().grow(1.0).center().child(label(
             "Select a file to preview",
             13.0,
@@ -16662,6 +16698,46 @@ fn workspace_preview(state: &State) -> El {
             MUTED,
         )),
     }
+}
+
+/// The headings of a document, in a column beside it: a press on one takes
+/// the reader to that part of the document, the way the web client's outline
+/// does.
+fn document_outline(headings: &[crate::app::MarkdownHeading]) -> El {
+    let mut list = col()
+        .key("document-outline")
+        .role("navigation")
+        .label(crate::i18n::localize("Outline".into()))
+        .w(180.0)
+        .h_full()
+        .gap(1.0)
+        .scroll(ScrollSpec::default());
+    for (index, heading) in headings.iter().enumerate() {
+        let key = heading_key(index);
+        list = list.child(
+            row()
+                .key(format!("outline-{index}"))
+                .role("button")
+                .label(heading.text.as_str())
+                .focusable(true)
+                .w_full()
+                .px(6.0)
+                .py(2.0)
+                .radius(5.0)
+                .hover_fill(color(WASH))
+                .ml(heading.level.saturating_sub(1) as f32 * 10.0)
+                .on_press(move |_s: &mut State, tx: &mut rune::Tx| {
+                    tx.scroll_key_to(key.clone(), OUTLINE_LEAD);
+                })
+                .child(
+                    label(heading.text.as_str(), 12.0, 600.0, TEXT)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate(),
+                ),
+        );
+    }
+    list
 }
 
 /// The folders the host holds: the files in the folder the reader is in.
