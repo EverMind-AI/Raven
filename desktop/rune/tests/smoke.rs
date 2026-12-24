@@ -2736,6 +2736,7 @@ fn the_workspace_lists_the_files_the_session_changed() {
     let keys = tree_keys(&tree);
     for key in [
         "workspace-changes",
+        "workspace-changes-now",
         "workspace-change-/work/raven/main.rs",
         "workspace-diff",
         "diff-rows",
