@@ -5719,6 +5719,27 @@ impl State {
         }
     }
 
+    /// Put a path on the reader's clipboard and say what came of it. The copy
+    /// belongs to the reader's own machine, so the path goes as plain text:
+    /// whatever it is pasted into takes the path exactly as it stands.
+    pub fn copy_path(&mut self, path: &str, tx: &mut Tx) {
+        tx.copy_then(
+            path.to_owned(),
+            |s: &mut State, res: Result<(), rune::CopyError>, _tx: &mut Tx| {
+                s.path_copied(res.is_ok());
+            },
+        );
+    }
+
+    /// What the copy of a path says: on the clipboard, or not.
+    pub fn path_copied(&mut self, copied: bool) {
+        self.notify(if copied {
+            "Path copied."
+        } else {
+            "Could not copy the path."
+        });
+    }
+
     pub fn poll_clock(&mut self, seconds: f64) -> bool {
         self.clock_s = seconds;
         let mut active = false;
@@ -23246,5 +23267,30 @@ mod imported_tests {
             Some("This package was already imported as \"Bug report\".")
         );
         assert!(state.import_again);
+    }
+}
+
+#[cfg(test)]
+mod copy_path_tests {
+    use super::*;
+
+    #[test]
+    fn a_copied_path_says_it_is_on_the_clipboard() {
+        let mut state = State::default();
+        state.path_copied(true);
+        assert_eq!(
+            state.notices.last().map(|notice| notice.text.as_str()),
+            Some("Path copied.")
+        );
+    }
+
+    #[test]
+    fn a_path_the_host_would_not_copy_says_so() {
+        let mut state = State::default();
+        state.path_copied(false);
+        assert_eq!(
+            state.notices.last().map(|notice| notice.text.as_str()),
+            Some("Could not copy the path.")
+        );
     }
 }
