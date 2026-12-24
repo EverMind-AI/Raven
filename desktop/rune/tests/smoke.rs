@@ -3435,18 +3435,28 @@ fn a_link_in_the_answer_opens_where_it_points() {
     let dir = std::env::temp_dir().join(format!("raven-rune-answer-link-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the answer link directory");
     let tree = dir.join("tree.json");
+    let script = dir.join("answer-link.json");
+    // The link sits in the first answer, and the transcript keeps only the
+    // rows near the reader in view, so the run scrolls back to the top.
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 4000, "x": 600, "y": 300}]}"#,
+    )
+    .expect("write the answer link script");
     App::new(raven_rune::spec())
         .args([
             "--scene".to_owned(),
             "demo".to_owned(),
-            "--at".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
             "1.20".to_owned(),
             "--tree".to_owned(),
             tree.to_string_lossy().into_owned(),
         ])
         .try_run()
         .expect("the demo run must finish");
-    let raw = std::fs::read_to_string(&tree).expect("read the answer link tree");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the answer link tree");
     let tree: serde_json::Value =
         serde_json::from_str(&raw).expect("the answer link tree is valid JSON");
     let link = "https://raven.evermind.ai/docs/checks";
@@ -3471,6 +3481,33 @@ fn a_link_in_the_answer_opens_where_it_points() {
                 .iter()
                 .any(|action| action.as_str() == Some("click"))),
         "the link in the answer cannot be pressed: {node:?}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_question_says_how_it_ended() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-question-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the question directory");
+    let tree = dir.join("tree.json");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--at".to_owned(),
+            "1.20".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the demo run must finish");
+    let raw = std::fs::read_to_string(&tree).expect("read the question tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the question tree is valid JSON");
+    assert!(
+        tree_has_name(&tree, "Some questions unanswered"),
+        "the question does not say how it ended: {:?}",
+        tree_names(&tree)
     );
     std::fs::remove_dir_all(&dir).ok();
 }

@@ -2976,6 +2976,13 @@ fn tool_entry_card(state: &State, entry: &crate::app::Entry, copied: bool) -> El
     if !call.ok {
         head = head.child(label("failed", 11.0, 600.0, ERROR));
     }
+    // How a question ended: the answer came back, it came back in part, or
+    // it never came. The reader wants this without opening the detail.
+    if let Some(outcome) = call.ask_user_outcome {
+        if let Some(word) = crate::i18n::shared(&format!("gui.qa.{outcome}")) {
+            head = head.child(label(word.as_str(), 11.0, 600.0, MUTED));
+        }
+    }
     // What the call said, which a reader may want to keep: the words it
     // answered with, or the diff it left behind when it said nothing.
     let said = if call.preview.is_empty() {
