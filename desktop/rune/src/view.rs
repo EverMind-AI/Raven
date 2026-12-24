@@ -15486,13 +15486,19 @@ fn tasks_page(state: &State) -> El {
     panel
 }
 
-fn dag_node_row(node: &DagSnapshotNode) -> El {
+fn dag_node_row(state: &State, run_id: &str, node: &DagSnapshotNode) -> El {
     let ink = match node.status.as_str() {
         "completed" => GREEN,
         "running" => GOLD,
         "failed" | "cancelled" | "interrupted" | "exception" => ERROR,
         _ => MUTED,
     };
+    let opened = state
+        .dag_node
+        .as_ref()
+        .is_some_and(|detail| detail.node == node.node);
+    let name = node.node.clone();
+    let run = run_id.to_owned();
     let mut panel = col()
         .w_full()
         .padding(9.0)
@@ -15511,7 +15517,17 @@ fn dag_node_row(node: &DagSnapshotNode) -> El {
                         .grow(1.0)
                         .truncate(),
                 )
-                .child(label(node.status.as_str(), 11.0, 600.0, ink)),
+                .child(label(node.status.as_str(), 11.0, 600.0, ink))
+                .child(caption_button(
+                    &format!("dag-node-open-{}", node.node),
+                    if opened { "Open" } else { "Read" },
+                    !state.dag_node_busy,
+                    {
+                        let name = name.clone();
+                        let run = run.clone();
+                        move |s: &mut State| s.open_dag_node(&run, &name)
+                    },
+                )),
         );
     if !node.subagent.is_empty() {
         panel = panel.child(label(node.subagent.as_str(), 11.0, 450.0, MUTED).truncate());
@@ -15573,6 +15589,80 @@ fn dag_run_row(state: &State, run: &DagRunRow) -> El {
         );
     item = item.on_press(move |s: &mut State| s.select_dag(&id));
     item
+}
+
+/// One node of the graph, read in full: what it was asked, what it did
+/// and what it answered.
+fn dag_node_detail_view(state: &State) -> El {
+    let Some(node) = &state.dag_node else {
+        return col();
+    };
+    let mut panel = col().key("dag-node-detail").w_full().gap(6.0);
+    panel = panel.child(
+        row()
+            .w_full()
+            .center_y()
+            .gap(8.0)
+            .child(label(node.node.as_str(), 14.0, 600.0, TEXT).grow(1.0))
+            .child(label(
+                node.status.as_deref().unwrap_or(""),
+                11.0,
+                500.0,
+                MUTED,
+            )),
+    );
+    if let Some(error) = &node.error {
+        panel = panel.child(
+            label(error.as_str(), 11.5, 450.0, ERROR)
+                .key("dag-node-error")
+                .wrap_anywhere(),
+        );
+    }
+    if let Some(prompt) = &node.prompt {
+        panel = panel.child(
+            col()
+                .key("dag-node-prompt")
+                .gap(3.0)
+                .child(label("What it was asked", 11.0, 500.0, MUTED))
+                .child(
+                    text(prompt.as_str())
+                        .color(color(TEXT))
+                        .font(TextStyle::new(11.5, 450.0).lh(17.0))
+                        .wrap_anywhere()
+                        .selectable(true),
+                ),
+        );
+    }
+    if let Some(output) = &node.output {
+        panel = panel.child(
+            col()
+                .key("dag-node-output")
+                .gap(3.0)
+                .child(label("What it answered", 11.0, 500.0, MUTED))
+                .child(
+                    text(output.as_str())
+                        .color(color(TEXT))
+                        .font(TextStyle::new(11.5, 450.0).lh(17.0))
+                        .wrap_anywhere()
+                        .selectable(true),
+                ),
+        );
+    }
+    if node.output_truncated {
+        panel = panel.child(
+            label("The answer was cut short.", 10.5, 450.0, MUTED).key("dag-node-truncated"),
+        );
+    }
+    for (index, message) in node.messages.iter().enumerate() {
+        panel = panel.child(
+            col()
+                .key(format!("dag-node-message-{index}"))
+                .gap(2.0)
+                .child(label(message.role.as_str(), 10.5, 500.0, MUTED))
+                .child(label(message.text.as_str(), 11.5, 450.0, TEXT).wrap_anywhere()),
+        );
+    }
+    panel
 }
 
 fn dag_page(state: &State) -> El {
@@ -15691,6 +15781,7 @@ fn dag_page(state: &State) -> El {
                     State::interrupt_dag,
                 ));
             }
+            detail = detail.child(dag_node_detail_view(state));
             let mut nodes = col()
                 .w_full()
                 .grow(1.0)
@@ -15698,7 +15789,7 @@ fn dag_page(state: &State) -> El {
                 .scroll(ScrollSpec::default())
                 .gap(5.0);
             for node in &snapshot.files {
-                nodes = nodes.child(dag_node_row(node));
+                nodes = nodes.child(dag_node_row(state, snapshot.run_id.as_str(), node));
             }
             detail = detail.child(nodes);
             if let Some(status) = &state.dag_status {

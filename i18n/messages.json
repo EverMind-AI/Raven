@@ -16087,6 +16087,10 @@
     "Asking the vendor what it serves...": "正在询问供应商提供哪些模型…",
     "Adding models...": "正在加入模型…",
     "Added {count} models to {name}.": "已向 {name} 加入 {count} 个模型。",
-    "Added 1 model to {name}.": "已向 {name} 加入 1 个模型。"
+    "Added 1 model to {name}.": "已向 {name} 加入 1 个模型。",
+    "Read": "阅读",
+    "What it was asked": "它被要求做什么",
+    "What it answered": "它回答了什么",
+    "The answer was cut short.": "回答被截断了。"
   }
 }

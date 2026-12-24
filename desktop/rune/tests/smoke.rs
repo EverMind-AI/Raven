@@ -2033,3 +2033,49 @@ fn the_models_a_provider_serves_can_be_picked_at_once() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_node_of_a_graph_can_be_read_in_full() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-dag-node-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the dag node directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("dag-node.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "dag"}]}"#,
+    )
+    .expect("write the dag node script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.80".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted dag node run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the dag node tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the dag node tree is valid JSON");
+    let keys = tree_keys(&tree);
+    for key in [
+        "dag-page",
+        "dag-runs",
+        "dag-run-run-1",
+        "dag-node-open-read_notes",
+        "dag-node-open-compare",
+        "dag-node-detail",
+        "dag-node-prompt",
+        "dag-node-output",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the dag node tree has no {key}: {keys:?}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

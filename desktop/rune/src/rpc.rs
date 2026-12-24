@@ -14,7 +14,7 @@ use crate::protocol::{
     AskResult, BoardReply, BrowserFrameReply, BrowserReadReply, BrowserState, BrowserTabsReply,
     BugReportItemResult, BugReportOk, BugReportProbe, BugReportStart, BugReportStatus, Cancelled,
     ChannelsConfigure, ChannelsQrReply, ChannelsStatus, ConfigGet, ConfigSet, CronDeleted,
-    CronEnabled, CronList, CronRun, CronRuns, CronSaved, DagGet, DagRunList,
+    CronEnabled, CronList, CronRun, CronRuns, CronSaved, DagGet, DagNodeReply, DagRunList,
     DeckTemplatePagesReply, DeckTemplatePickReply, DeckTemplatesListReply, DeliverablesList,
     EverosRoles, ExtAgentRows, ExtList, FsDirsReply, FsList, FsRead, FsUpload, ImportRun,
     ImportScan, ImportStatus, ImportStop, InputHistoryList, KnowledgeBaseReply, KnowledgeBases,
@@ -2304,6 +2304,20 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             }
             Action::LoadDagRuns => self.load_dag_runs().await?,
             Action::LoadDag { run_id } => self.load_dag(run_id).await?,
+            Action::LoadDagNode { run_id, node } => {
+                let session = self.current.as_ref().map(|entry| entry.id.clone());
+                let mut params = json!({"run_id": run_id, "node": node});
+                if let Some(id) = session {
+                    params["session_key"] = json!(id);
+                }
+                match self.rpc.call::<DagNodeReply>("dag.node", params).await {
+                    Ok(reply) => (self.notify)(Update::DagNode(Box::new(reply.node))),
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::DagNodeFailed(error.message()));
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
             Action::InterruptDag { run_id } => {
                 let _: Value = self
                     .rpc

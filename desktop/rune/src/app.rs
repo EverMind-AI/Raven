@@ -14,20 +14,20 @@ use crate::protocol::{
     Approval, BrowserConsoleLine, BrowserRef, BrowserState, BrowserTab, BugReportDecision,
     BugReportItemResult, BugReportProbe, BugReportProblem, BugReportStatus, ChannelField,
     ChannelRow, ClarifyRequest, ConfirmRequest, CredentialRequest, CronJob, CronRunEntry,
-    CronSaved, CtxParts, DagDoneFile, DagRunRow, DagRunSnapshot, DagStartedNode, Decision,
-    Deliverable, DirectTurn, EverosRoles, ExtAgentRow, ExtSkill, ExtTool, FsDirsReply, FsEntry,
-    ImportCurrent, ImportPhase, ImportScan, ImportStatus, InstanceRow, InstanceToolCall,
-    KnowledgeBase, KnowledgeChunk, KnowledgeDocument, KnowledgeFolder, KnowledgeHit,
-    KnowledgePageRow, KnowledgeStatus, MachineAdded, MachineInstallStarted, MachineProblem,
-    MachineRemoved, MachineRow, McpServer, MemoryItem, MemoryStats, ModelCandidate, ModelChoice,
-    ModelOptions, PictureSearch, PlughubDetailReply, PresetChoice, PresetOffEntry,
-    ProjectSkillsReply, ProviderModels, SearchHit, Session, SessionModeOption, SessionOrigin,
-    SettingsUsage, SkillDetail, StoredMessage, SubagentCall, SubagentContext,
-    SubagentInstanceModeReply, SubagentInstanceModelReply, SubagentModeOption, TaskBoardCard,
-    TaskBoardData, TaskBoardDelta, TaskBoardReply, TaskBoards, TaskGroupRow, TaskNode, TaskRow,
-    TaskStepRow, TrajectoryBlockDescriptor, TrajectoryChangesReply, TrajectoryDetail,
-    TrajectoryEntry, TrajectoryExportStatus, TrajectoryState, TrajectoryTurn, TurnEvent,
-    WireToolCall,
+    CronSaved, CtxParts, DagDoneFile, DagNodeDetail, DagRunRow, DagRunSnapshot, DagSnapshotNode,
+    DagStartedNode, DagSummary, Decision, Deliverable, DirectTurn, EverosRoles, ExtAgentRow,
+    ExtSkill, ExtTool, FsDirsReply, FsEntry, ImportCurrent, ImportPhase, ImportScan, ImportStatus,
+    InstanceRow, InstanceToolCall, KnowledgeBase, KnowledgeChunk, KnowledgeDocument,
+    KnowledgeFolder, KnowledgeHit, KnowledgePageRow, KnowledgeStatus, MachineAdded,
+    MachineInstallStarted, MachineProblem, MachineRemoved, MachineRow, McpServer, MemoryItem,
+    MemoryStats, ModelCandidate, ModelChoice, ModelOptions, PictureSearch, PlughubDetailReply,
+    PresetChoice, PresetOffEntry, ProjectSkillsReply, ProviderModels, SearchHit, Session,
+    SessionModeOption, SessionOrigin, SettingsUsage, SkillDetail, StoredMessage, SubagentCall,
+    SubagentContext, SubagentInstanceModeReply, SubagentInstanceModelReply, SubagentMessage,
+    SubagentModeOption, TaskBoardCard, TaskBoardData, TaskBoardDelta, TaskBoardReply, TaskBoards,
+    TaskGroupRow, TaskNode, TaskRow, TaskStepRow, TrajectoryBlockDescriptor,
+    TrajectoryChangesReply, TrajectoryDetail, TrajectoryEntry, TrajectoryExportStatus,
+    TrajectoryState, TrajectoryTurn, TurnEvent, WireToolCall,
 };
 
 #[derive(Clone, Copy)]
@@ -2058,6 +2058,11 @@ pub enum Action {
     InterruptDag {
         run_id: String,
     },
+    /// Read one node of a graph run in full: what it was asked and answered.
+    LoadDagNode {
+        run_id: String,
+        node: String,
+    },
     LoadMemoryStats,
     LoadMemory {
         kind: String,
@@ -2751,6 +2756,10 @@ pub enum Update {
     Roster(Vec<ExtAgentRow>),
     DagRuns(Vec<DagRunRow>),
     DagSnapshot(Box<DagRunSnapshot>),
+    /// One node of a graph run, read in full.
+    DagNode(Box<DagNodeDetail>),
+    /// The node could not be read.
+    DagNodeFailed(String),
     DagStatus(String),
     MemoryStats(MemoryStats),
     MemoryList {
@@ -4192,6 +4201,9 @@ pub struct State {
     pub dag_selected: Option<String>,
     pub dag_snapshot: Option<DagRunSnapshot>,
     pub dag_snapshot_busy: bool,
+    /// The node of the graph the reader has opened, read in full.
+    pub dag_node: Option<DagNodeDetail>,
+    pub dag_node_busy: bool,
     pub memory_open: bool,
     pub memory_stats: Option<MemoryStats>,
     pub memory_items: Option<Vec<MemoryItem>>,
@@ -4753,6 +4765,8 @@ impl Default for State {
             dag_selected: None,
             dag_snapshot: None,
             dag_snapshot_busy: false,
+            dag_node: None,
+            dag_node_busy: false,
             memory_open: false,
             memory_stats: None,
             memory_items: None,
@@ -8053,11 +8067,29 @@ impl State {
     pub fn select_dag(&mut self, run_id: &str) {
         self.dag_selected = Some(run_id.to_owned());
         self.dag_snapshot = None;
+        self.dag_node = None;
         self.dag_snapshot_busy = true;
         if !self.dispatch(Action::LoadDag {
             run_id: run_id.to_owned(),
         }) {
             self.dag_snapshot_busy = false;
+        }
+    }
+
+    /// Read one node of the graph in full: what it was asked and what it
+    /// answered. The card says the node's own summary; this is the node's
+    /// own account of the work.
+    pub fn open_dag_node(&mut self, run_id: &str, node: &str) {
+        if self.dag_node_busy || self.commands.is_none() {
+            return;
+        }
+        self.dag_node = None;
+        self.dag_node_busy = true;
+        if !self.dispatch(Action::LoadDagNode {
+            run_id: run_id.to_owned(),
+            node: node.to_owned(),
+        }) {
+            self.dag_node_busy = false;
         }
     }
 
@@ -12910,6 +12942,14 @@ impl State {
                 self.dag_snapshot_busy = false;
                 self.dag_busy = false;
             }
+            Update::DagNode(node) => {
+                self.dag_node = Some(*node);
+                self.dag_node_busy = false;
+            }
+            Update::DagNodeFailed(detail) => {
+                self.dag_node_busy = false;
+                self.dag_status = Some(detail);
+            }
             Update::DagStatus(message) => {
                 self.dag_status = Some(message);
                 self.dag_busy = false;
@@ -15020,6 +15060,57 @@ impl State {
                 off_on_machines: Vec::new(),
             },
         ]);
+        self.dag_runs = Some(vec![DagRunRow {
+            id: "run-1".into(),
+            kind: "dag".into(),
+            task_summary: Some("Check the release checks".into()),
+            status: "completed".into(),
+        }]);
+        self.dag_selected = Some("run-1".into());
+        self.dag_snapshot = Some(DagRunSnapshot {
+            run_id: "run-1".into(),
+            finalized: true,
+            task_summary: Some("Check the release checks".into()),
+            files: vec![
+                DagSnapshotNode {
+                    node: "read_notes".into(),
+                    subagent: "hermes".into(),
+                    status: "completed".into(),
+                    node_summary: Some("The notes name version 1.4.".into()),
+                    error: None,
+                },
+                DagSnapshotNode {
+                    node: "compare".into(),
+                    subagent: "researcher".into(),
+                    status: "failed".into(),
+                    node_summary: Some("The comparison could not run.".into()),
+                    error: Some("the model gave up".into()),
+                },
+            ],
+            summary: DagSummary {
+                total: 2,
+                completed: 1,
+                failed: 1,
+                skipped: 0,
+                cancelled: 0,
+            },
+        });
+        self.dag_node = Some(DagNodeDetail {
+            run_id: "run-1".into(),
+            node: "read_notes".into(),
+            prompt: Some("Read the release notes and flag anything stale.".into()),
+            prompt_file: None,
+            output: Some("The notes name version 1.4 while the build is 1.5.".into()),
+            output_file: None,
+            output_chars: 62,
+            output_truncated: false,
+            status: Some("completed".into()),
+            error: None,
+            messages: vec![SubagentMessage {
+                role: "user".into(),
+                text: "Read the release notes.".into(),
+            }],
+        });
         self.local_keys = vec!["~/.ssh/id_ed25519".into(), "~/.ssh/id_rsa".into()];
         self.skill_hub_on = true;
         self.project_skills_on = true;
@@ -22127,5 +22218,56 @@ mod provider_models_tests {
             state.provider_status.as_deref(),
             Some("Added 1 model to Acme.")
         );
+    }
+}
+
+#[cfg(test)]
+mod dag_node_tests {
+    use super::*;
+
+    #[test]
+    fn a_node_is_read_for_the_run_it_belongs_to() {
+        let mut state = State::default();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.open_dag_node("run-1", "read_notes");
+        match actions.try_recv() {
+            Ok(Action::LoadDagNode { run_id, node }) => {
+                assert_eq!(run_id, "run-1");
+                assert_eq!(node, "read_notes");
+            }
+            _ => panic!("the node must be read for the run it belongs to"),
+        }
+    }
+
+    #[test]
+    fn a_node_that_is_on_its_way_is_not_read_again() {
+        let mut state = State::default();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.open_dag_node("run-1", "read_notes");
+        state.open_dag_node("run-1", "compare");
+        assert!(actions.try_recv().is_ok());
+        assert!(actions.try_recv().is_err());
+    }
+
+    #[test]
+    fn another_run_closes_the_node_that_was_open() {
+        let mut state = State::default();
+        state.dag_node = Some(DagNodeDetail {
+            run_id: "run-1".into(),
+            node: "read_notes".into(),
+            prompt: None,
+            prompt_file: None,
+            output: None,
+            output_file: None,
+            output_chars: 0,
+            output_truncated: false,
+            status: None,
+            error: None,
+            messages: Vec::new(),
+        });
+        state.select_dag("run-2");
+        assert!(state.dag_node.is_none());
     }
 }
