@@ -7,6 +7,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 const CATALOGUE: &str = include_str!("../../../i18n/messages.json");
 static CHINESE: AtomicBool = AtomicBool::new(false);
 static TABLE: OnceLock<HashMap<String, String>> = OnceLock::new();
+static SHARED: OnceLock<HashMap<String, Shared>> = OnceLock::new();
+
+/// A phrase the whole product shares, in both of the languages it speaks.
+struct Shared {
+    en: Option<String>,
+    zh: Option<String>,
+}
 
 pub fn set_language(language: &str) {
     CHINESE.store(language == "zh", Ordering::Relaxed);
@@ -60,6 +67,59 @@ pub fn fill(template: &str, args: &[(&str, &str)]) -> String {
     out
 }
 
+/// The shared catalogue's own words for what a tool did, under the keys
+/// the web client and the terminal use: one vocabulary, read from one place.
+pub fn shared(key: &str) -> Option<String> {
+    shared_in(
+        if CHINESE.load(Ordering::Relaxed) {
+            "zh"
+        } else {
+            "en"
+        },
+        key,
+    )
+}
+
+fn shared_in(language: &str, key: &str) -> Option<String> {
+    let entry = shared_table().get(key)?;
+    if language == "zh" {
+        entry.zh.clone().or_else(|| entry.en.clone())
+    } else {
+        entry.en.clone().or_else(|| entry.zh.clone())
+    }
+}
+
+fn shared_table() -> &'static HashMap<String, Shared> {
+    SHARED.get_or_init(|| {
+        let parsed: serde_json::Value =
+            serde_json::from_str(CATALOGUE).unwrap_or(serde_json::Value::Null);
+        parsed
+            .get("ui")
+            .and_then(serde_json::Value::as_object)
+            .map(|entries| {
+                entries
+                    .iter()
+                    .filter_map(|(key, value)| {
+                        let text = |name: &str| {
+                            value
+                                .get(name)
+                                .and_then(serde_json::Value::as_str)
+                                .map(|text| text.to_owned())
+                        };
+                        Some((
+                            key.clone(),
+                            Shared {
+                                en: text("en"),
+                                zh: text("zh"),
+                            },
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
+}
+
 pub fn tr(english: &'static str) -> String {
     if !CHINESE.load(Ordering::Relaxed) {
         return english.to_owned();
@@ -77,6 +137,17 @@ mod tests {
         let filled = super::fill("Turn {number}", &[("number", "3")]);
         assert!(!filled.contains("{number}"));
         assert!(filled.contains('3'));
+    }
+
+    #[test]
+    fn a_shared_phrase_is_read_in_the_readers_language() {
+        assert_eq!(
+            super::shared_in("en", "gui.act.v.exec").as_deref(),
+            Some("Ran command")
+        );
+        let zh = super::shared_in("zh", "gui.act.v.exec").expect("the phrase is in the catalogue");
+        assert!(zh.chars().any(|ch| ('\u{4e00}'..='\u{9fff}').contains(&ch)));
+        assert!(super::shared_in("en", "gui.act.v.nothing_here").is_none());
     }
 
     #[test]
