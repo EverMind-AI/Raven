@@ -16149,6 +16149,7 @@
     "Zoom in": "放大",
     "Fit to the window": "适应窗口",
     "Task steps": "任务步骤",
-    "Steps: {number}": "步骤：{number}"
+    "Steps: {number}": "步骤：{number}",
+    "Outline": "大纲"
   }
 }

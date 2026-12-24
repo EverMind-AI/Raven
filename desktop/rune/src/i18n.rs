@@ -166,8 +166,8 @@ mod tests {
     }
 
     #[test]
-    fn the_words_of_the_board_are_in_the_catalogue() {
-        for word in ["Task steps", "Steps: {number}"] {
+    fn the_new_words_are_in_the_catalogue() {
+        for word in ["Task steps", "Steps: {number}", "Outline"] {
             let chinese = super::table()
                 .get(word)
                 .expect("the word is in the catalogue");
