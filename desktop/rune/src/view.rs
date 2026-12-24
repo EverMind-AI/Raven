@@ -2775,6 +2775,14 @@ fn tool_entry_card(state: &State, entry: &crate::app::Entry, copied: bool) -> El
         ));
     }
     body = body.child(head);
+    // The line that says what failed: a reader wants the reason without
+    // opening the detail.
+    if !call.ok {
+        let said = crate::app::first_error_line(&call.preview, 62);
+        if !said.is_empty() {
+            body = body.child(label(said.as_str(), 11.5, 500.0, ERROR).wrap_anywhere());
+        }
+    }
     if open {
         // The diff names the files it touches, so the file rows only stand in
         // for a call that changed something without leaving a diff behind.

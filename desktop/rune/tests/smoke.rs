@@ -2846,6 +2846,41 @@ fn a_tool_call_can_be_copied() {
 }
 
 #[test]
+fn a_failed_tool_call_says_what_failed() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-tool-failed-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the tool failed directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("tool-failed.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "session-demo:plan"}]}"#,
+    )
+    .expect("write the tool failed script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "1.00".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted tool failed run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the tool failed tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the tool failed tree is valid JSON");
+    assert!(
+        tree_has_name(&tree, "error: the bundle key is not set"),
+        "the failed tool call does not say what failed: {:?}",
+        tree_keys(&tree)
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_tool_call_detail_opens_and_closes() {
     let dir = std::env::temp_dir().join(format!("raven-rune-tool-detail-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the tool detail directory");
