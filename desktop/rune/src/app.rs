@@ -16158,6 +16158,26 @@ impl State {
             w: 624.0,
             h: 330.0,
         });
+        // A JSON file beside it, so the pane shows a tree the way the web
+        // client shows one.
+        let pane_id = self.desk_next_id;
+        self.desk_next_id += 1;
+        self.desk_push(DeskPane {
+            id: pane_id,
+            kind: DeskPaneKind::File,
+            title: "release.json".into(),
+            path: "/work/raven/release.json".into(),
+            body: "{\n  \"name\": \"Release 1.4\",\n  \"checks\": [\"unit\", \"smoke\"],\n  \"ready\": true\n}".into(),
+            agent: String::new(),
+            handle: String::new(),
+            loading: false,
+            added: 0,
+            deleted: 0,
+            x: 0.0,
+            y: 0.0,
+            w: 624.0,
+            h: 330.0,
+        });
         // The preview keeps a second conversation, so a reader can walk
         // between them and meet the card a tool asked for.
         let checks = std::mem::take(&mut self.entries);

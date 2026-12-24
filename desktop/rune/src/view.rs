@@ -6834,7 +6834,7 @@ fn desk_pane_view(state: &State, pane: &DeskPane, solo: bool) -> El {
         let reveal = path.clone();
         let open = path.clone();
         let copy = path.clone();
-        let prose = is_markdown(&pane.path);
+        let rendered = is_markdown(&pane.path) || is_json(&pane.path);
         col()
             .w_full()
             .gap(6.0)
@@ -6848,7 +6848,7 @@ fn desk_pane_view(state: &State, pane: &DeskPane, solo: bool) -> El {
                             .grow(1.0)
                             .truncate(),
                     )
-                    .child(if prose {
+                    .child(if rendered {
                         caption_button(
                             &format!("desk-pane-{id}-source"),
                             if state.file_source {
@@ -15281,6 +15281,77 @@ fn is_spreadsheet(path: &str) -> bool {
     matches!(file_extension(name).as_str(), "csv" | "tsv")
 }
 
+/// Whether a file is a JSON document: the kind the web client reads as a
+/// tree.
+fn is_json(path: &str) -> bool {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    file_extension(name) == "json"
+}
+
+/// The lines of a JSON file read as the tree it is: every key, every value,
+/// and the shape between them.
+fn json_lines(content: &str) -> Option<Vec<(usize, String)>> {
+    let value: serde_json::Value = serde_json::from_str(content).ok()?;
+    let mut lines = Vec::new();
+    let mut nodes = 0usize;
+    json_collect(&value, 0, &mut lines, &mut nodes);
+    Some(lines)
+}
+
+/// The lines of a JSON value, one for each key and each value, each with the
+/// depth it sits at.
+fn json_collect(
+    value: &serde_json::Value,
+    depth: usize,
+    lines: &mut Vec<(usize, String)>,
+    nodes: &mut usize,
+) {
+    *nodes += 1;
+    if *nodes > 2000 {
+        return;
+    }
+    match value {
+        serde_json::Value::Object(map) => {
+            for (key, child) in map {
+                json_entry(key.clone(), child, depth, lines, nodes);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for (index, item) in items.iter().enumerate() {
+                json_entry(format!("[{index}]"), item, depth, lines, nodes);
+            }
+        }
+        other => lines.push((depth, json_value(other))),
+    }
+}
+
+/// One entry of a JSON value: a key and what it holds, or a key on its own
+/// line when what it holds is a shape of its own.
+fn json_entry(
+    name: String,
+    child: &serde_json::Value,
+    depth: usize,
+    lines: &mut Vec<(usize, String)>,
+    nodes: &mut usize,
+) {
+    match child {
+        serde_json::Value::Object(_) | serde_json::Value::Array(_) => {
+            lines.push((depth, format!("{name}:")));
+            json_collect(child, depth + 1, lines, nodes);
+        }
+        other => lines.push((depth, format!("{name}: {}", json_value(other)))),
+    }
+}
+
+/// What a JSON value says for itself.
+fn json_value(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::String(text) => format!("\"{text}\""),
+        serde_json::Value::Null => "null".to_string(),
+        other => other.to_string(),
+    }
+}
+
 /// The body of a file: a markdown file is read as the prose it is, the
 /// way the web client reads it, and every other file is shown as the text it
 /// holds.
@@ -15299,6 +15370,22 @@ fn file_body(path: &str, content: &str, source: bool, mono: bool) -> El {
     }
     if !source && is_spreadsheet(path) {
         return csv_table(path, content);
+    }
+    if !source
+        && is_json(path)
+        && let Some(lines) = json_lines(content)
+    {
+        let mut tree = col().key("json-tree").w_full().gap(1.0);
+        for (depth, line) in lines {
+            tree = tree.child(
+                text(line.as_str())
+                    .font(TextStyle::new(11.5, 450.0).mono().lh(16.0))
+                    .color(color(MUTED))
+                    .ml(depth as f32 * 14.0)
+                    .selectable(true),
+            );
+        }
+        return tree;
     }
     if !source && is_markdown(path) {
         let mut kit = Kit::neutral(!light_mode());
@@ -15342,7 +15429,7 @@ fn is_markdown(path: &str) -> bool {
 
 #[cfg(test)]
 mod workspace_tests {
-    use super::{csv_rows, is_markdown, is_spreadsheet, looks_binary};
+    use super::{csv_rows, is_markdown, is_spreadsheet, json_lines, looks_binary};
 
     #[test]
     fn a_markdown_file_is_read_as_prose() {
@@ -15352,6 +15439,24 @@ mod workspace_tests {
         assert!(!is_markdown("/work/raven/notes.txt"));
         assert!(!is_markdown("/work/raven/README"));
         assert!(!is_markdown("/work/v1.2/notes"));
+    }
+
+    #[test]
+    fn a_json_file_is_read_as_its_tree() {
+        let lines = json_lines("{\"name\": \"notes.md\", \"tags\": [\"unit\"], \"ready\": true}")
+            .expect("the file parses");
+        // The keys come in the order the catalogue keeps them, which is
+        // the order they are read in.
+        assert_eq!(
+            lines,
+            vec![
+                (0, "name: \"notes.md\"".to_string()),
+                (0, "ready: true".to_string()),
+                (0, "tags:".to_string()),
+                (1, "[0]: \"unit\"".to_string()),
+            ]
+        );
+        assert!(json_lines("not a json file").is_none());
     }
 
     #[test]
@@ -15520,7 +15625,7 @@ fn workspace_page(state: &State) -> El {
             let reveal = path.clone();
             let open = path.clone();
             let copy = path.clone();
-            let prose = is_markdown(path);
+            let rendered = is_markdown(path) || is_json(path);
             col()
                 .w_full()
                 .grow(1.0)
@@ -15532,7 +15637,7 @@ fn workspace_page(state: &State) -> El {
                         .gap(8.0)
                         .center_y()
                         .child(label(path.as_str(), 12.5, 600.0, TEXT).grow(1.0).truncate())
-                        .child(if prose {
+                        .child(if rendered {
                             caption_button(
                                 "workspace-source",
                                 if state.file_source {
