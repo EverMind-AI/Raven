@@ -16132,6 +16132,7 @@
     "New file": "新建文件",
     "Whole file written": "整文件写入",
     "Edited in place": "局部修改",
-    "No diff was captured for this change.": "没有为这项改动抓到差异。"
+    "No diff was captured for this change.": "没有为这项改动抓到差异。",
+    "Open in {app}": "用 {app} 打开"
   }
 }

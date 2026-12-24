@@ -459,6 +459,17 @@ fn demo_picture() -> Option<Pixels> {
     Some(Pixels::from_rgba(width, height, rgba))
 }
 
+/// The kind of file a path names: the letters after its last dot, the way the
+/// web client keys the application a reader picked for it.
+fn path_extension(path: &str) -> String {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let extension = name.rsplit('.').next().unwrap_or_default();
+    if extension == name {
+        return String::new();
+    }
+    extension.to_lowercase()
+}
+
 /// The applications a file can be handed to on the host, by the platform the
 /// gateway runs on: the ones the web client offers, which are the ones a
 /// reader of either front end expects to find.
@@ -4343,6 +4354,9 @@ pub struct State {
     pub demo_files: BTreeMap<String, String>,
     /// Whether the applications a file can be handed to are on show.
     pub open_with_menu: bool,
+    /// The application the reader picked for each kind of file, the way the
+    /// web client remembers it: by extension, not by file.
+    pub open_with_choice: BTreeMap<String, String>,
     pub workspace_status: Option<String>,
     pub tasks_open: bool,
     pub boards: Option<TaskBoards>,
@@ -4927,6 +4941,7 @@ impl Default for State {
             workspace_change: None,
             demo_files: BTreeMap::new(),
             open_with_menu: false,
+            open_with_choice: BTreeMap::new(),
             workspace_status: None,
             tasks_open: false,
             boards: None,
@@ -5505,20 +5520,44 @@ impl State {
     }
 
     /// Hand one file to the host's own application for it: a kind the page
-    /// cannot render opens in whatever the host has for it.
+    /// cannot render opens in whatever the host has for it, or in the
+    /// application the reader picked for that kind of file before.
     pub fn open_file(&mut self, path: String) {
         self.open_with_menu = false;
-        self.dispatch(Action::OpenFile { path, app: None });
+        let app = self.app_for(&path);
+        self.dispatch(Action::OpenFile { path, app });
     }
 
     /// Hand one file to an application the reader names, the way the web
-    /// client hands a file to the app it picked for that kind of file.
+    /// client hands a file to the app it picked for that kind of file. The
+    /// choice is remembered for that kind of file, not for that one file.
     pub fn open_file_with(&mut self, path: String, app: String) {
         self.open_with_menu = false;
+        self.remember_app(&path, &app);
         self.dispatch(Action::OpenFile {
             path,
             app: Some(app),
         });
+    }
+
+    /// The application the reader picked for this kind of file, if any.
+    pub fn app_for(&self, path: &str) -> Option<String> {
+        let extension = path_extension(path);
+        if extension.is_empty() {
+            return None;
+        }
+        self.open_with_choice.get(&extension).cloned()
+    }
+
+    /// Remember the application the reader picked for the kind of file a
+    /// path names.
+    fn remember_app(&mut self, path: &str, app: &str) {
+        let extension = path_extension(path);
+        if extension.is_empty() || app.trim().is_empty() {
+            return;
+        }
+        self.open_with_choice
+            .insert(extension, app.trim().to_owned());
     }
 
     /// The applications the host may open a file with: the ones the web
@@ -23597,6 +23636,34 @@ mod open_with_tests {
         let mut state = State::default();
         state.host_platform = "windows".into();
         assert!(state.open_with_apps().is_empty());
+    }
+
+    #[test]
+    fn the_application_a_reader_picks_is_remembered_for_that_kind_of_file() {
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = State::default();
+        state.commands = Some(sender);
+        state.open_file_with("/work/raven/notes.md".into(), "Keynote".into());
+        assert_eq!(
+            state.app_for("/work/raven/notes.md").as_deref(),
+            Some("Keynote")
+        );
+        actions.try_recv().ok();
+        // A file of the same kind opens in the application the reader picked.
+        state.open_file("/work/raven/release.md".into());
+        match actions.try_recv() {
+            Ok(Action::OpenFile { path, app }) => {
+                assert_eq!(path, "/work/raven/release.md");
+                assert_eq!(app.as_deref(), Some("Keynote"));
+            }
+            _ => panic!("expected an OpenFile action"),
+        }
+        // A file of another kind keeps the host's own.
+        state.open_file("/work/raven/main.rs".into());
+        match actions.try_recv() {
+            Ok(Action::OpenFile { app, .. }) => assert_eq!(app, None),
+            _ => panic!("expected an OpenFile action"),
+        }
     }
 
     #[test]

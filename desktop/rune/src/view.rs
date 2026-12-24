@@ -6945,6 +6945,7 @@ fn desk_pane_view(state: &State, pane: &DeskPane, solo: bool) -> El {
         let reveal = path.clone();
         let open = path.clone();
         let copy = path.clone();
+        let open_label = open_title(state, &pane.path);
         col()
             .w_full()
             .gap(6.0)
@@ -6973,7 +6974,7 @@ fn desk_pane_view(state: &State, pane: &DeskPane, solo: bool) -> El {
                     ))
                     .child(caption_button(
                         &format!("desk-pane-{id}-change-open"),
-                        "Open in default app",
+                        open_label.as_str(),
                         true,
                         move |s: &mut State| s.open_file(open.clone()),
                     )),
@@ -6991,6 +6992,7 @@ fn desk_pane_view(state: &State, pane: &DeskPane, solo: bool) -> El {
         let open = path.clone();
         let copy = path.clone();
         let rendered = is_markdown(&pane.path) || is_json(&pane.path);
+        let open_label = open_title(state, &pane.path);
         col()
             .w_full()
             .gap(6.0)
@@ -7033,7 +7035,7 @@ fn desk_pane_view(state: &State, pane: &DeskPane, solo: bool) -> El {
                     ))
                     .child(caption_button(
                         &format!("desk-pane-{id}-open"),
-                        "Open in default app",
+                        open_label.as_str(),
                         true,
                         move |s: &mut State| s.open_file(open.clone()),
                     )),
@@ -15330,7 +15332,8 @@ fn file_size(size: u64) -> String {
 
 /// The applications a file can be handed to on the host, the way the
 /// web client offers the ones the host has.
-fn open_with_menu(path: &str, apps: &[&str]) -> El {
+fn open_with_menu(state: &State, path: &str, apps: &[&str]) -> El {
+    let current = state.app_for(path);
     let mut menu = col()
         .key("open-with-menu")
         .w(220.0)
@@ -15343,6 +15346,7 @@ fn open_with_menu(path: &str, apps: &[&str]) -> El {
         let name = (*app).to_owned();
         let taken = name.clone();
         let file = path.to_owned();
+        let chosen = current.as_deref() == Some(name.as_str());
         menu = menu.child(
             row()
                 .key(format!(
@@ -15359,6 +15363,11 @@ fn open_with_menu(path: &str, apps: &[&str]) -> El {
                 .radius(5.0)
                 .hover_fill(color("#332b21"))
                 .child(label(name.as_str(), 10.5, 600.0, MUTED))
+                .child(if chosen {
+                    label("Current", 10.0, 500.0, GOLD)
+                } else {
+                    col()
+                })
                 .on_press(move |s: &mut State| s.open_file_with(file.clone(), taken.clone())),
         );
     }
@@ -15614,6 +15623,15 @@ fn file_body(path: &str, content: &str, source: bool, mono: bool) -> El {
     label(content, 12.0, 450.0, MUTED).wrap_anywhere()
 }
 
+/// The title the button that opens a file carries: the application the
+/// reader picked for that kind of file, or the host's own.
+fn open_title(state: &State, path: &str) -> String {
+    match state.app_for(path) {
+        Some(app) => crate::i18n::fill("Open in {app}", &[("app", app.as_str())]),
+        None => crate::i18n::localize("Open in default app".into()),
+    }
+}
+
 /// The name the host's file manager has, so the button that shows a file
 /// there says what it will do.
 fn reveal_label(platform: &str) -> &'static str {
@@ -15748,6 +15766,7 @@ fn preview_header(state: &State, path: &str) -> El {
     let copy = path.to_owned();
     let rendered = is_markdown(path) || is_json(path);
     let apps = state.open_with_apps();
+    let open_label = open_title(state, path);
     row()
         .w_full()
         .gap(8.0)
@@ -15783,7 +15802,7 @@ fn preview_header(state: &State, path: &str) -> El {
         ))
         .child(button(
             "workspace-open",
-            "Open in default app",
+            open_label.as_str(),
             false,
             state.can_switch(),
             move |s: &mut State| s.open_file(open.clone()),
@@ -16062,6 +16081,7 @@ fn change_header(state: &State, path: &str) -> El {
     let reveal = path.to_owned();
     let open = path.to_owned();
     let apps = state.open_with_apps();
+    let open_label = open_title(state, path);
     row()
         .w_full()
         .gap(8.0)
@@ -16083,7 +16103,7 @@ fn change_header(state: &State, path: &str) -> El {
         ))
         .child(button(
             "workspace-change-open",
-            "Open in default app",
+            open_label.as_str(),
             false,
             state.can_switch(),
             move |s: &mut State| s.open_file(open.clone()),
@@ -16124,10 +16144,15 @@ fn workspace_page(state: &State) -> El {
             )),
     );
     if let Some(error) = &state.error {
-        panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
+        panel = panel.child(
+            label(error, 13.0, 500.0, ERROR)
+                .key("workspace-error")
+                .wrap_anywhere(),
+        );
     }
     panel = panel.child(
         row()
+            .key("workspace-tabs")
             .w_full()
             .gap(8.0)
             .child(button(
@@ -16153,6 +16178,7 @@ fn workspace_page(state: &State) -> El {
         };
         panel = panel.child(
             row()
+                .key("workspace-path")
                 .w_full()
                 .center_y()
                 .gap(8.0)
@@ -16170,7 +16196,11 @@ fn workspace_page(state: &State) -> El {
                 ),
         );
         if let Some(root) = &state.workspace_root {
-            panel = panel.child(label(root.as_str(), 11.0, 450.0, MUTED).truncate());
+            panel = panel.child(
+                label(root.as_str(), 11.0, 450.0, MUTED)
+                    .key("workspace-root")
+                    .truncate(),
+            );
         }
     }
     let changes = state.workspace_tab == "changes";
@@ -16194,10 +16224,11 @@ fn workspace_page(state: &State) -> El {
         && !apps.is_empty()
         && let Some(path) = shown
     {
-        preview = preview.child(open_with_menu(path.as_str(), apps));
+        preview = preview.child(open_with_menu(state, path.as_str(), apps));
     }
     panel = panel.child(
         row()
+            .key("workspace-body")
             .w_full()
             .grow(1.0)
             .min_h(0.0)
@@ -16207,7 +16238,7 @@ fn workspace_page(state: &State) -> El {
             .child(preview),
     );
     if let Some(status) = &state.workspace_status {
-        panel = panel.child(label(status.as_str(), 12.0, 450.0, MUTED));
+        panel = panel.child(label(status.as_str(), 12.0, 450.0, MUTED).key("workspace-status"));
     }
     panel
 }
