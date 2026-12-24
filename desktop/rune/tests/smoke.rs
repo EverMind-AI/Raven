@@ -2216,3 +2216,40 @@ fn a_new_conversation_can_be_started_in_a_folder_the_host_opens() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_session_package_can_be_added_from_the_import_page() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-package-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the package directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("package.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "settings"}, {"t": 0.60, "type": "tap", "key": "settings-nav-import-export"}]}"#,
+    )
+    .expect("write the package script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "1.20".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted package run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the package tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the package tree is valid JSON");
+    let keys = tree_keys(&tree);
+    for key in ["import-package"] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the import page has no {key}: {keys:?}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

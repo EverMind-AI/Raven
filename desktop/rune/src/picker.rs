@@ -15,6 +15,8 @@ pub enum PickPurpose {
     Attachment,
     /// A document to add to a knowledge base.
     Knowledge { base_id: String },
+    /// A session package: the kind of package a reader is sent.
+    Imported,
 }
 
 pub fn pick(purpose: PickPurpose, sender: UnboundedSender<Action>) {
@@ -74,6 +76,7 @@ fn upload_bytes(
             name,
             content_b64,
         },
+        PickPurpose::Imported => Action::UploadImported { name, content_b64 },
     };
     let _ = sender.send(action);
 }
@@ -365,6 +368,7 @@ mod host {
                 name,
                 content_b64,
             },
+            Some(PickPurpose::Imported) => Action::UploadImported { name, content_b64 },
             _ => Action::UploadAttachment {
                 name,
                 content_b64,

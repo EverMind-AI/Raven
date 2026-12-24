@@ -888,6 +888,24 @@ pub struct FsPickDirReply {
     pub ok: bool,
 }
 
+/// What a package import left behind: the session it made, or the one
+/// that was already there.
+#[derive(Deserialize)]
+pub struct ImportedUploadReply {
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub session_key: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub source_name: String,
+    #[serde(default)]
+    pub imported_at: String,
+}
+
 /// The credential cards still open on the host, for a session that was
 /// reopened: the turn is still stopped on them.
 #[derive(Deserialize)]
