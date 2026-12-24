@@ -3587,3 +3587,48 @@ fn a_task_graph_says_how_it_went() {
     );
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_graph_receipt_reads_as_a_table() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-receipt-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the receipt directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("receipt.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.60, "type": "tap", "key": "delivery-toggle-21"}]}"#,
+    )
+    .expect("write the receipt script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "1.40".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted receipt run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the receipt tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the receipt tree is valid JSON");
+    let names = tree_names(&tree);
+    for wanted in ["source-checks", "completed", "session-tests", "failed"] {
+        assert!(
+            names.iter().any(|name| name == wanted),
+            "the receipt does not name {wanted}: {:?}",
+            names
+        );
+    }
+    assert!(
+        names
+            .iter()
+            .any(|name| name == "the session tests timed out"),
+        "the receipt does not say why the node failed: {:?}",
+        names
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}

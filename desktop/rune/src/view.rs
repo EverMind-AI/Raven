@@ -3455,6 +3455,43 @@ fn delivery_word(key: &str) -> String {
     })
 }
 
+/// The nodes of a graph, one row each: the name a node ran under, the
+/// state it ended in, and what it said.
+fn receipt_rows(nodes: &[crate::app::ReceiptNode]) -> El {
+    let mut table = col().w_full().gap(4.0);
+    for node in nodes {
+        let state = match node.status.as_str() {
+            "completed" => GREEN,
+            "failed" | "interrupted" => ERROR,
+            _ => MUTED,
+        };
+        let said = node.why.clone().unwrap_or_else(|| node.output.clone());
+        table = table.child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    label(node.name.as_str(), 11.5, 600.0, TEXT)
+                        .w(150.0)
+                        .truncate(),
+                )
+                .child(
+                    label(node.status.as_str(), 11.0, 600.0, state)
+                        .w(88.0)
+                        .truncate(),
+                )
+                .child(
+                    label(said.as_str(), 11.0, 450.0, MUTED)
+                        .grow(1.0)
+                        .shrink()
+                        .truncate(),
+                ),
+        );
+    }
+    table
+}
+
 fn delivered_entry_card(entry: &crate::app::Entry, open: bool) -> El {
     let Some(delivery) = entry.delivery.as_ref() else {
         return col()
@@ -3542,7 +3579,30 @@ fn delivered_entry_card(entry: &crate::app::Entry, open: bool) -> El {
                 }),
         );
         if open {
-            card = card.child(label(delivery.body.as_str(), 12.0, 500.0, MUTED).wrap_anywhere());
+            // A graph's receipt is a table of the nodes it ran, not a wall of
+            // machine lines: the web client reads it that way.
+            let receipt = if delivery.kind == "dag" {
+                crate::app::graph_receipt(&delivery.body)
+            } else {
+                None
+            };
+            match receipt {
+                Some(receipt) => {
+                    card = card.child(receipt_rows(&receipt.nodes));
+                    if let Some(dir) = &receipt.run_dir {
+                        card = card.child(label(dir.as_str(), 11.0, 450.0, MUTED).wrap_anywhere());
+                    }
+                    if !receipt.said.is_empty() {
+                        card = card.child(
+                            label(receipt.said.as_str(), 12.0, 500.0, MUTED).wrap_anywhere(),
+                        );
+                    }
+                }
+                None => {
+                    card = card
+                        .child(label(delivery.body.as_str(), 12.0, 500.0, MUTED).wrap_anywhere())
+                }
+            }
             if delivery.truncated {
                 card = card.child(label(
                     "Showing the first 20,000 characters. Open the run to read the full output.",
