@@ -2012,6 +2012,64 @@ fn the_work_of_a_conversation_can_be_seen_and_stopped() {
 }
 
 #[test]
+fn a_task_opens_into_the_board_of_its_steps() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-task-fork-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the task fork directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("task-fork.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "tasks"}, {"t": 0.70, "type": "tap", "key": "tasks-view-tasks"}, {"t": 1.30, "type": "tap", "key": "task-open-run-1"}, {"t": 2.00, "type": "tap", "key": "task-fork-back"}]}"#,
+    )
+    .expect("write the task fork script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "1.80,2.60".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted task fork run must finish");
+    let opened: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.0.json")).expect("read the opened tree"),
+    )
+    .expect("the opened tree is valid JSON");
+    let opened_keys = tree_keys(&opened);
+    for key in [
+        "task-fork",
+        "task-fork-canvas",
+        "task-step-read-notes",
+        "task-step-plan",
+        "task-step-build",
+        "task-step-check",
+    ] {
+        assert!(
+            opened_keys.iter().any(|found| found == key),
+            "the board of the task has no {key}: {opened_keys:?}"
+        );
+    }
+    let closed: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.1.json")).expect("read the closed tree"),
+    )
+    .expect("the closed tree is valid JSON");
+    let closed_keys = tree_keys(&closed);
+    assert!(
+        closed_keys.iter().any(|found| found == "task-row-run-1"),
+        "the list of tasks is back: {closed_keys:?}"
+    );
+    assert!(
+        !closed_keys.iter().any(|found| found == "task-fork"),
+        "the board of the task is put away: {closed_keys:?}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_preset_can_be_chosen_on_a_machine() {
     let dir = std::env::temp_dir().join(format!("raven-rune-presets-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the presets directory");

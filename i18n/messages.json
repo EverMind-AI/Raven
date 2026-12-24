@@ -16147,6 +16147,8 @@
     "Exit code: {code}": "退出码：{code}",
     "Zoom out": "缩小",
     "Zoom in": "放大",
-    "Fit to the window": "适应窗口"
+    "Fit to the window": "适应窗口",
+    "Task steps": "任务步骤",
+    "Steps: {number}": "步骤：{number}"
   }
 }

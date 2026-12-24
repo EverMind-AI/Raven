@@ -31,7 +31,7 @@ use crate::protocol::{
     DagRunSnapshot, DagSnapshotNode, Decision, Deliverable, DirectTurn, ExtAgentRow, ExtSkill,
     ExtTool, Grant, InstanceRow, KnowledgeBase, KnowledgeChunk, KnowledgeDocument, KnowledgeHit,
     MachineRow, McpServer, MemoryItem, ModelCandidate, PresetChoice, ProviderModels, SearchHit,
-    Session, SessionOrigin, SubagentCall, SubagentMessage, TaskBoardCard, TaskRow,
+    Session, SessionOrigin, SubagentCall, SubagentMessage, TaskBoardCard, TaskNode, TaskRow,
     TrajectoryBlockDescriptor, TrajectoryEntry, TrajectoryTurn, UsageModel, UsageTotals,
 };
 
@@ -7897,7 +7897,7 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
     } else if state.dag_open {
         dag_page(state, cx)
     } else if state.tasks_open {
-        tasks_page(state)
+        tasks_page(state, cx)
     } else if state.workspace_open {
         workspace_page(state)
     } else if state.skill_detail_open {
@@ -17215,6 +17215,21 @@ fn task_row_card(row: &TaskRow) -> El {
     if !duration.is_empty() {
         meta.push_str(&format!(" · {duration}"));
     }
+    let mut head = col()
+        .w_full()
+        .gap(2.0)
+        .child(label(title.as_str(), 13.0, 600.0, TEXT).wrap_anywhere())
+        .child(label(meta.as_str(), 11.5, 450.0, ink).wrap_anywhere());
+    if !row.nodes.is_empty() {
+        // A task that delegated steps opens into the board of them.
+        let id = row.id.clone();
+        head = head
+            .key(format!("task-open-{id}"))
+            .role("button")
+            .label(title.as_str())
+            .focusable(true)
+            .on_press(move |s: &mut State| s.open_task_fork(&id));
+    }
     let mut panel = col()
         .key(format!("task-row-{}", row.id))
         .w_full()
@@ -17223,8 +17238,7 @@ fn task_row_card(row: &TaskRow) -> El {
         .radius(7.0)
         .fill(color(PANEL))
         .border_sides([1.0; 4], color(RULE))
-        .child(label(title.as_str(), 13.0, 600.0, TEXT).wrap_anywhere())
-        .child(label(meta.as_str(), 11.5, 450.0, ink).wrap_anywhere());
+        .child(head);
     if row.status == "running" {
         let held = row.clone();
         panel = panel.child(caption_button(
@@ -17261,7 +17275,276 @@ fn task_rows_list(state: &State) -> El {
     list
 }
 
-fn tasks_page(state: &State) -> El {
+const FORK_NODE_W: f32 = 196.0;
+const FORK_NODE_H: f32 = 78.0;
+const FORK_GAP_X: f32 = 74.0;
+const FORK_GAP_Y: f32 = 22.0;
+/// The room above the first step, where the frame of a lane is named.
+const FORK_TOP: f32 = 30.0;
+/// The room to the left of the first step, where a lane's frame begins.
+const FORK_LEFT: f32 = 10.0;
+/// The room a lane's frame keeps around the steps it holds.
+const FORK_LANE_PAD: f32 = 10.0;
+/// The room a lane's name takes above the steps it holds.
+const FORK_LANE_HEAD: f32 = 18.0;
+
+/// The word a step's state is called by, in the reader's language.
+fn task_state_word(status: &str) -> String {
+    let key = match status {
+        "pending" => "gui.tasks.node_st_pending",
+        "running" => "gui.tasks.node_st_running",
+        "completed" => "gui.tasks.node_st_completed",
+        "failed" => "gui.tasks.node_st_failed",
+        "skipped" => "gui.tasks.node_st_skipped",
+        "cancelled" => "gui.tasks.node_st_cancelled",
+        "interrupted" => "gui.tasks.node_st_interrupted",
+        "exception" => "gui.tasks.node_st_exception",
+        "not_executed" => "gui.tasks.node_st_not_executed",
+        "carried" => "gui.tasks.node_st_carried",
+        _ => return status.to_owned(),
+    };
+    crate::i18n::shared(key).unwrap_or_else(|| status.to_owned())
+}
+
+/// How long a step ran, or has been running so far.
+fn step_duration(node: &TaskNode) -> String {
+    let Some(started) = node.started_at else {
+        return String::new();
+    };
+    let ended = match node.ended_at {
+        Some(ended) => ended,
+        None if node.status == "running" => clock::now_ms() as i64,
+        None => return String::new(),
+    };
+    clock::duration_text(ended.saturating_sub(started).max(0) as u64)
+}
+
+/// The size the board of a task's steps takes on its own: as many columns
+/// as it has layers, as many rows as the busiest layer has steps.
+fn task_fork_size(task: &TaskRow) -> [f32; 2] {
+    let placements = crate::app::task_layers(&task.nodes);
+    let layers = placements
+        .iter()
+        .map(|place| place.layer)
+        .max()
+        .unwrap_or(0)
+        + 1;
+    let rows = placements.iter().map(|place| place.row).max().unwrap_or(0) + 1;
+    [
+        FORK_LEFT + layers as f32 * (FORK_NODE_W + FORK_GAP_X) + FORK_LANE_PAD,
+        FORK_TOP + rows as f32 * (FORK_NODE_H + FORK_GAP_Y),
+    ]
+}
+
+/// Where one step sits on the board.
+fn fork_at(placements: &[crate::app::DagPlacement], name: &str) -> Option<(f32, f32)> {
+    placements
+        .iter()
+        .find(|place| place.node == name)
+        .map(|place| {
+            (
+                FORK_LEFT + place.layer as f32 * (FORK_NODE_W + FORK_GAP_X),
+                FORK_TOP + place.row as f32 * (FORK_NODE_H + FORK_GAP_Y),
+            )
+        })
+}
+
+/// The steps that share one handle share one conversation, and so one lane
+/// of the board. A lane needs more than one step to be worth a frame.
+fn task_fork_lanes(
+    task: &TaskRow,
+    placements: &[crate::app::DagPlacement],
+) -> Vec<(String, f32, f32, f32, f32)> {
+    let mut groups: Vec<(String, String, Vec<&TaskNode>)> = Vec::new();
+    for node in &task.nodes {
+        let Some(instance) = node.instance.as_ref().filter(|one| !one.is_empty()) else {
+            continue;
+        };
+        let key = format!("{}@{}", node.agent, instance);
+        match groups.iter_mut().find(|(name, _, _)| name == &key) {
+            Some((_, _, members)) => members.push(node),
+            None => groups.push((key, instance.clone(), vec![node])),
+        }
+    }
+    let template = crate::i18n::shared("gui.tasks.lane")
+        .unwrap_or_else(|| "@{instance}, same session".to_owned());
+    let mut lanes = Vec::new();
+    for (_, instance, members) in groups {
+        if members.len() < 2 {
+            continue;
+        }
+        let points: Vec<(f32, f32)> = members
+            .iter()
+            .filter_map(|member| fork_at(placements, &member.node_id))
+            .collect();
+        if points.len() < 2 {
+            continue;
+        }
+        let min_x = points.iter().map(|point| point.0).fold(f32::MAX, f32::min);
+        let min_y = points.iter().map(|point| point.1).fold(f32::MAX, f32::min);
+        let max_x = points.iter().map(|point| point.0).fold(f32::MIN, f32::max);
+        let max_y = points.iter().map(|point| point.1).fold(f32::MIN, f32::max);
+        let x = min_x - FORK_LANE_PAD;
+        let y = min_y - FORK_LANE_PAD - FORK_LANE_HEAD;
+        let w = max_x + FORK_NODE_W + FORK_LANE_PAD - x;
+        let h = max_y + FORK_NODE_H + FORK_LANE_PAD - y;
+        lanes.push((template.replace("{instance}", &instance), x, y, w, h));
+    }
+    lanes
+}
+
+/// The board of a task's steps: the steps in the layers they belong to, the
+/// lines that say which step waits for which, and a frame around the steps
+/// that share one handle.
+fn task_fork_graph(task: &TaskRow) -> El {
+    let placements = crate::app::task_layers(&task.nodes);
+    let [width, height] = task_fork_size(task);
+    let mut area = col().key("task-fork-graph").w(width).h(height);
+    // The frames of the lanes first, so the lines and the steps sit on them.
+    for (name, x, y, w, h) in task_fork_lanes(task, &placements) {
+        let frame = rune::Shape::new().stroke(
+            vec![[x, y], [x + w, y], [x + w, y + h], [x, y + h], [x, y]],
+            1.0,
+            color(RULE),
+        );
+        area = area.child(el().absolute(x, y).w(w).h(h).shape(frame));
+        area = area.child(label(name.as_str(), 9.5, 600.0, MUTED).absolute(x + 6.0, y + 7.0));
+    }
+    // The lines next, so the steps sit on top of them.
+    let mut shape = rune::Shape::new();
+    for node in &task.nodes {
+        let Some((x, y)) = fork_at(&placements, &node.node_id) else {
+            continue;
+        };
+        for dep in &node.depends_on {
+            let Some((from_x, from_y)) = fork_at(&placements, dep) else {
+                continue;
+            };
+            let from = [from_x + FORK_NODE_W, from_y + FORK_NODE_H / 2.0];
+            let to = [x, y + FORK_NODE_H / 2.0];
+            shape = shape.stroke(edge_points(from, to), 1.5, color(RULE));
+        }
+    }
+    area = area.child(el().absolute(0.0, 0.0).w(width).h(height).shape(shape));
+    for node in &task.nodes {
+        let Some((x, y)) = fork_at(&placements, &node.node_id) else {
+            continue;
+        };
+        area = area.child(task_fork_card(task, node).absolute(x, y));
+    }
+    area
+}
+
+/// One step of the board: what it was asked to do, the agent that ran it,
+/// the state it ended in and how long it took. Pressing it reads the step
+/// in the run's own page.
+fn task_fork_card(task: &TaskRow, node: &TaskNode) -> El {
+    let ink = dag_state_ink(&node.status);
+    let title = node
+        .node_summary
+        .clone()
+        .filter(|summary| !summary.is_empty())
+        .unwrap_or_else(|| node.node_id.clone());
+    let mut who = node.agent.clone();
+    if let Some(instance) = node.instance.as_ref().filter(|one| !one.is_empty()) {
+        who.push_str(&format!(" @{instance}"));
+    }
+    let duration = step_duration(node);
+    let state_word = task_state_word(&node.status);
+    let run = task.id.clone();
+    let name = node.node_id.clone();
+    col()
+        .key(format!("task-step-{}", node.node_id))
+        .role("button")
+        .label(title.as_str())
+        .focusable(true)
+        .w(FORK_NODE_W)
+        .h(FORK_NODE_H)
+        .px(9.0)
+        .gap(4.0)
+        .radius(7.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .on_press(move |s: &mut State| {
+            s.open_dag_run(&run);
+            s.open_dag_node(&run, &name);
+        })
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .child(el().size(6.0, 6.0).radius(3.0).fill(color(ink)))
+                .child(
+                    label(title.as_str(), 11.5, 600.0, TEXT)
+                        .grow(1.0)
+                        .truncate(),
+                )
+                .child(label(state_word.as_str(), 10.0, 600.0, ink)),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .child(label(who.as_str(), 10.5, 450.0, MUTED).grow(1.0).truncate())
+                .child(label(duration.as_str(), 10.0, 450.0, MUTED)),
+        )
+}
+
+/// The steps of one delegated task, on a board of their own: the way the
+/// web client draws a task's steps.
+fn task_fork_view(state: &State, task: &TaskRow, cx: &mut Cx<State>) -> El {
+    let title = task
+        .task_summary
+        .clone()
+        .filter(|summary| !summary.is_empty())
+        .unwrap_or_else(|| task.id.clone());
+    let steps = task.nodes.len();
+    let pane = cx.layout_size("task-fork-canvas").unwrap_or([620.0, 320.0]);
+    col()
+        .key("task-fork")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(10.0)
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(10.0)
+                .child(caption_button(
+                    "task-fork-back",
+                    "Back",
+                    true,
+                    State::close_task_fork,
+                ))
+                .child(
+                    label(title.as_str(), 14.0, 600.0, TEXT)
+                        .grow(1.0)
+                        .truncate(),
+                )
+                .child(label(
+                    crate::i18n::fill("Steps: {number}", &[("number", &steps.to_string())])
+                        .as_str(),
+                    11.5,
+                    450.0,
+                    MUTED,
+                )),
+        )
+        .child(
+            col().h(320.0).child(
+                rune_kit::Canvas::new(
+                    |s: &mut State| &mut s.task_zoom,
+                    task_fork_size(task),
+                    task_fork_graph(task),
+                )
+                .key("task-fork-canvas")
+                .label(crate::i18n::localize("Task steps".into()))
+                .build(&state.task_zoom, pane),
+            ),
+        )
+}
+
+fn tasks_page(state: &State, cx: &mut Cx<State>) -> El {
     let mut panel = col()
         .key("tasks-page")
         .w_full()
@@ -17306,6 +17589,14 @@ fn tasks_page(state: &State) -> El {
         panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
     }
     if state.tasks_view == TasksView::Tasks {
+        let forked = state
+            .task_fork
+            .as_ref()
+            .and_then(|id| state.task_rows.iter().find(|row| &row.id == id));
+        if let Some(row) = forked {
+            panel = panel.child(task_fork_view(state, row, cx));
+            return panel;
+        }
         panel = panel.child(task_rows_list(state));
         if let Some(status) = &state.boards_status {
             panel = panel.child(label(status.as_str(), 12.5, 500.0, MUTED));
