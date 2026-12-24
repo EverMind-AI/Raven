@@ -740,6 +740,125 @@ pub fn ask_user_outcome(metadata: &Value) -> Option<&'static str> {
     }
 }
 
+/// One node of a graph's receipt: the name it ran under, the state it
+/// ended in, the file it wrote and the reason it gave.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReceiptNode {
+    pub name: String,
+    pub status: String,
+    /// The file the node wrote, when it wrote one.
+    pub output: String,
+    /// The error or the reason the node gave, when it gave one.
+    pub why: Option<String>,
+}
+
+/// A graph's receipt read as what it is: the nodes it ran, the directory it
+/// wrote into, and the words the nodes returned.
+pub struct GraphReceipt {
+    pub nodes: Vec<ReceiptNode>,
+    pub run_dir: Option<String>,
+    pub said: String,
+}
+
+/// A graph's receipt read as what it is: one row per node, the directory the
+/// run wrote into, and the words the nodes returned. The machine lines are
+/// machine lines; a reader wants the table they stand for.
+pub fn graph_receipt(body: &str) -> Option<GraphReceipt> {
+    let lines: Vec<&str> = body.lines().collect();
+    let at = lines
+        .iter()
+        .position(|line| line.starts_with("Node output files:"))?;
+    let mut nodes: Vec<ReceiptNode> = Vec::new();
+    let mut rest_at = lines.len();
+    for (index, line) in lines.iter().enumerate().skip(at + 1) {
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() {
+            if !nodes.is_empty() {
+                rest_at = index + 1;
+                break;
+            }
+            continue;
+        }
+        if trimmed.starts_with("Terminal outputs:") {
+            rest_at = index + 1;
+            break;
+        }
+        if trimmed.starts_with("### ") {
+            rest_at = index;
+            break;
+        }
+        if let Some(node) = receipt_node(line) {
+            nodes.push(node);
+            continue;
+        }
+        // A note under a node: an error outranks a reason, and either
+        // outranks the file the node wrote.
+        if let Some((kind, text)) = receipt_note(line)
+            && let Some(last) = nodes.last_mut()
+            && (kind == "error" || last.why.is_none())
+        {
+            last.why = Some(text);
+        }
+    }
+    if nodes.is_empty() {
+        return None;
+    }
+    let run_dir = lines
+        .iter()
+        .take(at)
+        .find_map(|line| line.strip_prefix("Run dir: "))
+        .map(str::trim)
+        .filter(|dir| !dir.is_empty())
+        .map(str::to_owned);
+    let said = lines[rest_at..].join("\n").trim().to_owned();
+    Some(GraphReceipt {
+        nodes,
+        run_dir,
+        said,
+    })
+}
+
+/// One node line of a receipt: its name, its state and what it wrote.
+fn receipt_node(line: &str) -> Option<ReceiptNode> {
+    let rest = line.strip_prefix("- ")?;
+    let open = rest.find(" [")?;
+    let close = rest[open + 2..].find(']')? + open + 2;
+    let name = rest[..open].trim().to_owned();
+    let status = rest[open + 2..close].trim().to_owned();
+    let mut tail = rest[close + 1..].trim_start();
+    // A node may name the instance it ran on.
+    if let Some(rest) = tail.strip_prefix("(instance: ") {
+        let end = rest.find(')')?;
+        tail = rest[end + 1..].trim_start();
+    }
+    let output = tail.strip_prefix(": ")?.trim();
+    Some(ReceiptNode {
+        name,
+        status,
+        output: if output == "(no output file)" {
+            String::new()
+        } else {
+            output.to_owned()
+        },
+        why: None,
+    })
+}
+
+/// A note under a node: the error or the reason it gave.
+fn receipt_note(line: &str) -> Option<(&'static str, String)> {
+    if line.len() == line.trim_start().len() {
+        return None;
+    }
+    let trimmed = line.trim_start();
+    if let Some(text) = trimmed.strip_prefix("error: ") {
+        return Some(("error", text.trim().to_owned()));
+    }
+    if let Some(text) = trimmed.strip_prefix("reason: ") {
+        return Some(("reason", text.trim().to_owned()));
+    }
+    None
+}
+
 /// The counts a graph's own receipt ends with: how many of its nodes
 /// finished, how many failed and how many were stopped. A graph's own
 /// status says only that the run came back, so this tally is what says how
@@ -17446,6 +17565,9 @@ mod tests {
         );
         // A call that asked nothing is no question.
         assert_eq!(ask_user_question(&serde_json::Map::new()), None);
+        let mut empty = serde_json::Map::new();
+        empty.insert("questions".to_owned(), serde_json::json!([]));
+        assert_eq!(ask_user_question(&empty), None);
     }
 
     #[test]
@@ -17461,9 +17583,51 @@ mod tests {
         // A body with no tally says nothing.
         assert_eq!(dag_counts("Run dir: /work/raven/runs/release-checks"), None);
         assert_eq!(dag_counts(""), None);
-        let mut empty = serde_json::Map::new();
-        empty.insert("questions".to_owned(), serde_json::json!([]));
-        assert_eq!(ask_user_question(&empty), None);
+    }
+
+    #[test]
+    fn a_graph_receipt_reads_as_the_nodes_it_ran() {
+        let body = concat!(
+            "1 completed, 2 failed, 0 cancelled, 0 skipped (of 3)
+",
+            "
+",
+            "Run dir: /work/raven/runs/release-checks
+",
+            "
+",
+            "Node output files:
+",
+            "- source-checks [completed]: /work/raven/runs/release-checks/source-checks.md
+",
+            "- session-tests [failed]: (no output file)
+",
+            "  error: the session tests timed out
+",
+            "- bundle-smoke [failed]: (no output file)
+",
+        );
+        let receipt = graph_receipt(body).expect("the receipt reads as a table");
+        assert_eq!(receipt.nodes.len(), 3);
+        assert_eq!(receipt.nodes[0].name, "source-checks");
+        assert_eq!(receipt.nodes[0].status, "completed");
+        assert_eq!(
+            receipt.nodes[0].output,
+            "/work/raven/runs/release-checks/source-checks.md"
+        );
+        assert_eq!(
+            receipt.nodes[1].why.as_deref(),
+            Some("the session tests timed out")
+        );
+        assert_eq!(receipt.nodes[1].output, "");
+        assert_eq!(
+            receipt.run_dir.as_deref(),
+            Some("/work/raven/runs/release-checks")
+        );
+        assert!(receipt.said.is_empty());
+        // A body with no receipt is no table.
+        assert!(graph_receipt("1 completed, 0 failed, 0 cancelled, 0 skipped (of 1)").is_none());
+        assert!(graph_receipt("").is_none());
     }
 
     #[test]
