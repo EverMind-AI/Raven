@@ -496,6 +496,9 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 44] = [
             "machine-form-paths",
             "machine-form-submit",
             "machine-form-cancel",
+            "machine-local-keys",
+            "machine-key-~/.ssh/id_ed25519",
+            "machine-key-~/.ssh/id_rsa",
         ],
         &["machine-detail"],
     ),
@@ -1925,5 +1928,62 @@ fn a_preset_can_be_chosen_on_a_machine() {
             "the presets tree has no {key}: {keys:?}"
         );
     }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_key_on_this_computer_can_be_picked_for_the_machine() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-machine-keys-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the machine keys directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("machine-keys.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "agents"}, {"t": 0.60, "type": "tap", "key": "extagents-tab-machines"}, {"t": 0.95, "type": "tap", "key": "machines-register"}, {"t": 1.30, "type": "tap", "key": "machine-key-~/.ssh/id_rsa"}]}"#,
+    )
+    .expect("write the machine keys script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "1.15,1.80".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted machine keys run must finish");
+    let opened =
+        std::fs::read_to_string(dir.join("tree.0.json")).expect("read the opened form tree");
+    let opened: serde_json::Value =
+        serde_json::from_str(&opened).expect("the opened form tree is valid JSON");
+    let keys = tree_keys(&opened);
+    for key in [
+        "machine-form",
+        "machine-form-key",
+        "machine-local-keys",
+        "machine-key-~/.ssh/id_ed25519",
+        "machine-key-~/.ssh/id_rsa",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the machine keys tree has no {key}: {keys:?}"
+        );
+    }
+    assert_eq!(
+        tree_value(&opened, "machine-form-key").as_deref(),
+        Some("~/.ssh/id_ed25519"),
+        "the key field starts on the key this computer has"
+    );
+    let chosen = std::fs::read_to_string(dir.join("tree.1.json")).expect("read the chosen tree");
+    let chosen: serde_json::Value =
+        serde_json::from_str(&chosen).expect("the chosen tree is valid JSON");
+    assert_eq!(
+        tree_value(&chosen, "machine-form-key").as_deref(),
+        Some("~/.ssh/id_rsa"),
+        "the key the reader picked is in the field"
+    );
     std::fs::remove_dir_all(&dir).ok();
 }

@@ -1443,6 +1443,14 @@ pub struct MachineProblems {
     pub problems: Vec<MachineProblem>,
 }
 
+/// The private keys on this computer, as the register form proposes them:
+/// ssh's own default identities first.
+#[derive(Deserialize)]
+pub struct MachinesLocalKeysReply {
+    #[serde(default)]
+    pub keys: Vec<String>,
+}
+
 /// What `machines.add` answers: whether the machine was written, the
 /// server's own sentence, and the kind of refusal when it was not.
 #[derive(Clone, Deserialize)]

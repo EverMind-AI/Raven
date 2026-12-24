@@ -19040,6 +19040,7 @@ fn machine_form_view(state: &State) -> El {
             )
             .wrap_anywhere(),
         );
+        panel = panel.child(machine_local_keys(state));
     }
     panel = panel.child(field("machine-field-paths", "Work directories", paths));
     if let Some(reason) = &state.machine_add_reason {
@@ -19078,6 +19079,52 @@ fn machine_form_view(state: &State) -> El {
                 State::close_machine_form,
             )),
     )
+}
+
+/// The keys on this computer the register form offers. One of them is
+/// already in the field: the first one the server named.
+fn machine_local_keys(state: &State) -> El {
+    let mut panel = col().key("machine-local-keys").w_full().gap(4.0);
+    if state.local_keys.is_empty() {
+        return panel.child(
+            label(
+                "This computer has no private key to offer. The password login is the other way in.",
+                11.5,
+                450.0,
+                MUTED,
+            )
+            .wrap_anywhere(),
+        );
+    }
+    panel = panel.child(label("Keys on this computer", 11.0, 500.0, MUTED));
+    for key in &state.local_keys {
+        let path = key.clone();
+        let chosen = state
+            .machine_form
+            .as_ref()
+            .is_some_and(|form| form.key.text == *key);
+        panel = panel.child(
+            row()
+                .key(format!("machine-key-{key}"))
+                .role("button")
+                .label(key.as_str())
+                .focusable(true)
+                .w_full()
+                .gap(8.0)
+                .px(8.0)
+                .h(26.0)
+                .radius(5.0)
+                .fill(if chosen {
+                    color(WASH)
+                } else {
+                    Color::TRANSPARENT
+                })
+                .hover_fill(color(WASH))
+                .child(label(key.as_str(), 11.5, 450.0, TEXT).grow(1.0).truncate())
+                .on_press(move |s: &mut State| s.choose_local_key(&path)),
+        );
+    }
+    panel
 }
 
 /// The presets a machine's node can start, and where each already runs.

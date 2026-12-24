@@ -20,13 +20,13 @@ use crate::protocol::{
     ImportScan, ImportStatus, ImportStop, InputHistoryList, KnowledgeBaseReply, KnowledgeBases,
     KnowledgeChunksReply, KnowledgeDocuments, KnowledgeFolderReply, KnowledgeFolders,
     KnowledgePagesReply, KnowledgeSearch, KnowledgeStatus, MachineAdded, MachineInstallStarted,
-    MachineProblems, MachineRemoved, MachineRows, MemoryList, MemoryStats, ModelCheckKey,
-    ModelDisconnect, ModelOptions, ModelSaveKey, OauthLoginReply, PlugReply, PlughubDetailReply,
-    ProjectSkillsReply, ProviderKeyReply, Push, Sent, Session, SessionBranch, SessionCleared,
-    SessionCompressed, SessionDelete, SessionEffortReply, SessionExport, SessionKnowledge,
-    SessionList, SessionModeReply, SessionOpen, SessionPinned, SessionSearch, SessionTitle,
-    SettingsGet, SettingsSet, SettingsUsage, SetupStatus, SkillDetail, SkillhubRemoveReply,
-    SubagentCancelInstanceReply, SubagentContext, SubagentInstanceCreateReply,
+    MachineProblems, MachineRemoved, MachineRows, MachinesLocalKeysReply, MemoryList, MemoryStats,
+    ModelCheckKey, ModelDisconnect, ModelOptions, ModelSaveKey, OauthLoginReply, PlugReply,
+    PlughubDetailReply, ProjectSkillsReply, ProviderKeyReply, Push, Sent, Session, SessionBranch,
+    SessionCleared, SessionCompressed, SessionDelete, SessionEffortReply, SessionExport,
+    SessionKnowledge, SessionList, SessionModeReply, SessionOpen, SessionPinned, SessionSearch,
+    SessionTitle, SettingsGet, SettingsSet, SettingsUsage, SetupStatus, SkillDetail,
+    SkillhubRemoveReply, SubagentCancelInstanceReply, SubagentContext, SubagentInstanceCreateReply,
     SubagentInstanceForgetReply, SubagentInstanceModeReply, SubagentInstanceModelReply,
     SubagentInstanceTurnsReply, SubagentInstancesReply, SubagentList, SubagentPresetsReply,
     Subscription, SystemUpgrade, SystemVersion, TaskBoardReply, TaskBoards, TaskList,
@@ -517,6 +517,22 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             }
             Err(error) => return Err(error),
         }
+        Ok(())
+    }
+
+    /// The private keys on this computer, as the register form proposes them.
+    /// A read that fails proposes none: the owner can still type a path.
+    async fn load_local_keys(&mut self) -> Result<()> {
+        let keys = match self
+            .rpc
+            .call::<MachinesLocalKeysReply>("machines.local_keys", json!({}))
+            .await
+        {
+            Ok(reply) => reply.keys,
+            Err(Failure::Rejected { .. }) => Vec::new(),
+            Err(error) => return Err(error),
+        };
+        (self.notify)(Update::LocalKeys(keys));
         Ok(())
     }
 
@@ -3211,6 +3227,9 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             }
             Action::LoadMachines { refresh, id } => {
                 self.load_machines(refresh, id).await?;
+            }
+            Action::LoadLocalKeys => {
+                self.load_local_keys().await?;
             }
             Action::AddMachine {
                 id,
