@@ -341,7 +341,7 @@ impl Endpoint {
     }
 }
 
-async fn connect() -> Result<(Rpc<NativeWire>, String)> {
+async fn connect() -> Result<(Rpc<NativeWire>, String, Vec<String>)> {
     let endpoint = Endpoint::launch().await?;
     let origin = endpoint.origin.clone();
     let (socket, cookie) = endpoint.authenticate().await?;
@@ -350,8 +350,8 @@ async fn connect() -> Result<(Rpc<NativeWire>, String)> {
         cookie,
         origin: origin.clone(),
     });
-    rpc.hello("shell").await?;
-    Ok((rpc, origin))
+    let capabilities = rpc.hello("shell").await?;
+    Ok((rpc, origin, capabilities))
 }
 
 pub async fn run(mut actions: mpsc::UnboundedReceiver<Action>, notify: impl Fn(Update)) {
@@ -359,8 +359,9 @@ pub async fn run(mut actions: mpsc::UnboundedReceiver<Action>, notify: impl Fn(U
     loop {
         notify(Update::Connecting);
         let disconnected = match connect().await {
-            Ok((rpc, origin)) => {
+            Ok((rpc, origin, capabilities)) => {
                 notify(Update::Origin(origin));
+                notify(Update::Capabilities(capabilities));
                 let mut client = Client {
                     rpc,
                     current: &mut current,
