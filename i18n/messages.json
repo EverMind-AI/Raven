@@ -16120,6 +16120,7 @@
     "Show rendered": "显示渲染结果",
     "Open with...": "用其他应用打开...",
     "This file is not text.": "这个文件不是文本。",
-    "Hand it to an application on the host to read it.": "把它交给主机上的应用来读。"
+    "Hand it to an application on the host to read it.": "把它交给主机上的应用来读。",
+    "This spreadsheet is empty.": "这张表是空的。"
   }
 }
