@@ -552,6 +552,31 @@ fn tree_value(tree: &serde_json::Value, key: &str) -> Option<String> {
     walk(tree.get("accessibility")?, key)
 }
 
+/// The accessible name an element carries: what a reader of the window
+/// hears for it.
+fn tree_name(tree: &serde_json::Value, key: &str) -> Option<String> {
+    fn walk(node: &serde_json::Value, key: &str) -> Option<String> {
+        let Some(map) = node.as_object() else {
+            return None;
+        };
+        if map.get("key").and_then(serde_json::Value::as_str) == Some(key) {
+            return map
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .map(|name| name.to_owned());
+        }
+        if let Some(children) = map.get("children").and_then(serde_json::Value::as_array) {
+            for child in children {
+                if let Some(found) = walk(child, key) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+    walk(tree.get("accessibility")?, key)
+}
+
 #[test]
 fn the_scripted_run_opens_and_closes_every_surface() {
     let dir = std::env::temp_dir().join(format!("raven-rune-smoke-{}", std::process::id()));
@@ -2522,6 +2547,42 @@ fn a_workspace_file_can_be_handed_to_an_application() {
             "the apps tree has no {key}: {keys:?}"
         );
     }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_application_a_reader_picks_is_remembered_for_that_kind_of_file() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-remembered-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the remembered directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("remembered.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "workspace"}, {"t": 0.30, "type": "tap", "key": "workspace-open-with"}, {"t": 0.50, "type": "tap", "key": "open-with-keynote"}]}"#,
+    )
+    .expect("write the remembered script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.80".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted remembered run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the remembered tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the remembered tree is valid JSON");
+    assert_eq!(
+        tree_name(&tree, "workspace-open").as_deref(),
+        Some("Open in Keynote"),
+        "the button opens in the application the reader picked: {:?}",
+        tree_keys(&tree)
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 
