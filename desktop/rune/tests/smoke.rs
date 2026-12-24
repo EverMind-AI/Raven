@@ -2401,7 +2401,7 @@ fn a_file_in_the_desk_reads_the_way_the_workspace_reads_it() {
     let tree: serde_json::Value =
         serde_json::from_str(&raw).expect("the desk file tree is valid JSON");
     let keys = tree_keys(&tree);
-    for key in ["desk-panes", "file-markdown", "desk-pane-1-copy"] {
+    for key in ["desk-panes", "csv-table", "desk-pane-1-copy"] {
         assert!(
             keys.iter().any(|found| found == key),
             "the desk tree has no {key}: {keys:?}"

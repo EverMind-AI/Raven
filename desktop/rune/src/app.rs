@@ -16145,9 +16145,9 @@ impl State {
         self.desk_push(DeskPane {
             id: pane_id,
             kind: DeskPaneKind::File,
-            title: "release-notes.md".into(),
-            path: "/work/raven/release-notes.md".into(),
-            body: "# Release notes\n\nThe checks pass, the notes read well, and the bundle reads its key from the host.\n\n- The checks run on every push.\n- The notes ship with the tag.\n".into(),
+            title: "release.csv".into(),
+            path: "/work/raven/release.csv".into(),
+            body: "name,kind,size\nnotes.md,document,1284\nrelease.md,document,2048\nchecks.sh,script,312\n".into(),
             agent: String::new(),
             handle: String::new(),
             loading: false,

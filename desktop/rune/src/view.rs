@@ -15220,6 +15220,67 @@ fn looks_binary(content: &str) -> bool {
     bad * 100 > total * 2
 }
 
+/// The rows of a spreadsheet: the first line names the columns, and the
+/// lines after it are the rows, the way the web client reads them.
+fn csv_rows(path: &str, content: &str) -> Vec<Vec<String>> {
+    let tab = path.to_ascii_lowercase().ends_with(".tsv");
+    content
+        .replace('\r', "")
+        .lines()
+        .filter(|line| !line.is_empty())
+        .take(500)
+        .map(|line| {
+            line.split(if tab { '\t' } else { ',' })
+                .map(str::to_owned)
+                .collect()
+        })
+        .collect()
+}
+
+/// A spreadsheet reads as a table: the columns named by its first line, and
+/// the rows after it, each cell in the column's own width.
+fn csv_table(path: &str, content: &str) -> El {
+    let rows = csv_rows(path, content);
+    if rows.is_empty() {
+        return label("This spreadsheet is empty.", 12.0, 450.0, MUTED);
+    }
+    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let mut widths = vec![0usize; columns];
+    for row in &rows {
+        for (index, cell) in row.iter().enumerate() {
+            widths[index] = widths[index].max(cell.chars().count());
+        }
+    }
+    let mut table = col().key("csv-table").w_full().gap(2.0);
+    for (index, cells) in rows.iter().enumerate() {
+        let header = index == 0;
+        let mut line = row().w_full().gap(0.0);
+        for (column, cell) in cells.iter().enumerate() {
+            let width = widths[column].min(40) as f32 * 6.6 + 10.0;
+            line = line.child(
+                text(cell.as_str())
+                    .font(
+                        TextStyle::new(11.0, if header { 650.0 } else { 450.0 })
+                            .mono()
+                            .lh(15.0),
+                    )
+                    .color(color(if header { TEXT } else { MUTED }))
+                    .w(width)
+                    .truncate(),
+            );
+        }
+        table = table.child(line);
+    }
+    table
+}
+
+/// Whether a file is a spreadsheet: the two kinds the web client reads as a
+/// table.
+fn is_spreadsheet(path: &str) -> bool {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    matches!(file_extension(name).as_str(), "csv" | "tsv")
+}
+
 /// The body of a file: a markdown file is read as the prose it is, the
 /// way the web client reads it, and every other file is shown as the text it
 /// holds.
@@ -15235,6 +15296,9 @@ fn file_body(path: &str, content: &str, source: bool, mono: bool) -> El {
                 450.0,
                 MUTED,
             ));
+    }
+    if !source && is_spreadsheet(path) {
+        return csv_table(path, content);
     }
     if !source && is_markdown(path) {
         let mut kit = Kit::neutral(!light_mode());
@@ -15278,7 +15342,7 @@ fn is_markdown(path: &str) -> bool {
 
 #[cfg(test)]
 mod workspace_tests {
-    use super::{is_markdown, looks_binary};
+    use super::{csv_rows, is_markdown, is_spreadsheet, looks_binary};
 
     #[test]
     fn a_markdown_file_is_read_as_prose() {
@@ -15288,6 +15352,23 @@ mod workspace_tests {
         assert!(!is_markdown("/work/raven/notes.txt"));
         assert!(!is_markdown("/work/raven/README"));
         assert!(!is_markdown("/work/v1.2/notes"));
+    }
+
+    #[test]
+    fn a_spreadsheet_is_read_as_its_rows() {
+        assert!(is_spreadsheet("/work/raven/release.csv"));
+        assert!(is_spreadsheet("/work/raven/release.tsv"));
+        assert!(!is_spreadsheet("/work/raven/notes.md"));
+        let rows = csv_rows("/work/raven/release.csv", "name,size\nnotes.md,1284\n");
+        assert_eq!(
+            rows,
+            vec![
+                vec!["name".to_string(), "size".to_string()],
+                vec!["notes.md".to_string(), "1284".to_string()],
+            ]
+        );
+        let rows = csv_rows("/work/raven/release.tsv", "name\tsize\nnotes.md\t1284\n");
+        assert_eq!(rows[1], vec!["notes.md".to_string(), "1284".to_string()]);
     }
 
     #[test]
