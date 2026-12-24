@@ -863,7 +863,17 @@ fn receipt_note(line: &str) -> Option<(&'static str, String)> {
 /// finished, how many failed and how many were stopped. A graph's own
 /// status says only that the run came back, so this tally is what says how
 /// it went.
-pub fn dag_counts(body: &str) -> Option<(u64, u64, u64)> {
+/// How a graph's nodes ended: how many finished, how many failed, how many
+/// were stopped, how many were skipped, and how many the run had.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GraphCounts {
+    pub done: u64,
+    pub failed: u64,
+    pub cancelled: u64,
+    pub skipped: u64,
+    pub total: u64,
+}
+pub fn dag_counts(body: &str) -> Option<GraphCounts> {
     let line = body
         .lines()
         .find(|line| line.contains("completed") && line.contains("failed"))?;
@@ -880,11 +890,31 @@ pub fn dag_counts(body: &str) -> Option<(u64, u64, u64)> {
         }
         digits.chars().rev().collect::<String>().parse().ok()
     };
-    Some((
-        count(" completed")?,
-        count(" failed")?,
-        count(" cancelled")?,
-    ))
+    let after = |word: &str| -> Option<u64> {
+        let at = line.find(word)? + word.len();
+        let digits: String = line[at..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        if digits.is_empty() {
+            return None;
+        }
+        digits.parse().ok()
+    };
+    let done = count(" completed")?;
+    let failed = count(" failed")?;
+    let cancelled = count(" cancelled")?;
+    let skipped = count(" skipped").unwrap_or(0);
+    // The line ends in the run's node total, which is larger than the four
+    // terminal counts when a branch was not taken or a replan carried a node.
+    let total = after("(of ").unwrap_or(done + failed + cancelled + skipped);
+    Some(GraphCounts {
+        done,
+        failed,
+        cancelled,
+        skipped,
+        total,
+    })
 }
 
 /// The questions a call asked, read from its arguments: a batch keeps
@@ -17574,11 +17604,23 @@ mod tests {
     fn a_graph_says_how_its_nodes_went() {
         assert_eq!(
             dag_counts("1 completed, 2 failed, 0 cancelled, 0 skipped (of 3)"),
-            Some((1, 2, 0))
+            Some(GraphCounts {
+                done: 1,
+                failed: 2,
+                cancelled: 0,
+                skipped: 0,
+                total: 3,
+            })
         );
         assert_eq!(
             dag_counts("0 completed, 0 failed, 0 cancelled, 1 skipped, 1 not executed (of 2)"),
-            Some((0, 0, 0))
+            Some(GraphCounts {
+                done: 0,
+                failed: 0,
+                cancelled: 0,
+                skipped: 1,
+                total: 2,
+            })
         );
         // A body with no tally says nothing.
         assert_eq!(dag_counts("Run dir: /work/raven/runs/release-checks"), None);

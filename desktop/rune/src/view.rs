@@ -3455,6 +3455,57 @@ fn delivery_word(key: &str) -> String {
     })
 }
 
+/// How a graph's nodes went, one cell each: the ones that finished, the
+/// ones that failed, and the ones that never ran. Past a handful of cells
+/// the words alone say it.
+fn graph_bar(counts: &crate::app::GraphCounts) -> El {
+    let mut bar = row().gap(3.0);
+    for index in 0..counts.total.min(16) {
+        let tone = if index < counts.done {
+            GREEN
+        } else if index < counts.done + counts.failed {
+            ERROR
+        } else {
+            MUTED
+        };
+        bar = bar.child(el().size(7.0, 7.0).radius(2.0).fill(color(tone)));
+    }
+    bar
+}
+
+/// The words that count a graph's nodes: how many are done, and how many
+/// are not.
+fn graph_words(counts: &crate::app::GraphCounts) -> Option<String> {
+    let done = counts.done.to_string();
+    let total = counts.total.to_string();
+    let failed = counts.failed.to_string();
+    let stopped = counts.cancelled.to_string();
+    let skipped = counts.skipped.to_string();
+    let mut words: Vec<String> = Vec::new();
+    if let Some(word) = crate::i18n::shared("gui.deleg.dag_done") {
+        words.push(crate::i18n::fill(&word, &[("ok", &done), ("n", &total)]));
+    }
+    if counts.failed > 0 {
+        if let Some(word) = crate::i18n::shared("gui.deleg.dag_bad") {
+            words.push(crate::i18n::fill(&word, &[("n", &failed)]));
+        }
+    }
+    if counts.cancelled > 0 {
+        if let Some(word) = crate::i18n::shared("gui.deleg.dag_stopped") {
+            words.push(crate::i18n::fill(&word, &[("n", &stopped)]));
+        }
+    }
+    if counts.skipped > 0 {
+        if let Some(word) = crate::i18n::shared("gui.deleg.dag_skip") {
+            words.push(crate::i18n::fill(&word, &[("n", &skipped)]));
+        }
+    }
+    if words.is_empty() {
+        return None;
+    }
+    Some(words.join(" · "))
+}
+
 /// The nodes of a graph, one row each: the name a node ran under, the
 /// state it ended in, and what it said.
 fn receipt_rows(nodes: &[crate::app::ReceiptNode]) -> El {
@@ -3501,24 +3552,29 @@ fn delivered_entry_card(entry: &crate::app::Entry, open: bool) -> El {
     // A graph's own status says only that the run came back, so the tally
     // it ends with is what says how it went: without it every failed graph
     // would read as finished.
+    let counts = if delivery.kind == "dag" {
+        crate::app::dag_counts(&delivery.body)
+    } else {
+        None
+    };
     let (verdict_key, ink) = match delivery.status.as_str() {
         "error" => ("gui.deleg.delivered_err", ERROR),
         "exception" => ("gui.deleg.delivered_exception", GOLD),
         "notice" => ("gui.deleg.dlv_notice", MUTED),
         "cancelled" => ("gui.deleg.dlv_stopped", MUTED),
-        _ => match crate::app::dag_counts(&delivery.body) {
-            Some((done, failed, cancelled)) if delivery.kind == "dag" => {
-                if cancelled > 0 && failed == 0 {
+        _ => match counts {
+            Some(counts) => {
+                if counts.cancelled > 0 && counts.failed == 0 {
                     ("gui.deleg.dlv_stopped", MUTED)
-                } else if failed > 0 && done == 0 {
+                } else if counts.failed > 0 && counts.done == 0 {
                     ("gui.deleg.delivered_err", ERROR)
-                } else if failed > 0 {
+                } else if counts.failed > 0 {
                     ("gui.deleg.dlv_partial", GOLD)
                 } else {
                     ("gui.deleg.delivered", GREEN)
                 }
             }
-            _ => ("gui.deleg.delivered", GREEN),
+            None => ("gui.deleg.delivered", GREEN),
         },
     };
     let verdict = delivery_word(verdict_key);
@@ -3550,14 +3606,21 @@ fn delivered_entry_card(entry: &crate::app::Entry, open: bool) -> El {
                 .child(glyph(&icons::AGENTS, 13.0, GOLD))
                 .child(from),
         )
-        .child(label(delivery.label.as_str(), 13.0, 650.0, TEXT).wrap_anywhere())
-        .child(
-            row()
-                .gap(7.0)
-                .center_y()
-                .child(col().size(7.0, 7.0).radius(3.5).fill(color(ink)))
-                .child(label(verdict.as_str(), 12.0, 550.0, ink)),
-        );
+        .child(label(delivery.label.as_str(), 13.0, 650.0, TEXT).wrap_anywhere());
+    // The row that says how it went: the word, and for a graph the cells of
+    // its nodes and the words that count them.
+    let mut verdict_row = row()
+        .gap(7.0)
+        .center_y()
+        .child(col().size(7.0, 7.0).radius(3.5).fill(color(ink)))
+        .child(label(verdict.as_str(), 12.0, 550.0, ink));
+    if let Some(counts) = counts {
+        verdict_row = verdict_row.child(graph_bar(&counts));
+        if let Some(words) = graph_words(&counts) {
+            verdict_row = verdict_row.child(label(words.as_str(), 11.5, 500.0, MUTED));
+        }
+    }
+    card = card.child(verdict_row);
     if !delivery.body.trim().is_empty() {
         let id = entry.id;
         let toggle = if open { "Collapse" } else { "What came back" };
