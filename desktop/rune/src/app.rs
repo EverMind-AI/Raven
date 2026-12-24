@@ -1439,6 +1439,60 @@ pub fn apply_dag_replanned(rows: &mut Vec<TaskRow>, run_id: &str) {
     }
 }
 
+/// Where each node of a graph sits: the layer it belongs in and the row it
+/// takes inside that layer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DagPlacement {
+    pub node: String,
+    pub layer: usize,
+    pub row: usize,
+}
+
+/// The layers of a graph, read from its nodes and what they depend on. A
+/// node waits for the nodes it depends on, so it sits one layer to the right
+/// of the last one it waits for. A cycle cannot spin here: the rounds are
+/// bounded by the node count.
+pub fn dag_layers(nodes: &[DagSnapshotNode]) -> Vec<DagPlacement> {
+    let mut layers: Vec<usize> = vec![0; nodes.len()];
+    for _ in 0..nodes.len() {
+        let mut changed = false;
+        for (index, node) in nodes.iter().enumerate() {
+            let mut layer = 0;
+            for dep in &node.depends_on {
+                if let Some(dep_index) = nodes.iter().position(|other| &other.node == dep) {
+                    layer = layer.max(layers[dep_index] + 1);
+                }
+            }
+            if layer > layers[index] {
+                layers[index] = layer;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let mut rows: Vec<usize> = vec![0; nodes.len()];
+    let mut taken: Vec<usize> = Vec::new();
+    for (index, layer) in layers.iter().enumerate() {
+        let row = taken.get(*layer).copied().unwrap_or(0);
+        if taken.len() <= *layer {
+            taken.resize(*layer + 1, 0);
+        }
+        taken[*layer] = row + 1;
+        rows[index] = row;
+    }
+    nodes
+        .iter()
+        .enumerate()
+        .map(|(index, node)| DagPlacement {
+            node: node.node.clone(),
+            layer: layers[index],
+            row: rows[index],
+        })
+        .collect()
+}
+
 fn is_raster_image_mime(mime: &str) -> bool {
     matches!(
         mime.trim().to_ascii_lowercase().as_str(),
@@ -16527,6 +16581,7 @@ impl State {
                 DagSnapshotNode {
                     node: "read_notes".into(),
                     subagent: "hermes".into(),
+                    depends_on: Vec::new(),
                     status: "completed".into(),
                     node_summary: Some("The notes name version 1.4.".into()),
                     error: None,
@@ -16534,6 +16589,7 @@ impl State {
                 DagSnapshotNode {
                     node: "compare".into(),
                     subagent: "researcher".into(),
+                    depends_on: vec!["read_notes".into()],
                     status: "failed".into(),
                     node_summary: Some("The comparison could not run.".into()),
                     error: Some("the model gave up".into()),
@@ -17641,6 +17697,84 @@ mod tests {
         // A body with no tally says nothing.
         assert_eq!(dag_counts("Run dir: /work/raven/runs/release-checks"), None);
         assert_eq!(dag_counts(""), None);
+    }
+
+    fn dag_node(name: &str, depends_on: &[&str]) -> DagSnapshotNode {
+        DagSnapshotNode {
+            node: name.to_owned(),
+            subagent: "worker".to_owned(),
+            depends_on: depends_on.iter().map(|dep| (*dep).to_owned()).collect(),
+            status: "completed".to_owned(),
+            node_summary: None,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn a_graph_says_which_node_waits_for_which() {
+        let nodes = vec![
+            dag_node("read_notes", &[]),
+            dag_node("compare", &["read_notes"]),
+            dag_node("report", &["read_notes", "compare"]),
+        ];
+        assert_eq!(
+            dag_layers(&nodes),
+            vec![
+                DagPlacement {
+                    node: "read_notes".to_owned(),
+                    layer: 0,
+                    row: 0
+                },
+                DagPlacement {
+                    node: "compare".to_owned(),
+                    layer: 1,
+                    row: 0
+                },
+                DagPlacement {
+                    node: "report".to_owned(),
+                    layer: 2,
+                    row: 0
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn nodes_that_wait_for_nothing_share_a_layer() {
+        let nodes = vec![
+            dag_node("read_notes", &[]),
+            dag_node("read_logs", &[]),
+            dag_node("compare", &["read_notes", "read_logs"]),
+        ];
+        assert_eq!(
+            dag_layers(&nodes),
+            vec![
+                DagPlacement {
+                    node: "read_notes".to_owned(),
+                    layer: 0,
+                    row: 0
+                },
+                DagPlacement {
+                    node: "read_logs".to_owned(),
+                    layer: 0,
+                    row: 1
+                },
+                DagPlacement {
+                    node: "compare".to_owned(),
+                    layer: 1,
+                    row: 0
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_graph_with_a_cycle_still_lays_out_its_nodes() {
+        let nodes = vec![dag_node("a", &["b"]), dag_node("b", &["a"])];
+        let placed = dag_layers(&nodes);
+        assert_eq!(placed.len(), 2);
+        assert_eq!(placed[0].node, "a");
+        assert_eq!(placed[1].node, "b");
     }
 
     #[test]

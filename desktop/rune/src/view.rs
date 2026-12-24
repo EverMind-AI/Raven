@@ -28,10 +28,10 @@ use crate::icons;
 use crate::protocol::{
     AgentPluginRow, AgentPluginServer, Approval, BrowserRef, BrowserTab, BugReportItem, ChannelRow,
     ClarifyRequest, ConfirmRequest, CredentialRequest, CronJob, CtxParts, DagRunRow,
-    DagSnapshotNode, Decision, Deliverable, DirectTurn, ExtAgentRow, ExtSkill, ExtTool, Grant,
-    InstanceRow, KnowledgeBase, KnowledgeChunk, KnowledgeDocument, KnowledgeHit, MachineRow,
-    McpServer, MemoryItem, ModelCandidate, PresetChoice, ProviderModels, SearchHit, Session,
-    SessionOrigin, SubagentCall, SubagentMessage, TaskBoardCard, TaskRow,
+    DagRunSnapshot, DagSnapshotNode, Decision, Deliverable, DirectTurn, ExtAgentRow, ExtSkill,
+    ExtTool, Grant, InstanceRow, KnowledgeBase, KnowledgeChunk, KnowledgeDocument, KnowledgeHit,
+    MachineRow, McpServer, MemoryItem, ModelCandidate, PresetChoice, ProviderModels, SearchHit,
+    Session, SessionOrigin, SubagentCall, SubagentMessage, TaskBoardCard, TaskRow,
     TrajectoryBlockDescriptor, TrajectoryEntry, TrajectoryTurn, UsageModel, UsageTotals,
 };
 
@@ -17301,13 +17301,127 @@ fn tasks_page(state: &State) -> El {
     panel
 }
 
-fn dag_node_row(state: &State, run_id: &str, node: &DagSnapshotNode) -> El {
-    let ink = match node.status.as_str() {
+/// The colour a node's state wears: the ones that finished are green, the
+/// ones that broke are red, and the rest are dim.
+fn dag_state_ink(status: &str) -> &'static str {
+    match status {
         "completed" => GREEN,
         "running" => GOLD,
         "failed" | "cancelled" | "interrupted" | "exception" => ERROR,
         _ => MUTED,
+    }
+}
+
+const DAG_NODE_W: f32 = 196.0;
+const DAG_NODE_H: f32 = 54.0;
+const DAG_GAP_X: f32 = 74.0;
+const DAG_GAP_Y: f32 = 22.0;
+
+/// The graph of a run: its nodes in the layers they belong to, and the lines
+/// that say which node waits for which.
+fn dag_graph(run_id: &str, snapshot: &DagRunSnapshot) -> El {
+    let placements = crate::app::dag_layers(&snapshot.files);
+    let layers = placements
+        .iter()
+        .map(|place| place.layer)
+        .max()
+        .unwrap_or(0)
+        + 1;
+    let rows = placements.iter().map(|place| place.row).max().unwrap_or(0) + 1;
+    let width = layers as f32 * (DAG_NODE_W + DAG_GAP_X);
+    let height = rows as f32 * (DAG_NODE_H + DAG_GAP_Y);
+    let at = |name: &str| -> Option<(f32, f32)> {
+        placements
+            .iter()
+            .find(|place| place.node == name)
+            .map(|place| {
+                (
+                    place.layer as f32 * (DAG_NODE_W + DAG_GAP_X),
+                    place.row as f32 * (DAG_NODE_H + DAG_GAP_Y),
+                )
+            })
     };
+    // The lines first, so the nodes sit on top of them.
+    let mut shape = rune::Shape::new();
+    for node in &snapshot.files {
+        let Some((x, y)) = at(&node.node) else {
+            continue;
+        };
+        for dep in &node.depends_on {
+            let Some((from_x, from_y)) = at(dep) else {
+                continue;
+            };
+            let from = [from_x + DAG_NODE_W, from_y + DAG_NODE_H / 2.0];
+            let to = [x, y + DAG_NODE_H / 2.0];
+            shape = shape.stroke(edge_points(from, to), 1.5, color(RULE));
+        }
+    }
+    let mut area = col().key("dag-graph").w(width).h(height);
+    area = area.child(el().absolute(0.0, 0.0).w(width).h(height).shape(shape));
+    for node in &snapshot.files {
+        let Some((x, y)) = at(&node.node) else {
+            continue;
+        };
+        area = area.child(dag_graph_card(run_id, node).absolute(x, y));
+    }
+    area
+}
+
+/// One node of the graph: the name it ran under, the state it ended in and
+/// the agent that ran it. Pressing it reads the node in full.
+fn dag_graph_card(run_id: &str, node: &DagSnapshotNode) -> El {
+    let ink = dag_state_ink(&node.status);
+    let name = node.node.clone();
+    let run = run_id.to_owned();
+    row()
+        .key(format!("dag-graph-node-{}", node.node))
+        .role("button")
+        .label(node.node.as_str())
+        .focusable(true)
+        .w(DAG_NODE_W)
+        .h(DAG_NODE_H)
+        .px(9.0)
+        .gap(8.0)
+        .radius(7.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .on_press(move |s: &mut State| s.open_dag_node(&run, &name))
+        .child(el().size(6.0, 6.0).radius(3.0).fill(color(ink)))
+        .child(
+            col()
+                .grow(1.0)
+                .gap(2.0)
+                .child(label(node.node.as_str(), 11.5, 600.0, TEXT).truncate())
+                .child(label(node.subagent.as_str(), 10.5, 450.0, MUTED).truncate()),
+        )
+}
+
+/// The points of the curve between two nodes: the line leaves the first card
+/// and arrives at the second, bending between them.
+fn edge_points(from: [f32; 2], to: [f32; 2]) -> Vec<[f32; 2]> {
+    let reach = (to[0] - from[0]) * 0.45;
+    let first = [from[0] + reach, from[1]];
+    let second = [to[0] - reach, to[1]];
+    (0..=14)
+        .map(|step| {
+            let t = step as f32 / 14.0;
+            let one = 1.0 - t;
+            [
+                one * one * one * from[0]
+                    + 3.0 * one * one * t * first[0]
+                    + 3.0 * one * t * t * second[0]
+                    + t * t * t * to[0],
+                one * one * one * from[1]
+                    + 3.0 * one * one * t * first[1]
+                    + 3.0 * one * t * t * second[1]
+                    + t * t * t * to[1],
+            ]
+        })
+        .collect()
+}
+
+fn dag_node_row(state: &State, run_id: &str, node: &DagSnapshotNode) -> El {
+    let ink = dag_state_ink(&node.status);
     let opened = state
         .dag_node
         .as_ref()
@@ -17596,6 +17710,13 @@ fn dag_page(state: &State) -> El {
                     State::interrupt_dag,
                 ));
             }
+            // The shape of the graph, before the nodes one by one.
+            detail = detail.child(
+                col()
+                    .w_full()
+                    .scroll(ScrollSpec::default())
+                    .child(dag_graph(snapshot.run_id.as_str(), snapshot)),
+            );
             detail = detail.child(dag_node_detail_view(state));
             let mut nodes = col()
                 .w_full()
