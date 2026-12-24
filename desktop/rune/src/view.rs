@@ -12,9 +12,9 @@ use rune_kit::{Kit, Markdown};
 use crate::app::{
     ASK_CLIP_LINES, Action, AgentFilter, ChannelEdit, ChannelQrPhase, ChannelShown, ChannelTab,
     Connection, CronEdit, DATE_GAP_MINUTES, DeskChange, DeskPane, DeskPaneKind, Entry,
-    ExtAgentsTab, ImportRowKind, KnowledgeAddKind, PERMISSION_TIERS, Role, RoleValue, SavedRule,
-    SettingsTab, SkillFilter, SkillsTab, State, SubagentOrb, SubagentsTab, TasksView, Theme,
-    ask_is_clipped, channel_console_url, channel_edit_groups, channel_foot, channel_line,
+    ExtAgentsTab, ImportRowKind, KnowledgeAddKind, Lightbox, PERMISSION_TIERS, Role, RoleValue,
+    SavedRule, SettingsTab, SkillFilter, SkillsTab, State, SubagentOrb, SubagentsTab, TasksView,
+    Theme, ask_is_clipped, channel_console_url, channel_edit_groups, channel_foot, channel_line,
     channel_scan_login, channel_shown, chat_context_pin, chat_effort, chat_iter_cap,
     role_clearable, role_everos_missing, role_everos_section, role_follows_chat, role_kind,
     role_locked, role_media_kind, role_name, role_offered_models, role_optional,
@@ -2888,19 +2888,28 @@ fn file_chips(id: u64, paths: &[String]) -> El {
 }
 
 /// One picture a tool call made: the file the host drew, or the name of
-/// the file while it is on its way.
+/// the file while it is on its way. A picture that is there opens on its
+/// own when it is pressed.
 fn tool_picture(state: &State, id: u64, path: &str, width: Option<f32>) -> El {
     let name = path.rsplit('/').next().unwrap_or(path).to_owned();
     let key = format!("tool-call-image-{id}-{name}");
     match state.tool_images.get(path) {
         Some(pixels) => {
+            let opened = pixels.clone();
+            let shown = name.clone();
             let mut shot = el()
                 .key(key)
                 .label(name.as_str())
+                .role("button")
+                .focusable(true)
+                .cursor(rune::Cursor::Pointer)
                 .h(200.0)
                 .radius(8.0)
                 .fill(color(BASE))
-                .pixels_fit(pixels, SurfaceFit::Fit);
+                .pixels_fit(pixels, SurfaceFit::Fit)
+                .on_press(move |s: &mut State| {
+                    s.open_lightbox(opened.clone(), shown.clone());
+                });
             shot = match width {
                 Some(width) => shot.w(width).h(width),
                 None => shot.w_full(),
@@ -7799,7 +7808,10 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
     };
     LIGHT.store(light, Ordering::Relaxed);
     let mut layer = notice_layer(state, light);
-    let page = if state.export_open {
+    let page = if let Some(lightbox) = &state.lightbox {
+        // The picture is over everything else, the way the web client's is.
+        lightbox_preview(state, lightbox, cx)
+    } else if state.export_open {
         export_page(state)
     } else if state.onboard_open {
         let (page, lang) = onboard_page(state);
@@ -7952,6 +7964,37 @@ fn main_window(state: &State, cx: &mut Cx<State>) -> El {
         root = root.child(desk_panes(state));
     }
     root
+}
+
+/// The picture opened on its own: it fills the window, and the shade
+/// around it puts it away.
+fn lightbox_preview(state: &State, lightbox: &Lightbox, cx: &mut Cx<State>) -> El {
+    let kit = Kit::neutral(!light_mode());
+    let (width, height) = cx.window_size();
+    let (natural_width, natural_height) = lightbox.pixels.size();
+    let name = lightbox.name.clone();
+    let image = el()
+        .key("lightbox-image")
+        .label(name.as_str())
+        .pixels(&lightbox.pixels);
+    rune_kit::Preview::new(
+        |s: &mut State| &mut s.lightbox_zoom,
+        [natural_width as f32, natural_height as f32],
+        image,
+    )
+    .on_close(|s: &mut State, _tx: &mut rune::Tx| s.close_lightbox())
+    .labels(
+        crate::i18n::localize("Zoom out".into()),
+        crate::i18n::localize("Fit to the window".into()),
+        crate::i18n::localize("Zoom in".into()),
+        crate::i18n::localize("Close".into()),
+    )
+    .build(
+        &state.lightbox_zoom,
+        &kit,
+        [width, height],
+        cx.system_reduced_motion(),
+    )
 }
 
 /// The notices: what an action did, said once, in the corner the reader

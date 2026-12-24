@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use rune::{Key, KeyEvent, Pixels, TextEdit, Tx};
+use rune_kit::ImageZoom;
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -468,6 +469,23 @@ fn demo_picture() -> Option<Pixels> {
         .ok()?;
     let (width, height, rgba) = crate::rpc::decode_image_bytes(&bytes)?;
     Some(Pixels::from_rgba(width, height, rgba))
+}
+
+/// The poster the demo's picture call made: a checkerboard in the palette,
+/// drawn rather than decoded, so it is big enough to open on its own.
+fn demo_poster() -> Option<Pixels> {
+    const WIDTH: u32 = 320;
+    const HEIGHT: u32 = 200;
+    const CELL: u32 = 20;
+    let mut rgba = Vec::with_capacity((WIDTH * HEIGHT * 4) as usize);
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let dark = (x / CELL + y / CELL) % 2 == 0;
+            let (r, g, b) = if dark { (26, 23, 19) } else { (198, 163, 92) };
+            rgba.extend_from_slice(&[r, g, b, 255]);
+        }
+    }
+    Some(Pixels::from_rgba(WIDTH, HEIGHT, rgba))
 }
 
 /// The kind of file a path names: the letters after its last dot, the way the
@@ -4611,6 +4629,12 @@ pub struct Citation {
     pub chunk_index: u64,
 }
 
+/// A picture opened on its own: the pixels and the name it was given.
+pub struct Lightbox {
+    pub pixels: Pixels,
+    pub name: String,
+}
+
 /// What a media call produced, read once: the pictures it made, and whether
 /// the pictures are the whole of it.
 pub struct ToolMedia {
@@ -4980,6 +5004,10 @@ pub struct State {
     pub workspace_picture: Option<Pixels>,
     /// The pictures the tool calls made, by the path they live at.
     pub tool_images: BTreeMap<String, Pixels>,
+    /// The picture opened on its own, over everything else.
+    pub lightbox: Option<Lightbox>,
+    /// The zoom the opened picture is shown at.
+    pub lightbox_zoom: ImageZoom,
     /// The pictures that have been asked for, so a card that is rebuilt
     /// does not ask again.
     pub tool_images_asked: BTreeSet<String>,
@@ -5582,6 +5610,8 @@ impl Default for State {
             workspace_picture: None,
             tool_images: BTreeMap::new(),
             tool_images_asked: BTreeSet::new(),
+            lightbox: None,
+            lightbox_zoom: ImageZoom::new(),
             workspace_tab: "files".into(),
             workspace_change: None,
             demo_files: BTreeMap::new(),
@@ -15697,6 +15727,28 @@ impl State {
         }
     }
 
+    /// Open a picture on its own, over everything else. One at a time: a
+    /// second one over the first would leave the first behind when the
+    /// reader closes the second.
+    pub fn open_lightbox(&mut self, pixels: Pixels, name: String) {
+        // A new picture opens fitted, not at the zoom the last one was left.
+        self.lightbox_zoom = ImageZoom::new();
+        self.lightbox = Some(Lightbox { pixels, name });
+    }
+
+    /// Put the picture away.
+    pub fn close_lightbox(&mut self) {
+        self.lightbox = None;
+    }
+
+    /// The opened picture's zoom needs frames while a step or a glide runs.
+    pub fn poll_lightbox(&mut self, seconds: f64, tx: &mut Tx) -> bool {
+        if self.lightbox.is_none() {
+            return false;
+        }
+        self.lightbox_zoom.poll(seconds, tx)
+    }
+
     fn add_tool(&mut self, call: ToolCall) {
         self.revision += 1;
         let text = call.preview.clone();
@@ -17344,6 +17396,13 @@ impl State {
             ask_user_outcome: None,
             citations: Vec::new(),
         });
+        // The picture the call made, drawn, so a reader can open it on its
+        // own.
+        if let Some(picture) = demo_poster() {
+            self.tool_images
+                .insert("/work/raven/shot.png".into(), picture);
+            self.tool_images_asked.insert("/work/raven/shot.png".into());
+        }
         // A call that read a page, so a reader meets the address the card
         // names and can follow it.
         self.add_tool(ToolCall {
@@ -17433,11 +17492,6 @@ impl State {
             .into(),
             truncated: false,
         });
-        // The picture the preview scene draws for itself.
-        if let Some(picture) = demo_picture() {
-            self.tool_images
-                .insert("/work/raven/shot.png".into(), picture);
-        }
     }
 }
 
@@ -17708,6 +17762,28 @@ mod tests {
             node_summary: None,
             error: None,
         }
+    }
+
+    #[test]
+    fn a_picture_opens_on_its_own_and_puts_itself_away() {
+        let mut state = State::default();
+        assert!(state.lightbox.is_none());
+        state.open_lightbox(Pixels::new(), "shot.png".into());
+        assert_eq!(
+            state.lightbox.as_ref().map(|shown| shown.name.as_str()),
+            Some("shot.png"),
+            "the picture that opened carries its name"
+        );
+        // A second picture replaces the first: two at once would leave one
+        // behind when the reader closed the second.
+        state.open_lightbox(Pixels::new(), "other.png".into());
+        assert_eq!(
+            state.lightbox.as_ref().map(|shown| shown.name.as_str()),
+            Some("other.png"),
+            "the last picture opened is the one on screen"
+        );
+        state.close_lightbox();
+        assert!(state.lightbox.is_none(), "the picture is put away");
     }
 
     #[test]

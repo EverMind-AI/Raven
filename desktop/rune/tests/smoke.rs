@@ -2266,6 +2266,58 @@ fn the_graph_of_a_run_shows_its_nodes_in_the_layers_they_belong_to() {
 }
 
 #[test]
+fn a_picture_opens_on_its_own_and_a_press_puts_it_away() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-lightbox-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the lightbox directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("lightbox.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.20, "type": "tap", "key": "tool-call-detail-17"}, {"t": 0.60, "type": "tap", "key": "tool-call-image-17-shot.png"}, {"t": 1.20, "type": "tap", "key": "image-preview-close"}]}"#,
+    )
+    .expect("write the lightbox script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "1.00,1.80".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted lightbox run must finish");
+    let opened: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.0.json")).expect("read the opened tree"),
+    )
+    .expect("the opened tree is valid JSON");
+    let keys = tree_keys(&opened);
+    for key in ["image-preview", "lightbox-image", "image-preview-close"] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the opened picture tree has no {key}: {keys:?}"
+        );
+    }
+    assert_eq!(
+        tree_name(&opened, "lightbox-image").as_deref(),
+        Some("shot.png"),
+        "the opened picture carries the name the card gave it"
+    );
+    let closed: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.1.json")).expect("read the closed tree"),
+    )
+    .expect("the closed tree is valid JSON");
+    let keys = tree_keys(&closed);
+    assert!(
+        !keys.iter().any(|found| found == "image-preview"),
+        "the picture is put away: {keys:?}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_credential_card_waits_in_the_conversation_that_asked_for_it() {
     let dir = std::env::temp_dir().join(format!("raven-rune-credential-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the credential directory");

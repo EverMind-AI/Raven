@@ -16144,6 +16144,9 @@
     "Show file": "查看文件",
     "Show details": "显示详情",
     "Hide details": "隐藏详情",
-    "Exit code: {code}": "退出码：{code}"
+    "Exit code: {code}": "退出码：{code}",
+    "Zoom out": "缩小",
+    "Zoom in": "放大",
+    "Fit to the window": "适应窗口"
   }
 }
