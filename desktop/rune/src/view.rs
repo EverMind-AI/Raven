@@ -15122,6 +15122,48 @@ fn file_size(size: u64) -> String {
     }
 }
 
+/// The body of a file in the workspace: a markdown file is read as the
+/// prose it is, the way the web client reads it, and every other file is
+/// shown as the text it holds.
+fn workspace_body(path: &str, content: &str, source: bool) -> El {
+    if !source && is_markdown(path) {
+        let mut kit = Kit::neutral(!light_mode());
+        kit.c.text_base = color(TEXT);
+        kit.c.text_muted = color(MUTED);
+        kit.c.text_accent = color(GOLD);
+        kit.c.bg_base = color(BASE);
+        kit.c.layer_01 = color(PANEL);
+        return Markdown::new(content)
+            .key("workspace-markdown")
+            .selectable(true)
+            .wrap_code(true)
+            .build(&kit);
+    }
+    label(content, 12.0, 450.0, MUTED).wrap_anywhere()
+}
+
+/// Whether a file is a markdown document: the three extensions the web
+/// client reads as prose.
+fn is_markdown(path: &str) -> bool {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    matches!(file_extension(name).as_str(), "md" | "mdx" | "markdown")
+}
+
+#[cfg(test)]
+mod workspace_tests {
+    use super::is_markdown;
+
+    #[test]
+    fn a_markdown_file_is_read_as_prose() {
+        assert!(is_markdown("/work/raven/notes.md"));
+        assert!(is_markdown("/work/raven/notes.markdown"));
+        assert!(is_markdown("notes.mdx"));
+        assert!(!is_markdown("/work/raven/notes.txt"));
+        assert!(!is_markdown("/work/raven/README"));
+        assert!(!is_markdown("/work/v1.2/notes"));
+    }
+}
+
 fn workspace_page(state: &State) -> El {
     let mut panel = col()
         .key("workspace-page")
@@ -15266,6 +15308,7 @@ fn workspace_page(state: &State) -> El {
             let reveal = path.clone();
             let open = path.clone();
             let copy = path.clone();
+            let prose = is_markdown(path);
             col()
                 .w_full()
                 .grow(1.0)
@@ -15277,6 +15320,20 @@ fn workspace_page(state: &State) -> El {
                         .gap(8.0)
                         .center_y()
                         .child(label(path.as_str(), 12.5, 600.0, TEXT).grow(1.0).truncate())
+                        .child(if prose {
+                            caption_button(
+                                "workspace-source",
+                                if state.workspace_source {
+                                    "Show rendered"
+                                } else {
+                                    "Show source"
+                                },
+                                true,
+                                State::toggle_workspace_source,
+                            )
+                        } else {
+                            col()
+                        })
                         .child(button_tx(
                             "workspace-copy",
                             "Copy path",
@@ -15306,7 +15363,7 @@ fn workspace_page(state: &State) -> El {
                         .grow(1.0)
                         .min_h(0.0)
                         .scroll(ScrollSpec::default())
-                        .child(label(content.as_str(), 12.0, 450.0, MUTED).wrap_anywhere()),
+                        .child(workspace_body(path, content, state.workspace_source)),
                 )
         }
         None => col().w_full().grow(1.0).center().child(label(

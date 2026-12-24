@@ -2331,3 +2331,43 @@ fn a_workspace_path_can_be_copied() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_markdown_file_is_read_as_prose_in_the_workspace() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-prose-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the prose directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("prose.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "workspace"}]}"#,
+    )
+    .expect("write the prose script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.80".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted prose run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the prose tree");
+    let tree: serde_json::Value = serde_json::from_str(&raw).expect("the prose tree is valid JSON");
+    let keys = tree_keys(&tree);
+    for key in [
+        "workspace-preview",
+        "workspace-markdown",
+        "workspace-source",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the workspace tree has no {key}: {keys:?}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
