@@ -3214,3 +3214,48 @@ fn a_change_can_show_the_file_it_names() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_link_in_the_answer_opens_where_it_points() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-answer-link-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the answer link directory");
+    let tree = dir.join("tree.json");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--at".to_owned(),
+            "1.20".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the demo run must finish");
+    let raw = std::fs::read_to_string(&tree).expect("read the answer link tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the answer link tree is valid JSON");
+    let link = "https://raven.evermind.ai/docs/checks";
+    let accessibility = tree
+        .get("accessibility")
+        .expect("the tree carries accessibility nodes");
+    let node = a11y_node(accessibility, link).unwrap_or_else(|| {
+        panic!(
+            "the answer does not carry the link it wrote: {:?}",
+            tree_keys(&tree)
+        )
+    });
+    assert_eq!(
+        node.get("url").and_then(serde_json::Value::as_str),
+        Some(link),
+        "the link points somewhere else: {node:?}"
+    );
+    assert!(
+        node.get("actions")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|actions| actions
+                .iter()
+                .any(|action| action.as_str() == Some("click"))),
+        "the link in the answer cannot be pressed: {node:?}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}

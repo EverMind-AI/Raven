@@ -1425,6 +1425,9 @@ fn entry_card(state: &State, entry: &Entry, live: bool, previous: Option<Moment>
                             .streaming(live)
                             .selectable(true)
                             .wrap_code(true)
+                            .on_link_tx(|s: &mut State, url: &str, tx: &mut rune::Tx| {
+                                s.open_page(url, tx)
+                            })
                             .build(&kit),
                     )
                     .child(reply_foot(entry, copied, session.clone(), &now))
@@ -15845,6 +15848,7 @@ fn file_body(state: &State, path: &str, content: &str, source: bool, mono: bool)
             .key("file-markdown")
             .selectable(true)
             .wrap_code(true)
+            .on_link_tx(|s: &mut State, url: &str, tx: &mut rune::Tx| s.open_page(url, tx))
             .build(&kit);
     }
     if is_code(path) {
