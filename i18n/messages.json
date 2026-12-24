@@ -16136,6 +16136,7 @@
     "Open in {app}": "用 {app} 打开",
     "Pages this session looked at": "本次会话浏览过的页面",
     "Fetched": "已抓取",
-    "Searched": "已搜索"
+    "Searched": "已搜索",
+    "{kind} file": "{kind} 文件"
   }
 }
