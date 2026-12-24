@@ -577,6 +577,31 @@ fn tree_name(tree: &serde_json::Value, key: &str) -> Option<String> {
     walk(tree.get("accessibility")?, key)
 }
 
+/// Whether any element of the tree carries a name with this text in it.
+fn tree_has_name(tree: &serde_json::Value, needle: &str) -> bool {
+    fn walk(node: &serde_json::Value, needle: &str) -> bool {
+        let Some(map) = node.as_object() else {
+            return false;
+        };
+        if map
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|name| name.contains(needle))
+        {
+            return true;
+        }
+        if let Some(children) = map.get("children").and_then(serde_json::Value::as_array) {
+            return children.iter().any(|child| walk(child, needle));
+        }
+        false
+    }
+    walk(
+        tree.get("accessibility")
+            .unwrap_or(&serde_json::Value::Null),
+        needle,
+    )
+}
+
 #[test]
 fn the_scripted_run_opens_and_closes_every_surface() {
     let dir = std::env::temp_dir().join(format!("raven-rune-smoke-{}", std::process::id()));
@@ -2746,6 +2771,41 @@ fn the_workspace_lists_the_files_the_session_changed() {
             "the changes tree has no {key}: {keys:?}"
         );
     }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_preview_scene_does_not_ask_for_a_worker_it_does_not_have() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-worker-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the worker directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("worker.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "desk-toggle"}]}"#,
+    )
+    .expect("write the worker script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "1.00".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted worker run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the worker tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the worker tree is valid JSON");
+    assert!(
+        !tree_has_name(&tree, "gateway worker"),
+        "the preview scene tells the reader the worker is gone: {:?}",
+        tree_keys(&tree)
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 

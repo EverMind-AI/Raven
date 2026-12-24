@@ -5489,6 +5489,11 @@ impl State {
         {
             return true;
         }
+        // The preview scene answers for itself and has no worker: a reader
+        // there is not to be told that one is gone.
+        if self.connection == Connection::Demo {
+            return false;
+        }
         self.connection = Connection::Offline;
         self.error = Some("The gateway worker is unavailable. Relaunch Raven Rune.".into());
         false
