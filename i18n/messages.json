@@ -16115,6 +16115,8 @@
     "Opened on the host.": "已在主机上打开。",
     "Copy path": "复制路径",
     "Path copied.": "已复制路径。",
-    "Could not copy the path.": "没能复制这个路径。"
+    "Could not copy the path.": "没能复制这个路径。",
+    "Show source": "显示源码",
+    "Show rendered": "显示渲染结果"
   }
 }

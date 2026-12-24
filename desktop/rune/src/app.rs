@@ -4268,6 +4268,9 @@ pub struct State {
     pub workspace_entries: Option<Vec<FsEntry>>,
     pub workspace_busy: bool,
     pub workspace_preview: Option<(String, String)>,
+    /// Whether the preview shows the file's own words rather than the prose
+    /// they are drawn as.
+    pub workspace_source: bool,
     pub workspace_status: Option<String>,
     pub tasks_open: bool,
     pub boards: Option<TaskBoards>,
@@ -4845,6 +4848,7 @@ impl Default for State {
             workspace_entries: None,
             workspace_busy: false,
             workspace_preview: None,
+            workspace_source: false,
             workspace_status: None,
             tasks_open: false,
             boards: None,
@@ -5426,6 +5430,12 @@ impl State {
     /// cannot render opens in whatever the host has for it.
     pub fn open_file(&mut self, path: String) {
         self.dispatch(Action::OpenFile { path });
+    }
+
+    /// Show the previewed file's own words, or the prose they are drawn as:
+    /// a markdown file reads as a document, and as the source it came from.
+    pub fn toggle_workspace_source(&mut self) {
+        self.workspace_source = !self.workspace_source;
     }
 
     /// The folders the rail's conversations were pinned to, latest first,
@@ -13212,6 +13222,7 @@ impl State {
                 truncated,
             } => {
                 self.workspace_preview = Some((path, content));
+                self.workspace_source = false;
                 self.workspace_status = if truncated {
                     Some("Preview truncated.".into())
                 } else {
@@ -16075,7 +16086,7 @@ impl State {
         ]);
         self.workspace_preview = Some((
             "/work/raven/notes.md".into(),
-            "The release notes read well.".into(),
+            "# Release notes\n\nThe checks pass, the notes read well, and the bundle reads its key from the host.\n\n- The checks run on every push.\n- The notes ship with the tag.\n".into(),
         ));
         // The preview keeps a second conversation, so a reader can walk
         // between them and meet the card a tool asked for.
@@ -23292,5 +23303,35 @@ mod copy_path_tests {
             state.notices.last().map(|notice| notice.text.as_str()),
             Some("Could not copy the path.")
         );
+    }
+}
+
+#[cfg(test)]
+mod workspace_source_tests {
+    use super::*;
+
+    #[test]
+    fn a_file_can_be_read_as_its_own_words() {
+        let mut state = State::default();
+        assert!(!state.workspace_source);
+        state.toggle_workspace_source();
+        assert!(state.workspace_source);
+        state.toggle_workspace_source();
+        assert!(!state.workspace_source);
+    }
+
+    #[test]
+    fn another_file_starts_as_the_prose_it_is() {
+        let mut state = State::default();
+        state.toggle_workspace_source();
+        state.apply(
+            Update::WorkspaceFile {
+                path: "/work/raven/notes.md".into(),
+                content: "# Notes".into(),
+                truncated: false,
+            },
+            &mut Tx::default(),
+        );
+        assert!(!state.workspace_source);
     }
 }
