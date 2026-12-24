@@ -2764,18 +2764,23 @@ fn exit_chip(id: u64, code: i64) -> El {
         .child(label(text, 10.5, 600.0, ink))
 }
 
+/// How a long name reads on a chip: short enough for one line.
+fn short_tail(text: &str) -> String {
+    if text.chars().count() > 48 {
+        let head: String = text.chars().take(47).collect();
+        format!("{head}\u{2026}")
+    } else {
+        text.to_owned()
+    }
+}
+
 /// How an address reads on a chip: without its scheme, and short
 /// enough for one line.
 fn short_address(url: &str) -> String {
     let shown = url
         .trim_start_matches("https://")
         .trim_start_matches("http://");
-    if shown.chars().count() > 48 {
-        let head: String = shown.chars().take(47).collect();
-        format!("{head}\u{2026}")
-    } else {
-        shown.to_owned()
-    }
+    short_tail(shown)
 }
 
 /// The address a call read, as the link the web client draws under its
@@ -2851,6 +2856,32 @@ fn citation_chips(id: u64, citations: &[crate::app::Citation]) -> El {
                 .fill(color("#24301f"))
                 .child(label(said.as_str(), 10.5, 600.0, GOLD))
                 .on_press(move |s: &mut State| s.open_citation(&cite)),
+        );
+    }
+    line
+}
+
+/// The files a tool's output names, drawn as the chips the web client
+/// draws inside the output: each one opens the file it names.
+fn file_chips(id: u64, paths: &[String]) -> El {
+    let mut line = row().w_full().gap(6.0);
+    for (index, path) in paths.iter().take(3).enumerate() {
+        let target = path.clone();
+        let shown = short_tail(path);
+        line = line.child(
+            row()
+                .key(format!("tool-call-file-{id}-{index}"))
+                .role("button")
+                .label(path.as_str())
+                .focusable(true)
+                .self_start()
+                .h(18.0)
+                .px(6.0)
+                .center()
+                .radius(8.0)
+                .fill(color("#24301f"))
+                .child(label(shown.as_str(), 10.5, 600.0, GOLD))
+                .on_press(move |s: &mut State| s.desk_open_path(&target)),
         );
     }
     line
@@ -3053,6 +3084,11 @@ fn tool_entry_card(state: &State, entry: &crate::app::Entry, copied: bool) -> El
         // reads an address in the words can follow it.
         if !addresses.is_empty() {
             body = body.child(url_chips(entry.id, &addresses));
+        }
+        // The files the output names, each one openable too.
+        let files = crate::app::paths_in(&preview);
+        if !files.is_empty() {
+            body = body.child(file_chips(entry.id, &files));
         }
         // The exit code as its own chip: the output a reader reads does not
         // have to carry the code in its last line to say how it ended.
