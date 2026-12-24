@@ -140,13 +140,7 @@ fn provider_mark(name: &str, slug: &str, size: f32) -> El {
         ))
 }
 
-fn button(
-    key: &str,
-    title: &str,
-    primary: bool,
-    enabled: bool,
-    action: impl Fn(&mut State) + 'static,
-) -> El {
+fn button_el(key: &str, title: &str, primary: bool, enabled: bool) -> El {
     let title = crate::i18n::localize(title.to_owned());
     let title = title.as_str();
     let (bg, hover, ink) = match (primary, enabled) {
@@ -154,7 +148,7 @@ fn button(
         (false, true) => (PANEL, "#332b21", TEXT),
         _ => ("#24201b", "#24201b", "#8e8374"),
     };
-    let control = row()
+    row()
         .key(key)
         .role("button")
         .label(title)
@@ -168,7 +162,34 @@ fn button(
         .hover_fill(color(hover))
         .press_fill(color(if primary { "#d9a43a" } else { "#332b21" }))
         .press_scale(0.97)
-        .child(label(title, 13.0, 600.0, ink));
+        .child(label(title, 13.0, 600.0, ink))
+}
+
+fn button(
+    key: &str,
+    title: &str,
+    primary: bool,
+    enabled: bool,
+    action: impl Fn(&mut State) + 'static,
+) -> El {
+    let control = button_el(key, title, primary, enabled);
+    if enabled {
+        control.on_press(action)
+    } else {
+        control
+    }
+}
+
+/// A button whose action needs the host: the clipboard, the window, the
+/// transaction itself.
+fn button_tx(
+    key: &str,
+    title: &str,
+    primary: bool,
+    enabled: bool,
+    action: impl Fn(&mut State, &mut rune::Tx) + 'static,
+) -> El {
+    let control = button_el(key, title, primary, enabled);
     if enabled {
         control.on_press(action)
     } else {
@@ -6728,6 +6749,16 @@ fn desk_pane_view(state: &State, pane: &DeskPane, solo: bool) -> El {
             11.0,
             450.0,
             MUTED,
+        ));
+    }
+    if matches!(pane.kind, DeskPaneKind::Change | DeskPaneKind::File) && !pane.path.is_empty() {
+        let path = pane.path.clone();
+        head = head.child(button_tx(
+            &format!("desk-pane-{id}-copy"),
+            "Copy path",
+            false,
+            true,
+            move |s: &mut State, tx: &mut rune::Tx| s.copy_path(&path, tx),
         ));
     }
     head = head
@@ -15234,6 +15265,7 @@ fn workspace_page(state: &State) -> El {
         Some((path, content)) => {
             let reveal = path.clone();
             let open = path.clone();
+            let copy = path.clone();
             col()
                 .w_full()
                 .grow(1.0)
@@ -15245,6 +15277,13 @@ fn workspace_page(state: &State) -> El {
                         .gap(8.0)
                         .center_y()
                         .child(label(path.as_str(), 12.5, 600.0, TEXT).grow(1.0).truncate())
+                        .child(button_tx(
+                            "workspace-copy",
+                            "Copy path",
+                            false,
+                            state.can_switch(),
+                            move |s: &mut State, tx: &mut rune::Tx| s.copy_path(&copy, tx),
+                        ))
                         .child(button(
                             "workspace-reveal",
                             reveal_label,

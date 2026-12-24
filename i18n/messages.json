@@ -16112,6 +16112,9 @@
     "Show in File Explorer": "在文件资源管理器中显示",
     "Open in default app": "用默认应用打开",
     "Shown in the file manager.": "已在文件管理器中显示。",
-    "Opened on the host.": "已在主机上打开。"
+    "Opened on the host.": "已在主机上打开。",
+    "Copy path": "复制路径",
+    "Path copied.": "已复制路径。",
+    "Could not copy the path.": "没能复制这个路径。"
   }
 }
