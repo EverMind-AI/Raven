@@ -2815,12 +2815,28 @@ fn tool_entry_card(state: &State, entry: &crate::app::Entry, copied: bool) -> El
             head = head.child(label(bare.as_str(), 12.5, 600.0, GOLD));
         }
     }
-    head = head.child(
-        label(call.label.as_str(), 12.0, 450.0, MUTED)
-            .grow(1.0)
-            .shrink()
-            .truncate(),
-    );
+    // The name of the file a call was about opens it, the way the web
+    // client opens the document a path names.
+    let label_text = label(call.label.as_str(), 12.0, 450.0, MUTED)
+        .grow(1.0)
+        .shrink()
+        .truncate();
+    head = head.child(match &call.path {
+        Some(path) => {
+            let open = path.clone();
+            row()
+                .key(format!("tool-call-path-{}", entry.id))
+                .role("button")
+                .label(call.label.as_str())
+                .focusable(true)
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .on_press(move |s: &mut State| s.desk_open_path(&open))
+                .child(label_text)
+        }
+        None => label_text,
+    });
     let added: u64 = call.changes.iter().map(|change| change.added).sum();
     let removed: u64 = call.changes.iter().map(|change| change.removed).sum();
     if added > 0 {

@@ -663,6 +663,20 @@ pub fn split_mcp_name(name: &str) -> (Option<String>, String) {
     (Some(server.to_owned()), tool.replace('_', " "))
 }
 
+/// The file a call was about, when it names one: the path its arguments
+/// carry, the way the web client reads it.
+pub fn tool_path(name: &str, arguments: &Map<String, Value>) -> Option<String> {
+    if matches!(name, "list_dir" | "raven_config") {
+        return None;
+    }
+    arguments
+        .get("path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .map(str::to_owned)
+}
+
 /// The line that says what a failure was, the way the page reads it: the
 /// first line that looks like an error, or the first line at all.
 pub fn first_error_line(text: &str, cap: usize) -> String {
@@ -4138,6 +4152,8 @@ pub struct ToolCall {
     pub preview: String,
     /// The pictures the call made, when what it made was a picture.
     pub media: Option<ToolMedia>,
+    /// The file the call was about, when it named one.
+    pub path: Option<String>,
 }
 
 /// What a media call produced, read once: the pictures it made, and whether
@@ -15127,6 +15143,7 @@ impl State {
                         .map(|call| parse_arguments(&call.arguments))
                         .unwrap_or_default();
                     self.record_page(&name, &arguments);
+                    let path = tool_path(&name, &arguments);
                     let mut entry = ToolCall {
                         label: tool_label(&name, &arguments, None),
                         name,
@@ -15136,6 +15153,7 @@ impl State {
                         diff: message.diff.clone().unwrap_or_default(),
                         preview: message.text.clone().unwrap_or_default(),
                         media: None,
+                        path,
                     };
                     for removed in message.file_removed.unwrap_or_default() {
                         let deleted = removed
@@ -15295,6 +15313,7 @@ impl State {
                 self.live = None;
                 self.record_page(&name, &arguments);
                 let label = tool_label(&name, &arguments, display.as_deref());
+                let path = tool_path(&name, &arguments);
                 self.tools.insert(
                     tool_call_id,
                     ToolCall {
@@ -15306,6 +15325,7 @@ impl State {
                         diff: String::new(),
                         preview: String::new(),
                         media: None,
+                        path,
                     },
                 );
             }
@@ -15331,6 +15351,7 @@ impl State {
                         diff: String::new(),
                         preview: String::new(),
                         media: None,
+                        path: None,
                     });
                 call.ok = ok;
                 call.truncated = truncated;
@@ -15616,6 +15637,7 @@ impl State {
             diff: String::new(),
             preview: "Release notes for 1.4\nExit code: 0".into(),
             media: None,
+            path: None,
         });
         self.add(
             Role::Raven,
@@ -16706,6 +16728,7 @@ impl State {
             )
             .into(),
             media: None,
+            path: None,
         });
         self.add(
             Role::Raven,
@@ -16724,6 +16747,28 @@ impl State {
             diff: String::new(),
             preview: "1.4 ships the bundle key on Friday.".into(),
             media: None,
+            path: None,
+        });
+        // A call that was about a file, so a reader can press the name of
+        // the file and have it open.
+        self.add_tool(ToolCall {
+            name: "read_file".into(),
+            label: "raven/main.rs".into(),
+            ok: true,
+            truncated: false,
+            changes: Vec::new(),
+            diff: String::new(),
+            preview: concat!(
+                "fn main() {\n",
+                "    let checks = run_checks();\n",
+                "    if checks.failed() {\n",
+                "        eprintln!(\"the checks did not pass\");\n",
+                "    }\n",
+                "}\n",
+            )
+            .into(),
+            media: None,
+            path: Some("/work/raven/main.rs".into()),
         });
         // A call that made a picture, so a reader meets the picture the
         // card names.
@@ -16737,6 +16782,7 @@ impl State {
             diff: String::new(),
             preview: poster.into(),
             media: tool_media(poster),
+            path: None,
         });
         // The picture the preview scene draws for itself.
         if let Some(picture) = demo_picture() {
@@ -16844,6 +16890,26 @@ mod tests {
         assert_eq!(split_mcp_name("mcp_acme"), (None, "mcp_acme".to_owned()));
         assert_eq!(split_mcp_name("mcp__tool"), (None, "mcp__tool".to_owned()));
         assert_eq!(split_mcp_name("mcp_acme_"), (None, "mcp_acme_".to_owned()));
+    }
+
+    #[test]
+    fn a_call_names_the_file_it_was_about() {
+        let args: Map<String, Value> =
+            serde_json::from_value(json!({ "path": "/work/raven/main.rs" }))
+                .expect("arguments parse");
+        assert_eq!(
+            tool_path("read_file", &args),
+            Some("/work/raven/main.rs".to_owned())
+        );
+        // A tool that names no file keeps its own name.
+        let none: Map<String, Value> = Map::new();
+        assert_eq!(tool_path("web_search", &none), None);
+        // A folder is not a file.
+        assert_eq!(tool_path("list_dir", &args), None);
+        // An empty path is no path.
+        let empty: Map<String, Value> =
+            serde_json::from_value(json!({ "path": "  " })).expect("arguments parse");
+        assert_eq!(tool_path("read_file", &empty), None);
     }
 
     #[test]
@@ -19071,6 +19137,7 @@ mod fold_tests {
             diff: String::new(),
             preview: "wrote 1 line".into(),
             media: None,
+            path: None,
         });
         state.add(Role::Raven, "Writing them now.".into());
         state
@@ -19116,6 +19183,7 @@ mod fold_tests {
             diff: String::new(),
             preview: String::new(),
             media: None,
+            path: None,
         });
         state.add(Role::Raven, "The diff looks good.".into());
         state.fold_turns();

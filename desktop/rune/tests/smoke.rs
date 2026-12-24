@@ -2954,6 +2954,61 @@ fn a_command_says_how_it_ended() {
 }
 
 #[test]
+fn a_tool_call_opens_the_file_it_names() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-tool-file-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the tool file directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("tool-file.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.60, "type": "tap", "key": "tool-call-path-16"}]}"#,
+    )
+    .expect("write the tool file script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.50,1.40".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted tool file run must finish");
+    let shut = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the shut tree");
+    let shut: serde_json::Value = serde_json::from_str(&shut).expect("the shut tree is valid JSON");
+    assert!(
+        tree_has_name(&shut, "raven/main.rs"),
+        "the tool call does not name the file it was about: {:?}",
+        tree_keys(&shut)
+    );
+    assert!(
+        !tree_keys(&shut)
+            .iter()
+            .any(|key| key.starts_with("desk-pane-")),
+        "the file opens before the reader asks for it: {:?}",
+        tree_keys(&shut)
+    );
+    let open = std::fs::read_to_string(dir.join("tree.1.json")).expect("read the open tree");
+    let open: serde_json::Value = serde_json::from_str(&open).expect("the open tree is valid JSON");
+    assert!(
+        tree_keys(&open)
+            .iter()
+            .any(|key| key.starts_with("desk-pane-")),
+        "the file does not open when its name is pressed: {:?}",
+        tree_keys(&open)
+    );
+    assert!(
+        tree_has_name(&open, "fn main() {"),
+        "the desk does not show the file the call named: {:?}",
+        tree_keys(&open)
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_tool_call_shows_the_picture_it_made() {
     let dir = std::env::temp_dir().join(format!("raven-rune-tool-picture-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the tool picture directory");
@@ -2961,7 +3016,7 @@ fn a_tool_call_shows_the_picture_it_made() {
     let script = dir.join("tool-picture.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.60, "type": "tap", "key": "tool-call-detail-16"}]}"#,
+        r#"{"events": [{"t": 0.60, "type": "tap", "key": "tool-call-detail-17"}]}"#,
     )
     .expect("write the tool picture script");
     App::new(raven_rune::spec())
