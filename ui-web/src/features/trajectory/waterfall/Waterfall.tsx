@@ -1552,9 +1552,9 @@ export function Waterfall(): JSX.Element {
               style={{ top: link.y1, left: `calc(var(--wf-gutter) + (100% - var(--wf-gutter)) * ${link.x1.toFixed(4)})` }} />
           ))}
           {painted}
-          {tip}
         </div>
       </div>
+      {tip}
     </div>
   )
 }

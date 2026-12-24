@@ -28,6 +28,25 @@ describe('the overlay room', () => {
     })
   })
 
+  it('clears visible phone tabs on module pages and chats without a dock, except under a veil', () => {
+    viewport(390, 800)
+    document.body.innerHTML = '<div class="chrome-tabs"></div><div class="chat"></div><div class="page" data-open="true"></div>'
+    const tabs = document.querySelector<HTMLElement>('.chrome-tabs')!
+    const page = document.querySelector<HTMLElement>('.page')!
+    const chat = document.querySelector<HTMLElement>('.chat')!
+    box(tabs, { top: 712, left: 12, width: 366, height: 56 })
+    box(chat, { top: 0, left: 0, width: 390, height: 800 })
+    expect(overlayRoom(page).bottom).toBe(712 - OVERLAY_EDGE)
+    expect(overlayRoom(chat).bottom).toBe(712 - OVERLAY_EDGE)
+    chat.style.setProperty('--lift', '180px')
+    expect(overlayRoom(chat).bottom).toBe(620 - OVERLAY_EDGE)
+    tabs.style.visibility = 'hidden'
+    expect(overlayRoom(page).bottom).toBe(800 - OVERLAY_EDGE)
+    tabs.style.visibility = 'visible'
+    document.body.insertAdjacentHTML('beforeend', '<div class="veil" data-open="true"></div>')
+    expect(overlayRoom(page).bottom).toBe(800 - OVERLAY_EDGE)
+  })
+
   it('also keeps clear of the chat header and the docked bottom in the chat column', () => {
     viewport(1000, 800)
     document.body.innerHTML = '<div class="chat"><div class="top"></div></div>'

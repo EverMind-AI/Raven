@@ -232,6 +232,47 @@ describe('a markdown document outline', () => {
     }
   })
 
+  it('keeps the outline menu open for a press, focus or scroll on a clipped tooltip', async () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const restore = setWidth(640)
+    try {
+      render(<MarkdownDocument text={TEXT} menuSlot={host} />)
+      const details = host.querySelector<HTMLDetailsElement>('.workspace-md-menu')!
+      act(() => { details.open = true })
+      const pop = document.querySelector<HTMLElement>('.workspace-md-pop')!
+      const anchor = pop.querySelector<HTMLElement>('a')!
+      const tip = document.createElement('div')
+      tip.className = 'tipp'
+      tip.dataset.on = 'true'
+      tip.dataset.scroll = 'true'
+      tip.tabIndex = 0
+      const line = document.createElement('span')
+      tip.appendChild(line)
+      document.body.appendChild(tip)
+      act(() => { fireEvent.pointerDown(line) })
+      expect(details.open).toBe(true)
+      act(() => { tip.dispatchEvent(new Event('scroll')) })
+      expect(details.open).toBe(true)
+      act(() => { line.dispatchEvent(new FocusEvent('focusin', { bubbles: true })) })
+      expect(details.open).toBe(true)
+      anchor.focus()
+      act(() => {
+        anchor.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: tip }))
+      })
+      await act(async () => { await Promise.resolve() })
+      expect(details.open).toBe(true)
+      expect(document.querySelector('.workspace-md-pop')).not.toBeNull()
+      act(() => { fireEvent.pointerDown(document.body) })
+      expect(details.open).toBe(false)
+      expect(document.querySelector('.workspace-md-pop')).toBeNull()
+      tip.remove()
+    } finally {
+      restore()
+      host.remove()
+    }
+  })
+
   it('takes the keyboard into the portal menu and returns it on Escape', () => {
     const host = document.createElement('div')
     document.body.appendChild(host)

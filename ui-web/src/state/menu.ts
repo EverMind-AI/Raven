@@ -21,6 +21,7 @@
 
 import { overlayRoom } from './room'
 import { makeStore } from './store'
+import { inScrollableTip } from './tooltip'
 
 import type { Box } from './room'
 
@@ -225,13 +226,15 @@ export function onResize(): void {
 }
 
 /* The page scrolling under an open menu takes it down -- the rows point at a
-   trigger that has moved away. A scroll inside the menu itself is the reader
-   reading the rest of a capped menu and leaves it up. */
+   trigger that has moved away. A scroll inside the menu itself, or inside a
+   clipped tooltip that is deliberately a scroll region, is the reader reading
+   and leaves it up. */
 export function onScroll(event: Event): void {
   const menu = get().host
   if (!menu || menu.dataset.open !== 'true') return
   const target = event.target
   if (target instanceof Node && menu.contains(target)) return
+  if (inScrollableTip(target)) return
   /* happy-dom, the test DOM, matches :focus and :has but not :focus-within. */
   close(menu.matches(':has(:focus)'))
 }
@@ -250,5 +253,6 @@ export function pick(item: MenuItem): void {
    pointer landed on may stop the event, and the menu still has to come down. */
 export function onPointerDown(event: PointerEvent): void {
   const target = event.target as Element | null
+  if (inScrollableTip(target)) return
   if (!target?.closest('#menu') && !get().trigger?.contains(target)) close()
 }

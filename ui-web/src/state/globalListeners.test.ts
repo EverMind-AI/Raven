@@ -44,16 +44,14 @@ Object.defineProperty(window, 'visualViewport', { configurable: true, value: vis
    The handler is in the row rather than in a second table keyed by position:
    the old one held `[1, browser.trap] ... [21, updates.onVisible]`, so
    inserting a listener renumbered every row below it and the two tables could
-   disagree about which row was which. Four handlers are this module's own and
-   cannot be named from outside -- the popover arbitration, the code-block copy,
-   the Escape chain and the settings shortcut -- and those four are what the
-   order pins instead, together with the source-text case in
+   disagree about which row was which. The order pins the handlers that
+   cannot be named from outside, together with the source-text case in
    state/escapeOrder.test.ts that holds every keydown the page installs to the
    bubble phase.
 
    Identity, not shape, because two rows of the same shape are the pairs that
    matter most: which of the two capture-phase pointerdown listeners closes
-   first, and which of the two capture-phase scroll listeners reads first, are
+   first, and which of the three capture-phase scroll listeners reads first, are
    decisions no (target, type, phase) triple can tell apart. */
 const ORDER: ReadonlyArray<readonly [string, string, string, unknown, string]> = [
   ['document', 'click', 'capture', null, 'a prose link previewing its address on a touch tap'],
@@ -134,6 +132,7 @@ afterEach(() => {
 describe('the page\'s page-level listeners', () => {
   it('registers thirty-five, in one order, nothing twice', () => {
     const rows = record()
+    expect(rows).toHaveLength(35)
     expect(rows.map(([target, type, phase]) => [target, type, phase]))
       .toEqual(ORDER.map(([target, type, phase]) => [target, type, phase]))
   })

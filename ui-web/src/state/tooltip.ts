@@ -84,6 +84,10 @@ export function inPillLayer(target: EventTarget | null): boolean {
   return target instanceof Element && target.closest(SELF_ANSWERED) !== null
 }
 
+export function inScrollableTip(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest('.tipp[data-on="true"][data-scroll="true"]') !== null
+}
+
 function clearLeave(): void {
   if (leaveTimer === null) return
   clearTimeout(leaveTimer)

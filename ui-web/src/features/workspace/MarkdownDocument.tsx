@@ -23,6 +23,7 @@ import { Icon } from '../../components/Icon'
 import { t } from '../../i18n/t'
 import { mdDocument } from '../../lib/prose'
 import { overlayRoom } from '../../state/room'
+import { inScrollableTip } from '../../state/tooltip'
 
 import type { JSX, MouseEvent } from 'react'
 
@@ -151,10 +152,12 @@ export function MarkdownDocument({ text, menuSlot }: {
       setMenuOpen(false)
     }
     let pressed: Node | null = null
+    const inside = (node: Node | null | undefined): boolean =>
+      !!node && (details.contains(node) || !!popup.current?.contains(node) || inScrollableTip(node))
     const onPointer = (event: PointerEvent): void => {
       const target = event.target as Node | null
       pressed = target
-      if (target && (details.contains(target) || popup.current?.contains(target))) return
+      if (inside(target)) return
       close()
     }
     const onKey = (event: KeyboardEvent): void => {
@@ -165,26 +168,25 @@ export function MarkdownDocument({ text, menuSlot }: {
     }
     const onScroll = (event: Event): void => {
       const target = event.target as Node | null
-      if (target && popup.current?.contains(target)) return
+      if (inside(target)) return
       close()
     }
     const onFocusIn = (event: FocusEvent): void => {
       const target = event.target as Node | null
-      if (target && (details.contains(target) || popup.current?.contains(target))) return
+      if (inside(target)) return
       if (details.open) close()
     }
     const onFocusOut = (event: FocusEvent): void => {
       const source = event.target as Node | null
-      if (!source || (!details.contains(source) && !popup.current?.contains(source))) return
+      if (!inside(source)) return
       const next = event.relatedTarget as Node | null
-      if (next && (details.contains(next) || popup.current?.contains(next))) { pressed = null; return }
+      if (inside(next)) { pressed = null; return }
       if (next) { close(); return }
       queueMicrotask(() => {
-        const pressedInside = pressed !== null && (details.contains(pressed) || !!popup.current?.contains(pressed))
+        const pressedInside = inside(pressed)
         pressed = null
         if (pressedInside) return
-        const active = document.activeElement
-        if (active && (details.contains(active) || popup.current?.contains(active))) return
+        if (inside(document.activeElement)) return
         if (details.open) close()
       })
     }
