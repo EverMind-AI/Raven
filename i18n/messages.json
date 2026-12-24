@@ -16101,6 +16101,12 @@
     "Could not take {pattern} back; remove it under permissions.tools.exec in the config": "无法撤销 {pattern}，请在配置的 permissions.tools.exec 中自行删除。",
     "Waiting on you": "在等你回答",
     "Choose a local folder...": "选择本地文件夹…",
-    "Not a workspace: Raven's own data is here or beneath it.": "这不是工作区：Raven 自己的数据就在这里或它的下面。"
+    "Not a workspace: Raven's own data is here or beneath it.": "这不是工作区：Raven 自己的数据就在这里或它的下面。",
+    "Session packages": "会话包",
+    "Add a session package someone sent you: an export, a bug report or a trajectory report.": "添加别人发给你的会话包：导出包、问题报告或轨迹报告。",
+    "Add a package...": "添加会话包…",
+    "Import anyway": "仍然导入",
+    "Imported \"{title}\".": "已导入“{title}”。",
+    "This package was already imported as \"{title}\".": "这个包已经作为“{title}”导入过了。"
   }
 }

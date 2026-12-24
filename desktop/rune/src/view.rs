@@ -11382,6 +11382,55 @@ fn import_export_page(state: &State) -> El {
     }
     body = body.child(package);
 
+    body = body.child(label("Session packages", 15.0, 600.0, MUTED));
+    let mut packages = col()
+        .w_full()
+        .padding(14.0)
+        .gap(8.0)
+        .radius(10.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .child(
+            label(
+                "Add a session package someone sent you: an export, a bug report or a trajectory report.",
+                13.0,
+                500.0,
+                TEXT,
+            )
+            .wrap_anywhere(),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .child(button(
+                    "import-package",
+                    "Add a package...",
+                    true,
+                    !state.import_upload_busy,
+                    State::pick_imported_package,
+                )),
+        );
+    if let Some(status) = &state.import_upload_status {
+        packages = packages.child(
+            row().w_full().gap(8.0).center_y().child(
+                label(status.as_str(), 12.5, 500.0, MUTED)
+                    .grow(1.0)
+                    .wrap_anywhere(),
+            ),
+        );
+    }
+    if state.import_again {
+        packages = packages.child(row().w_full().gap(8.0).center_y().child(button(
+            "import-package-again",
+            "Import anyway",
+            false,
+            !state.import_upload_busy,
+            State::import_package_again,
+        )));
+    }
+    body = body.child(packages);
+
     body = body.child(label("Import", 15.0, 600.0, MUTED));
     let running = state
         .import_status

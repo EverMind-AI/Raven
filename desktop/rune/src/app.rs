@@ -2621,6 +2621,15 @@ pub enum Action {
     /// Open the host's own folder dialog, for the folder a new conversation
     /// runs in.
     PickWorkdir,
+    /// A session package the reader picked: the host imports it, unless it
+    /// says the package is already there.
+    UploadImported {
+        name: String,
+        content_b64: String,
+    },
+    /// Import the package again, whatever the host said about it being
+    /// there already.
+    ImportAgain,
     AnswerClarify {
         request_id: String,
         answer: String,
@@ -3132,6 +3141,12 @@ pub enum Update {
     WorkdirPicked {
         path: String,
         ok: bool,
+    },
+    /// What a package import left behind: the session it made, or the one
+    /// that was already there.
+    Imported {
+        title: String,
+        duplicate: bool,
     },
     Clarify(Box<ClarifyRequest>),
     ClarifyClosed(String),
@@ -4143,6 +4158,12 @@ pub struct State {
     pub trajectory_export_notice: Option<String>,
     pub trajectory_export_busy: bool,
     pub import_scan: Option<ImportScan>,
+    /// Whether the host said the package was already there, so the reader
+    /// can have it imported anyway.
+    pub import_again: bool,
+    /// What the host said about the package: imported, or already there.
+    pub import_upload_status: Option<String>,
+    pub import_upload_busy: bool,
     pub import_status: Option<ImportStatus>,
     pub import_selected: Vec<String>,
     pub import_tier: String,
@@ -4722,6 +4743,9 @@ impl Default for State {
             trajectory_export_notice: None,
             trajectory_export_busy: false,
             import_scan: None,
+            import_again: false,
+            import_upload_status: None,
+            import_upload_busy: false,
             import_status: None,
             import_selected: Vec::new(),
             import_tier: "memory_files".into(),
@@ -5358,6 +5382,24 @@ impl State {
         }
         self.new_session_menu_open = false;
         self.dispatch(Action::PickWorkdir);
+    }
+
+    /// Open the host's file picker for a session package: the kind of
+    /// package a reader is sent, an export or a bug report.
+    pub fn pick_imported_package(&mut self) {
+        let Some(sender) = self.commands.clone() else {
+            self.import_upload_status = Some("The gateway worker is unavailable.".into());
+            return;
+        };
+        self.import_upload_status = None;
+        crate::picker::pick(crate::picker::PickPurpose::Imported, sender);
+    }
+
+    /// Import the package again, whatever the host said about it being
+    /// there already.
+    pub fn import_package_again(&mut self) {
+        self.import_upload_status = None;
+        self.import_upload_busy = self.dispatch(Action::ImportAgain);
     }
 
     /// The folders the rail's conversations were pinned to, latest first,
@@ -14194,6 +14236,22 @@ impl State {
                 self.folder_dialog = capabilities
                     .iter()
                     .any(|capability| capability == "folder-dialog-v1");
+            }
+            Update::Imported { title, duplicate } => {
+                self.import_upload_busy = false;
+                self.import_again = duplicate;
+                if duplicate {
+                    self.import_upload_status = Some(crate::i18n::fill(
+                        "This package was already imported as \"{title}\".",
+                        &[("title", &title)],
+                    ));
+                } else {
+                    self.import_upload_status = Some(crate::i18n::fill(
+                        "Imported \"{title}\".",
+                        &[("title", &title)],
+                    ));
+                    let _ = self.dispatch(Action::Refresh);
+                }
             }
             Update::WorkdirPicked { path, ok } => {
                 if ok && !path.is_empty() {
@@ -23086,5 +23144,50 @@ mod folder_dialog_tests {
             }
             _ => panic!("the conversation must start in the folder that was chosen"),
         }
+    }
+}
+
+#[cfg(test)]
+mod imported_tests {
+    use super::*;
+
+    #[test]
+    fn a_package_the_host_imports_says_so() {
+        let mut state = State::default();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.apply(
+            Update::Imported {
+                title: "Bug report".into(),
+                duplicate: false,
+            },
+            &mut Tx::default(),
+        );
+        assert_eq!(
+            state.import_upload_status.as_deref(),
+            Some("Imported \"Bug report\".")
+        );
+        assert!(!state.import_again);
+        assert!(
+            actions.try_recv().is_ok(),
+            "the rail is refreshed so the session shows under Imported"
+        );
+    }
+
+    #[test]
+    fn a_package_that_is_already_there_can_be_imported_anyway() {
+        let mut state = State::default();
+        state.apply(
+            Update::Imported {
+                title: "Bug report".into(),
+                duplicate: true,
+            },
+            &mut Tx::default(),
+        );
+        assert_eq!(
+            state.import_upload_status.as_deref(),
+            Some("This package was already imported as \"Bug report\".")
+        );
+        assert!(state.import_again);
     }
 }

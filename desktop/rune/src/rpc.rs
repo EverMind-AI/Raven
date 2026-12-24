@@ -18,21 +18,22 @@ use crate::protocol::{
     DagGet, DagNodeReply, DagRunList, Decision, DeckTemplatePagesReply, DeckTemplatePickReply,
     DeckTemplatesListReply, DeliverablesList, EverosRoles, ExtAgentRows, ExtList, FsDirsReply,
     FsList, FsPickDirReply, FsRead, FsUpload, ImportRun, ImportScan, ImportStatus, ImportStop,
-    InputHistoryList, KnowledgeBaseReply, KnowledgeBases, KnowledgeChunksReply, KnowledgeDocuments,
-    KnowledgeFolderReply, KnowledgeFolders, KnowledgePagesReply, KnowledgeSearch, KnowledgeStatus,
-    MachineAdded, MachineInstallStarted, MachineProblems, MachineRemoved, MachineRows,
-    MachinesLocalKeysReply, MemoryList, MemoryStats, ModelCheckKey, ModelDisconnect,
-    ModelFetchModelsReply, ModelOptions, ModelSaveKey, OauthLoginReply, PlugReply,
-    PlughubDetailReply, ProjectSkillsReply, ProviderKeyReply, Push, Sent, Session, SessionBranch,
-    SessionCleared, SessionCompressed, SessionDelete, SessionEffortReply, SessionExport,
-    SessionKnowledge, SessionList, SessionModeReply, SessionOpen, SessionPinned, SessionSearch,
-    SessionTitle, SettingsGet, SettingsSet, SettingsUsage, SetupStatus, SkillDetail,
-    SkillhubRemoveReply, SubagentCancelInstanceReply, SubagentContext, SubagentInstanceCreateReply,
-    SubagentInstanceForgetReply, SubagentInstanceModeReply, SubagentInstanceModelReply,
-    SubagentInstanceTurnsReply, SubagentInstancesReply, SubagentList, SubagentPresetsReply,
-    Subscription, SystemUpgrade, SystemVersion, TaskBoardReply, TaskBoards, TaskList,
-    TrajectoryBlockReply, TrajectoryChangesReply, TrajectoryDetail, TrajectoryExportJob,
-    TrajectoryExportStatus, TrajectoryList, TrajectoryState, TrajectoryTurns, parse_board_reply,
+    ImportedUploadReply, InputHistoryList, KnowledgeBaseReply, KnowledgeBases,
+    KnowledgeChunksReply, KnowledgeDocuments, KnowledgeFolderReply, KnowledgeFolders,
+    KnowledgePagesReply, KnowledgeSearch, KnowledgeStatus, MachineAdded, MachineInstallStarted,
+    MachineProblems, MachineRemoved, MachineRows, MachinesLocalKeysReply, MemoryList, MemoryStats,
+    ModelCheckKey, ModelDisconnect, ModelFetchModelsReply, ModelOptions, ModelSaveKey,
+    OauthLoginReply, PlugReply, PlughubDetailReply, ProjectSkillsReply, ProviderKeyReply, Push,
+    Sent, Session, SessionBranch, SessionCleared, SessionCompressed, SessionDelete,
+    SessionEffortReply, SessionExport, SessionKnowledge, SessionList, SessionModeReply,
+    SessionOpen, SessionPinned, SessionSearch, SessionTitle, SettingsGet, SettingsSet,
+    SettingsUsage, SetupStatus, SkillDetail, SkillhubRemoveReply, SubagentCancelInstanceReply,
+    SubagentContext, SubagentInstanceCreateReply, SubagentInstanceForgetReply,
+    SubagentInstanceModeReply, SubagentInstanceModelReply, SubagentInstanceTurnsReply,
+    SubagentInstancesReply, SubagentList, SubagentPresetsReply, Subscription, SystemUpgrade,
+    SystemVersion, TaskBoardReply, TaskBoards, TaskList, TrajectoryBlockReply,
+    TrajectoryChangesReply, TrajectoryDetail, TrajectoryExportJob, TrajectoryExportStatus,
+    TrajectoryList, TrajectoryState, TrajectoryTurns, parse_board_reply,
 };
 
 /// The tools the reader switched off, as the config holds them.
@@ -439,9 +440,32 @@ pub struct Client<'a, W, F> {
     pub subscription: Option<String>,
     pub notify: &'a F,
     pub ready: bool,
+    /// The package the reader picked, kept so "import it anyway" can send
+    /// it again without asking for the file a second time.
+    pub last_import: Option<(String, String)>,
 }
 
 impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
+    /// Send a session package to the host: the session it makes, or the one
+    /// that was already there.
+    async fn upload_imported(
+        &mut self,
+        name: &str,
+        content_b64: &str,
+        force: bool,
+    ) -> Result<ImportedUploadReply> {
+        self.rpc
+            .call(
+                "imported.upload",
+                json!({
+                    "name": name,
+                    "content_b64": content_b64,
+                    "force": force
+                }),
+            )
+            .await
+    }
+
     async fn refresh(&mut self) -> Result<()> {
         let list: SessionList = self
             .rpc
@@ -3979,6 +4003,24 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 (self.notify)(Update::WorkdirPicked {
                     path: reply.path,
                     ok: reply.ok,
+                });
+            }
+            Action::UploadImported { name, content_b64 } => {
+                let reply = self.upload_imported(&name, &content_b64, false).await?;
+                self.last_import = Some((name, content_b64));
+                (self.notify)(Update::Imported {
+                    title: reply.title,
+                    duplicate: reply.status == "duplicate",
+                });
+            }
+            Action::ImportAgain => {
+                let Some((name, content_b64)) = self.last_import.clone() else {
+                    return Ok(());
+                };
+                let reply = self.upload_imported(&name, &content_b64, true).await?;
+                (self.notify)(Update::Imported {
+                    title: reply.title,
+                    duplicate: reply.status == "duplicate",
                 });
             }
             Action::Revoke { approval } => {
