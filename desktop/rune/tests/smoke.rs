@@ -2012,6 +2012,57 @@ fn the_work_of_a_conversation_can_be_seen_and_stopped() {
 }
 
 #[test]
+fn the_composer_shows_the_picture_it_carries() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-attach-thumb-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the attach thumbnail directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("attach-thumb.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.30, "type": "tap", "key": "attach-picture-0"}, {"t": 0.90, "type": "tap", "key": "image-preview-close"}]}"#,
+    )
+    .expect("write the attach thumbnail script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.70,1.40".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted attach thumbnail run must finish");
+    let opened: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.0.json")).expect("read the opened tree"),
+    )
+    .expect("the opened tree is valid JSON");
+    let opened_keys = tree_keys(&opened);
+    for key in ["image-preview", "lightbox-image"] {
+        assert!(
+            opened_keys.iter().any(|found| found == key),
+            "the picture of the composer is open on its own: {opened_keys:?}"
+        );
+    }
+    let closed: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.1.json")).expect("read the closed tree"),
+    )
+    .expect("the closed tree is valid JSON");
+    let closed_keys = tree_keys(&closed);
+    assert!(
+        closed_keys.iter().any(|found| found == "attach-picture-0"),
+        "the composer shows the picture it carries: {closed_keys:?}"
+    );
+    assert!(
+        !closed_keys.iter().any(|found| found == "lightbox-image"),
+        "the picture is put away: {closed_keys:?}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_task_opens_into_the_board_of_its_steps() {
     let dir = std::env::temp_dir().join(format!("raven-rune-task-fork-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the task fork directory");

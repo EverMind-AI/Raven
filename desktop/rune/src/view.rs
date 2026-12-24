@@ -5422,46 +5422,65 @@ fn composer(state: &State) -> El {
             .scroll(ScrollSpec::default());
         for (index, attachment) in state.attachments.iter().enumerate() {
             let remove_index = index;
-            tray = tray.child(
-                row()
-                    .w_full()
-                    .center_y()
-                    .gap(6.0)
-                    .px(6.0)
-                    .py(3.0)
-                    .radius(5.0)
-                    .fill(color(BASE))
-                    .border_sides([1.0; 4], color(RULE))
-                    .child(
-                        label(attachment.name.as_str(), 12.0, 600.0, TEXT)
-                            .shrink()
-                            .truncate(),
-                    )
-                    .child(
-                        label(
-                            if attachment.uploading {
-                                "uploading...".to_owned()
-                            } else if let Some(size) = attachment.size {
-                                format!("{} ({})", attachment.path, file_size(size))
-                            } else {
-                                attachment.path.clone()
-                            },
-                            10.5,
-                            450.0,
-                            if attachment.uploading { GOLD } else { MUTED },
-                        )
-                        .grow(1.0)
-                        .min_w(0.0)
+            let mut item = row()
+                .w_full()
+                .center_y()
+                .gap(8.0)
+                .px(6.0)
+                .py(3.0)
+                .radius(5.0)
+                .fill(color(BASE))
+                .border_sides([1.0; 4], color(RULE));
+            // A picture waiting to go says what it looks like, and pressing
+            // it opens it on its own.
+            if let Some(pixels) = state.pictures.get(&attachment.path) {
+                let shown = attachment.name.clone();
+                let opened = pixels.clone();
+                item = item.child(
+                    el().key(format!("attach-picture-{index}"))
+                        .role("button")
+                        .label(shown.as_str())
+                        .focusable(true)
+                        .cursor(rune::Cursor::Pointer)
+                        .size(38.0, 38.0)
+                        .radius(5.0)
+                        .pixels_fit(pixels, SurfaceFit::Fill)
+                        .on_press(move |s: &mut State| {
+                            s.open_lightbox(opened.clone(), shown.clone());
+                        }),
+                );
+            }
+            item = item
+                .child(
+                    label(attachment.name.as_str(), 12.0, 600.0, TEXT)
+                        .shrink()
                         .truncate(),
+                )
+                .child(
+                    label(
+                        if attachment.uploading {
+                            "uploading...".to_owned()
+                        } else if let Some(size) = attachment.size {
+                            format!("{} ({})", attachment.path, file_size(size))
+                        } else {
+                            attachment.path.clone()
+                        },
+                        10.5,
+                        450.0,
+                        if attachment.uploading { GOLD } else { MUTED },
                     )
-                    .child(button(
-                        &format!("attach-remove-{index}"),
-                        "Remove",
-                        false,
-                        true,
-                        move |s: &mut State| s.remove_attachment(remove_index),
-                    )),
-            );
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .truncate(),
+                )
+                .child(button(
+                    &format!("attach-remove-{index}"),
+                    "Remove",
+                    false,
+                    true,
+                    move |s: &mut State| s.remove_attachment(remove_index),
+                ));
+            tray = tray.child(item);
         }
         panel = panel.child(tray);
     }

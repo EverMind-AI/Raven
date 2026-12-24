@@ -6434,6 +6434,9 @@ impl State {
             .filter(|name| !name.is_empty())
             .unwrap_or(&path)
             .to_owned();
+        if is_image_path(&path) {
+            self.ask_picture(path.clone());
+        }
         self.attachments.push(ComposerAttachment {
             name,
             path,
@@ -15247,6 +15250,7 @@ impl State {
                 }
             }
             Update::AttachmentUploaded { name, path, size } => {
+                let picture = is_image_path(&path).then(|| path.clone());
                 if let Some(attachment) = self
                     .attachments
                     .iter_mut()
@@ -15255,6 +15259,9 @@ impl State {
                     attachment.path = path;
                     attachment.size = Some(size);
                     attachment.uploading = false;
+                }
+                if let Some(path) = picture {
+                    self.ask_picture(path);
                 }
             }
             Update::AttachmentFailed { name, message } => {
@@ -17083,6 +17090,20 @@ impl State {
                 ],
             },
         ];
+        // A picture waiting to go with the next message, so the composer
+        // shows what it carries.
+        if let Some(picture) = demo_poster() {
+            self.pictures
+                .insert("/work/raven/release-shot.png".into(), picture);
+            self.pictures_asked
+                .insert("/work/raven/release-shot.png".into());
+            self.attachments.push(ComposerAttachment {
+                name: "release-shot.png".into(),
+                path: "/work/raven/release-shot.png".into(),
+                uploading: false,
+                size: Some(18_400),
+            });
+        }
         self.boards = Some(TaskBoards {
             cards: vec![TaskBoardCard {
                 session_key: "demo:checks".into(),
