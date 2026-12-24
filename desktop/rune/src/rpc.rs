@@ -181,6 +181,21 @@ fn decode_base64_image(data: &str) -> Option<(u32, u32, Vec<u8>)> {
 
 /// Draw whatever picture the bytes hold. The format is read off the bytes,
 /// so a sign-in code sent as a PNG is drawn like any other picture.
+/// A value as a query parameter: the characters a path may hold,
+/// encoded.
+fn encode_query(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
 pub(crate) fn decode_image_bytes(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     let decoded = image::load_from_memory(bytes).ok()?;
     let rgba = decoded.to_rgba8();
@@ -457,9 +472,22 @@ pub struct Client<'a, W, F> {
     /// The package the reader picked, kept so "import it anyway" can send
     /// it again without asking for the file a second time.
     pub last_import: Option<(String, String)>,
+    /// Where the gateway serves its files: the origin it answered the
+    /// handshake from.
+    pub origin: String,
 }
 
 impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
+    /// Where the gateway serves one file: the picture a reader is looking at
+    /// comes from there.
+    fn file_url(&self, path: &str) -> String {
+        let mut url = format!("{}/file?path={}", self.origin, encode_query(path));
+        if let Some(session) = self.current.as_ref().map(|entry| entry.id.as_str()) {
+            url.push_str(&format!("&session={}", encode_query(session)));
+        }
+        url
+    }
+
     /// Send a session package to the host: the session it makes, or the one
     /// that was already there.
     async fn upload_imported(
@@ -2278,6 +2306,11 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 }
                 let _reply: FsOkReply = self.rpc.call("fs.open", params).await?;
                 (self.notify)(Update::WorkspaceNotice("Opened on the host.".into()));
+            }
+            Action::ReadImage { path } => {
+                let url = self.file_url(&path);
+                let image = self.rpc.fetch_image(&url).await?;
+                (self.notify)(Update::WorkspaceImage { path, image });
             }
             Action::ReadFile { path } => {
                 let session = self.current.as_ref().map(|entry| entry.id.clone());
@@ -4365,6 +4398,15 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_is_encoded_for_the_query() {
+        assert_eq!(
+            encode_query("/work/raven/notes.md"),
+            "%2Fwork%2Fraven%2Fnotes.md"
+        );
+        assert_eq!(encode_query("a b&c=d"), "a%20b%26c%3Dd");
+    }
 
     #[test]
     fn decodes_a_data_url_cover() {

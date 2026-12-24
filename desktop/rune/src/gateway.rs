@@ -360,7 +360,7 @@ pub async fn run(mut actions: mpsc::UnboundedReceiver<Action>, notify: impl Fn(U
         notify(Update::Connecting);
         let disconnected = match connect().await {
             Ok((rpc, origin, hello)) => {
-                notify(Update::Origin(origin));
+                notify(Update::Origin(origin.clone()));
                 notify(Update::Host(hello));
                 let mut client = Client {
                     rpc,
@@ -369,6 +369,7 @@ pub async fn run(mut actions: mpsc::UnboundedReceiver<Action>, notify: impl Fn(U
                     notify: &notify,
                     ready: false,
                     last_import: None,
+                    origin,
                 };
                 match client.drive(&mut actions).await {
                     Ok(()) => return,
