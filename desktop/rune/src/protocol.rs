@@ -2130,6 +2130,8 @@ pub struct SubagentCancelInstanceReply {
     pub found: bool,
 }
 
+/// One step of a delegated task: what it was asked to do, the agent
+/// that ran it, and the steps it waits for.
 #[derive(Clone, Default, Deserialize)]
 pub struct TaskNode {
     #[serde(default)]
@@ -2142,6 +2144,19 @@ pub struct TaskNode {
     pub started_at: Option<i64>,
     #[serde(default)]
     pub ended_at: Option<i64>,
+    /// What the step was asked to do, in the reader's words.
+    #[serde(default)]
+    pub node_summary: Option<String>,
+    /// The handle the step ran under: the steps sharing one handle share
+    /// one conversation, and so one lane of the board.
+    #[serde(default)]
+    pub instance: Option<String>,
+    /// The steps this one waits for: the edges of the board.
+    #[serde(default)]
+    pub depends_on: Vec<String>,
+    /// How many tools the step called.
+    #[serde(default)]
+    pub tool_call_count: Option<i64>,
 }
 
 #[derive(Clone, Default, Deserialize)]

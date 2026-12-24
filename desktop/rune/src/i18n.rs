@@ -166,6 +166,21 @@ mod tests {
     }
 
     #[test]
+    fn the_words_of_the_board_are_in_the_catalogue() {
+        for word in ["Task steps", "Steps: {number}"] {
+            let chinese = super::table()
+                .get(word)
+                .expect("the word is in the catalogue");
+            assert!(
+                chinese
+                    .chars()
+                    .any(|ch| ('\u{4e00}'..='\u{9fff}').contains(&ch)),
+                "{word} has no Chinese: {chinese}"
+            );
+        }
+    }
+
+    #[test]
     fn a_language_names_itself_the_same_way_in_every_language() {
         assert_ne!(super::constant("Chinese"), "Chinese");
         assert_eq!(super::constant("English"), "English");

@@ -1326,6 +1326,7 @@ pub fn apply_subagent_status(
         status: status.to_owned(),
         started_at: started_at.or(base.started_at),
         ended_at: ended_at.or(base.ended_at),
+        ..TaskNode::default()
     };
     let node_status = derive_task_status(std::slice::from_ref(&node));
     let row = match at {
@@ -1381,6 +1382,7 @@ pub fn apply_dag_started(rows: &mut Vec<TaskRow>, run_id: &str, started: &[DagSt
             status: "pending".into(),
             started_at: None,
             ended_at: None,
+            ..TaskNode::default()
         })
         .collect();
     rows.insert(
@@ -1471,13 +1473,34 @@ pub struct DagPlacement {
 /// of the last one it waits for. A cycle cannot spin here: the rounds are
 /// bounded by the node count.
 pub fn dag_layers(nodes: &[DagSnapshotNode]) -> Vec<DagPlacement> {
-    let mut layers: Vec<usize> = vec![0; nodes.len()];
-    for _ in 0..nodes.len() {
+    let ids: Vec<String> = nodes.iter().map(|node| node.node.clone()).collect();
+    let deps: Vec<&[String]> = nodes
+        .iter()
+        .map(|node| node.depends_on.as_slice())
+        .collect();
+    placements_of(&ids, &deps)
+}
+
+/// The layers of a task's steps, read the same way a run's nodes are: the
+/// steps a step waits for put it one layer further along.
+pub fn task_layers(nodes: &[TaskNode]) -> Vec<DagPlacement> {
+    let ids: Vec<String> = nodes.iter().map(|node| node.node_id.clone()).collect();
+    let deps: Vec<&[String]> = nodes
+        .iter()
+        .map(|node| node.depends_on.as_slice())
+        .collect();
+    placements_of(&ids, &deps)
+}
+
+/// Where every node of a graph sits, read from the names and the waits.
+fn placements_of(ids: &[String], deps: &[&[String]]) -> Vec<DagPlacement> {
+    let mut layers: Vec<usize> = vec![0; ids.len()];
+    for _ in 0..ids.len() {
         let mut changed = false;
-        for (index, node) in nodes.iter().enumerate() {
+        for (index, node_deps) in deps.iter().enumerate() {
             let mut layer = 0;
-            for dep in &node.depends_on {
-                if let Some(dep_index) = nodes.iter().position(|other| &other.node == dep) {
+            for dep in node_deps.iter() {
+                if let Some(dep_index) = ids.iter().position(|other| other == dep) {
                     layer = layer.max(layers[dep_index] + 1);
                 }
             }
@@ -1490,7 +1513,7 @@ pub fn dag_layers(nodes: &[DagSnapshotNode]) -> Vec<DagPlacement> {
             break;
         }
     }
-    let mut rows: Vec<usize> = vec![0; nodes.len()];
+    let mut rows: Vec<usize> = vec![0; ids.len()];
     let mut taken: Vec<usize> = Vec::new();
     for (index, layer) in layers.iter().enumerate() {
         let row = taken.get(*layer).copied().unwrap_or(0);
@@ -1500,11 +1523,10 @@ pub fn dag_layers(nodes: &[DagSnapshotNode]) -> Vec<DagPlacement> {
         taken[*layer] = row + 1;
         rows[index] = row;
     }
-    nodes
-        .iter()
+    ids.iter()
         .enumerate()
-        .map(|(index, node)| DagPlacement {
-            node: node.node.clone(),
+        .map(|(index, id)| DagPlacement {
+            node: id.clone(),
             layer: layers[index],
             row: rows[index],
         })
@@ -4766,6 +4788,10 @@ pub struct State {
     pub turn_started: Option<f64>,
     pub turn_verb_seed: u64,
     pub task_rows: Vec<TaskRow>,
+    /// The task whose steps are open on the board.
+    pub task_fork: Option<String>,
+    /// The view the board of a task's steps is read in.
+    pub task_zoom: ZoomPan,
     pub task_epoch: u64,
     pub subagent_roster: Option<Vec<ExtAgentRow>>,
     pub roster_requested: bool,
@@ -5403,6 +5429,8 @@ impl Default for State {
             turn_started: None,
             turn_verb_seed: 0,
             task_rows: Vec::new(),
+            task_fork: None,
+            task_zoom: ZoomPan::new(),
             task_epoch: 0,
             subagent_roster: None,
             roster_requested: false,
@@ -9161,6 +9189,7 @@ impl State {
     pub fn close_tasks(&mut self) {
         self.tasks_open = false;
         self.boards_busy = false;
+        self.task_fork = None;
     }
 
     fn load_boards(&mut self) {
@@ -9176,6 +9205,17 @@ impl State {
 
     pub fn set_tasks_filter(&mut self, filter: &str) {
         self.tasks_filter = filter.to_owned();
+    }
+
+    /// Open the steps of one delegated task, the way the web client opens
+    /// a task into the board of its steps.
+    pub fn open_task_fork(&mut self, id: &str) {
+        self.task_fork = Some(id.to_owned());
+    }
+
+    /// Put the steps of a task away and leave the list of tasks behind.
+    pub fn close_task_fork(&mut self) {
+        self.task_fork = None;
     }
 
     /// Show the groups every conversation is pushing, or the work of the open
@@ -16984,6 +17024,64 @@ impl State {
                 ended_at: Some(now - 60_000),
                 nodes: Vec::new(),
             },
+            // A run that delegated steps of its own, so the board of a task's
+            // steps has something to draw.
+            TaskRow {
+                id: "run-1".into(),
+                kind: "dag".into(),
+                agent: None,
+                handle: None,
+                task_summary: Some("Run the release playbook".into()),
+                status: "running".into(),
+                started_at: Some(now - 90_000),
+                ended_at: None,
+                nodes: vec![
+                    TaskNode {
+                        node_id: "read-notes".into(),
+                        agent: "planner".into(),
+                        status: "completed".into(),
+                        started_at: Some(now - 90_000),
+                        ended_at: Some(now - 62_000),
+                        node_summary: Some("Read the release notes".into()),
+                        instance: Some("worker-1".into()),
+                        depends_on: Vec::new(),
+                        tool_call_count: Some(3),
+                    },
+                    TaskNode {
+                        node_id: "plan".into(),
+                        agent: "planner".into(),
+                        status: "completed".into(),
+                        started_at: Some(now - 60_000),
+                        ended_at: Some(now - 40_000),
+                        node_summary: Some("Write the release plan".into()),
+                        instance: Some("worker-1".into()),
+                        depends_on: vec!["read-notes".into()],
+                        tool_call_count: Some(2),
+                    },
+                    TaskNode {
+                        node_id: "build".into(),
+                        agent: "builder".into(),
+                        status: "running".into(),
+                        started_at: Some(now - 38_000),
+                        ended_at: None,
+                        node_summary: Some("Build the package".into()),
+                        instance: Some("worker-2".into()),
+                        depends_on: vec!["plan".into()],
+                        tool_call_count: Some(5),
+                    },
+                    TaskNode {
+                        node_id: "check".into(),
+                        agent: "checker".into(),
+                        status: "pending".into(),
+                        started_at: None,
+                        ended_at: None,
+                        node_summary: Some("Check the artifacts".into()),
+                        instance: Some("worker-3".into()),
+                        depends_on: vec!["build".into()],
+                        tool_call_count: None,
+                    },
+                ],
+            },
         ];
         self.boards = Some(TaskBoards {
             cards: vec![TaskBoardCard {
@@ -17920,6 +18018,54 @@ mod tests {
         assert_eq!(placed.len(), 2);
         assert_eq!(placed[0].node, "a");
         assert_eq!(placed[1].node, "b");
+    }
+
+    fn task_node(name: &str, depends_on: &[&str]) -> TaskNode {
+        TaskNode {
+            node_id: name.to_owned(),
+            agent: "worker".to_owned(),
+            status: "completed".to_owned(),
+            depends_on: depends_on.iter().map(|dep| (*dep).to_owned()).collect(),
+            ..TaskNode::default()
+        }
+    }
+
+    #[test]
+    fn the_steps_of_a_task_are_read_in_the_layers_they_belong_to() {
+        let nodes = vec![
+            task_node("read_notes", &[]),
+            task_node("read_logs", &[]),
+            task_node("compare", &["read_notes", "read_logs"]),
+        ];
+        assert_eq!(
+            task_layers(&nodes),
+            vec![
+                DagPlacement {
+                    node: "read_notes".to_owned(),
+                    layer: 0,
+                    row: 0
+                },
+                DagPlacement {
+                    node: "read_logs".to_owned(),
+                    layer: 0,
+                    row: 1
+                },
+                DagPlacement {
+                    node: "compare".to_owned(),
+                    layer: 1,
+                    row: 0
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_task_opens_into_the_board_of_its_steps_and_back_again() {
+        let mut state = State::default();
+        state.open_task_fork("run-1");
+        assert_eq!(state.task_fork.as_deref(), Some("run-1"));
+        state.close_task_fork();
+        assert!(state.task_fork.is_none());
     }
 
     #[test]
@@ -19445,6 +19591,7 @@ mod orb_tests {
             status: status.into(),
             started_at,
             ended_at: None,
+            ..TaskNode::default()
         }
     }
 
