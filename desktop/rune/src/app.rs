@@ -624,6 +624,23 @@ fn start_of_run_id(id: &str) -> Option<i64> {
     Some((days * 86_400 + hour * 3_600 + minute * 60 + second) * 1_000 + micros / 1_000)
 }
 
+/// The exit code of a command, which the tool writes as the last line of its
+/// output: the code itself, and the output without that line.
+pub fn split_exit_code(text: &str) -> (String, Option<i64>) {
+    let trimmed = text.trim_end();
+    let (head, last) = match trimmed.rsplit_once('\n') {
+        Some((head, last)) => (head, last),
+        None => ("", trimmed),
+    };
+    let Some(code) = last.trim().strip_prefix("Exit code:") else {
+        return (text.to_owned(), None);
+    };
+    let Ok(code) = code.trim().parse::<i64>() else {
+        return (text.to_owned(), None);
+    };
+    (head.to_owned(), Some(code))
+}
+
 /// The line that says what a failure was, the way the page reads it: the
 /// first line that looks like an error, or the first line at all.
 pub fn first_error_line(text: &str, cap: usize) -> String {
@@ -15458,14 +15475,16 @@ impl State {
             Role::Thinking,
             "The notes claim version 1.4, so they are one release behind.".into(),
         );
+        // A command that ends by saying how it ended: the exit code is
+        // the tool's own last line, and the reader reads the rest.
         self.add_tool(ToolCall {
-            name: "read_file".into(),
-            label: "release-notes.md".into(),
+            name: "exec".into(),
+            label: "cat release-notes.md".into(),
             ok: true,
             truncated: false,
             changes: Vec::new(),
             diff: String::new(),
-            preview: "Release notes for 1.4".into(),
+            preview: "Release notes for 1.4\nExit code: 0".into(),
         });
         self.add(
             Role::Raven,
@@ -16552,6 +16571,7 @@ impl State {
             preview: concat!(
                 "error: the bundle key is not set\n",
                 "error[E0433]: failed to resolve: `crate::config`\n",
+                "Exit code: 1\n",
             )
             .into(),
         });
@@ -16617,6 +16637,31 @@ mod tests {
         // A long line is cut short.
         let long = "e".repeat(80);
         assert_eq!(first_error_line(&long, 10).chars().count(), 10);
+    }
+
+    #[test]
+    fn a_command_says_how_it_ended() {
+        assert_eq!(
+            split_exit_code("checked 42 files\nExit code: 0\n"),
+            ("checked 42 files".to_owned(), Some(0))
+        );
+        assert_eq!(
+            split_exit_code("the bundle key is not set\nExit code: 1"),
+            ("the bundle key is not set".to_owned(), Some(1))
+        );
+        // A command that said nothing else: the code is the whole output.
+        assert_eq!(split_exit_code("Exit code: 0"), (String::new(), Some(0)));
+        // A negative code is a code, not a missing one.
+        assert_eq!(
+            split_exit_code("timed out\nExit code: -1"),
+            ("timed out".to_owned(), Some(-1))
+        );
+        // Output without a code keeps every word it had.
+        assert_eq!(
+            split_exit_code("just output\n"),
+            ("just output\n".to_owned(), None)
+        );
+        assert_eq!(split_exit_code(""), (String::new(), None));
     }
 
     #[test]
