@@ -2630,6 +2630,14 @@ pub enum Action {
     /// Import the package again, whatever the host said about it being
     /// there already.
     ImportAgain,
+    /// Show one file in the host's file manager, selected.
+    RevealFile {
+        path: String,
+    },
+    /// Hand one file to the host's own application for it.
+    OpenFile {
+        path: String,
+    },
     AnswerClarify {
         request_id: String,
         answer: String,
@@ -3134,8 +3142,9 @@ pub enum Update {
         approval: String,
         ok: bool,
     },
-    /// What the host says it can do: the rows a reader is offered.
-    Capabilities(Vec<String>),
+    /// What the host says about itself: the rows a reader is offered, and
+    /// the platform its files live on.
+    Host(crate::rpc::HostHello),
     /// The folder the host's dialog chose, and whether a conversation may
     /// run there.
     WorkdirPicked {
@@ -3148,6 +3157,8 @@ pub enum Update {
         title: String,
         duplicate: bool,
     },
+    /// What the host did with a file it was asked to show or open.
+    WorkspaceNotice(String),
     Clarify(Box<ClarifyRequest>),
     ClarifyClosed(String),
     Credential(Box<CredentialRequest>),
@@ -4000,6 +4011,9 @@ pub struct State {
     /// Whether the host has a folder dialog to open: the reader is offered
     /// it only where one can come up.
     pub folder_dialog: bool,
+    /// The host's platform: its files are shown in the file manager that
+    /// platform names.
+    pub host_platform: String,
     pub entries: Vec<Entry>,
     /// The preview scene's other conversations: each keeps the transcript it
     /// was given, so a reader can walk between them the way the web
@@ -4607,6 +4621,7 @@ impl Default for State {
             sessions: Vec::new(),
             selected: None,
             folder_dialog: false,
+            host_platform: String::new(),
             entries: Vec::new(),
             demo_transcripts: BTreeMap::new(),
             live: None,
@@ -5400,6 +5415,17 @@ impl State {
     pub fn import_package_again(&mut self) {
         self.import_upload_status = None;
         self.import_upload_busy = self.dispatch(Action::ImportAgain);
+    }
+
+    /// Show one file in the host's file manager, selected.
+    pub fn reveal_file(&mut self, path: String) {
+        self.dispatch(Action::RevealFile { path });
+    }
+
+    /// Hand one file to the host's own application for it: a kind the page
+    /// cannot render opens in whatever the host has for it.
+    pub fn open_file(&mut self, path: String) {
+        self.dispatch(Action::OpenFile { path });
     }
 
     /// The folders the rail's conversations were pinned to, latest first,
@@ -13156,6 +13182,9 @@ impl State {
                 self.workspace_entries = Some(entries);
                 self.workspace_busy = false;
             }
+            Update::WorkspaceNotice(message) => {
+                self.workspace_status = Some(message);
+            }
             Update::WorkspaceFile {
                 path,
                 content,
@@ -14232,10 +14261,12 @@ impl State {
                 self.template_pages_busy = false;
             }
             Update::Event(event) => self.event(event),
-            Update::Capabilities(capabilities) => {
-                self.folder_dialog = capabilities
+            Update::Host(hello) => {
+                self.folder_dialog = hello
+                    .capabilities
                     .iter()
                     .any(|capability| capability == "folder-dialog-v1");
+                self.host_platform = hello.platform;
             }
             Update::Imported { title, duplicate } => {
                 self.import_upload_busy = false;
@@ -16005,6 +16036,26 @@ impl State {
                 cannot_start_reason: None,
             },
         ]);
+        // The workspace the preview shows: a folder with a file in it, so
+        // the file actions have something to act on.
+        self.workspace_path = "/work/raven".into();
+        self.workspace_root = Some("/work".into());
+        self.workspace_entries = Some(vec![
+            FsEntry {
+                name: "notes.md".into(),
+                dir: false,
+                size: 1284,
+            },
+            FsEntry {
+                name: "docs".into(),
+                dir: true,
+                size: 0,
+            },
+        ]);
+        self.workspace_preview = Some((
+            "/work/raven/notes.md".into(),
+            "The release notes read well.".into(),
+        ));
         // The preview keeps a second conversation, so a reader can walk
         // between them and meet the card a tool asked for.
         let checks = std::mem::take(&mut self.entries);
@@ -23109,7 +23160,10 @@ mod folder_dialog_tests {
     fn a_host_with_a_folder_dialog_offers_it() {
         let mut state = State::default();
         state.apply(
-            Update::Capabilities(vec!["folder-dialog-v1".into()]),
+            Update::Host(crate::rpc::HostHello {
+                capabilities: vec!["folder-dialog-v1".into()],
+                platform: "mac".into(),
+            }),
             &mut Tx::default(),
         );
         assert!(state.folder_dialog);
@@ -23119,7 +23173,10 @@ mod folder_dialog_tests {
     fn a_host_without_one_does_not() {
         let mut state = State::default();
         state.apply(
-            Update::Capabilities(vec!["task-board-delta-v1".into()]),
+            Update::Host(crate::rpc::HostHello {
+                capabilities: vec!["task-board-delta-v1".into()],
+                platform: "mac".into(),
+            }),
             &mut Tx::default(),
         );
         assert!(!state.folder_dialog);

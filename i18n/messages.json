@@ -16107,6 +16107,11 @@
     "Add a package...": "添加会话包…",
     "Import anyway": "仍然导入",
     "Imported \"{title}\".": "已导入“{title}”。",
-    "This package was already imported as \"{title}\".": "这个包已经作为“{title}”导入过了。"
+    "This package was already imported as \"{title}\".": "这个包已经作为“{title}”导入过了。",
+    "Reveal in Finder": "在访达中显示",
+    "Show in File Explorer": "在文件资源管理器中显示",
+    "Open in default app": "用默认应用打开",
+    "Shown in the file manager.": "已在文件管理器中显示。",
+    "Opened on the host.": "已在主机上打开。"
   }
 }

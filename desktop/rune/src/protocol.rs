@@ -888,6 +888,13 @@ pub struct FsPickDirReply {
     pub ok: bool,
 }
 
+/// The host's answer to a file it was asked to open or show.
+#[derive(Deserialize)]
+pub struct FsOkReply {
+    #[serde(default)]
+    pub ok: bool,
+}
+
 /// What a package import left behind: the session it made, or the one
 /// that was already there.
 #[derive(Deserialize)]

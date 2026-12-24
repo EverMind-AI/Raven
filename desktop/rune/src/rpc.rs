@@ -17,8 +17,8 @@ use crate::protocol::{
     CredentialPendingReply, CronDeleted, CronEnabled, CronList, CronRun, CronRuns, CronSaved,
     DagGet, DagNodeReply, DagRunList, Decision, DeckTemplatePagesReply, DeckTemplatePickReply,
     DeckTemplatesListReply, DeliverablesList, EverosRoles, ExtAgentRows, ExtList, FsDirsReply,
-    FsList, FsPickDirReply, FsRead, FsUpload, ImportRun, ImportScan, ImportStatus, ImportStop,
-    ImportedUploadReply, InputHistoryList, KnowledgeBaseReply, KnowledgeBases,
+    FsList, FsOkReply, FsPickDirReply, FsRead, FsUpload, ImportRun, ImportScan, ImportStatus,
+    ImportStop, ImportedUploadReply, InputHistoryList, KnowledgeBaseReply, KnowledgeBases,
     KnowledgeChunksReply, KnowledgeDocuments, KnowledgeFolderReply, KnowledgeFolders,
     KnowledgePagesReply, KnowledgeSearch, KnowledgeStatus, MachineAdded, MachineInstallStarted,
     MachineProblems, MachineRemoved, MachineRows, MachinesLocalKeysReply, MemoryList, MemoryStats,
@@ -35,6 +35,12 @@ use crate::protocol::{
     TrajectoryChangesReply, TrajectoryDetail, TrajectoryExportJob, TrajectoryExportStatus,
     TrajectoryList, TrajectoryState, TrajectoryTurns, parse_board_reply,
 };
+
+/// What the host said about itself at the handshake.
+pub struct HostHello {
+    pub capabilities: Vec<String>,
+    pub platform: String,
+}
 
 /// The tools the reader switched off, as the config holds them.
 fn disabled_tools(settings: &serde_json::Map<String, Value>) -> Vec<String> {
@@ -337,9 +343,10 @@ impl<W: Wire> Rpc<W> {
         self.wire.fetch_image(url).await
     }
 
-    /// The handshake, and what the host says it can do: the capabilities
-    /// it announces are the rows a reader is offered.
-    pub async fn hello(&mut self, surface: &'static str) -> Result<Vec<String>> {
+    /// The handshake, and what the host says about itself: the capabilities
+    /// it announces are the rows a reader is offered, and its platform names
+    /// the file manager a file is shown in.
+    pub async fn hello(&mut self, surface: &'static str) -> Result<HostHello> {
         let reply: Value = self
             .call::<Value>(
                 "system.hello",
@@ -350,16 +357,23 @@ impl<W: Wire> Rpc<W> {
                 }),
             )
             .await?;
-        Ok(reply
-            .get("server_capabilities")
-            .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(|item| item.as_str().map(str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default())
+        Ok(HostHello {
+            capabilities: reply
+                .get("server_capabilities")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| item.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            platform: reply
+                .get("platform")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+        })
     }
 
     pub async fn receive(&mut self) -> Result<Incoming> {
@@ -2243,6 +2257,24 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     path: reply.path,
                     entries: reply.entries,
                 });
+            }
+            Action::RevealFile { path } => {
+                let session = self.current.as_ref().map(|entry| entry.id.clone());
+                let mut params = json!({"path": path});
+                if let Some(id) = session {
+                    params["session"] = json!(id);
+                }
+                let _reply: FsOkReply = self.rpc.call("fs.reveal", params).await?;
+                (self.notify)(Update::WorkspaceNotice("Shown in the file manager.".into()));
+            }
+            Action::OpenFile { path } => {
+                let session = self.current.as_ref().map(|entry| entry.id.clone());
+                let mut params = json!({"path": path});
+                if let Some(id) = session {
+                    params["session"] = json!(id);
+                }
+                let _reply: FsOkReply = self.rpc.call("fs.open", params).await?;
+                (self.notify)(Update::WorkspaceNotice("Opened on the host.".into()));
             }
             Action::ReadFile { path } => {
                 let session = self.current.as_ref().map(|entry| entry.id.clone());
