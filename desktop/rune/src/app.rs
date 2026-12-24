@@ -641,6 +641,13 @@ pub fn split_exit_code(text: &str) -> (String, Option<i64>) {
     (head.to_owned(), Some(code))
 }
 
+/// The words a call says when it is done, the way the shared catalogue
+/// words it: "Ran command" for a command, and nothing for a name the
+/// catalogue does not know.
+pub fn tool_verb(name: &str) -> Option<String> {
+    crate::i18n::shared(&format!("gui.act.v.{name}"))
+}
+
 /// The server a call came through and the tool's own name: the wire
 /// carries `mcp_<server>_<tool>`, and the reader wants "[acme] search".
 pub fn split_mcp_name(name: &str) -> (Option<String>, String) {

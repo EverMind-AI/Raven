@@ -2954,6 +2954,46 @@ fn a_command_says_how_it_ended() {
 }
 
 #[test]
+fn a_tool_call_says_what_it_did() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-tool-verb-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the tool verb directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("tool-verb.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 400, "x": 600, "y": 300}, {"t": 0.50, "type": "tap", "key": "fold-11"}]}"#,
+    )
+    .expect("write the tool verb script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "1.20".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted tool verb run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the tool verb tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the tool verb tree is valid JSON");
+    assert!(
+        tree_has_name(&tree, "Ran command"),
+        "the tool call does not say what it did: {:?}",
+        tree_keys(&tree)
+    );
+    assert!(
+        !tree_has_name(&tree, "exec"),
+        "the tool call shows the name of the tool instead of what it did: {:?}",
+        tree_keys(&tree)
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_tool_call_names_the_server_it_came_from() {
     let dir = std::env::temp_dir().join(format!("raven-rune-mcp-name-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the mcp name directory");
