@@ -2907,7 +2907,9 @@ fn tool_entry_card(state: &State, entry: &crate::app::Entry, copied: bool) -> El
             head = head.child(label(format!("[{server}]"), 11.5, 600.0, MUTED));
         }
         if !bare.is_empty() {
-            head = head.child(label(bare.as_str(), 12.5, 600.0, GOLD));
+            // A tool name reads as words, the way the web client reads it:
+            // "knowledge_search" is a name a reader can say.
+            head = head.child(label(bare.replace('_', " ").as_str(), 12.5, 600.0, GOLD));
         }
     }
     // The name of the file a call was about opens it, the way the web
