@@ -3282,6 +3282,11 @@ fn a_passage_a_search_found_opens_where_it_sits() {
         "the search does not name the passage it found: {:?}",
         tree_keys(&shut)
     );
+    assert!(
+        tree_has_name(&shut, "knowledge search"),
+        "the call does not say in words what it was: {:?}",
+        tree_names(&shut)
+    );
     let open: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(dir.join("tree.1.json")).expect("read the open tree"),
     )
