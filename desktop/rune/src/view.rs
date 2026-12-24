@@ -1277,6 +1277,25 @@ fn message(state: &State, position: usize) -> El {
     entry_card(state, entry, state.live == Some(position), previous)
 }
 
+/// The toggles a row carries, and which of them the reader has opened: a
+/// row that does not know is a row that does not repaint.
+fn row_marks(state: &State, entry: &Entry) -> Vec<(u64, u8)> {
+    let mut marks = Vec::new();
+    if state.tool_open.contains(&entry.id) {
+        marks.push((entry.id, 0));
+    }
+    if state.delivery_open.contains(&entry.id) {
+        marks.push((entry.id, 1));
+    }
+    if state.ask_clip_open.contains(&entry.id) {
+        marks.push((entry.id, 2));
+    }
+    if state.ask_files_open.contains(&entry.id) {
+        marks.push((entry.id, 3));
+    }
+    marks
+}
+
 /// One row of the transcript. A row inside a fold is drawn by the same code
 /// as a row on its own.
 fn entry_card(state: &State, entry: &Entry, live: bool, previous: Option<Moment>) -> El {
@@ -1288,8 +1307,18 @@ fn entry_card(state: &State, entry: &Entry, live: bool, previous: Option<Moment>
     let folded = entry
         .fold
         .as_ref()
-        .map(|fold| (fold.open, fold.steps.len()))
-        .unwrap_or((false, 0));
+        .map(|fold| {
+            // A fold holds the rows of the work behind an answer, and each of
+            // them carries its own toggles: a fold that does not know they
+            // were opened paints them as they were.
+            let mut marks: Vec<(u64, u8)> = Vec::new();
+            for step in &fold.steps {
+                marks.extend(row_marks(state, step));
+            }
+            (fold.open, fold.steps.len(), marks)
+        })
+        .unwrap_or((false, 0, Vec::new()));
+    let tool_open = state.tool_open.contains(&entry.id);
     let now = crate::clock::now();
     rune::memo(
         format!(
@@ -1306,6 +1335,7 @@ fn entry_card(state: &State, entry: &Entry, live: bool, previous: Option<Moment>
             clip,
             expanded,
             folded,
+            tool_open,
             (now.year, now.month, now.day),
             previous.map(|when| (when.year, when.month, when.day, when.hour, when.minute)),
         ),
@@ -1346,7 +1376,7 @@ fn entry_card(state: &State, entry: &Entry, live: bool, previous: Option<Moment>
             } else if entry.role == Role::Thinking {
                 thinking_entry_card(entry)
             } else if entry.role == Role::Tool {
-                tool_entry_card(entry, copied)
+                tool_entry_card(state, entry, copied)
             } else if entry.role == Role::Deliverable {
                 deliverable_entry_card(entry)
             } else if entry.role == Role::Delivered {
@@ -2695,7 +2725,7 @@ fn thinking_entry_card(entry: &crate::app::Entry) -> El {
 
 /// A tool call in the transcript: what it was called, what it was about,
 /// what it changed and whether it worked.
-fn tool_entry_card(entry: &crate::app::Entry, copied: bool) -> El {
+fn tool_entry_card(state: &State, entry: &crate::app::Entry, copied: bool) -> El {
     let Some(call) = &entry.tool else {
         return tool_text_card(&entry.text);
     };
@@ -2731,50 +2761,65 @@ fn tool_entry_card(entry: &crate::app::Entry, copied: bool) -> El {
     if !said.is_empty() {
         head = head.child(copy_button(entry.id, "tool-call-copy", said, copied));
     }
+    // The detail waits for the reader, the way the web client holds it back:
+    // the row says what the call was, and what it said waits behind a button.
+    let open = state.tool_open.contains(&entry.id);
+    let has_detail = !call.diff.is_empty() || !call.preview.is_empty() || !call.changes.is_empty();
+    if has_detail {
+        let id = entry.id;
+        head = head.child(caption_button(
+            &format!("tool-call-detail-{id}"),
+            if open { "Hide details" } else { "Show details" },
+            true,
+            move |s: &mut State| s.toggle_tool_detail(id),
+        ));
+    }
     body = body.child(head);
-    // The diff names the files it touches, so the file rows only stand in for
-    // a call that changed something without leaving a diff behind.
-    if call.diff.is_empty() {
-        for change in &call.changes {
-            let mut facts = row().w_full().gap(8.0).center_y();
-            facts = facts.child(
-                label(
-                    crate::app::short_path(&change.path).as_str(),
-                    11.5,
-                    450.0,
-                    MUTED,
-                )
-                .grow(1.0)
-                .shrink()
-                .truncate(),
+    if open {
+        // The diff names the files it touches, so the file rows only stand in
+        // for a call that changed something without leaving a diff behind.
+        if call.diff.is_empty() {
+            for change in &call.changes {
+                let mut facts = row().w_full().gap(8.0).center_y();
+                facts = facts.child(
+                    label(
+                        crate::app::short_path(&change.path).as_str(),
+                        11.5,
+                        450.0,
+                        MUTED,
+                    )
+                    .grow(1.0)
+                    .shrink()
+                    .truncate(),
+                );
+                if change.added > 0 {
+                    facts = facts.child(label(format!("+{}", change.added), 11.5, 500.0, GREEN));
+                }
+                if change.removed > 0 {
+                    facts = facts.child(label(format!("-{}", change.removed), 11.5, 500.0, ERROR));
+                }
+                body = body.child(facts);
+            }
+        }
+        if !call.diff.is_empty() {
+            body = body.child(diff_body(&call.diff, 120));
+        }
+        if !call.preview.is_empty() {
+            let mut preview: String = call
+                .preview
+                .lines()
+                .take(8)
+                .collect::<Vec<&str>>()
+                .join("\n");
+            if call.truncated {
+                preview.push('\u{2026}');
+            }
+            body = body.child(
+                label(preview.as_str(), 11.5, 450.0, MUTED)
+                    .wrap_anywhere()
+                    .selectable(true),
             );
-            if change.added > 0 {
-                facts = facts.child(label(format!("+{}", change.added), 11.5, 500.0, GREEN));
-            }
-            if change.removed > 0 {
-                facts = facts.child(label(format!("-{}", change.removed), 11.5, 500.0, ERROR));
-            }
-            body = body.child(facts);
         }
-    }
-    if !call.diff.is_empty() {
-        body = body.child(diff_body(&call.diff, 120));
-    }
-    if !call.preview.is_empty() {
-        let mut preview: String = call
-            .preview
-            .lines()
-            .take(8)
-            .collect::<Vec<&str>>()
-            .join("\n");
-        if call.truncated {
-            preview.push('\u{2026}');
-        }
-        body = body.child(
-            label(preview.as_str(), 11.5, 450.0, MUTED)
-                .wrap_anywhere()
-                .selectable(true),
-        );
     }
     col().w_full().gap(6.0).pr(24.0).child(
         col()
