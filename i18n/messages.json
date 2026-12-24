@@ -16141,6 +16141,8 @@
     "This turn": "本轮",
     "Earlier turns": "之前的轮次",
     "This file is too large to read here.": "这个文件太大，没法在这里读完。",
-    "Show file": "查看文件"
+    "Show file": "查看文件",
+    "Show details": "显示详情",
+    "Hide details": "隐藏详情"
   }
 }

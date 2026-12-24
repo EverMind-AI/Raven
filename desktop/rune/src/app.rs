@@ -4203,6 +4203,8 @@ pub struct State {
     pub branch_notice_at: Option<f64>,
     pub delivery_open: BTreeSet<u64>,
     pub ask_clip_open: BTreeSet<u64>,
+    /// The tool calls whose detail the reader has opened.
+    pub tool_open: BTreeSet<u64>,
     /// The questions that show every file they carry.
     pub ask_files_open: BTreeSet<u64>,
     /// The row whose menu is open, and where the reader pressed to open it.
@@ -4815,6 +4817,7 @@ impl Default for State {
             branch_notice_at: None,
             delivery_open: BTreeSet::new(),
             ask_clip_open: BTreeSet::new(),
+            tool_open: BTreeSet::new(),
             ask_files_open: BTreeSet::new(),
             ctx_menu: None,
             ctx_menu_point: None,
@@ -6372,6 +6375,15 @@ impl State {
     pub fn toggle_delivery(&mut self, id: u64) {
         if !self.delivery_open.remove(&id) {
             self.delivery_open.insert(id);
+        }
+    }
+
+    /// Fold the detail of a tool call open or shut, the way the web client
+    /// does: the row says what the call was, and the detail waits for the
+    /// reader.
+    pub fn toggle_tool_detail(&mut self, id: u64) {
+        if !self.tool_open.remove(&id) {
+            self.tool_open.insert(id);
         }
     }
 

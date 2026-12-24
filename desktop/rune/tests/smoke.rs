@@ -2817,7 +2817,7 @@ fn a_tool_call_can_be_copied() {
     let script = dir.join("tool-copy.json");
     std::fs::write(
         &script,
-        r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 400, "x": 600, "y": 300}, {"t": 0.50, "type": "tap", "key": "fold-11"}, {"t": 0.90, "type": "tap", "key": "tool-call-copy-8"}]}"#,
+        r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 400, "x": 600, "y": 300}, {"t": 0.50, "type": "tap", "key": "fold-11"}, {"t": 1.30, "type": "tap", "key": "tool-call-copy-8"}]}"#,
     )
     .expect("write the tool copy script");
     App::new(raven_rune::spec())
@@ -2827,7 +2827,7 @@ fn a_tool_call_can_be_copied() {
             "--script".to_owned(),
             script.to_string_lossy().into_owned(),
             "--tree-at".to_owned(),
-            "1.30".to_owned(),
+            "1.70".to_owned(),
             "--tree".to_owned(),
             tree.to_string_lossy().into_owned(),
         ])
@@ -2841,6 +2841,53 @@ fn a_tool_call_can_be_copied() {
         keys.iter()
             .any(|found| found.starts_with("tool-call-copy-")),
         "the tool call card has no copy button: {keys:?}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_tool_call_detail_opens_and_closes() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-tool-detail-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the tool detail directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("tool-detail.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 400, "x": 600, "y": 300}, {"t": 0.50, "type": "tap", "key": "fold-11"}, {"t": 1.30, "type": "tap", "key": "tool-call-detail-8"}]}"#,
+    )
+    .expect("write the tool detail script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "1.20,1.70".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted tool detail run must finish");
+    let shut = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the shut tree");
+    let shut: serde_json::Value = serde_json::from_str(&shut).expect("the shut tree is valid JSON");
+    assert!(
+        !tree_has_name(&shut, "Release notes for 1.4"),
+        "the tool call shows its detail before the reader asked: {:?}",
+        tree_keys(&shut)
+    );
+    let open = std::fs::read_to_string(dir.join("tree.1.json")).expect("read the open tree");
+    let open: serde_json::Value = serde_json::from_str(&open).expect("the open tree is valid JSON");
+    assert!(
+        tree_has_name(&open, "Release notes for 1.4"),
+        "the tool call keeps its detail shut: {:?}",
+        tree_keys(&open)
+    );
+    assert_eq!(
+        tree_name(&open, "tool-call-detail-8").as_deref(),
+        Some("Hide details"),
+        "the button says the detail is open: {:?}",
+        tree_keys(&open)
     );
     std::fs::remove_dir_all(&dir).ok();
 }
