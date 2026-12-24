@@ -624,6 +624,36 @@ fn start_of_run_id(id: &str) -> Option<i64> {
     Some((days * 86_400 + hour * 3_600 + minute * 60 + second) * 1_000 + micros / 1_000)
 }
 
+/// The line that says what a failure was, the way the page reads it: the
+/// first line that looks like an error, or the first line at all.
+pub fn first_error_line(text: &str, cap: usize) -> String {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let hit = lines.iter().find(|line| {
+        let lower = line.to_lowercase();
+        [
+            "error",
+            "failed",
+            "traceback",
+            "could not",
+            "denied",
+            "exception",
+        ]
+        .iter()
+        .any(|word| lower.contains(word))
+    });
+    let line = hit.or_else(|| lines.first()).copied().unwrap_or_default();
+    let line = line.trim_start_matches('[').trim_end_matches(']').trim();
+    if line.chars().count() > cap {
+        let cut: String = line.chars().take(cap.saturating_sub(1)).collect();
+        return format!("{cut}\u{2026}");
+    }
+    line.to_owned()
+}
+
 /// The one line that says what a tool call was about, taken from its arguments
 /// the way the page takes it: the file it touched, the pattern it looked for,
 /// the command it ran.
@@ -16510,6 +16540,21 @@ impl State {
         // between them and meet the card a tool asked for.
         let checks = std::mem::take(&mut self.entries);
         self.add(Role::User, "Plan the next release.".into());
+        // A command that failed, so a reader sees what a failure says about
+        // itself without opening its detail.
+        self.add_tool(ToolCall {
+            name: "exec".into(),
+            label: "cargo test --workspace".into(),
+            ok: false,
+            truncated: false,
+            changes: Vec::new(),
+            diff: String::new(),
+            preview: concat!(
+                "error: the bundle key is not set\n",
+                "error[E0433]: failed to resolve: `crate::config`\n",
+            )
+            .into(),
+        });
         self.add(
             Role::Raven,
             "Three things stand between us and the release: the checks, the notes and the key the bundle reads.".into(),
@@ -16552,6 +16597,26 @@ mod tests {
         state.record_change("/tmp/b.rs", "write", 1, 0, Some("+two"));
         assert_eq!(state.desk_changes[0].turn, 1);
         assert_eq!(state.desk_changes[1].turn, 0);
+    }
+
+    #[test]
+    fn a_failure_says_itself_in_one_line() {
+        assert_eq!(
+            first_error_line("error: the key is not set\nand more", 62),
+            "error: the key is not set"
+        );
+        assert_eq!(
+            first_error_line("nothing here looks like an error", 62),
+            "nothing here looks like an error"
+        );
+        assert_eq!(first_error_line("", 62), "");
+        assert_eq!(first_error_line("  \n\n", 62), "");
+        // The brackets the runtime wraps its answers in are not part of the
+        // line the reader reads.
+        assert_eq!(first_error_line("[error: refused]", 62), "error: refused");
+        // A long line is cut short.
+        let long = "e".repeat(80);
+        assert_eq!(first_error_line(&long, 10).chars().count(), 10);
     }
 
     #[test]
