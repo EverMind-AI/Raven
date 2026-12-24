@@ -1346,7 +1346,7 @@ fn entry_card(state: &State, entry: &Entry, live: bool, previous: Option<Moment>
             } else if entry.role == Role::Thinking {
                 thinking_entry_card(entry)
             } else if entry.role == Role::Tool {
-                tool_entry_card(entry)
+                tool_entry_card(entry, copied)
             } else if entry.role == Role::Deliverable {
                 deliverable_entry_card(entry)
             } else if entry.role == Role::Delivered {
@@ -2695,7 +2695,7 @@ fn thinking_entry_card(entry: &crate::app::Entry) -> El {
 
 /// A tool call in the transcript: what it was called, what it was about,
 /// what it changed and whether it worked.
-fn tool_entry_card(entry: &crate::app::Entry) -> El {
+fn tool_entry_card(entry: &crate::app::Entry, copied: bool) -> El {
     let Some(call) = &entry.tool else {
         return tool_text_card(&entry.text);
     };
@@ -2720,6 +2720,16 @@ fn tool_entry_card(entry: &crate::app::Entry) -> El {
     }
     if !call.ok {
         head = head.child(label("failed", 11.0, 600.0, ERROR));
+    }
+    // What the call said, which a reader may want to keep: the words it
+    // answered with, or the diff it left behind when it said nothing.
+    let said = if call.preview.is_empty() {
+        call.diff.clone()
+    } else {
+        call.preview.clone()
+    };
+    if !said.is_empty() {
+        head = head.child(copy_button(entry.id, "tool-call-copy", said, copied));
     }
     body = body.child(head);
     // The diff names the files it touches, so the file rows only stand in for

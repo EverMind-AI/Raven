@@ -2750,6 +2750,42 @@ fn the_workspace_lists_the_files_the_session_changed() {
 }
 
 #[test]
+fn a_tool_call_can_be_copied() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-tool-copy-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the tool copy directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("tool-copy.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 400, "x": 600, "y": 300}, {"t": 0.50, "type": "tap", "key": "fold-11"}, {"t": 0.90, "type": "tap", "key": "tool-call-copy-8"}]}"#,
+    )
+    .expect("write the tool copy script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "1.30".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted tool copy run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the tool copy tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the tool copy tree is valid JSON");
+    let keys = tree_keys(&tree);
+    assert!(
+        keys.iter()
+            .any(|found| found.starts_with("tool-call-copy-")),
+        "the tool call card has no copy button: {keys:?}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_change_can_show_the_file_it_names() {
     let dir = std::env::temp_dir().join(format!("raven-rune-show-file-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the show file directory");
