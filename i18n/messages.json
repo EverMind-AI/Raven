@@ -16098,6 +16098,7 @@
     "Won't ask again for: {pattern}, in every working directory": "以下内容不再询问：{pattern}，对所有工作目录都生效",
     "Undo": "撤销",
     "Revoked, it will ask again.": "已撤销，之后会再次询问。",
-    "Could not take {pattern} back; remove it under permissions.tools.exec in the config": "无法撤销 {pattern}，请在配置的 permissions.tools.exec 中自行删除。"
+    "Could not take {pattern} back; remove it under permissions.tools.exec in the config": "无法撤销 {pattern}，请在配置的 permissions.tools.exec 中自行删除。",
+    "Waiting on you": "在等你回答"
   }
 }
