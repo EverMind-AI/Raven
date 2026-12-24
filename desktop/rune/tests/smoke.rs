@@ -13,7 +13,7 @@ use raven_rune::App;
 /// The checkpoints the script is checked at, the keys each one must show,
 /// and the keys it must not show. The times are the same ones the script
 /// uses, so the trees line up with the taps that precede them.
-const CHECKPOINTS: [(&str, &[&str], &[&str]); 44] = [
+const CHECKPOINTS: [(&str, &[&str], &[&str]); 45] = [
     (
         "0.22",
         &[
@@ -61,20 +61,12 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 44] = [
         &[
             "conversation",
             "messages",
-            "markdown-2",
-            "ask-copy-1",
-            "reply-copy-2",
-            "reply-branch-2",
             "reply-copy-9",
-            "delivery-toggle-3",
-            "artifact-4",
-            "artifact-download-4",
-            "runtime-chip-5",
-            "notice-6",
-            "fold-11",
+            "reply-branch-9",
             "ask-clip-10",
             "ask-files-10",
             "date-10",
+            "ask-copy-10",
             "turn-nav",
             "turn-nav-list",
             "turn-nav-mark-1",
@@ -83,6 +75,24 @@ const CHECKPOINTS: [(&str, &[&str], &[&str]); 44] = [
             "turn-nav-mark-10",
         ],
         &["turn-nav-tip"],
+    ),
+    (
+        "0.83",
+        &[
+            "conversation",
+            "messages",
+            "ask-copy-1",
+            "markdown-2",
+            "reply-copy-2",
+            "reply-branch-2",
+            "delivery-toggle-3",
+            "artifact-4",
+            "artifact-download-4",
+            "runtime-chip-5",
+            "notice-6",
+            "fold-11",
+        ],
+        &[],
     ),
     (
         "0.87",
@@ -698,6 +708,28 @@ fn the_scripted_run_opens_and_closes_every_surface() {
             assert!(
                 first.get("current").is_none(),
                 "a turn not being read is not marked current"
+            );
+        }
+        if *time == "0.83" {
+            // The reader is at the top of the transcript now, so the turn
+            // being read is the first one. The mark itself is measured
+            // through the current turn, not its width: the pointer is over
+            // the last mark, and a hovered mark grows while it is hovered.
+            let accessibility = tree
+                .get("accessibility")
+                .expect("the tree carries accessibility nodes");
+            let first = a11y_node(accessibility, "turn-nav-mark-1")
+                .expect("the first turn has a mark node");
+            assert_eq!(
+                first.get("current").and_then(serde_json::Value::as_str),
+                Some("true"),
+                "the first turn is the one being read at the top of the transcript"
+            );
+            let last = a11y_node(accessibility, "turn-nav-mark-10")
+                .expect("the last turn has a mark node");
+            assert!(
+                last.get("current").is_none(),
+                "the last turn is not the one being read at the top of the transcript"
             );
         }
     }

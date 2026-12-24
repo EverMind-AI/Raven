@@ -7,6 +7,7 @@
     { "t": 0.50, "type": "tap", "key": "rail-group-pinned-fold" },
     { "t": 0.65, "type": "tap", "key": "reply-copy-9" },
     { "t": 0.68, "type": "wheel", "dy": -400, "x": 600, "y": 300 },
+    { "t": 0.78, "type": "wheel", "dy": 4000, "x": 600, "y": 300 },
     { "t": 0.80, "type": "move", "key": "turn-nav-mark-10" },
     { "t": 0.90, "type": "tap", "key": "settings" },
     { "t": 1.15, "type": "tap", "key": "settings-nav-general" },
