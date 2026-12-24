@@ -691,6 +691,43 @@ pub fn tool_url(name: &str, arguments: &Map<String, Value>) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// The passages a tool's result points at, read from the metadata the
+/// turn carries: the hits a knowledge search found.
+pub fn citations_in(metadata: &Value) -> Vec<Citation> {
+    let Some(hits) = metadata.get("knowledge_hits").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    hits.iter()
+        .filter_map(|hit| {
+            let document_id = hit.get("document_id")?.as_str()?.trim().to_owned();
+            if document_id.is_empty() {
+                return None;
+            }
+            let source = hit
+                .get("source")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| document_id.clone());
+            Some(Citation {
+                base_id: hit
+                    .get("base_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                document_id,
+                source,
+                page: hit.get("page").and_then(Value::as_u64),
+                chunk_index: hit
+                    .get("chunk_index")
+                    .and_then(Value::as_u64)
+                    .unwrap_or_default(),
+            })
+        })
+        .collect()
+}
+
 /// The addresses a piece of text names, the way the web client finds the
 /// links inside a tool's output: an http address, whole, without the
 /// punctuation that ends the sentence rather than the address.
@@ -4216,6 +4253,20 @@ pub struct ToolCall {
     pub path: Option<String>,
     /// The address the call read, when it read a page.
     pub url: Option<String>,
+    /// The passages the call read from a knowledge base.
+    pub citations: Vec<Citation>,
+}
+
+/// A passage a call read from a knowledge base: the document it came
+/// from, where it sits in that document, and the name the document is
+/// known by.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Citation {
+    pub base_id: String,
+    pub document_id: String,
+    pub source: String,
+    pub page: Option<u64>,
+    pub chunk_index: u64,
 }
 
 /// What a media call produced, read once: the pictures it made, and whether
@@ -9260,6 +9311,19 @@ impl State {
     /// Open the pieces one document was cut into. They are what the search
     /// matches against, so a reader checking why a document answers the way it
     /// does is reading the index, not a fresh parse of the file.
+    /// Open the document a passage came from, the way the web client opens
+    /// the passage itself: the knowledge page, at the document, with its
+    /// pieces beside it.
+    pub fn open_citation(&mut self, citation: &Citation) {
+        self.open_knowledge();
+        if !citation.base_id.is_empty()
+            && self.knowledge_base.as_deref() != Some(citation.base_id.as_str())
+        {
+            self.select_knowledge_base(&citation.base_id);
+        }
+        self.open_knowledge_chunks(&citation.document_id);
+    }
+
     pub fn open_knowledge_chunks(&mut self, document_id: &str) {
         self.knowledge_chunk_document = Some(document_id.to_owned());
         self.knowledge_chunks_busy = false;
@@ -15239,6 +15303,7 @@ impl State {
                         media: None,
                         path,
                         url,
+                        citations: Vec::new(),
                     };
                     for removed in message.file_removed.unwrap_or_default() {
                         let deleted = removed
@@ -15413,6 +15478,7 @@ impl State {
                         media: None,
                         path,
                         url,
+                        citations: Vec::new(),
                     },
                 );
             }
@@ -15421,6 +15487,7 @@ impl State {
                 result_preview,
                 truncated,
                 ok,
+                metadata,
                 diff,
                 file_change,
                 file_removed,
@@ -15440,10 +15507,16 @@ impl State {
                         media: None,
                         path: None,
                         url: None,
+                        citations: Vec::new(),
                     });
                 call.ok = ok;
                 call.truncated = truncated;
                 call.preview = result_preview;
+                // The passages a search found: the metadata the turn
+                // carries names them, and the card shows them.
+                if let Some(metadata) = metadata.as_ref() {
+                    call.citations = citations_in(metadata);
+                }
                 // A call that made pictures names them in its result: the
                 // card shows them, so the host is asked to draw them.
                 if let Some(media) = tool_media(&call.preview) {
@@ -15728,6 +15801,7 @@ impl State {
             media: None,
             path: None,
             url: None,
+            citations: Vec::new(),
         });
         self.add(
             Role::Raven,
@@ -16820,6 +16894,7 @@ impl State {
             media: None,
             path: None,
             url: None,
+            citations: Vec::new(),
         });
         self.add(
             Role::Raven,
@@ -16840,6 +16915,7 @@ impl State {
             media: None,
             path: None,
             url: None,
+            citations: Vec::new(),
         });
         // A call that was about a file, so a reader can press the name of
         // the file and have it open.
@@ -16862,6 +16938,7 @@ impl State {
             media: None,
             path: Some("/work/raven/main.rs".into()),
             url: None,
+            citations: Vec::new(),
         });
         // A call that made a picture, so a reader meets the picture the
         // card names.
@@ -16877,6 +16954,7 @@ impl State {
             media: tool_media(poster),
             path: None,
             url: None,
+            citations: Vec::new(),
         });
         // A call that read a page, so a reader meets the address the card
         // names and can follow it.
@@ -16895,6 +16973,33 @@ impl State {
             media: None,
             path: None,
             url: Some("https://raven.evermind.ai/docs/checks".into()),
+            citations: Vec::new(),
+        });
+        // A call that read from a knowledge base, so a reader meets the
+        // passages it read and can open where they sit.
+        self.add_tool(ToolCall {
+            name: "knowledge_search".into(),
+            label: "the release checklist".into(),
+            ok: true,
+            truncated: false,
+            changes: Vec::new(),
+            diff: String::new(),
+            preview: concat!(
+                "[1] release-notes.md, page 1\n",
+                "The release captain reads the checklist from the top: the build, the migration, ",
+                "and the note to the on-call."
+            )
+            .into(),
+            media: None,
+            path: None,
+            url: None,
+            citations: vec![Citation {
+                base_id: "demo".into(),
+                document_id: "doc-1".into(),
+                source: "release-notes.md".into(),
+                page: Some(1),
+                chunk_index: 0,
+            }],
         });
         // The picture the preview scene draws for itself.
         if let Some(picture) = demo_picture() {
@@ -17042,6 +17147,33 @@ mod tests {
         let empty: Map<String, Value> =
             serde_json::from_value(json!({ "url": "  " })).expect("arguments parse");
         assert_eq!(tool_url("web_fetch", &empty), None);
+    }
+
+    #[test]
+    fn a_search_names_the_passages_it_found() {
+        let metadata = serde_json::json!({
+            "knowledge_hits": [
+                {
+                    "base_id": "demo",
+                    "document_id": "doc-1",
+                    "source": "release-notes.md",
+                    "page": 1,
+                    "chunk_index": 0
+                }
+            ]
+        });
+        let citations = citations_in(&metadata);
+        assert_eq!(citations.len(), 1);
+        assert_eq!(citations[0].base_id, "demo");
+        assert_eq!(citations[0].document_id, "doc-1");
+        assert_eq!(citations[0].source, "release-notes.md");
+        assert_eq!(citations[0].page, Some(1));
+        assert_eq!(citations[0].chunk_index, 0);
+        // A hit that names no document is no passage.
+        let nameless = serde_json::json!({ "knowledge_hits": [{ "source": "notes.md" }] });
+        assert!(citations_in(&nameless).is_empty());
+        // Metadata that names no passages is no passages.
+        assert!(citations_in(&serde_json::json!({})).is_empty());
     }
 
     #[test]
@@ -19295,6 +19427,7 @@ mod fold_tests {
             media: None,
             path: None,
             url: None,
+            citations: Vec::new(),
         });
         state.add(Role::Raven, "Writing them now.".into());
         state
@@ -19342,6 +19475,7 @@ mod fold_tests {
             media: None,
             path: None,
             url: None,
+            citations: Vec::new(),
         });
         state.add(Role::Raven, "The diff looks good.".into());
         state.fold_turns();
@@ -19872,6 +20006,7 @@ mod parity_tests {
             result_preview: String::new(),
             truncated: false,
             ok: true,
+            metadata: None,
             diff: Some("--- a/notes.md\n+++ b/notes.md\n+hello".into()),
             file_change: None,
             file_removed: None,
@@ -19892,6 +20027,43 @@ mod parity_tests {
         assert_eq!(call.changes[0].path, "/tmp/notes.md");
         assert_eq!(call.changes[0].added, 1);
         assert!(call.diff.contains("+hello"));
+    }
+
+    #[test]
+    fn a_call_carries_the_passages_its_search_found() {
+        let mut state = online_state();
+        state.event(TurnEvent::Tool {
+            tool_call_id: "call-1".into(),
+            name: "knowledge_search".into(),
+            arguments: serde_json::from_value(json!({ "query": "release checklist" }))
+                .expect("the arguments"),
+            display: None,
+        });
+        state.event(TurnEvent::ToolDone {
+            tool_call_id: "call-1".into(),
+            result_preview: "[1] release-notes.md, page 1".into(),
+            truncated: false,
+            ok: true,
+            metadata: Some(json!({
+                "knowledge_hits": [
+                    {
+                        "base_id": "demo",
+                        "document_id": "doc-1",
+                        "source": "release-notes.md",
+                        "page": 1,
+                        "chunk_index": 0
+                    }
+                ]
+            })),
+            diff: None,
+            file_change: None,
+            file_removed: None,
+            file_written: None,
+        });
+        let entry = state.entries.last().expect("tool card");
+        let call = entry.tool.as_ref().expect("the tool call");
+        assert_eq!(call.citations.len(), 1);
+        assert_eq!(call.citations[0].document_id, "doc-1");
     }
 
     #[test]

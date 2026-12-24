@@ -2824,6 +2824,38 @@ fn url_chips(id: u64, urls: &[String]) -> El {
     line
 }
 
+/// The passages a call read, as the numbered citations the web client
+/// draws: each one opens the document the passage came from.
+fn citation_chips(id: u64, citations: &[crate::app::Citation]) -> El {
+    let mut line = row().w_full().gap(6.0);
+    for (index, citation) in citations.iter().take(4).enumerate() {
+        let cite = citation.clone();
+        let mut said = format!("[{}] {}", index + 1, citation.source);
+        if let Some(page) = citation.page {
+            let template =
+                crate::i18n::shared("gui.dtl.cite_page").unwrap_or_else(|| "p. {n}".to_owned());
+            said.push(' ');
+            said.push_str(&template.replace("{n}", &page.to_string()));
+        }
+        line = line.child(
+            row()
+                .key(format!("tool-call-cite-{id}-{index}"))
+                .role("button")
+                .label(said.as_str())
+                .focusable(true)
+                .self_start()
+                .h(18.0)
+                .px(6.0)
+                .center()
+                .radius(8.0)
+                .fill(color("#24301f"))
+                .child(label(said.as_str(), 10.5, 600.0, GOLD))
+                .on_press(move |s: &mut State| s.open_citation(&cite)),
+        );
+    }
+    line
+}
+
 /// One picture a tool call made: the file the host drew, or the name of
 /// the file while it is on its way.
 fn tool_picture(state: &State, id: u64, path: &str, width: Option<f32>) -> El {
@@ -2994,6 +3026,11 @@ fn tool_entry_card(state: &State, entry: &crate::app::Entry, copied: bool) -> El
         // its output, and the reader can follow it.
         if let Some(url) = &call.url {
             body = body.child(link_chip(entry.id, url));
+        }
+        // The passages the call read from a knowledge base: the numbered
+        // citations the web client draws, each one openable.
+        if !call.citations.is_empty() {
+            body = body.child(citation_chips(entry.id, &call.citations));
         }
         // The words the tool said, unless the pictures are all of it.
         let mut preview: String = output.lines().take(8).collect::<Vec<&str>>().join("\n");

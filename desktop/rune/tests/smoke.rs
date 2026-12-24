@@ -3248,6 +3248,55 @@ fn a_change_can_show_the_file_it_names() {
 }
 
 #[test]
+fn a_passage_a_search_found_opens_where_it_sits() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-citation-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the citation directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("citation.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.60, "type": "tap", "key": "tool-call-detail-19"}, {"t": 1.20, "type": "tap", "key": "tool-call-cite-19-0"}]}"#,
+    )
+    .expect("write the citation script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "1.00,2.00".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted citation run must finish");
+    let shut: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.0.json")).expect("read the shut tree"),
+    )
+    .expect("the shut tree is valid JSON");
+    assert!(
+        tree_keys(&shut)
+            .iter()
+            .any(|key| key == "tool-call-cite-19-0"),
+        "the search does not name the passage it found: {:?}",
+        tree_keys(&shut)
+    );
+    let open: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.1.json")).expect("read the open tree"),
+    )
+    .expect("the open tree is valid JSON");
+    for key in ["knowledge-chunks", "knowledge-chunk-0"] {
+        assert!(
+            tree_keys(&open).iter().any(|found| found == key),
+            "the passage does not open where it sits, no {key}: {:?}",
+            tree_keys(&open)
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_call_that_read_a_page_names_the_page_it_read() {
     let dir = std::env::temp_dir().join(format!("raven-rune-tool-link-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the tool link directory");
