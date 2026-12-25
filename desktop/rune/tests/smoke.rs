@@ -3933,6 +3933,54 @@ fn a_link_in_the_answer_opens_where_it_points() {
 }
 
 #[test]
+fn a_path_in_the_answer_opens_the_file_it_names() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-answer-path-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the answer path directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("answer-path.json");
+    // The path sits in the first answer, and the transcript keeps only the
+    // rows near the reader in view, so the run scrolls back to the top
+    // before it presses the path.
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 4000, "x": 600, "y": 300}, {"t": 0.70, "type": "tap", "key": "/work/raven/notes.md"}]}"#,
+    )
+    .expect("write the answer path script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "1.20".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the demo run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the answer path tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the answer path tree is valid JSON");
+    // The workspace is open, and it is open on the file the path named.
+    let keys = tree_keys(&tree);
+    assert!(
+        keys.iter().any(|key| key == "workspace-preview"),
+        "the path did not open the file it names: {keys:?}"
+    );
+    assert!(
+        keys.iter().any(|key| key == "file-markdown"),
+        "the file the path names is not shown as a document: {keys:?}"
+    );
+    assert!(
+        tree_has_name(&tree, "Release notes"),
+        "the file the path names does not show its own words: {:?}",
+        tree_names(&tree)
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_question_says_how_it_ended() {
     let dir = std::env::temp_dir().join(format!("raven-rune-question-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the question directory");
