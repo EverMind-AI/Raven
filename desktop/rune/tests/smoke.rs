@@ -4082,6 +4082,67 @@ fn a_link_in_the_answer_says_where_it_leads() {
 }
 
 #[test]
+fn a_document_collects_its_notes_at_the_end() {
+    let dir =
+        std::env::temp_dir().join(format!("raven-rune-document-notes-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the document notes directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("document-notes.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "workspace"}, {"t": 0.40, "type": "tap", "key": "workspace-tab-files"}, {"t": 0.90, "type": "tap", "key": "fs-/work/raven/notes.md"}]}"#,
+    )
+    .expect("write the document notes script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "1.60".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the demo run must finish");
+    let raw =
+        std::fs::read_to_string(dir.join("tree.0.json")).expect("read the document notes tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the document notes tree is valid JSON");
+    // The notes are collected at the end of the document.
+    let keys = tree_keys(&tree);
+    assert!(
+        keys.iter().any(|key| key == "footnotes"),
+        "the document does not collect its notes: {keys:?}"
+    );
+    assert!(
+        keys.iter().any(|key| key == "footnote-1"),
+        "the note the reference names is not there: {keys:?}"
+    );
+    assert!(
+        tree_has_name(&tree, "Footnotes"),
+        "the notes are not under a heading: {:?}",
+        tree_names(&tree)
+    );
+    // The reference in the text is a link to the note.
+    let accessibility = tree
+        .get("accessibility")
+        .expect("the tree carries accessibility nodes");
+    let reference = a11y_node(accessibility, "#fn-1").unwrap_or_else(|| {
+        panic!(
+            "the document does not carry the reference it wrote: {:?}",
+            tree_keys(&tree)
+        )
+    });
+    assert_eq!(
+        reference.get("name").and_then(serde_json::Value::as_str),
+        Some("[1]")
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_question_says_how_it_ended() {
     let dir = std::env::temp_dir().join(format!("raven-rune-question-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the question directory");

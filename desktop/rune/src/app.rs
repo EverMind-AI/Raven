@@ -4897,6 +4897,185 @@ fn strip_line_number(text: &str) -> &str {
     }
 }
 
+/// One footnote of a document: the note a reference names.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Footnote {
+    /// The number the reference shows, in the order the document meets it.
+    pub number: usize,
+    /// The note's own words.
+    pub text: String,
+}
+
+/// The footnotes of a document, and the document without them: a definition
+/// is not a paragraph where it was written, it is the note its reference
+/// names. The indented lines under a definition belong to it, and a line
+/// inside a fenced block is text, not a definition. The notes come back in
+/// the order the document meets their references, and every reference in
+/// the body has become a link to its note.
+pub fn split_footnotes(src: &str) -> (String, Vec<Footnote>) {
+    let lines: Vec<&str> = src.split('\n').collect();
+    let mut notes: BTreeMap<String, String> = BTreeMap::new();
+    let mut body: Vec<String> = Vec::with_capacity(lines.len());
+    let mut fence: Option<(char, usize)> = None;
+    let mut index = 0;
+    while index < lines.len() {
+        let line = lines[index];
+        if let Some((mark, size)) = fence {
+            body.push(line.to_owned());
+            if let Some(close) = code_fence_close(line)
+                && close.0 == mark
+                && close.1 >= size
+            {
+                fence = None;
+            }
+            index += 1;
+            continue;
+        }
+        if let Some(open) = code_fence_open(line) {
+            fence = Some(open);
+            body.push(line.to_owned());
+            index += 1;
+            continue;
+        }
+        match footnote_definition(line) {
+            Some((label, text)) => {
+                let mut parts = vec![text];
+                while index + 1 < lines.len() && is_footnote_continuation(lines[index + 1]) {
+                    index += 1;
+                    parts.push(lines[index].trim().to_owned());
+                }
+                notes
+                    .entry(label)
+                    .or_insert(parts.join(" ").trim().to_owned());
+            }
+            None => body.push(line.to_owned()),
+        }
+        index += 1;
+    }
+    number_footnotes(&body.join("\n"), &notes)
+}
+
+/// The code fence a line opens: the mark it is written with and how many
+/// of them there are.
+fn code_fence_open(line: &str) -> Option<(char, usize)> {
+    let trimmed = line.trim_start();
+    let mark = trimmed.chars().next()?;
+    if mark != '`' && mark != '~' {
+        return None;
+    }
+    let size = trimmed.chars().take_while(|ch| *ch == mark).count();
+    (size >= 3).then_some((mark, size))
+}
+
+/// The code fence a line closes, when the line is nothing but the fence.
+fn code_fence_close(line: &str) -> Option<(char, usize)> {
+    let trimmed = line.trim();
+    let mark = trimmed.chars().next()?;
+    if (mark != '`' && mark != '~') || trimmed.chars().any(|ch| ch != mark) {
+        return None;
+    }
+    let size = trimmed.chars().count();
+    (size >= 3).then_some((mark, size))
+}
+
+/// A footnote definition: the label it carries and the words that follow it.
+fn footnote_definition(line: &str) -> Option<(String, String)> {
+    let rest = line.strip_prefix("[^")?;
+    let end = rest.find(']')?;
+    let label = &rest[..end];
+    if label.is_empty() || label.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let text = rest[end + 1..].strip_prefix(':')?;
+    Some((label.to_owned(), text.trim().to_owned()))
+}
+
+/// Whether a line belongs to the footnote above it: an indented line with
+/// words on it.
+fn is_footnote_continuation(line: &str) -> bool {
+    let rest = line.trim_start_matches([' ', '\t']);
+    line.len() - rest.len() >= 2 && !rest.is_empty()
+}
+
+/// The references a body carries, numbered in the order it meets them, and
+/// the body with every reference turned into a link to its note. A
+/// reference inside a code span is text, not a reference.
+fn number_footnotes(body: &str, notes: &BTreeMap<String, String>) -> (String, Vec<Footnote>) {
+    let mut out = String::with_capacity(body.len());
+    let mut order: Vec<String> = Vec::new();
+    let mut numbers: BTreeMap<String, usize> = BTreeMap::new();
+    let mut rest = body;
+    loop {
+        let Some(tick) = rest.find('`') else {
+            out.push_str(&rewrite_references(rest, notes, &mut order, &mut numbers));
+            break;
+        };
+        out.push_str(&rewrite_references(
+            &rest[..tick],
+            notes,
+            &mut order,
+            &mut numbers,
+        ));
+        let after = &rest[tick + 1..];
+        let Some(end) = after.find('`') else {
+            out.push_str(&rest[tick..]);
+            break;
+        };
+        out.push_str(&rest[tick..tick + end + 2]);
+        rest = &after[end + 1..];
+    }
+    let footnotes = order
+        .iter()
+        .enumerate()
+        .map(|(index, label)| Footnote {
+            number: index + 1,
+            text: notes.get(label).cloned().unwrap_or_default(),
+        })
+        .collect();
+    (out, footnotes)
+}
+
+/// The references in a piece of text, each one turned into a link to the
+/// note it names. A reference to a note the document does not carry stays
+/// the words it was written as.
+fn rewrite_references(
+    text: &str,
+    notes: &BTreeMap<String, String>,
+    order: &mut Vec<String>,
+    numbers: &mut BTreeMap<String, usize>,
+) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("[^") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let Some(end) = after.find(']') else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        let label = &after[..end];
+        if label.is_empty() || label.chars().any(char::is_whitespace) || !notes.contains_key(label)
+        {
+            out.push_str(&rest[start..start + end + 3]);
+            rest = &after[end + 1..];
+            continue;
+        }
+        let number = match numbers.get(label) {
+            Some(number) => *number,
+            None => {
+                let number = order.len() + 1;
+                order.push(label.to_owned());
+                numbers.insert(label.to_owned(), number);
+                number
+            }
+        };
+        out.push_str(&format!("[[{number}]](#fn-{number})"));
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// What a media call produced, read once: the pictures it made, and whether
 /// the pictures are the whole of it.
 pub struct ToolMedia {
@@ -17684,12 +17863,13 @@ impl State {
                 "- The key is read from the host, not from the bundle.\n\n",
                 "The install reads the key first, and the checks read it after.\n\n",
                 "## Verify\n\n",
-                "The bundle reads its key from the host, and the tag says which one.\n\n",
+                "The bundle reads its key from the host, and the tag says which one.[^key]\n\n",
                 "A push that fails the checks does not ship the tag.\n\n",
                 "The key is named in the host config, and the bundle says which one it wants.\n\n",
                 "The checks run on every push, and the tag is written when they pass.\n\n",
                 "A note that is wrong is a note that is read again before the tag is written.\n\n",
-                "The notes ship with the tag, so the reader sees the same words the build saw.\n",
+                "The notes ship with the tag, so the reader sees the same words the build saw.\n\n",
+                "[^key]: The key is named in the host config, and the bundle says which one it wants.\n",
             )
             .into(),
         );
@@ -21276,6 +21456,44 @@ mod timestamp_tests {
         // names the thing it opens.
         assert_eq!(link_help("/work/raven/notes.md"), None);
         assert_eq!(link_help("mailto:someone@example.com"), None);
+    }
+
+    #[test]
+    fn the_notes_of_a_document_are_read_in_the_order_it_meets_them() {
+        let src = concat!(
+            "one[^b] two[^a] again[^b]\n\n",
+            "[^a]: the a note\n",
+            "[^b]: the b note\n",
+        );
+        let (body, notes) = split_footnotes(src);
+        // A definition is not a paragraph where it was written: it is the
+        // note its reference names.
+        assert!(!body.contains("[^a]:"));
+        assert!(!body.contains("[^b]:"));
+        // The references are numbered by the order the document meets them.
+        assert!(body.contains("[[1]](#fn-1)"));
+        assert!(body.contains("[[2]](#fn-2)"));
+        assert_eq!(notes.len(), 2);
+        assert_eq!(notes[0].number, 1);
+        assert_eq!(notes[0].text, "the b note");
+        assert_eq!(notes[1].number, 2);
+        assert_eq!(notes[1].text, "the a note");
+    }
+
+    #[test]
+    fn a_reference_a_document_does_not_carry_stays_the_words_it_was() {
+        let src = concat!(
+            "see[^gone] and a `[^a]` in code\n\n",
+            "```md\n",
+            "[^a]: not a note\n",
+            "```\n\n",
+            "[^a]: the note\n",
+        );
+        let (body, notes) = split_footnotes(src);
+        assert!(body.contains("see[^gone]"));
+        assert!(body.contains("`[^a]`"));
+        assert!(body.contains("[^a]: not a note"));
+        assert!(notes.is_empty());
     }
 
     #[test]
