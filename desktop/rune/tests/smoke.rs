@@ -5063,3 +5063,68 @@ fn the_upgrade_stands_a_card_over_the_window() {
     );
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn the_failure_stands_over_the_window_when_the_gateway_is_gone() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-failure-bar-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the failure bar directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("failure-bar.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.30, "type": "tap", "key": "settings"}, {"t": 0.70, "type": "tap", "key": "settings-nav-connections"}]}"#,
+    )
+    .expect("write the failure bar script");
+    App::new(raven_rune::spec())
+        .args([
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.20,1.60".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted failure bar run must finish");
+    let before: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.0.json")).expect("read the before tree"),
+    )
+    .expect("the before tree is valid JSON");
+    let keys = tree_keys(&before);
+    assert!(
+        !keys.iter().any(|key| key == "failure-bar"),
+        "the failure stands over a window that has asked for nothing: {keys:?}"
+    );
+    let after: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.1.json")).expect("read the after tree"),
+    )
+    .expect("the after tree is valid JSON");
+    let keys = tree_keys(&after);
+    assert!(
+        keys.iter().any(|key| key == "failure-bar"),
+        "the failure does not stand over the window: {keys:?}"
+    );
+    assert!(
+        tree_has_name(
+            &after,
+            "The gateway worker is unavailable. Relaunch Raven Rune."
+        ),
+        "the bar does not say what went wrong: {:?}",
+        tree_names(&after)
+    );
+    let bar = element_rect(&after, "failure-bar").expect("the bar has a box");
+    let window = element_rect(&after, "kit-root").expect("the window has a box");
+    assert_eq!(
+        bar[0], window[0],
+        "the bar does not start at the window's edge: {bar:?}"
+    );
+    assert_eq!(
+        bar[2], window[2],
+        "the bar does not cross the window: {bar:?}"
+    );
+    assert!(
+        bar[1] < 4.0 && bar[3] > 20.0,
+        "the bar does not sit across the top of the window: {bar:?}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}

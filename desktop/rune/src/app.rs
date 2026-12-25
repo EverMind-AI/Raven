@@ -5430,6 +5430,9 @@ pub struct State {
     pub tools: BTreeMap<String, ToolCall>,
     pub seen_deliverables: Vec<String>,
     pub error: Option<String>,
+    /// The failure that stands over the whole window: what the gateway said
+    /// when it went, or what the client says when the worker is not there.
+    pub failure_bar: Option<String>,
     /// What the memory backend said about itself: the fault that stands
     /// over the conversation while it cannot write.
     pub memory_fault: Option<String>,
@@ -6088,6 +6091,7 @@ impl Default for State {
             tools: BTreeMap::new(),
             seen_deliverables: Vec::new(),
             error: None,
+            failure_bar: None,
             memory_fault: None,
             running: false,
             opening: false,
@@ -6817,7 +6821,8 @@ impl State {
             return false;
         }
         self.connection = Connection::Offline;
-        self.error = Some("The gateway worker is unavailable. Relaunch Raven Rune.".into());
+        // The failure stands over the window, the way the web client's does.
+        self.failure_bar = Some("The gateway worker is unavailable. Relaunch Raven Rune.".into());
         false
     }
 
@@ -14422,6 +14427,8 @@ impl State {
                 self.connection = Connection::Online;
                 // The gateway is back: the upgrade it was installing is done.
                 self.upgrade_card = None;
+                // And the failure that stood over the window is gone with it.
+                self.failure_bar = None;
                 self.check_setup();
                 if !self.history_requested {
                     self.history_requested = true;
@@ -14437,7 +14444,8 @@ impl State {
                 self.reset_requests();
                 self.approvals.clear();
                 self.browser_watch_busy = false;
-                self.error = Some(message);
+                // The gateway's own word for the fault stands over the window.
+                self.failure_bar = Some(message);
             }
             Update::MemoryHealth { fault, error } => {
                 self.memory_fault = if fault {
@@ -27209,5 +27217,49 @@ mod upgrade_card_tests {
         let card = state.upgrade_card.as_ref().expect("the card stands");
         let failure = card.failure.as_ref().expect("the upgrade was refused");
         assert_eq!(failure.command.as_deref(), Some(DEFAULT_UPGRADE_COMMAND));
+    }
+}
+
+#[cfg(test)]
+mod failure_bar_tests {
+    use super::*;
+
+    #[test]
+    fn a_worker_that_is_not_there_stands_the_failure_over_the_window() {
+        let mut state = State::default();
+        assert!(state.failure_bar.is_none());
+        assert!(!state.dispatch(Action::LoadChannels));
+        assert_eq!(
+            state.failure_bar.as_deref(),
+            Some("The gateway worker is unavailable. Relaunch Raven Rune.")
+        );
+        assert!(state.connection == Connection::Offline);
+    }
+
+    #[test]
+    fn the_gateways_own_word_stands_in_the_failure_bar() {
+        let mut state = State::default();
+        state.apply(
+            Update::Offline("The gateway disconnected.".into()),
+            &mut Tx::default(),
+        );
+        assert_eq!(
+            state.failure_bar.as_deref(),
+            Some("The gateway disconnected.")
+        );
+    }
+
+    #[test]
+    fn a_gateway_that_comes_back_takes_the_failure_down() {
+        let mut state = State::default();
+        let (sender, _actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.apply(
+            Update::Offline("The gateway disconnected.".into()),
+            &mut Tx::default(),
+        );
+        assert!(state.failure_bar.is_some());
+        state.apply(Update::Connected, &mut Tx::default());
+        assert!(state.failure_bar.is_none());
     }
 }

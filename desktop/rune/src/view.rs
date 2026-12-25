@@ -46,6 +46,11 @@ const GOLD: &str = "#f0b94d";
 const WASH: &str = "#332819";
 const GREEN: &str = "#8fc482";
 const ERROR: &str = "#f2ad9d";
+/// The clay the web client paints its failures in: the bar that stands over
+/// the window when the gateway is gone.
+const CLAY: &str = "#b4402f";
+/// The words on the clay.
+const INK_ON_ACCENT: &str = "#ffffff";
 
 /// The colours the window's parts wear: the overhead, the tools, the
 /// conversation, the files riding in it, what this turn recalled, and the
@@ -93,6 +98,7 @@ fn light_hex(hex: &str) -> Option<&'static str> {
         "#332819" => "#f0e2c6",
         "#8fc482" => "#2f6b2a",
         "#f2ad9d" => "#a53a2a",
+        "#b4402f" => "#d96a5b",
         "#ffcc68" => "#c98a1a",
         "#332b21" => "#eadfce",
         "#24201b" => "#ece5d9",
@@ -1875,6 +1881,38 @@ fn up_pill(state: &State, cx: &Cx<State>) -> Option<El> {
                 tx.scroll_key_to(key.clone(), TURN_NAV_LEAD);
             })
             .anchored("chat-header", rune::Side::Bottom, rune::Align::Center, 12.0),
+    )
+}
+
+/// The words the failure bar says: the gateway's own word for the
+/// fault, in the reader's language where the catalogue holds it.
+fn failure_words(state: &State) -> Option<String> {
+    state
+        .failure_bar
+        .as_ref()
+        .map(|message| crate::i18n::localize(message.clone()))
+}
+
+/// The failure that stands over the whole window: the bar the web client
+/// paints across the top of the page when the gateway has gone.
+fn failure_bar(state: &State) -> Option<El> {
+    let line = failure_words(state)?;
+    Some(
+        el().key("failure-bar")
+            .role("status")
+            .label(line.as_str())
+            .absolute(0.0, 0.0)
+            .w_full()
+            .px(16.0)
+            .py(10.0)
+            .center()
+            .fill(color(CLAY))
+            .child(
+                text(line.as_str())
+                    .font(TextStyle::new(13.0, 500.0).mono().lh(20.8))
+                    .color(color(INK_ON_ACCENT))
+                    .wrap_anywhere(),
+            ),
     )
 }
 
@@ -4822,6 +4860,23 @@ mod jump_up_tests {
         assert!(!up_pill_offered(&state));
         state.away_from_tail = true;
         assert!(up_pill_offered(&state));
+    }
+}
+
+#[cfg(test)]
+mod failure_bar_tests {
+    use super::failure_words;
+    use crate::app::State;
+
+    #[test]
+    fn the_failure_bar_says_what_the_gateway_said() {
+        let mut state = State::default();
+        assert!(failure_words(&state).is_none());
+        state.failure_bar = Some("The gateway disconnected.".into());
+        assert_eq!(
+            failure_words(&state).as_deref(),
+            Some("The gateway disconnected.")
+        );
     }
 }
 
@@ -8303,6 +8358,10 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
     // The upgrade stands over the page: the shade is the window's own.
     if let Some(shade) = upgrade_shade(state) {
         layer.push(shade);
+    }
+    // And the failure stands over the upgrade, the way the web client's does.
+    if let Some(bar) = failure_bar(state) {
+        layer.push(bar);
     }
     let page = if let Some(lightbox) = &state.lightbox {
         // The picture is over everything else, the way the web client's is.

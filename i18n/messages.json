@@ -16171,6 +16171,7 @@
     "Previous user message": "上一条用户消息",
     "The upgrade could not start.": "升级没有开始。",
     "Raven is not serving here, so it cannot install itself.": "这里没有在运行的 Raven，它无法给自己安装新版本。",
-    "Upgrading Raven...": "正在升级 Raven..."
+    "Upgrading Raven...": "正在升级 Raven...",
+    "The gateway disconnected.": "网关已断开。"
   }
 }
