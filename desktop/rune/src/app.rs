@@ -1662,6 +1662,13 @@ pub const ATTACHMENT_NOTE: &str = "[attachments, saved in the workspace]";
 /// opens it.
 pub const JUMP_LEAD: f32 = 16.0;
 
+/// The width the session rail stands at, and the bounds a drag of its edge
+/// is held between: a rail too narrow cannot show a session title, and one
+/// too wide leaves no transcript.
+pub const RAIL_WIDTH: f32 = 246.0;
+pub const RAIL_MIN: f32 = 190.0;
+pub const RAIL_MAX: f32 = 420.0;
+
 pub fn split_attachments(text: &str) -> (String, Vec<String>) {
     let mut marker_paths: Vec<String> = Vec::new();
     let mut kept_lines: Vec<&str> = Vec::new();
@@ -5390,6 +5397,8 @@ pub struct State {
     /// Whether the session rail stands: a reader who wants the whole window
     /// for the conversation folds it away and brings it back when needed.
     pub rail_open: bool,
+    /// How wide the rail stands, in points: the reader drags its edge.
+    pub rail_width: f32,
     pub rail_edit: Option<String>,
     pub rail_edit_text: TextEdit,
     pub rename: TextEdit,
@@ -6024,6 +6033,7 @@ impl Default for State {
             rail_delete: None,
             rail_edit: None,
             rail_open: true,
+            rail_width: RAIL_WIDTH,
             rail_edit_text: TextEdit::new(""),
             rename: TextEdit::new(""),
             confirm_delete: false,
@@ -9861,6 +9871,13 @@ impl State {
     /// Fold the session rail away: the conversation takes the whole window.
     pub fn collapse_rail(&mut self) {
         self.rail_open = false;
+    }
+
+    /// Widen or narrow the rail by the reader's drag of its edge. A rail too
+    /// narrow cannot show a session title, and one too wide leaves no
+    /// transcript, so the width is held between the two.
+    pub fn resize_rail(&mut self, start: f32, dx: f32) {
+        self.rail_width = (start + dx).clamp(RAIL_MIN, RAIL_MAX);
     }
 
     /// Bring the session rail back.
@@ -26543,6 +26560,18 @@ mod rail_tests {
         assert!(!state.rail_open);
         state.expand_rail();
         assert!(state.rail_open);
+    }
+
+    #[test]
+    fn the_rail_is_wider_or_narrower_within_the_bounds_that_read() {
+        let mut state = State::default();
+        assert_eq!(state.rail_width, RAIL_WIDTH);
+        state.resize_rail(RAIL_WIDTH, 60.0);
+        assert_eq!(state.rail_width, RAIL_WIDTH + 60.0);
+        state.resize_rail(RAIL_WIDTH, -200.0);
+        assert_eq!(state.rail_width, RAIL_MIN);
+        state.resize_rail(RAIL_WIDTH, 900.0);
+        assert_eq!(state.rail_width, RAIL_MAX);
     }
 }
 
