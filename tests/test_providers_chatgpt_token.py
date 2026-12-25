@@ -10,6 +10,10 @@ where nobody is waiting to type a code.
 from __future__ import annotations
 
 import json
+import locale
+import os
+import stat
+import time
 from pathlib import Path
 
 import pytest
@@ -228,3 +232,180 @@ def test_non_utf8_auth_file_is_treated_as_missing_credential(token_dir: Path) ->
     assert list(token_dir.iterdir()) == []
     with pytest.raises(RuntimeError, match="provider login openai-codex"):
         chatgpt_token.access_token_and_account()
+
+
+def _refuse(monkeypatch: pytest.MonkeyPatch, call: str, winerror: int, times: int) -> list[float]:
+    """Make ``call`` on the auth file fail the way Windows does; return the pauses taken."""
+    real = getattr(Path if call == "unlink" else os, call)
+    left = [times]
+    pauses: list[float] = []
+
+    def refused(*args, **kwargs):
+        if Path(args[-1]).name == "auth.json" and left[0]:
+            left[0] -= 1
+            error = PermissionError(13, "Access is denied")
+            error.winerror = winerror
+            raise error
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(Path if call == "unlink" else os, call, refused)
+    monkeypatch.setattr(time, "sleep", pauses.append)
+    return pauses
+
+
+#: One auth file per way ``clear_abandoned_device_code`` changes it.
+_CHANGES = [
+    pytest.param("unlink", b"\x80\x81\xff", id="undecodable"),
+    pytest.param("unlink", b'{"device_code_requested_at": 1.0}', id="stamp-only"),
+    pytest.param("replace", b'{"device_code_requested_at": 1.0, "refresh_token": "keep"}', id="stamp-and-token"),
+]
+
+
+@pytest.mark.parametrize(("call", "raw"), _CHANGES)
+def test_a_read_only_auth_file_is_made_writable_and_changed(
+    token_dir: Path, monkeypatch: pytest.MonkeyPatch, call: str, raw: bytes
+) -> None:
+    """WinError 5 is the read-only attribute: no wait ends it, clearing it does."""
+    auth = token_dir / "auth.json"
+    auth.write_bytes(raw)
+    auth.chmod(stat.S_IREAD)
+    real = getattr(Path if call == "unlink" else os, call)
+
+    def refused_while_read_only(*args, **kwargs):
+        if Path(args[-1]) == auth and not auth.stat().st_mode & stat.S_IWRITE:
+            error = PermissionError(13, "Access is denied")
+            error.winerror = 5
+            raise error
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(Path if call == "unlink" else os, call, refused_while_read_only)
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+
+    chatgpt_token.clear_abandoned_device_code()
+
+    left = {p.name: json.loads(p.read_bytes()) for p in token_dir.iterdir()}
+    assert left == ({"auth.json": {"refresh_token": "keep"}} if call == "replace" else {})
+
+
+@pytest.mark.parametrize(("call", "raw"), _CHANGES)
+def test_an_auth_file_another_process_holds_is_retried_without_touching_its_mode(
+    token_dir: Path, monkeypatch: pytest.MonkeyPatch, call: str, raw: bytes
+) -> None:
+    """A scanner lets go in a moment. The mode is not what WinError 32 is about."""
+    (token_dir / "auth.json").write_bytes(raw)
+    pauses = _refuse(monkeypatch, call, winerror=32, times=2)
+    monkeypatch.setattr(os, "chmod", lambda *_a, **_k: pytest.fail("the mode was changed"))
+    # Path.chmod, which the replacement uses, goes through os.chmod.
+    monkeypatch.setattr(Path, "chmod", lambda *_a, **_k: None)
+
+    chatgpt_token.clear_abandoned_device_code()
+
+    assert len(pauses) == 2
+    assert [p.name for p in token_dir.iterdir()] == (["auth.json"] if call == "replace" else [])
+
+
+@pytest.mark.parametrize(("call", "raw"), _CHANGES)
+def test_an_auth_file_that_stays_locked_is_named_in_the_error(
+    token_dir: Path, monkeypatch: pytest.MonkeyPatch, call: str, raw: bytes
+) -> None:
+    """The user has to know which file to free, and the replacement that never
+    landed must not stay behind as a second copy of the credential."""
+    auth = token_dir / "auth.json"
+    auth.write_bytes(raw)
+    pauses = _refuse(monkeypatch, call, winerror=32, times=1000)
+
+    with pytest.raises(RuntimeError) as caught:
+        chatgpt_token.clear_abandoned_device_code()
+
+    assert str(auth) in str(caught.value)
+    assert "Access is denied" in str(caught.value)
+    assert isinstance(caught.value.__cause__, PermissionError)
+    assert 0 < sum(pauses) < 2
+    assert [p.name for p in token_dir.iterdir()] == ["auth.json"]
+    assert auth.read_bytes() == raw
+
+
+def test_a_failure_waiting_cannot_fix_is_reported_at_once(token_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    auth = token_dir / "auth.json"
+    auth.write_bytes(b"\x80\x81\xff")
+
+    def read_only_disk(*_args, **_kwargs):
+        raise OSError(30, "Read-only file system")
+
+    monkeypatch.setattr(Path, "unlink", read_only_disk)
+    monkeypatch.setattr(time, "sleep", lambda _s: pytest.fail("waited for nothing"))
+
+    with pytest.raises(RuntimeError, match="Read-only file system"):
+        chatgpt_token.clear_abandoned_device_code()
+
+
+def test_a_mode_that_cannot_be_cleared_still_ends_in_the_named_error(
+    token_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    auth = token_dir / "auth.json"
+    auth.write_bytes(b"\x80\x81\xff")
+    _refuse(monkeypatch, "unlink", winerror=5, times=1000)
+
+    def not_the_owner(*_args, **_kwargs):
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(os, "chmod", not_the_owner)
+
+    with pytest.raises(RuntimeError) as caught:
+        chatgpt_token.clear_abandoned_device_code()
+
+    assert str(auth) in str(caught.value)
+
+
+def test_a_held_replacement_does_not_hide_the_auth_file_error(token_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    auth = token_dir / "auth.json"
+    auth.write_bytes(b'{"device_code_requested_at": 1.0, "refresh_token": "keep"}')
+    _refuse(monkeypatch, "replace", winerror=5, times=1000)
+
+    def held(*_args, **_kwargs):
+        raise PermissionError(13, "held by a scanner")
+
+    monkeypatch.setattr(Path, "unlink", held)
+
+    with pytest.raises(RuntimeError) as caught:
+        chatgpt_token.clear_abandoned_device_code()
+
+    assert str(auth) in str(caught.value)
+
+
+def _use_code_page(monkeypatch: pytest.MonkeyPatch, encoding: str) -> None:
+    """The suite runs in UTF-8 mode, where the preferred encoding is always UTF-8."""
+    monkeypatch.setattr(locale, "getpreferredencoding", lambda _do_setlocale=True: encoding)
+
+
+def test_an_auth_file_in_the_windows_code_page_is_a_credential(
+    token_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """LiteLLM opens the file in the locale encoding, so it accepts this one. A
+    sign-in that deleted it would discard a refresh token that still works."""
+    _use_code_page(monkeypatch, "cp1252")
+    auth = token_dir / "auth.json"
+    raw = '{"refresh_token": "keep", "account_id": "Ren\u00e9"}'.encode("cp1252")
+    auth.write_bytes(raw)
+
+    assert chatgpt_token.stored_credentials() == {"refresh_token": "keep", "account_id": "Ren\u00e9"}
+    assert chatgpt_token.clear_abandoned_device_code() is False
+    assert auth.read_bytes() == raw
+
+
+def test_a_utf8_auth_file_is_not_read_in_the_code_page(token_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """cp1252 decodes these bytes too, into the wrong account name."""
+    _use_code_page(monkeypatch, "cp1252")
+    (token_dir / "auth.json").write_bytes('{"refresh_token": "keep", "account_id": "Ren\u00e9"}'.encode())
+
+    assert chatgpt_token.stored_credentials() == {"refresh_token": "keep", "account_id": "Ren\u00e9"}
+
+
+def test_an_auth_file_neither_encoding_decodes_is_removed(token_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """0x81 is undefined in cp1252, so LiteLLM's reader raises on it there too."""
+    _use_code_page(monkeypatch, "cp1252")
+    (token_dir / "auth.json").write_bytes(b'{"refresh_token": "\x81"}')
+
+    assert chatgpt_token.stored_credentials() is None
+    assert chatgpt_token.clear_abandoned_device_code() is False
+    assert list(token_dir.iterdir()) == []

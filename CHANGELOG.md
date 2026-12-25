@@ -543,14 +543,17 @@ All notable changes to Raven are documented here.
 
 ### Fixed
 
-- A non-UTF-8 ChatGPT `auth.json` is treated as a missing credential instead of
-  raising `UnicodeDecodeError` from `stored_credentials()`,
-  `clear_abandoned_device_code()`, and `access_token_and_account()`.
-  `clear_abandoned_device_code()` removes that file before `provider login`
-  and the page sign-in construct LiteLLM's `Authenticator`, whose reader only
-  catches `OSError`, `JSONDecodeError` and `ValidationError`. Removing it,
-  rather than renaming it, is what keeps a still-valid refresh token from
-  surviving `provider reset`.
+- A ChatGPT `auth.json` that is neither UTF-8 nor in the locale encoding, which
+  is what LiteLLM reads, is treated as a missing credential instead of raising
+  `UnicodeDecodeError`. `provider login` and the page sign-in remove that file
+  before LiteLLM's `Authenticator` opens it. It is removed, not renamed, so a
+  still-valid refresh token does not survive `provider reset`. A file in the
+  Windows code page now counts as a credential, as it does for LiteLLM.
+
+- A ChatGPT sign-in on Windows no longer stops with a raw `PermissionError` when
+  `auth.json` is read-only or another process has it open. The read-only
+  attribute is cleared, a held file is retried for under a second, and one that
+  still cannot be removed or replaced is named in the error.
 
 - `oauth_credentials_present()` decodes the GitHub Copilot device token with the
   same encoding detection as LiteLLM. Bytes it cannot decode count as signed
