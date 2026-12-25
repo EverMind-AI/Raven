@@ -2077,6 +2077,48 @@ fn the_session_rail_folds_away_and_comes_back() {
 }
 
 #[test]
+fn the_rail_is_wider_or_narrower_with_the_readers_drag() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-rail-width-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the rail width directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("rail-width.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "drag", "key": "rail-grip", "dx": 60, "dy": 0}, {"t": 0.90, "type": "drag", "key": "rail-grip", "dx": -300, "dy": 0}]}"#,
+    )
+    .expect("write the rail width script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.80,1.60".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted rail width run must finish");
+    let widened: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.0.json")).expect("read the widened rail tree"),
+    )
+    .expect("the widened rail tree is valid JSON");
+    let rect = element_rect(&widened, "session-rail").expect("the rail has a box");
+    assert!(rect[2] > 246.0, "the rail did not widen: {rect:?}");
+    let narrowed: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.1.json")).expect("read the narrowed rail tree"),
+    )
+    .expect("the narrowed rail tree is valid JSON");
+    let rect = element_rect(&narrowed, "session-rail").expect("the rail has a box");
+    assert!(
+        (rect[2] - 190.0).abs() < 1.0,
+        "the rail did not stop at its narrowest: {rect:?}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn the_pages_of_a_document_can_be_read() {
     let dir =
         std::env::temp_dir().join(format!("raven-rune-knowledge-pages-{}", std::process::id()));

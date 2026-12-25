@@ -958,6 +958,29 @@ fn new_session_menu(state: &State) -> El {
     }
     menu
 }
+/// The grip on the rail's edge: the reader drags it to make the rail
+/// wider or narrower, the way the web client's rail is dragged.
+fn rail_grip(state: &State) -> El {
+    let start = state.rail_width;
+    row()
+        .key("rail-grip")
+        .w(8.0)
+        .h_full()
+        .justify_center()
+        .hit()
+        .cursor(rune::Cursor::ResizeE)
+        .help(crate::i18n::localize("Drag to resize the sidebar".into()))
+        .child(el().w(1.0).h_full().fill(color(RULE)))
+        .on_drag(move |s: &mut State, d: &mut rune::Drag, _| {
+            if d.phase == rune::Phase::Down {
+                d.set_data_rect([start, 0.0, 0.0, 0.0]);
+            } else {
+                let start = d.data_rect()[0];
+                s.resize_rail(start, d.dx);
+            }
+        })
+}
+
 fn rail(state: &State) -> El {
     let (status, dot) = match state.connection {
         Connection::Connecting => ("Connecting to Raven", GOLD),
@@ -1141,7 +1164,7 @@ fn rail(state: &State) -> El {
         .key("session-rail")
         .role("navigation")
         .label(crate::i18n::localize("Sessions".into()))
-        .w(246.0)
+        .w(state.rail_width)
         .h_full()
         .padding(16.0)
         .gap(14.0)
@@ -8160,9 +8183,7 @@ fn main_window(state: &State, cx: &mut Cx<State>) -> El {
         .h_full()
         .fill(color(BASE));
     if state.rail_open {
-        root = root
-            .child(rail(state))
-            .child(el().w(1.0).h_full().fill(color(RULE)));
+        root = root.child(rail(state)).child(rail_grip(state));
     }
     root = root
         .child(main)
