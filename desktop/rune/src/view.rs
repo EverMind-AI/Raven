@@ -2264,6 +2264,311 @@ fn turn_nav_tip_layer(state: &State, light: bool) -> Vec<El> {
     layer
 }
 
+/// What the reader is judging, laid out by the kind of the request: the web
+/// client's gate draws the evidence as the kind reads it, not as the raw
+/// account the engine sent.
+fn gate_evidence(kind: &str, evidence: &serde_json::Value, command: &str) -> Option<El> {
+    let mut parts: Vec<El> = Vec::new();
+    match kind {
+        "file.write" => {
+            let path = gate_word(evidence, "path");
+            if !path.is_empty() {
+                parts.push(gate_line(&path, TEXT));
+            }
+            if gate_flag(evidence, "created") {
+                parts.push(gate_note("New file"));
+            }
+            let diff = gate_word(evidence, "diff");
+            if diff.is_empty() {
+                parts.push(gate_note("No preview of the change"));
+            } else {
+                parts.push(diff_body(&diff, 40));
+            }
+        }
+        "mcp.call" => {
+            let server = gate_word(evidence, "server");
+            let tool = gate_word(evidence, "tool");
+            if !server.is_empty() || !tool.is_empty() {
+                parts.push(gate_line(&format!("{server}.{tool}"), TEXT));
+            }
+            let input = evidence
+                .get("input")
+                .cloned()
+                .unwrap_or_else(|| serde_json::Value::Object(Default::default()));
+            parts.push(gate_json(&input));
+        }
+        "config.change" => {
+            for row in gate_config_rows(evidence) {
+                parts.push(gate_config_row(&row));
+            }
+        }
+        "sandbox.network" => {
+            for target in gate_targets(evidence) {
+                parts.push(gate_line(&target, TEXT));
+            }
+            let asked = gate_word(evidence, "command");
+            if !asked.is_empty() {
+                parts.push(gate_line(&asked, MUTED));
+            }
+            if gate_flag(evidence, "shared") {
+                parts.push(gate_note(
+                    "An answer given for the whole conversation also opens them in the sandbox every conversation shares, until Raven restarts.",
+                ));
+            }
+        }
+        "shell.exec" => {
+            let asked = gate_word(evidence, "command");
+            let said = if asked.is_empty() {
+                command.to_owned()
+            } else {
+                asked
+            };
+            if !said.is_empty() {
+                parts.push(gate_line(&said, TEXT));
+            }
+            let folder = gate_word(evidence, "cwd");
+            if !folder.is_empty() {
+                parts.push(gate_line(&folder, MUTED));
+            }
+            let machine = gate_word(evidence, "machine");
+            if !machine.is_empty() {
+                parts.push(gate_line(&machine, MUTED));
+            }
+        }
+        _ => {
+            let account = evidence
+                .get("input")
+                .cloned()
+                .unwrap_or_else(|| evidence.clone());
+            if account.is_null() {
+                if !command.is_empty() {
+                    parts.push(gate_line(command, TEXT));
+                }
+            } else {
+                parts.push(gate_json(&account));
+            }
+        }
+    }
+    if gate_flag(evidence, "truncated") {
+        parts.push(gate_note("Shortened to what fits -- the rest is not shown"));
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(col().key("gate-evidence").w_full().gap(7.0).children(parts))
+}
+
+/// One row of a configuration change: the setting, the value it has, the
+/// value it would have, and what the change would do.
+fn gate_config_row(row: &serde_json::Value) -> El {
+    let mut parts: Vec<El> = Vec::new();
+    let setting = gate_word(row, "setting");
+    if !setting.is_empty() {
+        parts.push(gate_line(&setting, TEXT));
+    }
+    let action = gate_word(row, "action");
+    if gate_flag(row, "secret") {
+        // The value is not on the card: a key is typed on a card of its own
+        // once the change is allowed.
+        parts.push(gate_note(
+            "After you allow, a card of its own asks you for this key. It is saved directly and never goes through Raven.",
+        ));
+        if !gate_flag(row, "enterable") {
+            parts.push(gate_note(
+                "This key cannot be entered here; set it in Settings.",
+            ));
+        } else if gate_word(row, "was") == "set" {
+            parts.push(gate_note(
+                "A key is already set; entering a new one replaces it.",
+            ));
+        }
+    } else if action == "restart" {
+        let said = if gate_word(row, "target") == "restart" {
+            "Restart the whole Raven process so the pending changes take effect. Channels reconnect after a few seconds."
+        } else {
+            "Reload Raven so the pending changes take effect. The process stays up; running work finishes first."
+        };
+        parts.push(gate_note(said));
+    } else if action == "add" {
+        for (name, model) in gate_agents(row) {
+            parts.push(label(
+                crate::i18n::fill("Connect {name}", &[("name", &name)]),
+                12.0,
+                550.0,
+                TEXT,
+            ));
+            if !model.is_empty() {
+                parts.push(label(
+                    crate::i18n::fill("Model: {model}", &[("model", &model)]),
+                    11.5,
+                    500.0,
+                    MUTED,
+                ));
+            }
+        }
+    } else {
+        let (was, now) = gate_before_after(row, &action);
+        if !was.is_empty() {
+            parts.push(gate_line(&format!("- {was}"), ERROR));
+        }
+        if !now.is_empty() {
+            parts.push(gate_line(&format!("+ {now}"), GREEN));
+        }
+    }
+    let effect = gate_word(row, "effect");
+    if !effect.is_empty() {
+        let said = gate_effect_words(&effect);
+        if !said.is_empty() {
+            parts.push(gate_note(said));
+        }
+    }
+    let sensitive = gate_word(row, "sensitive");
+    if !sensitive.is_empty() {
+        parts.push(label(
+            crate::i18n::fill("Security: {note}", &[("note", &sensitive)]),
+            11.5,
+            550.0,
+            ERROR,
+        ));
+    }
+    col().w_full().gap(4.0).children(parts)
+}
+
+/// The rows of a configuration change: a batch is several rows, and a
+/// single change is a row of its own.
+fn gate_config_rows(evidence: &serde_json::Value) -> Vec<serde_json::Value> {
+    match evidence.get("changes") {
+        Some(serde_json::Value::Array(rows)) => rows.clone(),
+        _ => vec![evidence.clone()],
+    }
+}
+
+/// The two sides of a configuration change: the value the setting has now,
+/// and the value it would have.
+fn gate_before_after(row: &serde_json::Value, action: &str) -> (String, String) {
+    let unset = gate_unset_words(&gate_word(row, "unset_to"));
+    let was = if gate_flag(row, "was_unset") {
+        unset.clone()
+    } else {
+        let mut was = gate_word(row, "was");
+        if gate_flag(row, "was_default") {
+            was = format!("{was} {}", gate_default_words());
+        }
+        was
+    };
+    let now = if action == "unset" {
+        if unset.is_empty() {
+            gate_default_words()
+        } else {
+            unset
+        }
+    } else {
+        gate_word(row, "value")
+    };
+    (was, now)
+}
+
+/// The agents a configuration change would connect, by name and model.
+fn gate_agents(row: &serde_json::Value) -> Vec<(String, String)> {
+    let Some(agents) = row.get("agents").and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
+    agents
+        .iter()
+        .map(|agent| (gate_word(agent, "title"), gate_word(agent, "model")))
+        .filter(|(name, _)| !name.is_empty())
+        .collect()
+}
+
+/// The connections a sandboxed request is about, as the engine listed them.
+fn gate_targets(evidence: &serde_json::Value) -> Vec<String> {
+    let Some(targets) = evidence
+        .get("targets")
+        .and_then(serde_json::Value::as_array)
+    else {
+        return Vec::new();
+    };
+    targets
+        .iter()
+        .map(|target| {
+            let binary = gate_word(target, "binary");
+            let host = gate_word(target, "host");
+            let port = gate_word(target, "port");
+            format!("{binary} -> {host}:{port}")
+        })
+        .collect()
+}
+
+/// What a configuration change does when it lands.
+fn gate_effect_words(effect: &str) -> &'static str {
+    match effect {
+        "immediate" => "Takes effect at once",
+        "inert" => "Nothing reads this setting yet",
+        "memory_server" => "Restarts the memory server to take effect",
+        "next_turn" => "Takes effect from the next message, no restart",
+        "reload" => "Takes effect after a reload",
+        "restart" => "Takes effect after Raven restarts",
+        _ => "",
+    }
+}
+
+/// The word a setting that carries no value of its own says instead.
+fn gate_unset_words(code: &str) -> String {
+    match code {
+        "main_model" => crate::i18n::localize("(follows the main model)".into()),
+        "off" => crate::i18n::localize("(off)".into()),
+        _ => String::new(),
+    }
+}
+
+/// The word a setting that has never been set says instead.
+fn gate_default_words() -> String {
+    crate::i18n::localize("(default)".into())
+}
+
+/// A word the evidence carries, or nothing.
+fn gate_word(evidence: &serde_json::Value, key: &str) -> String {
+    evidence.get(key).map(gate_text).unwrap_or_default()
+}
+
+/// A piece of the evidence as text, whatever shape it arrived in.
+fn gate_text(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::String(text) => text.clone(),
+        serde_json::Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+/// Whether the evidence carries the flag, the way the engine sets it.
+fn gate_flag(evidence: &serde_json::Value, key: &str) -> bool {
+    evidence.get(key) == Some(&serde_json::Value::Bool(true))
+}
+
+/// A line of the evidence, in the face the commands wear.
+fn gate_line(line: &str, ink: &str) -> El {
+    text(line)
+        .color(color(ink))
+        .font(TextStyle::new(12.0, 450.0).mono().lh(18.0))
+        .wrap_anywhere()
+        .selectable(true)
+}
+
+/// A note under the evidence, in the face the notes wear.
+fn gate_note(note: &str) -> El {
+    label(note.to_owned(), 11.5, 500.0, MUTED).wrap_anywhere()
+}
+
+/// The JSON of a piece of the evidence, drawn as the code it is.
+fn gate_json(value: &serde_json::Value) -> El {
+    let json = serde_json::to_string_pretty(value).unwrap_or_default();
+    text(json)
+        .color(color(MUTED))
+        .font(TextStyle::new(12.0, 450.0).mono().lh(18.0))
+        .wrap_anywhere()
+        .selectable(true)
+}
+
 fn approval(state: &State, pending: &Approval) -> El {
     let allow_id = pending.approval_id.clone();
     let deny_id = allow_id.clone();
@@ -2277,28 +2582,9 @@ fn approval(state: &State, pending: &Approval) -> El {
     {
         detail = detail.child(label(&origin.name, 12.0, 550.0, MUTED).wrap_anywhere());
     }
-    if !pending.command.is_empty() {
-        detail = detail.child(
-            text(&pending.command)
-                .color(color(TEXT))
-                .font(TextStyle::new(12.0, 450.0).mono().lh(18.0))
-                .wrap_anywhere()
-                .selectable(true),
-        );
-    }
-    if pending
-        .evidence
-        .as_object()
-        .is_some_and(|evidence| !evidence.is_empty())
-    {
-        let evidence = serde_json::to_string_pretty(&pending.evidence).unwrap_or_default();
-        detail = detail.child(
-            text(evidence)
-                .color(color(MUTED))
-                .font(TextStyle::new(12.0, 450.0).mono().lh(18.0))
-                .wrap_anywhere()
-                .selectable(true),
-        );
+    // What the reader is judging, laid out by the kind of the request.
+    if let Some(evidence) = gate_evidence(&pending.kind, &pending.evidence, &pending.command) {
+        detail = detail.child(evidence);
     }
     let mut card = col()
         .key(format!("approval-{}", pending.approval_id))
@@ -4876,6 +5162,67 @@ mod failure_bar_tests {
         assert_eq!(
             failure_words(&state).as_deref(),
             Some("The gateway disconnected.")
+        );
+    }
+}
+
+#[cfg(test)]
+mod gate_tests {
+    use super::{gate_before_after, gate_config_rows, gate_targets};
+    use serde_json::json;
+
+    #[test]
+    fn a_batch_of_changes_is_a_row_of_its_own_each() {
+        let evidence = json!({
+            "action": "set",
+            "changes": [
+                {"action": "set", "setting": "session.model", "was": "pi", "value": "qwen"},
+                {"action": "set", "setting": "channels.slack.enabled", "was": "false", "value": "true"}
+            ]
+        });
+        let rows = gate_config_rows(&evidence);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["setting"], "session.model");
+    }
+
+    #[test]
+    fn a_change_of_its_own_is_a_row_of_its_own() {
+        let evidence =
+            json!({"action": "set", "setting": "session.model", "was": "pi", "value": "qwen"});
+        assert_eq!(gate_config_rows(&evidence).len(), 1);
+    }
+
+    #[test]
+    fn a_change_says_the_value_it_has_and_the_value_it_would_have() {
+        let row =
+            json!({"action": "set", "setting": "session.model", "was": "pi", "value": "qwen"});
+        let (was, now) = gate_before_after(&row, "set");
+        assert_eq!(was, "pi");
+        assert_eq!(now, "qwen");
+    }
+
+    #[test]
+    fn a_setting_that_was_never_set_says_it_was_the_default() {
+        let row = json!({
+            "action": "set",
+            "setting": "session.model",
+            "was": "pi",
+            "was_default": true,
+            "value": "qwen"
+        });
+        let (was, now) = gate_before_after(&row, "set");
+        assert!(was.starts_with("pi"), "the old value is lost: {was}");
+        assert!(was.ends_with("(default)"), "the default is not said: {was}");
+        assert_eq!(now, "qwen");
+    }
+
+    #[test]
+    fn the_blocked_connections_are_named_by_their_binary_and_host() {
+        let evidence =
+            json!({"targets": [{"binary": "curl", "host": "api.example.com", "port": 443}]});
+        assert_eq!(
+            gate_targets(&evidence),
+            vec!["curl -> api.example.com:443".to_owned()]
         );
     }
 }

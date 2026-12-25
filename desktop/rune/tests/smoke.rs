@@ -5128,3 +5128,49 @@ fn the_failure_stands_over_the_window_when_the_gateway_is_gone() {
     );
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn the_gate_says_what_it_is_judging() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-gate-evidence-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the gate directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("gate.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "session-demo:plan"}]}"#,
+    )
+    .expect("write the gate script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.90".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted gate run must finish");
+    let stood: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.0.json")).expect("read the gate tree"),
+    )
+    .expect("the gate tree is valid JSON");
+    let keys = tree_keys(&stood);
+    assert!(
+        keys.iter().any(|key| key == "gate-evidence"),
+        "the gate does not lay the evidence out: {keys:?}"
+    );
+    assert!(
+        tree_has_name(&stood, "git commit -m"),
+        "the gate does not say the command: {:?}",
+        tree_names(&stood)
+    );
+    assert!(
+        !tree_has_name(&stood, "\"command\""),
+        "the gate still prints the account the engine sent: {:?}",
+        tree_names(&stood)
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
