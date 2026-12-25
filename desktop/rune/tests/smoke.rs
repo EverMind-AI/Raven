@@ -2317,6 +2317,57 @@ fn a_search_hit_opens_the_conversation_at_the_message_it_matched() {
 }
 
 #[test]
+fn the_search_counts_what_it_found() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-search-count-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the search count directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("search-count.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.20, "type": "tap", "key": "session-search"}, {"t": 0.60, "type": "type", "text": "release"}, {"t": 1.00, "type": "key", "name": "Enter"}]}"#,
+    )
+    .expect("write the search count script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--at".to_owned(),
+            "1.40".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted search count run must finish");
+    let found: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.json")).expect("read the found tree"),
+    )
+    .expect("the found tree is valid JSON");
+    let found_keys = tree_keys(&found);
+    assert!(
+        found_keys.iter().any(|key| key == "search-count"),
+        "the search says what it found: {found_keys:?}"
+    );
+    assert!(
+        tree_has_name(&found, "3 conversations, 1 messages"),
+        "the count names the conversations and the messages: {:?}",
+        tree_names(&found)
+    );
+    assert!(
+        found_keys
+            .iter()
+            .any(|key| key == "search-session-demo:plan"),
+        "a conversation that matched by its name is in the results: {found_keys:?}"
+    );
+    assert!(
+        found_keys.iter().any(|key| key == "hit-demo:checks-0"),
+        "the message that matched is in the results: {found_keys:?}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn the_composer_shows_the_picture_it_carries() {
     let dir = std::env::temp_dir().join(format!("raven-rune-attach-thumb-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the attach thumbnail directory");

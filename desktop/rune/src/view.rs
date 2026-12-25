@@ -14,14 +14,15 @@ use crate::app::{
     ASK_CLIP_LINES, Action, AgentFilter, ChannelEdit, ChannelQrPhase, ChannelShown, ChannelTab,
     Connection, CronEdit, DATE_GAP_MINUTES, DeskChange, DeskPane, DeskPaneKind, Entry,
     ExtAgentsTab, ImportRowKind, KnowledgeAddKind, Lightbox, MoveOn, PERMISSION_TIERS, Role,
-    RoleValue, SavedRule, SettingsTab, SkillFilter, SkillsTab, State, SubagentOrb, SubagentsTab,
-    TasksView, Theme, UpgradeCard, ask_is_clipped, channel_console_url, channel_edit_groups,
-    channel_foot, channel_line, channel_scan_login, channel_shown, chat_context_pin, chat_effort,
-    chat_iter_cap, is_image_path, role_clearable, role_everos_missing, role_everos_section,
-    role_follows_chat, role_kind, role_locked, role_media_kind, role_name, role_offered_models,
-    role_optional, role_provider_name, role_providers, role_use, role_value, role_visible,
-    split_attachments, tool_blocker, tool_role_of, web_borrowed_key, web_key_on_file, web_vendor,
-    web_vendor_choices, web_vendor_label, web_vendor_serves_pictures, web_vendor_url,
+    RoleValue, SavedRule, SearchMatch, SettingsTab, SkillFilter, SkillsTab, State, SubagentOrb,
+    SubagentsTab, TasksView, Theme, UpgradeCard, ask_is_clipped, channel_console_url,
+    channel_edit_groups, channel_foot, channel_line, channel_scan_login, channel_shown,
+    chat_context_pin, chat_effort, chat_iter_cap, is_image_path, role_clearable,
+    role_everos_missing, role_everos_section, role_follows_chat, role_kind, role_locked,
+    role_media_kind, role_name, role_offered_models, role_optional, role_provider_name,
+    role_providers, role_use, role_value, role_visible, split_attachments, tool_blocker,
+    tool_role_of, web_borrowed_key, web_key_on_file, web_vendor, web_vendor_choices,
+    web_vendor_label, web_vendor_serves_pictures, web_vendor_url,
 };
 use crate::clock::{self, Moment};
 use crate::cron::Freq;
@@ -699,12 +700,9 @@ fn rail_group_more(group: &str, hidden: usize, expanded: bool) -> El {
     )
 }
 
-fn hit_row(state: &State, hit: &SearchHit) -> Option<El> {
-    let session = state
-        .sessions
-        .iter()
-        .find(|entry| entry.id == hit.session_id)?
-        .clone();
+/// One message a term found: who said it and what they said. The
+/// conversation it belongs to is the heading above it.
+fn hit_row(hit: &SearchHit) -> El {
     let snippet: String = hit.text.chars().take(160).collect();
     let who = match hit.role.as_deref() {
         Some("user") => crate::i18n::localize("You".into()),
@@ -712,38 +710,118 @@ fn hit_row(state: &State, hit: &SearchHit) -> Option<El> {
         _ => String::new(),
     };
     let found = hit.clone();
-    Some(
-        col()
-            .key(format!(
-                "hit-{}-{}",
-                hit.session_id,
-                hit.message_index.unwrap_or_default()
-            ))
-            .role("button")
-            .label(format!("{}: {snippet}", session.label()))
-            .focusable(true)
-            .w_full()
-            .px(9.0)
-            .py(7.0)
-            .gap(3.0)
-            .radius(7.0)
-            .fill(Color::TRANSPARENT)
-            .hover_fill(color(WASH))
-            .child(label(session.label(), 12.5, 600.0, TEXT).truncate())
-            .child(
-                row()
-                    .w_full()
-                    .gap(6.0)
-                    .child(label(who.as_str(), 11.0, 600.0, GOLD))
-                    .child(
-                        label(snippet.as_str(), 11.5, 450.0, MUTED)
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .wrap_anywhere(),
-                    ),
-            )
-            .on_press(move |s: &mut State, tx: &mut rune::Tx| s.open_hit(&found, tx)),
+    let name = if who.is_empty() {
+        snippet.clone()
+    } else {
+        format!("{}: {snippet}", who)
+    };
+    let mut words = row().w_full().gap(6.0);
+    if !who.is_empty() {
+        words = words.child(label(who.as_str(), 11.0, 600.0, GOLD));
+    }
+    words = words.child(
+        label(snippet.as_str(), 11.5, 450.0, MUTED)
+            .grow(1.0)
+            .min_w(0.0)
+            .wrap_anywhere(),
+    );
+    col()
+        .key(format!(
+            "hit-{}-{}",
+            hit.session_id,
+            hit.message_index.unwrap_or_default()
+        ))
+        .role("button")
+        .label(name)
+        .focusable(true)
+        .w_full()
+        .px(9.0)
+        .py(7.0)
+        .gap(3.0)
+        .radius(7.0)
+        .fill(Color::TRANSPARENT)
+        .hover_fill(color(WASH))
+        .child(words)
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| s.open_hit(&found, tx))
+}
+
+/// One conversation in the search results: its name, how many of its
+/// messages matched, and the last words it carries. Clicking it opens the
+/// conversation, the way the web client's does.
+fn search_session_row(entry: &Session, messages: usize) -> El {
+    let title = entry.label();
+    let mut head = row().w_full().gap(6.0).center_y();
+    head = head.child(
+        label(title, 12.5, 600.0, TEXT)
+            .grow(1.0)
+            .min_w(0.0)
+            .truncate(),
+    );
+    if messages > 0 {
+        let count = messages.to_string();
+        head = head.child(label(
+            crate::i18n::fill("{n} messages", &[("n", &count)]).as_str(),
+            11.0,
+            500.0,
+            MUTED,
+        ));
+    }
+    let mut block = col()
+        .key(format!("search-session-{}", entry.id))
+        .role("button")
+        .label(title)
+        .focusable(true)
+        .w_full()
+        .px(9.0)
+        .py(6.0)
+        .gap(3.0)
+        .radius(7.0)
+        .fill(Color::TRANSPARENT)
+        .hover_fill(color(WASH))
+        .child(head);
+    if !entry.preview.trim().is_empty() {
+        block = block.child(label(entry.preview.as_str(), 11.0, 450.0, MUTED).truncate());
+    }
+    let opened = entry.clone();
+    block.on_press(move |s: &mut State| s.open(Action::Open(opened.clone())))
+}
+
+/// What the search says when it found nothing: the emptiness of the term,
+/// or the hint that the search has not run yet.
+fn search_empty_text(state: &State) -> &'static str {
+    if state.search_term_is_current() {
+        "No conversation matches that."
+    } else {
+        "Return to search"
+    }
+}
+
+/// The line that says what the search found: how many conversations carry the
+/// term and how many of their messages do.
+fn search_count_text(state: &State, matches: &[SearchMatch]) -> String {
+    if state.searching && matches.is_empty() {
+        return "Searching messages...".to_owned();
+    }
+    let sessions = matches.len();
+    let messages: usize = matches.iter().map(|entry| entry.hits.len()).sum();
+    crate::i18n::fill(
+        "{sessions} conversations, {hits} messages",
+        &[
+            ("sessions", &sessions.to_string()),
+            ("hits", &messages.to_string()),
+        ],
     )
+}
+
+fn search_count(state: &State, matches: &[SearchMatch]) -> El {
+    label(
+        search_count_text(state, matches).as_str(),
+        11.0,
+        500.0,
+        MUTED,
+    )
+    .key("search-count")
+    .px(9.0)
 }
 
 /// The rail's import row: one line saying what the import is doing, the
@@ -1110,6 +1188,7 @@ fn rail(state: &State) -> El {
     }
 
     let query = state.search.text.trim();
+    let matches = state.search_matches();
     let mut list = col()
         .key("session-list")
         .w_full()
@@ -1120,28 +1199,24 @@ fn rail(state: &State) -> El {
     if query.is_empty() {
         list = list.child(rail_groups(state));
     } else {
-        let hits: Vec<El> = state
-            .hits
-            .iter()
-            .filter_map(|hit| hit_row(state, hit))
-            .collect();
-        if hits.is_empty() {
+        let mut rows = Vec::new();
+        for entry in &matches {
+            rows.push(search_session_row(entry.session, entry.hits.len()));
+            for hit in &entry.hits {
+                rows.push(hit_row(hit));
+            }
+        }
+        if state.search_term_is_current() || state.searching {
+            list = list.child(search_count(state, &matches));
+        }
+        if rows.is_empty() {
             list = list.child(
-                label(
-                    if state.searched {
-                        "No matches"
-                    } else {
-                        "Return to search"
-                    },
-                    12.0,
-                    500.0,
-                    MUTED,
-                )
-                .px(9.0)
-                .py(7.0),
+                label(search_empty_text(state), 12.0, 500.0, MUTED)
+                    .px(9.0)
+                    .py(7.0),
             );
         } else {
-            list = list.children(hits);
+            list = list.children(rows);
         }
         if state.search_truncated {
             list = list.child(
@@ -1220,9 +1295,12 @@ fn rail(state: &State) -> El {
     if state.new_session_menu_open {
         rail = rail.child(new_session_menu(state));
     }
-    rail = rail
-        .child(header)
-        .child(
+    rail = rail.child(header);
+    // While the reader is searching, the rail shows what the term found
+    // rather than the conversation on screen, so the row that renames or
+    // deletes that conversation steps aside.
+    if query.is_empty() {
+        rail = rail.child(
             row()
                 .w_full()
                 .gap(6.0)
@@ -1246,7 +1324,9 @@ fn rail(state: &State) -> El {
                     )
                     .grow(1.0),
                 ),
-        )
+        );
+    }
+    rail = rail
         .child(search)
         .child(panels)
         .child(list)
@@ -5306,6 +5386,46 @@ mod clarify_tests {
     fn a_question_that_names_nothing_marks_nothing() {
         let asked = request("");
         assert!(!clarify_recommended(&asked, "The release notes"));
+    }
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::{search_count_text, search_empty_text};
+    use crate::app::State;
+    use rune::TextEdit;
+
+    fn searching(term: &str) -> State {
+        let mut state = State::default();
+        state.demo();
+        state.search = TextEdit::new(term);
+        state
+    }
+
+    #[test]
+    fn the_count_says_how_many_conversations_and_messages_were_found() {
+        let mut state = searching("release");
+        state.search_sessions();
+        let matches = state.search_matches();
+        assert_eq!(matches.len(), 3);
+        assert_eq!(
+            search_count_text(&state, &matches),
+            "3 conversations, 1 messages"
+        );
+    }
+
+    #[test]
+    fn a_search_that_is_still_running_says_so() {
+        let mut state = searching("release");
+        state.searching = true;
+        assert_eq!(search_count_text(&state, &[]), "Searching messages...");
+    }
+
+    #[test]
+    fn a_search_that_found_nothing_says_so() {
+        let mut state = searching("zzz");
+        state.search_sessions();
+        assert_eq!(search_empty_text(&state), "No conversation matches that.");
     }
 }
 

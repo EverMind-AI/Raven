@@ -16197,6 +16197,10 @@
     "Recommended": "推荐",
     "Select all that apply": "可多选",
     "Submit answers": "提交答案",
-    "(the user skipped this question - use your best judgement and continue)": "（用户跳过了这个问题，请按你的最佳判断继续）"
+    "(the user skipped this question - use your best judgement and continue)": "（用户跳过了这个问题，请按你的最佳判断继续）",
+    "{n} messages": "{n} 条消息",
+    "Searching messages...": "正在搜索消息...",
+    "No conversation matches that.": "没有匹配的会话。",
+    "{sessions} conversations, {hits} messages": "会话 {sessions} 个 · 消息 {hits} 条"
   }
 }
