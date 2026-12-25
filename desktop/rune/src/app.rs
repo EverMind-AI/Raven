@@ -5810,6 +5810,9 @@ pub struct State {
     /// Whether the onboarding page's language menu is open.
     pub onboard_lang_open: bool,
     pub export_open: bool,
+    /// Whether the conversation's menu stands open: what the reader can
+    /// do with the conversation besides reading it.
+    pub export_menu_open: bool,
     pub export_flow: String,
     pub export_step: String,
     pub export_session: Option<String>,
@@ -6354,6 +6357,7 @@ impl Default for State {
             onboard_search_key: TextEdit::new(""),
             onboard_lang_open: false,
             export_open: false,
+            export_menu_open: false,
             export_flow: "export".into(),
             export_step: "turns".into(),
             export_session: None,
@@ -12256,13 +12260,34 @@ impl State {
     }
 
     pub fn open_export(&mut self) {
+        self.open_export_flow("export");
+    }
+
+    /// Open or close the conversation's menu: the export and the report it
+    /// offers, the way the web client's menu sits at the end of the header.
+    pub fn toggle_export_menu(&mut self) {
+        if self.selected.is_none() {
+            return;
+        }
+        self.export_menu_open = !self.export_menu_open;
+    }
+
+    /// Put the conversation's menu away.
+    pub fn close_export_menu(&mut self) {
+        self.export_menu_open = false;
+    }
+
+    /// Open the export page on the flow the reader chose: the conversation
+    /// exported, or a problem with it reported.
+    pub fn open_export_flow(&mut self, flow: &str) {
         let Some(session) = self.selected.as_ref() else {
             return;
         };
         let session_id = session.id.clone();
         let file_name = export_default_name(session.label());
         self.export_open = true;
-        self.export_flow = "export".into();
+        self.export_menu_open = false;
+        self.export_flow = flow.to_owned();
         self.export_step = "turns".into();
         self.export_session = Some(session_id.clone());
         self.export_turns = None;
@@ -12291,6 +12316,9 @@ impl State {
         self.export_busy = self.dispatch(Action::LoadExportTurns {
             session_key: session_id,
         });
+        if flow == "report" && !self.export_probe_done {
+            self.export_busy = self.dispatch(Action::ProbeBugReport);
+        }
     }
 
     pub fn close_export(&mut self) {
@@ -12312,6 +12340,7 @@ impl State {
             }
         }
         self.export_open = false;
+        self.export_menu_open = false;
         self.export_busy = false;
         self.export_status = None;
     }
@@ -26684,6 +26713,38 @@ mod rail_tests {
         assert_eq!(state.rail_width, RAIL_MIN);
         state.resize_rail(RAIL_WIDTH, 900.0);
         assert_eq!(state.rail_width, RAIL_MAX);
+    }
+}
+
+#[cfg(test)]
+mod conversation_menu_tests {
+    use super::*;
+
+    #[test]
+    fn the_conversation_menu_opens_the_export_or_the_report() {
+        let mut state = State::default();
+        state.connection = Connection::Demo;
+        let session = Session::new("s1".into(), "Review the release checks");
+        state.sessions.push(session.clone());
+        state.selected = Some(session);
+        state.toggle_export_menu();
+        assert!(state.export_menu_open);
+        state.toggle_export_menu();
+        assert!(!state.export_menu_open);
+        state.toggle_export_menu();
+        state.open_export_flow("report");
+        assert!(!state.export_menu_open);
+        assert!(state.export_open);
+        assert_eq!(state.export_flow, "report");
+    }
+
+    #[test]
+    fn the_conversation_menu_has_nothing_to_say_without_a_conversation() {
+        let mut state = State::default();
+        state.toggle_export_menu();
+        assert!(!state.export_menu_open);
+        state.open_export_flow("export");
+        assert!(!state.export_open);
     }
 }
 

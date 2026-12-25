@@ -3210,6 +3210,58 @@ fn the_title_of_the_conversation_can_be_renamed_where_it_is_shown() {
 }
 
 #[test]
+fn the_conversation_menu_offers_the_export_and_the_report() {
+    let dir = std::env::temp_dir().join(format!(
+        "raven-rune-conversation-menu-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).expect("create the conversation menu directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("conversation-menu.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.20, "type": "tap", "key": "conversation-menu"}, {"t": 0.60, "type": "tap", "key": "conversation-menu-report"}]}"#,
+    )
+    .expect("write the conversation menu script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.50,1.00".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted conversation menu run must finish");
+    let open: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.0.json")).expect("read the open menu tree"),
+    )
+    .expect("the open menu tree is valid JSON");
+    let keys = tree_keys(&open);
+    for key in ["conversation-menu-export", "conversation-menu-report"] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the conversation menu has no {key}: {keys:?}"
+        );
+    }
+    let chosen: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.1.json")).expect("read the chosen menu tree"),
+    )
+    .expect("the chosen menu tree is valid JSON");
+    assert!(
+        tree_keys(&chosen)
+            .iter()
+            .any(|found| found == "export-flow-report"),
+        "the report did not open: {:?}",
+        tree_keys(&chosen)
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn the_composer_bar_leaves_the_model_room_to_be_read() {
     let dir = std::env::temp_dir().join(format!("raven-rune-composer-bar-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the composer bar directory");
