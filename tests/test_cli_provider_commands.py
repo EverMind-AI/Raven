@@ -725,6 +725,35 @@ def test_provider_login_openai_codex_names_an_auth_file_it_cannot_remove(
     assert opened_urls == []
 
 
+def test_provider_login_openai_codex_names_a_credential_copy_it_cannot_write(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    opened_urls: list[str],
+) -> None:
+    """The copy written beside ``auth.json`` fails the same way: a message, not a traceback."""
+    auth = tmp_path / "auth.json"
+    auth.write_text('{"device_code_requested_at": 1.0, "account_id": "acct"}', encoding="utf-8")
+    monkeypatch.setenv("CHATGPT_TOKEN_DIR", str(tmp_path))
+    real = Path.write_text
+
+    def denied(self: Path, *args, **kwargs) -> int:
+        if self.name == "auth.json.tmp":
+            raise PermissionError(13, "Permission denied", str(self))
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", denied)
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+
+    result = runner.invoke(app, ["provider", "login", "openai-codex"])
+
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    output = "".join(result.stdout.split())
+    assert "Authenticationerror:" in output
+    assert "".join(f"{auth}.tmp".split()) in output
+    assert opened_urls == []
+
+
 def test_provider_login_openai_codex_signs_in_over_a_credential_that_stopped_working(
     monkeypatch: pytest.MonkeyPatch,
     opened_urls: list[str],

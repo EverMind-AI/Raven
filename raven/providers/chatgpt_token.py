@@ -26,6 +26,8 @@ from typing import Any
 #: What Windows answers when a file is read-only, or when replacing one that
 #: another process has open.
 _WINERROR_ACCESS_DENIED = 5
+#: What it answers when another process has open the file to delete or to move.
+_WINERROR_SHARING_VIOLATION = 32
 #: A scanner or sync client holds a file briefly: 0.75 s in all, then give up.
 _WRITE_PAUSES_S = (0.05, 0.1, 0.2, 0.4)
 
@@ -95,15 +97,18 @@ _MISSING = "no ChatGPT credentials found -- run `raven provider login openai-cod
 
 
 def _change_auth_file(path: Path, change: Callable[[], None]) -> None:
-    """Run ``change``, which deletes or replaces ``path``, past a Windows refusal.
+    """Run ``change``, which writes, deletes or replaces ``path``, past a Windows refusal.
 
-    Windows refuses both while the file is read-only (WinError 5) or another
+    ``path`` is the auth file or the copy that is about to replace it. Windows
+    refuses the last two while the file is read-only (WinError 5) or another
     process has it open (WinError 32 to delete, 5 to replace). The first ends
     when the attribute is cleared, the second when that process lets go. The
     mode is only touched on WinError 5: on POSIX a refusal is about the
     directory, and ``S_IWRITE`` alone would leave the file unreadable.
 
-    Raises ``RuntimeError`` naming the file when it still cannot be changed.
+    Raises ``RuntimeError`` naming the file when it still cannot be changed. For
+    a replace refused with WinError 32 that is the copy being moved, which
+    Windows reports in ``filename``.
     """
     pauses = iter(_WRITE_PAUSES_S)
     while True:
@@ -112,8 +117,9 @@ def _change_auth_file(path: Path, change: Callable[[], None]) -> None:
         except OSError as exc:
             pause = next(pauses, None) if isinstance(exc, PermissionError) else None
             if pause is None:
+                moving = getattr(exc, "winerror", None) == _WINERROR_SHARING_VIOLATION and exc.filename
                 raise RuntimeError(
-                    f"could not remove or replace {path} ({exc.strerror}) -- close any program "
+                    f"could not change {moving or path} ({exc.strerror}) -- close any program "
                     "that has it open or delete it by hand, then sign in again"
                 ) from exc
             if getattr(exc, "winerror", None) == _WINERROR_ACCESS_DENIED:
@@ -156,7 +162,8 @@ def clear_abandoned_device_code() -> bool:
     call this before constructing its ``Authenticator``. That removal alone
     returns False: no device code was read from the file.
 
-    Raises ``RuntimeError`` naming the file when it cannot be removed or replaced.
+    Raises ``RuntimeError`` naming the file when it, or the copy that replaces it,
+    cannot be changed.
     """
     _discard_unreadable_auth_file()
 
@@ -172,9 +179,16 @@ def clear_abandoned_device_code() -> bool:
         # mode goes on the replacement, which is a new file under the umask -- the
         # one this credential had is on the inode being replaced.
         tmp = path.with_suffix(path.suffix + ".tmp")
-        try:
+
+        def write_copy() -> None:
             tmp.write_text(json.dumps(data), encoding="utf-8")
             tmp.chmod(0o600)
+
+        # One left by an interrupted replace may be read-only, which a write
+        # does not get past, and it holds a copy of the credential as well.
+        _change_auth_file(tmp, lambda: tmp.unlink(missing_ok=True))
+        try:
+            _change_auth_file(tmp, write_copy)
             _change_auth_file(path, lambda: os.replace(tmp, path))
         finally:
             # Only there after a failure, holding a copy of the credential.

@@ -317,7 +317,7 @@ def test_an_auth_file_that_stays_locked_is_named_in_the_error(
     with pytest.raises(RuntimeError) as caught:
         chatgpt_token.clear_abandoned_device_code()
 
-    assert str(auth) in str(caught.value)
+    assert f"{auth} " in str(caught.value)
     assert "Access is denied" in str(caught.value)
     assert isinstance(caught.value.__cause__, PermissionError)
     assert 0 < sum(pauses) < 2
@@ -354,7 +354,7 @@ def test_a_mode_that_cannot_be_cleared_still_ends_in_the_named_error(
     with pytest.raises(RuntimeError) as caught:
         chatgpt_token.clear_abandoned_device_code()
 
-    assert str(auth) in str(caught.value)
+    assert f"{auth} " in str(caught.value)
 
 
 def test_a_held_replacement_does_not_hide_the_auth_file_error(token_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -362,15 +362,132 @@ def test_a_held_replacement_does_not_hide_the_auth_file_error(token_dir: Path, m
     auth.write_bytes(b'{"device_code_requested_at": 1.0, "refresh_token": "keep"}')
     _refuse(monkeypatch, "replace", winerror=5, times=1000)
 
-    def held(*_args, **_kwargs):
-        raise PermissionError(13, "held by a scanner")
+    real = Path.unlink
+
+    def held(self: Path, *args, **kwargs) -> None:
+        if self.exists():
+            raise PermissionError(13, "held by a scanner")
+        real(self, *args, **kwargs)
 
     monkeypatch.setattr(Path, "unlink", held)
 
     with pytest.raises(RuntimeError) as caught:
         chatgpt_token.clear_abandoned_device_code()
 
-    assert str(auth) in str(caught.value)
+    assert f"{auth} " in str(caught.value)
+
+
+_STAMPED = b'{"device_code_requested_at": 1.0, "refresh_token": "keep"}'
+
+
+def _refuse_the_copy(monkeypatch: pytest.MonkeyPatch, call: str, winerror: int | None, times: int) -> None:
+    """Fail ``call`` when it starts from ``auth.json.tmp``, the way Windows does.
+
+    Windows puts the file it was moving in ``filename`` whichever one is held.
+    WinError 32 is the copy; an open ``auth.json`` is WinError 5.
+    """
+    owner = os if call == "replace" else Path
+    real = getattr(owner, call)
+    left = [times]
+
+    def refused(*args, **kwargs):
+        if Path(args[0]).name == "auth.json.tmp" and left[0]:
+            left[0] -= 1
+            error = PermissionError(13, "Access is denied", str(args[0]))
+            error.winerror = winerror
+            raise error
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(owner, call, refused)
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+
+
+def test_a_read_only_copy_from_an_unfinished_replace_does_not_stop_a_sign_in(token_dir: Path) -> None:
+    """Neither Windows nor POSIX opens a read-only file for writing."""
+    (token_dir / "auth.json").write_bytes(_STAMPED)
+    stale = token_dir / "auth.json.tmp"
+    stale.write_text('{"refresh_token": "old"}', encoding="utf-8")
+    stale.chmod(stat.S_IREAD)
+
+    assert chatgpt_token.clear_abandoned_device_code() is True
+
+    assert {p.name: json.loads(p.read_bytes()) for p in token_dir.iterdir()} == {"auth.json": {"refresh_token": "keep"}}
+
+
+def test_a_read_only_copy_is_made_writable_before_windows_deletes_it(
+    token_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (token_dir / "auth.json").write_bytes(_STAMPED)
+    stale = token_dir / "auth.json.tmp"
+    stale.write_text('{"refresh_token": "old"}', encoding="utf-8")
+    stale.chmod(stat.S_IREAD)
+    real = Path.unlink
+
+    def refused_while_read_only(self: Path, *args, **kwargs) -> None:
+        if self == stale and stale.exists() and not stale.stat().st_mode & stat.S_IWRITE:
+            error = PermissionError(13, "Access is denied", str(self))
+            error.winerror = 5
+            raise error
+        real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", refused_while_read_only)
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+
+    assert chatgpt_token.clear_abandoned_device_code() is True
+
+    assert {p.name: json.loads(p.read_bytes()) for p in token_dir.iterdir()} == {"auth.json": {"refresh_token": "keep"}}
+
+
+#: Every step that touches the copy, with what Windows answers when it refuses.
+_COPY_STEPS = [
+    pytest.param("unlink", 32, id="delete-the-old-one"),
+    pytest.param("write_text", None, id="write"),
+    pytest.param("chmod", 5, id="chmod"),
+    pytest.param("replace", 32, id="move"),
+]
+
+
+@pytest.mark.parametrize(("call", "winerror"), _COPY_STEPS)
+def test_a_copy_that_is_let_go_in_a_moment_is_retried(
+    token_dir: Path, monkeypatch: pytest.MonkeyPatch, call: str, winerror: int | None
+) -> None:
+    (token_dir / "auth.json").write_bytes(_STAMPED)
+    _refuse_the_copy(monkeypatch, call, winerror, times=2)
+
+    assert chatgpt_token.clear_abandoned_device_code() is True
+
+    assert {p.name: json.loads(p.read_bytes()) for p in token_dir.iterdir()} == {"auth.json": {"refresh_token": "keep"}}
+
+
+@pytest.mark.parametrize(("call", "winerror"), _COPY_STEPS)
+def test_a_copy_that_stays_refused_is_the_file_the_error_names(
+    token_dir: Path, monkeypatch: pytest.MonkeyPatch, call: str, winerror: int | None
+) -> None:
+    """Naming ``auth.json`` sends the user to a file nothing holds."""
+    auth = token_dir / "auth.json"
+    auth.write_bytes(_STAMPED)
+    _refuse_the_copy(monkeypatch, call, winerror, times=1000)
+
+    with pytest.raises(RuntimeError) as caught:
+        chatgpt_token.clear_abandoned_device_code()
+
+    assert f"{auth}.tmp " in str(caught.value)
+    assert isinstance(caught.value.__cause__, PermissionError)
+    assert auth.read_bytes() == _STAMPED
+
+
+def test_an_open_auth_file_is_named_although_windows_reports_the_copy(
+    token_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    auth = token_dir / "auth.json"
+    auth.write_bytes(_STAMPED)
+    _refuse_the_copy(monkeypatch, "replace", winerror=5, times=1000)
+
+    with pytest.raises(RuntimeError) as caught:
+        chatgpt_token.clear_abandoned_device_code()
+
+    assert f"{auth} " in str(caught.value)
+    assert [p.name for p in token_dir.iterdir()] == ["auth.json"]
 
 
 def _use_code_page(monkeypatch: pytest.MonkeyPatch, encoding: str) -> None:

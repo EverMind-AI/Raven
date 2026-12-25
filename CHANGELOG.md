@@ -553,7 +553,9 @@ All notable changes to Raven are documented here.
 - A ChatGPT sign-in on Windows no longer stops with a raw `PermissionError` when
   `auth.json` is read-only or another process has it open. The read-only
   attribute is cleared, a held file is retried for under a second, and one that
-  still cannot be removed or replaced is named in the error.
+  still cannot be removed or replaced is named in the error. The same goes for
+  `auth.json.tmp`, the copy that replaces it, and one left by an interrupted
+  replace is removed first.
 
 - `oauth_credentials_present()` decodes the GitHub Copilot device token with the
   same encoding detection as LiteLLM. Bytes it cannot decode count as signed
