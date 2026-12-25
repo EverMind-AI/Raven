@@ -58,14 +58,17 @@
 }
 .transcript-navmark[aria-current="true"] > i { width: 16px; opacity: 1; background: var(--focus-warm); }
 /* The card hangs left of the strip, centred on the mark it is about (`top` is
-   the mark's centre, measured by the component). */
+   the mark's centre, measured by the component). Its left and height cap are
+   written there too: it stays inside the window's 16px room edge and the band,
+   clipping its text rather than running into the composer. */
 .transcript-navtip {
-  position: absolute; right: calc(100% + 6px);
+  position: absolute; left: 0;
   /* The centring rides on `translate`, not on `transform`, so the entrance has
      `transform` to itself: a keyframe that set transform would otherwise drop
      the -50% and the card would jump half its height down as it arrived. */
   translate: 0 -50%;
-  width: max-content; max-width: 280px; padding: 9px 12px;
+  width: max-content; max-width: min(280px, var(--nav-tip-room, calc(100vw - 32px)));
+  max-height: 100%; overflow: hidden; padding: 9px 12px;
   display: flex; flex-direction: column; gap: 3px;
   background: var(--ink); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow);
   pointer-events: none;

@@ -20,15 +20,15 @@ exports[`subagents island, the list > keeps its rendered shape 1`] = `
       svg
         rect
         path
-    span.wkg.sw
+    span.wkg.sw[data-tip=gui.ws.agent_run]
       i
       i
       i
     div.bd
-      div.nm
+      div.nm[data-tip=live]
       div.st
         span.who
-    button.mini.ghost
+    button.mini.ghost[data-tip=gui.ws.instance_forget_note][data-tip-wrap=]
     span.chev
   div.sarow.inst
     span.agent-mark
@@ -37,11 +37,11 @@ exports[`subagents island, the list > keeps its rendered shape 1`] = `
         path
     span.dot.que
     div.bd
-      div.nm
+      div.nm[data-tip=waiting]
       div.st
         span
         span.who
-    button.mini.ghost
+    button.mini.ghost[data-tip=gui.ws.instance_forget_note][data-tip-wrap=]
     span.chev
   div.sarow.inst
     span.agent-mark
@@ -50,11 +50,11 @@ exports[`subagents island, the list > keeps its rendered shape 1`] = `
         path
     span.dot.bad
     div.bd
-      div.nm
+      div.nm[data-tip=broke]
       div.st
         span
         span.who
-    button.mini.ghost
+    button.mini.ghost[data-tip=gui.ws.instance_forget_note][data-tip-wrap=]
     span.chev
   div.sarow.inst
     span.agent-mark
@@ -63,11 +63,11 @@ exports[`subagents island, the list > keeps its rendered shape 1`] = `
         path
     span.dot.bad
     div.bd
-      div.nm
+      div.nm[data-tip=gone]
       div.st
         span
         span.who
-    button.mini.ghost
+    button.mini.ghost[data-tip=gui.ws.instance_forget_note][data-tip-wrap=]
     span.chev
   div.sarow.inst
     span.agent-mark
@@ -76,10 +76,10 @@ exports[`subagents island, the list > keeps its rendered shape 1`] = `
         path
     span.dot.ok
     div.bd
-      div.nm
+      div.nm[data-tip=finished]
       div.st
         span
         span.who
-    button.mini.ghost
+    button.mini.ghost[data-tip=gui.ws.instance_forget_note][data-tip-wrap=]
     span.chev"
 `;

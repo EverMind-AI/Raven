@@ -15,15 +15,28 @@ import { PreviewWindow } from '../features/workspace/PreviewWindow'
 import { setCurrent } from '../lib/session'
 import { installCodeCopy } from '../state/globalListeners'
 import '../state/lang/store'
+import * as tip from '../state/tooltip'
+import { Tooltip } from './Tooltip'
 
 import type { PreviewRequest } from '../features/workspace/preview'
 
 export function bootPreview(request: PreviewRequest): void {
   setCurrent(request.session)
-  /* The one page listener this window's markup needs: a fenced code block's
-     copy control is delegated on the document, and none of the page's other
+  /* The page listeners this window's markup needs: a fenced code block's copy
+     control is delegated on the document, and the hover labels in the prose
+     and the preview header follow the shared pill -- including the key that
+     moves focus into a clipped label to scroll it; none of the page's other
      listeners belong on a window that shows one file. */
   installCodeCopy()
+  tip.mount()
+  document.addEventListener('pointerover', tip.follow)
+  document.addEventListener('pointermove', tip.move)
+  document.addEventListener('focusin', tip.focus)
+  document.addEventListener('focusout', tip.blur)
+  document.addEventListener('keydown', tip.keyboard)
+  tip.watch()
+  document.addEventListener('scroll', tip.hide, true)
+  window.addEventListener('resize', tip.reflow)
   /* The static shells and the shell's own regions are hidden together by
      `html[data-preview]` in features/workspace/styles.css: the splash is a
      first-frame shell this page has no use for, and the body it was served
@@ -32,5 +45,10 @@ export function bootPreview(request: PreviewRequest): void {
   const host = document.createElement('div')
   host.id = 'previewRoot'
   document.body.appendChild(host)
-  createRoot(host).render(<PreviewWindow path={request.path} />)
+  createRoot(host).render(
+    <>
+      <PreviewWindow path={request.path} />
+      <Tooltip />
+    </>,
+  )
 }

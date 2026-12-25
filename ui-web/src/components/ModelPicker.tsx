@@ -187,7 +187,7 @@ export function ModelPicker({ title, providers, current, onPick, onClose, emptyN
       <div className="model-picker-body">
         <div className="model-picker-left">
           {shown.map((p) => (
-            <button key={p.id} type="button" className="model-picker-prov" aria-current={p.id === selId} onClick={() => setProv(p.id)} title={p.name}>
+            <button key={p.id} type="button" className="model-picker-prov" aria-current={p.id === selId} onClick={() => setProv(p.id)} data-tip={p.name}>
               <ProviderIcon id={p.id} name={p.name} />
               <span className="model-picker-name">{p.name}</span><span className="model-picker-count">{hits(p).length}</span>
               {current && current.provider === p.id && <span className="model-picker-dot" />}

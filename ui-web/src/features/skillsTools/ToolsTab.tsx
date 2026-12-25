@@ -117,7 +117,7 @@ function ConfigurableCard({ row, isOn, blk, snap, onFlip }: {
       <div className="skillsTools-cfg-foot" data-tone={needs ? 'bad' : sum.dot}>
         <span className="skillsTools-foot-status">
           <StatusDot tone={sum.dot} />
-          <span className="skillsTools-cfg-val" title={sum.text}>{sum.text}</span>
+          <span className="skillsTools-cfg-val" data-tip={sum.text} aria-description={sum.text}>{sum.text}</span>
         </span>
         <span className="skillsTools-foot-cue">
           <span>{sum.cue}</span>
@@ -260,7 +260,7 @@ export function ToolsTab(): JSX.Element {
                   <div key={row.id} className="skillsTools-mcell" data-dim={dim ? 'true' : undefined}>
                     <div className="skillsTools-mcell-info">
                       <div className="skillsTools-mid mono">{row.id}</div>
-                      {row.one ? <div className="skillsTools-mdesc" title={row.one}>{row.one}</div> : null}
+                      {row.one ? <div className="skillsTools-mdesc" data-tip={row.one} data-tip-wrap="" aria-description={row.one}>{row.one}</div> : null}
                     </div>
                     {meta
                       ? <FixedSwitch on={!!row.on} label={row.id} />

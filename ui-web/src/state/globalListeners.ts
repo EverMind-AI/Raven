@@ -3,7 +3,7 @@
  * They used to be spread over ten modules, each registering its own from its
  * own install(), and the order they ended up in was an accident of which file
  * main.tsx called first. That order is a
- * contract, not an accident: five of them are capture-phase and run before the
+ * contract, not an accident: seven of them are capture-phase and run before the
  * element the reader clicked ever sees the event, and inside one phase the
  * first handler registered runs first. So the popover arbitration closes the
  * two composer popovers only after the menu writer has closed the menu, the
@@ -37,7 +37,7 @@ import { onContextMenu } from './contextMenu'
 import * as escapeOrder from './escapeOrder'
 import { toggle as toggleFind } from './find'
 import { close as closeAtMenu } from './mentions'
-import { onPointerDown as menuAway } from './menu'
+import { onPointerDown as menuAway, onResize as menuResize, onScroll as menuScroll } from './menu'
 import { close as closeNavFly } from './navfly'
 import { close as closePermPopover } from './perm'
 import { close as closePlusMenu } from './plus'
@@ -80,11 +80,11 @@ function copyCodeBlock(event: MouseEvent): void {
   if (!pre) return
   if (navigator.clipboard) navigator.clipboard.writeText(pre.textContent ?? '')
   button.classList.add('ok')
-  button.title = t('gui.code.copied')
+  button.dataset.tip = t('gui.code.copied')
   button.setAttribute('aria-label', t('gui.code.copied'))
   setTimeout(() => {
     button.classList.remove('ok')
-    button.title = t('gui.code.copy')
+    button.dataset.tip = t('gui.code.copy')
     button.setAttribute('aria-label', t('gui.code.copy'))
   }, 1500)
 }
@@ -202,10 +202,17 @@ export function installGlobalListeners(): void {
      the one the pill is about. */
   tip.mount()
   document.addEventListener('pointerover', tip.follow)
+  document.addEventListener('pointermove', tip.move)
   document.addEventListener('focusin', tip.focus)
   document.addEventListener('focusout', tip.blur)
+  document.addEventListener('keydown', tip.keyboard)
   tip.watch()
   document.addEventListener('scroll', tip.hide, true)
+  /* An open menu closes when the page scrolls under it, and re-places when the
+     window resizes; a pill that is up re-places on the same resize. */
+  document.addEventListener('scroll', menuScroll, true)
+  window.addEventListener('resize', tip.reflow)
+  window.addEventListener('resize', menuResize)
   /* The desktop shell's title band: a grab and a double-click on it move and
      zoom the window the page is drawn in. */
   document.addEventListener('mousedown', shellDrag)

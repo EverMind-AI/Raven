@@ -60,7 +60,7 @@ const MACHINE = 'M4 5.5h16v9.5H4zM9.5 19h5M12 15.5V19'
 function MachineTag({ row }: { row: ExtAgentRow }): JSX.Element | null {
   if (!row.machine) return null
   return (
-    <span className="extAgents-mc" title={t('gui.agent.on_machine', { id: row.machine })}>
+    <span className="extAgents-mc" data-tip={t('gui.agent.on_machine', { id: row.machine })} aria-description={t('gui.agent.on_machine', { id: row.machine })}>
       <Glyph d={MACHINE} />
       {row.machine}
     </span>
@@ -252,8 +252,14 @@ function RowVerdict({ v, opens }: { v: Verdict; opens: boolean }): JSX.Element {
   } else if (!opens && kind === 'download') {
     why = t('gui.agent.row_download', { button: v.act })
   }
+  const raw = opens || v.remedy || !v.raw ? undefined : v.raw
   return (
-    <div className={'extAgents-row2' + (v.busy ? ' extAgents-foot-busy' : '')} title={opens || v.remedy || !v.raw ? undefined : v.raw}>
+    <div
+      className={'extAgents-row2' + (v.busy ? ' extAgents-foot-busy' : '')}
+      data-tip={raw}
+      data-tip-wrap={raw ? '' : undefined}
+      aria-description={raw}
+    >
       <span className="extAgents-foot-k">
         {v.busy ? <Spin /> : null}
         {v.label}
@@ -393,7 +399,7 @@ function AgentRow({
     >
       <Tile row={row} />
       <div className="extAgents-who">
-        <div className="extAgents-nm" title={tooltip(health, shown)}>
+        <div className="extAgents-nm" data-tip={tooltip(health, shown)} aria-description={tooltip(health, shown)}>
           <Led health={health} shown={shown} />
           <span className="extAgents-t">{row.name}</span>
           <MachineTag row={row} />
@@ -432,7 +438,7 @@ function CardControl({ row, s, shown, verdict }: { row: ExtAgentRow; s: ExtAgent
       aria-label={label}
       className={'extAgents-cbtn' + (cls ? ' ' + cls : '')}
       onClick={onClick}
-      title={label}
+      data-tip={label}
       type="button"
     >
       <Glyph d={d} />
@@ -474,7 +480,7 @@ function AgentCard({ row, s }: { row: ExtAgentRow; s: ExtAgentsState }): JSX.Ele
     >
       <div className="extAgents-ctop">
         <Tile row={row} />
-        <div className="extAgents-nm" title={tooltip(health, shown)}>
+        <div className="extAgents-nm" data-tip={tooltip(health, shown)} aria-description={tooltip(health, shown)}>
           <span className="extAgents-t">{row.name}</span>
           <Led health={health} shown={shown} />
         </div>

@@ -12,12 +12,15 @@
 
 import { ArrowDown01Icon, ArrowRight01Icon, BotIcon, PlayIcon, StopIcon } from '@hugeicons/core-free-icons'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { createPortal } from 'react-dom'
 
 import { AgentMark, agentMarkPath } from '../../../components/AgentMark'
 import { Icon } from '../../../components/Icon'
+import { TipWrap } from '../../../components/TipWrap'
 import { t } from '../../../i18n/t'
 import { formatDuration, widestDurations } from '../../../lib/duration'
 import * as lang from '../../../state/lang'
+import { overlayRoom } from '../../../state/room'
 import { showBar } from '../../../state/scrollbars'
 import * as details from '../detailStore'
 import { kindLabel, toolLabel } from '../palette'
@@ -39,7 +42,7 @@ import type { Waterfall, WaterfallAgent, WaterfallRow, WaterfallTurn } from './m
 import type { Replay } from './replay'
 import type { Figures } from './summary'
 import type { ClockTick } from './ticks'
-import type { JSX, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react'
+import type { JSX, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react'
 
 export const ROW_HEIGHT = 30
 
@@ -293,11 +296,105 @@ const spanClass = (entry: TrajectoryEntry): string =>
    of the span shares. */
 function FailMark(): JSX.Element {
   const label = t('gui.trajectory.status.error')
-  return <span className="trajectory-wf-fail" role="img" aria-label={label} title={label} />
+  return <span className="trajectory-wf-fail" role="img" aria-label={label} data-tip={label} />
 }
 
 /** The hovered turn's tooltip, which its row names as its description. */
 const TIP_ID = 'trajectory-wf-tip'
+
+/* The hovered turn's breakdown, portalled to the body: inside the scroller it
+   was clipped at the scroll port's bottom and ran past the window at the right.
+   Fixed to the window, it sits under its row and is clamped inside the room,
+   and it follows the row when the list scrolls, the window resizes or its own
+   content changes height. */
+function WfTip({ at, frac, onStay, onLeave, onExit, children }: {
+  at: number
+  frac: number
+  onStay: () => void
+  onLeave: () => void
+  onExit: () => void
+  children: ReactNode
+}): JSX.Element {
+  const ref = useRef<HTMLDivElement | null>(null)
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const place = (): void => {
+      const rows = document.querySelector<HTMLElement>('.trajectory-wf-rows')
+      const room = overlayRoom(rows ?? el)
+      const roomWidth = Math.max(0, room.right - room.left)
+      const roomHeight = Math.max(0, room.bottom - room.top)
+      el.style.maxWidth = `${roomWidth}px`
+      el.style.maxHeight = `${roomHeight}px`
+      const clipped = el.offsetHeight > roomHeight + 0.5 || el.scrollHeight > el.clientHeight + 1
+      el.dataset.scroll = clipped ? 'true' : 'false'
+      if (clipped) {
+        el.tabIndex = 0
+      } else {
+        el.removeAttribute('tabindex')
+        el.scrollTop = 0
+      }
+      const w = Math.min(el.offsetWidth, roomWidth)
+      const h = Math.min(el.offsetHeight, roomHeight)
+      let left = room.left
+      let top = room.top
+      if (rows) {
+        const r = rows.getBoundingClientRect()
+        const track = rows.querySelector<HTMLElement>(`#${rowId(at)} .trajectory-wf-track`)
+        const lane = track?.getBoundingClientRect()
+        const from = lane && lane.width > 0 ? lane : r
+        left = from.left + from.width * frac
+        top = r.top + (at + 1) * ROW_HEIGHT + 4
+      }
+      el.style.left = `${Math.max(room.left, Math.min(left, Math.max(room.left, room.right - w)))}px`
+      el.style.top = `${Math.max(room.top, Math.min(top, Math.max(room.top, room.bottom - h)))}px`
+    }
+    place()
+    document.addEventListener('scroll', place, true)
+    window.addEventListener('resize', place)
+    let watcher: ResizeObserver | null = null
+    if (typeof ResizeObserver === 'function') {
+      watcher = new ResizeObserver(place)
+      watcher.observe(el)
+      const rows = document.querySelector<HTMLElement>('.trajectory-wf-rows')
+      if (rows) watcher.observe(rows)
+    }
+    return () => {
+      document.removeEventListener('scroll', place, true)
+      window.removeEventListener('resize', place)
+      watcher?.disconnect()
+    }
+  }, [at, frac])
+  return createPortal(
+    <div
+      ref={ref}
+      id={TIP_ID}
+      className="trajectory-wf-tip"
+      role="tooltip"
+      onPointerEnter={onStay}
+      onPointerLeave={onLeave}
+      onFocus={onStay}
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape') return
+        event.preventDefault()
+        event.stopPropagation()
+        event.nativeEvent.stopImmediatePropagation()
+        onExit()
+        const row = document.getElementById(rowId(at))
+        if (row) row.focus({ preventScroll: true })
+        else document.querySelector<HTMLElement>('.trajectory-wf-scroll')?.focus({ preventScroll: true })
+      }}
+      onBlur={(event) => {
+        const next = event.relatedTarget as Node | null
+        if (next && event.currentTarget.contains(next)) return
+        onExit()
+      }}
+    >
+      {children}
+    </div>,
+    document.body,
+  )
+}
 
 /** The windows the header offers, after the whole session: a length in real time. */
 const PRESETS: ReadonlyArray<readonly ['fit' | '3h' | '1h' | '15m', number | null]> = [
@@ -813,6 +910,31 @@ export function Waterfall(): JSX.Element {
   }, [sessionKey])
   /* The turn row under the pointer, whose breakdown the tooltip shows. */
   const [hoverTurn, setHoverTurn] = useState<{ key: string; at: number } | null>(null)
+  const hoverLeave = useRef<number | null>(null)
+  const clearHoverLeave = useCallback((): void => {
+    if (hoverLeave.current !== null) {
+      window.clearTimeout(hoverLeave.current)
+      hoverLeave.current = null
+    }
+  }, [])
+  useEffect(() => () => clearHoverLeave(), [clearHoverLeave])
+  const dropHover = (key: string): void => {
+    clearHoverLeave()
+    setHoverTurn((current) => (current?.key === key ? null : current))
+  }
+  const leaveHover = (key: string): void => {
+    clearHoverLeave()
+    if (document.querySelector<HTMLElement>('.trajectory-wf-tip')?.dataset.scroll !== 'true') {
+      dropHover(key)
+      return
+    }
+    hoverLeave.current = window.setTimeout(() => {
+      hoverLeave.current = null
+      const tip = document.querySelector<HTMLElement>('.trajectory-wf-tip')
+      if (tip && tip.contains(document.activeElement)) return
+      setHoverTurn((current) => (current?.key === key ? null : current))
+    }, 200)
+  }
   const outside = useMemo(() => {
     /* The whole session's window holds every agent, so nothing folds until
        the reader narrows it. */
@@ -1148,11 +1270,11 @@ export function Waterfall(): JSX.Element {
             <span className="trajectory-wf-tile" data-tone={row.agent % 4}>{agentMark(agent)}</span>
             {agent.scope !== null && agentOpen ? (
               <span className="trajectory-wf-two">
-                <span className="trajectory-wf-name" title={scopeTitle(agent.door)}>{agentName}</span>
+                <span className="trajectory-wf-name" data-tip={scopeTitle(agent.door)} aria-description={scopeTitle(agent.door)}>{agentName}</span>
                 <span className="trajectory-wf-agentsub">{secondLine}</span>
               </span>
             ) : (
-              <span className="trajectory-wf-name" title={agent.scope === null ? undefined : scopeTitle(agent.door)}>{agentName}</span>
+              <span className="trajectory-wf-name" data-tip={agent.scope === null ? undefined : scopeTitle(agent.door)} aria-description={agent.scope === null ? undefined : scopeTitle(agent.door)}>{agentName}</span>
             )}
             {agent.scope === null ? <span className="trajectory-wf-sub">{agentModel(agent)}</span> : null}
             <span className="trajectory-wf-busy">{formatDuration(busy.get(agent.key) ?? 0)}</span>
@@ -1182,12 +1304,12 @@ export function Waterfall(): JSX.Element {
       const turnName = t('gui.trajectory.turn.ordinal', { n: turn.ordinal })
       painted.push(
         <div key={row.key} id={rowId(at)} className="trajectory-wf-row trajectory-wf-turn" data-row="turn" style={style}
-          role="treeitem" aria-level={2} aria-expanded={openTurn}
+          role="treeitem" aria-level={2} aria-expanded={openTurn} tabIndex={-1}
           data-open={openTurn ? '' : undefined} data-failed={turn.failure ? '' : undefined}
           data-from={turn.reportedFrom === null ? undefined : turn.reportedFrom}
           aria-describedby={hoverTurn?.key === row.key ? TIP_ID : undefined}
-          onPointerEnter={() => setHoverTurn({ key: row.key, at })}
-          onPointerLeave={() => setHoverTurn((current) => (current?.key === row.key ? null : current))}
+          onPointerEnter={() => { clearHoverLeave(); setHoverTurn({ key: row.key, at }) }}
+          onPointerLeave={() => leaveHover(row.key)}
           onClick={() => toggleTurn(turnKey(agent.key, turn.id))}>
           <span className="trajectory-wf-guide" style={{ left: GUIDE_X }} />
           <span className="trajectory-wf-label" style={{ paddingLeft: 26 }}>
@@ -1226,7 +1348,7 @@ export function Waterfall(): JSX.Element {
           {entry.entry_id === slowestId ? <span className="trajectory-wf-slow">{t('gui.trajectory.slowest')}</span> : null}
           {entry.opens_subagent_scope === null || entry.opens_subagent_scope === undefined ? null : (
             <button className="trajectory-scope-opens" aria-label={t('gui.trajectory.scope.opens')}
-              title={t('gui.trajectory.scope.opens')}
+              data-tip={t('gui.trajectory.scope.opens')}
               onClick={(event) => { event.stopPropagation(); locate(entry) }}>{'\u2197'}</button>
           )}
           <span className="trajectory-wf-busy">{formatDuration(entryEnd(entry, clock) - entryStart(entry))}</span>
@@ -1292,8 +1414,13 @@ export function Waterfall(): JSX.Element {
     const precision = parts.total < 120_000 ? 'second' : 'minute'
     const left = Math.min(0.72, Math.max(0, barOf(axis, view, turn.start, turn.end)?.left ?? 0))
     return (
-      <div id={TIP_ID} className="trajectory-wf-tip" role="tooltip"
-        style={{ top: (at + 1) * ROW_HEIGHT + 4, left: `calc(var(--wf-gutter) + (100% - var(--wf-gutter)) * ${left.toFixed(4)})` }}>
+      <WfTip
+        at={at}
+        frac={left}
+        onStay={clearHoverLeave}
+        onLeave={() => { if (hoverTurn) leaveHover(hoverTurn.key) }}
+        onExit={() => { if (hoverTurn) dropHover(hoverTurn.key) }}
+      >
         <div data-part="head">
           {t('gui.trajectory.tip.head', {
             turn: t('gui.trajectory.turn.ordinal', { n: turn.ordinal }),
@@ -1314,7 +1441,7 @@ export function Waterfall(): JSX.Element {
         ) : null}
         <div data-part="waiting"><i className="trajectory-wf-key" />
           {t('gui.trajectory.tip.waiting', { time: formatDuration(parts.waiting), percent: share(parts.waiting) })}</div>
-      </div>
+      </WfTip>
     )
   })()
 
@@ -1345,14 +1472,18 @@ export function Waterfall(): JSX.Element {
           )
         })}
         <div className="trajectory-wf-tools">
-          <button type="button" className="trajectory-wf-tool trajectory-wf-replay" data-playing={replay === null ? undefined : ''}
-            disabled={replay === null && !(axis.end > axis.start)} onClick={toggleReplay}
-            title={replay === null ? t('gui.trajectory.replay.hint', { seconds: REPLAY_MS / 1000 })
-              : replay.pressed === null ? t('gui.trajectory.replay.catching_up', { rate: replayReadout(replay) }) : undefined}>
-            <Icon icon={replay === null ? PlayIcon : StopIcon} size={13} />
-            {replay === null ? t('gui.trajectory.replay.start') : t('gui.trajectory.replay.stop')}
-            {replay === null ? null : <span className="trajectory-wf-readout">{replayReadout(replay)}</span>}
-          </button>
+          <TipWrap tip={replay === null ? t('gui.trajectory.replay.hint', { seconds: REPLAY_MS / 1000 })
+            : replay.pressed === null ? t('gui.trajectory.replay.catching_up', { rate: replayReadout(replay) }) : undefined} wrap>
+            <button type="button" className="trajectory-wf-tool trajectory-wf-replay" data-playing={replay === null ? undefined : ''}
+              disabled={replay === null && !(axis.end > axis.start)}
+              aria-description={replay === null ? t('gui.trajectory.replay.hint', { seconds: REPLAY_MS / 1000 })
+                : replay.pressed === null ? t('gui.trajectory.replay.catching_up', { rate: replayReadout(replay) }) : undefined}
+              onClick={toggleReplay}>
+              <Icon icon={replay === null ? PlayIcon : StopIcon} size={13} />
+              {replay === null ? t('gui.trajectory.replay.start') : t('gui.trajectory.replay.stop')}
+              {replay === null ? null : <span className="trajectory-wf-readout">{replayReadout(replay)}</span>}
+            </button>
+          </TipWrap>
           <div className="trajectory-wf-zoom" role="group" aria-label={t('gui.trajectory.zoom.label')}>
             {PRESETS.map(([name, length]) => (
               <button key={name} type="button" aria-pressed={activePreset === name} onClick={() => choosePreset(length)}>
@@ -1421,9 +1552,9 @@ export function Waterfall(): JSX.Element {
               style={{ top: link.y1, left: `calc(var(--wf-gutter) + (100% - var(--wf-gutter)) * ${link.x1.toFixed(4)})` }} />
           ))}
           {painted}
-          {tip}
         </div>
       </div>
+      {tip}
     </div>
   )
 }

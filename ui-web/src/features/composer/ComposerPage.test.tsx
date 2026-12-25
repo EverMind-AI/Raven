@@ -1088,7 +1088,7 @@ describe('the attachment tray', () => {
       await flush()
     })
     expect((box.querySelector('.att') as HTMLElement).classList.contains('up')).toBe(false)
-    expect(box.querySelector('.att img')!.getAttribute('title')).toBe('shot.png · 2 KB')
+    expect(box.querySelector('.att img')!.getAttribute('data-tip')).toBe('shot.png · 2 KB')
     expect(attachmentCache.get('uploads/shot.png')).toMatch(/^data:image\/png/)
   })
 
@@ -1159,7 +1159,7 @@ describe('the attachment tray', () => {
       'http://localhost/file?path=C%3A%5Cwork%5Cplot.png',
     ])
     /* Nothing here read the bytes, so the tooltip has no size to give. */
-    expect(imgs.map((i) => i.getAttribute('title'))).toEqual(['shot.png', 'plot.png'])
+    expect(imgs.map((i) => i.getAttribute('data-tip'))).toEqual(['shot.png', 'plot.png'])
     expect(box.querySelector('.att:not(.img) .nm')!.textContent).toBe('notes.pdf')
     act(() => { store.fireSend() })
     expect(calls.sent[0]).toBe(
@@ -1192,7 +1192,7 @@ describe('the attachment tray', () => {
     })
     expect(box.querySelector('.att .nm')!.textContent).toBe('notes.txt')
     expect(box.querySelector('.att .sz')).toBeNull()
-    expect(box.querySelector('.att')!.getAttribute('title')).toBe('notes.txt · 300 B')
+    expect(box.querySelector('.att')!.getAttribute('data-tip')).toBe('notes.txt · 300 B')
     expect((box.querySelector('.att') as HTMLElement).classList.contains('img')).toBe(false)
     expect(box.querySelector('.att .rm')!.getAttribute('aria-label')).toBe('移除 notes.txt')
   })

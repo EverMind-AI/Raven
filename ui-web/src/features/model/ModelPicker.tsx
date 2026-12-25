@@ -11,8 +11,9 @@
  *   - a search narrows every group in place and drops the ones with no hit,
  *     so a term is the way to reach anything the fold hides.
  * A row is the model's name, the capabilities the registry publishes for it
- * and the window its vendor publishes (components/ModelTags). The id is on
- * the title, the provider is the head above, and a pick is a click.
+ * and the window its vendor publishes (components/ModelTags). The id is in
+ * the tooltip and description, the provider is the head above, and a pick is
+ * a click.
  *
  * Three rows that are not models ride along when the composer opened it: the
  * sub-agent tier (state/tier.ts) and the reasoning effort (state/effort.ts),
@@ -150,10 +151,11 @@ const label = (p: Provider, m: string): string => p.labels?.[m]?.label || store.
     input's baseline and read as a stray character. */
 const SEARCH = 'M10.5 3.5a7 7 0 1 0 0 14 7 7 0 1 0 0-14ZM15.6 15.6 20.5 20.5'
 
-/* One model row. The id stays on the title, because the row is a name in a
-   340px list and the reader who needs the exact string hovers. A recent row
-   names its account at the right, since the list above it is not grouped by
-   one: the same id can be served by two accounts, and a pick names one. */
+/* One model row. The id stays in the tooltip and description, because the row
+   is a name in a 340px list and the reader who needs the exact string hovers.
+   A recent row names its account at the right, since the list above it is not
+   grouped by one: the same id can be served by two accounts, and a pick names
+   one. */
 function Row({ p, m, current, owner, account }: { p: Provider; m: string; current: string; owner?: Provider; account?: boolean }): JSX.Element {
   /* `owner` is the account the conversation is on, where the page knows which:
      two accounts can list one id, and the model alone cannot tell their rows
@@ -165,7 +167,8 @@ function Row({ p, m, current, owner, account }: { p: Provider; m: string; curren
       className="row"
       role="radio"
       aria-checked={ticked ? 'true' : 'false'}
-      title={store.short(m)}
+      data-tip={store.short(m)}
+      aria-description={store.short(m)}
       onClick={() => void store.choose(m, p.id)}
     >
       <span className="nm">{label(p, m)}</span>

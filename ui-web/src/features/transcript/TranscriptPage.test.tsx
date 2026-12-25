@@ -151,6 +151,16 @@ describe('transcript island, history', () => {
     expect($('.turn.me .achip')).toBeNull()
   })
 
+  it('labels a sent picture with the shared pill, not a native title', () => {
+    attachmentCache.set('uploads/shot.png', 'data:image/png;base64,eA==')
+    act(() => {
+      mount.history([{ role: 'user', text: `look\n\n${ATT_NOTE}\n- uploads/shot.png` }])
+    })
+    const shot = $<HTMLImageElement>('.turn.me .shot')!
+    expect(shot.getAttribute('data-tip')).toBe('en:gui.img.open {"name":"shot.png"}')
+    expect(shot.hasAttribute('title')).toBe(false)
+  })
+
   /* A drag carries an <img> by its src, and the cached copy's src is the upload's
      own data URL: dropped on the composer, it named no file. */
   it('carries the file, not the cached bytes, when a sent picture is dragged', () => {
@@ -231,7 +241,9 @@ describe('transcript island, history', () => {
     act(() => { photo.dispatchEvent(new Event('error')) })
     expect($('.transcript-ask-shot')).toBe(frame)
     expect(frame.style.aspectRatio).toBe('2 / 1')
-    expect(frame.querySelector('button')?.textContent).toBe('shot.png')
+    const chip = frame.querySelector('button')!
+    expect(chip.textContent).toBe('shot.png')
+    expect(chip.getAttribute('aria-description')).toBe(chip.getAttribute('data-tip'))
   })
 
   it('puts the pictures above the bubble and the files inside it', () => {
@@ -267,6 +279,8 @@ describe('transcript island, history', () => {
     })
     expect($('.turn.me .shot')).toBeNull()
     expect($('.turn.me .achip .nm')?.textContent).toBe('notes.pdf')
+    const chip = $('.turn.me .achip')!
+    expect(chip.getAttribute('aria-description')).toBe(chip.getAttribute('data-tip'))
   })
 
   describe('the date between two questions far apart', () => {
@@ -1394,7 +1408,7 @@ describe('transcript island, history', () => {
     expect(notes[0]?.classList.contains('bad')).toBe(false)
     expect(notes[0]?.textContent).toContain('en:gui.notice.memory_flush')
     expect(notes[1]?.classList.contains('bad')).toBe(true)
-    expect((notes[1] as HTMLElement).title).toBe('send failed · socket closed')
+    expect((notes[1] as HTMLElement).dataset.tip).toBe('send failed · socket closed')
   })
 
   it('replays a turn that died on a model error as the red row the live page drew', () => {
@@ -1411,7 +1425,7 @@ describe('transcript island, history', () => {
     const notes = $$('.tnote')
     expect(notes).toHaveLength(1)
     expect(notes[0]?.classList.contains('bad')).toBe(true)
-    expect((notes[0] as HTMLElement).title).toBe(`${mount.failedTurnLabel()} · ${reason}`)
+    expect((notes[0] as HTMLElement).dataset.tip).toBe(`${mount.failedTurnLabel()} · ${reason}`)
     expect($$('.answer')).toHaveLength(0)
   })
 
@@ -1452,7 +1466,7 @@ describe('transcript island, history', () => {
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
     expect(toggle.textContent).toBe('en:gui.transcript.error_expand')
     expect(row.querySelector('.transcript-note-full')).toBeNull()
-    expect(row.title).toBe(`${mount.failedTurnLabel()} · ${reason}`)
+    expect(row.dataset.tip).toBe(`${mount.failedTurnLabel()} · ${reason}`)
 
     act(() => { toggle.click() })
     expect(toggle.getAttribute('aria-expanded')).toBe('true')
@@ -1464,7 +1478,7 @@ describe('transcript island, history', () => {
     expect(row.querySelector('.transcript-note-full')).toBeNull()
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
     expect(toggle.textContent).toBe('en:gui.transcript.error_expand')
-    expect(row.title).toBe(`${mount.failedTurnLabel()} · ${reason}`)
+    expect(row.dataset.tip).toBe(`${mount.failedTurnLabel()} · ${reason}`)
   })
 
   it('copies the whole account, not the line the row shows', () => {
@@ -2594,6 +2608,7 @@ describe('a delegated result, drawn as the message it is', () => {
     })
     expect($('.sdlv .transcript-dlv-from')?.textContent).toBe('en:gui.deleg.from {"who":"Coder"}')
     expect($('.sdlv .nm')?.textContent).toBe('lookup')
+    expect($('.sdlv .nm')?.getAttribute('aria-description')).toBe($('.sdlv .nm')?.getAttribute('data-tip'))
   })
 
   /* Nothing to read it off -- a branched conversation replays its parent's
@@ -2834,6 +2849,9 @@ describe("the turn's delivered files", () => {
     expect($('.deliveries')?.getAttribute('aria-label')).toBe('en:gui.arts.delivered')
     expect($('.deliveries .ahd')).toBeNull()
     expect($$('.atile .nm').map((n) => n.textContent)).toEqual(['report.md'])
+    const tile = $('.atile') as HTMLElement
+    expect(tile.getAttribute('data-tip')).toBe('/w/report.md')
+    expect(tile.getAttribute('aria-description')).toBe('/w/report.md')
     expect($('.changes')).toBeNull()
     const turn = $('.turn.ai') as HTMLElement
     /* Flat: the reply's card, the turn's files under it as a block of their
@@ -3670,6 +3688,24 @@ describe("the turn's delivered files", () => {
     expect(fetch).not.toHaveBeenCalled()
   })
 
+  it('lets the delivery card receive the pointer while its open button is disabled', () => {
+    vi.stubGlobal('fetch', () => new Promise(() => {}))
+    act(() => {
+      mount.history([
+        { role: 'user', text: 'deliver it', timestamp: iso(Date.now() - 9000) },
+        { role: 'tool', name: 'deliver_files', text: 'ok', metadata: manifest(['report.md']) },
+        { role: 'assistant', text: 'done', timestamp: iso(Date.now()) },
+      ])
+    })
+    const tile = $('.atile') as HTMLElement
+    const hit = $('.atile .hit') as HTMLButtonElement
+    expect(hit.disabled).toBe(true)
+    expect(tile.dataset.tip).toBe('/w/report.md')
+    expect(tile.getAttribute('aria-description')).toBe('/w/report.md')
+    const css = readFileSync('src/styles/page.css', 'utf8') as string
+    expect(css).toMatch(/\.atile \.hit:disabled\s*\{[^}]*pointer-events:\s*none/)
+  })
+
   it('greys the turn card when the reader finds the file gone', async () => {
     /* Missing is discovered by whoever opens the file, and it is written back to
        the registry so every surface agrees. The desk greys its row on that; the
@@ -4398,6 +4434,7 @@ describe('transcript island, tool episodes', () => {
     expect(row.classList.contains('open')).toBe(true)
     /* The card is titled with the target and carries the output. */
     expect(dtl.querySelector('.dhd .nm')?.textContent).toBe('/tmp/a.txt')
+    expect(dtl.querySelector('.dhd .nm')?.getAttribute('aria-description')).toBe('/tmp/a.txt')
     expect(dtl.querySelector('.bd pre')?.textContent).toBe('aaa')
     act(() => { row.click() })
     expect(row.nextElementSibling?.classList.contains('dtl')).toBe(false)
@@ -5316,7 +5353,8 @@ describe('transcript island, delegated calls', () => {
     const door = card.querySelector('.dgr .v.gov') as HTMLElement
     expect(door).not.toBeNull()
     expect(door.getAttribute('role')).toBe('button')
-    expect(door.getAttribute('title')).toBe('en:gui.deleg.open_hint')
+    expect(door.getAttribute('data-tip')).toBe('en:gui.deleg.open_hint')
+    expect(door.getAttribute('aria-description')).toBe('en:gui.deleg.open_hint')
     act(() => { door.click() })
     expect(opened).toEqual(['r1'])
   })

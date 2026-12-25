@@ -272,6 +272,7 @@ describe('SkillsToolsApp', () => {
     expect(document.querySelector('.skillsTools-proj-pop')).toBeNull()
 
     await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.skills.project_choose')) })
+    expect(document.querySelector('.skillsTools-proj-brow')?.getAttribute('aria-description')).toBe('/work/raven')
     await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.skills.dir_use')) })
 
     expect(calls).toContainEqual(['projectSkills', '/work/raven'])
@@ -289,6 +290,7 @@ describe('SkillsToolsApp', () => {
 
     await act(async () => { fireEvent.click(screen.getByText('proj-lint')) })
     expect(calls).toContainEqual(['inspectSkill', { name: 'proj-lint', projectDir: '/work/raven' }])
+    expect(document.querySelector('.skillsTools-proj-path')?.getAttribute('aria-description')).toBe('/work/raven')
     expect(screen.queryByText('gui.skillsTools.skills.uninstall')).toBeNull()
     expect(screen.getByText('gui.skillsTools.skills.project_foot_note')).toBeTruthy()
 
@@ -305,16 +307,16 @@ describe('SkillsToolsApp', () => {
     const master = document.querySelector<HTMLButtonElement>('.skillsTools-proj-toggle .skillsTools-swi')!
     expect(master.getAttribute('aria-label'))
       .toBe('gui.skillsTools.skills.project_switch: gui.skillsTools.skills.project_switch_scope')
-    expect(master.getAttribute('title')).toBe('gui.skillsTools.skills.project_switch_scope')
+    expect(master.getAttribute('data-tip')).toBe('gui.skillsTools.skills.project_switch_scope')
     expect(screen.getByText('gui.skillsTools.skills.project_switch_scope')).toBeTruthy()
 
     const cardSwitch = screen.getByRole('switch', { name: /proj-lint/ })
     expect(cardSwitch.getAttribute('aria-label'))
       .toBe('proj-lint: gui.skillsTools.skills.block_scope_hint')
-    expect(cardSwitch.getAttribute('title')).toBe('gui.skillsTools.skills.block_scope_hint')
+    expect(cardSwitch.getAttribute('data-tip')).toBe('gui.skillsTools.skills.block_scope_hint')
 
     const builtinSwitch = screen.getByRole('switch', { name: 'sql-style' })
-    expect(builtinSwitch.getAttribute('title')).toBeNull()
+    expect(builtinSwitch.getAttribute('data-tip')).toBeNull()
   })
 
   it('counts no project skill as active while the project master switch is off', async () => {
@@ -366,6 +368,253 @@ describe('SkillsToolsApp', () => {
     }
     expect(screen.getAllByRole('listitem').every((el) => el.tagName === 'LI')).toBe(true)
     expect(screen.getByRole('button', { name: 'raven' })).toBeTruthy()
+    expect(document.querySelector('.skillsTools-proj-brow')?.getAttribute('aria-description')).toBe('/work/raven')
+    expect(document.querySelector('.skillsTools-proj-bfoot .skillsTools-btn-primary')?.getAttribute('aria-description')).toBe('/work/raven')
+  })
+
+  it('explains a blocked project folder and its disabled use button to assistive technology', async () => {
+    setup(snap(), {
+      listDirs: async () => ({
+        path: '/srv',
+        parent: '/',
+        home: '/home/me',
+        ok: false,
+        entries: [{ name: 'raven-home', path: '/srv/raven-home', ok: false }],
+      }),
+    })
+    await mountPage('skills')
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.skills.project_choose')) })
+    const row = screen.getByRole('button', { name: 'raven-home' })
+    expect(row.getAttribute('data-tip')).toBe('gui.skillsTools.skills.dir_blocked')
+    expect(row.getAttribute('aria-description')).toBe('gui.skillsTools.skills.dir_blocked')
+    const use = document.querySelector<HTMLButtonElement>('.skillsTools-proj-bfoot .skillsTools-btn-primary')!
+    expect(use.disabled).toBe(true)
+    expect(use.getAttribute('aria-description')).toBe('gui.skillsTools.skills.dir_blocked')
+  })
+
+  it('describes the recent folder chip with its full path', async () => {
+    vi.spyOn(store, 'recentProjectFolders').mockReturnValue([{ path: '/work/raven', name: 'raven', current: true }])
+    setup()
+    await mountPage('skills')
+    const chip = document.querySelector<HTMLButtonElement>('.skillsTools-proj-chip')!
+    expect(chip.dataset.tip).toBe('/work/raven')
+    expect(chip.getAttribute('aria-description')).toBe('/work/raven')
+  })
+
+  it('leaves Escape aimed at a clipped tooltip to the tooltip, not the picker', async () => {
+    setup()
+    await mountPage('skills')
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.skills.project_choose')) })
+    const tip = document.createElement('div')
+    tip.className = 'tipp'
+    tip.dataset.on = 'true'
+    tip.dataset.scroll = 'true'
+    tip.tabIndex = 0
+    document.body.appendChild(tip)
+    tip.focus()
+    const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    await act(async () => { tip.dispatchEvent(esc) })
+    expect(esc.defaultPrevented).toBe(false)
+    expect(document.querySelector('.skillsTools-proj-pop')).not.toBeNull()
+    tip.remove()
+    await act(async () => { fireEvent.keyDown(document, { key: 'Escape' }) })
+    expect(document.querySelector('.skillsTools-proj-pop')).toBeNull()
+  })
+
+  it('keeps the project picker open for a press or scroll on a clipped tooltip', async () => {
+    setup()
+    await mountPage('skills')
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.skills.project_choose')) })
+    const tip = document.createElement('div')
+    tip.className = 'tipp'
+    tip.dataset.on = 'true'
+    tip.dataset.scroll = 'true'
+    const line = document.createElement('span')
+    tip.appendChild(line)
+    document.body.appendChild(tip)
+    await act(async () => { fireEvent.mouseDown(line) })
+    expect(document.querySelector('.skillsTools-proj-pop')).not.toBeNull()
+    await act(async () => { tip.dispatchEvent(new Event('scroll')) })
+    expect(document.querySelector('.skillsTools-proj-pop')).not.toBeNull()
+    await act(async () => { fireEvent.mouseDown(document.body) })
+    expect(document.querySelector('.skillsTools-proj-pop')).toBeNull()
+    tip.remove()
+  })
+
+  it('closes the project picker on Escape from a focused closed outline summary', async () => {
+    setup()
+    await mountPage('skills')
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.skills.project_choose')) })
+    const details = document.createElement('details')
+    details.className = 'workspace-md-menu'
+    const summary = document.createElement('summary')
+    details.appendChild(summary)
+    document.body.appendChild(details)
+    summary.focus()
+    const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    await act(async () => { summary.dispatchEvent(esc) })
+    expect(document.querySelector('.skillsTools-proj-pop')).toBeNull()
+    details.remove()
+  })
+
+  it('closes the project picker when a shortcut opens search or settings', async () => {
+    setup()
+    await mountPage('skills')
+    for (const init of [
+      { key: 'k', ctrlKey: true },
+      { key: 'f', metaKey: true },
+      { key: ',', metaKey: true },
+    ]) {
+      await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.skills.project_choose')) })
+      expect(document.querySelector('.skillsTools-proj-pop')).toBeTruthy()
+      await act(async () => { fireEvent.keyDown(document, init) })
+      expect(document.querySelector('.skillsTools-proj-pop')).toBeNull()
+    }
+  })
+
+  it('caps the project picker to a short window and scrolls its rows', async () => {
+    setup()
+    await mountPage('skills')
+    const saved = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight')
+    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', { configurable: true, get: () => 300 })
+    Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 1000 })
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 200 })
+    try {
+      await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.skills.project_choose')) })
+      const pop = document.querySelector<HTMLElement>('.skillsTools-proj-pop')!
+      expect(pop.style.maxHeight).toBe('168px')
+      expect(pop.style.overflowY).toBe('auto')
+      expect(pop.style.top).toBe('16px')
+    } finally {
+      if (saved) Object.defineProperty(HTMLElement.prototype, 'offsetHeight', saved)
+      else Reflect.deleteProperty(HTMLElement.prototype, 'offsetHeight')
+      Reflect.deleteProperty(document.documentElement, 'clientWidth')
+      Reflect.deleteProperty(document.documentElement, 'clientHeight')
+    }
+  })
+
+  it('caps the project picker to the space on the side it opens on', async () => {
+    setup()
+    await mountPage('skills')
+    const saved = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight')
+    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', { configurable: true, get: () => 320 })
+    Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 1000 })
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 400 })
+    try {
+      const trigger = document.querySelector<HTMLButtonElement>('.skillsTools-proj-empty-act > button')!
+      trigger.getBoundingClientRect = () => new DOMRect(100, 300, 120, 30)
+      await act(async () => { fireEvent.click(trigger) })
+      const pop = document.querySelector<HTMLElement>('.skillsTools-proj-pop')!
+      /* The trigger ends at 330 inside the 16px..384px room, leaving 48px
+         below and 278px above; the taller list flips above and is capped to
+         that 278px. */
+      expect(pop.style.top).toBe('16px')
+      expect(pop.style.maxHeight).toBe('278px')
+    } finally {
+      if (saved) Object.defineProperty(HTMLElement.prototype, 'offsetHeight', saved)
+      else Reflect.deleteProperty(HTMLElement.prototype, 'offsetHeight')
+      Reflect.deleteProperty(document.documentElement, 'clientWidth')
+      Reflect.deleteProperty(document.documentElement, 'clientHeight')
+    }
+  })
+
+  it('mounts the project picker on the body and keeps the trigger as its anchor', async () => {
+    setup()
+    await mountPage('skills')
+    await act(async () => { await store.selectProjectDir('/work/raven') })
+    const savedW = Object.getOwnPropertyDescriptor(document.documentElement, 'clientWidth')
+    const savedH = Object.getOwnPropertyDescriptor(document.documentElement, 'clientHeight')
+    Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 1000 })
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 400 })
+    try {
+      const trigger = document.querySelector<HTMLButtonElement>('.skillsTools-proj-picker > .skillsTools-btn')!
+      trigger.getBoundingClientRect = () => new DOMRect(100, 120, 420, 30)
+      await act(async () => { fireEvent.click(trigger) })
+      const pop = document.querySelector<HTMLElement>('.skillsTools-proj-pop')!
+      expect(pop.parentElement).toBe(document.body)
+      expect(pop.closest('.skillsTools-panel')).toBeNull()
+      expect(pop.style.position).toBe('fixed')
+      expect(pop.style.top).toBe('156px')
+      expect(pop.style.left).toBe('200px')
+
+      /* A press on the trigger is inside the picker, so the click that follows
+         closes it rather than reopening it. */
+      await act(async () => { fireEvent.mouseDown(trigger) })
+      expect(document.querySelector('.skillsTools-proj-pop')).toBeTruthy()
+      await act(async () => { fireEvent.click(trigger) })
+      expect(document.querySelector('.skillsTools-proj-pop')).toBeNull()
+    } finally {
+      if (savedW) Object.defineProperty(document.documentElement, 'clientWidth', savedW)
+      else Reflect.deleteProperty(document.documentElement, 'clientWidth')
+      if (savedH) Object.defineProperty(document.documentElement, 'clientHeight', savedH)
+      else Reflect.deleteProperty(document.documentElement, 'clientHeight')
+    }
+  })
+
+  it('re-measures the project picker when a loading or error row changes its height', async () => {
+    setup()
+    await mountPage('skills')
+    let height = 140
+    const saved = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight')
+    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', { configurable: true, get: () => height })
+    Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 1000 })
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 400 })
+    try {
+      const trigger = document.querySelector<HTMLButtonElement>('.skillsTools-proj-empty-act > button')!
+      trigger.getBoundingClientRect = () => new DOMRect(100, 200, 120, 30)
+      await act(async () => { fireEvent.click(trigger) })
+      const pop = document.querySelector<HTMLElement>('.skillsTools-proj-pop')!
+      /* The trigger ends at 230; 148px below and 178px above it inside the
+         room. A 140px list fits below. */
+      expect(pop.style.top).toBe('236px')
+      expect(pop.style.maxHeight).toBe('148px')
+      height = 300
+      await act(async () => { store.set({ pickerLoading: true }) })
+      expect(pop.style.top).toBe('16px')
+      expect(pop.style.maxHeight).toBe('178px')
+      await act(async () => { store.set({ pickerLoading: false }) })
+      expect(pop.style.top).toBe('16px')
+      expect(pop.style.maxHeight).toBe('178px')
+      height = 120
+      await act(async () => { store.set({ pickerErr: 'gui.skillsTools.skills.dir_blocked' }) })
+      expect(pop.style.top).toBe('236px')
+      expect(pop.style.maxHeight).toBe('148px')
+    } finally {
+      if (saved) Object.defineProperty(HTMLElement.prototype, 'offsetHeight', saved)
+      else Reflect.deleteProperty(HTMLElement.prototype, 'offsetHeight')
+      Reflect.deleteProperty(document.documentElement, 'clientWidth')
+      Reflect.deleteProperty(document.documentElement, 'clientHeight')
+    }
+  })
+
+  it('re-places the project picker on a window resize instead of closing it', async () => {
+    setup()
+    await mountPage('skills')
+    const saved = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight')
+    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', { configurable: true, get: () => 140 })
+    Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 1000 })
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 400 })
+    try {
+      const trigger = document.querySelector<HTMLButtonElement>('.skillsTools-proj-empty-act > button')!
+      let left = 300
+      let top = 200
+      trigger.getBoundingClientRect = () => new DOMRect(left, top, 120, 30)
+      await act(async () => { fireEvent.click(trigger) })
+      const pop = document.querySelector<HTMLElement>('.skillsTools-proj-pop')!
+      expect(pop.style.top).toBe('236px')
+      expect(pop.style.left).toBe('100px')
+      left = 500
+      top = 120
+      await act(async () => { window.dispatchEvent(new Event('resize')) })
+      expect(document.querySelector('.skillsTools-proj-pop')).toBe(pop)
+      expect(pop.style.top).toBe('156px')
+      expect(pop.style.left).toBe('300px')
+    } finally {
+      if (saved) Object.defineProperty(HTMLElement.prototype, 'offsetHeight', saved)
+      else Reflect.deleteProperty(HTMLElement.prototype, 'offsetHeight')
+      Reflect.deleteProperty(document.documentElement, 'clientWidth')
+      Reflect.deleteProperty(document.documentElement, 'clientHeight')
+    }
   })
 
   it('hides the project section when the gateway does not know project_list', async () => {

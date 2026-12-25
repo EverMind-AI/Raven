@@ -344,7 +344,8 @@ export function AddModelPop({ p }: { p: ProviderRow }): JSX.Element {
                     className="settings-apm"
                     role="menuitemcheckbox"
                     aria-checked={has}
-                    title={m.id}
+                    data-tip={m.id}
+                    aria-description={m.id}
                     onClick={() => flip([m.id], !has)}
                   >
                     <span className="settings-aptick">{has ? '✓' : ''}</span>

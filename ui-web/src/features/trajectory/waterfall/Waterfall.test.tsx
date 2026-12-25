@@ -4,6 +4,8 @@
  * tested in model.test.ts; what is tested here is that the page uses it. */
 
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
+// @ts-expect-error Vitest provides Node built-ins without adding Node types to the browser bundle.
+import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import * as turn from '../../../features/composer/turn'
@@ -1292,7 +1294,8 @@ describe('an agent’s name', () => {
     await draw([door('d', 'x', { agent: 'Claude Code', label: 'Fix the parser' }), E('x1', 1, { subagent_scope: 'x', turn_span_id: 'X1' })])
     const name = agentRow(1).querySelector<HTMLElement>('.trajectory-wf-name')!
     expect(name.textContent).toBe('Fix the parser')
-    expect(name.title).toBe('Claude Code \u00b7 Fix the parser')
+    expect(name.dataset.tip).toBe('Claude Code \u00b7 Fix the parser')
+    expect(name.getAttribute('aria-description')).toBe('Claude Code \u00b7 Fix the parser')
     expect(agentRow(1).querySelector('.trajectory-wf-sub')).toBeNull()
   })
 
@@ -1351,6 +1354,252 @@ describe('a turn’s summary on hover', () => {
     act(() => { fireEvent.pointerLeave(turnRow) })
     expect(document.querySelector('.trajectory-wf-tip')).toBeNull()
     expect(turnRow.hasAttribute('aria-describedby')).toBe(false)
+  })
+
+  it('starts the tip at the track edge for each turn’s own fraction', async () => {
+    await draw([
+      E('a', 0, { operation_start: at2(0), operation_end: at2(10) }),
+      E('b', 30, { turn_span_id: 'T2', operation_start: at2(30), operation_end: at2(40) }),
+      E('c', 60, { turn_span_id: 'T3', operation_start: at2(60), operation_end: at2(70) }),
+    ])
+    const rowsEl = document.querySelector<HTMLElement>('.trajectory-wf-rows')!
+    Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 1200 })
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 800 })
+    rowsEl.getBoundingClientRect = () => ({
+      top: 300, bottom: 600, left: 60, right: 660, width: 600, height: 300,
+      x: 60, y: 300, toJSON: () => ({}),
+    }) as DOMRect
+    for (const row of document.querySelectorAll<HTMLElement>('.trajectory-wf-row')) {
+      const track = row.querySelector<HTMLElement>('.trajectory-wf-track')!
+      track.getBoundingClientRect = () => ({
+        top: 300, bottom: 330, left: 260, right: 660, width: 400, height: 30,
+        x: 260, y: 300, toJSON: () => ({}),
+      }) as DOMRect
+    }
+    try {
+      const turns = [...document.querySelectorAll<HTMLElement>('[data-row="turn"]')]
+      const lefts: number[] = []
+      for (const turnRow of turns) {
+        act(() => { fireEvent.pointerEnter(turnRow) })
+        const tip = document.querySelector<HTMLElement>('.trajectory-wf-tip')!
+        const seg = turnRow.querySelector<HTMLElement>('.trajectory-wf-seg')!
+        const frac = Math.min(0.72, Math.max(0, Number.parseFloat(seg.style.left) / 100))
+        expect(Number.parseFloat(tip.style.left)).toBeCloseTo(260 + 400 * frac, 3)
+        lefts.push(Number.parseFloat(tip.style.left))
+        act(() => { fireEvent.pointerLeave(turnRow) })
+      }
+      expect(lefts[0]).toBe(260)
+      expect(new Set(lefts).size).toBe(3)
+    } finally {
+      Reflect.deleteProperty(document.documentElement, 'clientWidth')
+      Reflect.deleteProperty(document.documentElement, 'clientHeight')
+    }
+  })
+
+  it('follows its row when the list scrolls, the window resizes or its content changes height', async () => {
+    await draw([
+      E('llm', 0, { operation_start: at2(0), operation_end: at2(15) }),
+      E('end', 49, { kind: 'turn.output', span_name: 'session.turn', slot: 'turn.output', operation_start: at2(50), operation_end: at2(50) }),
+    ])
+    const turnRow = document.querySelector<HTMLElement>('[data-row="turn"]')!
+    const rowsEl = document.querySelector<HTMLElement>('.trajectory-wf-rows')!
+    const scroller = document.querySelector<HTMLElement>('.trajectory-wf-scroll')!
+    let rowTop = 300
+    rowsEl.getBoundingClientRect = () => ({
+      top: rowTop, bottom: rowTop + 300, left: 60, right: 660, width: 600, height: 300,
+      x: 60, y: rowTop, toJSON: () => ({}),
+    }) as DOMRect
+    for (const [prop, value] of [['clientWidth', 1200], ['clientHeight', 800]] as const) {
+      Object.defineProperty(document.documentElement, prop, { configurable: true, value })
+    }
+    const observers: Array<{ fire: () => void }> = []
+    vi.stubGlobal('ResizeObserver', class {
+      private readonly entry: { fire: () => void }
+      constructor(callback: () => void) {
+        const entry = { fire: () => callback() }
+        this.entry = entry
+        observers.push(entry)
+      }
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {
+        const at = observers.indexOf(this.entry)
+        if (at >= 0) observers.splice(at, 1)
+      }
+    })
+    try {
+      act(() => { fireEvent.pointerEnter(turnRow) })
+      const tip = document.querySelector<HTMLElement>('.trajectory-wf-tip')!
+      Object.defineProperty(tip, 'offsetWidth', { configurable: true, value: 262 })
+      Object.defineProperty(tip, 'offsetHeight', { configurable: true, value: 100 })
+
+      rowTop = 300
+      act(() => { scroller.dispatchEvent(new Event('scroll')) })
+      expect(tip.style.top).toBe('364px')
+
+      /* Scrolling moves the rows under the fixed tip. */
+      rowTop = 100
+      act(() => { scroller.dispatchEvent(new Event('scroll')) })
+      expect(tip.style.top).toBe('164px')
+
+      /* A shorter window caps the tip above the room's bottom edge. */
+      rowTop = 700
+      Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 600 })
+      act(() => { window.dispatchEvent(new Event('resize')) })
+      expect(tip.style.top).toBe('484px')
+
+      /* Content growing taller re-places it too. */
+      rowTop = 200
+      Object.defineProperty(tip, 'offsetHeight', { configurable: true, value: 80 })
+      act(() => { for (const observer of [...observers]) observer.fire() })
+      expect(tip.style.top).toBe('264px')
+
+      act(() => { fireEvent.pointerLeave(turnRow) })
+      expect(document.querySelector('.trajectory-wf-tip')).toBeNull()
+      expect(observers).toHaveLength(0)
+    } finally {
+      vi.unstubAllGlobals()
+      Reflect.deleteProperty(document.documentElement, 'clientWidth')
+      Reflect.deleteProperty(document.documentElement, 'clientHeight')
+    }
+  })
+
+  it('stays inside a narrow and short room', async () => {
+    await draw([
+      E('llm', 0, { operation_start: at2(0), operation_end: at2(15) }),
+      E('end', 49, { kind: 'turn.output', span_name: 'session.turn', slot: 'turn.output', operation_start: at2(50), operation_end: at2(50) }),
+    ])
+    const turnRow = document.querySelector<HTMLElement>('[data-row="turn"]')!
+    Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 280 })
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 200 })
+    try {
+      act(() => { fireEvent.pointerEnter(turnRow) })
+      const tip = document.querySelector<HTMLElement>('.trajectory-wf-tip')!
+      Object.defineProperty(tip, 'offsetWidth', { configurable: true, value: 262 })
+      Object.defineProperty(tip, 'offsetHeight', { configurable: true, value: 220 })
+      act(() => { window.dispatchEvent(new Event('resize')) })
+      /* Room: 248px wide and 168px tall inside the 16px edges. */
+      expect(tip.style.maxWidth).toBe('248px')
+      expect(tip.style.maxHeight).toBe('168px')
+      expect(Number.parseFloat(tip.style.left)).toBe(16)
+      expect(Number.parseFloat(tip.style.top)).toBe(16)
+      expect(tip.dataset.scroll).toBe('true')
+      expect(tip.tabIndex).toBe(0)
+      act(() => { fireEvent.pointerLeave(turnRow) })
+    } finally {
+      Reflect.deleteProperty(document.documentElement, 'clientWidth')
+      Reflect.deleteProperty(document.documentElement, 'clientHeight')
+    }
+  })
+
+  it('lets a clipped turn breakdown scroll and focus so its last row stays readable', async () => {
+    await draw([
+      E('llm', 0, { operation_start: at2(0), operation_end: at2(15) }),
+      E('run', 15, { kind: 'tool.output', span_name: 'tool.call', slot: 'tool.output', operation_start: at2(15), operation_end: at2(40), meta: { tool: 'bash' } }),
+      E('end', 49, { kind: 'turn.output', span_name: 'session.turn', slot: 'turn.output', operation_start: at2(50), operation_end: at2(50) }),
+    ])
+    const turnRow = document.querySelector<HTMLElement>('[data-row="turn"]')!
+    Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 280 })
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 200 })
+    try {
+      act(() => { fireEvent.pointerEnter(turnRow) })
+      const tip = document.querySelector<HTMLElement>('.trajectory-wf-tip')!
+      Object.defineProperty(tip, 'offsetWidth', { configurable: true, value: 262 })
+      Object.defineProperty(tip, 'offsetHeight', { configurable: true, value: 220 })
+      Object.defineProperty(tip, 'scrollHeight', { configurable: true, value: 220 })
+      Object.defineProperty(tip, 'clientHeight', { configurable: true, value: 168 })
+      act(() => { window.dispatchEvent(new Event('resize')) })
+      expect(tip.dataset.scroll).toBe('true')
+      expect(tip.tabIndex).toBe(0)
+      const last = [...tip.querySelectorAll<HTMLElement>('[data-part]')].at(-1)!
+      expect(last.getAttribute('data-part')).toBe('waiting')
+      expect(last.textContent).toContain('gui.trajectory.tip.waiting')
+      expect(tip.scrollHeight - tip.clientHeight).toBe(52)
+      act(() => { tip.focus() })
+      expect(document.activeElement).toBe(tip)
+      const sheet = readFileSync('src/features/trajectory/styles.css', 'utf8') as string
+      expect(sheet).toMatch(/\.trajectory-wf-tip\[data-scroll="true"\]\s*\{[^}]*pointer-events:\s*auto/)
+      expect(sheet).toMatch(/\.trajectory-wf-tip\[data-scroll="true"\]\s*\{[^}]*overflow-y:\s*auto/)
+      expect(sheet).toMatch(/\.trajectory-wf-tip\[data-scroll="true"\]\s*\{[^}]*overscroll-behavior:\s*contain/)
+      act(() => { fireEvent.pointerLeave(turnRow) })
+    } finally {
+      Reflect.deleteProperty(document.documentElement, 'clientWidth')
+      Reflect.deleteProperty(document.documentElement, 'clientHeight')
+    }
+  })
+
+  it('leaves the tree arrows and double-click alone on a focused clipped breakdown', async () => {
+    await draw([
+      E('a', 0, { operation_start: at2(0), operation_end: at2(15) }),
+      E('b', 30, { turn_span_id: 'T2', operation_start: at2(30), operation_end: at2(40) }),
+    ])
+    const turnRow = document.querySelector<HTMLElement>('[data-row="turn"]')!
+    Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 280 })
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 200 })
+    try {
+      act(() => { fireEvent.pointerEnter(turnRow) })
+      const tip = document.querySelector<HTMLElement>('.trajectory-wf-tip')!
+      Object.defineProperty(tip, 'offsetWidth', { configurable: true, value: 262 })
+      Object.defineProperty(tip, 'offsetHeight', { configurable: true, value: 220 })
+      Object.defineProperty(tip, 'scrollHeight', { configurable: true, value: 220 })
+      Object.defineProperty(tip, 'clientHeight', { configurable: true, value: 168 })
+      act(() => { window.dispatchEvent(new Event('resize')) })
+      expect(tip.dataset.scroll).toBe('true')
+      expect(tip.tabIndex).toBe(0)
+      const picked = { a: base, b: base + 60_000 }
+      act(() => { store.setPicked(picked) })
+      act(() => { tip.focus() })
+      expect(document.activeElement).toBe(tip)
+      for (const key of ['ArrowDown', 'ArrowUp', 'Home', 'End']) {
+        const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+        act(() => { tip.dispatchEvent(event) })
+        expect(event.defaultPrevented, key).toBe(false)
+        expect(store.get().selectedId, key).toBeNull()
+      }
+      act(() => { fireEvent.doubleClick(tip) })
+      expect(store.get().picked).toEqual(picked)
+      act(() => { fireEvent.pointerLeave(turnRow) })
+    } finally {
+      Reflect.deleteProperty(document.documentElement, 'clientWidth')
+      Reflect.deleteProperty(document.documentElement, 'clientHeight')
+    }
+  })
+
+  it('closes a clipped turn breakdown on Escape, restores the row and leaves the turn running', async () => {
+    const stop = vi.fn()
+    setSources({ composer: { stop } as unknown as ComposerSource })
+    await draw([
+      E('llm', 0, { operation_start: at2(0), operation_end: at2(15) }),
+      E('run', 15, { kind: 'tool.output', span_name: 'tool.call', slot: 'tool.output', operation_start: at2(15), operation_end: at2(40), meta: { tool: 'bash' } }),
+      E('end', 49, { kind: 'turn.output', span_name: 'session.turn', slot: 'turn.output', operation_start: at2(50), operation_end: at2(50) }),
+    ])
+    const turnRow = document.querySelector<HTMLElement>('[data-row="turn"]')!
+    Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 280 })
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 200 })
+    installEscapeOrder()
+    try {
+      act(() => { fireEvent.pointerEnter(turnRow) })
+      const tip = document.querySelector<HTMLElement>('.trajectory-wf-tip')!
+      Object.defineProperty(tip, 'offsetWidth', { configurable: true, value: 262 })
+      Object.defineProperty(tip, 'offsetHeight', { configurable: true, value: 220 })
+      Object.defineProperty(tip, 'scrollHeight', { configurable: true, value: 220 })
+      Object.defineProperty(tip, 'clientHeight', { configurable: true, value: 168 })
+      act(() => { window.dispatchEvent(new Event('resize')) })
+      expect(tip.dataset.scroll).toBe('true')
+      expect(tip.tabIndex).toBe(0)
+      turn.dispatch({ type: 'send' })
+      act(() => { tip.focus() })
+      expect(document.activeElement).toBe(tip)
+      const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+      act(() => { tip.dispatchEvent(esc) })
+      expect(esc.defaultPrevented).toBe(true)
+      expect(stop).not.toHaveBeenCalled()
+      expect(document.querySelector('.trajectory-wf-tip')).toBeNull()
+      expect(document.activeElement).toBe(turnRow)
+    } finally {
+      Reflect.deleteProperty(document.documentElement, 'clientWidth')
+      Reflect.deleteProperty(document.documentElement, 'clientHeight')
+    }
   })
 })
 
@@ -1480,7 +1729,9 @@ describe('the replay', () => {
 
   it('leads the header’s tools, ahead of the window presets', async () => {
     await draw([ran('a', 0, 2)])
-    expect(document.querySelector('.trajectory-wf-tools')!.firstElementChild).toBe(button())
+    const holder = document.querySelector('.trajectory-wf-tools')!.firstElementChild as HTMLElement
+    expect(holder.className).toBe('tip-wrap')
+    expect(holder.firstElementChild).toBe(button())
     expect(button().textContent).toBe('gui.trajectory.replay.start')
     expect(button().disabled).toBe(false)
   })
@@ -1488,6 +1739,11 @@ describe('the replay', () => {
   it('has nothing to replay in a session with no steps', async () => {
     await draw([])
     expect(button().disabled).toBe(true)
+    const holder = button().parentElement as HTMLElement
+    expect(holder.className).toBe('tip-wrap')
+    expect(holder.dataset.tip).toBe('gui.trajectory.replay.hint {"seconds":15}')
+    expect(button().hasAttribute('data-tip')).toBe(false)
+    expect(button().getAttribute('aria-description')).toBe('gui.trajectory.replay.hint {"seconds":15}')
   })
 
   it('draws the session again from its first instant, each step from when it started', async () => {

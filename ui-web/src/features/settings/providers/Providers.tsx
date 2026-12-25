@@ -6,6 +6,7 @@ import { createPortal } from 'react-dom'
 import { KeyInput } from '../../../components/KeyInput'
 import { ProviderIcon } from '../../../components/ProviderMark'
 import { t } from '../../../i18n/t'
+import { overlayRoom } from '../../../state/room'
 import { Card, Chip, KeyLink, Row, Rov, Tag } from '../Fields'
 import * as store from '../store'
 
@@ -65,16 +66,23 @@ const LIST_H = 300
 function VendorPick({ rows, value, onPick }: { rows: ProviderRow[]; value: string; onPick: (id: string) => void }): JSX.Element {
   const btn = useRef<HTMLButtonElement>(null)
   const list = useRef<HTMLDivElement>(null)
-  const [at, setAt] = useState<{ left: number; width: number; top?: number; bottom?: number } | null>(null)
+  const [at, setAt] = useState<{ left: number; width: number; top?: number; bottom?: number; maxHeight: number } | null>(null)
   const cur = rows.find((x) => x.id === value)
   const close = (): void => setAt(null)
   const open = (): void => {
-    const r = btn.current!.getBoundingClientRect()
-    const below = window.innerHeight - r.bottom
-    const width = Math.max(r.width, 240)
-    setAt(below < LIST_H + 12 && r.top > below
-      ? { left: r.left, width, bottom: window.innerHeight - r.top + 4 }
-      : { left: r.left, width, top: r.bottom + 4 })
+    const trigger = btn.current
+    if (!trigger) return
+    const r = trigger.getBoundingClientRect()
+    const room = overlayRoom(trigger)
+    const width = Math.min(Math.max(r.width, 240), Math.max(0, room.right - room.left))
+    const left = Math.max(room.left, Math.min(r.left, room.right - width))
+    const below = room.bottom - r.bottom - 4
+    const above = r.top - room.top - 4
+    const up = below < LIST_H + 12 && above > below
+    const maxHeight = Math.max(0, Math.min(LIST_H, up ? above : below))
+    setAt(up
+      ? { left, width, maxHeight, bottom: window.innerHeight - r.top + 4 }
+      : { left, width, maxHeight, top: r.bottom + 4 })
   }
   const pick = (id: string): void => { close(); btn.current?.focus(); if (id !== value) onPick(id) }
   useEffect(() => {
@@ -120,7 +128,7 @@ function VendorPick({ rows, value, onPick }: { rows: ProviderRow[]; value: strin
       </button>
       {at && createPortal(
         <div ref={list} className="settings-vlist" role="listbox" aria-label={t('gui.settings.providers.vendor')} onKeyDown={onKey}
-          style={{ left: at.left, width: at.width, top: at.top, bottom: at.bottom, maxHeight: LIST_H }}>
+          style={{ left: at.left, width: at.width, top: at.top, bottom: at.bottom, maxHeight: at.maxHeight }}>
           {GROUPS.map(([kind, label]) => {
             const group = rows.filter((x) => groupOf(x) === kind)
             return group.length ? (
@@ -189,8 +197,15 @@ export function ProbeNote({ slug }: { slug: string }): JSX.Element | null {
   if (busy) return <span className="settings-pnote" data-tone="muted">{t('gui.settings.providers.probe_checking')}</span>
   if (!probe) return null
   const again = PROBE_TONE[probe.status] === undefined
+  const error = probe.error || undefined
   return (
-    <span className="settings-pnote" data-tone={probeTone(probe)!} title={probe.error || undefined}>
+    <span
+      className="settings-pnote"
+      data-tone={probeTone(probe)!}
+      data-tip={error}
+      data-tip-wrap={error ? '' : undefined}
+      aria-description={error}
+    >
       {probeText(probe)}
       {again && (
         <button type="button" className="settings-plink" onClick={() => void store.recheck(slug)}>

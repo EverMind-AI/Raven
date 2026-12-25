@@ -11,15 +11,19 @@ import {
   Home01Icon,
   Tick01Icon,
 } from '@hugeicons/core-free-icons'
-import { useEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
+import { createPortal } from 'react-dom'
 
 import { Icon } from '../../components/Icon'
+import { TipWrap } from '../../components/TipWrap'
 import { t } from '../../i18n/t'
+import { overlayRoom } from '../../state/room'
+import { inPillLayer, inScrollableTip } from '../../state/tooltip'
 import { IconTile, Pill, Switch } from './Parts'
 import * as store from './store'
 
 import type { DirListing } from './types'
-import type { JSX } from 'react'
+import type { JSX, RefObject } from 'react'
 
 function showEnd(el: HTMLInputElement | null): void {
   if (el) el.scrollLeft = el.scrollWidth
@@ -39,27 +43,28 @@ function FolderBrowser({ at, loading, err, asked }: {
         <button
           type="button"
           className="skillsTools-proj-navbtn"
-          title={t('gui.skillsTools.skills.dir_home')}
+          data-tip={t('gui.skillsTools.skills.dir_home')}
           aria-label={t('gui.skillsTools.skills.dir_home')}
           onClick={() => void store.browseProjectDir(at.home)}
         >
           <Icon icon={Home01Icon} size={14} />
         </button>
-        <button
-          type="button"
-          className="skillsTools-proj-navbtn"
-          title={t('gui.skillsTools.skills.dir_up')}
-          aria-label={t('gui.skillsTools.skills.dir_up')}
-          disabled={!at.parent}
-          onClick={() => { if (at.parent) void store.browseProjectDir(at.parent) }}
-        >
-          <Icon icon={ArrowUp01Icon} size={14} />
-        </button>
+        <TipWrap tip={t('gui.skillsTools.skills.dir_up')}>
+          <button
+            type="button"
+            className="skillsTools-proj-navbtn"
+            aria-label={t('gui.skillsTools.skills.dir_up')}
+            disabled={!at.parent}
+            onClick={() => { if (at.parent) void store.browseProjectDir(at.parent) }}
+          >
+            <Icon icon={ArrowUp01Icon} size={14} />
+          </button>
+        </TipWrap>
         {roots.length ? (
           <button
             type="button"
             className="skillsTools-proj-navbtn"
-            title={t('gui.skillsTools.skills.dir_drives')}
+            data-tip={t('gui.skillsTools.skills.dir_drives')}
             aria-label={t('gui.skillsTools.skills.dir_drives')}
             onClick={() => store.pickerDrives()}
           >
@@ -75,7 +80,7 @@ function FolderBrowser({ at, loading, err, asked }: {
           className="skillsTools-proj-binput mono"
           type="text"
           defaultValue={at.path}
-          title={at.path}
+          data-tip={at.path}
           aria-label={t('gui.skillsTools.skills.dir_typed')}
           placeholder={t('gui.skillsTools.skills.dir_typed')}
           spellCheck={false}
@@ -93,7 +98,9 @@ function FolderBrowser({ at, loading, err, asked }: {
               <button
                 type="button"
                 className={entry.ok ? 'skillsTools-proj-brow' : 'skillsTools-proj-brow skillsTools-proj-brow-off'}
-                title={entry.ok ? entry.path : t('gui.skillsTools.skills.dir_blocked')}
+                data-tip={entry.ok ? entry.path : t('gui.skillsTools.skills.dir_blocked')}
+                data-tip-wrap={entry.ok ? undefined : ''}
+                aria-description={entry.ok ? entry.path : t('gui.skillsTools.skills.dir_blocked')}
                 onClick={() => void store.browseProjectDir(entry.path)}
               >
                 <Icon icon={Folder01Icon} size={14} />
@@ -110,15 +117,17 @@ function FolderBrowser({ at, loading, err, asked }: {
         <button type="button" className="skillsTools-btn skillsTools-btn-ghost" onClick={() => store.pickerBack()}>
           {t('gui.skillsTools.skills.dir_back')}
         </button>
-        <button
-          type="button"
-          className="skillsTools-btn skillsTools-btn-primary"
-          disabled={!at.ok || loading}
-          title={at.ok ? at.path : t('gui.skillsTools.skills.dir_blocked')}
-          onClick={() => void store.useBrowsedProjectDir(field.current?.value)}
-        >
-          {t('gui.skillsTools.skills.dir_use')}
-        </button>
+        <TipWrap tip={at.ok ? at.path : t('gui.skillsTools.skills.dir_blocked')} wrap={!at.ok}>
+          <button
+            type="button"
+            className="skillsTools-btn skillsTools-btn-primary"
+            disabled={!at.ok || loading}
+            aria-description={at.ok ? at.path : t('gui.skillsTools.skills.dir_blocked')}
+            onClick={() => void store.useBrowsedProjectDir(field.current?.value)}
+          >
+            {t('gui.skillsTools.skills.dir_use')}
+          </button>
+        </TipWrap>
       </div>
     </div>
   )
@@ -137,7 +146,9 @@ function DrivesList({ roots, err }: {
               <button
                 type="button"
                 className={root.ok ? 'skillsTools-proj-brow' : 'skillsTools-proj-brow skillsTools-proj-brow-off'}
-                title={root.ok ? root.path : t('gui.skillsTools.skills.dir_blocked')}
+                data-tip={root.ok ? root.path : t('gui.skillsTools.skills.dir_blocked')}
+                data-tip-wrap={root.ok ? undefined : ''}
+                aria-description={root.ok ? root.path : t('gui.skillsTools.skills.dir_blocked')}
                 onClick={() => void store.browseProjectDir(root.path)}
               >
                 <Icon icon={HardDriveIcon} size={14} />
@@ -157,33 +168,92 @@ function DrivesList({ roots, err }: {
   )
 }
 
-function PickerPopover({ currentDir }: { currentDir: string | null }): JSX.Element | null {
+/* Places the picker against its trigger's current rect; a window resize calls
+   it again so the open listing keeps its place instead of closing. */
+function placePicker(el: HTMLElement, anchor: HTMLElement): void {
+  const r = anchor.getBoundingClientRect()
+  const room = overlayRoom(anchor)
+  const width = Math.min(320, Math.max(0, room.right - room.left))
+  el.style.overflowY = 'auto'
+  el.style.width = `${width}px`
+  el.style.maxHeight = `${Math.max(0, room.bottom - room.top)}px`
+  const height = el.offsetHeight
+  const gap = 6
+  const below = Math.min(room.bottom, Math.max(room.top, r.bottom + gap))
+  const aboveEnd = Math.max(room.top, Math.min(room.bottom, r.top - gap))
+  const spaceBelow = Math.max(0, room.bottom - below)
+  const spaceAbove = Math.max(0, aboveEnd - room.top)
+  const fitsBelow = height <= spaceBelow
+  const up = !fitsBelow && (height <= spaceAbove || spaceAbove > spaceBelow)
+  const maxHeight = Math.max(0, up ? spaceAbove : spaceBelow)
+  el.style.maxHeight = `${maxHeight}px`
+  const top = up ? aboveEnd - Math.min(height, spaceAbove) : below
+  const left = Math.max(room.left, Math.min(r.right - width, Math.max(room.left, room.right - width)))
+  el.style.position = 'fixed'
+  el.style.top = `${top}px`
+  el.style.left = `${left}px`
+  el.style.right = 'auto'
+  el.style.bottom = 'auto'
+}
+
+function PickerPopover({ currentDir, trigger }: {
+  currentDir: string | null
+  trigger: RefObject<HTMLButtonElement | null>
+}): JSX.Element | null {
   const s = store.get()
   const popRef = useRef<HTMLDivElement>(null)
+
+  /* Fixed, measured and rendered into the body: the tab panel around the
+     trigger plays an entrance transform, which would make that panel the
+     containing block for a fixed child and clip the popover. It hangs below
+     its trigger when the room allows and flips above otherwise, capped to the
+     space on the side it opens on and clamped inside the room. */
+  useLayoutEffect(() => {
+    const el = popRef.current
+    const anchor = trigger.current
+    if (!el || !anchor) return
+    placePicker(el, anchor)
+  }, [s.pickerOpen, s.pickerView, s.pickerListing, s.pickerLoading, s.pickerErr, s.pickerAsked, trigger])
 
   useEffect(() => {
     if (!s.pickerOpen) return
     const onPointer = (e: MouseEvent): void => {
       const target = e.target as Node | null
-      const root = popRef.current?.closest('.skillsTools-proj-picker') ?? popRef.current
-      if (root && target && !root.contains(target)) {
-        store.closePicker()
-      }
+      if (!target || inScrollableTip(target)) return
+      const inside = !!popRef.current?.contains(target) || !!trigger.current?.contains(target)
+      if (!inside) store.closePicker()
     }
     const onKey = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') {
+        if (inPillLayer(e.target)) return
         e.stopPropagation()
         store.closePicker()
+        return
       }
+      const key = e.key.toLowerCase()
+      if ((e.metaKey || e.ctrlKey) && (key === 'k' || key === 'f' || key === ',')) store.closePicker()
+    }
+    const onScroll = (e: Event): void => {
+      const target = e.target as Node | null
+      if (target && (popRef.current?.contains(target) || inScrollableTip(target))) return
+      store.closePicker()
+    }
+    const onResize = (): void => {
+      const el = popRef.current
+      const anchor = trigger.current
+      if (el && anchor) placePicker(el, anchor)
     }
     document.addEventListener('mousedown', onPointer)
     document.addEventListener('keydown', onKey, true)
+    document.addEventListener('scroll', onScroll, true)
+    window.addEventListener('resize', onResize)
     return () => {
       document.removeEventListener('mousedown', onPointer)
       document.removeEventListener('keydown', onKey, true)
+      document.removeEventListener('scroll', onScroll, true)
+      window.removeEventListener('resize', onResize)
     }
-  }, [s.pickerOpen])
-
+  }, [s.pickerOpen, trigger])
   /* A dialog the keyboard can open has to be where the keyboard goes: without
      this the focus stays on the button behind the popover and Escape closes
      something the reader never entered. The first control inside takes focus;
@@ -202,7 +272,7 @@ function PickerPopover({ currentDir }: { currentDir: string | null }): JSX.Eleme
   if (!s.pickerOpen) return null
   const recents = store.recentProjectFolders()
 
-  return (
+  return createPortal(
     <div
       ref={popRef}
       className="skillsTools-proj-pop"
@@ -255,12 +325,14 @@ function PickerPopover({ currentDir }: { currentDir: string | null }): JSX.Eleme
           {s.pickerErr ? <div className="skillsTools-proj-berr" role="alert">{s.pickerErr}</div> : null}
         </>
       )}
-    </div>
+    </div>,
+    document.body,
   )
 }
 
 export function ProjectContextBar(): JSX.Element {
   const s = store.get()
+  const trigger = useRef<HTMLButtonElement>(null)
   const dir = s.projectDir || ''
   const name = store.folderBaseName(dir)
   const isCurrent = dir === store.activeSessionWorkdir()
@@ -278,7 +350,7 @@ export function ProjectContextBar(): JSX.Element {
             <Pill tone="mono">.agents/skills</Pill>
             {isCurrent ? <Pill tone="teal">{t('gui.skillsTools.skills.project_current')}</Pill> : null}
           </div>
-          <div className="skillsTools-proj-path mono" title={dir}>{dir}</div>
+          <div className="skillsTools-proj-path mono" data-tip={dir} aria-description={dir}>{dir}</div>
         </div>
       </div>
 
@@ -297,6 +369,7 @@ export function ProjectContextBar(): JSX.Element {
         </div>
         <div className="skillsTools-proj-picker">
           <button
+            ref={trigger}
             type="button"
             className="skillsTools-btn"
             aria-expanded={s.pickerOpen}
@@ -307,7 +380,7 @@ export function ProjectContextBar(): JSX.Element {
             <span>{t('gui.skillsTools.skills.project_change')}</span>
             <Icon icon={ArrowDown01Icon} size={13} />
           </button>
-          <PickerPopover currentDir={dir} />
+          <PickerPopover currentDir={dir} trigger={trigger} />
         </div>
       </div>
     </div>
@@ -316,6 +389,7 @@ export function ProjectContextBar(): JSX.Element {
 
 export function ProjectEmptyCard(): JSX.Element {
   const s = store.get()
+  const trigger = useRef<HTMLButtonElement>(null)
   const recents = store.recentProjectFolders()
 
   return (
@@ -327,6 +401,7 @@ export function ProjectEmptyCard(): JSX.Element {
       <div className="skillsTools-proj-empty-s">{t('gui.skillsTools.skills.project_empty_desc')}</div>
       <div className="skillsTools-proj-picker skillsTools-proj-empty-act">
         <button
+          ref={trigger}
           type="button"
           className="skillsTools-btn skillsTools-btn-primary"
           disabled={s.pickerPicking}
@@ -335,7 +410,7 @@ export function ProjectEmptyCard(): JSX.Element {
           <Icon icon={Folder01Icon} size={14} />
           <span>{t('gui.skillsTools.skills.project_choose')}</span>
         </button>
-        <PickerPopover currentDir={null} />
+        <PickerPopover currentDir={null} trigger={trigger} />
       </div>
       {recents.length > 0 ? (
         <div className="skillsTools-proj-recents">
@@ -345,7 +420,8 @@ export function ProjectEmptyCard(): JSX.Element {
               key={item.path}
               type="button"
               className="skillsTools-proj-chip"
-              title={item.path}
+              data-tip={item.path}
+              aria-description={item.path}
               onClick={() => void store.selectProjectDir(item.path)}
             >
               <Icon icon={Folder01Icon} size={13} />

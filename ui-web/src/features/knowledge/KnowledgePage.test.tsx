@@ -162,14 +162,23 @@ function install(rows: KbBase[]): void {
   }
 }
 
-async function mount(rows: KbBase[]): Promise<void> {
+async function mount(rows: KbBase[], inModulePage = false): Promise<void> {
   install(rows)
   /* The standing host src/App.tsx renders; `menu.show` is a no-op without it,
      and this page raises its card menu there rather than inside the card. */
   const host = document.createElement('div')
   host.id = 'menu'
   document.body.appendChild(host)
-  render(<KnowledgeApp />)
+  if (inModulePage) {
+    render(
+      <div className="page" data-open="true">
+        <header />
+        <KnowledgeApp />
+      </div>,
+    )
+  } else {
+    render(<KnowledgeApp />)
+  }
   await act(async () => {
     await store.load()
   })
@@ -458,7 +467,9 @@ describe('the knowledge page', () => {
 
     const chip = document.querySelector('.knowledge-doc .knowledge-status') as HTMLElement
     expect(chip.textContent).toBe('Failed')
-    expect(chip.getAttribute('title')).toBe('password-protected')
+    expect(chip.getAttribute('data-tip')).toBe('password-protected')
+    expect(chip.hasAttribute('data-tip-wrap')).toBe(true)
+    expect(chip.getAttribute('aria-description')).toBe('password-protected')
     expect(chip.classList.contains('knowledge-why')).toBe(true)
     /* And nowhere else: it is one sentence in one place. */
     expect(screen.queryByText('password-protected')).toBeNull()
@@ -473,7 +484,9 @@ describe('the knowledge page', () => {
 
     const chip = document.querySelector('.knowledge-doc .knowledge-status') as HTMLElement
     expect(chip.textContent).toBe('Ready')
-    expect(chip.getAttribute('title')).toBe('3 figures could not be read')
+    expect(chip.getAttribute('data-tip')).toBe('3 figures could not be read')
+    expect(chip.hasAttribute('data-tip-wrap')).toBe(true)
+    expect(chip.getAttribute('aria-description')).toBe('3 figures could not be read')
   })
 
   it('leaves a status with nothing to add unmarked', async () => {
@@ -482,8 +495,43 @@ describe('the knowledge page', () => {
     await open()
 
     const chip = document.querySelector('.knowledge-doc .knowledge-status') as HTMLElement
-    expect(chip.getAttribute('title')).toBeNull()
+    expect(chip.getAttribute('data-tip')).toBeNull()
+    expect(chip.hasAttribute('data-tip-wrap')).toBe(false)
     expect(chip.classList.contains('knowledge-why')).toBe(false)
+  })
+
+  it('keeps full names as tooltips and text on the base card and document labels', async () => {
+    docs = [doc({ id: 'd1', source: 'handbook.pdf' })]
+    await mount([base({ id: 'a', name: 'engineering-handbook' })])
+
+    const card = document.querySelector('.knowledge-card h3') as HTMLElement
+    expect(card.getAttribute('data-tip')).toBe('engineering-handbook')
+    expect(card.hasAttribute('aria-description')).toBe(false)
+    expect(card.textContent).toBe('engineering-handbook')
+
+    await open()
+    const row = document.querySelector('.knowledge-doc .knowledge-docname') as HTMLElement
+    expect(row.getAttribute('data-tip')).toBe('handbook.pdf')
+    expect(row.getAttribute('aria-description')).toBe('handbook.pdf')
+
+    await act(async () => {
+      ;(document.querySelector('.knowledge-views button[aria-label="Card view"]') as HTMLButtonElement).click()
+    })
+    const head = document.querySelector('.knowledge-doccard h3') as HTMLElement
+    expect(head.getAttribute('data-tip')).toBe('handbook.pdf')
+    expect(head.hasAttribute('aria-description')).toBe(false)
+    expect(head.textContent).toBe('handbook.pdf')
+  })
+
+  it('keeps the open document source as a description on its path', async () => {
+    docs = [doc({ id: 'd1', source: 'handbook.pdf' })]
+    await mount([base({ id: 'a' })])
+    await open()
+    await openDoc()
+
+    const here = document.querySelector('.knowledge-here') as HTMLElement
+    expect(here.getAttribute('data-tip')).toBe('handbook.pdf')
+    expect(here.getAttribute('aria-description')).toBe('handbook.pdf')
   })
 
   it('swaps rows for cards, and back', async () => {
@@ -799,7 +847,13 @@ describe('the knowledge page', () => {
 
     /* The list is gone: the widest thing on screen is the thing being read. */
     expect(docAt()).toBeUndefined()
-    expect(document.querySelector('.knowledge-frame')?.getAttribute('src')).toContain('document=d1')
+    const frame = document.querySelector('.knowledge-frame')!
+    expect(frame.getAttribute('src')).toContain('document=d1')
+    /* A frame is named by its title and leaves the hover pill off: pointer
+       events inside the frame never reach the page, so a shared pill would
+       stay stuck on it. */
+    expect(frame.getAttribute('title')).toBe('handbook.pdf')
+    expect(frame.hasAttribute('data-tip')).toBe(false)
     expect([...document.querySelectorAll('.knowledge-chunktx')].map((n) => n.textContent)).toEqual([
       'the first piece',
       'the second',
@@ -825,6 +879,7 @@ describe('the knowledge page', () => {
     expect(first.querySelector('.knowledge-chunkty')?.textContent).toBe('table')
     expect(first.querySelector('.knowledge-chunkpg')?.textContent).toBe('p. 3')
     expect(first.querySelector('.knowledge-chunkpath')?.textContent).toBe('Ops > Backups')
+    expect(first.querySelector('.knowledge-chunkpath')?.getAttribute('aria-description')).toBe('Ops > Backups')
     const second = document.querySelectorAll('.knowledge-chunk')[1]!
     expect(second.querySelector('.knowledge-chunkpg')).toBeNull()
     expect(second.querySelector('.knowledge-chunkty')).toBeNull()
@@ -1025,8 +1080,18 @@ describe('the knowledge page', () => {
 
     const ticks = [...document.querySelectorAll('.knowledge-chunkhd input')] as HTMLInputElement[]
     expect(ticks.map((box) => box.disabled)).toEqual([false, true])
+    expect(ticks[1]!.closest('[data-tip]')?.getAttribute('data-tip')).toBe(t('gui.knowledge.chunk_noid'))
+    expect(ticks[1]!.closest('[data-tip]')!.hasAttribute('data-tip-wrap')).toBe(true)
+    expect(ticks[1]!.hasAttribute('data-tip')).toBe(false)
+    expect(ticks[1]!.getAttribute('aria-description')).toBe(t('gui.knowledge.chunk_noid'))
     const toggles = [...document.querySelectorAll('.knowledge-chunkon')] as HTMLButtonElement[]
     expect(toggles.map((box) => box.disabled)).toEqual([false, true])
+    expect(toggles[0]!.closest('[data-tip]')?.getAttribute('data-tip')).toBe(t('gui.knowledge.chunk_disable'))
+    expect(toggles[0]!.closest('[data-tip]')!.hasAttribute('data-tip-wrap')).toBe(false)
+    expect(toggles[1]!.closest('[data-tip]')?.getAttribute('data-tip')).toBe(t('gui.knowledge.chunk_noid'))
+    expect(toggles[1]!.closest('[data-tip]')!.hasAttribute('data-tip-wrap')).toBe(true)
+    expect(toggles[1]!.hasAttribute('data-tip')).toBe(false)
+    expect(toggles[1]!.getAttribute('aria-description')).toBe(t('gui.knowledge.chunk_noid'))
 
     await act(async () => {
       ;(document.querySelector('.knowledge-chunkall input') as HTMLInputElement).click()
@@ -1269,6 +1334,28 @@ describe('the knowledge page', () => {
     expect(store.get().aimed).toBe('')
   })
 
+  it('leaves the file alone when a disabled row control is pressed', async () => {
+    docs = [doc({ id: 'd1', source: 'handbook.pdf' })]
+    chunks = [chunk({ chunk_index: 0, chunk_id: '', regions: [{ page_number: 2, x0: 0, top: 10, x1: 10, bottom: 20 }] })]
+    await mount([base({ id: 'a' })])
+    await open()
+    await openDoc()
+
+    const tick = document.querySelector('.knowledge-chunkhd input') as HTMLInputElement
+    expect(tick.disabled).toBe(true)
+    await act(async () => {
+      fireEvent.click(tick.parentElement as HTMLElement)
+    })
+    expect(store.get().aimed).toBe('')
+
+    const toggle = document.querySelector('.knowledge-chunkon') as HTMLButtonElement
+    expect(toggle.disabled).toBe(true)
+    await act(async () => {
+      fireEvent.click(toggle.parentElement as HTMLElement)
+    })
+    expect(store.get().aimed).toBe('')
+  })
+
   it('shows a crop small, and the whole of it on hover', async () => {
     docs = [doc({ id: 'd1' })]
     chunks = [chunk({ chunk_index: 0, has_crop: true })]
@@ -1290,6 +1377,185 @@ describe('the knowledge page', () => {
     })
     expect(document.querySelector('.knowledge-cropbig')).toBeNull()
   })
+
+  it('places the enlarged crop before its image loads, and re-places it on resize and error', async () => {
+    docs = [doc({ id: 'd1' })]
+    chunks = [chunk({ chunk_index: 0, has_crop: true })]
+    await mount([base({ id: 'a' })])
+    await open()
+    await openDoc()
+
+    Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 1000 })
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 800 })
+    const boxOf = (el: Element, top: number, left: number, width: number, height: number): void => {
+      el.getBoundingClientRect = (): DOMRect => ({
+        top, left, width, height, right: left + width, bottom: top + height, x: left, y: top,
+        toJSON: () => ({}),
+      }) as DOMRect
+    }
+
+    const wrap = document.querySelector('.knowledge-cropwrap') as HTMLElement
+    boxOf(wrap, 700, 500, 100, 60)
+    await act(async () => {
+      fireEvent.mouseEnter(wrap)
+    })
+    const big = document.querySelector('.knowledge-cropbig') as HTMLElement
+    expect(big.style.left).toBe('488px')
+    expect(big.style.top).toBe('700px')
+
+    boxOf(big, 0, 0, 200, 100)
+    await act(async () => {
+      big.querySelector('img')!.dispatchEvent(new Event('load'))
+    })
+    expect(big.style.left).toBe('288px')
+    expect(big.style.top).toBe('684px')
+
+    boxOf(big, 0, 0, 200, 120)
+    await act(async () => {
+      fireEvent.error(big.querySelector('img')!)
+    })
+    expect(big.style.top).toBe('664px')
+
+    boxOf(wrap, 700, 600, 100, 60)
+    await act(async () => {
+      window.dispatchEvent(new Event('resize'))
+    })
+    expect(big.style.left).toBe('388px')
+    expect(big.style.top).toBe('664px')
+  })
+
+  it('caps the enlarged crop to the room of a very short module page', async () => {
+    docs = [doc({ id: 'd1' })]
+    chunks = [chunk({ chunk_index: 0, has_crop: true })]
+    Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 400 })
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 160 })
+    await mount([base({ id: 'a' })], true)
+    await open()
+    await openDoc()
+
+    const boxOf = (el: Element, top: number, left: number, width: number, height: number): void => {
+      const rect = {
+        top, left, width, height, right: left + width, bottom: top + height, x: left, y: top,
+        toJSON: () => ({}),
+      } as DOMRect
+      el.getBoundingClientRect = (): DOMRect => rect
+      el.getClientRects = () => [rect] as unknown as DOMRectList
+    }
+    boxOf(document.querySelector('.page > header') as HTMLElement, 0, 0, 400, 20)
+    const wrap = document.querySelector('.knowledge-cropwrap') as HTMLElement
+    boxOf(wrap, 120, 100, 40, 60)
+    await act(async () => {
+      fireEvent.mouseEnter(wrap)
+    })
+    const big = document.querySelector('.knowledge-cropbig') as HTMLElement
+    /* The page room is 160 less the 20px page header and 16px on each edge,
+       which is shorter than the stylesheet's 76vh fallback. */
+    expect(big.style.maxWidth).toBe('368px')
+    expect(big.style.maxHeight).toBe('108px')
+    const img = big.querySelector('img') as HTMLImageElement
+    expect(img.style.maxWidth).toBe('360px')
+    expect(img.style.maxHeight).toBe('100px')
+
+    boxOf(big, 0, 0, 200, 108)
+    boxOf(img, 0, 0, 200, 100)
+    await act(async () => {
+      img.dispatchEvent(new Event('load'))
+    })
+    expect(big.style.left).toBe('152px')
+    expect(big.style.top).toBe('36px')
+    expect(parseFloat(img.style.maxHeight) + 8).toBeLessThanOrEqual(parseFloat(big.style.maxHeight))
+    expect(parseFloat(big.style.top) + 4 + parseFloat(img.style.maxHeight)).toBeLessThanOrEqual(160 - 16)
+    expect(parseFloat(big.style.top) + 108).toBeLessThanOrEqual(160 - 16)
+  })
+
+  it('caps the enlarged crop image itself to a short room', async () => {
+    docs = [doc({ id: 'd1' })]
+    chunks = [chunk({ chunk_index: 0, has_crop: true })]
+    Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 360 })
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 140 })
+    await mount([base({ id: 'a' })], true)
+    await open()
+    await openDoc()
+
+    const boxOf = (el: Element, top: number, left: number, width: number, height: number): void => {
+      const rect = {
+        top, left, width, height, right: left + width, bottom: top + height, x: left, y: top,
+        toJSON: () => ({}),
+      } as DOMRect
+      el.getBoundingClientRect = (): DOMRect => rect
+      el.getClientRects = () => [rect] as unknown as DOMRectList
+    }
+    boxOf(document.querySelector('.page > header') as HTMLElement, 0, 0, 360, 20)
+    const wrap = document.querySelector('.knowledge-cropwrap') as HTMLElement
+    boxOf(wrap, 100, 100, 40, 60)
+    await act(async () => {
+      fireEvent.mouseEnter(wrap)
+    })
+    const big = document.querySelector('.knowledge-cropbig') as HTMLElement
+    const img = big.querySelector('img') as HTMLImageElement
+    /* Room is 140 less the 20px page header and 16px on each edge, so 88px;
+       the wrapper's 4px padding on each side leaves 80px for the image. */
+    expect(big.style.maxHeight).toBe('88px')
+    expect(img.style.maxHeight).toBe('80px')
+    expect(img.style.maxWidth).toBe('320px')
+
+    boxOf(big, 0, 0, 200, 88)
+    boxOf(img, 0, 0, 200, 80)
+    await act(async () => {
+      img.dispatchEvent(new Event('load'))
+    })
+    const top = parseFloat(big.style.top)
+    expect(top + 4 + img.getBoundingClientRect().height).toBeLessThanOrEqual(140 - 16)
+  })
+
+  it('keeps the enlarged crop within the 38vw and 76vh design caps on a desktop viewport', async () => {
+    docs = [doc({ id: 'd1' })]
+    chunks = [chunk({ chunk_index: 0, has_crop: true })]
+    Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 1440 })
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 900 })
+    const innerWidth = Object.getOwnPropertyDescriptor(window, 'innerWidth')
+    const innerHeight = Object.getOwnPropertyDescriptor(window, 'innerHeight')
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 900 })
+    try {
+      await mount([base({ id: 'a' })], true)
+      await open()
+      await openDoc()
+
+      const boxOf = (el: Element, top: number, left: number, width: number, height: number): void => {
+        const rect = {
+          top, left, width, height, right: left + width, bottom: top + height, x: left, y: top,
+          toJSON: () => ({}),
+        } as DOMRect
+        el.getBoundingClientRect = (): DOMRect => rect
+        el.getClientRects = () => [rect] as unknown as DOMRectList
+      }
+      boxOf(document.querySelector('.page > header') as HTMLElement, 0, 0, 1440, 20)
+      const wrap = document.querySelector('.knowledge-cropwrap') as HTMLElement
+      boxOf(wrap, 300, 600, 120, 72)
+      await act(async () => {
+        fireEvent.mouseEnter(wrap)
+      })
+      const big = document.querySelector('.knowledge-cropbig') as HTMLElement
+      const img = big.querySelector('img') as HTMLImageElement
+      /* The room is 1408x848, so the stylesheet's 38vw and 76vh caps win:
+         547.2x684 for the wrapper, and 8px less for the image inside it. */
+      expect(parseFloat(big.style.maxWidth)).toBeCloseTo(547.2, 3)
+      expect(parseFloat(big.style.maxHeight)).toBeCloseTo(684, 3)
+      expect(parseFloat(img.style.maxWidth)).toBeCloseTo(539.2, 3)
+      expect(parseFloat(img.style.maxHeight)).toBeCloseTo(676, 3)
+      expect(parseFloat(img.style.maxWidth)).toBeLessThanOrEqual(1440 * 0.38)
+      expect(parseFloat(img.style.maxHeight)).toBeLessThanOrEqual(900 * 0.76)
+    } finally {
+      if (innerWidth) Object.defineProperty(window, 'innerWidth', innerWidth)
+      else Reflect.deleteProperty(window, 'innerWidth')
+      if (innerHeight) Object.defineProperty(window, 'innerHeight', innerHeight)
+      else Reflect.deleteProperty(window, 'innerHeight')
+      Reflect.deleteProperty(document.documentElement, 'clientWidth')
+      Reflect.deleteProperty(document.documentElement, 'clientHeight')
+    }
+  })
+
   it('draws the file as its own pages, not as a frame', async () => {
     docs = [doc({ id: 'd1', source: 'handbook.pdf' })]
     sheets = [

@@ -7,7 +7,7 @@ import { t } from '../../i18n/t'
 import { toUnified } from '../../lib/hunks'
 import { current as currentSession } from '../../lib/session'
 import * as lang from '../../state/lang'
-import { show as menuAt } from '../../state/menu'
+import { MENU_GAP, show as menuAt } from '../../state/menu'
 import { show as toast } from '../../state/toast'
 import * as deliveries from './deliveries'
 import { MarkdownDocument } from './MarkdownDocument'
@@ -129,6 +129,7 @@ function ChgRow({ c }: { c: WsChange }): JSX.Element {
     c.auto = false
     store.redraw()
   }
+  const kindTip = t('gui.ws.chip.' + c.kind + '_t')
   return (
     <div className={'chg' + (c.flash ? ' flash' : '')}>
       <div
@@ -136,6 +137,7 @@ function ChgRow({ c }: { c: WsChange }): JSX.Element {
         role="button"
         tabIndex={0}
         aria-expanded={c.open}
+        aria-description={`${kindTip} ${c.key}`}
         onClick={toggle}
         onKeyDown={(e) => {
           if (e.key !== 'Enter' && e.key !== ' ') return
@@ -144,8 +146,8 @@ function ChgRow({ c }: { c: WsChange }): JSX.Element {
         }}
         ref={ctxRef(() => chgItems(c))}
       >
-        <i className={'chgc ' + c.kind} title={t('gui.ws.chip.' + c.kind + '_t')}>{t('gui.ws.chip.' + c.kind)}</i>
-        <span className="chgp" title={c.key}>
+        <i className={'chgc ' + c.kind} data-tip={kindTip}>{t('gui.ws.chip.' + c.kind)}</i>
+        <span className="chgp" data-tip={c.key}>
           {c.dir ? <span className="dir">{c.dir}</span> : null}
           {c.name}
         </span>
@@ -158,8 +160,9 @@ function ChgRow({ c }: { c: WsChange }): JSX.Element {
           aria-label={t('gui.ws.actions')}
           onClick={(e) => {
             e.stopPropagation()
-            const r = e.currentTarget.getBoundingClientRect()
-            menuAt(r.left, r.bottom + 6, chgItems(c))
+            const trigger = e.currentTarget
+            const r = trigger.getBoundingClientRect()
+            menuAt(r.left, r.bottom + MENU_GAP, chgItems(c), { trigger, rect: r })
           }}
         >
           {'⋯'}
@@ -270,7 +273,7 @@ function PatchDiff({ c }: { c: WsChange }): JSX.Element {
         </PaneHead>
       ) : (
         <div className="fbar">
-          <span className="nm" title={path}>
+          <span className="nm" data-tip={path} aria-description={path}>
             {c.dir ? <i>{c.dir}</i> : null}
             <b>{c.name}</b>
           </span>
@@ -323,7 +326,8 @@ function BinNote({ f, title, detail }: { f: WsFile; title?: string; detail?: str
     )
   }
   const pick = (e: ReactPointerEvent<HTMLButtonElement>): void => {
-    const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
+    const trigger = e.currentTarget
+    const r = trigger.getBoundingClientRect()
     const names = OPEN_WITH[hostPlatform()] || []
     const items: Array<MenuItem | '-'> = names.map((name) => ({
       label: name === chosen ? `${name} \u00b7 ${t('gui.ws.open_with_now')}` : name,
@@ -336,7 +340,7 @@ function BinNote({ f, title, detail }: { f: WsFile; title?: string; detail?: str
       label: t('gui.ws.open_with_default'),
       fn: () => { setAppFor(f.path, null); hand(null) },
     })
-    menuAt(r.left, r.bottom + 6, items)
+    menuAt(r.left, r.bottom + MENU_GAP, items, { trigger, rect: r })
   }
   return (
     <div className="workspace-bin">
@@ -599,7 +603,7 @@ function Fbar({ f, ...head }: { f: WsFile | null } & FileHeadProps): JSX.Element
     <div className="fbar">
       {f ? (
         <>
-          <span className="nm" title={f.path} ref={copyMenu(f)}>
+          <span className="nm" data-tip={f.path} aria-description={f.path} ref={copyMenu(f)}>
             {dir ? <i>{dir}</i> : null}
             <b>{name}</b>
           </span>

@@ -325,7 +325,7 @@ describe('the tasks tab of a conversation with a board', () => {
     await act(async () => { tasksStore.onBoardUpdating({ session_key: 's1', updating: true }) })
     expect(btn.querySelector('.desk-star')).not.toBeNull()
     expect(btn.getAttribute('aria-busy')).toBe('true')
-    expect(btn.getAttribute('title')).toContain('gui.tasks.updating')
+    expect(btn.getAttribute('data-tip')).toContain('gui.tasks.updating')
 
     await act(async () => { tasksStore.onBoardUpdating({ session_key: 's1', updating: false }) })
     expect(btn.querySelector('.desk-star')).toBeNull()
@@ -786,6 +786,17 @@ describe('a task\'s own files, in the diff tab and not on the shelf', () => {
     expect(row.querySelector('.desk-name')?.textContent).toBe('/w/out.md')
     expect([...document.querySelectorAll('.desk-grp')].map((n) => n.textContent))
       .toEqual(['gui.ws.task_changes'])
+  })
+
+  it('describes a diff row path on the row button, where focus lands', async () => {
+    taskRows = [taskWithFile('t1', { path: '/w/out.md', op: 'add', add: 5, del: 0 })]
+    await diffTab()
+
+    const row = document.querySelector('.desk-diff-row') as HTMLElement
+    expect(row.dataset.tip).toBe('/w/out.md')
+    expect(row.hasAttribute('data-tip-wrap')).toBe(true)
+    expect(row.getAttribute('aria-description')).toBe('/w/out.md')
+    expect(row.querySelector('.desk-name')?.hasAttribute('data-tip')).toBe(false)
   })
 
   it('leaves the shelf saying nothing was handed over when only a task wrote', async () => {

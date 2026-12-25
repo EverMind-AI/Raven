@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 
+import { TipWrap } from '../../components/TipWrap'
 import { t } from '../../i18n/t'
 import { copy } from '../../lib/clipboard'
 import { language } from '../../lib/platform'
@@ -71,7 +72,7 @@ function LinkRow({ u, src }: { u: UrlRow; src: LinksSource }): JSX.Element {
     ]
   }
   return (
-    <button className="urow" title={u.url} ref={ctx} onClick={() => src.openUrl(u.url)}>
+    <button className="urow" data-tip={u.url} aria-description={u.url} ref={ctx} onClick={() => src.openUrl(u.url)}>
       <Ico d={ICO.web} />
       <span className="u">
         {u.url.replace(/^https?:\/\//, '')}
@@ -162,33 +163,36 @@ function BBar({ s, strip }: { s: BrowserState; strip: boolean }): JSX.Element {
   return (
     <div className="bbar">
       <div className="nav">
-        <button
-          className="ghost-ic bk"
-          title={t('gui.br.back')}
-          aria-label={t('gui.br.back')}
-          disabled={!s.started || !s.canBack}
-          onClick={() => void store.go('back')}
-        >
-          <Ico d={ICO.up} />
-        </button>
-        <button
-          className="ghost-ic fw"
-          title={t('gui.br.forward')}
-          aria-label={t('gui.br.forward')}
-          disabled={!s.started || !s.canFwd}
-          onClick={() => void store.go('forward')}
-        >
-          <Ico d={ICO.up} style={{ transform: 'rotate(180deg)' }} />
-        </button>
-        <button
-          className="ghost-ic brl"
-          title={t(s.loading ? 'gui.br.stop' : 'gui.br.reload')}
-          aria-label={t(s.loading ? 'gui.br.stop' : 'gui.br.reload')}
-          disabled={!s.started}
-          onClick={() => void store.go(s.loading ? 'stop' : 'reload')}
-        >
-          <Ico d={s.loading ? ICO.cross : ICO.reload} />
-        </button>
+        <TipWrap tip={t('gui.br.back')}>
+          <button
+            className="ghost-ic bk"
+            aria-label={t('gui.br.back')}
+            disabled={!s.started || !s.canBack}
+            onClick={() => void store.go('back')}
+          >
+            <Ico d={ICO.up} />
+          </button>
+        </TipWrap>
+        <TipWrap tip={t('gui.br.forward')}>
+          <button
+            className="ghost-ic fw"
+            aria-label={t('gui.br.forward')}
+            disabled={!s.started || !s.canFwd}
+            onClick={() => void store.go('forward')}
+          >
+            <Ico d={ICO.up} style={{ transform: 'rotate(180deg)' }} />
+          </button>
+        </TipWrap>
+        <TipWrap tip={t(s.loading ? 'gui.br.stop' : 'gui.br.reload')}>
+          <button
+            className="ghost-ic brl"
+            aria-label={t(s.loading ? 'gui.br.stop' : 'gui.br.reload')}
+            disabled={!s.started}
+            onClick={() => void store.go(s.loading ? 'stop' : 'reload')}
+          >
+            <Ico d={s.loading ? ICO.cross : ICO.reload} />
+          </button>
+        </TipWrap>
       </div>
       <span className="burl">
         <Sec url={s.url} />
@@ -211,7 +215,7 @@ function BBar({ s, strip }: { s: BrowserState; strip: boolean }): JSX.Element {
       {strip && (
         <button
           className="ghost-ic"
-          title={t('gui.br.popout')}
+          data-tip={t('gui.br.popout')}
           aria-label={t('gui.br.popout')}
           onClick={() => void store.popout()}
         >
@@ -221,7 +225,7 @@ function BBar({ s, strip }: { s: BrowserState; strip: boolean }): JSX.Element {
       {s.started && (
         <button
           className="ghost-ic"
-          title={t('gui.br.close')}
+          data-tip={t('gui.br.close')}
           aria-label={t('gui.br.close')}
           onClick={() => void store.closeBrowser()}
         >
@@ -263,7 +267,7 @@ function TabStrip({ tabs }: { tabs: BrowserTabRow[] }): JSX.Element {
       ))}
       <button
         className="btab-new"
-        title={t('gui.br.tab_new')}
+        data-tip={t('gui.br.tab_new')}
         aria-label={t('gui.br.tab_new')}
         onClick={() => void store.tabsAct('new', {})}
       >
@@ -279,7 +283,8 @@ function Tab({ tab }: { tab: BrowserTabRow }): JSX.Element {
       className="btab"
       role="tab"
       aria-current={tab.active ? 'true' : 'false'}
-      title={tab.title || tab.url}
+      data-tip={tab.title || tab.url}
+      aria-description={tab.title || tab.url}
       onClick={() => {
         if (!tab.active) void store.tabsAct('activate', { index: tab.index })
       }}
@@ -294,7 +299,7 @@ function Tab({ tab }: { tab: BrowserTabRow }): JSX.Element {
       <span className="tt">{tab.title || tab.url.replace(/^https?:\/\//, '') || t('gui.br.tab_blank')}</span>
       <button
         className="bx"
-        title={t('gui.br.tab_close')}
+        data-tip={t('gui.br.tab_close')}
         aria-label={t('gui.br.tab_close')}
         onClick={(e) => {
           e.stopPropagation()
@@ -360,7 +365,7 @@ function Idle({ s }: { s: BrowserState }): JSX.Element {
       {urls.length > 0 && (
         <div className="urls">
           {urls.slice(0, 8).map((u, i) => (
-            <button key={i} className="urow" title={u.url} onClick={() => void store.open(u.url)}>
+            <button key={i} className="urow" data-tip={u.url} aria-description={u.url} onClick={() => void store.open(u.url)}>
               <Ico d={ICO.web} />
               <span className="u">{u.url.replace(/^https?:\/\//, '')}</span>
             </button>

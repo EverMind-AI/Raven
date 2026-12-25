@@ -2,22 +2,25 @@
 
 exports[`browser island, embedded shape (the rpc source) > keeps its rendered shape 1`] = `
 "div.btabs
-  div.btab
+  div.btab[data-tip=Example]
     img.fav
     span.tt
-    button.bx
-  button.btab-new
+    button.bx[data-tip=gui.br.tab_close]
+  button.btab-new[data-tip=gui.br.tab_new]
 div.bbar
   div.nav
-    button.ghost-ic.bk
-      svg
-        path
-    button.ghost-ic.fw
-      svg
-        path
-    button.ghost-ic.brl
-      svg
-        path
+    span.tip-wrap[data-tip=gui.br.back]
+      button.ghost-ic.bk
+        svg
+          path
+    span.tip-wrap[data-tip=gui.br.forward]
+      button.ghost-ic.fw
+        svg
+          path
+    span.tip-wrap[data-tip=gui.br.reload]
+      button.ghost-ic.brl
+        svg
+          path
   span.burl
     span.sec.ok
       svg
@@ -25,10 +28,10 @@ div.bbar
     input.url
   div.bprog
     i
-  button.ghost-ic
+  button.ghost-ic[data-tip=gui.br.popout]
     svg
       path
-  button.ghost-ic
+  button.ghost-ic[data-tip=gui.br.close]
     svg
       path
 div.bstage
@@ -38,14 +41,14 @@ div.bstage
 `;
 
 exports[`browser island, links shape (the fixture source) > keeps its rendered shape 1`] = `
-"button.urow
+"button.urow[data-tip=https://api.example.com/docs]
   svg
     path
   span.u
     small
   svg.ext
     path
-button.urow
+button.urow[data-tip=rate limits]
   svg
     path
   span.u

@@ -12,6 +12,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 
 import { PaneHead, PaneHeadSeg } from '../../components/PaneHead'
+import { TipWrap } from '../../components/TipWrap'
 import { t } from '../../i18n/t'
 import { copy } from '../../lib/clipboard'
 import { formatDuration } from '../../lib/duration'
@@ -1001,26 +1002,27 @@ function StopButton({ row }: { row: TaskRow }): JSX.Element {
   const [busy, setBusy] = useState(false)
   const said = row.kind === 'dag' ? t('gui.tasks.stop_title') : t('gui.stop')
   return (
-    <button
-      type="button"
-      className="tkhalt"
-      disabled={busy}
-      aria-label={said}
-      title={said}
-      onClick={() => {
-        /* Said the moment the request goes out, not once the reconciled row
-           lands: the button greying out is not itself an answer to "did that
-           work", and the gap between the click and the next status word is
-           exactly where the prototype's own toast fires. */
-        toast(t('gui.tasks.stop_requested'))
-        setBusy(true)
-        void store.stop(row)
-          .catch((error: unknown) => toast(error instanceof Error ? error.message : String(error)))
-          .finally(() => setBusy(false))
-      }}
-    >
-      <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6.5" y="6.5" width="11" height="11" rx="2" /></svg>
-    </button>
+    <TipWrap tip={said}>
+      <button
+        type="button"
+        className="tkhalt"
+        disabled={busy}
+        aria-label={said}
+        onClick={() => {
+          /* Said the moment the request goes out, not once the reconciled row
+             lands: the button greying out is not itself an answer to "did that
+             work", and the gap between the click and the next status word is
+             exactly where the prototype's own toast fires. */
+          toast(t('gui.tasks.stop_requested'))
+          setBusy(true)
+          void store.stop(row)
+            .catch((error: unknown) => toast(error instanceof Error ? error.message : String(error)))
+            .finally(() => setBusy(false))
+        }}
+      >
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6.5" y="6.5" width="11" height="11" rx="2" /></svg>
+      </button>
+    </TipWrap>
   )
 }
 
@@ -1103,7 +1105,7 @@ function TaskHead({ row, node, now, paneId, onBack }: {
       <PaneHead
         title={title}
         meta={(
-          <span className="tkmeta" data-st={tdotState(row.status)} title={facts}>
+          <span className="tkmeta" data-st={tdotState(row.status)} data-tip={facts} aria-description={facts}>
             <span className={'dot ' + dotOf(row.status)} />
             <span>{facts}</span>
           </span>

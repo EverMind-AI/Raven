@@ -459,7 +459,12 @@ describe('a task pane', () => {
     expect(document.querySelector('.pane-head-title')?.textContent).toBe('Fetch the futures quote')
     /* The id is a hover away once the summary has the text: a dependency and
        the run dir key on it, and nothing else on the pane spells it out. */
-    expect(document.querySelector('.pane-head-title')?.getAttribute('title')).toBe('fetch_comex')
+    const title = document.querySelector('.pane-head-title') as HTMLElement
+    expect(title.getAttribute('data-tip')).toBe('fetch_comex')
+    expect(title.hasAttribute('aria-description')).toBe(false)
+    const describedBy = title.getAttribute('aria-describedby')
+    expect(describedBy).toBeTruthy()
+    expect(document.getElementById(describedBy!)?.textContent).toBe('fetch_comex')
   })
 
   it('gives the fixed sentence for an interrupted run, not a node error', () => {
@@ -729,6 +734,9 @@ describe('the board', () => {
     expect(document.querySelector('.daggraph .nd .tkrunl1')?.textContent).toBe('scan the feed')
     expect(document.querySelector('.daggraph .nd .tkrunag')?.textContent).toBe('raven')
     expect(document.querySelector('.daggraph .nd .tkrunchip')?.textContent).toBe('gui.tasks.tools_n {"n":3}')
+    const fit = document.querySelector('.gzpct')!
+    expect(fit.getAttribute('data-tip')).toBe('gui.dag.zoom_fit')
+    expect(fit.getAttribute('aria-description')).toBe('gui.dag.zoom_fit')
   })
 
   /* happy-dom reports every element as zero-width, so the viewport size has to

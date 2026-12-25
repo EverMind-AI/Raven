@@ -16,12 +16,14 @@
  */
 
 import { LeftToRightListBulletIcon } from '@hugeicons/core-free-icons'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
 import { Icon } from '../../components/Icon'
 import { t } from '../../i18n/t'
 import { mdDocument } from '../../lib/prose'
+import { overlayRoom } from '../../state/room'
+import { inScrollableTip } from '../../state/tooltip'
 
 import type { JSX, MouseEvent } from 'react'
 
@@ -29,6 +31,32 @@ import type { JSX, MouseEvent } from 'react'
 const WIDE = 900
 /** Under this width the menu's button keeps only its glyph. */
 const TIGHT = 380
+const TAB_STOPS = 'a[href], button, input, select, textarea, summary, [contenteditable], [tabindex]'
+/* Body-level layers that sit above the outline menu in the page ladder. */
+const COVERING = [
+  '.veil[data-open="true"]',
+  '.menu[data-open="true"]',
+  '.detail[data-open="true"]',
+  '.mpick[data-open="true"]',
+  '.pop.slash[data-open="true"]',
+  '.desk-palette:not([data-phase="out"])',
+  '.upshade',
+  '.lightbox',
+].join(', ')
+
+/* The next tab stop after the outline's control in document order, skipping
+   the portal list so Tab leaves a non-modal disclosure for the page beside it. */
+function nextTabStop(from: HTMLElement, popup: HTMLElement | null): HTMLElement | null {
+  const stops = [...document.querySelectorAll<HTMLElement>(TAB_STOPS)].filter((el) => {
+    if (popup && (el === popup || popup.contains(el))) return false
+    if (el.tabIndex < 0 || el.matches(':disabled') || el.closest('[inert]')) return false
+    const style = getComputedStyle(el)
+    if (style.display === 'none' || style.visibility === 'hidden') return false
+    const rect = el.getBoundingClientRect()
+    return el.getClientRects().length > 0 || rect.width > 0 || rect.height > 0
+  })
+  return stops.find((el) => !!(from.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)) ?? null
+}
 
 /** The nearest ancestor that scrolls, or null when the window owns the scroll
  *  (a page of its own, as a file preview window is). */
@@ -37,6 +65,47 @@ function scrollParent(node: HTMLElement): HTMLElement | null {
     if (/(auto|scroll)/.test(getComputedStyle(parent).overflowY)) return parent
   }
   return null
+}
+
+/* The box the outline menu is laid against: the nearest positioned ancestor
+   of its <details> slot, which is the bar holding the slot. */
+function menuAnchor(details: HTMLDetailsElement): DOMRect {
+  for (let node = details.parentElement; node; node = node.parentElement) {
+    const position = node.style.position || getComputedStyle(node).position
+    if (position && position !== 'static') return node.getBoundingClientRect()
+  }
+  return details.getBoundingClientRect()
+}
+
+/* The list lives at the body rather than inside the bar, so a pane's overflow
+   clip cannot cut it and the room's height can cap it. It opens below the bar,
+   flips above when that side is short, and gives up height to the side it
+   opens on so every entry stays reachable inside the scroll box. */
+function placePop(details: HTMLDetailsElement, pop: HTMLElement): void {
+  const r = menuAnchor(details)
+  const room = overlayRoom(details)
+  const roomWidth = Math.max(0, room.right - room.left)
+  const roomHeight = Math.max(0, room.bottom - room.top)
+  pop.style.maxWidth = `${roomWidth}px`
+  pop.style.maxHeight = `${roomHeight}px`
+  const width = pop.offsetWidth || Math.min(216, roomWidth)
+  const natural = pop.offsetHeight || 0
+  const below = r.bottom + 6
+  const aboveEnd = r.top - 6
+  const spaceBelow = Math.max(0, room.bottom - below)
+  const spaceAbove = Math.max(0, aboveEnd - room.top)
+  const fitsBelow = natural <= spaceBelow
+  const fitsAbove = natural <= spaceAbove
+  const above = !fitsBelow && (fitsAbove || spaceAbove > spaceBelow)
+  const maxHeight = Math.max(0, above ? spaceAbove : spaceBelow)
+  pop.style.maxHeight = `${maxHeight}px`
+  const height = Math.min(pop.offsetHeight || natural, maxHeight)
+  const preferred = above ? aboveEnd - height : below
+  const top = Math.max(room.top, Math.min(preferred, Math.max(room.top, room.bottom - height)))
+  const left = Math.max(room.left, Math.min(r.right - width, Math.max(room.left, room.right - width)))
+  pop.dataset.flip = above ? 'above' : ''
+  pop.style.left = `${left}px`
+  pop.style.top = `${top}px`
 }
 
 export function MarkdownDocument({ text, menuSlot }: {
@@ -49,9 +118,116 @@ export function MarkdownDocument({ text, menuSlot }: {
   const frame = useRef<HTMLDivElement>(null)
   const article = useRef<HTMLElement>(null)
   const compact = useRef<HTMLDetailsElement>(null)
+  const popup = useRef<HTMLDivElement>(null)
   const [active, setActive] = useState('')
+  const [menuOpen, setMenuOpen] = useState(false)
+  const menuId = `workspace-md-pop-${useId().replace(/[^\w-]/g, '')}`
   const [wide, setWide] = useState(false)
   const [tight, setTight] = useState(false)
+
+  useEffect(() => {
+    if (!menuSlot || wide || doc.headings.length === 0) setMenuOpen(false)
+  }, [menuSlot, wide, doc])
+
+  /* A window resize can move the room under an open outline menu; measure it
+     again rather than leaving the placement chosen when it opened. */
+  useLayoutEffect(() => {
+    if (!menuOpen || wide || !menuSlot) return
+    const details = compact.current
+    const pop = popup.current
+    if (!details || !pop) return
+    const place = (): void => placePop(details, pop)
+    place()
+    window.addEventListener('resize', place)
+    return () => window.removeEventListener('resize', place)
+  }, [menuOpen, doc, tight, menuSlot, wide])
+
+  useEffect(() => {
+    if (!menuOpen || wide || !menuSlot) return
+    const details = compact.current
+    if (!details) return
+    const close = (restoreFocus = false): void => {
+      if (restoreFocus) details.querySelector<HTMLElement>('summary')?.focus({ preventScroll: true })
+      details.open = false
+      setMenuOpen(false)
+    }
+    let pressed: Node | null = null
+    const inside = (node: Node | null | undefined): boolean =>
+      !!node && (details.contains(node) || !!popup.current?.contains(node) || inScrollableTip(node))
+    const onPointer = (event: PointerEvent): void => {
+      const target = event.target as Node | null
+      pressed = target
+      if (inside(target)) return
+      close()
+    }
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      event.preventDefault()
+      event.stopPropagation()
+      close(true)
+    }
+    const onScroll = (event: Event): void => {
+      const target = event.target as Node | null
+      if (inside(target)) return
+      close()
+    }
+    const onFocusIn = (event: FocusEvent): void => {
+      const target = event.target as Node | null
+      if (inside(target)) return
+      if (details.open) close()
+    }
+    const onFocusOut = (event: FocusEvent): void => {
+      const source = event.target as Node | null
+      if (!inside(source)) return
+      const next = event.relatedTarget as Node | null
+      if (inside(next)) { pressed = null; return }
+      if (next) { close(); return }
+      queueMicrotask(() => {
+        const pressedInside = inside(pressed)
+        pressed = null
+        if (pressedInside) return
+        if (inside(document.activeElement)) return
+        if (details.open) close()
+      })
+    }
+    const coveringOpen = (): boolean => !!document.querySelector(COVERING)
+    const opensCovering = (record: MutationRecord): boolean => {
+      if (record.type === 'attributes') {
+        const target = record.target
+        return target instanceof Element && target.matches(COVERING)
+      }
+      for (const node of record.addedNodes) {
+        if (!(node instanceof Element)) continue
+        if (node.matches(COVERING) || node.querySelector(COVERING)) return true
+      }
+      return false
+    }
+    const observer = typeof MutationObserver === 'function'
+      ? new MutationObserver((records) => {
+        if (details.open && (records.some(opensCovering) || coveringOpen())) close()
+      })
+      : null
+    observer?.observe(document.body, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ['data-open', 'data-phase'],
+    })
+    if (coveringOpen()) close()
+    document.addEventListener('pointerdown', onPointer, true)
+    document.addEventListener('keydown', onKey, true)
+    document.addEventListener('scroll', onScroll, true)
+    document.addEventListener('focusin', onFocusIn, true)
+    document.addEventListener('focusout', onFocusOut, true)
+    return () => {
+      observer?.disconnect()
+      document.removeEventListener('pointerdown', onPointer, true)
+      document.removeEventListener('keydown', onKey, true)
+      document.removeEventListener('scroll', onScroll, true)
+      document.removeEventListener('focusin', onFocusIn, true)
+      document.removeEventListener('focusout', onFocusOut, true)
+    }
+  }, [menuOpen, wide, menuSlot])
 
   useEffect(() => {
     const root = frame.current
@@ -114,9 +290,18 @@ export function MarkdownDocument({ text, menuSlot }: {
     const target = document.getElementById(id)
     if (!target || !article.current?.contains(target)) return
     event.preventDefault()
-    if (compact.current) compact.current.open = false
+    if (compact.current) {
+      compact.current.open = false
+      setMenuOpen(false)
+    }
     target.scrollIntoView?.()
     target.focus({ preventScroll: true })
+  }
+
+  function closeMenu(next?: HTMLElement | null): void {
+    if (compact.current) compact.current.open = false
+    setMenuOpen(false)
+    next?.focus({ preventScroll: true })
   }
 
   const outline = t('gui.ws.outline')
@@ -165,14 +350,69 @@ export function MarkdownDocument({ text, menuSlot }: {
       />
       {menuSlot && !wide && doc.headings.length > 0
         ? createPortal(
-          <details className="workspace-md-menu" ref={compact} data-tight={tight ? '1' : undefined}>
-            <summary>
+          <details
+            className="workspace-md-menu"
+            ref={compact}
+            data-tight={tight ? '1' : undefined}
+            onToggle={(event) => setMenuOpen(event.currentTarget.open)}
+          >
+            <summary
+              aria-controls={menuOpen ? menuId : undefined}
+              onKeyDown={(event) => {
+                if (!compact.current?.open) return
+                if (event.key === 'Tab' && event.shiftKey) {
+                  compact.current.open = false
+                  setMenuOpen(false)
+                  return
+                }
+                if (event.key !== 'ArrowDown' && !(event.key === 'Tab' && !event.shiftKey)) return
+                const first = popup.current?.querySelector<HTMLElement>('a')
+                if (!first) return
+                event.preventDefault()
+                first.focus()
+              }}
+            >
               <Icon icon={LeftToRightListBulletIcon} size={15} />
               <span>{outline}</span>
             </summary>
-            <div className="workspace-md-pop">{links('menu')}</div>
           </details>,
           menuSlot,
+        )
+        : null}
+      {menuSlot && !wide && doc.headings.length > 0 && menuOpen
+        ? createPortal(
+          <div
+            id={menuId}
+            ref={popup}
+            className="workspace-md-pop"
+            onKeyDown={(event) => {
+              const anchors = [...(popup.current?.querySelectorAll<HTMLElement>('a') ?? [])]
+              const at = anchors.indexOf(document.activeElement as HTMLElement)
+              if (at < 0) return
+              if (event.key === 'Tab') {
+                const last = anchors.length - 1
+                if (event.shiftKey && at === 0) {
+                  event.preventDefault()
+                  closeMenu(compact.current?.querySelector<HTMLElement>('summary') ?? null)
+                  return
+                }
+                if (!event.shiftKey && at === last) {
+                  event.preventDefault()
+                  const summary = compact.current?.querySelector<HTMLElement>('summary') ?? null
+                  const next = summary ? nextTabStop(summary, popup.current) : null
+                  closeMenu(next ?? summary)
+                  return
+                }
+              }
+              if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+              event.preventDefault()
+              const next = event.key === 'ArrowDown' ? Math.min(anchors.length - 1, at + 1) : Math.max(0, at - 1)
+              anchors[next]?.focus()
+            }}
+          >
+            {links('menu')}
+          </div>,
+          document.body,
         )
         : null}
     </div>

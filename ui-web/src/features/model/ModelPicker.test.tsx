@@ -700,7 +700,7 @@ describe('the tier row', () => {
     /* One explanation, behind the question mark, through the page's tooltip;
        the rungs and the row itself carry none. */
     expect(seg().map((b) => b.title)).toEqual(['', '', ''])
-    expect(document.querySelector('.mpick .model-tier')!.getAttribute('title')).toBeNull()
+    expect(document.querySelector('.mpick .model-tier')!.getAttribute('data-tip')).toBeNull()
     const help = document.querySelector('.mpick .model-tier-help')!
     expect(help.getAttribute('data-tip')).toBe('gui.tier.scope')
     /* A sentence, so the pill wraps it rather than running one line across the window. */
@@ -741,8 +741,10 @@ describe('the names', () => {
     openIt()
     const [named, bare] = rows('models')
     expect(named!.querySelector('.nm')!.textContent).toBe('Claude Opus 5')
-    expect(named!.getAttribute('title')).toBe('claude-opus-5')
+    expect(named!.getAttribute('data-tip')).toBe('claude-opus-5')
+    expect(named!.getAttribute('aria-description')).toBe('claude-opus-5')
     expect(bare!.querySelector('.nm')!.textContent).toBe('claude-sonnet-5')
+    expect(bare!.getAttribute('aria-description')).toBe('claude-sonnet-5')
   })
 
   it('draws the capabilities and the window beside the name', () => {
@@ -755,6 +757,11 @@ describe('the names', () => {
     const [tagged, bare] = rows('models')
     expect(tagged!.querySelectorAll('.model-tag')).toHaveLength(3)
     expect(tagged!.querySelector('.model-window')!.textContent).toBe('1M')
+    const window = tagged!.querySelector('.model-window')!
+    expect(window.getAttribute('aria-description')).toBe(window.getAttribute('data-tip'))
+    const tags = tagged!.querySelector('.model-tags')!
+    expect(tags.hasAttribute('data-tip-wrap')).toBe(true)
+    expect(tags.getAttribute('aria-description')).toBe(tags.getAttribute('data-tip'))
     expect(bare!.querySelector('.model-tags')).toBeNull()
   })
 

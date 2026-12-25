@@ -128,7 +128,7 @@ export function Tabs({ entryId, blocks }: { entryId: string; blocks: TrajectoryB
             {muted ? <span className="trajectory-tab-dot" aria-hidden="true" /> : null}
             {/* Named rather than hidden, so the tab's own name says it is the pinned one. */}
             {tab === pin ? (
-              <span className="trajectory-tab-pin" role="img" aria-label={t('gui.trajectory.details.pinned')} title={t('gui.trajectory.details.pinned')}>
+              <span className="trajectory-tab-pin" role="img" aria-label={t('gui.trajectory.details.pinned')} data-tip={t('gui.trajectory.details.pinned')}>
                 <Icon icon={Pin02Icon} size={11} />
               </span>
             ) : null}

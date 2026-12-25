@@ -6,7 +6,7 @@
  * (features/model/store.ts), and features/model/chip.ts's `paint` is bumped by
  * every path that changes what the chip should say without changing the model
  * -- a provider refresh, a language pick -- so the label reads the provider
- * list as it stands. The full id stays on the title, because the row is 12px
+ * list as it stands. The full id stays on the tooltip, because the row is 12px
  * type with an icon in it and the reader who needs the exact string hovers.
  *
  * The display name is the registry's label where the provider carries one,
@@ -23,6 +23,7 @@ import { useRef, useSyncExternalStore } from 'react'
 
 import { Icon } from '../components/Icon'
 import { ProviderIcon } from '../components/ProviderMark'
+import { TipWrap } from '../components/TipWrap'
 import { paint } from '../features/model/chip'
 import { openModelsForMissingProvider, retryFailedLoad } from '../features/model/source'
 import * as model from '../features/model/store'
@@ -71,27 +72,30 @@ export function ModelChip(): JSX.Element {
     : status === 'error' ? t('gui.model.load_failed')
       : status === 'empty' ? t('gui.model.choose')
         : at?.provider.labels?.[at.id]?.label || model.short(current)
+  const tip = status === 'error' ? t('gui.model.retry_load') : current
   return (
-    <button
-      ref={me}
-      className="chip model"
-      id="modelChip"
-      title={status === 'error' ? t('gui.model.retry_load') : current}
-      disabled={status === 'loading'}
-      aria-busy={status === 'loading'}
-      aria-haspopup="true"
-      aria-expanded={model.openedFrom(me.current) ? 'true' : 'false'}
-      onClick={() => {
-        if (retryFailedLoad()) return
-        if (openModelsForMissingProvider()) return
-        if (model.openedFrom(me.current)) model.close()
-        else model.open(null)
-      }}
-    >
-      {at ? <ProviderIcon id={at.provider.id} name={at.provider.name} />
-        : <span className="chrome-model-logo-slot" aria-hidden="true" />}
-      <span id="modelName">{label}</span>
-      <span className="chrome-model-caret"><Icon icon={ArrowDown01Icon} size={12} /></span>
-    </button>
+    <TipWrap tip={tip}>
+      <button
+        ref={me}
+        className="chip model"
+        id="modelChip"
+        aria-description={tip || undefined}
+        disabled={status === 'loading'}
+        aria-busy={status === 'loading'}
+        aria-haspopup="true"
+        aria-expanded={model.openedFrom(me.current) ? 'true' : 'false'}
+        onClick={() => {
+          if (retryFailedLoad()) return
+          if (openModelsForMissingProvider()) return
+          if (model.openedFrom(me.current)) model.close()
+          else model.open(null)
+        }}
+      >
+        {at ? <ProviderIcon id={at.provider.id} name={at.provider.name} />
+          : <span className="chrome-model-logo-slot" aria-hidden="true" />}
+        <span id="modelName">{label}</span>
+        <span className="chrome-model-caret"><Icon icon={ArrowDown01Icon} size={12} /></span>
+      </button>
+    </TipWrap>
   )
 }

@@ -1,15 +1,16 @@
 /* The workspace popover: the default, the recent folders and a door into the
  * folder browser, then the browser itself, off the chip.
  *
- * Names only. A row says the folder's last segment and carries the path on its
- * title, because a reader picking between "thesis" and "raven" is reading
- * names, and the one who needs the path hovers. No heading either: the chip
- * the popover hangs off already says what is being chosen.
+ * Names only. A row says the folder's last segment and carries the path in its
+ * tooltip and description, because a reader picking between "thesis" and
+ * "raven" is reading names, and the one who needs the path hovers. No heading
+ * either: the chip the popover hangs off already says what is being chosen.
  *
  * It stands where the "+" menu stands and for the same reason: a child of the
- * chip's anchor, hung off the chip's top edge by the stylesheet, and never
- * moved. Nothing here reaches for an element, and every row carries a plain
- * onClick because the tree never leaves the container React delegates from.
+ * chip's anchor, hung off the chip's top edge by the stylesheet, with its
+ * horizontal edge clamped to the room by state/room.ts. Nothing here reaches
+ * for an element, and every row carries a plain onClick because the tree never
+ * leaves the container React delegates from.
  *
  * The menu's rows are the store's, built on open, so a folder pinned while the
  * popover stood does not reorder a list the reader is looking at. The browser
@@ -19,9 +20,11 @@
 
 import { useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 
+import { TipWrap } from '../components/TipWrap'
 import { composing } from '../features/composer/store'
 import { t } from '../i18n/t'
 import * as lang from '../state/lang'
+import { usePopoverFit } from '../state/room'
 import * as wd from '../state/workdir'
 
 import type { DirListing } from '../features/workspace/types'
@@ -62,7 +65,8 @@ function Row({ row }: { row: wd.WdRow }): JSX.Element {
       className="prow"
       role="radio"
       aria-checked={row.ticked ? 'true' : 'false'}
-      title={row.path ?? undefined}
+      data-tip={row.path ?? undefined}
+      aria-description={row.path ?? undefined}
       onClick={() => wd.pick(row.path)}
     >
       <span className="nm">{row.name}</span>
@@ -109,10 +113,12 @@ function Browser({ at, loading, err, asked }: { at: DirListing; loading: boolean
           onClick={() => void wd.browse(at.home)}>
           <Glyph d={HOME} />
         </button>
-        <button className="chrome-wd-nav" data-tip={t('gui.wd.up')} aria-label={t('gui.wd.up')}
-          disabled={!at.parent} onClick={() => { if (at.parent) void wd.browse(at.parent) }}>
-          <Glyph d={UP} />
-        </button>
+        <TipWrap tip={t('gui.wd.up')}>
+          <button className="chrome-wd-nav" aria-label={t('gui.wd.up')}
+            disabled={!at.parent} onClick={() => { if (at.parent) void wd.browse(at.parent) }}>
+            <Glyph d={UP} />
+          </button>
+        </TipWrap>
         {roots.length
           ? (
             <button className="chrome-wd-nav chrome-wd-drives" data-tip={t('gui.wd.drives')}
@@ -135,7 +141,7 @@ function Browser({ at, loading, err, asked }: { at: DirListing; loading: boolean
           className="chrome-wd-p chrome-wd-typed"
           type="text"
           defaultValue={at.path}
-          title={at.path}
+          data-tip={at.path}
           aria-label={t('gui.wd.typed')}
           placeholder={t('gui.wd.typed')}
           spellCheck={false}
@@ -152,7 +158,9 @@ function Browser({ at, loading, err, asked }: { at: DirListing; loading: boolean
             key={e.path}
             role="listitem"
             className={e.ok ? 'prow' : 'prow chrome-wd-off'}
-            title={e.ok ? e.path : t('gui.wd.blocked')}
+            data-tip={e.ok ? e.path : t('gui.wd.blocked')}
+            data-tip-wrap={e.ok ? undefined : ''}
+            aria-description={e.ok ? e.path : t('gui.wd.blocked')}
             onClick={() => void wd.browse(e.path)}
           >
             <Glyph d={FOLDER} className="pico" />
@@ -165,14 +173,16 @@ function Browser({ at, loading, err, asked }: { at: DirListing; loading: boolean
       </div>
       <div className="chrome-wd-foot">
         <button className="chrome-wd-btn" onClick={() => wd.back()}>{t('gui.wd.back')}</button>
-        <button
-          className="chrome-wd-btn chrome-wd-use"
-          disabled={!at.ok || loading}
-          title={at.ok ? at.path : t('gui.wd.blocked')}
-          onClick={() => void wd.useHere(field.current?.value)}
-        >
-          {t('gui.wd.use')}
-        </button>
+        <TipWrap tip={at.ok ? at.path : t('gui.wd.blocked')} wrap={!at.ok}>
+          <button
+            className="chrome-wd-btn chrome-wd-use"
+            disabled={!at.ok || loading}
+            aria-description={at.ok ? at.path : t('gui.wd.blocked')}
+            onClick={() => void wd.useHere(field.current?.value)}
+          >
+            {t('gui.wd.use')}
+          </button>
+        </TipWrap>
       </div>
     </>
   )
@@ -188,7 +198,9 @@ function Drives({ roots, err }: { roots: readonly { name: string; path: string; 
             key={root.path}
             role="listitem"
             className={root.ok ? 'prow' : 'prow chrome-wd-off'}
-            title={root.ok ? root.path : t('gui.wd.blocked')}
+            data-tip={root.ok ? root.path : t('gui.wd.blocked')}
+            data-tip-wrap={root.ok ? undefined : ''}
+            aria-description={root.ok ? root.path : t('gui.wd.blocked')}
             onClick={() => void wd.browse(root.path)}
           >
             <Glyph d={DRIVES} className="pico" />
@@ -207,6 +219,7 @@ function Drives({ roots, err }: { roots: readonly { name: string; path: string; 
 export function WorkdirPopover(): JSX.Element {
   const s = useSyncExternalStore(wd.subscribe, wd.get)
   useSyncExternalStore(lang.subscribe, lang.get)
+  const popRef = useRef<HTMLDivElement>(null)
   /* The view the reader last saw stays through the exit, so the closing
      popover leaves with its content and height; inert takes it out of reach in
      the same commit the close lands. Nothing is here before the first open. */
@@ -215,12 +228,15 @@ export function WorkdirPopover(): JSX.Element {
     if (s.open) last.current = s
   }, [s])
   const shown = s.open ? s : last.current
+  const view = (shown ?? s).view
+  usePopoverFit(popRef, s.open, 'start', `${view}:${s.opened}`)
   return (
     <div
+      ref={popRef}
       className="pop"
       id="wdPop"
       data-open={s.open ? 'true' : 'false'}
-      data-view={(shown ?? s).view}
+      data-view={view}
       inert={!s.open}
       role="dialog"
       aria-label={lang.attr('gui.wd.title')}

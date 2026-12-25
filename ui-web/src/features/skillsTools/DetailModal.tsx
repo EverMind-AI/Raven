@@ -229,7 +229,13 @@ function ToolRoleField({ role }: { role: Role }): JSX.Element {
     return (
       <div className="skillsTools-dfield">
         <div className="skillsTools-dfield-label"><span>{t('gui.skillsTools.tools.model')}</span></div>
-        <span className="skillsTools-mpill" data-dim="true" title={s.snap.everos.note || undefined}>
+        <span
+          className="skillsTools-mpill"
+          data-dim="true"
+          data-tip={s.snap.everos.note || undefined}
+          data-tip-wrap={s.snap.everos.note ? '' : undefined}
+          aria-description={s.snap.everos.note || undefined}
+        >
           <span className="skillsTools-mpill-id">{t('gui.skillsTools.tools.role_everos_missing')}</span>
         </span>
       </div>
@@ -262,10 +268,17 @@ function ToolRoleField({ role }: { role: Role }): JSX.Element {
   const locked = everosLocked(role, s.snap)
   if (locked) {
     const lockKey = locked === 'foreign' ? 'gui.skillsTools.tools.role_locked_foreign' : 'gui.skillsTools.tools.role_locked_env'
+    const why = t(lockKey)
     return (
       <div className="skillsTools-dfield">
         <div className="skillsTools-dfield-label"><span>{t('gui.skillsTools.tools.model')}</span></div>
-        <span className="skillsTools-mpill" data-dim="true" title={t(lockKey)}>
+        <span
+          className="skillsTools-mpill"
+          data-dim="true"
+          data-tip={why}
+          data-tip-wrap=""
+          aria-description={why}
+        >
           <span className="skillsTools-mpill-id">{val ? val.model : t('gui.skillsTools.tools.role_unset')}</span>
           {val ? <span className="skillsTools-mpill-pv">{providerName(s.snap, val.provider)}</span> : null}
         </span>
@@ -510,7 +523,7 @@ function SkillModal({ name, projectDir }: { name: string; projectDir?: string })
                   <button
                     type="button"
                     className="skillsTools-fbtn"
-                    title={t('gui.skillsTools.skills.open_file', { file: f })}
+                    data-tip={t('gui.skillsTools.skills.open_file', { file: f })}
                     aria-label={t('gui.skillsTools.skills.open_file', { file: f })}
                     onClick={() => void store.source().openSkillFile(name, f, projectDir)}
                   >
@@ -697,7 +710,7 @@ function McpModal({ name }: { name: string }): JSX.Element {
               {d.address ? (
                 <>
                   <dt>{t('gui.skillsTools.mcp.address')}</dt>
-                  <dd className="mono" title={d.address}>{d.address}</dd>
+                  <dd className="mono" data-tip={d.address} aria-description={d.address}>{d.address}</dd>
                 </>
               ) : null}
               <dt>{t('gui.skillsTools.mcp.tools')}</dt>
@@ -783,7 +796,7 @@ function PluginModal({ name }: { name: string }): JSX.Element {
 
         <dl className="skillsTools-facts">
           <dt>{t('gui.skillsTools.plugins.source')}</dt>
-          <dd className="mono" title={p.source}>{p.source}</dd>
+          <dd className="mono" data-tip={p.source} aria-description={p.source}>{p.source}</dd>
           <dt>{t('gui.skillsTools.plugins.skills')}</dt>
           <dd>
             <span>{t(p.skills_imported ? 'gui.skillsTools.plugins.skills_in' : 'gui.skillsTools.plugins.skills_out', { n: p.skills.length })}</span>

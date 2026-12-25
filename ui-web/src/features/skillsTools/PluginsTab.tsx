@@ -98,7 +98,7 @@ function PluginCard({ p }: { p: AgentPluginRow }): JSX.Element {
             <Switch on={p.mcp.allowed} disabled={busy} label={`${p.name} ${t('gui.skillsTools.plugins.mcp_switch')}`} stop onChange={flip} />
           </span>
         ) : (
-          <span className="skillsTools-pkg-src mono" title={p.source}>{p.source}</span>
+          <span className="skillsTools-pkg-src mono" data-tip={p.source} aria-description={p.source}>{p.source}</span>
         )}
         <span className="skillsTools-foot-cue">
           <span>{t('gui.skillsTools.details')}</span>

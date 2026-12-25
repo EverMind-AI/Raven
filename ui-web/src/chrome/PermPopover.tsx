@@ -11,9 +11,10 @@
  *
  * WHERE this renders is the one thing it does not decide. It is a child of the
  * chip's anchor (`.chrome-anch`, src/chrome/Dock.tsx), hung by the stylesheet off the
- * top edge of the session segment the chip sits in, and never moved -- which is what
- * lets every row carry a plain onClick: the tree never leaves the container React
- * delegates from.
+ * top edge of the session segment the chip sits in, with its right edge
+ * clamped into the room by state/room.ts -- which is what lets every row
+ * carry a plain onClick: the tree never leaves the container React delegates
+ * from.
  *
  * The rows themselves are the store's, words and tick and all, read when the
  * popover opened rather than while it stands: a language applied over an open
@@ -31,11 +32,12 @@
  * language still gets a name, and the words are announced once.
  */
 
-import { useSyncExternalStore } from 'react'
+import { useRef, useSyncExternalStore } from 'react'
 
 import { t } from '../i18n/t'
 import * as lang from '../state/lang'
 import * as perm from '../state/perm'
+import { usePopoverFit } from '../state/room'
 import { PermGlyph } from './PermGlyph'
 
 import type { JSX } from 'react'
@@ -43,8 +45,11 @@ import type { JSX } from 'react'
 export function PermPopover(): JSX.Element {
   const s = useSyncExternalStore(perm.subscribe, perm.get)
   useSyncExternalStore(lang.subscribe, lang.get)
+  const popRef = useRef<HTMLDivElement>(null)
+  usePopoverFit(popRef, s.open, 'end')
   return (
     <div
+      ref={popRef}
       className="pop"
       id="permPop"
       data-open={s.open ? 'true' : 'false'}

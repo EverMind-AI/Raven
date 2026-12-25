@@ -11,6 +11,7 @@ import {
 import { useEffect, useState } from 'react'
 
 import { Icon } from '../../components/Icon'
+import { TipWrap } from '../../components/TipWrap'
 import { t } from '../../i18n/t'
 import { copy } from '../../lib/clipboard'
 import { show as toast } from '../../state/toast'
@@ -29,14 +30,15 @@ export function Switch({ on, onChange, label, disabled, stop, hint }: {
      section may write a setting every section reads. */
   hint?: string
 }): JSX.Element {
-  return (
+  const control = (
     <button
       type="button"
       className="skillsTools-swi"
       role="switch"
       aria-checked={on}
       aria-label={hint ? `${label}: ${hint}` : label}
-      title={hint}
+      data-tip={disabled ? undefined : hint}
+      data-tip-wrap={!disabled && hint ? '' : undefined}
       disabled={disabled}
       onClick={(e) => {
         if (stop) e.stopPropagation()
@@ -44,6 +46,9 @@ export function Switch({ on, onChange, label, disabled, stop, hint }: {
       }}
     />
   )
+  /* A disabled control is passed over by the pointer, so a hint on it lives
+     on the enabled TipWrap around it; the button keeps its own name and role. */
+  return disabled && hint ? <TipWrap tip={hint} wrap>{control}</TipWrap> : control
 }
 
 export function FixedSwitch({ on, label }: { on: boolean; label: string }): JSX.Element {
@@ -132,7 +137,7 @@ export function KeyLink({ url }: { url?: string | null }): JSX.Element | null {
   if (!url) return null
   const label = t('gui.skillsTools.get_key')
   return (
-    <a className="skillsTools-keylink" href={url} target="_blank" rel="noopener" title={label} aria-label={label}>
+    <a className="skillsTools-keylink" href={url} target="_blank" rel="noopener" data-tip={label} aria-label={label}>
       <span>{label}</span>
       <Icon icon={LinkSquare02Icon} size={12} />
     </a>
@@ -187,7 +192,7 @@ export function CopyCmd({ command }: { command: string }): JSX.Element {
         type="button"
         className="skillsTools-cmdcopy"
         aria-label={t('gui.skillsTools.copy_cmd')}
-        title={t('gui.skillsTools.copy_cmd')}
+        data-tip={t('gui.skillsTools.copy_cmd')}
         onClick={trigger}
       >
         <Icon icon={done ? Tick01Icon : Copy01Icon} size={13} />

@@ -128,8 +128,8 @@ export function BoardCard({ node, now }: { node: DagNode; now: number }): JSX.El
         <span className="tkrunag">{node.subagent}</span>
         {node.instance ? <span className="tkrunhandle">{'@' + node.instance}</span> : null}
         {node.tool_call_count ? <span className="tkrunchip">{t('gui.tasks.tools_n', { n: node.tool_call_count })}</span> : null}
-        {chosen ? <span className="tkrunsel" title={chosen}>{first}</span> : null}
-        {rest ? <span className="tkrunselrest" title={chosen}>{rest}</span> : null}
+        {chosen ? <span className="tkrunsel" data-tip={chosen} aria-description={chosen}>{first}</span> : null}
+        {rest ? <span className="tkrunselrest" data-tip={chosen} aria-description={chosen}>{rest}</span> : null}
       </span>
       {cluster}
     </div>

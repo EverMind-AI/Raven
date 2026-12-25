@@ -5,7 +5,8 @@
  */
 
 .skillsTools-root,
-.skillsTools-sheet {
+.skillsTools-sheet,
+.skillsTools-proj-pop {
   --st-tray: #faf8f3;
   --st-tray-line: #efeae0;
   --st-seg-bg: #eae6dd;
@@ -44,7 +45,8 @@
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .skillsTools-root,
-  :root:not([data-theme="light"]) .skillsTools-sheet {
+  :root:not([data-theme="light"]) .skillsTools-sheet,
+  :root:not([data-theme="light"]) .skillsTools-proj-pop {
     --st-tray: #1c1915;
     --st-tray-line: #2a251e;
     --st-seg-bg: #1e1b16;
@@ -83,7 +85,8 @@
 }
 
 :root[data-theme="dark"] .skillsTools-root,
-:root[data-theme="dark"] .skillsTools-sheet {
+:root[data-theme="dark"] .skillsTools-sheet,
+:root[data-theme="dark"] .skillsTools-proj-pop {
   --st-tray: #1c1915;
   --st-tray-line: #2a251e;
   --st-seg-bg: #1e1b16;
@@ -445,8 +448,8 @@
 .skillsTools-proj-toggle-hint { font-size: 10px; color: var(--faint); }
 .skillsTools-proj-picker { position: relative; }
 .skillsTools-proj-pop {
-  position: absolute; top: calc(100% + 6px); right: 0; width: 320px; max-width: calc(100vw - 48px);
-  z-index: 30; border-radius: 13px; border: 1px solid var(--line); background: var(--paper);
+  position: fixed; top: 0; left: 0; width: 320px; max-width: calc(100vw - 32px);
+  z-index: calc(var(--z-veil) - 1); border-radius: 13px; border: 1px solid var(--line); background: var(--paper);
   box-shadow: var(--elev-up); padding: 6px; display: flex; flex-direction: column; gap: 2px;
 }
 .skillsTools-proj-pop-kicker {
@@ -522,7 +525,6 @@
 .skillsTools-proj-empty-t { font-size: 14.5px; font-weight: 650; color: var(--text); }
 .skillsTools-proj-empty-s { font-size: 12.5px; color: var(--muted); max-width: 46ch; line-height: 1.55; }
 .skillsTools-proj-empty-act { margin-top: 4px; }
-.skillsTools-proj-empty-act .skillsTools-proj-pop { left: 50%; right: auto; transform: translateX(-50%); }
 .skillsTools-proj-recents {
   display: flex; align-items: center; justify-content: center; gap: 6px; flex-wrap: wrap;
   margin-top: 6px; padding-top: 12px; border-top: 1px solid var(--line-soft);

@@ -95,6 +95,18 @@ describe('the dock lift', () => {
     expect(lift()).toBe('200px')
   })
 
+  it('lifts the transcript over an open slash palette too', () => {
+    box(document.querySelector('.dockstrip')!, 0, 0)
+    box(document.querySelector('.sheets')!, 0, 0)
+    const pop = document.createElement('div')
+    pop.className = 'pop slash'
+    pop.style.visibility = 'visible'
+    document.querySelector('.dock-in')!.appendChild(pop)
+    box(pop, 400, 60)
+    dockLift()
+    expect(lift()).toBe('200px')
+  })
+
   it('lifts nothing when the dock is not drawn, as on an imported session', () => {
     const dock = document.querySelector('.dock') as HTMLElement
     box(dock, 0, 0)
@@ -102,6 +114,18 @@ describe('the dock lift', () => {
     dockLift()
     expect(lift()).toBe('0px')
     expect(restLift()).toBe('0px')
+  })
+
+  it('lifts nothing when the trajectory view leaves only an empty sheet rack', () => {
+    const dock = document.querySelector('.dock') as HTMLElement
+    box(dock, 578, 0)
+    box(document.querySelector('.dockstrip')!, 0, 0)
+    box(document.querySelector('.sheets')!, 0, 0)
+    box(document.querySelector('.dock-in')!, 0, 0)
+    dockLift()
+    expect(lift()).toBe('0px')
+    expect(restLift()).toBe('0px')
+    expect(document.documentElement.style.getPropertyValue('--lift')).toBe('0px')
   })
 })
 

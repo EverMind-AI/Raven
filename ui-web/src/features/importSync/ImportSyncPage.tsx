@@ -52,7 +52,7 @@ export function ImportSyncApp(): JSX.Element | null {
           type="button"
           className="importSync-main"
           disabled={!v.clickable}
-          title={v.clickable ? action : undefined}
+          data-tip={v.clickable ? action : undefined}
           aria-label={v.clickable ? action : undefined}
           onClick={() => void store.resume()}
         >

@@ -536,6 +536,40 @@ describe('dragging a pane by its header', () => {
     }
   })
 
+  it('does not lift a pane from a press on a disabled wrapped control in its header', async () => {
+    /* The stop button of a running task is wrapped in TipWrap because pointer
+       events skip disabled buttons; with the button disabled the press lands
+       on the wrapper span, which used to miss the button check and lift the
+       pane out from under the reader. */
+    setSources({ tasks: { ...stubTasks(), stop: () => new Promise<boolean>(() => {}) } })
+    const row: TaskRow = { ...taskRow('t1'), status: 'running' }
+    render(<DeskSurface />)
+    await act(async () => {
+      desk.openDeskTask(row)
+      desk.openDeskFile('/workspace/a.ts')
+    })
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(rect)
+    const before = ids()
+    const wrap = document.querySelector('.desk-pane > header .tip-wrap') as HTMLElement
+    const stop = wrap.querySelector('button.tkhalt') as HTMLButtonElement
+    expect(stop).toBeTruthy()
+    await act(async () => { fireEvent.click(stop) })
+    expect(stop.disabled).toBe(true)
+
+    await act(async () => {
+      pointer('pointerdown', wrap, 400, 150)
+      pointer('pointermove', window, 400, 450)
+    })
+    expect(document.querySelector('.desk-grid')!.getAttribute('data-dragging')).toBeNull()
+    expect(document.querySelector('.desk-drop')).toBeNull()
+    await act(async () => {
+      pointer('pointerup', window, 400, 450)
+    })
+
+    expect(ids()).toEqual(before)
+    expect(desk.get().duo).toBe('rows')
+  })
+
   it('puts everything back on Escape', async () => {
     await twoPanes()
     vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(rect)

@@ -125,8 +125,6 @@
   --rail-quiet:  #797166;
   --rail-hover:  rgba(181, 121, 28, .06);
   --rail-on:     rgba(255, 255, 253, .95);
-  --rail-tip:    #2b2620;
-  --rail-tip-ink: #fdfbf5;
   /* The settings dialog's nav, and the composer card and its bar (Figma: Raven
      / ChatComposer, SendButton). */
   --snav-bg:        #fafafa;
@@ -550,8 +548,6 @@
     --rail-quiet:  #8f8578;
     --rail-hover:  rgba(255, 225, 180, .05);
     --rail-on:     rgba(255, 235, 200, .08);
-    --rail-tip:    #1a1a1a;
-    --rail-tip-ink: #ffffff;
     --snav-bg:        #262626;
     --settings-nav-on:  #333333;
     --settings-nav-ico: #999999;
@@ -678,7 +674,7 @@
   --traj-hover: rgba(255, 255, 255, .05);
   --traj-rule: rgba(255, 255, 255, .10); --traj-solid: #1c1c1c;
   --rail-ink: #e6dccb; --rail-ink-on: #fbf5ea; --rail-quiet: #8f8578;
-  --rail-hover: rgba(255, 225, 180, .05); --rail-on: rgba(255, 235, 200, .08); --rail-tip: #1a1a1a; --rail-tip-ink: #ffffff;
+  --rail-hover: rgba(255, 225, 180, .05); --rail-on: rgba(255, 235, 200, .08);
   --snav-bg: #262626; --settings-nav-on: #333333; --settings-nav-ico: #999999;
   --composer-bg: rgba(32, 32, 32, .85); --composer-line: #333333; --composer-sh: rgba(0, 0, 0, .45);
   --composer-ink: #f1e9da; --composer-ph: #8e8578; --composer-hover: #2e2e2e; --att-bg: #303030;
@@ -729,7 +725,7 @@
     linear-gradient(180deg, #f6f5f0 0%, #f1f0ea 100%);
   --selected: #ece5d6; --text-3: #8a8275; --ph: #bdb5a6; --black: #2b2620;
   --rail-ink: #3b342a; --rail-ink-on: #2b2620; --rail-quiet: #797166;
-  --rail-hover: rgba(181, 121, 28, .06); --rail-on: rgba(255, 255, 253, .95); --rail-tip: #2b2620; --rail-tip-ink: #fdfbf5;
+  --rail-hover: rgba(181, 121, 28, .06); --rail-on: rgba(255, 255, 253, .95);
   --snav-bg: #fafafa; --settings-nav-on: #f0f0f0; --settings-nav-ico: #666666;
   /* The settings dialog, same as the base block's: an explicit light theme
      has to carry its own copy, because this block outranks the media query's
@@ -1191,19 +1187,6 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
   .sess .quick button:hover {
     background: var(--rail-on); color: var(--rail-ink-on); border-radius: var(--ctl-r);
   }
-}
-
-.sess .quick button::after {
-  content: attr(aria-label); position: absolute; left: 50%; bottom: calc(100% + 6px);
-  z-index: 2; opacity: 0; transform: translate(-50%, 2px); pointer-events: none;
-  padding: 5px 10px; border-radius: 8px; background: var(--rail-tip); color: var(--rail-tip-ink);
-  box-shadow: 0 0 10px rgba(0, 0, 0, .12);
-  font-size: 13px; font-weight: 400; line-height: 18px; white-space: nowrap;
-  transition: opacity .08s ease .12s, transform .08s ease .12s;
-}
-.sess .quick button:focus-visible::after { opacity: 1; transform: translate(-50%, 0); }
-@media (hover: hover) {
-  .sess .quick button:hover::after { opacity: 1; transform: translate(-50%, 0); }
 }
 .sess .quick svg { width: 16px; height: 16px; }
 /* As wide as the name it holds, not as wide as the rail.
@@ -1800,7 +1783,10 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
    and the sentence behind a name is on the row's title. The permission list is
    the exception -- choosing what the agent may do without asking earns a
    heading, a sentence per row and a filled band behind the chosen one, so the
-   three modes can be compared without hovering any of them. */
+   three modes can be compared without hovering any of them. On a narrow
+   window state/room.ts clamps each popover horizontally to the overlay room
+   on open and resize, shifting its inline left edge relative to the wrapper
+   or segment it hangs from. */
 .chrome-anch { position: relative; display: inline-flex; align-items: center; }
 #plusPop, #atPop, #wdPop, #permPop { left: 0; right: auto; bottom: calc(100% + 6px); padding: 4px; }
 #plusPop { width: 220px; }
@@ -2482,7 +2468,7 @@ body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [r
   cursor: pointer; border-radius: inherit;
 }
 .atile .hit:focus-visible { outline: 1px solid var(--focus-warm); outline-offset: -2px; }
-.atile .hit:disabled { cursor: default; }
+.atile .hit:disabled { cursor: default; pointer-events: none; }
 /* The file's mark, or its picture at the mark's height: an image as itself, a
    deck or a pdf by its first page. */
 .atile .pic {
@@ -3015,7 +3001,8 @@ body:has(> .lightbox) .sbar:not([data-over="lightbox"]) { display: none; }
    stacking context and overflow clip, so pills lost to the composer glass,
    were sliced off by panel edges, and slid past the window at either end. The
    single layer beats every one of those: nothing on the page outranks it, and
-   the placer clamps it to the viewport. */
+   the placer keeps it inside the room the window leaves (state/room), flipping
+   at the edges and clamping inside it. */
 .tipp {
   position: fixed; z-index: var(--z-tip); background: var(--text); color: var(--ink);
   font: 400 11px/1.4 var(--sans); letter-spacing: 0; padding: 3px 7px; border-radius: 6px;
@@ -3028,26 +3015,53 @@ body:has(> .lightbox) .sbar:not([data-over="lightbox"]) { display: none; }
   transform-origin: 50% var(--tip-origin, 100%);
   transition: opacity var(--enter-fade-fast) ease,
               transform var(--enter-fast) var(--ease-out);
-  max-width: calc(100vw - 16px); overflow: hidden; text-overflow: ellipsis;
+  /* Capped to the room on both axes (--tip-room and --tip-height are written
+     by state/tooltip.ts), so a long label cannot overflow the right edge after
+     the left edge clamps it, nor the bottom edge after the top one. */
+  max-width: var(--tip-room, calc(100vw - 32px));
+  max-height: var(--tip-height, calc(100vh - 32px));
+  overflow: hidden; text-overflow: ellipsis;
 }
 .tipp[data-on="true"] { opacity: 1; transform: none; }
 /* A sentence rather than a name: wrapped at a reading width, set a little
    looser, instead of one line across the window (state/tooltip.ts). */
-.tipp[data-wrap="true"] { white-space: normal; max-width: 240px; line-height: 1.5; padding: 5px 8px; text-align: left; }
+.tipp[data-wrap="true"] {
+  white-space: normal; overflow-wrap: anywhere; max-width: min(240px, var(--tip-room, 240px));
+  max-height: var(--tip-height, calc(100vh - 32px)); overflow-y: auto;
+  line-height: 1.5; padding: 5px 8px; text-align: left;
+}
+/* A label taller than the room is clipped, so it becomes a scroll region
+   while raised: it takes the pointer for wheel, touch and drag and keeps the
+   page from scrolling under it (state/tooltip.ts ignores its own scrolls and
+   lingers across the gap from the control). */
+.tipp[data-scroll="true"][data-on="true"] {
+  pointer-events: auto; overflow-y: auto; overscroll-behavior: contain;
+}
 /* Raised by focus rather than by the pointer: a reader who cannot hover has no
-   second way to read an address the pill cuts, and a url has no space to break
-   at, so this pill wraps and carries the whole label. A control that already
-   asks for a sentence keeps its own reading width (state/tooltip.ts). */
+   second way to read past the pill's edge, and a url has no space to break at,
+   so this pill wraps and carries the whole label. A control that already asks
+   for a sentence keeps its own reading width (state/tooltip.ts). */
 .tipp[data-focus="true"]:not([data-wrap="true"]) {
   white-space: normal; overflow-wrap: anywhere; text-align: left;
-  max-width: min(360px, calc(100vw - 16px));
+  max-width: min(360px, var(--tip-room, calc(100vw - 32px)));
 }
+/* A label that carries its own line breaks, kept as written: a title and the
+   file it came from. Only controls asking with data-tip-lines; every other
+   pill stays on one line. */
+.tipp[data-lines="true"],
+.tipp[data-focus="true"][data-lines="true"] { white-space: pre-line; }
 /* A label that is a card rather than a pill: the cost chart's hover card
    wants the page's own paper and a hairline edge, not the pill's ink. */
 .tipp[data-card="true"] {
   background: var(--paper); color: var(--text); border: 1px solid var(--line);
   border-radius: 9px; padding: 6px 10px; font-size: 12px; box-shadow: var(--elev-up);
 }
+/* The enabled wrapper around a control that can be disabled (components/
+   TipWrap.tsx): a box the size of the control so the hover pill has a pointer
+   target even when the control itself refuses events. A disabled child passes
+   the pointer through to the wrapper. */
+.tip-wrap { display: inline-grid; flex: none; min-width: 0; }
+.tip-wrap > :disabled { pointer-events: none; }
 
 /* The shared icon button: a quiet square that shows its verb on hover. */
 .icb {
@@ -3789,7 +3803,8 @@ textarea:focus, textarea:focus-visible,
 }
 .chrome-seg > .chrome-anch { position: static; flex: none; align-items: stretch; }
 .chrome-seg > .chrome-anch > .chip { flex-shrink: 0; }
-.chrome-seg > .chip.model { flex: 0 1 auto; min-width: 0; }
+.chrome-seg > .tip-wrap { display: flex; flex: 0 1 auto; min-width: 0; align-items: stretch; }
+.chrome-seg > .tip-wrap > .chip.model { flex: 0 1 auto; min-width: 0; }
 .chrome-seg > .chrome-anch:has(> #permChip)::after,
 .chrome-seg > .chrome-anch:has(> .chip.ctx:not([hidden]))::before {
   content: ''; flex: none; align-self: center; width: 1px; height: 14px; background: var(--composer-line);
@@ -3811,7 +3826,7 @@ textarea:focus, textarea:focus-visible,
 }
 .under .chrome-seg > .chrome-anch:first-child > .chip { border-radius: 999px 0 0 999px; }
 .under .chrome-seg > .chrome-anch:last-child > .chip,
-.under .chrome-seg:not(:has(.chip.ctx:not([hidden]))) > .chip.model { border-radius: 0 999px 999px 0; }
+.under .chrome-seg:not(:has(.chip.ctx:not([hidden]))) > .tip-wrap > .chip.model { border-radius: 0 999px 999px 0; }
 /* The permission is its glyph here; the name is the chip's hover pill and its
    accessible name (src/chrome/PermChip.tsx). `.risk` still paints the glyph. */
 .under .chrome-seg #permChip { padding: 0 9px 0 11px; }
@@ -3897,11 +3912,11 @@ textarea:focus, textarea:focus-visible,
 }
 @container dock (max-width: 320px) {
   .under #ctxChip, .under .chrome-seg > .chrome-anch:has(> .chip.ctx)::before { display: none; }
-  .under .chrome-seg > .chip.model { border-radius: 0 999px 999px 0; }
+  .under .chrome-seg > .tip-wrap > .chip.model { border-radius: 0 999px 999px 0; }
 }
 @container dock (max-width: 280px) {
   .under .chrome-anch:has(#permChip) { display: none; }
-  .under .chrome-seg > .chip.model { border-radius: 999px; }
+  .under .chrome-seg > .tip-wrap > .chip.model { border-radius: 999px; }
 }
 
 /* capability popover above the composer */
@@ -4080,6 +4095,14 @@ textarea:focus, textarea:focus-visible,
 
 .pop {
   position: absolute; bottom: calc(100% + 8px); right: 0; width: 296px; z-index: var(--z-pop);
+  /* Capped vertically to the room above its own bottom edge and scrolled
+     inside: state/room.ts's fitPopover measures that edge per popover, since
+     the chip-anchored menus hang below the card's top and the docked chrome
+     is not their floor; this rule is only the fallback bound, the window less
+     the top bar and the two 16px edges. Horizontal placement is clamped
+     against the room when a popover opens and on resize; max-width keeps the
+     served fallback inside the window before that measurement. */
+  max-width: calc(100vw - 32px); max-height: calc(100dvh - var(--topbar-h, 52px) - 32px); overflow-y: auto;
   border-radius: 11px; padding: 6px;
   /* These open upward from the chip below them, so the squash runs along the
      vertical axis and the box grows from its own bottom edge, which is the
@@ -7178,8 +7201,18 @@ button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
 .btn.key:disabled { background: var(--send-off); border-color: var(--send-off); color: var(--muted); cursor: default; }
 .btn.bad { background: var(--clay); border-color: var(--clay); color: var(--ink-on-accent); font-weight: 600; }
 
-.toasts { position: fixed; bottom: calc(22px + var(--tabbar-total) + var(--safe-bottom)); left: 50%; transform: translateX(-50%);
+/* The measured dock lift already includes the phone tabs and safe area.
+   Module pages keep the tabs, while full-window layers cover both bars. */
+.toasts { position: fixed; bottom: calc(max(var(--lift, 0px), var(--tabbar-total) + var(--safe-bottom)) + 16px); left: 50%; transform: translateX(-50%);
   z-index: var(--z-toast); display: grid; gap: 8px; justify-items: center; pointer-events: none; }
+body:has(.app[data-page="on"]) .toasts { bottom: calc(16px + var(--tabbar-total) + var(--safe-bottom)); }
+body:has(.veil[data-open="true"]) .toasts { bottom: 16px; }
+body:has(.detail[data-open="true"]) .toasts { bottom: 16px; }
+body:has(.split[data-full="true"]) .toasts { bottom: 16px; }
+body:has(.desk-grid[data-solo="true"]) .toasts { bottom: 16px; }
+body:has(> .lightbox) .toasts { bottom: 16px; }
+body:has(> .upshade) .toasts { bottom: 16px; }
+body:has(#onb:not([hidden])) .toasts { bottom: 16px; }
 .toast {
   pointer-events: auto; display: flex; align-items: center; gap: 12px;
   background: var(--raised); border: 1px solid var(--line); border-radius: 9px;
@@ -7757,7 +7790,7 @@ body:has(.chat[data-readonly]) .desk-palette[data-anchored="true"]::before { rig
 @media (hover: hover) {
   .agent-head:hover { background: var(--surface); }
 }
-.agent-head:disabled { cursor: default; }
+.agent-head:disabled { cursor: default; pointer-events: none; }
 @media (hover: hover) {
   .agent-head:disabled:hover { background: transparent; }
 }
@@ -7839,6 +7872,8 @@ body:has(.chat[data-readonly]) .desk-palette[data-anchored="true"]::before { rig
 .pane-imodel { max-width: 168px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent-headrow { display: flex; align-items: center; min-width: 0; }
 .agent-headrow .agent-head { flex: 1; min-width: 0; }
+.agent-headrow > .tip-wrap { margin-right: 5px; }
+.agent-headrow > .tip-wrap > .agent-new { margin-right: 0; }
 /* Standing, not revealed on hover: this is the only way to start a conversation
    with an agent nothing has been delegated to, and a reader who does not know it
    is there will not hover looking for it. Faint until wanted, like the row
@@ -7984,6 +8019,8 @@ body:has(.chat[data-readonly]) .desk-palette[data-anchored="true"]::before { rig
 .pane-head-line { min-width: 0; display: flex; align-items: baseline; gap: 6px; white-space: nowrap; }
 .pane-head-title { flex: 0 1 auto; min-width: 3em; overflow: hidden; text-overflow: ellipsis;
   font-size: 13px; line-height: 18px; font-weight: 500; color: var(--text); }
+/* Read by a screen reader and drawn nowhere: the full name behind a shortened title. */
+.pane-head-sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .pane-head .pane-head-crumb { width: auto; height: auto; flex: 0 3 auto; min-width: 2em; max-width: 45%; display: block;
   padding: 0; border-radius: 0; font-size: 13px; line-height: 18px; color: var(--muted);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -9296,6 +9333,7 @@ html[data-traj] .desk-follow-toggle { display: none }
   html[data-rail="on"] .chrome-tabs { visibility: hidden; }
   .page .work { padding-bottom: calc(12px + var(--tabbar-total) + var(--safe-bottom)); }
   @media (display-mode: standalone) {
+    :root { --tabbar-total: 83px; }
     .chrome-tabs { left: calc(21px + var(--safe-left)); right: calc(21px + var(--safe-right));
       bottom: calc(21px + var(--safe-bottom)); height: 62px; }
   }

@@ -170,7 +170,8 @@ describe('the onboarding wizard\'s agents step', () => {
     expect(rowNamed('claude_code').querySelector('.extAgents-mc')).toBeNull()
     const chip = rowNamed('claude_code@ravenx2').querySelector('.extAgents-nm .extAgents-mc')!
     expect(chip.textContent).toBe('ravenx2')
-    expect(chip.getAttribute('title')).toBe('gui.agent.on_machine {"id":"ravenx2"}')
+    expect(chip.getAttribute('data-tip')).toBe('gui.agent.on_machine {"id":"ravenx2"}')
+    expect(chip.getAttribute('aria-description')).toBe('gui.agent.on_machine {"id":"ravenx2"}')
   })
 
   it('says so when this machine has no agent of its own to connect', async () => {
@@ -303,7 +304,10 @@ describe('the onboarding wizard\'s agents step', () => {
     expect(rowNamed('preset_a').querySelector('.extAgents-foot-r')!.textContent).toBe('gui.agent.why_hover')
     /* ...and the sentence is kept on hover: with no sheet to fold it into, it
        is the only reason this row has. */
-    expect(rowNamed('preset_a').querySelector('.extAgents-row2')!.getAttribute('title')).toBe('did not answer a test message')
+    const row2 = rowNamed('preset_a').querySelector('.extAgents-row2')!
+    expect(row2.getAttribute('data-tip')).toBe('did not answer a test message')
+    expect(row2.hasAttribute('data-tip-wrap')).toBe(true)
+    expect(row2.getAttribute('aria-description')).toBe('did not answer a test message')
     expect(control('preset_a').textContent).toBe('gui.retry')
     expect(toastWriter.items).toEqual([])
 
