@@ -3978,6 +3978,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 text,
                 media,
                 inject,
+                move_on,
             } if active == Some(session.as_str()) => {
                 let mut params = json!({"session_key": session, "content": text.clone()});
                 if inject {
@@ -3985,6 +3986,11 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 }
                 if !media.is_empty() {
                     params["media"] = json!(media);
+                }
+                // The task group the message moves on, noted on the board
+                // before the turn it opens is submitted.
+                if let Some(group) = move_on {
+                    params["move_on"] = json!(group);
                 }
                 let sent: Sent = self.rpc.call("turn.send", params).await?;
                 if sent.accepted {

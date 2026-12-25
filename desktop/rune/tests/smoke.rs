@@ -1934,6 +1934,50 @@ fn a_task_group_can_be_opened_and_its_question_set_aside() {
 }
 
 #[test]
+fn a_task_group_names_the_message_that_moves_it_on() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-move-on-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the move-on directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("move-on.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "tasks"}, {"t": 0.70, "type": "tap", "key": "task-move-on-demo:checks-g1"}]}"#,
+    )
+    .expect("write the move-on script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "1.60".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted move-on run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the move-on tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the move-on tree is valid JSON");
+    let keys = tree_keys(&tree);
+    for key in ["move-on-bar", "move-on-clear"] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the move-on tree has no {key}: {keys:?}"
+        );
+    }
+    let names = tree_names(&tree);
+    for name in ["Move on", "Cut the release", "g1"] {
+        assert!(
+            names.iter().any(|found| found == name),
+            "the move-on tree has no {name}: {names:?}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn the_pages_of_a_document_can_be_read() {
     let dir =
         std::env::temp_dir().join(format!("raven-rune-knowledge-pages-{}", std::process::id()));

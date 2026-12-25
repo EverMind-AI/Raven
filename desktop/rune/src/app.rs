@@ -412,6 +412,25 @@ pub struct ComposerAttachment {
     pub size: Option<u64>,
 }
 
+/// The task group the next message moves on, held for the conversation it
+/// was picked in.
+#[derive(Clone, Debug)]
+pub struct MoveOn {
+    /// The conversation the group lives in: the hold belongs to it alone.
+    pub session: String,
+    pub group: String,
+    pub title: String,
+    pub summary: String,
+}
+
+/// A message waiting for the running turn to end. It carries the task group
+/// it moves on, so the note and the message arrive together.
+#[derive(Clone, Debug)]
+pub struct QueuedMessage {
+    pub text: String,
+    pub move_on: Option<String>,
+}
+
 /// One instance's file tray: the path being typed, the files waiting to go
 /// with the next message, and whether the tray is open.
 #[derive(Clone, Default)]
@@ -3198,6 +3217,8 @@ pub enum Action {
         text: String,
         media: Vec<String>,
         inject: bool,
+        /// The task group the message moves on, when it is about one.
+        move_on: Option<String>,
     },
     SlashClear {
         session: String,
@@ -5284,7 +5305,7 @@ pub struct State {
     pub composer_status: Option<String>,
     pub composer_confirm_clear: bool,
     pub slash_busy: bool,
-    pub queues: BTreeMap<String, Vec<String>>,
+    pub queues: BTreeMap<String, Vec<QueuedMessage>>,
     pub queue_edit_index: Option<usize>,
     pub queue_edit_text: TextEdit,
     pub attachments: Vec<ComposerAttachment>,
@@ -5543,6 +5564,9 @@ pub struct State {
     pub boards: Option<TaskBoards>,
     pub boards_busy: bool,
     pub boards_status: Option<String>,
+    /// The task group the next message moves on, held for the conversation
+    /// it was picked in.
+    pub move_on: Option<MoveOn>,
     /// Which of the two things the tasks page shows.
     pub tasks_view: TasksView,
     /// The boards of the sessions whose cards are open, by session.
@@ -6142,6 +6166,7 @@ impl Default for State {
             boards: None,
             boards_busy: false,
             boards_status: None,
+            move_on: None,
             tasks_view: TasksView::default(),
             task_boards: BTreeMap::new(),
             board_cards_open: BTreeSet::new(),
@@ -6451,7 +6476,7 @@ impl State {
             && self.attachments_pending() == 0
     }
 
-    pub fn queued_for(&self, session: Option<&str>) -> &[String] {
+    pub fn queued_for(&self, session: Option<&str>) -> &[QueuedMessage] {
         session
             .and_then(|id| self.queues.get(id))
             .map(Vec::as_slice)
@@ -6494,7 +6519,11 @@ impl State {
                 .join("\n");
             text = format!("{text}\n\n{ATTACHMENT_NOTE}\n{list}");
         }
-        self.queues.entry(session).or_default().push(text);
+        let (text, move_on) = self.take_move_on(&text);
+        self.queues
+            .entry(session)
+            .or_default()
+            .push(QueuedMessage { text, move_on });
         self.composer = TextEdit::new("");
         self.attachments.clear();
         self.queue_edit_index = None;
@@ -6509,7 +6538,7 @@ impl State {
             .queues
             .get(&session)
             .and_then(|queue| queue.get(index))
-            .cloned()
+            .map(|item| item.text.clone())
         else {
             return;
         };
@@ -6535,7 +6564,7 @@ impl State {
                 if text.is_empty() {
                     queue.remove(index);
                 } else {
-                    queue[index] = text;
+                    queue[index].text = text;
                 }
             }
         }
@@ -6568,7 +6597,7 @@ impl State {
         let Some(session) = self.selected.as_ref().map(|entry| entry.id.clone()) else {
             return;
         };
-        let Some(text) = self
+        let Some(queued) = self
             .queues
             .get_mut(&session)
             .and_then(|queue| (!queue.is_empty()).then(|| queue.remove(0)))
@@ -6576,14 +6605,16 @@ impl State {
             return;
         };
         self.queue_edit_index = None;
+        let text = queued.text.clone();
         let (_, media) = split_attachments(&text);
         if !self.dispatch(Action::Send {
             session: session.clone(),
             text: text.clone(),
             media,
             inject: false,
+            move_on: queued.move_on.clone(),
         }) {
-            self.queues.entry(session).or_default().insert(0, text);
+            self.queues.entry(session).or_default().insert(0, queued);
             return;
         }
         self.sending = true;
@@ -6614,6 +6645,7 @@ impl State {
             text,
             media: Vec::new(),
             inject: false,
+            move_on: None,
         });
     }
 
@@ -6872,12 +6904,17 @@ impl State {
                 .join("\n");
             text = format!("{text}\n\n{ATTACHMENT_NOTE}\n{list}");
         }
+        // A message about a task group names the group in its own words, so
+        // the answer says which task it is about even when the board is not
+        // on screen.
+        let (text, move_on) = self.take_move_on(&text);
         if self.running {
             self.sending = self.dispatch(Action::Send {
                 session,
                 text,
                 media,
                 inject: true,
+                move_on,
             });
         } else if self.can_send() {
             self.sending = self.dispatch(Action::Send {
@@ -6885,6 +6922,7 @@ impl State {
                 text,
                 media,
                 inject: false,
+                move_on,
             });
         }
     }
@@ -9835,6 +9873,57 @@ impl State {
             .groups
             .iter()
             .find(|row| row.id == group)
+    }
+
+    /// Hold a task group for the next message of its conversation, and open
+    /// that conversation: the message is about the group, so the reader is
+    /// put where they write it.
+    pub fn hold_move_on(&mut self, session: &str, group: &str, title: &str, summary: &str) {
+        self.move_on = Some(MoveOn {
+            session: session.to_owned(),
+            group: group.to_owned(),
+            title: title.to_owned(),
+            summary: summary.to_owned(),
+        });
+        self.tasks_open = false;
+        if let Some(entry) = self
+            .sessions
+            .iter()
+            .find(|entry| entry.id == session)
+            .cloned()
+        {
+            self.open(Action::Open(entry));
+        }
+    }
+
+    /// Put the held group away: the next message is about something else.
+    pub fn clear_move_on(&mut self) {
+        self.move_on = None;
+    }
+
+    /// The group the next message of the conversation on screen moves on.
+    /// A hold belongs to the conversation it was picked in.
+    pub fn move_on_for(&self) -> Option<&MoveOn> {
+        let current = self.selected.as_ref()?;
+        self.move_on
+            .as_ref()
+            .filter(|held| held.session == current.id)
+    }
+
+    /// The text a message about the held group goes out with, and the group
+    /// it moves on. The group is named in the message itself, so the answer
+    /// says which task it is about even when the board is not on screen.
+    pub fn take_move_on(&mut self, text: &str) -> (String, Option<String>) {
+        let Some(held) = self.move_on_for().cloned() else {
+            return (text.to_owned(), None);
+        };
+        self.move_on = None;
+        let head = crate::i18n::fill("On \"{title}\":", &[("title", &held.title)]);
+        if text.contains(head.as_str()) {
+            (text.to_owned(), Some(held.group))
+        } else {
+            (format!("{head}\n{text}"), Some(held.group))
+        }
     }
 
     /// Set one of a step's questions aside. A group that asks nothing more
@@ -21749,7 +21838,7 @@ mod parity_tests {
         state.commands = Some(sender);
         state.composer = TextEdit::new("second");
         state.queue_message();
-        assert_eq!(state.queued_for(Some("s1")), &["second".to_string()]);
+        assert_eq!(state.queued_for(Some("s1"))[0].text, "second");
         assert!(state.composer.text.is_empty());
         state.composer = TextEdit::new("third");
         state.queue_message();
@@ -21759,9 +21848,10 @@ mod parity_tests {
         assert_eq!(state.queue_edit_text.text, "second");
         state.queue_edit_text = TextEdit::new("second edited");
         state.commit_queue_edit();
-        assert_eq!(state.queued_for(Some("s1"))[0], "second edited");
+        assert_eq!(state.queued_for(Some("s1"))[0].text, "second edited");
         state.remove_queued(1);
-        assert_eq!(state.queued_for(Some("s1")), &["second edited".to_string()]);
+        assert_eq!(state.queued_for(Some("s1")).len(), 1);
+        assert_eq!(state.queued_for(Some("s1"))[0].text, "second edited");
 
         state.event(TurnEvent::Complete {
             turn_id: "turn-1".into(),
@@ -26416,5 +26506,63 @@ mod workspace_source_tests {
             &mut Tx::default(),
         );
         assert!(!state.file_source);
+    }
+}
+
+#[cfg(test)]
+mod move_on_tests {
+    use super::*;
+
+    fn state_on(session: &str) -> State {
+        let mut state = State::default();
+        state.selected = Some(Session::new(session.into(), "Session one"));
+        state
+    }
+
+    #[test]
+    fn a_task_group_is_named_in_the_message_that_moves_it_on() {
+        let mut state = state_on("s1");
+        state.hold_move_on(
+            "s1",
+            "g1",
+            "Cut the release",
+            "The bundle needs a version bump.",
+        );
+        let (text, group) = state.take_move_on("Ship it.");
+        assert_eq!(group.as_deref(), Some("g1"));
+        assert!(text.starts_with("On \"Cut the release\":"), "{text}");
+        assert!(text.ends_with("Ship it."), "{text}");
+        // The bar is put away with the message that carried it.
+        assert!(state.move_on.is_none());
+    }
+
+    #[test]
+    fn a_message_that_already_names_the_group_is_left_as_it_was() {
+        let mut state = state_on("s1");
+        state.hold_move_on("s1", "g1", "Cut the release", "");
+        let head = "On \"Cut the release\":";
+        let (text, group) = state.take_move_on(&format!("{head}\nShip it."));
+        assert_eq!(group.as_deref(), Some("g1"));
+        assert_eq!(text, "On \"Cut the release\":\nShip it.");
+    }
+
+    #[test]
+    fn a_held_task_group_belongs_to_the_conversation_it_was_picked_in() {
+        let mut state = state_on("s1");
+        state.hold_move_on("s2", "g1", "Cut the release", "");
+        assert!(state.move_on_for().is_none());
+        let (text, group) = state.take_move_on("Ship it.");
+        assert_eq!(group, None);
+        assert_eq!(text, "Ship it.");
+    }
+
+    #[test]
+    fn a_put_away_task_group_is_not_named_in_the_message() {
+        let mut state = state_on("s1");
+        state.hold_move_on("s1", "g1", "Cut the release", "");
+        state.clear_move_on();
+        let (text, group) = state.take_move_on("Ship it.");
+        assert_eq!(group, None);
+        assert_eq!(text, "Ship it.");
     }
 }
