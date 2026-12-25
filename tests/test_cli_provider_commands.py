@@ -8,6 +8,7 @@ The ``provider login <name>`` command dispatches to registered OAuth handlers
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -658,6 +659,99 @@ def test_provider_login_openai_codex_says_so_when_it_would_do_nothing(
     assert "provider reset openai-codex" in r.stdout
     assert calls == [], "the driver was asked for a token anyway"
     assert opened_urls == [], "a browser tab was opened for a sign-in that did not happen"
+
+
+def test_provider_login_openai_codex_removes_a_non_utf8_auth_file_before_litellm_reads_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    opened_urls: list[str],
+) -> None:
+    """The missing-credential error sends the user here. LiteLLM's
+    ``Authenticator._read_auth_file`` only catches ``OSError``,
+    ``JSONDecodeError`` and ``ValidationError``, so the same non-UTF-8 bytes
+    abort the device flow unless they are no longer at ``auth.json`` when the
+    driver opens it.
+    """
+    from litellm.llms.chatgpt.authenticator import Authenticator
+
+    token_dir = tmp_path / "chatgpt"
+    token_dir.mkdir()
+    auth = token_dir / "auth.json"
+    raw = b"\x80\x81\xff"
+    auth.write_bytes(raw)
+    monkeypatch.setenv("CHATGPT_TOKEN_DIR", str(token_dir))
+
+    seen: list[object] = []
+    real_read = Authenticator._read_auth_file
+
+    def get_access_token(self) -> str:
+        seen.append(real_read(self))
+        return "fresh-token"
+
+    monkeypatch.setattr(Authenticator, "get_access_token", get_access_token)
+
+    result = runner.invoke(app, ["provider", "login", "openai-codex"])
+
+    assert result.exit_code == 0, result.stdout
+    assert seen == [None], "LiteLLM still opened the non-UTF-8 auth file"
+    assert list(token_dir.iterdir()) == []
+    assert "Authenticated with OpenAI Codex" in result.stdout
+    assert opened_urls == ["https://auth.openai.com/codex/device"]
+
+
+def test_provider_login_openai_codex_names_an_auth_file_it_cannot_remove(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    opened_urls: list[str],
+) -> None:
+    """A locked file on Windows ends the command with a message, not a traceback."""
+    auth = tmp_path / "auth.json"
+    auth.write_bytes(b"\x80\x81\xff")
+    monkeypatch.setenv("CHATGPT_TOKEN_DIR", str(tmp_path))
+
+    def locked(*_args, **_kwargs) -> None:
+        raise PermissionError(13, "in use by another process")
+
+    monkeypatch.setattr(Path, "unlink", locked)
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+
+    result = runner.invoke(app, ["provider", "login", "openai-codex"])
+
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    output = "".join(result.stdout.split())
+    assert "Authenticationerror:" in output
+    assert "".join(str(auth).split()) in output
+    assert opened_urls == []
+
+
+def test_provider_login_openai_codex_names_a_credential_copy_it_cannot_write(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    opened_urls: list[str],
+) -> None:
+    """The copy written beside ``auth.json`` fails the same way: a message, not a traceback."""
+    auth = tmp_path / "auth.json"
+    auth.write_text('{"device_code_requested_at": 1.0, "account_id": "acct"}', encoding="utf-8")
+    monkeypatch.setenv("CHATGPT_TOKEN_DIR", str(tmp_path))
+    real = Path.write_text
+
+    def denied(self: Path, *args, **kwargs) -> int:
+        if self.name == "auth.json.tmp":
+            raise PermissionError(13, "Permission denied", str(self))
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", denied)
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+
+    result = runner.invoke(app, ["provider", "login", "openai-codex"])
+
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    output = "".join(result.stdout.split())
+    assert "Authenticationerror:" in output
+    assert "".join(f"{auth}.tmp".split()) in output
+    assert opened_urls == []
 
 
 def test_provider_login_openai_codex_signs_in_over_a_credential_that_stopped_working(

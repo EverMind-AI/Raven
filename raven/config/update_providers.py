@@ -533,11 +533,13 @@ def oauth_credentials_present(provider_name: str) -> bool:
         return stored_credentials() is not None
 
     if provider_name == "github_copilot":
-        # LiteLLM stores the device token as bare text, so "parses" is only
-        # "holds something".
+        # LiteLLM decodes the device token with json.detect_encoding, so a
+        # UTF-16 file is a credential. Only bytes that encoding cannot decode
+        # are absent. UnicodeDecodeError is a ValueError, not an OSError.
         try:
-            return bool(_oauth_token_path(provider_name).read_text(encoding="utf-8").strip())
-        except OSError:
+            raw = _oauth_token_path(provider_name).read_bytes()
+            return bool(raw.decode(json.detect_encoding(raw)).strip())
+        except (OSError, ValueError):
             return False
 
     return _oauth_token_path(provider_name).exists()

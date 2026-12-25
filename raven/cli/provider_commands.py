@@ -158,7 +158,13 @@ def _login_openai_codex() -> None:
 
     # Otherwise the driver would wait for the earlier attempt to land rather than
     # start this one, silently, for as long as five minutes.
-    if clear_abandoned_device_code():
+    try:
+        abandoned = clear_abandoned_device_code()
+    except RuntimeError as exc:
+        console.print(f"[red]Authentication error: {exc}[/red]")
+        raise typer.Exit(1)
+
+    if abandoned:
         console.print("[dim]Discarded an unfinished sign-in from an earlier attempt.[/dim]")
 
     console.print("[cyan]Starting ChatGPT device flow...[/cyan]\n")

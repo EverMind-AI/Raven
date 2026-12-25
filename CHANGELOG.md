@@ -543,6 +543,25 @@ All notable changes to Raven are documented here.
 
 ### Fixed
 
+- A ChatGPT `auth.json` that is neither UTF-8 nor in the locale encoding, which
+  is what LiteLLM reads, is treated as a missing credential instead of raising
+  `UnicodeDecodeError`. `provider login` and the page sign-in remove that file
+  before LiteLLM's `Authenticator` opens it. It is removed, not renamed, so a
+  still-valid refresh token does not survive `provider reset`. A file in the
+  Windows code page now counts as a credential, as it does for LiteLLM.
+
+- A ChatGPT sign-in on Windows no longer stops with a raw `PermissionError` when
+  `auth.json` is read-only or another process has it open. The read-only
+  attribute is cleared, a held file is retried for under a second, and one that
+  still cannot be removed or replaced is named in the error. The same goes for
+  `auth.json.tmp`, the copy that replaces it, and one left by an interrupted
+  replace is removed first.
+
+- `oauth_credentials_present()` decodes the GitHub Copilot device token with the
+  same encoding detection as LiteLLM. Bytes it cannot decode count as signed
+  out instead of raising `UnicodeDecodeError`, and a UTF-16 token counts as a
+  credential.
+
 - Proactive compaction no longer replaces parallel `read_file` images with
   placeholders before the model has seen them. The proactive prune keeps the
   newest configured tool exchanges whole

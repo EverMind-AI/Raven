@@ -313,6 +313,37 @@ def _fake_module(name: str, **attrs):
     return mod
 
 
+def test_openai_codex_page_sign_in_removes_a_non_utf8_auth_file_before_litellm_reads_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Same recovery as ``provider login``, through the page starter. Removing
+    the clear that runs before ``Authenticator`` leaves the non-UTF-8 file in
+    place, and LiteLLM's ``_read_auth_file`` then raises ``UnicodeDecodeError``.
+    """
+    from litellm.llms.chatgpt.authenticator import Authenticator
+
+    token_dir = tmp_path / "chatgpt"
+    token_dir.mkdir()
+    auth = token_dir / "auth.json"
+    raw = b"\x80\x81\xff"
+    auth.write_bytes(raw)
+    monkeypatch.setenv("CHATGPT_TOKEN_DIR", str(token_dir))
+
+    seen: list[object] = []
+    real_read = Authenticator._read_auth_file
+
+    def _login_device_code(self) -> dict[str, str]:
+        seen.append(real_read(self))
+        return {"access_token": "fresh"}
+
+    monkeypatch.setattr(Authenticator, "_login_device_code", _login_device_code)
+
+    oauth_login._openai_codex(lambda *_args: None)
+
+    assert seen == [None], "LiteLLM still opened the non-UTF-8 auth file"
+    assert list(token_dir.iterdir()) == []
+
+
 def test_openai_codex_starter_hands_over_the_code_the_driver_mints(monkeypatch: pytest.MonkeyPatch) -> None:
     import sys
 

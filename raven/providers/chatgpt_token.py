@@ -14,9 +14,22 @@ stdout and polls for fifteen minutes.
 from __future__ import annotations
 
 import json
+import locale
 import os
+import stat
+import time
+from collections.abc import Callable
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
+
+#: What Windows answers when a file is read-only, or when replacing one that
+#: another process has open.
+_WINERROR_ACCESS_DENIED = 5
+#: What it answers when another process has open the file to delete or to move.
+_WINERROR_SHARING_VIOLATION = 32
+#: A scanner or sync client holds a file briefly: 0.75 s in all, then give up.
+_WRITE_PAUSES_S = (0.05, 0.1, 0.2, 0.4)
 
 
 def token_dir() -> Path:
@@ -36,9 +49,25 @@ def auth_file() -> Path:
     return token_dir() / (os.environ.get("CHATGPT_AUTH_FILE") or "auth.json")
 
 
+def _decode(raw: bytes) -> str | None:
+    """The auth file's text, or None when LiteLLM could not decode it either.
+
+    LiteLLM opens the file without an ``encoding``, so on Windows it reads the
+    ANSI code page: a file saved by Notepad or PowerShell 5.1 is a credential to
+    it. UTF-8 goes first because it rejects nearly all text in another encoding,
+    while a code page accepts most UTF-8 and garbles it.
+    """
+    for encoding in ("utf-8", locale.getpreferredencoding(False)):
+        with suppress(UnicodeDecodeError):
+            return raw.decode(encoding)
+
+    return None
+
+
 def _read_auth_file() -> dict[str, Any] | None:
     try:
-        data = json.loads(auth_file().read_text(encoding="utf-8"))
+        text = _decode(auth_file().read_bytes())
+        data = json.loads(text) if text is not None else None
     except (OSError, json.JSONDecodeError):
         return None
 
@@ -67,6 +96,59 @@ _EXPIRED = (
 _MISSING = "no ChatGPT credentials found -- run `raven provider login openai-codex`"
 
 
+def _change_auth_file(path: Path, change: Callable[[], None]) -> None:
+    """Run ``change``, which writes, deletes or replaces ``path``, past a Windows refusal.
+
+    ``path`` is the auth file or the copy that is about to replace it. Windows
+    refuses the last two while the file is read-only (WinError 5) or another
+    process has it open (WinError 32 to delete, 5 to replace). The first ends
+    when the attribute is cleared, the second when that process lets go. The
+    mode is only touched on WinError 5: on POSIX a refusal is about the
+    directory, and ``S_IWRITE`` alone would leave the file unreadable.
+
+    Raises ``RuntimeError`` naming the file when it still cannot be changed. For
+    a replace refused with WinError 32 that is the copy being moved, which
+    Windows reports in ``filename``.
+    """
+    pauses = iter(_WRITE_PAUSES_S)
+    while True:
+        try:
+            return change()
+        except OSError as exc:
+            pause = next(pauses, None) if isinstance(exc, PermissionError) else None
+            if pause is None:
+                moving = getattr(exc, "winerror", None) == _WINERROR_SHARING_VIOLATION and exc.filename
+                raise RuntimeError(
+                    f"could not change {moving or path} ({exc.strerror}) -- close any program "
+                    "that has it open or delete it by hand, then sign in again"
+                ) from exc
+            if getattr(exc, "winerror", None) == _WINERROR_ACCESS_DENIED:
+                with suppress(OSError):
+                    os.chmod(path, stat.S_IWRITE)
+            time.sleep(pause)
+
+
+def _discard_unreadable_auth_file() -> None:
+    """Remove an auth file LiteLLM cannot decode so a sign-in can open the path.
+
+    LiteLLM's ``Authenticator._read_auth_file`` reads the file as text and only
+    catches ``OSError``, ``JSONDecodeError`` and ``ValidationError``.
+    ``UnicodeDecodeError`` is none of those, so the device flow the
+    missing-credential error tells the user to start dies on the same bytes.
+    Invalid JSON stays put: that reader already treats it as absent. The file
+    is removed, not renamed: a rename would leave the credential beside the
+    path, and ``provider reset`` only deletes ``auth.json``.
+    """
+    path = auth_file()
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return
+
+    if _decode(raw) is None:
+        _change_auth_file(path, lambda: path.unlink(missing_ok=True))
+
+
 def clear_abandoned_device_code() -> bool:
     """Forget a device code nobody finished using. True when one was there.
 
@@ -75,24 +157,45 @@ def clear_abandoned_device_code() -> bool:
     waits for that one to land instead of starting its own, printing nothing while
     it does. After an abandoned attempt -- the window closed, the code expired --
     that turns ``provider login`` into five silent minutes.
+
+    A file LiteLLM cannot decode is removed first, because both sign-in paths
+    call this before constructing its ``Authenticator``. That removal alone
+    returns False: no device code was read from the file.
+
+    Raises ``RuntimeError`` naming the file when it, or the copy that replaces it,
+    cannot be changed.
     """
+    _discard_unreadable_auth_file()
+
     data = _read_auth_file()
     if not data or "device_code_requested_at" not in data:
         return False
 
     del data["device_code_requested_at"]
+    path = auth_file()
     if data:
         # Written through a temp file: this is the only copy of a credential, and
         # what is left of it after dropping one key is still the whole record. The
         # mode goes on the replacement, which is a new file under the umask -- the
         # one this credential had is on the inode being replaced.
-        path = auth_file()
         tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(json.dumps(data), encoding="utf-8")
-        tmp.chmod(0o600)
-        os.replace(tmp, path)
+
+        def write_copy() -> None:
+            tmp.write_text(json.dumps(data), encoding="utf-8")
+            tmp.chmod(0o600)
+
+        # One left by an interrupted replace may be read-only, which a write
+        # does not get past, and it holds a copy of the credential as well.
+        _change_auth_file(tmp, lambda: tmp.unlink(missing_ok=True))
+        try:
+            _change_auth_file(tmp, write_copy)
+            _change_auth_file(path, lambda: os.replace(tmp, path))
+        finally:
+            # Only there after a failure, holding a copy of the credential.
+            with suppress(OSError):
+                tmp.unlink(missing_ok=True)
     else:
-        auth_file().unlink(missing_ok=True)
+        _change_auth_file(path, lambda: path.unlink(missing_ok=True))
 
     return True
 

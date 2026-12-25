@@ -494,6 +494,51 @@ def test_a_file_that_is_not_a_credential_is_not_reported_as_one(
     assert _configured(cfg_path, slug) is True
 
 
+def test_a_non_utf8_copilot_token_is_not_a_credential(
+    cfg_path: Path,
+    oauth_home: Path,
+) -> None:
+    """Bytes ``json.detect_encoding`` still calls UTF-8, and that UTF-8 cannot
+    decode, are not a device token. ``UnicodeDecodeError`` is a ``ValueError``,
+    not an ``OSError``. The credential check reports the provider as signed out;
+    letting the error out crashes every gate that asks."""
+    from raven.config.update_providers import oauth_credentials_present
+
+    path = _oauth_token_path("github_copilot")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"\x80\x81\xff")
+
+    assert oauth_credentials_present("github_copilot") is False
+    assert _configured(cfg_path, "github_copilot") is False
+
+
+def test_a_utf16_copilot_token_is_a_credential(
+    cfg_path: Path,
+    oauth_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """LiteLLM decodes the device token with ``json.detect_encoding``, so a
+    UTF-16 access token is a session. Reporting it absent sends ``provider test``
+    to login for a file that the same login reads and accepts."""
+    from litellm.llms.github_copilot.authenticator import Authenticator
+
+    from raven.config.update_providers import oauth_credentials_present
+
+    path = _oauth_token_path("github_copilot")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # The suite fixture drops the variable, and LiteLLM only sees a directory
+    # named by it. Point both readers at the file this test just chose.
+    monkeypatch.setenv("GITHUB_COPILOT_TOKEN_DIR", str(path.parent))
+    path.write_bytes("gho_dummytoken\n".encode("utf-16"))
+
+    assert oauth_credentials_present("github_copilot") is True
+    assert _configured(cfg_path, "github_copilot") is True
+    authenticator = Authenticator()
+    assert authenticator._stored_access_token() == "gho_dummytoken"
+    # The public reader returns that token and does not start device login.
+    assert authenticator.get_access_token() == "gho_dummytoken"
+
+
 def test_reset_clears_copilots_api_key_too(cfg_path: Path, oauth_home: Path) -> None:
     """The API key outlives the access token it came from, and LiteLLM keeps
     using it -- a disconnect that leaves it behind does not disconnect."""
