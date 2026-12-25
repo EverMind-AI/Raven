@@ -16172,6 +16172,26 @@
     "The upgrade could not start.": "升级没有开始。",
     "Raven is not serving here, so it cannot install itself.": "这里没有在运行的 Raven，它无法给自己安装新版本。",
     "Upgrading Raven...": "正在升级 Raven...",
-    "The gateway disconnected.": "网关已断开。"
+    "The gateway disconnected.": "网关已断开。",
+    "No preview of the change": "无法预览改动",
+    "Shortened to what fits -- the rest is not shown": "内容过长，这里只显示了前一部分",
+    "An answer given for the whole conversation also opens them in the sandbox every conversation shares, until Raven restarts.": "为整个会话给出的答案，也会在所有会话共用的那个沙箱里放开这些连接，直到 Raven 重启。",
+    "Restart the whole Raven process so the pending changes take effect. Channels reconnect after a few seconds.": "重启整个 Raven 进程，让待生效的改动生效。渠道会断开几秒后重连。",
+    "Reload Raven so the pending changes take effect. The process stays up; running work finishes first.": "重新加载 Raven，让待生效的改动生效。进程不中断，正在跑的任务会先跑完。",
+    "Connect {name}": "接入 {name}",
+    "Model: {model}": "模型：{model}",
+    "Security: {note}": "涉及安全：{note}",
+    "(default)": "（默认值）",
+    "(follows the main model)": "（跟随主模型）",
+    "(off)": "（关闭）",
+    "Takes effect at once": "立即生效",
+    "Nothing reads this setting yet": "目前没有代码读取这个设置",
+    "Restarts the memory server to take effect": "会重启记忆服务使其生效",
+    "Takes effect from the next message, no restart": "下一条消息起生效，不用重启",
+    "Takes effect after a reload": "需要重新加载（reload）后生效",
+    "Takes effect after Raven restarts": "需要重启 Raven 后生效",
+    "After you allow, a card of its own asks you for this key. It is saved directly and never goes through Raven.": "允许后会单独弹出一张卡片让你填这个 key，直接保存，不经过 Raven",
+    "This key cannot be entered here; set it in Settings.": "这个 key 不能在这里填，请去设置里填写",
+    "A key is already set; entering a new one replaces it.": "已经设置过 key，填新的会替换它"
   }
 }

@@ -17699,7 +17699,9 @@ impl State {
                 kind: "shell.exec".into(),
                 suggested_pattern: "git commit *".into(),
                 origin: None,
-                evidence: Value::Null,
+                // The engine's own account of the call: the card lays it out
+                // by its kind, the way the web client's does.
+                evidence: json!({"command": "git commit -m \"release 1.4\""}),
             },
         );
         // The card belongs to the conversation that asked for it: a tool
