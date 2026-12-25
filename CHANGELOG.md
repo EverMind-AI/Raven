@@ -551,9 +551,10 @@ All notable changes to Raven are documented here.
   catches `OSError`, `JSONDecodeError` and `ValidationError`. Removing it,
   rather than renaming it, is what keeps a still-valid refresh token from
   surviving `provider reset`.
-- A non-UTF-8 GitHub Copilot device token is treated as absent by the
-  credential check, instead of raising `UnicodeDecodeError` from
-  `oauth_credentials_present()`.
+- `oauth_credentials_present()` decodes the GitHub Copilot device token with the
+  same encoding detection as LiteLLM. Bytes it cannot decode count as signed
+  out instead of raising `UnicodeDecodeError`, and a UTF-16 token counts as a
+  credential.
 
 - Proactive compaction no longer replaces parallel `read_file` images with
   placeholders before the model has seen them. The proactive prune keeps the
