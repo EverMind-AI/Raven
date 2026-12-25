@@ -970,14 +970,26 @@ fn rail(state: &State) -> El {
         .center_y()
         .justify_between()
         .child(label("Sessions", 13.0, 600.0, MUTED))
-        .child(button_with_icon(
-            "refresh",
-            &icons::RELOAD,
-            "Refresh",
-            false,
-            state.can_switch(),
-            |s| s.open(Action::Refresh),
-        ));
+        .child(
+            row()
+                .gap(4.0)
+                .child(icon_button(
+                    "rail-collapse",
+                    &icons::SESSIONS,
+                    "Collapse sidebar",
+                    false,
+                    true,
+                    State::collapse_rail,
+                ))
+                .child(button_with_icon(
+                    "refresh",
+                    &icons::RELOAD,
+                    "Refresh",
+                    false,
+                    state.can_switch(),
+                    |s| s.open(Action::Refresh),
+                )),
+        );
     let mut search = text_input(&state.search, TextStyle::new(12.5, 450.0))
         .key("session-search")
         .label(crate::i18n::localize("Search messages".into()))
@@ -8089,6 +8101,18 @@ fn main_window(state: &State, cx: &mut Cx<State>) -> El {
             "Open the desk for deliverables, tasks and changes"
         }),
     );
+    if !state.rail_open {
+        // The rail folded away leaves nothing behind it, so the button that
+        // brings it back stands in the window's own header.
+        header_actions = header_actions.child(icon_button(
+            "rail-expand",
+            &icons::SESSIONS,
+            "Expand sidebar",
+            false,
+            true,
+            State::expand_rail,
+        ));
+    }
     header_actions = header_actions.child(button_with_icon(
         "open-export",
         &icons::DOWNLOAD,
@@ -8134,9 +8158,13 @@ fn main_window(state: &State, cx: &mut Cx<State>) -> El {
         .key("raven-window")
         .w_full()
         .h_full()
-        .fill(color(BASE))
-        .child(rail(state))
-        .child(el().w(1.0).h_full().fill(color(RULE)))
+        .fill(color(BASE));
+    if state.rail_open {
+        root = root
+            .child(rail(state))
+            .child(el().w(1.0).h_full().fill(color(RULE)));
+    }
+    root = root
         .child(main)
         .on_drop_file_handles(
             |s: &mut State, files: &[rune::FileHandle], _tx: &mut rune::Tx| {

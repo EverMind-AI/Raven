@@ -2028,6 +2028,55 @@ fn the_settings_list_is_narrowed_by_what_the_reader_types() {
 }
 
 #[test]
+fn the_session_rail_folds_away_and_comes_back() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-rail-fold-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the rail fold directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("rail-fold.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "rail-collapse"}, {"t": 0.60, "type": "tap", "key": "rail-expand"}]}"#,
+    )
+    .expect("write the rail fold script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.40,1.00".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted rail fold run must finish");
+    let folded: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.0.json")).expect("read the folded rail tree"),
+    )
+    .expect("the folded rail tree is valid JSON");
+    let keys = tree_keys(&folded);
+    assert!(
+        !keys.iter().any(|found| found == "session-rail"),
+        "the folded rail is still on screen: {keys:?}"
+    );
+    assert!(
+        keys.iter().any(|found| found == "rail-expand"),
+        "the folded rail cannot be brought back: {keys:?}"
+    );
+    let opened: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.1.json")).expect("read the opened rail tree"),
+    )
+    .expect("the opened rail tree is valid JSON");
+    let keys = tree_keys(&opened);
+    assert!(
+        keys.iter().any(|found| found == "session-rail"),
+        "the rail did not come back: {keys:?}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn the_pages_of_a_document_can_be_read() {
     let dir =
         std::env::temp_dir().join(format!("raven-rune-knowledge-pages-{}", std::process::id()));
