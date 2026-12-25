@@ -8065,6 +8065,8 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
         // So does the context card, above the chip that opened it.
         layer.extend(context_card_layer(state, light));
         layer.extend(turn_nav_tip_layer(state, light));
+        // And the conversation's menu, at the end of the header.
+        layer.extend(conversation_menu_layer(state, light));
         main_window(state, cx)
     };
     rune_kit::root(page, layer)
@@ -8072,6 +8074,55 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
 
 /// The window a conversation lives in: the rail, the transcript and the
 /// composer.
+/// The conversation's menu at the end of the header: the button that
+/// opens it, and the anchor the menu hangs from.
+fn conversation_menu(state: &State) -> El {
+    let kit = Kit::neutral(!light_mode());
+    let button = icon_button(
+        "conversation-menu",
+        &icons::MORE,
+        "Conversation menu",
+        false,
+        state.selected.is_some(),
+        State::toggle_export_menu,
+    );
+    rune_kit::Menu::new("conversation-menu")
+        .label(crate::i18n::localize("Conversation menu".into()))
+        .trigger(button)
+        .open(state.export_menu_open)
+        .build_trigger(&kit)
+}
+
+/// The conversation's menu: what the reader can do with the conversation
+/// besides reading it.
+fn conversation_menu_layer(state: &State, light: bool) -> Vec<El> {
+    let mut layer = Vec::new();
+    if !state.export_menu_open {
+        return layer;
+    }
+    let kit = Kit::neutral(!light);
+    let menu = rune_kit::Menu::new("conversation-menu")
+        .label(crate::i18n::localize("Conversation menu".into()))
+        .item(
+            rune_kit::MenuItem::new(crate::i18n::localize("Export".into()))
+                .key("conversation-menu-export")
+                .icon(&icons::DOWNLOAD)
+                .on_select(|s: &mut State| s.open_export_flow("export")),
+        )
+        .item(
+            rune_kit::MenuItem::new(crate::i18n::localize("Report a problem".into()))
+                .key("conversation-menu-report")
+                .icon(&icons::INFO)
+                .on_select(|s: &mut State| s.open_export_flow("report")),
+        )
+        .open(true)
+        .placement(rune_kit::Placement::BottomEnd)
+        .gutter(6.0)
+        .on_close(|s: &mut State| s.close_export_menu());
+    menu.build_overlay(&kit, &mut layer);
+    layer
+}
+
 /// The conversation's name in the window's header: the heading is the
 /// control, the way the web client's is. A reader who presses it is asking
 /// to rename the conversation, and the name becomes a field.
@@ -8199,14 +8250,7 @@ fn main_window(state: &State, cx: &mut Cx<State>) -> El {
             State::expand_rail,
         ));
     }
-    header_actions = header_actions.child(button_with_icon(
-        "open-export",
-        &icons::DOWNLOAD,
-        "Export",
-        false,
-        state.selected.is_some(),
-        State::open_export,
-    ));
+    header_actions = header_actions.child(conversation_menu(state));
     if state.connection == Connection::Offline {
         header_actions = header_actions.child(button_with_icon(
             "reconnect",
