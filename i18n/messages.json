@@ -16154,6 +16154,8 @@
     "Footnotes": "脚注",
     "Move on": "推进",
     "Put away": "收起",
-    "On \"{title}\":": "关于「{title}」："
+    "On \"{title}\":": "关于「{title}」：",
+    "Find a setting": "筛选设置",
+    "No matching sections": "没有匹配的设置分类"
   }
 }

@@ -5393,6 +5393,8 @@ pub struct State {
     pub confirm_delete: bool,
     pub settings_open: bool,
     pub settings_tab: SettingsTab,
+    /// What the reader is looking for in the settings list.
+    pub settings_query: TextEdit,
     pub theme: Theme,
     pub language: String,
     pub general_busy: bool,
@@ -6023,6 +6025,7 @@ impl Default for State {
             confirm_delete: false,
             settings_open: false,
             settings_tab: SettingsTab::General,
+            settings_query: TextEdit::new(""),
             theme: Theme::System,
             language: "en".into(),
             general_busy: false,
@@ -7967,6 +7970,7 @@ impl State {
 
     pub fn open_settings(&mut self) {
         self.settings_open = true;
+        self.settings_query = TextEdit::new("");
         self.browser_open = false;
         self.skills_open = false;
         self.workspace_open = false;
@@ -7998,6 +8002,10 @@ impl State {
     }
 
     pub fn show_settings_tab(&mut self, tab: SettingsTab) {
+        // The list is found again from the top: the section that was picked
+        // is the one the reader wanted, and the words that led to it have
+        // done their work.
+        self.settings_query = TextEdit::new("");
         match tab {
             SettingsTab::General => self.show_general(),
             SettingsTab::Usage => self.show_usage(),
