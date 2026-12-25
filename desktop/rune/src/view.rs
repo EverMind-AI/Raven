@@ -1083,51 +1083,6 @@ fn rail(state: &State) -> El {
             State::clear_search,
         ));
     }
-    if state.renaming.is_some() {
-        let mut rename = text_input(&state.rename, TextStyle::new(12.5, 450.0))
-            .key("session-rename")
-            .label(crate::i18n::localize("Session title".into()))
-            .w_full()
-            .h(32.0)
-            .px(9.0)
-            .color(color(TEXT))
-            .placeholder(crate::i18n::localize("Session title".into()), color(MUTED))
-            .on_edit(|s: &mut State| &mut s.rename)
-            .on_submit(|s: &mut State, _| s.commit_rename());
-        if !state.can_switch() {
-            rename = rename.disabled(true);
-        }
-        panels = panels.child(
-            col()
-                .w_full()
-                .padding(8.0)
-                .gap(6.0)
-                .radius(7.0)
-                .fill(color(PANEL))
-                .border_sides([1.0; 4], color(RULE))
-                .child(label("Rename session", 12.0, 600.0, MUTED))
-                .child(rename)
-                .child(
-                    row()
-                        .w_full()
-                        .gap(6.0)
-                        .child(
-                            button("rename-cancel", "Cancel", false, true, State::cancel_rename)
-                                .grow(1.0),
-                        )
-                        .child(
-                            button(
-                                "rename-save",
-                                "Save",
-                                true,
-                                state.can_switch(),
-                                State::commit_rename,
-                            )
-                            .grow(1.0),
-                        ),
-                ),
-        );
-    }
     if state.confirm_delete {
         panels = panels.child(
             col()
@@ -1197,7 +1152,7 @@ fn rail(state: &State) -> El {
                         "rename-session",
                         "Rename",
                         false,
-                        state.selected.is_some() && state.can_switch() && state.renaming.is_none(),
+                        state.selected.is_some() && state.can_rename() && state.renaming.is_none(),
                         State::begin_rename,
                     )
                     .grow(1.0),
@@ -8084,6 +8039,26 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
 
 /// The window a conversation lives in: the rail, the transcript and the
 /// composer.
+/// The conversation's name in the window's header: the heading is the
+/// control, the way the web client's is. A reader who presses it is asking
+/// to rename the conversation, and the name becomes a field.
+fn session_title(state: &State, title: &str) -> El {
+    let editable = state.selected.is_some() && state.can_rename();
+    let control = el()
+        .key("session-title")
+        .role("button")
+        .label(title)
+        .focusable(editable)
+        .child(label(title, 16.0, 620.0, TEXT).shrink().truncate());
+    if editable {
+        control
+            .cursor(rune::Cursor::Pointer)
+            .on_press(State::begin_rename)
+    } else {
+        control
+    }
+}
+
 /// The desk's button in the window's header: the mark, the caption, and a
 /// badge that counts what has arrived unread. The rest of what the desk is
 /// doing is in the button's name, the way the web client's chip says it.
@@ -8139,7 +8114,32 @@ fn desk_button(state: &State) -> El {
 fn main_window(state: &State, cx: &mut Cx<State>) -> El {
     let title = state.selected.as_ref().map_or("Sessions", Session::label);
     let mut heading = row().gap(10.0).center_y();
-    heading = heading.child(label(title, 16.0, 620.0, TEXT).shrink().truncate());
+    if state.renaming.is_some() {
+        // The name is edited where the name is shown: the heading gives way
+        // to a field, the way the web client's heading does.
+        let rename = text_input(&state.rename, TextStyle::new(15.0, 600.0).lh(20.0))
+            .key("title-rename")
+            .label(crate::i18n::localize("Session title".into()))
+            .w(340.0)
+            .h(36.0)
+            .px(9.0)
+            .radius(7.0)
+            .color(color(TEXT))
+            .border_sides([1.0; 4], color(GOLD))
+            .on_edit(|s: &mut State| &mut s.rename)
+            .on_submit(|s: &mut State, _| s.commit_rename())
+            .on_input_key(|s: &mut State, event: &rune::KeyEvent, _| {
+                if event.key == rune::Key::Escape {
+                    s.cancel_rename();
+                    true
+                } else {
+                    false
+                }
+            });
+        heading = heading.child(rename);
+    } else {
+        heading = heading.child(session_title(state, title));
+    }
     if let Some(tag) = workdir_tag(state) {
         heading = heading.child(tag);
     }
