@@ -4795,3 +4795,54 @@ fn a_graph_receipt_reads_as_a_table() {
     );
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn the_way_back_to_the_newest_message_is_offered_and_takes_the_reader_there() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-jump-latest-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the jump to latest directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("jump-latest.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.40, "type": "wheel", "key": "conversation", "dy": 600}, {"t": 0.90, "type": "tap", "key": "jump-to-latest"}]}"#,
+    )
+    .expect("write the jump to latest script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.70,1.60".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted jump to latest run must finish");
+    let away: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.0.json")).expect("read the away tree"),
+    )
+    .expect("the away tree is valid JSON");
+    let pill = element_rect(&away, "jump-to-latest").expect("the pill has a box");
+    let composer = element_rect(&away, "composer-panel").expect("the composer has a box");
+    assert!(
+        pill[1] + pill[3] <= composer[1],
+        "the pill does not float above the composer: {pill:?} against {composer:?}"
+    );
+    let messages = element_rect(&away, "messages").expect("the transcript has a box");
+    let back: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.1.json")).expect("read the back tree"),
+    )
+    .expect("the back tree is valid JSON");
+    assert!(
+        !tree_keys(&back).iter().any(|key| key == "jump-to-latest"),
+        "the pill stayed after the reader was taken to the newest message"
+    );
+    let home = element_rect(&back, "messages").expect("the transcript has a box");
+    assert!(
+        home[1] < messages[1],
+        "the reader was not taken to the newest message: {home:?} against {messages:?}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
