@@ -10040,20 +10040,66 @@ fn settings_nav_row(state: &State, section: &SettingsSection) -> El {
     control.on_press(move |s: &mut State| s.show_settings_tab(tab))
 }
 
-fn settings_nav_group(state: &State, title: &str, sections: &[SettingsSection]) -> El {
+fn settings_nav_group(state: &State, title: &str, sections: &[SettingsSection]) -> Option<El> {
+    let needle = settings_needle(state);
+    let shown: Vec<&SettingsSection> = sections
+        .iter()
+        .filter(|section| settings_matches(section, title, &needle))
+        .collect();
+    if shown.is_empty() {
+        return None;
+    }
+    Some(
+        col()
+            .w_full()
+            .gap(2.0)
+            .child(label(title, 11.0, 600.0, MUTED).px(9.0))
+            .children(shown.iter().map(|section| settings_nav_row(state, section))),
+    )
+}
+
+/// The words the reader is looking for, in the shape the names are read in.
+fn settings_needle(state: &State) -> String {
+    state.settings_query.text.trim().to_lowercase()
+}
+
+/// Whether a section is one of the ones the reader is looking for: its name
+/// or the group it sits in, in either language.
+fn settings_matches(section: &SettingsSection, group: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    let words = [
+        section.title.to_lowercase(),
+        crate::i18n::localize(section.title.to_owned()).to_lowercase(),
+        group.to_lowercase(),
+        crate::i18n::localize(group.to_owned()).to_lowercase(),
+    ];
+    words.iter().any(|word| word.contains(needle))
+}
+
+/// The box the reader types in to narrow the settings list.
+fn settings_search(state: &State) -> El {
+    let hint = crate::i18n::localize("Find a setting".into());
+    let field = text_input(&state.settings_query, TextStyle::new(12.5, 450.0).lh(18.0))
+        .key("settings-search")
+        .label(hint.clone())
+        .w_full()
+        .h(30.0)
+        .px(9.0)
+        .color(color(TEXT))
+        .placeholder(hint, color(MUTED))
+        .on_edit(|s: &mut State| &mut s.settings_query);
     col()
         .w_full()
-        .gap(2.0)
-        .child(label(title, 11.0, 600.0, MUTED).px(9.0))
-        .children(
-            sections
-                .iter()
-                .map(|section| settings_nav_row(state, section)),
-        )
+        .radius(7.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .child(field)
 }
 
 fn settings_nav(state: &State) -> El {
-    col()
+    let mut nav = col()
         .key("settings-nav")
         .w(216.0)
         .h_full()
@@ -10061,30 +10107,34 @@ fn settings_nav(state: &State) -> El {
         .gap(14.0)
         .fill(color(RAIL))
         .child(label("Settings", 22.0, 650.0, TEXT))
-        .child(settings_nav_group(
-            state,
-            "Preferences",
-            &SETTINGS_PREFERENCES,
-        ))
-        .child(settings_nav_group(
-            state,
-            "Capabilities",
-            &SETTINGS_CAPABILITIES,
-        ))
-        .child(settings_nav_group(
-            state,
-            "Maintenance",
-            &SETTINGS_MAINTENANCE,
-        ))
-        .child(el().w_full().grow(1.0))
-        .child(icon_button(
-            "settings-close",
-            &icons::CLOSE,
-            "Close",
-            false,
-            true,
-            State::close_settings,
-        ))
+        .child(settings_search(state));
+    let mut groups = 0;
+    for (title, sections) in [
+        ("Preferences", &SETTINGS_PREFERENCES[..]),
+        ("Capabilities", &SETTINGS_CAPABILITIES[..]),
+        ("Maintenance", &SETTINGS_MAINTENANCE[..]),
+    ] {
+        if let Some(group) = settings_nav_group(state, title, sections) {
+            nav = nav.child(group);
+            groups += 1;
+        }
+    }
+    if groups == 0 {
+        nav = nav.child(
+            label("No matching sections", 12.0, 500.0, MUTED)
+                .key("settings-nav-empty")
+                .w_full()
+                .wrap_anywhere(),
+        );
+    }
+    nav.child(el().w_full().grow(1.0)).child(icon_button(
+        "settings-close",
+        &icons::CLOSE,
+        "Close",
+        false,
+        true,
+        State::close_settings,
+    ))
 }
 
 fn settings_page(state: &State) -> El {
@@ -10110,6 +10160,58 @@ fn settings_page(state: &State) -> El {
 }
 fn shot_color(hex: &str) -> Color {
     rune::color::hex(hex).expect("valid preview palette")
+}
+
+#[cfg(test)]
+mod settings_search_tests {
+    use super::{SETTINGS_CAPABILITIES, SETTINGS_PREFERENCES, settings_matches, settings_needle};
+    use crate::app::State;
+    use rune::TextEdit;
+
+    #[test]
+    fn a_setting_is_found_by_the_words_the_reader_types() {
+        assert!(settings_matches(
+            &SETTINGS_PREFERENCES[1],
+            "Preferences",
+            "usage"
+        ));
+        assert!(!settings_matches(
+            &SETTINGS_PREFERENCES[1],
+            "Preferences",
+            "cron"
+        ));
+    }
+
+    #[test]
+    fn a_group_is_found_by_its_own_name() {
+        assert!(settings_matches(
+            &SETTINGS_CAPABILITIES[0],
+            "Capabilities",
+            "capabilit"
+        ));
+        assert!(!settings_matches(
+            &SETTINGS_CAPABILITIES[0],
+            "Capabilities",
+            "preference"
+        ));
+    }
+
+    #[test]
+    fn an_empty_search_leaves_every_setting_in_the_list() {
+        assert!(settings_matches(
+            &SETTINGS_PREFERENCES[0],
+            "Preferences",
+            ""
+        ));
+    }
+
+    #[test]
+    fn the_words_are_read_as_they_were_typed() {
+        let mut state = State::default();
+        assert_eq!(settings_needle(&state), "");
+        state.settings_query = TextEdit::new("  Cron ");
+        assert_eq!(settings_needle(&state), "cron");
+    }
 }
 
 fn theme_preview_window(bg: &str, panel: &str, rule: &str, ink: &str) -> El {

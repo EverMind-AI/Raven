@@ -1978,6 +1978,56 @@ fn a_task_group_names_the_message_that_moves_it_on() {
 }
 
 #[test]
+fn the_settings_list_is_narrowed_by_what_the_reader_types() {
+    let dir =
+        std::env::temp_dir().join(format!("raven-rune-settings-search-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the settings search directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("settings-search.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "settings"}, {"t": 0.50, "type": "focus_key", "focus_key": "settings-search"}, {"t": 0.70, "type": "type", "text": "cron"}, {"t": 1.40, "type": "type", "text": "zzz"}]}"#,
+    )
+    .expect("write the settings search script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "1.20,1.90".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted settings search run must finish");
+    let narrowed: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.0.json")).expect("read the narrowed settings tree"),
+    )
+    .expect("the narrowed settings tree is valid JSON");
+    let keys = tree_keys(&narrowed);
+    assert!(
+        keys.iter().any(|found| found == "settings-nav-cron"),
+        "the narrowed settings tree has no cron row: {keys:?}"
+    );
+    assert!(
+        !keys.iter().any(|found| found == "settings-nav-general"),
+        "the narrowed settings tree still lists every section: {keys:?}"
+    );
+    let empty: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.1.json")).expect("read the empty settings tree"),
+    )
+    .expect("the empty settings tree is valid JSON");
+    let keys = tree_keys(&empty);
+    assert!(
+        keys.iter().any(|found| found == "settings-nav-empty"),
+        "the empty settings tree has no note: {keys:?}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn the_pages_of_a_document_can_be_read() {
     let dir =
         std::env::temp_dir().join(format!("raven-rune-knowledge-pages-{}", std::process::id()));
