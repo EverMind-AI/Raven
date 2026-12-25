@@ -1679,6 +1679,10 @@ pub const COMPOSER_MAX: f32 = 320.0;
 pub const MEMORY_FAULT: &str =
     "Long-term memory is not being written; nothing from here on will be remembered.";
 
+/// The release the preview scene finds when the reader asks for an update:
+/// the preview has no server to ask.
+pub const PREVIEW_VERSION: &str = "1.5";
+
 pub fn split_attachments(text: &str) -> (String, Vec<String>) {
     let mut marker_paths: Vec<String> = Vec::new();
     let mut kept_lines: Vec<&str> = Vec::new();
@@ -3345,6 +3349,10 @@ pub enum Update {
     MemoryHealth {
         fault: bool,
         error: Option<String>,
+    },
+    /// A newer Raven is out: the gateway says so, and the rail says it too.
+    UpdateAvailable {
+        latest_version: String,
     },
     Sessions(Vec<Session>),
     Searched {
@@ -9020,6 +9028,12 @@ impl State {
             return;
         }
         self.upgrade_status = None;
+        if self.connection == Connection::Demo {
+            // The preview has no server to ask, so it answers with the
+            // release it would have found.
+            self.latest_version = Some(PREVIEW_VERSION.into());
+            return;
+        }
         self.checking_update = self.dispatch(Action::CheckUpdate);
     }
 
@@ -9028,6 +9042,17 @@ impl State {
             return;
         }
         self.confirm_upgrade = true;
+    }
+
+    /// Take the upgrade the rail's notice offers: the page that names the
+    /// newer release and asks whether to install it.
+    pub fn ask_upgrade_from_rail(&mut self) {
+        if self.latest_version.is_none() || self.upgrade_busy {
+            return;
+        }
+        self.open_settings();
+        self.settings_tab = SettingsTab::About;
+        self.ask_upgrade();
     }
 
     pub fn cancel_upgrade(&mut self) {
@@ -14337,6 +14362,10 @@ impl State {
                 } else {
                     None
                 };
+            }
+            Update::UpdateAvailable { latest_version } => {
+                self.latest_version = Some(latest_version);
+                self.checking_update = false;
             }
             Update::Failed(message) => {
                 self.reset_requests();
@@ -26999,5 +27028,42 @@ mod memory_fault_tests {
             &mut Tx::default(),
         );
         assert!(state.memory_fault.is_none());
+    }
+}
+
+#[cfg(test)]
+mod update_notice_tests {
+    use super::*;
+
+    #[test]
+    fn a_newer_release_is_taken_from_the_gateway() {
+        let mut state = State::default();
+        assert!(state.latest_version.is_none());
+        state.apply(
+            Update::UpdateAvailable {
+                latest_version: "1.5".into(),
+            },
+            &mut Tx::default(),
+        );
+        assert_eq!(state.latest_version.as_deref(), Some("1.5"));
+        assert!(!state.checking_update);
+    }
+
+    #[test]
+    fn the_rail_s_notice_takes_the_reader_to_the_upgrade() {
+        let mut state = State::default();
+        state.latest_version = Some("1.5".into());
+        state.ask_upgrade_from_rail();
+        assert!(state.settings_open);
+        assert!(state.settings_tab == SettingsTab::About);
+        assert!(state.confirm_upgrade);
+    }
+
+    #[test]
+    fn the_rail_s_notice_says_nothing_without_a_newer_release() {
+        let mut state = State::default();
+        state.ask_upgrade_from_rail();
+        assert!(!state.settings_open);
+        assert!(!state.confirm_upgrade);
     }
 }

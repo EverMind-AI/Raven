@@ -981,6 +981,42 @@ fn rail_grip(state: &State) -> El {
         })
 }
 
+/// The notice in the rail's foot: a newer Raven is out, and the row says so
+/// and offers the upgrade, the way the web client's foot does.
+fn update_note(state: &State) -> Option<El> {
+    let latest = state.latest_version.as_ref()?;
+    let text = crate::i18n::fill("v{version} is available", &[("version", latest)]);
+    Some(
+        row()
+            .key("update-note")
+            .role("button")
+            .label(text.as_str())
+            .focusable(true)
+            .w_full()
+            .h(32.0)
+            .px(8.0)
+            .gap(8.0)
+            .center_y()
+            .radius(8.0)
+            .fill(color(WASH))
+            .hover_fill(color("#3d2f1c"))
+            .child(el().size(6.0, 6.0).radius(3.0).fill(color(GOLD)))
+            .child(
+                label(text.as_str(), 12.5, 500.0, TEXT)
+                    .grow(1.0)
+                    .shrink()
+                    .truncate(),
+            )
+            .child(label(
+                crate::i18n::localize("Upgrade".into()),
+                12.5,
+                600.0,
+                GOLD,
+            ))
+            .on_press(State::ask_upgrade_from_rail),
+    )
+}
+
 fn rail(state: &State) -> El {
     let (status, dot) = match state.connection {
         Connection::Connecting => ("Connecting to Raven", GOLD),
@@ -1262,6 +1298,11 @@ fn rail(state: &State) -> El {
                     .grow(1.0),
                 ),
         );
+    // A newer release is the server's news, and the foot is where the web
+    // client puts it.
+    if let Some(note) = update_note(state) {
+        rail = rail.child(note);
+    }
     // The import outlives the page that started it, so the rail keeps it:
     // a run in flight, and a run that stopped short of its own request.
     if let Some(import) = import_row(state) {
