@@ -16156,6 +16156,8 @@
     "Put away": "收起",
     "On \"{title}\":": "关于「{title}」：",
     "Find a setting": "筛选设置",
-    "No matching sections": "没有匹配的设置分类"
+    "No matching sections": "没有匹配的设置分类",
+    "Collapse sidebar": "收起侧边栏",
+    "Expand sidebar": "展开侧边栏"
   }
 }

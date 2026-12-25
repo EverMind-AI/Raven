@@ -5387,6 +5387,9 @@ pub struct State {
     pub turn_start: Option<usize>,
     pub rail_menu: Option<String>,
     pub rail_delete: Option<String>,
+    /// Whether the session rail stands: a reader who wants the whole window
+    /// for the conversation folds it away and brings it back when needed.
+    pub rail_open: bool,
     pub rail_edit: Option<String>,
     pub rail_edit_text: TextEdit,
     pub rename: TextEdit,
@@ -6020,6 +6023,7 @@ impl Default for State {
             rail_menu: None,
             rail_delete: None,
             rail_edit: None,
+            rail_open: true,
             rail_edit_text: TextEdit::new(""),
             rename: TextEdit::new(""),
             confirm_delete: false,
@@ -9852,6 +9856,16 @@ impl State {
     /// The key one card of the board is known by.
     pub fn board_card_key(session: &str, group: &str) -> String {
         format!("{session}/{group}")
+    }
+
+    /// Fold the session rail away: the conversation takes the whole window.
+    pub fn collapse_rail(&mut self) {
+        self.rail_open = false;
+    }
+
+    /// Bring the session rail back.
+    pub fn expand_rail(&mut self) {
+        self.rail_open = true;
     }
 
     /// Fold or unfold one card. Unfolding reads the board the card's
@@ -26514,6 +26528,21 @@ mod workspace_source_tests {
             &mut Tx::default(),
         );
         assert!(!state.file_source);
+    }
+}
+
+#[cfg(test)]
+mod rail_tests {
+    use super::*;
+
+    #[test]
+    fn the_rail_folds_away_and_comes_back() {
+        let mut state = State::default();
+        assert!(state.rail_open);
+        state.collapse_rail();
+        assert!(!state.rail_open);
+        state.expand_rail();
+        assert!(state.rail_open);
     }
 }
 
