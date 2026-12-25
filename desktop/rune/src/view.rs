@@ -13,12 +13,12 @@ use rune_kit::{Kit, Markdown};
 use crate::app::{
     ASK_CLIP_LINES, Action, AgentFilter, ChannelEdit, ChannelQrPhase, ChannelShown, ChannelTab,
     Connection, CronEdit, DATE_GAP_MINUTES, DeskChange, DeskPane, DeskPaneKind, Entry,
-    ExtAgentsTab, ImportRowKind, KnowledgeAddKind, Lightbox, PERMISSION_TIERS, Role, RoleValue,
-    SavedRule, SettingsTab, SkillFilter, SkillsTab, State, SubagentOrb, SubagentsTab, TasksView,
-    Theme, ask_is_clipped, channel_console_url, channel_edit_groups, channel_foot, channel_line,
-    channel_scan_login, channel_shown, chat_context_pin, chat_effort, chat_iter_cap, is_image_path,
-    role_clearable, role_everos_missing, role_everos_section, role_follows_chat, role_kind,
-    role_locked, role_media_kind, role_name, role_offered_models, role_optional,
+    ExtAgentsTab, ImportRowKind, KnowledgeAddKind, Lightbox, MoveOn, PERMISSION_TIERS, Role,
+    RoleValue, SavedRule, SettingsTab, SkillFilter, SkillsTab, State, SubagentOrb, SubagentsTab,
+    TasksView, Theme, ask_is_clipped, channel_console_url, channel_edit_groups, channel_foot,
+    channel_line, channel_scan_login, channel_shown, chat_context_pin, chat_effort, chat_iter_cap,
+    is_image_path, role_clearable, role_everos_missing, role_everos_section, role_follows_chat,
+    role_kind, role_locked, role_media_kind, role_name, role_offered_models, role_optional,
     role_provider_name, role_providers, role_use, role_value, role_visible, split_attachments,
     tool_blocker, tool_role_of, web_borrowed_key, web_key_on_file, web_vendor, web_vendor_choices,
     web_vendor_label, web_vendor_serves_pictures, web_vendor_url,
@@ -4094,7 +4094,8 @@ fn queued_rows(state: &State) -> Option<El> {
         return None;
     }
     let mut list = col().key("queued-messages").w_full().gap(3.0);
-    for (index, text) in queue.iter().enumerate() {
+    for (index, item) in queue.iter().enumerate() {
+        let text = &item.text;
         if state.queue_edit_index == Some(index) {
             let editor = text_input(&state.queue_edit_text, TextStyle::new(12.5, 450.0).lh(18.0))
                 .key("queue-edit")
@@ -5167,6 +5168,40 @@ fn perm_icon(id: &str) -> &'static rune::Icon {
         _ => &icons::PERM_SMART,
     }
 }
+/// The bar over the composer: the task group the next message moves on,
+/// named in the conversation it belongs to.
+fn move_on_bar(held: &MoveOn) -> El {
+    let title = held.title.clone();
+    let group = held.group.clone();
+    let summary = held.summary.clone();
+    row()
+        .key("move-on-bar")
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .px(10.0)
+        .py(7.0)
+        .radius(8.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(GOLD))
+        .child(label("Move on", 11.5, 650.0, GOLD))
+        .child(label(title.as_str(), 12.5, 620.0, TEXT))
+        .child(label(group.as_str(), 11.0, 500.0, MUTED))
+        .child(
+            label(summary.as_str(), 12.0, 450.0, MUTED)
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
+        )
+        .child(button(
+            "move-on-clear",
+            "Put away",
+            false,
+            true,
+            State::clear_move_on,
+        ))
+}
+
 fn composer(state: &State) -> El {
     let mut footer = col()
         .key("composer-area")
@@ -5175,6 +5210,9 @@ fn composer(state: &State) -> El {
         .px(34.0)
         .py(16.0)
         .gap(9.0);
+    if let Some(held) = state.move_on_for() {
+        footer = footer.child(move_on_bar(held));
+    }
     if let Some(notice) = &state.branch_notice {
         footer = footer.child(
             row()
@@ -17275,6 +17313,10 @@ fn task_card(state: &State, card: &TaskBoardCard) -> El {
     let fold_group = card.group_id.clone();
     let status_session = card.session_key.clone();
     let status_group = card.group_id.clone();
+    let move_session = card.session_key.clone();
+    let move_group = card.group_id.clone();
+    let move_title = card.title.clone();
+    let move_summary = card.summary.clone();
     let mut panel = col()
         .w_full()
         .padding(14.0)
@@ -17330,6 +17372,20 @@ fn task_card(state: &State, card: &TaskBoardCard) -> El {
                             !state.boards_busy,
                             move |s: &mut State| {
                                 s.set_group_status(&status_session, &status_group, !completed)
+                            },
+                        ))
+                        .child(button(
+                            &format!("task-move-on-{}-{}", card.session_key, card.group_id),
+                            "Move on",
+                            false,
+                            !state.boards_busy,
+                            move |s: &mut State| {
+                                s.hold_move_on(
+                                    &move_session,
+                                    &move_group,
+                                    &move_title,
+                                    &move_summary,
+                                )
                             },
                         )),
                 ),

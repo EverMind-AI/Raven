@@ -16151,6 +16151,9 @@
     "Task steps": "任务步骤",
     "Steps: {number}": "步骤：{number}",
     "Outline": "大纲",
-    "Footnotes": "脚注"
+    "Footnotes": "脚注",
+    "Move on": "推进",
+    "Put away": "收起",
+    "On \"{title}\":": "关于「{title}」："
   }
 }
