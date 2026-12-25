@@ -4846,3 +4846,49 @@ fn the_way_back_to_the_newest_message_is_offered_and_takes_the_reader_there() {
     );
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn the_memory_fault_stands_over_the_conversation() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-memory-fault-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the memory fault directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("memory-fault.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.20, "type": "wheel", "key": "session-demo:plan", "dy": -180}, {"t": 1.00, "type": "tap", "key": "session-demo:docs"}]}"#,
+    )
+    .expect("write the memory fault script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--at".to_owned(),
+            "1.60".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted memory fault run must finish");
+    let raw = std::fs::read_to_string(&tree).expect("read the memory fault tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the memory fault tree is valid JSON");
+    let keys = tree_keys(&tree);
+    assert!(
+        keys.iter().any(|key| key == "memory-banner"),
+        "the fault did not stand over the conversation: {keys:?}"
+    );
+    let banner = element_rect(&tree, "memory-banner").expect("the banner has a box");
+    let composer = element_rect(&tree, "composer-panel").expect("the composer has a box");
+    assert!(
+        banner[1] + banner[3] <= composer[1],
+        "the banner does not float above the composer: {banner:?} against {composer:?}"
+    );
+    assert!(
+        tree_has_name(&tree, "Long-term memory is not being written"),
+        "the banner does not say what went wrong: {:?}",
+        tree_names(&tree)
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}

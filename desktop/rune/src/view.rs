@@ -1725,6 +1725,33 @@ fn transcript(state: &State) -> El {
     viewport
 }
 
+/// The notice that stands over the conversation while the memory backend
+/// cannot write: the fault the web client says over its transcript, in the
+/// place it says it.
+fn memory_banner(state: &State) -> El {
+    let title = crate::i18n::localize(crate::app::MEMORY_FAULT.into());
+    let reason = state.memory_fault.clone().unwrap_or_default();
+    let mut banner = col()
+        .key("memory-banner")
+        .role("status")
+        .label(title.as_str())
+        .w(560.0)
+        .px(12.0)
+        .py(9.0)
+        .gap(3.0)
+        .radius(8.0)
+        .fill(color(PANEL))
+        .border_sides([1.0, 1.0, 1.0, 2.0], color(ERROR))
+        .child(label(title.as_str(), 12.5, 600.0, ERROR));
+    if !reason.is_empty() && reason != crate::app::MEMORY_FAULT {
+        banner = banner.child(label(reason.as_str(), 12.0, 500.0, MUTED).wrap_anywhere());
+    }
+    // The way back to the newest message stands over the transcript too, so
+    // the notice lifts above it rather than under it.
+    let gap = if state.away_from_tail { 52.0 } else { 8.0 };
+    banner.anchored("composer-panel", rune::Side::Top, rune::Align::Center, gap)
+}
+
 /// The way back to the newest message: the round button the web client's
 /// pill is, hung over the transcript while the reader stands away from its
 /// end.
@@ -8099,6 +8126,10 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
         layer.extend(turn_nav_tip_layer(state, light));
         // And the conversation's menu, at the end of the header.
         layer.extend(conversation_menu_layer(state, light));
+        // And the fault that stands over the conversation.
+        if state.memory_fault.is_some() && state.selected.is_some() {
+            layer.push(memory_banner(state));
+        }
         // And the way back to the newest message, over the transcript.
         if state.away_from_tail && state.selected.is_some() {
             layer.push(jump_pill());
