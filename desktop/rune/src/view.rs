@@ -1336,12 +1336,35 @@ fn row_pictures(state: &State, entry: &Entry) -> usize {
 /// Open what a piece of prose points at: the file it names, when the
 /// reader can open it, or the page it links to.
 fn open_prose(s: &mut State, url: &str, tx: &mut rune::Tx) {
-    let target = crate::app::PathIndex::of(s).file(url);
-    if let Some(path) = target {
+    let named = crate::app::PathIndex::of(s).file(url);
+    if let Some(path) = named {
         s.open_named_file(&path);
         return;
     }
+    if let Some(target) = crate::app::link_target(url) {
+        s.open_link_target(&target);
+        return;
+    }
     s.open_page(url, tx);
+}
+
+/// The chip a path in prose wears: the file or the folder it names, drawn
+/// the way the web client draws a thing that is being handed over.
+fn path_pill(url: &str) -> Option<(rune::PillStyle, Option<rune::Pixels>)> {
+    let target = crate::app::link_target(url)?;
+    let gold = color(GOLD);
+    Some((
+        rune::PillStyle::new()
+            .bg(gold.alpha(0.10))
+            .ring(gold.alpha(0.32), 1.0)
+            .radius(7.0)
+            .icon(if target.dir {
+                &icons::FOLDER
+            } else {
+                &icons::FILE
+            }),
+        None,
+    ))
 }
 
 /// One row of the transcript. A row inside a fold is drawn by the same code
@@ -1463,6 +1486,8 @@ fn entry_card(state: &State, entry: &Entry, live: bool, previous: Option<Moment>
                             .selectable(true)
                             .wrap_code(true)
                             .code_link(color(GOLD), move |code: &str| paths.target(code))
+                            .link_pill(path_pill)
+                            .link_pill_key(light_mode())
                             .on_link_tx(|s: &mut State, url: &str, tx: &mut rune::Tx| {
                                 open_prose(s, url, tx)
                             })
@@ -16374,6 +16399,8 @@ fn file_body(state: &State, path: &str, content: &str, source: bool, mono: bool)
             .selectable(true)
             .wrap_code(true)
             .code_link(color(GOLD), move |code: &str| paths.target(code))
+            .link_pill(path_pill)
+            .link_pill_key(light_mode())
             .on_link_tx(|s: &mut State, url: &str, tx: &mut rune::Tx| open_prose(s, url, tx))
             .build(&kit);
     }
