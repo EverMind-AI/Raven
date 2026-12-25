@@ -3210,6 +3210,42 @@ fn the_title_of_the_conversation_can_be_renamed_where_it_is_shown() {
 }
 
 #[test]
+fn the_composer_bar_leaves_the_model_room_to_be_read() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-composer-bar-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the composer bar directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("composer-bar.json");
+    std::fs::write(&script, r#"{"events": []}"#).expect("write the composer bar script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.80".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted composer bar run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the composer bar tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the composer bar tree is valid JSON");
+    let model = element_rect(&tree, "model-chip").expect("the model chip has a box");
+    assert!(
+        model[2] >= 60.0,
+        "the model chip has no room for its name: {model:?}"
+    );
+    let note = element_rect(&tree, "composer-note").expect("the note has a box");
+    assert!(
+        note[0] < model[0],
+        "the note is not with the actions on the left: {note:?} against {model:?}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn the_composer_is_taller_with_the_readers_drag() {
     let dir =
         std::env::temp_dir().join(format!("raven-rune-composer-height-{}", std::process::id()));

@@ -5677,10 +5677,19 @@ fn composer(state: &State, limit: f32) -> El {
                         } else {
                             label(state.knowledge_pick.len().to_string(), 11.5, 600.0, GOLD)
                         })
-                        .child(permission_chip(state))
-                        .child(model_chip(state))
-                        .child(label(note, 12.0, 500.0, MUTED).shrink_by(4.0).truncate()),
+                        // What the composer is doing, said with the actions on
+                        // the left: the web client's bar keeps its meter there
+                        // and gives the right of the bar to the chips that say
+                        // what runs the session.
+                        .child(
+                            label(note, 12.0, 500.0, MUTED)
+                                .key("composer-note")
+                                .shrink_by(4.0)
+                                .truncate(),
+                        ),
                 )
+                .child(permission_chip(state))
+                .child(model_chip(state))
                 .child(if let Some(chip) = context_chip(state) {
                     chip
                 } else {
