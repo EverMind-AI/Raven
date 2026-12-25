@@ -12760,6 +12760,52 @@ impl State {
             + self.desk_running_tasks()
     }
 
+    /// What has arrived on the desk and has not been read: the deliverables
+    /// and the changes nobody has opened. A task that is still running is not
+    /// new, so it is not counted here.
+    pub fn desk_unread_count(&self) -> usize {
+        self.desk_unseen_deliverables.len() + self.desk_unseen_changes.len()
+    }
+
+    /// How many task groups are waiting on the reader: an answer owed is the
+    /// one thing on the desk that is the reader's move.
+    pub fn desk_needing_you(&self) -> usize {
+        self.boards
+            .as_ref()
+            .map(|boards| boards.needs_you_count as usize)
+            .unwrap_or(0)
+    }
+
+    /// What the desk's button says about the desk: how much work is going,
+    /// how much of it is the reader's move, and how much has arrived unread.
+    /// The web client's chip carries the same three facts in its name.
+    pub fn desk_button_name(&self) -> String {
+        let mut parts = vec![if self.desk_open {
+            crate::i18n::localize("Hide desk".into())
+        } else {
+            crate::i18n::localize("Desk".into())
+        }];
+        let running = self.desk_running_tasks();
+        if running > 0 {
+            let count = running.to_string();
+            parts.push(crate::i18n::fill("{n} running", &[("n", &count)]));
+        }
+        let needing = self.desk_needing_you();
+        if needing > 0 {
+            let count = needing.to_string();
+            parts.push(crate::i18n::fill("Needs you · {n}", &[("n", &count)]));
+        }
+        let unseen = self.desk_unread_count();
+        if unseen > 0 {
+            let count = unseen.to_string();
+            parts.push(crate::i18n::fill("{n} new", &[("n", &count)]));
+        }
+        if self.waiting_for_subagents() {
+            parts.push(crate::i18n::localize("Subagents working".into()));
+        }
+        parts.join(", ")
+    }
+
     fn mark_deliverable_seen(&mut self, path: &str) {
         if !self.desk_seen_deliverables.iter().any(|seen| seen == path) {
             self.desk_seen_deliverables.push(path.to_owned());
@@ -17828,17 +17874,30 @@ impl State {
             });
         }
         self.boards = Some(TaskBoards {
-            cards: vec![TaskBoardCard {
-                session_key: "demo:checks".into(),
-                session_title: "Review the release checks".into(),
-                group_id: "g1".into(),
-                title: "Cut the release".into(),
-                summary: "The bundle needs a version bump before it ships.".into(),
-                status: "needs_you".into(),
-                category: "needs_you".into(),
-                events: 2,
-                sub_agents: 1,
-            }],
+            cards: vec![
+                TaskBoardCard {
+                    session_key: "demo:checks".into(),
+                    session_title: "Review the release checks".into(),
+                    group_id: "g1".into(),
+                    title: "Cut the release".into(),
+                    summary: "The bundle needs a version bump before it ships.".into(),
+                    status: "needs_you".into(),
+                    category: "needs_you".into(),
+                    events: 2,
+                    sub_agents: 1,
+                },
+                TaskBoardCard {
+                    session_key: "demo:checks".into(),
+                    session_title: "Review the release checks".into(),
+                    group_id: "g2".into(),
+                    title: "Run the release checks".into(),
+                    summary: "The source, session and bundle checks.".into(),
+                    status: "running".into(),
+                    category: "task".into(),
+                    events: 3,
+                    sub_agents: 1,
+                },
+            ],
             completed_count: 0,
             needs_you_count: 1,
         });
@@ -26572,6 +26631,54 @@ mod rail_tests {
         assert_eq!(state.rail_width, RAIL_MIN);
         state.resize_rail(RAIL_WIDTH, 900.0);
         assert_eq!(state.rail_width, RAIL_MAX);
+    }
+}
+
+#[cfg(test)]
+mod desk_chip_tests {
+    use super::*;
+
+    fn card(status: &str) -> TaskBoardCard {
+        TaskBoardCard {
+            session_key: "s1".into(),
+            session_title: "Checks".into(),
+            group_id: "g1".into(),
+            title: "Run the release checks".into(),
+            summary: String::new(),
+            status: status.into(),
+            category: String::new(),
+            events: 0,
+            sub_agents: 0,
+        }
+    }
+
+    #[test]
+    fn the_desk_button_says_what_the_desk_is_doing() {
+        let mut state = State::default();
+        assert_eq!(state.desk_button_name(), "Desk");
+        state.boards = Some(TaskBoards {
+            cards: vec![card("running")],
+            completed_count: 0,
+            needs_you_count: 2,
+        });
+        state.desk_unseen_deliverables.push("/tmp/out.md".into());
+        let name = state.desk_button_name();
+        assert!(name.contains("1 running"), "{name}");
+        assert!(name.contains("Needs you · 2"), "{name}");
+        assert!(name.contains("1 new"), "{name}");
+        assert_eq!(state.desk_unread_count(), 1);
+    }
+
+    #[test]
+    fn a_quiet_desk_says_nothing_but_its_own_name() {
+        let mut state = State::default();
+        state.boards = Some(TaskBoards {
+            cards: vec![card("idle")],
+            completed_count: 1,
+            needs_you_count: 0,
+        });
+        assert_eq!(state.desk_button_name(), "Desk");
+        assert_eq!(state.desk_unseen_total(), 0);
     }
 }
 

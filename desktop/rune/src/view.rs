@@ -8084,6 +8084,58 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
 
 /// The window a conversation lives in: the rail, the transcript and the
 /// composer.
+/// The desk's button in the window's header: the mark, the caption, and a
+/// badge that counts what has arrived unread. The rest of what the desk is
+/// doing is in the button's name, the way the web client's chip says it.
+fn desk_button(state: &State) -> El {
+    let caption = if state.desk_open {
+        crate::i18n::localize("Hide desk".into())
+    } else {
+        crate::i18n::localize("Desk".into())
+    };
+    let name = state.desk_button_name();
+    let unseen = state.desk_unread_count();
+    let (bg, hover, ink) = if state.desk_open {
+        (GOLD, "#ffcc68", BASE)
+    } else {
+        (PANEL, "#332b21", TEXT)
+    };
+    let mut control = row()
+        .key("desk-toggle")
+        .role("button")
+        .label(name.as_str())
+        .focusable(true)
+        .h(36.0)
+        .px(13.0)
+        .gap(7.0)
+        .center()
+        .radius(7.0)
+        .fill(color(bg))
+        .hover_fill(color(hover))
+        .press_fill(color(if state.desk_open {
+            "#d9a43a"
+        } else {
+            "#332b21"
+        }))
+        .press_scale(0.97)
+        .child(glyph(&icons::DESK, 15.0, ink))
+        .child(label(caption.as_str(), 13.0, 600.0, ink));
+    if unseen > 0 {
+        let count = format!("+{unseen}");
+        control = control.child(
+            el().key("desk-badge")
+                .label(count.as_str())
+                .h(18.0)
+                .px(6.0)
+                .center()
+                .radius(9.0)
+                .fill(color(GOLD))
+                .child(label(count.as_str(), 10.5, 700.0, BASE)),
+        );
+    }
+    control.help(name).on_press(State::toggle_desk)
+}
+
 fn main_window(state: &State, cx: &mut Cx<State>) -> El {
     let title = state.selected.as_ref().map_or("Sessions", Session::label);
     let mut heading = row().gap(10.0).center_y();
@@ -8099,31 +8151,7 @@ fn main_window(state: &State, cx: &mut Cx<State>) -> El {
         .justify_between()
         .border_sides([0.0, 0.0, 1.0, 0.0], color(RULE))
         .child(heading);
-    let desk_title = if state.desk_open {
-        "Hide desk".to_owned()
-    } else {
-        let unseen = state.desk_unseen_total();
-        if unseen > 0 {
-            crate::i18n::fill("Desk ({unseen})", &[("unseen", &unseen.to_string())])
-        } else {
-            "Desk".to_owned()
-        }
-    };
-    let mut header_actions = row().gap(8.0).child(
-        button_with_icon(
-            "desk-toggle",
-            &icons::DESK,
-            &desk_title,
-            state.desk_open,
-            true,
-            State::toggle_desk,
-        )
-        .help(if state.desk_open {
-            "Hide the desk"
-        } else {
-            "Open the desk for deliverables, tasks and changes"
-        }),
-    );
+    let mut header_actions = row().gap(8.0).child(desk_button(state));
     if !state.rail_open {
         // The rail folded away leaves nothing behind it, so the button that
         // brings it back stands in the window's own header.
