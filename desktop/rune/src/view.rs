@@ -1488,6 +1488,8 @@ fn entry_card(state: &State, entry: &Entry, live: bool, previous: Option<Moment>
                             .code_link(color(GOLD), move |code: &str| paths.target(code))
                             .link_pill(path_pill)
                             .link_pill_key(light_mode())
+                            .link_help(crate::app::link_help)
+                            .link_help_key(())
                             .on_link_tx(|s: &mut State, url: &str, tx: &mut rune::Tx| {
                                 open_prose(s, url, tx)
                             })
@@ -16401,6 +16403,8 @@ fn file_body(state: &State, path: &str, content: &str, source: bool, mono: bool)
             .code_link(color(GOLD), move |code: &str| paths.target(code))
             .link_pill(path_pill)
             .link_pill_key(light_mode())
+            .link_help(crate::app::link_help)
+            .link_help_key(())
             .on_link_tx(|s: &mut State, url: &str, tx: &mut rune::Tx| open_prose(s, url, tx))
             .build(&kit);
     }

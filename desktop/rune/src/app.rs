@@ -4814,6 +4814,13 @@ pub struct LinkTarget {
     pub dir: bool,
 }
 
+/// The words a link says when the pointer rests on it: where it leads.
+/// A page on the web says its address; a path in the reader's own files
+/// says nothing, because the chip already names the thing it opens.
+pub fn link_help(url: &str) -> Option<String> {
+    (url.starts_with("http://") || url.starts_with("https://")).then(|| url.to_owned())
+}
+
 /// The file or folder a link points at, when it points at one the reader
 /// can open: an absolute path, a path under the home folder, or a path
 /// written with a slash in it. The path is kept as it was written: the
@@ -21252,6 +21259,23 @@ mod timestamp_tests {
         assert_eq!(link_target("mailto:someone@example.com"), None);
         assert_eq!(link_target("notes.md"), None);
         assert_eq!(link_target(""), None);
+    }
+
+    #[test]
+    fn a_link_says_where_it_leads_when_its_label_does_not() {
+        // A page on the web says its address.
+        assert_eq!(
+            link_help("https://raven.evermind.ai/docs/checks").as_deref(),
+            Some("https://raven.evermind.ai/docs/checks")
+        );
+        assert_eq!(
+            link_help("http://raven.evermind.ai").as_deref(),
+            Some("http://raven.evermind.ai")
+        );
+        // A path in the reader's own files says nothing: the chip already
+        // names the thing it opens.
+        assert_eq!(link_help("/work/raven/notes.md"), None);
+        assert_eq!(link_help("mailto:someone@example.com"), None);
     }
 
     #[test]
