@@ -4732,6 +4732,99 @@ pub fn markdown_headings(src: &str) -> Vec<MarkdownHeading> {
     headings
 }
 
+/// The files a piece of prose can name, gathered so a chip can be drawn
+/// without borrowing the state: the folder the workspace is rooted at, and
+/// the files this session changed.
+pub struct PathIndex {
+    /// The folder the workspace is rooted at: a path under it opens from
+    /// the root, the way the web client opens one.
+    pub root: Option<String>,
+    /// The files this session changed: the ones an answer names when it
+    /// talks about its own work.
+    pub changed: Vec<String>,
+}
+
+impl PathIndex {
+    /// The index of what the reader can open, as the workspace sees it.
+    pub fn of(state: &State) -> Self {
+        PathIndex {
+            root: state.workspace_root.clone(),
+            changed: state
+                .desk_changes
+                .iter()
+                .map(|change| change.path.clone())
+                .collect(),
+        }
+    }
+
+    /// The file a piece of prose names, when it names one that can be
+    /// opened: the path under the workspace root, or the file of the
+    /// session's own work it stands for. A name that only looks like a
+    /// path stays plain text: a chip that opens onto nothing is worse
+    /// than no chip.
+    pub fn target(&self, text: &str) -> Option<String> {
+        self.resolve(strip_line_number(text.trim()))
+    }
+
+    /// The file a link points at, when it points at one the reader can
+    /// open. A link that carries a line number names a place inside a
+    /// file rather than the file, so it is left to the page it points at.
+    pub fn file(&self, text: &str) -> Option<String> {
+        let text = text.trim();
+        if strip_line_number(text) != text {
+            return None;
+        }
+        self.resolve(text)
+    }
+
+    fn resolve(&self, text: &str) -> Option<String> {
+        if text.is_empty() || text.chars().any(char::is_whitespace) {
+            return None;
+        }
+        if let Some(root) = self.root.as_deref()
+            && let Some(rest) = text.strip_prefix(root)
+            && rest.starts_with('/')
+        {
+            return Some(text.to_owned());
+        }
+        self.changed
+            .iter()
+            .find(|path| path.as_str() == text || self.short_of(path) == text)
+            .cloned()
+    }
+
+    /// The path as the workspace shows it: the part under the root.
+    fn short_of(&self, path: &str) -> String {
+        match self.root.as_deref() {
+            Some(root) => path
+                .strip_prefix(root)
+                .and_then(|rest| rest.strip_prefix('/'))
+                .unwrap_or(path)
+                .to_owned(),
+            None => path.to_owned(),
+        }
+    }
+}
+
+/// The path a piece of prose names, without the line number it may carry:
+/// "notes.md:12" still names the file.
+fn strip_line_number(text: &str) -> &str {
+    let Some((head, tail)) = text.rsplit_once(':') else {
+        return text;
+    };
+    if tail.is_empty() || !tail.bytes().all(|byte| byte.is_ascii_digit()) {
+        return text;
+    }
+    match head.rsplit_once(':') {
+        Some((file, line))
+            if !line.is_empty() && line.bytes().all(|byte| byte.is_ascii_digit()) =>
+        {
+            file
+        }
+        _ => head,
+    }
+}
+
 /// What a media call produced, read once: the pictures it made, and whether
 /// the pictures are the whole of it.
 pub struct ToolMedia {
@@ -9237,6 +9330,14 @@ impl State {
         self.workspace_tab = "files".into();
         self.workspace_change = None;
         self.read_file(path.to_owned());
+    }
+
+    /// Open the file a piece of prose names, in the workspace's own reader:
+    /// the panel opens on the file itself, the way the web client opens the
+    /// file a path chip names.
+    pub fn open_named_file(&mut self, path: &str) {
+        self.open_workspace();
+        self.workspace_show_file(path);
     }
 
     pub fn read_file(&mut self, path: String) {
@@ -16403,7 +16504,8 @@ impl State {
                 "1. **Source checks** cover formatting and the RPC contract.\n",
                 "2. **Session tests** cover streaming, cancellation and reconnect.\n",
                 "3. **Bundle smoke test** opens the signed app and starts a session.\n\n",
-                "The [release checklist](https://raven.evermind.ai/docs/checks) lists all of them."
+                "The [release checklist](https://raven.evermind.ai/docs/checks) lists all of them.\n\n",
+                "The notes it reads live in `/work/raven/notes.md`, and the checks run from `raven/main.rs`."
             )
             .into(),
         );
@@ -20998,6 +21100,41 @@ mod timestamp_tests {
             "the heading knows where it stands: {}",
             headings[1].offset
         );
+    }
+
+    #[test]
+    fn a_path_in_an_answer_names_the_file_it_points_at() {
+        let mut state = State::default();
+        state.workspace_root = Some("/work".into());
+        state.record_change("/work/raven/main.rs", "write", 2, 1, None);
+        let paths = PathIndex::of(&state);
+        // A path under the workspace root names the file it points at.
+        assert_eq!(
+            paths.target("/work/raven/notes.md").as_deref(),
+            Some("/work/raven/notes.md")
+        );
+        // A line number does not change which file it is.
+        assert_eq!(
+            paths.target("/work/raven/notes.md:12").as_deref(),
+            Some("/work/raven/notes.md")
+        );
+        // The short name of a file the session changed names that file.
+        assert_eq!(
+            paths.target("raven/main.rs").as_deref(),
+            Some("/work/raven/main.rs")
+        );
+        // A name that is not a file stays plain text: a chip that opens
+        // onto nothing is worse than no chip.
+        assert_eq!(paths.target("the checks"), None);
+        assert_eq!(paths.target("not-a-file.rs"), None);
+        assert_eq!(paths.target(""), None);
+        // A link that carries a line number names a page, not a file.
+        assert_eq!(paths.file("/work/raven/notes.md:12"), None);
+        assert_eq!(
+            paths.file("/work/raven/notes.md").as_deref(),
+            Some("/work/raven/notes.md")
+        );
+        assert_eq!(paths.file("https://raven.evermind.ai/docs/checks:12"), None);
     }
 
     #[test]

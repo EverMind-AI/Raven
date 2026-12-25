@@ -1333,6 +1333,17 @@ fn row_pictures(state: &State, entry: &Entry) -> usize {
         .unwrap_or_default()
 }
 
+/// Open what a piece of prose points at: the file it names, when the
+/// reader can open it, or the page it links to.
+fn open_prose(s: &mut State, url: &str, tx: &mut rune::Tx) {
+    let target = crate::app::PathIndex::of(s).file(url);
+    if let Some(path) = target {
+        s.open_named_file(&path);
+        return;
+    }
+    s.open_page(url, tx);
+}
+
 /// One row of the transcript. A row inside a fold is drawn by the same code
 /// as a row on its own.
 fn entry_card(state: &State, entry: &Entry, live: bool, previous: Option<Moment>) -> El {
@@ -1439,6 +1450,7 @@ fn entry_card(state: &State, entry: &Entry, live: bool, previous: Option<Moment>
                 kit.c.bg_base = color(BASE);
                 kit.c.layer_01 = color(PANEL);
                 let answer_id = entry.id;
+                let paths = crate::app::PathIndex::of(state);
                 col()
                     .w_full()
                     .gap(9.0)
@@ -1450,8 +1462,9 @@ fn entry_card(state: &State, entry: &Entry, live: bool, previous: Option<Moment>
                             .streaming(live)
                             .selectable(true)
                             .wrap_code(true)
+                            .code_link(color(GOLD), move |code: &str| paths.target(code))
                             .on_link_tx(|s: &mut State, url: &str, tx: &mut rune::Tx| {
-                                s.open_page(url, tx)
+                                open_prose(s, url, tx)
                             })
                             .build(&kit),
                     )
@@ -16349,6 +16362,7 @@ fn file_body(state: &State, path: &str, content: &str, source: bool, mono: bool)
         kit.c.bg_base = color(BASE);
         kit.c.layer_01 = color(PANEL);
         let headings = crate::app::markdown_headings(content);
+        let paths = crate::app::PathIndex::of(state);
         return Markdown::new(content)
             .key("file-markdown")
             .block_keys(
@@ -16359,7 +16373,8 @@ fn file_body(state: &State, path: &str, content: &str, source: bool, mono: bool)
             )
             .selectable(true)
             .wrap_code(true)
-            .on_link_tx(|s: &mut State, url: &str, tx: &mut rune::Tx| s.open_page(url, tx))
+            .code_link(color(GOLD), move |code: &str| paths.target(code))
+            .on_link_tx(|s: &mut State, url: &str, tx: &mut rune::Tx| open_prose(s, url, tx))
             .build(&kit);
     }
     if is_code(path) {
