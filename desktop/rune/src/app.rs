@@ -1674,6 +1674,11 @@ pub const RAIL_MAX: f32 = 420.0;
 pub const COMPOSER_HEIGHT: f32 = 51.0;
 pub const COMPOSER_MAX: f32 = 320.0;
 
+/// What the notice over the conversation says when the memory backend has
+/// stopped writing and says nothing about why.
+pub const MEMORY_FAULT: &str =
+    "Long-term memory is not being written; nothing from here on will be remembered.";
+
 pub fn split_attachments(text: &str) -> (String, Vec<String>) {
     let mut marker_paths: Vec<String> = Vec::new();
     let mut kept_lines: Vec<&str> = Vec::new();
@@ -3335,6 +3340,12 @@ pub enum Update {
     DownloadSaved(String),
     DownloadFailed(String),
     Offline(String),
+    /// The memory backend's health: a fault standing over the conversation,
+    /// or its end.
+    MemoryHealth {
+        fault: bool,
+        error: Option<String>,
+    },
     Sessions(Vec<Session>),
     Searched {
         query: String,
@@ -5370,6 +5381,9 @@ pub struct State {
     pub tools: BTreeMap<String, ToolCall>,
     pub seen_deliverables: Vec<String>,
     pub error: Option<String>,
+    /// What the memory backend said about itself: the fault that stands
+    /// over the conversation while it cannot write.
+    pub memory_fault: Option<String>,
     pub running: bool,
     pub opening: bool,
     pub sending: bool,
@@ -6019,6 +6033,7 @@ impl Default for State {
             tools: BTreeMap::new(),
             seen_deliverables: Vec::new(),
             error: None,
+            memory_fault: None,
             running: false,
             opening: false,
             sending: false,
@@ -6900,6 +6915,14 @@ impl State {
         }
         self.entries = self.demo_transcripts.remove(&id).unwrap_or_default();
         self.away_from_tail = false;
+        // The preview stands the memory notice over the conversations it has
+        // no transcript for, so the notice can be seen without a server to
+        // stop writing.
+        self.memory_fault = if self.entries.is_empty() {
+            Some("The memory service did not answer.".into())
+        } else {
+            None
+        };
         self.selected = Some(session);
         self.revision += 1;
         self.update_session_row();
@@ -14307,6 +14330,13 @@ impl State {
                 self.approvals.clear();
                 self.browser_watch_busy = false;
                 self.error = Some(message);
+            }
+            Update::MemoryHealth { fault, error } => {
+                self.memory_fault = if fault {
+                    Some(error.unwrap_or_default())
+                } else {
+                    None
+                };
             }
             Update::Failed(message) => {
                 self.reset_requests();
@@ -26939,5 +26969,35 @@ mod jump_to_latest_tests {
         state.away_from_tail = true;
         state.reset_transcript();
         assert!(!state.away_from_tail);
+    }
+}
+
+#[cfg(test)]
+mod memory_fault_tests {
+    use super::*;
+
+    #[test]
+    fn the_memory_fault_stands_until_the_backend_writes_again() {
+        let mut state = State::default();
+        assert!(state.memory_fault.is_none());
+        state.apply(
+            Update::MemoryHealth {
+                fault: true,
+                error: Some("The memory service did not answer.".into()),
+            },
+            &mut Tx::default(),
+        );
+        assert_eq!(
+            state.memory_fault.as_deref(),
+            Some("The memory service did not answer.")
+        );
+        state.apply(
+            Update::MemoryHealth {
+                fault: false,
+                error: None,
+            },
+            &mut Tx::default(),
+        );
+        assert!(state.memory_fault.is_none());
     }
 }

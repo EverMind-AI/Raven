@@ -1101,6 +1101,15 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             self.push_frame(frame.url, frame.title, frame.loading, pixels);
             return;
         }
+        // The memory backend is the server's own business, not this
+        // conversation's, so it is read before the conversation is.
+        if let Push::MemoryHealth { ok, error } = push {
+            (self.notify)(Update::MemoryHealth {
+                fault: ok == Some(false),
+                error,
+            });
+            return;
+        }
         let Some(active) = self.current.as_ref() else {
             return;
         };

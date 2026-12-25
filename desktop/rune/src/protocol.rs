@@ -3006,6 +3006,14 @@ pub enum Push {
     Confirm(ConfirmRequest),
     #[serde(rename = "browser.frame")]
     BrowserFrame(BrowserFramePush),
+    /// The memory backend's own health: it stopped writing, or it writes
+    /// again. A fact about the server rather than about a conversation.
+    #[serde(rename = "memory.health")]
+    MemoryHealth {
+        ok: Option<bool>,
+        #[serde(default)]
+        error: Option<String>,
+    },
     #[serde(other)]
     Other,
 }
