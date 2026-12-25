@@ -4892,3 +4892,64 @@ fn the_memory_fault_stands_over_the_conversation() {
     );
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn the_rail_s_notice_offers_the_newer_release() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-update-note-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the update notice directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("update-note.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.30, "type": "tap", "key": "settings"}, {"t": 0.60, "type": "tap", "key": "settings-nav-about"}, {"t": 0.90, "type": "tap", "key": "about-check-update"}, {"t": 1.40, "type": "tap", "key": "settings-close"}, {"t": 2.00, "type": "tap", "key": "update-note"}]}"#,
+    )
+    .expect("write the update note script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "1.10,1.80,2.40".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted update notice run must finish");
+    let found: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.0.json")).expect("read the found tree"),
+    )
+    .expect("the found tree is valid JSON");
+    assert!(
+        tree_keys(&found).iter().any(|key| key == "about-upgrade"),
+        "the newer release was not found: {:?}",
+        tree_keys(&found)
+    );
+    let stood: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.1.json")).expect("read the stood tree"),
+    )
+    .expect("the stood tree is valid JSON");
+    assert!(
+        tree_keys(&stood).iter().any(|key| key == "update-note"),
+        "the rail did not say that a newer release is out: {:?}",
+        tree_keys(&stood)
+    );
+    assert!(
+        tree_has_name(&stood, "v1.5 is available"),
+        "the rail did not name the newer release: {:?}",
+        tree_names(&stood)
+    );
+    let taken: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.2.json")).expect("read the taken tree"),
+    )
+    .expect("the taken tree is valid JSON");
+    let keys = tree_keys(&taken);
+    for key in ["about-check-update", "about-upgrade-confirm"] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the notice did not take the reader to the upgrade: {keys:?}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

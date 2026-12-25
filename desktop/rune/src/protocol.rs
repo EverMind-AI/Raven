@@ -3014,6 +3014,9 @@ pub enum Push {
         #[serde(default)]
         error: Option<String>,
     },
+    /// A newer Raven is out. The gateway says so to every client it reaches.
+    #[serde(rename = "system.update_available")]
+    UpdateAvailable { latest_version: String },
     #[serde(other)]
     Other,
 }

@@ -1110,6 +1110,11 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             });
             return;
         }
+        // So is a newer release: it is the server's news, not a turn's.
+        if let Push::UpdateAvailable { latest_version } = push {
+            (self.notify)(Update::UpdateAvailable { latest_version });
+            return;
+        }
         let Some(active) = self.current.as_ref() else {
             return;
         };
