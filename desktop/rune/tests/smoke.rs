@@ -767,6 +767,17 @@ fn a11y_bounds(tree: &serde_json::Value, key: &str) -> Option<[f64; 4]> {
     ])
 }
 
+fn element_help(tree: &serde_json::Value, key: &str) -> Option<String> {
+    let elements = tree.get("elements")?.as_array()?;
+    let element = elements
+        .iter()
+        .find(|element| element.get("key").and_then(serde_json::Value::as_str) == Some(key))?;
+    element
+        .get("help")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+}
+
 fn element_rect(tree: &serde_json::Value, key: &str) -> Option<[f64; 4]> {
     let elements = tree.get("elements")?.as_array()?;
     let element = elements
@@ -4020,6 +4031,52 @@ fn a_link_in_the_answer_opens_the_file_it_hands_over() {
         tree_has_name(&tree, "checks.sh"),
         "the file the link hands over does not show its own words: {:?}",
         tree_names(&tree)
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_link_in_the_answer_says_where_it_leads() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-answer-help-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the answer help directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("answer-help.json");
+    // The link sits in the first answer, and the transcript keeps only the
+    // rows near the reader in view, so the run scrolls back to the top.
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "wheel", "dy": 4000, "x": 600, "y": 300}]}"#,
+    )
+    .expect("write the answer help script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "1.20".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the demo run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the answer help tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the answer help tree is valid JSON");
+    // The link says where it leads, because its own words do not.
+    let link = "https://raven.evermind.ai/docs/checks";
+    assert_eq!(
+        element_help(&tree, link).as_deref(),
+        Some(link),
+        "the link does not say where it leads"
+    );
+    // A path in the reader's own files says nothing: the chip already names
+    // the thing it opens.
+    assert_eq!(
+        element_help(&tree, "/work/raven/notes.md"),
+        None,
+        "the path chip says more than it needs to"
     );
     std::fs::remove_dir_all(&dir).ok();
 }
