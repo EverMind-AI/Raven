@@ -5295,6 +5295,9 @@ pub struct State {
     /// The entries the transcript's virtual list has on screen: the turn nav
     /// reads it to place questions the list has not mounted.
     pub entry_window: Range<usize>,
+    /// Whether the transcript stands away from its end: the reader is
+    /// reading older messages, and the way back to the newest is offered.
+    pub away_from_tail: bool,
     /// The turn whose mark the pointer rests on, and whose card is up.
     pub turn_nav_hover: Option<u64>,
     pub turn_started: Option<f64>,
@@ -5959,6 +5962,7 @@ impl Default for State {
             context_parts: None,
             context_menu_open: false,
             entry_window: 0..0,
+            away_from_tail: false,
             turn_nav_hover: None,
             turn_started: None,
             turn_verb_seed: 0,
@@ -6895,6 +6899,7 @@ impl State {
             self.demo_transcripts.insert(previous.id, current);
         }
         self.entries = self.demo_transcripts.remove(&id).unwrap_or_default();
+        self.away_from_tail = false;
         self.selected = Some(session);
         self.revision += 1;
         self.update_session_row();
@@ -9931,6 +9936,31 @@ impl State {
     /// upward is what makes room.
     pub fn resize_composer(&mut self, start: f32, dy: f32) {
         self.composer_height = (start - dy).clamp(COMPOSER_HEIGHT, COMPOSER_MAX);
+    }
+
+    /// Take the reader back to the newest message: the transcript glides to
+    /// its end and follows it again, the way the web client's pill does.
+    pub fn jump_to_latest(&mut self, tx: &mut Tx) {
+        tx.scroll_to_bottom("conversation");
+    }
+
+    /// Whether the transcript stands away from its end: the way back to the
+    /// newest message is offered while it does, and the report changes the
+    /// view only when it says something new.
+    pub fn set_away_from_tail(&mut self, far: bool) -> bool {
+        if self.away_from_tail == far {
+            return false;
+        }
+        self.away_from_tail = far;
+        true
+    }
+
+    /// The transcript's rows were replaced: the reader stands at the new
+    /// end, and the way back to the newest message goes with them.
+    pub fn reset_transcript(&mut self) {
+        self.entry_window = 0..0;
+        self.turn_nav_hover = None;
+        self.away_from_tail = false;
     }
 
     /// Bring the session rail back.
@@ -14413,8 +14443,7 @@ impl State {
                     {
                         self.selected = None;
                         self.entries.clear();
-                        self.entry_window = 0..0;
-                        self.turn_nav_hover = None;
+                        self.reset_transcript();
                         self.approvals.clear();
                         self.task_rows.clear();
                         self.task_epoch += 1;
@@ -15840,16 +15869,15 @@ impl State {
                 messages,
                 knowledge,
             } => {
-                let previous = self.selected.as_ref().map(|entry| &entry.id);
-                let changed = previous != Some(&session.id);
+                let previous = self.selected.as_ref().map(|entry| entry.id.clone());
+                let changed = previous.as_deref() != Some(session.id.as_str());
                 self.knowledge_pick = knowledge;
                 if changed {
                     self.context_used = 0;
                     self.context_max = 0;
                     self.context_parts = None;
                     self.context_menu_open = false;
-                    self.entry_window = 0..0;
-                    self.turn_nav_hover = None;
+                    self.reset_transcript();
                     self.trajectory_export_job = None;
                     self.trajectory_export_status = None;
                     self.trajectory_export_notice = None;
@@ -15892,7 +15920,7 @@ impl State {
                         .unwrap_or_else(|| TextEdit::new(""));
                     if let Some(key) = previous {
                         self.drafts
-                            .insert(key.clone(), std::mem::replace(&mut self.composer, draft));
+                            .insert(key, std::mem::replace(&mut self.composer, draft));
                     } else {
                         self.composer = draft;
                     }
@@ -15954,8 +15982,7 @@ impl State {
                     .is_some_and(|entry| entry.id == session)
                 {
                     self.entries.clear();
-                    self.entry_window = 0..0;
-                    self.turn_nav_hover = None;
+                    self.reset_transcript();
                     self.approvals.clear();
                     self.live = None;
                     self.revision += 1;
@@ -15997,8 +16024,7 @@ impl State {
             }
             Update::Transcript(messages) => {
                 self.entries.clear();
-                self.entry_window = 0..0;
-                self.turn_nav_hover = None;
+                self.reset_transcript();
                 self.approvals.clear();
                 self.live = None;
                 self.revision += 1;
@@ -26889,5 +26915,29 @@ mod move_on_tests {
         let (text, group) = state.take_move_on("Ship it.");
         assert_eq!(group, None);
         assert_eq!(text, "Ship it.");
+    }
+}
+
+#[cfg(test)]
+mod jump_to_latest_tests {
+    use super::*;
+
+    #[test]
+    fn the_way_back_to_the_newest_message_stands_only_while_the_reader_is_away() {
+        let mut state = State::default();
+        assert!(!state.away_from_tail);
+        assert!(state.set_away_from_tail(true));
+        assert!(state.away_from_tail);
+        assert!(!state.set_away_from_tail(true));
+        assert!(state.set_away_from_tail(false));
+        assert!(!state.away_from_tail);
+    }
+
+    #[test]
+    fn a_new_transcript_puts_the_way_back_away() {
+        let mut state = State::default();
+        state.away_from_tail = true;
+        state.reset_transcript();
+        assert!(!state.away_from_tail);
     }
 }

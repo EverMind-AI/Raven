@@ -108,6 +108,14 @@ pub static CHEVRON_DOWN: Icon = Icon {
     body: r#"<path d="M18 9.00005C18 9.00005 13.5811 15 12 15C10.4188 15 6 9 6 9" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/>"#,
 };
 
+/// The arrow the web client's jump-to-latest pill draws: a stem and a
+/// chevron under it, the mark that says "down".
+pub static ARROW_DOWN: Icon = Icon {
+    name: "arrowdown02",
+    view: 24.0,
+    body: r#"<path d="M12 5.5V18.5" stroke="currentColor" stroke-linecap="round" stroke-width="1.8"/><path d="M6.5 12.5L12 18L17.5 12.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"/>"#,
+};
+
 pub static ARROW_RIGHT: Icon = Icon {
     name: "arrowright01",
     view: 24.0,

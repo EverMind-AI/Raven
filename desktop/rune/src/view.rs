@@ -1657,6 +1657,10 @@ fn copy_button(id: u64, prefix: &str, text: String, copied: bool) -> El {
         })
 }
 
+/// How much of the transcript must lie below the reader before the way
+/// back to the newest message is offered.
+const JUMP_TAIL_GAP: f32 = 24.0;
+
 fn transcript(state: &State) -> El {
     let mut viewport = col()
         .key("conversation")
@@ -1666,7 +1670,10 @@ fn transcript(state: &State) -> El {
         .min_h(0.0)
         .min_w(0.0)
         .items_center()
-        .scroll(ScrollSpec { stick_bottom: true });
+        .scroll(ScrollSpec { stick_bottom: true })
+        .on_scroll_tail_gap_if(JUMP_TAIL_GAP, |s: &mut State, far| {
+            s.set_away_from_tail(far)
+        });
     if state.entries.is_empty() {
         let (title, detail) = if state.selected.is_some() {
             (
@@ -1716,6 +1723,30 @@ fn transcript(state: &State) -> El {
         );
     }
     viewport
+}
+
+/// The way back to the newest message: the round button the web client's
+/// pill is, hung over the transcript while the reader stands away from its
+/// end.
+fn jump_pill() -> El {
+    let name = crate::i18n::localize("Back to the bottom".into());
+    col()
+        .key("jump-to-latest")
+        .role("button")
+        .label(name.clone())
+        .focusable(true)
+        .size(32.0, 32.0)
+        .radius(16.0)
+        .center()
+        .fill(color(PANEL))
+        .hover_fill(color("#332b21"))
+        .press_fill(color("#2b251e"))
+        .border_sides([1.0; 4], color(RULE))
+        .cursor(rune::Cursor::Pointer)
+        .help(name)
+        .child(glyph(&icons::ARROW_DOWN, 15.0, MUTED))
+        .on_press(|s: &mut State, tx: &mut rune::Tx| s.jump_to_latest(tx))
+        .anchored("composer-panel", rune::Side::Top, rune::Align::Center, 12.0)
 }
 
 /// The reading line, as a share of the transcript's height: the last
@@ -5430,6 +5461,7 @@ fn composer(state: &State, limit: f32) -> El {
         button("send", "Send", true, state.can_send(), State::send)
     };
     let mut panel = col()
+        .key("composer-panel")
         .w_full()
         .padding(8.0)
         .gap(5.0)
@@ -8067,6 +8099,10 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
         layer.extend(turn_nav_tip_layer(state, light));
         // And the conversation's menu, at the end of the header.
         layer.extend(conversation_menu_layer(state, light));
+        // And the way back to the newest message, over the transcript.
+        if state.away_from_tail && state.selected.is_some() {
+            layer.push(jump_pill());
+        }
         main_window(state, cx)
     };
     rune_kit::root(page, layer)
