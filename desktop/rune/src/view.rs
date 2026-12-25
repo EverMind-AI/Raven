@@ -1817,6 +1817,67 @@ fn jump_pill() -> El {
         .anchored("composer-panel", rune::Side::Top, rune::Align::Center, 12.0)
 }
 
+/// The question above the content at the transcript's top edge: the last turn
+/// whose question starts above that edge, which is where the way back up
+/// lands.
+fn question_above(state: &State, cx: &Cx<State>) -> Option<u64> {
+    let marks = turn_marks(&state.entries);
+    let top = cx.window_layout("conversation").map(|rect| rect[1]);
+    marks
+        .iter()
+        .rev()
+        .find(|(index, entry)| {
+            let key = entry.id.to_string();
+            match top {
+                Some(top) => cx
+                    .window_layout_with(&key, move |rect| rect[1] < top)
+                    .unwrap_or(*index < state.entry_window.start),
+                None => *index < state.entry_window.start,
+            }
+        })
+        .map(|(_, entry)| entry.id)
+}
+
+/// Whether the way back up is offered: while the reader is reading back
+/// through the history, the question above the content at the top edge is
+/// the one they are likely to want next.
+fn up_pill_offered(state: &State) -> bool {
+    state.away_from_tail
+}
+
+/// The way back up: the question above the content at the transcript's top
+/// edge, offered as the round button the web client's pill is.
+fn up_pill(state: &State, cx: &Cx<State>) -> Option<El> {
+    if !up_pill_offered(state) {
+        return None;
+    }
+    let id = question_above(state, cx)?;
+    let name = crate::i18n::localize("Previous user message".into());
+    let key = id.to_string();
+    Some(
+        col()
+            .key("jump-to-previous")
+            .role("button")
+            .label(name.clone())
+            .focusable(true)
+            .size(32.0, 32.0)
+            .radius(16.0)
+            .center()
+            .fill(color(PANEL))
+            .hover_fill(color("#332b21"))
+            .press_fill(color("#2b251e"))
+            .border_sides([1.0; 4], color(RULE))
+            .cursor(rune::Cursor::Pointer)
+            .help(name)
+            .child(glyph(&icons::ARROW_UP, 15.0, MUTED))
+            .on_press(move |_s: &mut State, tx: &mut rune::Tx| {
+                tx.release_stick_bottom("conversation");
+                tx.scroll_key_to(key.clone(), TURN_NAV_LEAD);
+            })
+            .anchored("chat-header", rune::Side::Bottom, rune::Align::Center, 12.0),
+    )
+}
+
 /// The reading line, as a share of the transcript's height: the last
 /// question at or above it is the turn being read.
 const TURN_NAV_READ_LINE: f32 = 0.35;
@@ -4642,6 +4703,21 @@ mod ctx_tests {
         };
         let cells = ctx_cells(Some(&parts), 100_001, 200_000);
         assert_eq!(cells.iter().filter(|cell| **cell == "skills").count(), 1);
+    }
+}
+
+#[cfg(test)]
+mod jump_up_tests {
+    use super::up_pill_offered;
+    use crate::app::State;
+
+    #[test]
+    fn the_way_up_is_offered_while_the_reader_reads_back() {
+        let mut state = State::default();
+        assert!(!state.away_from_tail);
+        assert!(!up_pill_offered(&state));
+        state.away_from_tail = true;
+        assert!(up_pill_offered(&state));
     }
 }
 
@@ -8175,6 +8251,12 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
         if state.away_from_tail && state.selected.is_some() {
             layer.push(jump_pill());
         }
+        // And the way back up to the question above, under the header.
+        if state.selected.is_some() {
+            if let Some(pill) = up_pill(state, cx) {
+                layer.push(pill);
+            }
+        }
         main_window(state, cx)
     };
     rune_kit::root(page, layer)
@@ -8338,6 +8420,7 @@ fn main_window(state: &State, cx: &mut Cx<State>) -> El {
         heading = heading.child(tag);
     }
     let mut header = row()
+        .key("chat-header")
         .w_full()
         .h(63.0)
         .px(24.0)

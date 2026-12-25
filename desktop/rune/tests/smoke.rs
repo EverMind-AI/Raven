@@ -4953,3 +4953,57 @@ fn the_rail_s_notice_offers_the_newer_release() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn the_way_back_up_to_the_question_above_is_offered() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-jump-up-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the way back up directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("jump-up.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.30, "type": "wheel", "key": "conversation", "dy": 600}, {"t": 0.90, "type": "tap", "key": "jump-to-previous"}]}"#,
+    )
+    .expect("write the way back up script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.70,1.60".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted way back up run must finish");
+    let before: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.0.json")).expect("read the before tree"),
+    )
+    .expect("the before tree is valid JSON");
+    assert!(
+        tree_keys(&before)
+            .iter()
+            .any(|key| key == "jump-to-previous"),
+        "the way back up was not offered: {:?}",
+        tree_keys(&before)
+    );
+    let pill = element_rect(&before, "jump-to-previous").expect("the pill has a box");
+    let header = element_rect(&before, "chat-header").expect("the header has a box");
+    assert!(
+        pill[1] >= header[1] + header[3],
+        "the pill does not hang under the header: {pill:?} against {header:?}"
+    );
+    let messages = element_rect(&before, "messages").expect("the transcript has a box");
+    let after: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.1.json")).expect("read the after tree"),
+    )
+    .expect("the after tree is valid JSON");
+    let home = element_rect(&after, "messages").expect("the transcript has a box");
+    assert!(
+        home[1] > messages[1],
+        "the reader was not taken up to the question above: {home:?} against {messages:?}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
