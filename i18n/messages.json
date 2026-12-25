@@ -16163,6 +16163,7 @@
     "{n} running": "{n} 个进行中",
     "Needs you · {n}": "需要你回答 · {n}",
     "{n} new": "{n} 项新的",
-    "Subagents working": "子智能体处理中"
+    "Subagents working": "子智能体处理中",
+    "Drag to resize the composer": "拖动调整输入框高度"
   }
 }

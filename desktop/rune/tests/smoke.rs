@@ -3210,6 +3210,42 @@ fn the_title_of_the_conversation_can_be_renamed_where_it_is_shown() {
 }
 
 #[test]
+fn the_composer_is_taller_with_the_readers_drag() {
+    let dir =
+        std::env::temp_dir().join(format!("raven-rune-composer-height-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the composer height directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("composer-height.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "drag", "key": "composer-grip", "dx": 0, "dy": -80}]}"#,
+    )
+    .expect("write the composer height script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.80".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted composer height run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the composer tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the composer tree is valid JSON");
+    let rect = element_rect(&tree, "composer").expect("the composer has a box");
+    assert!(
+        rect[3] > 51.0,
+        "the composer did not grow with the drag: {rect:?}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn the_desk_button_says_what_the_desk_is_doing() {
     let dir = std::env::temp_dir().join(format!("raven-rune-desk-chip-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the desk chip directory");
