@@ -1336,6 +1336,12 @@ fn row_pictures(state: &State, entry: &Entry) -> usize {
 /// Open what a piece of prose points at: the file it names, when the
 /// reader can open it, or the page it links to.
 fn open_prose(s: &mut State, url: &str, tx: &mut rune::Tx) {
+    // A reference to a note of the document being read takes the reader to
+    // the note itself.
+    if let Some(number) = url.strip_prefix("#fn-") {
+        tx.scroll_key_to(format!("footnote-{number}"), FOOTNOTE_LEAD);
+        return;
+    }
     let named = crate::app::PathIndex::of(s).file(url);
     if let Some(path) = named {
         s.open_named_file(&path);
@@ -16349,6 +16355,10 @@ fn code_lines(content: &str) -> El {
 /// outline takes the reader there.
 const OUTLINE_LEAD: f32 = 12.0;
 
+/// How far under the top of the document a note lands when a reference
+/// takes the reader there.
+const FOOTNOTE_LEAD: f32 = 12.0;
+
 /// The key one heading of a document is drawn under, so that a press on
 /// the outline can take the reader to it.
 fn heading_key(index: usize) -> String {
@@ -16388,25 +16398,32 @@ fn file_body(state: &State, path: &str, content: &str, source: bool, mono: bool)
         kit.c.text_accent = color(GOLD);
         kit.c.bg_base = color(BASE);
         kit.c.layer_01 = color(PANEL);
-        let headings = crate::app::markdown_headings(content);
+        let (body, footnotes) = crate::app::split_footnotes(content);
+        let headings = crate::app::markdown_headings(&body);
         let paths = crate::app::PathIndex::of(state);
-        return Markdown::new(content)
-            .key("file-markdown")
-            .block_keys(
-                headings
-                    .iter()
-                    .enumerate()
-                    .map(|(index, heading)| (heading.offset, heading_key(index))),
-            )
-            .selectable(true)
-            .wrap_code(true)
-            .code_link(color(GOLD), move |code: &str| paths.target(code))
-            .link_pill(path_pill)
-            .link_pill_key(light_mode())
-            .link_help(crate::app::link_help)
-            .link_help_key(())
-            .on_link_tx(|s: &mut State, url: &str, tx: &mut rune::Tx| open_prose(s, url, tx))
-            .build(&kit);
+        let mut document = col().key("file-markdown-doc").w_full().gap(16.0).child(
+            Markdown::new(&body)
+                .key("file-markdown")
+                .block_keys(
+                    headings
+                        .iter()
+                        .enumerate()
+                        .map(|(index, heading)| (heading.offset, heading_key(index))),
+                )
+                .selectable(true)
+                .wrap_code(true)
+                .code_link(color(GOLD), move |code: &str| paths.target(code))
+                .link_pill(path_pill)
+                .link_pill_key(light_mode())
+                .link_help(crate::app::link_help)
+                .link_help_key(())
+                .on_link_tx(|s: &mut State, url: &str, tx: &mut rune::Tx| open_prose(s, url, tx))
+                .build(&kit),
+        );
+        if !footnotes.is_empty() {
+            document = document.child(footnote_notes(&footnotes, &kit));
+        }
+        return document;
     }
     if is_code(path) {
         return code_lines(content);
@@ -16744,6 +16761,36 @@ fn workspace_preview(state: &State) -> El {
             MUTED,
         )),
     }
+}
+
+/// The notes a document collects at its end: what a reference in the
+/// text sends the reader to.
+fn footnote_notes(footnotes: &[crate::app::Footnote], kit: &Kit) -> El {
+    let mut notes = col().key("footnotes").w_full().gap(8.0).child(label(
+        crate::i18n::localize("Footnotes".into()),
+        14.0,
+        650.0,
+        TEXT,
+    ));
+    for footnote in footnotes {
+        let number = footnote.number.to_string();
+        notes = notes.child(
+            row()
+                .key(format!("footnote-{}", footnote.number))
+                .w_full()
+                .gap(9.0)
+                .items_start()
+                .child(label(&number, 12.5, 650.0, GOLD))
+                .child(
+                    Markdown::new(&footnote.text)
+                        .key(format!("footnote-markdown-{}", footnote.number))
+                        .selectable(true)
+                        .wrap_code(true)
+                        .build(kit),
+                ),
+        );
+    }
+    notes
 }
 
 /// The headings of a document, in a column beside it: a press on one takes
