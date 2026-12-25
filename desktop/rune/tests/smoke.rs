@@ -3165,6 +3165,51 @@ fn a_file_in_the_desk_reads_the_way_the_workspace_reads_it() {
 }
 
 #[test]
+fn the_title_of_the_conversation_can_be_renamed_where_it_is_shown() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-title-rename-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the title rename directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("title-rename.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "session-title"}, {"t": 0.40, "type": "focus_key", "focus_key": "title-rename"}, {"t": 0.60, "type": "type", "text": "Cut the release"}, {"t": 0.90, "type": "key", "name": "Enter"}]}"#,
+    )
+    .expect("write the title rename script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.30,1.30".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted title rename run must finish");
+    let opened: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.0.json")).expect("read the opened title tree"),
+    )
+    .expect("the opened title tree is valid JSON");
+    assert!(
+        tree_keys(&opened).iter().any(|key| key == "title-rename"),
+        "the title did not become a field: {:?}",
+        tree_keys(&opened)
+    );
+    let renamed: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.1.json")).expect("read the renamed title tree"),
+    )
+    .expect("the renamed title tree is valid JSON");
+    let name = tree_name(&renamed, "session-title").expect("the title has a name");
+    assert!(
+        name.starts_with("Cut the"),
+        "the conversation was not renamed: {name}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn the_desk_button_says_what_the_desk_is_doing() {
     let dir = std::env::temp_dir().join(format!("raven-rune-desk-chip-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the desk chip directory");

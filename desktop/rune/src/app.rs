@@ -6462,6 +6462,12 @@ impl State {
         self.connection == Connection::Demo || self.can_switch()
     }
 
+    /// Whether a conversation can be renamed: the name is written to the
+    /// gateway, and the preview scene writes its own.
+    pub fn can_rename(&self) -> bool {
+        self.connection == Connection::Demo || self.can_switch()
+    }
+
     pub fn can_send(&self) -> bool {
         self.can_switch()
             && self.selected.is_some()
@@ -7475,6 +7481,8 @@ impl State {
         self.search_truncated = false;
     }
 
+    /// Start renaming the conversation on screen: the name in the window's
+    /// header becomes a field, the way the web client's heading does.
     pub fn begin_rename(&mut self) {
         let Some((id, title)) = self
             .selected
@@ -7483,7 +7491,11 @@ impl State {
         else {
             return;
         };
-        self.rename = TextEdit::new(&title);
+        // The whole name is selected, so what the reader types is the
+        // name: the web client's heading answers the same way.
+        let mut rename = TextEdit::new(&title);
+        rename.set_selection(0, title.len());
+        self.rename = rename;
         self.renaming = Some(id);
     }
 
@@ -7496,6 +7508,13 @@ impl State {
             self.renaming = None;
             return;
         }
+        if self.connection == Connection::Demo {
+            // The preview scene renames its own conversation: the reader sees
+            // what a rename does without a gateway to do it.
+            self.apply_rename(&session, &title);
+            self.renaming = None;
+            return;
+        }
         if self.dispatch(Action::Rename { session, title }) {
             self.renaming = None;
         }
@@ -7503,6 +7522,20 @@ impl State {
 
     pub fn cancel_rename(&mut self) {
         self.renaming = None;
+    }
+
+    /// The conversation's name, as it now stands: the rail's row and the
+    /// window's header both read it from here.
+    fn apply_rename(&mut self, session: &str, title: &str) {
+        if let Some(entry) = self.sessions.iter_mut().find(|entry| entry.id == session) {
+            entry.title.clone_from(&title.to_owned());
+        }
+        if let Some(selected) = self.selected.as_mut().filter(|entry| entry.id == session) {
+            selected.title = title.to_owned();
+        }
+        if self.renaming.as_deref() == Some(session) {
+            self.renaming = None;
+        }
     }
 
     /// Fold or unfold one of the rail's groups. A folded group keeps its
@@ -14280,15 +14313,7 @@ impl State {
                 }
             }
             Update::Renamed { session, title } => {
-                if let Some(entry) = self.sessions.iter_mut().find(|entry| entry.id == session) {
-                    entry.title.clone_from(&title);
-                }
-                if let Some(selected) = self.selected.as_mut().filter(|entry| entry.id == session) {
-                    selected.title = title;
-                }
-                if self.renaming.as_deref() == Some(session.as_str()) {
-                    self.renaming = None;
-                }
+                self.apply_rename(&session, &title);
             }
             Update::Pinned { session, pinned } => {
                 self.set_session_pinned(&session, pinned);
@@ -26631,6 +26656,44 @@ mod rail_tests {
         assert_eq!(state.rail_width, RAIL_MIN);
         state.resize_rail(RAIL_WIDTH, 900.0);
         assert_eq!(state.rail_width, RAIL_MAX);
+    }
+}
+
+#[cfg(test)]
+mod title_rename_tests {
+    use super::*;
+
+    #[test]
+    fn the_title_becomes_a_field_when_the_reader_presses_it() {
+        let mut state = State::default();
+        state.connection = Connection::Demo;
+        let session = Session::new("s1".into(), "Review the release checks");
+        state.sessions.push(session.clone());
+        state.selected = Some(session);
+        state.begin_rename();
+        assert_eq!(state.renaming.as_deref(), Some("s1"));
+        assert_eq!(state.rename.text, "Review the release checks");
+    }
+
+    #[test]
+    fn the_preview_scene_renames_its_own_conversation() {
+        let mut state = State::default();
+        state.connection = Connection::Demo;
+        let session = Session::new("s1".into(), "Review the release checks");
+        state.sessions.push(session.clone());
+        state.selected = Some(session);
+        state.begin_rename();
+        state.rename = TextEdit::new("Cut the release");
+        state.commit_rename();
+        assert!(state.renaming.is_none());
+        assert_eq!(
+            state.selected.as_ref().map(|entry| entry.title.as_str()),
+            Some("Cut the release")
+        );
+        assert_eq!(
+            state.sessions.first().map(|entry| entry.title.as_str()),
+            Some("Cut the release")
+        );
     }
 }
 
