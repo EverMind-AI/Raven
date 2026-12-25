@@ -5130,6 +5130,54 @@ fn the_failure_stands_over_the_window_when_the_gateway_is_gone() {
 }
 
 #[test]
+fn the_question_says_what_it_would_pick_and_can_be_skipped() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-clarify-card-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the clarify card directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("clarify.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.20, "type": "wheel", "key": "session-list", "dy": -300}, {"t": 0.60, "type": "tap", "key": "session-demo:notes"}]}"#,
+    )
+    .expect("write the clarify card script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.90".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted clarify card run must finish");
+    let stood: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.0.json")).expect("read the clarify tree"),
+    )
+    .expect("the clarify tree is valid JSON");
+    let keys = tree_keys(&stood);
+    for key in [
+        "clarify-card",
+        "clarify-choice-0",
+        "clarify-recommended-0",
+        "clarify-skip",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the question card has no {key}: {keys:?}"
+        );
+    }
+    assert!(
+        tree_has_name(&stood, "Recommended"),
+        "the card does not say which choice it would pick: {:?}",
+        tree_names(&stood)
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn the_rail_says_what_waits_on_the_reader() {
     let dir = std::env::temp_dir().join(format!("raven-rune-rail-badge-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the rail badge directory");

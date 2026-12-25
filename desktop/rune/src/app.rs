@@ -7953,6 +7953,19 @@ impl State {
         }
     }
 
+    /// The reader declines the question: the engine hears that it was
+    /// skipped and goes on with its best judgement.
+    pub fn skip_clarify(&mut self) {
+        let Some(request) = &self.clarify else {
+            return;
+        };
+        let request_id = request.request_id.clone();
+        let said = crate::i18n::localize(
+            "(the user skipped this question - use your best judgement and continue)".into(),
+        );
+        self.submit_clarify_answer(request_id, said);
+    }
+
     pub fn submit_clarify(&mut self) {
         let Some(request) = &self.clarify else {
             return;
@@ -17714,6 +17727,23 @@ impl State {
             note: "It is written to the settings file on this computer.".into(),
             replaces: false,
         });
+        // A question waits in another conversation: the reader finds it
+        // there, the way a question raised mid-turn waits for its turn.
+        self.clarify_queue.push(ClarifyRequest {
+            conversation_id: "demo:notes".into(),
+            request_id: "clarify-1".into(),
+            question: "Which of these should be sorted first?".into(),
+            choices: vec![
+                "The release notes".into(),
+                "The setup guide".into(),
+                "The session transcripts".into(),
+            ],
+            header: "Sort the project notes".into(),
+            recommended: "The release notes".into(),
+            multi_select: false,
+            index: 0,
+            total: 1,
+        });
         self.dag_runs = Some(vec![DagRunRow {
             id: "run-1".into(),
             kind: "dag".into(),
@@ -27263,5 +27293,53 @@ mod failure_bar_tests {
         assert!(state.failure_bar.is_some());
         state.apply(Update::Connected, &mut Tx::default());
         assert!(state.failure_bar.is_none());
+    }
+}
+
+#[cfg(test)]
+mod clarify_tests {
+    use super::*;
+
+    fn question() -> ClarifyRequest {
+        ClarifyRequest {
+            conversation_id: "demo:notes".into(),
+            request_id: "clarify-1".into(),
+            question: "Which of these should be sorted first?".into(),
+            choices: vec!["The release notes".into(), "The setup guide".into()],
+            header: "Sort the project notes".into(),
+            recommended: "The release notes".into(),
+            multi_select: false,
+            index: 0,
+            total: 1,
+        }
+    }
+
+    #[test]
+    fn a_skipped_question_is_answered_with_the_words_of_a_skip() {
+        let mut state = State::default();
+        let (sender, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.clarify = Some(question());
+        state.skip_clarify();
+        let action = actions.try_recv().expect("the skip is sent");
+        let Action::AnswerClarify { answer, .. } = action else {
+            panic!("the skip is not an answer");
+        };
+        assert!(
+            answer.contains("skipped this question"),
+            "the skip says nothing: {answer}"
+        );
+    }
+
+    #[test]
+    fn the_preview_waits_with_a_question_that_names_what_it_would_pick() {
+        let mut state = State::default();
+        state.demo();
+        let waiting = state
+            .clarify_queue
+            .iter()
+            .find(|request| request.conversation_id == "demo:notes")
+            .expect("the preview waits with a question");
+        assert_eq!(waiting.recommended, "The release notes");
     }
 }

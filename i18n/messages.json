@@ -16193,6 +16193,10 @@
     "After you allow, a card of its own asks you for this key. It is saved directly and never goes through Raven.": "允许后会单独弹出一张卡片让你填这个 key，直接保存，不经过 Raven",
     "This key cannot be entered here; set it in Settings.": "这个 key 不能在这里填，请去设置里填写",
     "A key is already set; entering a new one replaces it.": "已经设置过 key，填新的会替换它",
-    "{n} need you": "{n} 个需要你回答"
+    "{n} need you": "{n} 个需要你回答",
+    "Recommended": "推荐",
+    "Select all that apply": "可多选",
+    "Submit answers": "提交答案",
+    "(the user skipped this question - use your best judgement and continue)": "（用户跳过了这个问题，请按你的最佳判断继续）"
   }
 }
