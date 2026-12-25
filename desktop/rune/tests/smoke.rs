@@ -5007,3 +5007,59 @@ fn the_way_back_up_to_the_question_above_is_offered() {
     );
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn the_upgrade_stands_a_card_over_the_window() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-upgrade-card-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the upgrade card directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("upgrade-card.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.30, "type": "tap", "key": "settings"}, {"t": 0.60, "type": "tap", "key": "settings-nav-about"}, {"t": 0.90, "type": "tap", "key": "about-check-update"}, {"t": 1.30, "type": "tap", "key": "about-upgrade"}, {"t": 1.70, "type": "tap", "key": "about-upgrade-confirm-go"}, {"t": 2.30, "type": "tap", "key": "upgrade-close"}]}"#,
+    )
+    .expect("write the upgrade card script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "2.10,2.80".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted upgrade card run must finish");
+    let stood: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.0.json")).expect("read the stood tree"),
+    )
+    .expect("the stood tree is valid JSON");
+    let keys = tree_keys(&stood);
+    for key in [
+        "upgrade-shade",
+        "upgrade-card",
+        "upgrade-copy",
+        "upgrade-close",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the upgrade card is not over the window: {keys:?}"
+        );
+    }
+    assert!(
+        tree_has_name(&stood, "raven upgrade"),
+        "the card did not offer the command to run by hand: {:?}",
+        tree_names(&stood)
+    );
+    let closed: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.1.json")).expect("read the closed tree"),
+    )
+    .expect("the closed tree is valid JSON");
+    assert!(
+        !tree_keys(&closed).iter().any(|key| key == "upgrade-shade"),
+        "the card stayed after the reader put it down"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}

@@ -15,13 +15,13 @@ use crate::app::{
     Connection, CronEdit, DATE_GAP_MINUTES, DeskChange, DeskPane, DeskPaneKind, Entry,
     ExtAgentsTab, ImportRowKind, KnowledgeAddKind, Lightbox, MoveOn, PERMISSION_TIERS, Role,
     RoleValue, SavedRule, SettingsTab, SkillFilter, SkillsTab, State, SubagentOrb, SubagentsTab,
-    TasksView, Theme, ask_is_clipped, channel_console_url, channel_edit_groups, channel_foot,
-    channel_line, channel_scan_login, channel_shown, chat_context_pin, chat_effort, chat_iter_cap,
-    is_image_path, role_clearable, role_everos_missing, role_everos_section, role_follows_chat,
-    role_kind, role_locked, role_media_kind, role_name, role_offered_models, role_optional,
-    role_provider_name, role_providers, role_use, role_value, role_visible, split_attachments,
-    tool_blocker, tool_role_of, web_borrowed_key, web_key_on_file, web_vendor, web_vendor_choices,
-    web_vendor_label, web_vendor_serves_pictures, web_vendor_url,
+    TasksView, Theme, UpgradeCard, ask_is_clipped, channel_console_url, channel_edit_groups,
+    channel_foot, channel_line, channel_scan_login, channel_shown, chat_context_pin, chat_effort,
+    chat_iter_cap, is_image_path, role_clearable, role_everos_missing, role_everos_section,
+    role_follows_chat, role_kind, role_locked, role_media_kind, role_name, role_offered_models,
+    role_optional, role_provider_name, role_providers, role_use, role_value, role_visible,
+    split_attachments, tool_blocker, tool_role_of, web_borrowed_key, web_key_on_file, web_vendor,
+    web_vendor_choices, web_vendor_label, web_vendor_serves_pictures, web_vendor_url,
 };
 use crate::clock::{self, Moment};
 use crate::cron::Freq;
@@ -1876,6 +1876,110 @@ fn up_pill(state: &State, cx: &Cx<State>) -> Option<El> {
             })
             .anchored("chat-header", rune::Side::Bottom, rune::Align::Center, 12.0),
     )
+}
+
+/// The shade over the window while an upgrade runs: the page dims and the
+/// card stands in the middle of it, the way the web client's does.
+fn upgrade_shade(state: &State) -> Option<El> {
+    let card = state.upgrade_card.as_ref()?;
+    Some(
+        el().key("upgrade-shade")
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .fill(color("#000000").alpha(0.55))
+            .center()
+            .child(upgrade_card(state, card)),
+    )
+}
+
+/// The card the upgrade stands over the window with: what it says, the bar
+/// that shows the install running, and the command the reader can run by
+/// hand when the upgrade was refused.
+fn upgrade_card(state: &State, card: &UpgradeCard) -> El {
+    let kit = Kit::neutral(!light_mode());
+    let mut body = col()
+        .key("upgrade-card")
+        .w(440.0)
+        .padding(18.0)
+        .gap(12.0)
+        .radius(12.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .child(label(card.text.as_str(), 14.0, 600.0, TEXT).wrap_anywhere());
+    let Some(failure) = &card.failure else {
+        // Nothing has gone wrong yet: the bar says the install is running.
+        return body.child(rune_kit::Progress::new(None).build(&kit));
+    };
+    body = body.child(label(failure.detail.as_str(), 12.5, 500.0, MUTED).wrap_anywhere());
+    if let Some(command) = &failure.command {
+        body = body.child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .padding(9.0)
+                        .radius(8.0)
+                        .fill(color(BASE))
+                        .child(
+                            text(command.as_str())
+                                .font(TextStyle::new(12.0, 500.0).mono().lh(18.0))
+                                .color(color(GOLD))
+                                .wrap_anywhere(),
+                        ),
+                )
+                .child(upgrade_copy_button(command.clone(), state.upgrade_copied)),
+        );
+    }
+    body.child(row().w_full().justify_end().child(button(
+        "upgrade-close",
+        "Close",
+        false,
+        true,
+        State::close_upgrade_card,
+    )))
+}
+
+/// The card's copy button: the command the reader can run by hand, and the
+/// word that says it was copied.
+fn upgrade_copy_button(command: String, copied: bool) -> El {
+    let title = if copied { "Copied" } else { "Copy" };
+    let ink = if copied { GREEN } else { MUTED };
+    row()
+        .key("upgrade-copy")
+        .role("button")
+        .label(crate::i18n::localize(title.into()))
+        .focusable(true)
+        .h(26.0)
+        .px(9.0)
+        .gap(5.0)
+        .radius(7.0)
+        .hover_fill(color(WASH))
+        .child(glyph(
+            if copied { &icons::TICK } else { &icons::COPY },
+            12.0,
+            ink,
+        ))
+        .child(label(title, 11.5, 550.0, ink))
+        .on_press(move |_s: &mut State, tx: &mut rune::Tx| {
+            let text = command.clone();
+            tx.copy_then(
+                text,
+                move |s: &mut State, res: Result<(), rune::CopyError>, tx: &mut rune::Tx| {
+                    if res.is_ok() {
+                        s.upgrade_copied = true;
+                        s.upgrade_copied_at = Some(s.clock_s);
+                        tx.wake_after_key(
+                            rune::WakeKey::new(1),
+                            std::time::Duration::from_millis(2100),
+                        );
+                    }
+                },
+            );
+        })
 }
 
 /// The reading line, as a share of the transcript's height: the last
@@ -8196,6 +8300,10 @@ pub fn build(state: &State, cx: &mut Cx<State>) -> El {
     };
     LIGHT.store(light, Ordering::Relaxed);
     let mut layer = notice_layer(state, light);
+    // The upgrade stands over the page: the shade is the window's own.
+    if let Some(shade) = upgrade_shade(state) {
+        layer.push(shade);
+    }
     let page = if let Some(lightbox) = &state.lightbox {
         // The picture is over everything else, the way the web client's is.
         lightbox_preview(state, lightbox, cx)

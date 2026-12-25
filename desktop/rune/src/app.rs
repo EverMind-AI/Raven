@@ -1683,6 +1683,10 @@ pub const MEMORY_FAULT: &str =
 /// the preview has no server to ask.
 pub const PREVIEW_VERSION: &str = "1.5";
 
+/// The command a reader runs by hand when the gateway refuses an upgrade and
+/// names no other one.
+pub const DEFAULT_UPGRADE_COMMAND: &str = "raven upgrade";
+
 pub fn split_attachments(text: &str) -> (String, Vec<String>) {
     let mut marker_paths: Vec<String> = Vec::new();
     let mut kept_lines: Vec<&str> = Vec::new();
@@ -3413,6 +3417,12 @@ pub enum Update {
     Roles(EverosRoles),
     RoleSaved(String),
     UpgradeInfo(String),
+    /// The gateway refused the upgrade: what it said, and the command the
+    /// reader can run by hand when it named one.
+    UpgradeFailed {
+        detail: String,
+        command: Option<String>,
+    },
     SkillDetail(SkillDetail),
     SkillUninstalled(String),
     Ext {
@@ -4359,6 +4369,37 @@ pub enum Connection {
     Online,
     Offline,
     Demo,
+}
+
+/// The command a reader can run by hand when the gateway refuses something.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Command {
+    /// The refusal named no command: the default is still the right one.
+    Default,
+    /// The refusal named this command.
+    Named(String),
+    /// The refusal said there is no command: none is offered.
+    None,
+}
+
+/// The card the upgrade stands over the window with: what it says, and the
+/// failure that stopped it.
+#[derive(Clone, Debug, Default)]
+pub struct UpgradeCard {
+    /// What the card says while the upgrade runs.
+    pub text: String,
+    /// What went wrong, when it did.
+    pub failure: Option<UpgradeFailure>,
+}
+
+/// The failure that stopped an upgrade, and the command the reader can run
+/// by hand.
+#[derive(Clone, Debug, Default)]
+pub struct UpgradeFailure {
+    /// The server's own sentence about the refusal.
+    pub detail: String,
+    /// The command to run by hand, when there is one.
+    pub command: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -5521,6 +5562,12 @@ pub struct State {
     pub confirm_upgrade: bool,
     pub upgrade_busy: bool,
     pub upgrade_status: Option<String>,
+    /// The card the upgrade stands over the window with.
+    pub upgrade_card: Option<UpgradeCard>,
+    /// Whether the card's command was copied, so the button says so.
+    pub upgrade_copied: bool,
+    /// When the card's command was copied, so the word does not last.
+    pub upgrade_copied_at: Option<f64>,
     pub about_busy: bool,
     pub skills_open: bool,
     pub skill_detail: Option<SkillDetail>,
@@ -6151,6 +6198,9 @@ impl Default for State {
             confirm_upgrade: false,
             upgrade_busy: false,
             upgrade_status: None,
+            upgrade_card: None,
+            upgrade_copied: false,
+            upgrade_copied_at: None,
             about_busy: false,
             skills_open: false,
             skill_detail: None,
@@ -7212,6 +7262,14 @@ impl State {
         {
             self.copied = None;
             self.copied_at = None;
+            active = true;
+        }
+        if self
+            .upgrade_copied_at
+            .is_some_and(|at| seconds - at > COPIED_FLASH_SECONDS)
+        {
+            self.upgrade_copied = false;
+            self.upgrade_copied_at = None;
             active = true;
         }
         let before = self.notices.len();
@@ -9065,10 +9123,33 @@ impl State {
         }
         self.confirm_upgrade = false;
         self.upgrade_status = Some("Starting upgrade...".into());
+        if self.connection == Connection::Demo {
+            // The preview has no Raven to install: it answers with the
+            // refusal the gateway gives when it is not serving.
+            self.upgrade_card = Some(UpgradeCard {
+                text: "The upgrade could not start.".into(),
+                failure: Some(UpgradeFailure {
+                    detail: "Raven is not serving here, so it cannot install itself.".into(),
+                    command: Some(DEFAULT_UPGRADE_COMMAND.into()),
+                }),
+            });
+            return;
+        }
+        self.upgrade_card = Some(UpgradeCard {
+            text: "Upgrading Raven...".into(),
+            failure: None,
+        });
         self.upgrade_busy = self.dispatch(Action::Upgrade);
         if !self.upgrade_busy {
             self.upgrade_status = Some("Could not start the upgrade.".into());
+            self.upgrade_card = None;
         }
+    }
+
+    /// Put the card down: the reader has read what it had to say.
+    pub fn close_upgrade_card(&mut self) {
+        self.upgrade_card = None;
+        self.upgrade_copied = false;
     }
 
     pub fn open_skills(&mut self) {
@@ -14339,6 +14420,8 @@ impl State {
             }
             Update::Connected => {
                 self.connection = Connection::Online;
+                // The gateway is back: the upgrade it was installing is done.
+                self.upgrade_card = None;
                 self.check_setup();
                 if !self.history_requested {
                     self.history_requested = true;
@@ -14981,8 +15064,18 @@ impl State {
                 self.role_picker = None;
             }
             Update::UpgradeInfo(message) => {
-                self.upgrade_status = Some(message);
+                self.upgrade_status = Some(message.clone());
                 self.upgrade_busy = false;
+                if let Some(card) = self.upgrade_card.as_mut() {
+                    card.text = message;
+                }
+            }
+            Update::UpgradeFailed { detail, command } => {
+                self.upgrade_busy = false;
+                self.upgrade_status = Some(detail.clone());
+                let mut card = self.upgrade_card.take().unwrap_or_default();
+                card.failure = Some(UpgradeFailure { detail, command });
+                self.upgrade_card = Some(card);
             }
             Update::Ext {
                 tools,
@@ -27065,5 +27158,56 @@ mod update_notice_tests {
         state.ask_upgrade_from_rail();
         assert!(!state.settings_open);
         assert!(!state.confirm_upgrade);
+    }
+}
+
+#[cfg(test)]
+mod upgrade_card_tests {
+    use super::*;
+
+    #[test]
+    fn a_refused_upgrade_says_what_went_wrong_and_how_to_recover() {
+        let mut state = State::default();
+        state.upgrade_card = Some(UpgradeCard {
+            text: "Upgrading Raven...".into(),
+            failure: None,
+        });
+        state.apply(
+            Update::UpgradeFailed {
+                detail: "Raven is not serving.".into(),
+                command: Some(DEFAULT_UPGRADE_COMMAND.into()),
+            },
+            &mut Tx::default(),
+        );
+        let card = state.upgrade_card.as_ref().expect("the card stands");
+        let failure = card.failure.as_ref().expect("the failure is on the card");
+        assert_eq!(failure.detail, "Raven is not serving.");
+        assert_eq!(failure.command.as_deref(), Some(DEFAULT_UPGRADE_COMMAND));
+        state.close_upgrade_card();
+        assert!(state.upgrade_card.is_none());
+    }
+
+    #[test]
+    fn the_gateway_coming_back_puts_the_card_down() {
+        let mut state = State::default();
+        state.upgrade_card = Some(UpgradeCard {
+            text: "Upgrading Raven...".into(),
+            failure: None,
+        });
+        state.apply(Update::Connected, &mut Tx::default());
+        assert!(state.upgrade_card.is_none());
+    }
+
+    #[test]
+    fn the_preview_answers_the_upgrade_with_the_refusal_it_gives() {
+        let mut state = State::default();
+        state.demo();
+        state.latest_version = Some(PREVIEW_VERSION.into());
+        state.ask_upgrade();
+        assert!(state.confirm_upgrade);
+        state.confirm_upgrade_request();
+        let card = state.upgrade_card.as_ref().expect("the card stands");
+        let failure = card.failure.as_ref().expect("the upgrade was refused");
+        assert_eq!(failure.command.as_deref(), Some(DEFAULT_UPGRADE_COMMAND));
     }
 }

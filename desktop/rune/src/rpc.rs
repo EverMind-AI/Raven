@@ -6,8 +6,8 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use crate::app::{
-    Action, AskKind, ChannelQrPhase, DEFAULT_PERMISSION, Outcome, PERMISSION_TIERS, TemplateEntry,
-    Update, role_everos_section, role_name, role_stated_tags,
+    Action, AskKind, ChannelQrPhase, Command, DEFAULT_PERMISSION, DEFAULT_UPGRADE_COMMAND, Outcome,
+    PERMISSION_TIERS, TemplateEntry, Update, role_everos_section, role_name, role_stated_tags,
 };
 use crate::protocol::{
     AgentInstallReply, AgentPluginList, AgentTest, AgentWrite, ApprovalList, ApprovalResult,
@@ -65,6 +65,9 @@ pub enum Failure {
         code: i64,
         /// The server's own sentence about the refusal, when it sent one.
         detail: String,
+        /// The command the reader can run by hand, when the refusal named
+        /// one.
+        command: Command,
     },
     Download(String),
 }
@@ -135,6 +138,7 @@ impl Failure {
                 method,
                 code,
                 detail,
+                ..
             } => {
                 if detail.is_empty() {
                     format!("The gateway refused {method} ({code}).")
@@ -147,6 +151,16 @@ impl Failure {
 }
 
 pub type Result<T> = std::result::Result<T, Failure>;
+
+/// The command a refusal names: its own, none at all, or nothing said, which
+/// leaves the default still the right one.
+fn refusal_command(data: &Value) -> Command {
+    match data.get("command") {
+        Some(Value::String(text)) => Command::Named(text.clone()),
+        Some(Value::Null) => Command::None,
+        _ => Command::Default,
+    }
+}
 
 const UPLOAD_MAX_BYTES: usize = 100 * 1024 * 1024;
 
@@ -441,10 +455,14 @@ impl<W: Wire> Rpc<W> {
                                     .as_str()
                                     .unwrap_or_default()
                                     .to_owned();
+                                // A refusal may name the command that recovers
+                                // from it, and may say there is none.
+                                let command = refusal_command(&reply["error"]["data"]);
                                 return Err(Failure::Rejected {
                                     method,
                                     code,
                                     detail,
+                                    command,
                                 });
                             }
                             return serde_json::from_value(reply["result"].take()).map_err(|_| {
@@ -2019,11 +2037,31 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 });
             }
             Action::Upgrade => {
-                let reply: SystemUpgrade = self.rpc.call("system.upgrade", json!({})).await?;
-                (self.notify)(Update::UpgradeInfo(format!(
-                    "Upgrade started: v{} -> v{} ({}).",
-                    reply.from_version, reply.to_version, reply.status
-                )));
+                match self
+                    .rpc
+                    .call::<SystemUpgrade>("system.upgrade", json!({}))
+                    .await
+                {
+                    Ok(reply) => {
+                        (self.notify)(Update::UpgradeInfo(format!(
+                            "Upgrade started: v{} -> v{} ({}).",
+                            reply.from_version, reply.to_version, reply.status
+                        )));
+                    }
+                    // The refusal is the card's business: it says what went
+                    // wrong and how to recover by hand.
+                    Err(Failure::Rejected {
+                        detail, command, ..
+                    }) => {
+                        let command = match command {
+                            Command::Named(command) => Some(command),
+                            Command::Default => Some(DEFAULT_UPGRADE_COMMAND.to_owned()),
+                            Command::None => None,
+                        };
+                        (self.notify)(Update::UpgradeFailed { detail, command });
+                    }
+                    Err(error) => return Err(error),
+                }
             }
             Action::LoadExt => self.load_ext().await?,
             Action::ToggleTool {
@@ -4449,6 +4487,16 @@ mod tests {
         let (width, height, rgba) = decode_data_url_image(&url).expect("the PNG decodes");
         assert_eq!((width, height), (2, 2));
         assert_eq!(rgba.len(), 16);
+    }
+
+    #[test]
+    fn a_refusal_names_the_command_that_recovers_from_it() {
+        assert_eq!(
+            refusal_command(&json!({"command": "raven serve --reinstall"})),
+            Command::Named("raven serve --reinstall".to_owned())
+        );
+        assert_eq!(refusal_command(&json!({"command": null})), Command::None);
+        assert_eq!(refusal_command(&json!({})), Command::Default);
     }
 
     #[test]
