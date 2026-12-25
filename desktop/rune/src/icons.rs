@@ -116,6 +116,14 @@ pub static ARROW_DOWN: Icon = Icon {
     body: r#"<path d="M12 5.5V18.5" stroke="currentColor" stroke-linecap="round" stroke-width="1.8"/><path d="M6.5 12.5L12 18L17.5 12.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"/>"#,
 };
 
+/// The arrow the web client's way-back-up pill draws: a stem and a chevron
+/// over it, the mark that says "up".
+pub static ARROW_UP: Icon = Icon {
+    name: "arrowup02",
+    view: 24.0,
+    body: r#"<path d="M12 18.5V5.5" stroke="currentColor" stroke-linecap="round" stroke-width="1.8"/><path d="M6.5 11.5L12 6L17.5 11.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"/>"#,
+};
+
 pub static ARROW_RIGHT: Icon = Icon {
     name: "arrowright01",
     view: 24.0,
