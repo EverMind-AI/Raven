@@ -4806,6 +4806,71 @@ impl PathIndex {
     }
 }
 
+/// What a link points at when it points at the reader's own files: the
+/// path as it was written, and whether it names a folder.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinkTarget {
+    pub path: String,
+    pub dir: bool,
+}
+
+/// The file or folder a link points at, when it points at one the reader
+/// can open: an absolute path, a path under the home folder, or a path
+/// written with a slash in it. The path is kept as it was written: the
+/// reader is opening the thing the author named, not a path this client
+/// made up.
+pub fn link_target(url: &str) -> Option<LinkTarget> {
+    let text = url.trim();
+    let text = text.strip_prefix("file://").unwrap_or(text);
+    if text.is_empty()
+        || text
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch == '<' || ch == '>' || ch == '"' || ch == '\'')
+    {
+        return None;
+    }
+    // A link that carries a line number names a place inside a file rather
+    // than the file, and a page rather than a path at all.
+    if strip_line_number(text) != text {
+        return None;
+    }
+    let dir_mark = text.ends_with('/');
+    let text = text.trim_end_matches('/');
+    if !text.contains('/') {
+        return None;
+    }
+    let segments: Vec<&str> = text.split('/').collect();
+    let shaped = text.starts_with('/')
+        || text.starts_with("~/")
+        || (segments.len() > 1
+            && !text.contains('\\')
+            && segments.iter().all(|segment| !segment.is_empty()));
+    if !shaped {
+        return None;
+    }
+    Some(LinkTarget {
+        path: text.to_owned(),
+        dir: dir_mark || !names_a_file(text),
+    })
+}
+
+/// Whether a path names a file: a name that ends in an extension names a
+/// file, and anything else names a folder.
+fn names_a_file(path: &str) -> bool {
+    let Some(name) = path.rsplit('/').next() else {
+        return false;
+    };
+    let Some((stem, extension)) = name.rsplit_once('.') else {
+        return false;
+    };
+    !stem.is_empty()
+        && !extension.is_empty()
+        && extension.len() <= 8
+        && extension
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
 /// The path a piece of prose names, without the line number it may carry:
 /// "notes.md:12" still names the file.
 fn strip_line_number(text: &str) -> &str {
@@ -9338,6 +9403,17 @@ impl State {
     pub fn open_named_file(&mut self, path: &str) {
         self.open_workspace();
         self.workspace_show_file(path);
+    }
+
+    /// Open what a link points at: a file in the workspace's own reader, or
+    /// a folder in the host's file manager, the way the web client opens
+    /// the thing a link hands over.
+    pub fn open_link_target(&mut self, target: &LinkTarget) {
+        if target.dir {
+            self.reveal_file(target.path.clone());
+            return;
+        }
+        self.open_named_file(&target.path);
     }
 
     pub fn read_file(&mut self, path: String) {
@@ -16505,7 +16581,8 @@ impl State {
                 "2. **Session tests** cover streaming, cancellation and reconnect.\n",
                 "3. **Bundle smoke test** opens the signed app and starts a session.\n\n",
                 "The [release checklist](https://raven.evermind.ai/docs/checks) lists all of them.\n\n",
-                "The notes it reads live in `/work/raven/notes.md`, and the checks run from `raven/main.rs`."
+                "The notes it reads live in `/work/raven/notes.md`, and the checks run from `raven/main.rs`.\n\n",
+                "The [release notes](/work/raven/release.csv) list what the tag carries."
             )
             .into(),
         );
@@ -21135,6 +21212,46 @@ mod timestamp_tests {
             Some("/work/raven/notes.md")
         );
         assert_eq!(paths.file("https://raven.evermind.ai/docs/checks:12"), None);
+    }
+
+    #[test]
+    fn a_link_that_hands_over_a_file_names_it() {
+        // A path that ends in an extension names a file.
+        assert_eq!(
+            link_target("/work/raven/notes.md"),
+            Some(LinkTarget {
+                path: "/work/raven/notes.md".into(),
+                dir: false
+            })
+        );
+        // A path without one names a folder, and a trailing slash says so
+        // outright.
+        assert_eq!(
+            link_target("/work/raven/"),
+            Some(LinkTarget {
+                path: "/work/raven".into(),
+                dir: true
+            })
+        );
+        // The home folder and a relative path are paths too.
+        assert_eq!(
+            link_target("~/notes/notes.md").map(|target| target.path),
+            Some("~/notes/notes.md".into())
+        );
+        assert_eq!(
+            link_target("notes/notes.md").map(|target| target.path),
+            Some("notes/notes.md".into())
+        );
+        // A file:// link is the same path without the scheme.
+        assert_eq!(
+            link_target("file:///work/raven/notes.md").map(|target| target.path),
+            Some("/work/raven/notes.md".into())
+        );
+        // A page on the web is not a path, and neither is a bare name.
+        assert_eq!(link_target("https://raven.evermind.ai/docs/checks"), None);
+        assert_eq!(link_target("mailto:someone@example.com"), None);
+        assert_eq!(link_target("notes.md"), None);
+        assert_eq!(link_target(""), None);
     }
 
     #[test]
