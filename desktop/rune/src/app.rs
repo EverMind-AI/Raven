@@ -4720,6 +4720,9 @@ pub fn markdown_headings(src: &str) -> Vec<MarkdownHeading> {
                 text = open.trim().to_owned();
             }
         }
+        // The words a reader reads, without the markup nobody sees in a
+        // word: a heading's own address is made of its words.
+        let text = plain_heading_text(&text);
         if text.is_empty() {
             continue;
         }
@@ -4894,6 +4897,63 @@ fn strip_line_number(text: &str) -> &str {
             file
         }
         _ => head,
+    }
+}
+
+/// A heading's words as a reader reads them: the inline markup nobody
+/// sees in a word, removed.
+fn plain_heading_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find('[') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let Some(end) = after.find(']') else {
+            out.push_str(&rest[start..]);
+            return out.trim().to_owned();
+        };
+        let label = &after[..end];
+        let tail = &after[end + 1..];
+        match tail.strip_prefix('(').and_then(|url| url.find(')')) {
+            Some(close) => {
+                out.push_str(label);
+                rest = &tail[close + 2..];
+            }
+            None => {
+                out.push_str(&rest[start..start + end + 2]);
+                rest = tail;
+            }
+        }
+    }
+    out.push_str(rest);
+    out.replace(['*', '~', '`'], "")
+        .replace('_', "")
+        .trim()
+        .to_owned()
+}
+
+/// A heading's address: the words a link may name it by. The letters and
+/// numbers it has, the spaces between them turned into dashes.
+pub fn heading_slug(text: &str) -> String {
+    let text = text.to_lowercase();
+    let mut slug = String::with_capacity(text.len());
+    let mut space = false;
+    for ch in text.chars() {
+        if ch.is_alphanumeric() || ch == '_' || ch == '-' {
+            slug.push(ch);
+            space = false;
+        } else if ch.is_whitespace() {
+            if !slug.is_empty() && !space {
+                slug.push('-');
+                space = true;
+            }
+        }
+    }
+    let slug = slug.trim_matches('-').to_owned();
+    if slug.is_empty() {
+        "section".to_owned()
+    } else {
+        slug
     }
 }
 
@@ -17857,6 +17917,7 @@ impl State {
                 "# Release notes\n\n",
                 "The checks pass, the notes read well, and the bundle reads its key from the host.\n\n",
                 "The notes below are the ones that ship with the tag.\n\n",
+                "The [install steps](#install) are the next section.\n\n",
                 "## Install\n\n",
                 "- The checks run on every push.\n",
                 "- The notes ship with the tag.\n",
@@ -21494,6 +21555,20 @@ mod timestamp_tests {
         assert!(body.contains("`[^a]`"));
         assert!(body.contains("[^a]: not a note"));
         assert!(notes.is_empty());
+    }
+
+    #[test]
+    fn a_heading_is_named_by_the_words_it_carries() {
+        let src = "# The `code` heading\n\n## Install & Verify\n\n## !!!\n";
+        let headings = markdown_headings(src);
+        assert_eq!(headings.len(), 3);
+        // The words a reader reads, without the markup nobody sees.
+        assert_eq!(headings[0].text, "The code heading");
+        assert_eq!(headings[1].text, "Install & Verify");
+        // The address a link may name the heading by.
+        assert_eq!(heading_slug(&headings[0].text), "the-code-heading");
+        assert_eq!(heading_slug(&headings[1].text), "install-verify");
+        assert_eq!(heading_slug(&headings[2].text), "section");
     }
 
     #[test]
