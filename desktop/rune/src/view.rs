@@ -5192,7 +5192,30 @@ fn move_on_bar(held: &MoveOn) -> El {
         ))
 }
 
-fn composer(state: &State) -> El {
+/// The seam on the composer's top edge: the reader drags it to make the
+/// field taller, the way the web client's composer is resized.
+fn composer_grip(state: &State) -> El {
+    let start = state.composer_height;
+    row()
+        .key("composer-grip")
+        .pin(Some(0.0), Some(0.0), Some(0.0), None)
+        .h(7.0)
+        .justify_center()
+        .hit()
+        .cursor(rune::Cursor::ResizeRow)
+        .help(crate::i18n::localize("Drag to resize the composer".into()))
+        .child(el().w(34.0).h(2.0).radius(1.0).fill(color(RULE)))
+        .on_drag(move |s: &mut State, d: &mut rune::Drag, _| {
+            if d.phase == rune::Phase::Down {
+                d.set_data_rect([start, 0.0, 0.0, 0.0]);
+            } else {
+                let start = d.data_rect()[0];
+                s.resize_composer(start, d.dy);
+            }
+        })
+}
+
+fn composer(state: &State, limit: f32) -> El {
     let mut footer = col()
         .key("composer-area")
         .w_full()
@@ -5333,7 +5356,7 @@ fn composer(state: &State) -> El {
         .key("composer")
         .label(crate::i18n::localize("Message to Raven".into()))
         .w_full()
-        .min_h(51.0)
+        .min_h(state.composer_height.min(limit))
         .px(10.0)
         .py(7.0)
         .color(color(TEXT))
@@ -5413,6 +5436,7 @@ fn composer(state: &State) -> El {
         .radius(11.0)
         .fill(color(if state.drop_active { WASH } else { PANEL }))
         .border_sides([1.0; 4], color(if state.drop_active { GOLD } else { RULE }));
+    panel = panel.child(composer_grip(state));
     if state.drop_active {
         panel = panel.child(label("Drop files to attach", 12.0, 600.0, GOLD));
     }
@@ -8112,6 +8136,8 @@ fn desk_button(state: &State) -> El {
 }
 
 fn main_window(state: &State, cx: &mut Cx<State>) -> El {
+    let (_, height) = cx.window_size();
+    let composer_limit = (height * 0.5).max(crate::app::COMPOSER_HEIGHT);
     let title = state.selected.as_ref().map_or("Sessions", Session::label);
     let mut heading = row().gap(10.0).center_y();
     if state.renaming.is_some() {
@@ -8204,7 +8230,7 @@ fn main_window(state: &State, cx: &mut Cx<State>) -> El {
     if state.running || state.waiting_for_subagents() {
         main = main.child(live_meter(state));
     }
-    main = main.child(composer(state));
+    main = main.child(composer(state, composer_limit));
     let mut root = row()
         .key("raven-window")
         .w_full()

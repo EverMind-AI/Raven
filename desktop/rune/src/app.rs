@@ -1669,6 +1669,11 @@ pub const RAIL_WIDTH: f32 = 246.0;
 pub const RAIL_MIN: f32 = 190.0;
 pub const RAIL_MAX: f32 = 420.0;
 
+/// The height the composer's field rests at, and the most a reader can
+/// drag it to: a field taller than half the window is no longer a field.
+pub const COMPOSER_HEIGHT: f32 = 51.0;
+pub const COMPOSER_MAX: f32 = 320.0;
+
 pub fn split_attachments(text: &str) -> (String, Vec<String>) {
     let mut marker_paths: Vec<String> = Vec::new();
     let mut kept_lines: Vec<&str> = Vec::new();
@@ -5309,6 +5314,9 @@ pub struct State {
     pub subagent_roster: Option<Vec<ExtAgentRow>>,
     pub roster_requested: bool,
     pub composer: TextEdit,
+    /// How tall the composer's field stands, in points: the reader drags
+    /// the seam on its top edge.
+    pub composer_height: f32,
     pub composer_status: Option<String>,
     pub composer_confirm_clear: bool,
     pub slash_busy: bool,
@@ -5960,6 +5968,7 @@ impl Default for State {
             subagent_roster: None,
             roster_requested: false,
             composer: TextEdit::new(""),
+            composer_height: COMPOSER_HEIGHT,
             composer_status: None,
             composer_confirm_clear: false,
             slash_busy: false,
@@ -9911,6 +9920,13 @@ impl State {
     /// transcript, so the width is held between the two.
     pub fn resize_rail(&mut self, start: f32, dx: f32) {
         self.rail_width = (start + dx).clamp(RAIL_MIN, RAIL_MAX);
+    }
+
+    /// Make the composer's field taller or shorter by the reader's drag of
+    /// the seam on its top edge. The seam is above the field, so a drag
+    /// upward is what makes room.
+    pub fn resize_composer(&mut self, start: f32, dy: f32) {
+        self.composer_height = (start - dy).clamp(COMPOSER_HEIGHT, COMPOSER_MAX);
     }
 
     /// Bring the session rail back.
@@ -26644,6 +26660,18 @@ mod rail_tests {
         assert!(!state.rail_open);
         state.expand_rail();
         assert!(state.rail_open);
+    }
+
+    #[test]
+    fn the_composer_is_taller_or_shorter_within_the_bounds_that_read() {
+        let mut state = State::default();
+        assert_eq!(state.composer_height, COMPOSER_HEIGHT);
+        state.resize_composer(COMPOSER_HEIGHT, -80.0);
+        assert_eq!(state.composer_height, COMPOSER_HEIGHT + 80.0);
+        state.resize_composer(COMPOSER_HEIGHT, 20.0);
+        assert_eq!(state.composer_height, COMPOSER_HEIGHT);
+        state.resize_composer(COMPOSER_HEIGHT, -900.0);
+        assert_eq!(state.composer_height, COMPOSER_MAX);
     }
 
     #[test]
