@@ -1,6 +1,7 @@
 //! Native conversation window, session rail and composer.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rune::{
@@ -16401,6 +16402,14 @@ fn file_body(state: &State, path: &str, content: &str, source: bool, mono: bool)
         let (body, footnotes) = crate::app::split_footnotes(content);
         let headings = crate::app::markdown_headings(&body);
         let paths = crate::app::PathIndex::of(state);
+        // The addresses the document gives its own headings: a link that
+        // names one takes the reader there.
+        let mut anchors: BTreeMap<String, String> = BTreeMap::new();
+        for (index, heading) in headings.iter().enumerate() {
+            let key = heading_key(index);
+            anchors.insert(crate::app::heading_slug(&heading.text), key.clone());
+            anchors.insert(heading.text.to_lowercase(), key);
+        }
         let mut document = col().key("file-markdown-doc").w_full().gap(16.0).child(
             Markdown::new(&body)
                 .key("file-markdown")
@@ -16417,7 +16426,18 @@ fn file_body(state: &State, path: &str, content: &str, source: bool, mono: bool)
                 .link_pill_key(light_mode())
                 .link_help(crate::app::link_help)
                 .link_help_key(())
-                .on_link_tx(|s: &mut State, url: &str, tx: &mut rune::Tx| open_prose(s, url, tx))
+                .on_link_tx({
+                    let anchors = anchors.clone();
+                    move |s: &mut State, url: &str, tx: &mut rune::Tx| {
+                        if let Some(fragment) = url.strip_prefix('#')
+                            && let Some(key) = anchors.get(&fragment.to_lowercase())
+                        {
+                            tx.scroll_key_to(key.clone(), OUTLINE_LEAD);
+                            return;
+                        }
+                        open_prose(s, url, tx)
+                    }
+                })
                 .build(&kit),
         );
         if !footnotes.is_empty() {

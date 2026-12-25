@@ -4143,6 +4143,58 @@ fn a_document_collects_its_notes_at_the_end() {
 }
 
 #[test]
+fn a_link_in_a_document_points_at_a_heading_of_that_document() {
+    let dir =
+        std::env::temp_dir().join(format!("raven-rune-document-anchor-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the document anchor directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("document-anchor.json");
+    std::fs::write(
+        &script,
+        r##"{"events": [{"t": 0.10, "type": "tap", "key": "workspace"}, {"t": 0.40, "type": "tap", "key": "workspace-tab-files"}, {"t": 0.90, "type": "tap", "key": "fs-/work/raven/notes.md"}, {"t": 1.60, "type": "tap", "key": "#install"}]}"##,
+    )
+    .expect("write the document anchor script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "1.40,2.60".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the demo run must finish");
+    let before: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.0.json")).expect("read the anchor tree"),
+    )
+    .expect("the anchor tree is valid JSON");
+    let after: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.1.json")).expect("read the anchor tree"),
+    )
+    .expect("the anchor tree is valid JSON");
+    // The document carries the link it wrote.
+    let accessibility = before
+        .get("accessibility")
+        .expect("the tree carries accessibility nodes");
+    assert!(
+        a11y_node(accessibility, "#install").is_some(),
+        "the document does not carry the link it wrote: {:?}",
+        tree_keys(&before)
+    );
+    // The press took the reader to the heading the link names.
+    let from = a11y_bounds(&before, "md-h1").expect("the heading is on the page");
+    let to = a11y_bounds(&after, "md-h1").expect("the heading is on the page");
+    assert!(
+        to[1] < from[1],
+        "the link did not take the reader to the heading: {from:?} -> {to:?}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_question_says_how_it_ended() {
     let dir = std::env::temp_dir().join(format!("raven-rune-question-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the question directory");
