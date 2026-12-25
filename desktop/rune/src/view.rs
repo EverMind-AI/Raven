@@ -299,8 +299,20 @@ fn rail_nav_button(
     title: &str,
     action: impl Fn(&mut State) + 'static,
 ) -> El {
+    rail_nav_button_badge(key, icon, title, None, action)
+}
+
+/// The same row with a count on it: what waits on the reader is said on the
+/// row that says where it waits, the way the web client's rail says it.
+fn rail_nav_button_badge(
+    key: &str,
+    icon: &'static Icon,
+    title: &str,
+    badge: Option<El>,
+    action: impl Fn(&mut State) + 'static,
+) -> El {
     let title = crate::i18n::localize(title.to_owned());
-    let control = row()
+    let mut control = row()
         .key(key)
         .role("button")
         .label(title.as_str())
@@ -315,7 +327,32 @@ fn rail_nav_button(
         .press_scale(0.97)
         .child(glyph(icon, 14.0, TEXT))
         .child(label(title, 12.5, 600.0, TEXT));
+    if let Some(badge) = badge {
+        control = control.child(badge);
+    }
     control.on_press(action)
+}
+
+/// The count of what waits on the reader, on the row that says where it
+/// waits. Nothing at zero: a row that waits for nothing says so by being
+/// quiet.
+fn rail_badge(count: usize) -> Option<El> {
+    if count == 0 {
+        return None;
+    }
+    let name = crate::i18n::fill("{n} need you", &[("n", &count.to_string())]);
+    Some(
+        row()
+            .key("rail-badge")
+            .role("status")
+            .label(name.as_str())
+            .h(17.0)
+            .min_w(18.0)
+            .px(6.0)
+            .radius(9.0)
+            .fill(color(GOLD))
+            .child(label(count.to_string(), 11.0, 600.0, BASE)),
+    )
 }
 /// A pill button that carries a mark before its caption.
 fn button_with_icon(
@@ -1278,7 +1315,14 @@ fn rail(state: &State) -> El {
                 .gap(6.0)
                 .child(rail_nav_button("dag", &icons::LAYERS, "DAG", State::open_dag).grow(1.0))
                 .child(
-                    rail_nav_button("tasks", &icons::TASKS, "Tasks", State::open_tasks).grow(1.0),
+                    rail_nav_button_badge(
+                        "tasks",
+                        &icons::TASKS,
+                        "Tasks",
+                        rail_badge(state.desk_needing_you()),
+                        State::open_tasks,
+                    )
+                    .grow(1.0),
                 ),
         )
         .child(
@@ -5163,6 +5207,25 @@ mod failure_bar_tests {
             failure_words(&state).as_deref(),
             Some("The gateway disconnected.")
         );
+    }
+}
+
+#[cfg(test)]
+mod rail_badge_tests {
+    use super::rail_badge;
+    use crate::app::State;
+
+    #[test]
+    fn a_row_that_waits_for_nothing_carries_no_count() {
+        assert!(rail_badge(0).is_none());
+        assert!(rail_badge(1).is_some());
+    }
+
+    #[test]
+    fn the_preview_waits_for_the_reader_on_one_group() {
+        let mut state = State::default();
+        state.demo();
+        assert_eq!(state.desk_needing_you(), 1);
     }
 }
 

@@ -5130,6 +5130,47 @@ fn the_failure_stands_over_the_window_when_the_gateway_is_gone() {
 }
 
 #[test]
+fn the_rail_says_what_waits_on_the_reader() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-rail-badge-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the rail badge directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("rail-badge.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.10, "type": "tap", "key": "conversation"}]}"#,
+    )
+    .expect("write the rail badge script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.90".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted rail badge run must finish");
+    let stood: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.0.json")).expect("read the rail badge tree"),
+    )
+    .expect("the rail badge tree is valid JSON");
+    let keys = tree_keys(&stood);
+    assert!(
+        keys.iter().any(|key| key == "rail-badge"),
+        "the rail does not say what waits on the reader: {keys:?}"
+    );
+    assert!(
+        tree_has_name(&stood, "1 need you"),
+        "the badge does not say how many wait: {:?}",
+        tree_names(&stood)
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn the_gate_says_what_it_is_judging() {
     let dir = std::env::temp_dir().join(format!("raven-rune-gate-evidence-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the gate directory");
