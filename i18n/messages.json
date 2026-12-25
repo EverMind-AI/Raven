@@ -16168,6 +16168,9 @@
     "Conversation menu": "对话菜单",
     "Back to the bottom": "回到底部",
     "Long-term memory is not being written; nothing from here on will be remembered.": "长期记忆当前写不进去，这段时间的内容不会被记住。",
-    "Previous user message": "上一条用户消息"
+    "Previous user message": "上一条用户消息",
+    "The upgrade could not start.": "升级没有开始。",
+    "Raven is not serving here, so it cannot install itself.": "这里没有在运行的 Raven，它无法给自己安装新版本。",
+    "Upgrading Raven...": "正在升级 Raven..."
   }
 }
