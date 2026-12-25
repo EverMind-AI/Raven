@@ -3165,6 +3165,60 @@ fn a_file_in_the_desk_reads_the_way_the_workspace_reads_it() {
 }
 
 #[test]
+fn the_desk_button_says_what_the_desk_is_doing() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-desk-chip-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the desk chip directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("desk-chip.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.30, "type": "tap", "key": "desk-toggle"}]}"#,
+    )
+    .expect("write the desk chip script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.05,0.80".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted desk chip run must finish");
+    let closed: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.0.json")).expect("read the closed desk tree"),
+    )
+    .expect("the closed desk tree is valid JSON");
+    let name = tree_name(&closed, "desk-toggle").expect("the desk button has a name");
+    assert!(
+        name.contains("1 running"),
+        "the desk button does not say what is running: {name}"
+    );
+    assert!(
+        name.contains("Needs you"),
+        "the desk button does not say what waits on the reader: {name}"
+    );
+    assert_eq!(
+        tree_name(&closed, "desk-badge").as_deref(),
+        Some("+1"),
+        "the desk button does not count what has arrived"
+    );
+    let open: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("tree.1.json")).expect("read the open desk tree"),
+    )
+    .expect("the open desk tree is valid JSON");
+    let name = tree_name(&open, "desk-toggle").expect("the desk button has a name");
+    assert!(
+        name.starts_with("Hide desk"),
+        "the open desk button does not say what it does: {name}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_code_file_in_the_workspace_is_read_as_its_lines() {
     let dir = std::env::temp_dir().join(format!("raven-rune-code-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the code directory");

@@ -16159,6 +16159,10 @@
     "No matching sections": "没有匹配的设置分类",
     "Collapse sidebar": "收起侧边栏",
     "Expand sidebar": "展开侧边栏",
-    "Drag to resize the sidebar": "拖动调整侧边栏宽度"
+    "Drag to resize the sidebar": "拖动调整侧边栏宽度",
+    "{n} running": "{n} 个进行中",
+    "Needs you · {n}": "需要你回答 · {n}",
+    "{n} new": "{n} 项新的",
+    "Subagents working": "子智能体处理中"
   }
 }
