@@ -67,7 +67,7 @@ _EXPIRED = (
 _MISSING = "no ChatGPT credentials found -- run `raven provider login openai-codex`"
 
 
-def _discard_unreadable_auth_file() -> bool:
+def _discard_unreadable_auth_file() -> None:
     """Remove a non-UTF-8 auth file so a sign-in can open the path.
 
     LiteLLM's ``Authenticator._read_auth_file`` reads the file as text and only
@@ -83,10 +83,8 @@ def _discard_unreadable_auth_file() -> bool:
         path.read_text(encoding="utf-8")
     except UnicodeDecodeError:
         path.unlink(missing_ok=True)
-        return True
     except OSError:
-        return False
-    return False
+        pass
 
 
 def clear_abandoned_device_code() -> bool:
@@ -98,12 +96,11 @@ def clear_abandoned_device_code() -> bool:
     it does. After an abandoned attempt -- the window closed, the code expired --
     that turns ``provider login`` into five silent minutes.
 
-    A non-UTF-8 file is removed first. It holds no device code this function
-    can see, so that removal still returns False, but both sign-in paths call
-    this before constructing LiteLLM's ``Authenticator``.
+    A non-UTF-8 file is removed first, because both sign-in paths call this
+    before constructing LiteLLM's ``Authenticator``. That removal alone returns
+    False: no device code was read from the file.
     """
-    if _discard_unreadable_auth_file():
-        return False
+    _discard_unreadable_auth_file()
 
     data = _read_auth_file()
     if not data or "device_code_requested_at" not in data:

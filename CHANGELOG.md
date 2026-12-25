@@ -551,6 +551,7 @@ All notable changes to Raven are documented here.
   catches `OSError`, `JSONDecodeError` and `ValidationError`. Removing it,
   rather than renaming it, is what keeps a still-valid refresh token from
   surviving `provider reset`.
+
 - `oauth_credentials_present()` decodes the GitHub Copilot device token with the
   same encoding detection as LiteLLM. Bytes it cannot decode count as signed
   out instead of raising `UnicodeDecodeError`, and a UTF-16 token counts as a
