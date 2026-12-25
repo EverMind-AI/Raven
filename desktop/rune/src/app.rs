@@ -5448,7 +5448,11 @@ pub struct State {
     /// Whether the menu that says where a new conversation runs is open.
     pub new_session_menu_open: bool,
     pub hits: Vec<SearchHit>,
-    pub searched: bool,
+    /// The term the messages on hand were found for. A term that is not this
+    /// one has not been searched yet.
+    pub searched_term: String,
+    /// Whether the gateway is still answering the search.
+    pub searching: bool,
     pub search_truncated: bool,
     pub renaming: Option<String>,
     pub rail_folded: BTreeSet<String>,
@@ -6102,7 +6106,8 @@ impl Default for State {
             search: TextEdit::new(""),
             new_session_menu_open: false,
             hits: Vec::new(),
-            searched: false,
+            searched_term: String::new(),
+            searching: false,
             search_truncated: false,
             renaming: None,
             rail_folded: BTreeSet::new(),
@@ -6539,6 +6544,13 @@ impl Default for State {
             drafts: BTreeMap::new(),
         }
     }
+}
+
+/// One conversation a search term found, with the messages of it that the
+/// term matched.
+pub struct SearchMatch<'a> {
+    pub session: &'a Session,
+    pub hits: Vec<&'a SearchHit>,
 }
 
 impl State {
@@ -7564,7 +7576,10 @@ impl State {
             return;
         }
         if self.can_switch() {
-            self.dispatch(Action::Search { query });
+            self.searching = true;
+            if !self.dispatch(Action::Search { query }) {
+                self.searching = false;
+            }
         }
     }
 
@@ -7582,15 +7597,53 @@ impl State {
         } else {
             Vec::new()
         };
-        self.searched = true;
+        self.searched_term = query.to_owned();
+        self.searching = false;
         self.search_truncated = false;
     }
 
     pub fn clear_search(&mut self) {
         self.search = TextEdit::new("");
         self.hits.clear();
-        self.searched = false;
+        self.searched_term.clear();
+        self.searching = false;
         self.search_truncated = false;
+    }
+
+    /// Whether the messages on hand answer the term in the field. A term
+    /// that has not been searched yet has no answer.
+    pub fn search_term_is_current(&self) -> bool {
+        self.searched_term == self.search.text.trim()
+    }
+
+    /// The conversations a term found: those whose name or last words carry
+    /// it, and those with a message that carries it. The web client's search
+    /// draws the same two kinds of match.
+    pub fn search_matches(&self) -> Vec<SearchMatch<'_>> {
+        let term = self.search.text.trim().to_lowercase();
+        let current = self.search_term_is_current();
+        let mut found = Vec::new();
+        for entry in &self.sessions {
+            let hits: Vec<&SearchHit> = if current {
+                self.hits
+                    .iter()
+                    .filter(|hit| hit.session_id == entry.id)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let named = !term.is_empty()
+                && (entry.label().to_lowercase().contains(&term)
+                    || entry.preview.to_lowercase().contains(&term));
+            if !named && hits.is_empty() {
+                continue;
+            }
+            found.push(SearchMatch {
+                session: entry,
+                hits,
+            });
+        }
+        found
     }
 
     /// Start renaming the conversation on screen: the name in the window's
@@ -14546,7 +14599,8 @@ impl State {
             } => {
                 if query == self.search.text.trim() {
                     self.hits = hits;
-                    self.searched = true;
+                    self.searched_term = query;
+                    self.searching = false;
                     self.search_truncated = truncated;
                 }
             }
@@ -21110,6 +21164,45 @@ mod ext_state_tests {
         };
         assert!(!disabled.contains(&"web_search".to_string()));
         assert!(disabled.contains(&"exec".to_string()));
+    }
+}
+
+#[cfg(test)]
+mod search_state_tests {
+    use super::*;
+
+    #[test]
+    fn a_term_finds_the_conversations_that_carry_it() {
+        let mut state = State::default();
+        state.demo();
+        state.search = TextEdit::new("release");
+        state.search_sessions();
+        let matches = state.search_matches();
+        let names: Vec<&str> = matches
+            .iter()
+            .map(|entry| entry.session.id.as_str())
+            .collect();
+        assert_eq!(names, vec!["demo:checks", "demo:plan", "imported:notes"]);
+        assert_eq!(matches[0].hits.len(), 1);
+        assert_eq!(matches[1].hits.len(), 0);
+    }
+
+    #[test]
+    fn a_new_term_asks_a_new_question() {
+        let mut state = State::default();
+        state.demo();
+        state.search = TextEdit::new("release");
+        state.search_sessions();
+        assert_eq!(state.hits.len(), 1);
+        state.search = TextEdit::new("notes");
+        assert!(!state.search_term_is_current());
+        assert!(
+            state
+                .search_matches()
+                .iter()
+                .all(|entry| entry.hits.is_empty()),
+            "the messages of the last term do not answer this one"
+        );
     }
 }
 
