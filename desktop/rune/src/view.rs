@@ -1840,7 +1840,9 @@ fn memory_banner(state: &State) -> El {
     // The way back to the newest message stands over the transcript too, so
     // the notice lifts above it rather than under it.
     let gap = if state.away_from_tail { 52.0 } else { 8.0 };
-    banner.anchored("composer-panel", rune::Side::Top, rune::Align::Center, gap)
+    // The cards that wait for the reader stand above the composer panel, so
+    // the notice stands over the whole of it rather than over their buttons.
+    banner.anchored("composer-area", rune::Side::Top, rune::Align::Center, gap)
 }
 
 /// The way back to the newest message: the round button the web client's
@@ -2800,6 +2802,9 @@ fn clarify_card(state: &State, request: &ClarifyRequest) -> El {
         ));
     }
     card = card.child(label(request.question.as_str(), 13.0, 500.0, TEXT).wrap_anywhere());
+    if request.multi_select {
+        card = card.child(label("Select all that apply", 11.5, 500.0, MUTED));
+    }
     if !request.choices.is_empty() {
         let mut choices = col().w_full().gap(6.0);
         for (index, choice) in request.choices.iter().enumerate() {
@@ -2808,16 +2813,11 @@ fn clarify_card(state: &State, request: &ClarifyRequest) -> El {
                 .clarify_selected
                 .iter()
                 .any(|selected| selected == choice);
-            choices = choices.child(
-                button(
-                    &format!("clarify-choice-{index}"),
-                    choice,
-                    picked,
-                    !state.ask_busy,
-                    move |s: &mut State| s.toggle_clarify_choice(&value),
-                )
-                .w_full(),
-            );
+            let mut control = clarify_choice(request, index, choice, picked, !state.ask_busy);
+            if !state.ask_busy {
+                control = control.on_press(move |s: &mut State| s.toggle_clarify_choice(&value));
+            }
+            choices = choices.child(control);
         }
         card = card.child(choices);
     }
@@ -2850,18 +2850,84 @@ fn clarify_card(state: &State, request: &ClarifyRequest) -> El {
                 .border_sides([1.0; 4], color(RULE))
                 .child(answer),
         )
-        .child(row().w_full().justify_end().child(button(
-            "clarify-submit",
-            if request.multi_select {
-                "Submit answers"
-            } else {
-                "Answer"
-            },
-            true,
-            !state.ask_busy,
-            State::submit_clarify,
-        )));
+        .child(
+            row()
+                .w_full()
+                .justify_end()
+                .gap(8.0)
+                .child(button(
+                    "clarify-skip",
+                    "Skip",
+                    false,
+                    !state.ask_busy,
+                    State::skip_clarify,
+                ))
+                .child(button(
+                    "clarify-submit",
+                    if request.multi_select {
+                        "Submit answers"
+                    } else {
+                        "Answer"
+                    },
+                    true,
+                    !state.ask_busy,
+                    State::submit_clarify,
+                )),
+        );
     card
+}
+
+/// Whether the tool would pick this choice itself: the engine names the
+/// one it would take, and the card says so beside it.
+fn clarify_recommended(request: &ClarifyRequest, choice: &str) -> bool {
+    !request.recommended.is_empty() && request.recommended == choice
+}
+
+/// A choice on the clarify card: the answer itself, and the mark that says
+/// the tool would pick it itself.
+fn clarify_choice(
+    request: &ClarifyRequest,
+    index: usize,
+    choice: &str,
+    picked: bool,
+    enabled: bool,
+) -> El {
+    let recommended = clarify_recommended(request, choice);
+    let (bg, hover, ink) = match (picked, enabled) {
+        (true, true) => (GOLD, "#ffcc68", BASE),
+        (false, true) => (PANEL, "#332b21", TEXT),
+        _ => ("#24201b", "#24201b", "#8e8374"),
+    };
+    let mut control = row()
+        .key(&format!("clarify-choice-{index}"))
+        .role("button")
+        .label(choice)
+        .focusable(enabled)
+        .disabled(!enabled)
+        .w_full()
+        .h(36.0)
+        .px(13.0)
+        .gap(8.0)
+        .center()
+        .radius(7.0)
+        .fill(color(bg))
+        .hover_fill(color(hover))
+        .press_fill(color(if picked { "#d9a43a" } else { "#332b21" }))
+        .press_scale(0.97)
+        .child(label(choice, 13.0, 600.0, ink));
+    if recommended {
+        control = control.child(
+            row()
+                .key(&format!("clarify-recommended-{index}"))
+                .label(crate::i18n::localize("Recommended".into()))
+                .h(18.0)
+                .px(7.0)
+                .radius(9.0)
+                .fill(color(if picked { BASE } else { WASH }))
+                .child(label("Recommended", 10.0, 600.0, GOLD)),
+        );
+    }
+    control
 }
 
 fn credential_card(state: &State, request: &CredentialRequest) -> El {
@@ -5207,6 +5273,39 @@ mod failure_bar_tests {
             failure_words(&state).as_deref(),
             Some("The gateway disconnected.")
         );
+    }
+}
+
+#[cfg(test)]
+mod clarify_tests {
+    use super::clarify_recommended;
+    use crate::protocol::ClarifyRequest;
+
+    fn request(recommended: &str) -> ClarifyRequest {
+        ClarifyRequest {
+            conversation_id: "demo:notes".into(),
+            request_id: "clarify-1".into(),
+            question: "Which of these should be sorted first?".into(),
+            choices: vec!["The release notes".into(), "The setup guide".into()],
+            header: "Sort the project notes".into(),
+            recommended: recommended.into(),
+            multi_select: false,
+            index: 0,
+            total: 1,
+        }
+    }
+
+    #[test]
+    fn the_choice_the_tool_would_pick_is_marked() {
+        let asked = request("The release notes");
+        assert!(clarify_recommended(&asked, "The release notes"));
+        assert!(!clarify_recommended(&asked, "The setup guide"));
+    }
+
+    #[test]
+    fn a_question_that_names_nothing_marks_nothing() {
+        let asked = request("");
+        assert!(!clarify_recommended(&asked, "The release notes"));
     }
 }
 
