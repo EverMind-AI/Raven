@@ -20592,8 +20592,9 @@ fn memory_page(state: &State) -> El {
     };
     let mut list = col()
         .key("memory-list")
-        .w(360.0)
-        .h_full()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
         .scroll(ScrollSpec::default())
         .gap(3.0);
     if items.is_empty() {
@@ -20613,6 +20614,58 @@ fn memory_page(state: &State) -> El {
     for item in items {
         list = list.child(memory_row(state, item));
     }
+    let mut side = col()
+        .key("memory-side")
+        .w(360.0)
+        .h_full()
+        .gap(6.0)
+        .child(list);
+    let searching = !state.memory_query.text.trim().is_empty();
+    if !items.is_empty() {
+        let total = state.memory_total.to_string();
+        let said = if searching {
+            crate::i18n::fill("{n} matches", &[("n", &total)])
+        } else {
+            crate::i18n::fill("{n} total", &[("n", &total)])
+        };
+        side = side.child(
+            row()
+                .key("memory-count")
+                .role("status")
+                .w_full()
+                .child(label(said.as_str(), 11.0, 450.0, MUTED)),
+        );
+    }
+    let pages = state.memory_page_count();
+    if !searching && pages > 1 {
+        let position = crate::i18n::fill(
+            "Page {p} of {n}",
+            &[
+                ("p", &state.memory_page.to_string()),
+                ("n", &pages.to_string()),
+            ],
+        );
+        side = side.child(
+            row()
+                .key("memory-pager")
+                .w_full()
+                .center_y()
+                .justify_between()
+                .child(caption_button(
+                    "memory-prev",
+                    "Previous page",
+                    !state.memory_busy && state.memory_page > 1,
+                    |s: &mut State| s.memory_page_by(-1),
+                ))
+                .child(label(position.as_str(), 11.0, 450.0, MUTED))
+                .child(caption_button(
+                    "memory-next",
+                    "Next page",
+                    !state.memory_busy && state.memory_page < pages,
+                    |s: &mut State| s.memory_page_by(1),
+                )),
+        );
+    }
     let detail = match state
         .memory_selected
         .as_deref()
@@ -20630,7 +20683,7 @@ fn memory_page(state: &State) -> El {
             .grow(1.0)
             .min_h(0.0)
             .gap(18.0)
-            .child(list)
+            .child(side)
             .child(el().w(1.0).h_full().fill(color(RULE)))
             .child(detail),
     )

@@ -157,7 +157,7 @@ fn memory_store_scene(state: &mut State) {
             maturity_score: None,
         },
     ]);
-    state.memory_total = 2;
+    state.memory_total = 45;
     state.memory_selected = Some("ep-1".into());
 }
 

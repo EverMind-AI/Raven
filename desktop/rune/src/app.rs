@@ -1662,6 +1662,10 @@ pub const ATTACHMENT_NOTE: &str = "[attachments, saved in the workspace]";
 /// opens it.
 pub const JUMP_LEAD: f32 = 16.0;
 
+/// How many memory rows one page of the memory list carries, the count the
+/// web client's page reads.
+pub const MEMORY_PAGE_SIZE: u64 = 20;
+
 /// How far apart a task step's turn and the opening message of the turn the
 /// reader is sent to may be, in minutes.
 const TURN_NEAR_MINUTES: i64 = 5;
@@ -2743,6 +2747,7 @@ pub enum Action {
     LoadMemory {
         kind: String,
         query: String,
+        page: u64,
     },
     /// Ask whether a memory backend switch waits for a running turn.
     CheckMemorySwitch {
@@ -5780,6 +5785,7 @@ pub struct State {
     pub memory_items: Option<Vec<MemoryItem>>,
     pub memory_note: Option<String>,
     pub memory_total: u64,
+    pub memory_page: u64,
     pub memory_kind: String,
     pub memory_query: TextEdit,
     pub memory_busy: bool,
@@ -6409,6 +6415,7 @@ impl Default for State {
             memory_items: None,
             memory_note: None,
             memory_total: 0,
+            memory_page: 1,
             memory_kind: "episode".into(),
             memory_query: TextEdit::new(""),
             memory_busy: false,
@@ -10538,6 +10545,7 @@ impl State {
         self.memory_busy = self.dispatch(Action::LoadMemory {
             kind: self.memory_kind.clone(),
             query: self.memory_query.text.trim().to_owned(),
+            page: self.memory_page,
         });
     }
 
@@ -10548,6 +10556,26 @@ impl State {
         self.memory_kind = kind.to_owned();
         self.memory_selected = None;
         self.memory_items = None;
+        self.memory_page = 1;
+        self.load_memory();
+    }
+
+    /// How many pages the memory list spans, at least one.
+    pub fn memory_page_count(&self) -> u64 {
+        self.memory_total.div_ceil(MEMORY_PAGE_SIZE).max(1)
+    }
+
+    /// Turn to another page of the memory list.
+    pub fn memory_page_by(&mut self, delta: i64) {
+        if self.memory_busy {
+            return;
+        }
+        let target = (self.memory_page as i64 + delta).clamp(1, self.memory_page_count() as i64);
+        if target as u64 == self.memory_page {
+            return;
+        }
+        self.memory_page = target as u64;
+        self.memory_selected = None;
         self.load_memory();
     }
 
@@ -10629,6 +10657,7 @@ impl State {
 
     pub fn search_memory(&mut self) {
         self.memory_selected = None;
+        self.memory_page = 1;
         self.load_memory();
     }
 
@@ -15730,6 +15759,7 @@ impl State {
                 }
                 self.memory_items = None;
                 self.memory_selected = None;
+                self.memory_page = 1;
                 self.memory_busy = false;
                 self.dispatch(Action::LoadMemoryStats);
                 self.load_memory();
@@ -15780,6 +15810,7 @@ impl State {
                 self.memory_cloud_editing = false;
                 self.memory_cloud_key = TextEdit::new("").secure();
                 self.memory_switch_notice = notice;
+                self.memory_page = 1;
                 self.dispatch(Action::LoadMemoryStats);
                 self.memory_busy = false;
                 self.load_memory();
@@ -28390,6 +28421,75 @@ mod memory_cloud_tests {
         assert!(state.memory_cloud_editing);
         assert!(!state.memory_cloud_rejected);
         assert!(state.memory_cloud_error.is_none());
+    }
+}
+
+#[cfg(test)]
+mod memory_paging_tests {
+    use super::*;
+
+    fn wired() -> (State, tokio::sync::mpsc::UnboundedReceiver<Action>) {
+        let mut state = State::default();
+        let (sender, actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.memory_total = 45;
+        state.memory_items = Some(Vec::new());
+        state.memory_selected = Some("one".into());
+        (state, actions)
+    }
+
+    #[test]
+    fn the_list_spans_pages_of_twenty_and_turns_between_them() {
+        let (mut state, mut actions) = wired();
+        assert_eq!(state.memory_page_count(), 3);
+        state.memory_page_by(1);
+        assert_eq!(state.memory_page, 2);
+        assert!(state.memory_selected.is_none());
+        let action = actions.try_recv().expect("the next page is read");
+        assert!(matches!(action, Action::LoadMemory { page: 2, .. }));
+
+        state.memory_busy = false;
+        state.memory_page_by(1);
+        assert_eq!(state.memory_page, 3);
+        let _ = actions.try_recv();
+        state.memory_busy = false;
+        state.memory_page_by(1);
+        assert_eq!(state.memory_page, 3);
+        assert!(
+            actions.try_recv().is_err(),
+            "the last page does not turn past its end"
+        );
+
+        state.memory_page_by(-2);
+        assert_eq!(state.memory_page, 1);
+        let action = actions.try_recv().expect("the first page is read again");
+        assert!(matches!(action, Action::LoadMemory { page: 1, .. }));
+    }
+
+    #[test]
+    fn a_busy_list_does_not_turn_its_page() {
+        let (mut state, mut actions) = wired();
+        state.memory_busy = true;
+        state.memory_page_by(1);
+        assert_eq!(state.memory_page, 1);
+        assert!(actions.try_recv().is_err());
+    }
+
+    #[test]
+    fn another_kind_or_a_search_starts_at_the_first_page() {
+        let (mut state, mut actions) = wired();
+        state.memory_page = 3;
+        state.set_memory_kind("profile");
+        assert_eq!(state.memory_page, 1);
+        let action = actions.try_recv().expect("the kind is read");
+        assert!(matches!(action, Action::LoadMemory { page: 1, .. }));
+
+        state.memory_busy = false;
+        state.memory_page = 2;
+        state.search_memory();
+        assert_eq!(state.memory_page, 1);
+        let action = actions.try_recv().expect("the search is read");
+        assert!(matches!(action, Action::LoadMemory { page: 1, .. }));
     }
 }
 

@@ -5446,6 +5446,94 @@ fn a_memory_detail_shows_its_scores_and_sections() {
 }
 
 #[test]
+fn the_memory_list_turns_its_pages() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-memory-pages-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the memory pages directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("memory-pages.json");
+    std::fs::write(
+        &script,
+        concat!(
+            r#"{"events": ["#,
+            r#"{"t": 0.30, "type": "tap", "key": "memory"},"#,
+            r#"{"t": 0.90, "type": "tap", "key": "memory-next"},"#,
+            r#"{"t": 1.50, "type": "tap", "key": "memory-prev"}"#,
+            r#"]}"#,
+        ),
+    )
+    .expect("write the memory pages script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "memory-store".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.70,1.30,1.90".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted memory pages run must finish");
+    let read = |index: usize| -> serde_json::Value {
+        let raw = std::fs::read_to_string(dir.join(format!("tree.{index}.json")))
+            .unwrap_or_else(|err| panic!("read tree {index}: {err}"));
+        serde_json::from_str(&raw).expect("the tree is valid JSON")
+    };
+    let states = |tree: &serde_json::Value, key: &str| -> Vec<String> {
+        tree.get("accessibility")
+            .and_then(|accessibility| a11y_node(accessibility, key))
+            .and_then(|node| node.get("states"))
+            .and_then(serde_json::Value::as_array)
+            .map(|states| {
+                states
+                    .iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let first = read(0);
+    let keys = tree_keys(&first);
+    for key in ["memory-count", "memory-pager", "memory-prev", "memory-next"] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the memory list has no {key}: {keys:?}"
+        );
+    }
+    for said in ["45 total", "Page 1 of 3"] {
+        assert!(
+            tree_has_name(&first, said),
+            "the first page does not say {said:?}: {:?}",
+            tree_names(&first)
+        );
+    }
+    assert!(
+        states(&first, "memory-prev")
+            .iter()
+            .any(|state| state == "disabled"),
+        "the first page has no page before it: {:?}",
+        states(&first, "memory-prev")
+    );
+    assert!(
+        !states(&first, "memory-next")
+            .iter()
+            .any(|state| state == "disabled")
+    );
+    let second = read(1);
+    assert!(tree_has_name(&second, "Page 2 of 3"));
+    assert!(
+        !states(&second, "memory-prev")
+            .iter()
+            .any(|state| state == "disabled")
+    );
+    let back = read(2);
+    assert!(tree_has_name(&back, "Page 1 of 3"));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn pressing_a_task_step_opens_the_turn_it_belongs_to() {
     let dir = std::env::temp_dir().join(format!("raven-rune-step-turn-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the step turn directory");

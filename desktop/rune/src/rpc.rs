@@ -6,8 +6,9 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use crate::app::{
-    Action, AskKind, ChannelQrPhase, Command, DEFAULT_PERMISSION, DEFAULT_UPGRADE_COMMAND, Outcome,
-    PERMISSION_TIERS, TemplateEntry, Update, role_everos_section, role_name, role_stated_tags,
+    Action, AskKind, ChannelQrPhase, Command, DEFAULT_PERMISSION, DEFAULT_UPGRADE_COMMAND,
+    MEMORY_PAGE_SIZE, Outcome, PERMISSION_TIERS, TemplateEntry, Update, role_everos_section,
+    role_name, role_stated_tags,
 };
 use crate::protocol::{
     AgentInstallReply, AgentPluginList, AgentTest, AgentWrite, ApprovalList, ApprovalResult,
@@ -2624,8 +2625,12 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     Err(error) => return Err(error),
                 }
             }
-            Action::LoadMemory { kind, query } => {
-                let mut params = json!({"kind": kind, "page": 1, "page_size": 50});
+            Action::LoadMemory { kind, query, page } => {
+                let mut params = json!({
+                    "kind": kind,
+                    "page": page,
+                    "page_size": MEMORY_PAGE_SIZE,
+                });
                 if !query.is_empty() {
                     params["q"] = json!(query);
                 }

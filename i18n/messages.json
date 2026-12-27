@@ -16244,6 +16244,11 @@
     "Quality": "质量",
     "Approach": "做法",
     "Key insight": "关键洞察",
-    "Detail": "详情"
+    "Detail": "详情",
+    "{n} matches": "{n} 条相关",
+    "{n} total": "共 {n} 条",
+    "Page {p} of {n}": "第 {p} / {n} 页",
+    "Previous page": "上一页",
+    "Next page": "下一页"
   }
 }
