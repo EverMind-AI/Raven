@@ -16255,6 +16255,7 @@
     "{n} more not shown": "还有 {n} 项未显示",
     "Derived": "推导",
     "Attribute": "属性",
-    "Artifact": "记录"
+    "Artifact": "记录",
+    "Show completed {n}": "显示已完成 {n}"
   }
 }

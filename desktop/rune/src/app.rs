@@ -5770,6 +5770,8 @@ pub struct State {
     pub board_cards_open: BTreeSet<String>,
     pub task_board_busy: bool,
     pub tasks_filter: String,
+    /// Whether the completed cards are unfolded under the board's All view.
+    pub tasks_completed_open: bool,
     pub dag_open: bool,
     pub dag_runs: Option<Vec<DagRunRow>>,
     pub dag_busy: bool,
@@ -6403,6 +6405,7 @@ impl Default for State {
             board_cards_open: BTreeSet::new(),
             task_board_busy: false,
             tasks_filter: "all".into(),
+            tasks_completed_open: false,
             dag_open: false,
             dag_runs: None,
             dag_busy: false,
@@ -10218,6 +10221,11 @@ impl State {
 
     pub fn set_tasks_filter(&mut self, filter: &str) {
         self.tasks_filter = filter.to_owned();
+    }
+
+    /// Fold or unfold the completed cards under the board's All view.
+    pub fn toggle_tasks_completed(&mut self) {
+        self.tasks_completed_open = !self.tasks_completed_open;
     }
 
     /// Open the steps of one delegated task, the way the web client opens
@@ -18789,12 +18797,23 @@ impl State {
                     title: "Run the release checks".into(),
                     summary: "The source, session and bundle checks.".into(),
                     status: "running".into(),
-                    category: "task".into(),
+                    category: "running".into(),
                     events: 3,
                     sub_agents: 1,
                 },
+                TaskBoardCard {
+                    session_key: "demo:checks".into(),
+                    session_title: "Review the release checks".into(),
+                    group_id: "g3".into(),
+                    title: "Ship the bundle".into(),
+                    summary: "The bundle shipped with the tag.".into(),
+                    status: "completed".into(),
+                    category: "completed".into(),
+                    events: 2,
+                    sub_agents: 0,
+                },
             ],
-            completed_count: 0,
+            completed_count: 1,
             needs_you_count: 1,
         });
         // The step happened when the first conversation began, so a press on
@@ -26338,6 +26357,16 @@ mod task_board_tests {
             }
             _ => panic!("the question must be set aside with the step it belongs to"),
         }
+    }
+
+    #[test]
+    fn the_completed_cards_fold_and_unfold() {
+        let mut state = State::default();
+        assert!(!state.tasks_completed_open);
+        state.toggle_tasks_completed();
+        assert!(state.tasks_completed_open);
+        state.toggle_tasks_completed();
+        assert!(!state.tasks_completed_open);
     }
 }
 

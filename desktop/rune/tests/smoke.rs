@@ -2001,6 +2001,94 @@ fn a_task_group_can_be_opened_and_its_question_set_aside() {
 }
 
 #[test]
+fn the_task_board_counts_its_cards_and_folds_completed() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-board-counts-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the board counts directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("board-counts.json");
+    std::fs::write(
+        &script,
+        concat!(
+            r#"{"events": ["#,
+            r#"{"t": 0.30, "type": "tap", "key": "tasks"},"#,
+            r#"{"t": 0.90, "type": "tap", "key": "tasks-completed-fold"},"#,
+            r#"{"t": 1.50, "type": "tap", "key": "filter-completed"}"#,
+            r#"]}"#,
+        ),
+    )
+    .expect("write the board counts script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.70,1.30,1.90".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted board counts run must finish");
+    let read = |index: usize| -> serde_json::Value {
+        let raw = std::fs::read_to_string(dir.join(format!("tree.{index}.json")))
+            .unwrap_or_else(|err| panic!("read tree {index}: {err}"));
+        serde_json::from_str(&raw).expect("the tree is valid JSON")
+    };
+    let folded = read(0);
+    let keys = tree_keys(&folded);
+    for key in [
+        "tasks-page",
+        "filter-all",
+        "filter-needs",
+        "filter-running",
+        "filter-idle",
+        "filter-completed",
+        "tasks-completed-fold",
+        "task-open-demo:checks-g1",
+        "task-open-demo:checks-g2",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the board has no {key}: {keys:?}"
+        );
+    }
+    for said in ["All 2", "Needs you 1", "Running 1", "Idle 0", "Completed 1"] {
+        assert!(
+            tree_has_name(&folded, said),
+            "the board chip does not say {said:?}: {:?}",
+            tree_names(&folded)
+        );
+    }
+    assert!(
+        tree_has_name(&folded, "Show completed 1"),
+        "the board offers to show its completed cards: {:?}",
+        tree_names(&folded)
+    );
+    assert!(
+        !keys.iter().any(|found| found == "task-open-demo:checks-g3"),
+        "the completed card waits behind its fold: {keys:?}"
+    );
+    let unfolded = read(1);
+    assert!(
+        tree_keys(&unfolded)
+            .iter()
+            .any(|found| found == "task-open-demo:checks-g3"),
+        "the fold shows the completed card: {:?}",
+        tree_keys(&unfolded)
+    );
+    let completed = read(2);
+    let keys = tree_keys(&completed);
+    assert!(
+        keys.iter().any(|found| found == "task-open-demo:checks-g3")
+            && !keys.iter().any(|found| found == "task-open-demo:checks-g1")
+            && !keys.iter().any(|found| found == "task-open-demo:checks-g2"),
+        "the completed filter shows only the completed card: {keys:?}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_task_group_names_the_message_that_moves_it_on() {
     let dir = std::env::temp_dir().join(format!("raven-rune-move-on-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the move-on directory");

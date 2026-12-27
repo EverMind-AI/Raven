@@ -19244,6 +19244,24 @@ fn tasks_page(state: &State, cx: &mut Cx<State>) -> El {
         }
         return panel;
     }
+    let count_of = |category: &str| -> usize {
+        state
+            .boards
+            .as_ref()
+            .map(|boards| {
+                boards
+                    .cards
+                    .iter()
+                    .filter(|card| card.category == category)
+                    .count()
+            })
+            .unwrap_or(0)
+    };
+    let active_count = count_of("needs_you") + count_of("running") + count_of("idle");
+    let chip_title = |label: &str, count: usize| -> String {
+        let word = crate::i18n::localize(label.to_owned());
+        format!("{word} {count}")
+    };
     let filters = row()
         .w_full()
         .center_y()
@@ -19253,35 +19271,35 @@ fn tasks_page(state: &State, cx: &mut Cx<State>) -> El {
                 .gap(6.0)
                 .child(button(
                     "filter-all",
-                    "All",
+                    chip_title("All", active_count).as_str(),
                     state.tasks_filter == "all",
                     !state.boards_busy,
                     |s| s.set_tasks_filter("all"),
                 ))
                 .child(button(
                     "filter-needs",
-                    "Needs you",
+                    chip_title("Needs you", count_of("needs_you")).as_str(),
                     state.tasks_filter == "needs_you",
                     !state.boards_busy,
                     |s| s.set_tasks_filter("needs_you"),
                 ))
                 .child(button(
                     "filter-running",
-                    "Running",
+                    chip_title("Running", count_of("running")).as_str(),
                     state.tasks_filter == "running",
                     !state.boards_busy,
                     |s| s.set_tasks_filter("running"),
                 ))
                 .child(button(
                     "filter-idle",
-                    "Idle",
+                    chip_title("Idle", count_of("idle")).as_str(),
                     state.tasks_filter == "idle",
                     !state.boards_busy,
                     |s| s.set_tasks_filter("idle"),
                 ))
                 .child(button(
                     "filter-completed",
-                    "Completed",
+                    chip_title("Completed", count_of("completed")).as_str(),
                     state.tasks_filter == "completed",
                     !state.boards_busy,
                     |s| s.set_tasks_filter("completed"),
@@ -19316,10 +19334,18 @@ fn tasks_page(state: &State, cx: &mut Cx<State>) -> El {
         500.0,
         MUTED,
     ));
+    let completed_count = count_of("completed");
+    let completed_fold = state.tasks_filter == "all" && completed_count > 0;
     let cards: Vec<&TaskBoardCard> = boards
         .cards
         .iter()
-        .filter(|card| state.tasks_filter == "all" || card.category == state.tasks_filter)
+        .filter(|card| {
+            if state.tasks_filter == "all" {
+                card.category != "completed"
+            } else {
+                card.category == state.tasks_filter
+            }
+        })
         .collect();
     let mut list = col()
         .key("task-cards")
@@ -19328,11 +19354,29 @@ fn tasks_page(state: &State, cx: &mut Cx<State>) -> El {
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .gap(8.0);
-    if cards.is_empty() {
+    if cards.is_empty() && !completed_fold {
         list = list.child(label("No task groups in this view.", 13.0, 500.0, MUTED));
     }
     for card in cards {
         list = list.child(task_card(state, card));
+    }
+    if completed_fold {
+        let said = crate::i18n::fill("Show completed {n}", &[("n", &completed_count.to_string())]);
+        list = list.child(caption_button(
+            "tasks-completed-fold",
+            said.as_str(),
+            true,
+            State::toggle_tasks_completed,
+        ));
+        if state.tasks_completed_open {
+            for card in boards
+                .cards
+                .iter()
+                .filter(|card| card.category == "completed")
+            {
+                list = list.child(task_card(state, card));
+            }
+        }
     }
     panel = panel.child(list);
     if let Some(status) = &state.boards_status {
