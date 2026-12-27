@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from raven.agent.subagent.acp_registry_presets import ACP_REGISTRY_PRESETS
-from raven.agent.subagent.mirasim_presets import mirasim_rows
+from raven.agent.subagent.mirasim_presets import MIRASIM_LEGACY_NAMES, mirasim_rows
 from raven.config.agent_names import GENERIC_AGENT
 from raven.config.schema import ThirdPartyCliSubagentConfig
 from raven.rpc.dispatcher import Dispatcher
@@ -846,7 +846,7 @@ async def test_install_contract_is_available_without_a_model_or_agent_loop(prese
         {"preset": "qwen_code", "command": "arbitrary command"},
         {"preset": "qwen_code", "machine": "other"},
         {"preset": "qwen_code", "url": "https://example.test/package"},
-        *({"preset": preset} for preset in [*MIRASIM_PRESETS, "mirothinker", "unknown"]),
+        *({"preset": preset} for preset in [*MIRASIM_LEGACY_NAMES, "mirothinker", "unknown"]),
     ],
 )
 async def test_install_refuses_excluded_or_untrusted_requests_without_writing_config(config_path: Path, params) -> None:

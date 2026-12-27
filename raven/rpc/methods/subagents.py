@@ -45,7 +45,7 @@ from raven.agent.subagent.probe import (
     run_test,
 )
 from raven.agent.subagent.probe_state import TestStateStore
-from raven.config.agent_names import is_bundled_shim_preset_name
+from raven.config.agent_names import is_bundled_shim_preset_name, is_known_preset_name
 from raven.config.loader import get_config_path
 from raven.config.schema import SubagentsConfig
 from raven.config.update_subagents import (
@@ -541,7 +541,7 @@ async def subagents_install(params: dict) -> dict:
         ) from exc
     status = installation_status(parsed.preset)
     if status["availability"] == "excluded":
-        if parsed.preset not in THIRD_PARTY_SUBAGENT_PRESETS:
+        if not is_known_preset_name(parsed.preset):
             raise SubagentNotFoundError("unknown installation preset", data={"preset": parsed.preset})
         raise ConfigValidationError(
             "this preset is excluded from local installation", data={"reason": status["reason"]}
