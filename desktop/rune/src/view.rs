@@ -32,9 +32,9 @@ use crate::protocol::{
     ClarifyRequest, ConfirmRequest, CredentialRequest, CronJob, CtxParts, DagRunRow,
     DagRunSnapshot, DagSnapshotNode, Decision, Deliverable, DirectTurn, ExtAgentRow, ExtSkill,
     ExtTool, Grant, InstanceRow, KnowledgeBase, KnowledgeChunk, KnowledgeDocument, KnowledgeHit,
-    MachineRow, McpServer, MemoryItem, ModelCandidate, PresetChoice, ProviderModels, SearchHit,
-    Session, SessionOrigin, SubagentCall, SubagentMessage, TaskBoardCard, TaskNode, TaskRow,
-    TrajectoryBlockDescriptor, TrajectoryEntry, TrajectoryTurn, UsageModel, UsageTotals,
+    MachineRow, McpServer, MemoryItem, MemoryStats, ModelCandidate, PresetChoice, ProviderModels,
+    SearchHit, Session, SessionOrigin, SubagentCall, SubagentMessage, TaskBoardCard, TaskNode,
+    TaskRow, TrajectoryBlockDescriptor, TrajectoryEntry, TrajectoryTurn, UsageModel, UsageTotals,
 };
 
 const BASE: &str = "#1a1713";
@@ -19913,6 +19913,40 @@ fn memory_source_switch(state: &State) -> Option<El> {
     Some(group)
 }
 
+/// Which pane the memory page shows below its counters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MemoryPane {
+    Store,
+    LocalStart,
+    CloudKey,
+}
+
+fn memory_pane(
+    stats: Option<&MemoryStats>,
+    cloud_rejected: bool,
+    cloud_editing: bool,
+) -> MemoryPane {
+    let Some(stats) = stats else {
+        return MemoryPane::Store;
+    };
+    if stats.backend.as_deref() == Some("everos")
+        && stats.available_backends.iter().any(|name| name == "everos")
+        && !stats.local_running
+    {
+        return MemoryPane::LocalStart;
+    }
+    if stats.backend.as_deref() == Some("everos-cloud")
+        && stats
+            .available_backends
+            .iter()
+            .any(|name| name == "everos-cloud")
+        && (!stats.cloud_key_set || cloud_rejected || cloud_editing)
+    {
+        return MemoryPane::CloudKey;
+    }
+    MemoryPane::Store
+}
+
 /// The local backend with no server: the one action that brings it back.
 fn memory_local_panel(state: &State) -> El {
     let theirs = state
@@ -19971,6 +20005,101 @@ fn memory_local_panel(state: &State) -> El {
                 .child(label(error, 12.0, 450.0, ERROR).wrap_anywhere()),
         );
     }
+    col().w_full().grow(1.0).center().child(inner)
+}
+
+/// The hosted backend with no key on file, or with a key being replaced: one
+/// field and one save, the way the web client's panel does it.
+fn memory_cloud_panel(state: &State) -> El {
+    let editing = state
+        .memory_stats
+        .as_ref()
+        .is_some_and(|stats| stats.cloud_key_set);
+    let title = if editing {
+        "Update EverOS Cloud key"
+    } else {
+        "Connect EverOS Cloud"
+    };
+    let sub = if editing {
+        "Paste a new key to replace the one on file."
+    } else {
+        "Long-term memory runs on the hosted EverOS. Paste an API key to turn it on."
+    };
+    let mut input = text_input(
+        &state.memory_cloud_key,
+        TextStyle::new(13.0, 450.0).lh(19.0),
+    )
+    .key("memory-cloud-key")
+    .label(crate::i18n::localize("EverOS Cloud API key".into()))
+    .grow(1.0)
+    .h(34.0)
+    .px(9.0)
+    .color(color(TEXT))
+    .placeholder(
+        crate::i18n::localize("EverOS Cloud API key".into()),
+        color(MUTED),
+    )
+    .secure()
+    .on_edit(|s: &mut State| &mut s.memory_cloud_key)
+    .on_submit(|s: &mut State, _| s.save_memory_cloud_key());
+    if state.memory_cloud_busy {
+        input = input.disabled(true);
+    }
+    let ready = !state.memory_cloud_busy && !state.memory_cloud_key.text.trim().is_empty();
+    let mut inner = col()
+        .key("memory-cloud-panel")
+        .w_full()
+        .max_w(460.0)
+        .padding(22.0)
+        .gap(10.0)
+        .radius(12.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .child(label(title, 16.0, 620.0, TEXT))
+        .child(label(sub, 12.0, 450.0, MUTED).wrap_anywhere())
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(input)
+                .child(button(
+                    "memory-cloud-save",
+                    if state.memory_cloud_busy {
+                        "Checking..."
+                    } else {
+                        "Save"
+                    },
+                    true,
+                    ready,
+                    State::save_memory_cloud_key,
+                )),
+        );
+    if let Some(error) = &state.memory_cloud_error {
+        inner = inner.child(
+            row()
+                .key("memory-cloud-error")
+                .role("alert")
+                .child(label(error, 12.0, 450.0, ERROR).wrap_anywhere()),
+        );
+    }
+    inner = inner.child(
+        row()
+            .key("memory-cloud-get")
+            .role("button")
+            .label(crate::i18n::localize(
+                "Get a key at everos.evermind.ai".into(),
+            ))
+            .focusable(true)
+            .px(5.0)
+            .py(1.0)
+            .radius(4.0)
+            .hover_fill(color(WASH))
+            .child(label("Get a key at everos.evermind.ai", 12.0, 500.0, GOLD))
+            .on_press(|s: &mut State, tx: &mut rune::Tx| {
+                s.open_link("https://everos.evermind.ai", tx)
+            }),
+    );
     col().w_full().grow(1.0).center().child(inner)
 }
 
@@ -20056,6 +20185,20 @@ fn memory_page(state: &State) -> El {
                 .child(label(error, 12.0, 450.0, ERROR).wrap_anywhere()),
         );
     }
+    let cloud_change = state.memory_stats.as_ref().is_some_and(|stats| {
+        stats.backend.as_deref() == Some("everos-cloud")
+            && stats.cloud_key_set
+            && !state.memory_cloud_rejected
+            && !state.memory_cloud_editing
+    });
+    if cloud_change {
+        panel = panel.child(caption_button(
+            "memory-cloud-change",
+            "Change key",
+            !state.memory_cloud_busy,
+            State::edit_memory_cloud_key,
+        ));
+    }
     if let Some(error) = &state.error {
         panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
     }
@@ -20080,13 +20223,14 @@ fn memory_page(state: &State) -> El {
             panel = panel.child(label(meta.join("  "), 12.0, 450.0, MUTED).wrap_anywhere());
         }
     }
-    let local_down = state.memory_stats.as_ref().is_some_and(|stats| {
-        stats.backend.as_deref() == Some("everos")
-            && stats.available_backends.iter().any(|name| name == "everos")
-            && !stats.local_running
-    });
-    if local_down {
-        return panel.child(memory_local_panel(state));
+    match memory_pane(
+        state.memory_stats.as_ref(),
+        state.memory_cloud_rejected,
+        state.memory_cloud_editing,
+    ) {
+        MemoryPane::LocalStart => return panel.child(memory_local_panel(state)),
+        MemoryPane::CloudKey => return panel.child(memory_cloud_panel(state)),
+        MemoryPane::Store => {}
     }
     let kinds = ["episode", "profile", "agent_case", "agent_skill"];
     let mut tabs = row().w_full().gap(6.0);
@@ -25077,4 +25221,59 @@ fn knowledge_chunk_row(state: &State, document_id: &str, chunk: &KnowledgeChunk)
         );
     }
     panel
+}
+
+#[cfg(test)]
+mod memory_pane_tests {
+    use super::{MemoryPane, memory_pane};
+    use crate::protocol::MemoryStats;
+
+    fn stats(
+        backend: &str,
+        available: &[&str],
+        local_running: bool,
+        cloud_key_set: bool,
+    ) -> MemoryStats {
+        MemoryStats {
+            ok: true,
+            backend: Some(backend.into()),
+            episodes: 0,
+            profiles: 0,
+            agent_cases: 0,
+            agent_skills: 0,
+            note: None,
+            available_backends: available.iter().map(|name| (*name).into()).collect(),
+            local_running,
+            local_startable: true,
+            cloud_key_set,
+        }
+    }
+
+    #[test]
+    fn a_local_store_without_its_server_offers_to_start_it() {
+        let down = stats("everos", &["everos", "everos-cloud"], false, false);
+        assert_eq!(
+            memory_pane(Some(&down), false, false),
+            MemoryPane::LocalStart
+        );
+        let up = stats("everos", &["everos"], true, false);
+        assert_eq!(memory_pane(Some(&up), false, false), MemoryPane::Store);
+    }
+
+    #[test]
+    fn a_cloud_store_without_a_key_asks_for_one() {
+        let bare = stats("everos-cloud", &["everos", "everos-cloud"], false, false);
+        assert_eq!(memory_pane(Some(&bare), false, false), MemoryPane::CloudKey);
+        let keyed = stats("everos-cloud", &["everos", "everos-cloud"], false, true);
+        assert_eq!(memory_pane(Some(&keyed), false, false), MemoryPane::Store);
+        assert_eq!(memory_pane(Some(&keyed), true, false), MemoryPane::CloudKey);
+        assert_eq!(memory_pane(Some(&keyed), false, true), MemoryPane::CloudKey);
+    }
+
+    #[test]
+    fn an_uninstalled_or_absent_store_leaves_the_list() {
+        let missing = stats("everos-cloud", &["everos"], false, false);
+        assert_eq!(memory_pane(Some(&missing), false, false), MemoryPane::Store);
+        assert_eq!(memory_pane(None, false, false), MemoryPane::Store);
+    }
 }

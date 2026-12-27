@@ -21,9 +21,9 @@ use crate::protocol::{
     ImportStop, ImportedUploadReply, InputHistoryList, KnowledgeBaseReply, KnowledgeBases,
     KnowledgeChunksReply, KnowledgeDocuments, KnowledgeFolderReply, KnowledgeFolders,
     KnowledgePagesReply, KnowledgeSearch, KnowledgeStatus, MachineAdded, MachineInstallStarted,
-    MachineProblems, MachineRemoved, MachineRows, MachinesLocalKeysReply, MemoryList,
-    MemoryLocalStart, MemoryStats, MemorySwitchStatus, ModelCheckKey, ModelDisconnect,
-    ModelFetchModelsReply, ModelOptions, ModelSaveKey, OauthLoginReply, PlugReply,
+    MachineProblems, MachineRemoved, MachineRows, MachinesLocalKeysReply, MemoryApplyRuntime,
+    MemoryCloudProbe, MemoryList, MemoryLocalStart, MemoryStats, MemorySwitchStatus, ModelCheckKey,
+    ModelDisconnect, ModelFetchModelsReply, ModelOptions, ModelSaveKey, OauthLoginReply, PlugReply,
     PlughubDetailReply, ProjectSkillsReply, ProviderKeyReply, Push, Sent, Session, SessionBranch,
     SessionCleared, SessionCompressed, SessionDelete, SessionEffortReply, SessionExport,
     SessionKnowledge, SessionList, SessionModeReply, SessionOpen, SessionPinned, SessionSearch,
@@ -613,6 +613,91 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
     async fn load_cron(&mut self) -> Result<()> {
         let reply: CronList = self.rpc.call("cron.list", json!({})).await?;
         (self.notify)(Update::Cron(reply.jobs));
+        Ok(())
+    }
+
+    /// Write the hosted backend's key, probe it and point the running loop at
+    /// the cloud backend, the way the web client's key panel does.
+    async fn save_memory_cloud_key(&mut self, key: String) -> Result<()> {
+        match self
+            .rpc
+            .call::<SettingsSet>(
+                "settings.set",
+                json!({
+                    "key": "plugins.config.everos-cloud-memory.api_key",
+                    "value": key.as_str(),
+                }),
+            )
+            .await
+        {
+            Ok(reply) if reply.applied => {}
+            Ok(reply) => {
+                (self.notify)(Update::MemoryCloudKeyFailed {
+                    rejected: false,
+                    detail: reply
+                        .warning
+                        .unwrap_or_else(|| "The gateway did not apply the cloud key.".into()),
+                });
+                return Ok(());
+            }
+            Err(error @ Failure::Rejected { .. }) => {
+                (self.notify)(Update::MemoryCloudKeyFailed {
+                    rejected: false,
+                    detail: error.message(),
+                });
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        }
+        let probe = match self
+            .rpc
+            .call::<MemoryCloudProbe>("settings.everosCloud", json!({}))
+            .await
+        {
+            Ok(probe) => probe,
+            Err(error @ Failure::Rejected { .. }) => {
+                (self.notify)(Update::MemoryCloudKeyFailed {
+                    rejected: false,
+                    detail: error.message(),
+                });
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
+        if probe.status.as_deref() != Some("ok") {
+            (self.notify)(Update::MemoryCloudKeyFailed {
+                rejected: true,
+                detail: probe
+                    .hint
+                    .unwrap_or_else(|| "That key was rejected. Check it and try again.".into()),
+            });
+            return Ok(());
+        }
+        let applied = match self
+            .rpc
+            .call::<MemoryApplyRuntime>("memory.applyRuntime", json!({}))
+            .await
+        {
+            Ok(applied) => applied,
+            Err(error @ Failure::Rejected { .. }) => {
+                (self.notify)(Update::MemoryCloudKeyAccepted {
+                    notice: Some(error.message()),
+                });
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
+        let queued = applied.state.as_deref() == Some("queued");
+        let notice = if applied.ok && !queued {
+            None
+        } else {
+            Some(
+                applied
+                    .detail
+                    .unwrap_or_else(|| "Saved. It applies at the next start.".into()),
+            )
+        };
+        (self.notify)(Update::MemoryCloudKeyAccepted { notice });
         Ok(())
     }
 
@@ -2585,6 +2670,9 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     }
                     Err(error) => return Err(error),
                 }
+            }
+            Action::SaveMemoryCloudKey { key } => {
+                self.save_memory_cloud_key(key).await?;
             }
             Action::LoadKnowledgeBases => {
                 let bases: KnowledgeBases =

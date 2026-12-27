@@ -16219,6 +16219,15 @@
     "Starting...": "启动中...",
     "Start EverOS": "启动 EverOS",
     "Could not start EverOS. See the detail below.": "无法启动 EverOS，请看下面的详情。",
-    "Saved. It applies at the next start.": "已保存。下次启动时生效。"
+    "Saved. It applies at the next start.": "已保存。下次启动时生效。",
+    "Update EverOS Cloud key": "更新 EverOS Cloud Key",
+    "Connect EverOS Cloud": "连接 EverOS 云端",
+    "Paste a new key to replace the one on file.": "填入新的 Key 来替换已保存的 Key。",
+    "Long-term memory runs on the hosted EverOS. Paste an API key to turn it on.": "长期记忆将保存在 EverOS 云端。填入 API Key 即可启用。",
+    "EverOS Cloud API key": "EverOS Cloud API Key",
+    "Checking...": "校验中...",
+    "Get a key at everos.evermind.ai": "在 everos.evermind.ai 获取 Key",
+    "Change key": "更换 Key",
+    "That key was rejected. Check it and try again.": "这个 Key 没有通过校验，请检查后重试。"
   }
 }

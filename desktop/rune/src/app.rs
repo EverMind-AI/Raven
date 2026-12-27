@@ -2750,6 +2750,10 @@ pub enum Action {
     },
     /// Ask the gateway to start the local EverOS server.
     StartMemoryLocal,
+    /// Write the hosted backend's API key, probe it and point the loop at it.
+    SaveMemoryCloudKey {
+        key: String,
+    },
     LoadKnowledge,
     LoadKnowledgeDocs {
         base_id: String,
@@ -3531,6 +3535,17 @@ pub enum Update {
         ok: bool,
         detail: Option<String>,
         queued: bool,
+    },
+    /// The cloud key was refused or the write failed; `rejected` keeps the
+    /// panel up after the probe refused the key.
+    MemoryCloudKeyFailed {
+        rejected: bool,
+        detail: String,
+    },
+    /// The cloud key was accepted and the running loop was pointed at the
+    /// backend; `notice` is the sentence when the switch waits for a turn.
+    MemoryCloudKeyAccepted {
+        notice: Option<String>,
     },
     KnowledgeStatus(KnowledgeStatus),
     KnowledgeBases(Vec<KnowledgeBase>),
@@ -5733,6 +5748,13 @@ pub struct State {
     pub memory_switch_error: Option<String>,
     pub memory_local_busy: bool,
     pub memory_local_error: Option<String>,
+    pub memory_cloud_key: TextEdit,
+    pub memory_cloud_busy: bool,
+    pub memory_cloud_error: Option<String>,
+    /// The reader asked to replace the cloud key on file.
+    pub memory_cloud_editing: bool,
+    /// The probe refused the key just written, so the panel stays up.
+    pub memory_cloud_rejected: bool,
     pub knowledge_open: bool,
     pub knowledge_status: Option<KnowledgeStatus>,
     pub knowledge_bases: Option<Vec<KnowledgeBase>>,
@@ -6351,6 +6373,11 @@ impl Default for State {
             memory_switch_error: None,
             memory_local_busy: false,
             memory_local_error: None,
+            memory_cloud_key: TextEdit::new("").secure(),
+            memory_cloud_busy: false,
+            memory_cloud_error: None,
+            memory_cloud_editing: false,
+            memory_cloud_rejected: false,
             knowledge_open: false,
             knowledge_status: None,
             knowledge_bases: None,
@@ -10440,6 +10467,9 @@ impl State {
         self.subagents_open = false;
         self.extagents_open = false;
         self.trajectory_open = false;
+        self.memory_cloud_editing = false;
+        self.memory_cloud_error = None;
+        self.memory_cloud_key = TextEdit::new("").secure();
         if self.memory_stats.is_none() {
             self.dispatch(Action::LoadMemoryStats);
         }
@@ -10488,6 +10518,9 @@ impl State {
         self.memory_switch_confirm = None;
         self.memory_switch_notice = None;
         self.memory_switch_error = None;
+        self.memory_cloud_editing = false;
+        self.memory_cloud_rejected = false;
+        self.memory_cloud_error = None;
         self.memory_switch_busy = self.dispatch(Action::CheckMemorySwitch {
             backend: backend.to_owned(),
         });
@@ -10522,6 +10555,27 @@ impl State {
         self.dispatch(Action::LoadMemoryStats);
         self.memory_busy = false;
         self.load_memory();
+    }
+
+    /// Save the hosted backend's key: the gateway writes it, probes it and
+    /// points the running loop at the cloud backend.
+    pub fn save_memory_cloud_key(&mut self) {
+        let key = self.memory_cloud_key.text.trim().to_owned();
+        if key.is_empty() || self.memory_cloud_busy {
+            return;
+        }
+        self.memory_cloud_error = None;
+        self.memory_cloud_busy = true;
+        if !self.dispatch(Action::SaveMemoryCloudKey { key }) {
+            self.memory_cloud_busy = false;
+        }
+    }
+
+    /// Ask for a new key in place of the one on file.
+    pub fn edit_memory_cloud_key(&mut self) {
+        self.memory_cloud_editing = true;
+        self.memory_cloud_error = None;
+        self.memory_cloud_rejected = false;
     }
 
     pub fn search_memory(&mut self) {
@@ -14788,6 +14842,7 @@ impl State {
                 self.memory_busy = false;
                 self.memory_switch_busy = false;
                 self.memory_local_busy = false;
+                self.memory_cloud_busy = false;
                 self.knowledge_busy = false;
                 self.subagent_busy = false;
                 self.subagent_context_busy = false;
@@ -15655,6 +15710,25 @@ impl State {
                     self.memory_busy = false;
                     self.load_memory();
                 }
+            }
+            Update::MemoryCloudKeyFailed { rejected, detail } => {
+                self.memory_cloud_busy = false;
+                self.memory_cloud_error = Some(detail);
+                if rejected {
+                    self.memory_cloud_editing = false;
+                    self.memory_cloud_rejected = true;
+                }
+            }
+            Update::MemoryCloudKeyAccepted { notice } => {
+                self.memory_cloud_busy = false;
+                self.memory_cloud_error = None;
+                self.memory_cloud_rejected = false;
+                self.memory_cloud_editing = false;
+                self.memory_cloud_key = TextEdit::new("").secure();
+                self.memory_switch_notice = notice;
+                self.dispatch(Action::LoadMemoryStats);
+                self.memory_busy = false;
+                self.load_memory();
             }
             Update::KnowledgeStatus(status) => {
                 self.knowledge_status = Some(status);
@@ -18270,6 +18344,7 @@ impl State {
             available_backends: vec!["everos".into(), "everos-cloud".into()],
             local_running: false,
             local_startable: true,
+            cloud_key_set: false,
         });
         self.knowledge_status = Some(KnowledgeStatus {
             configured: true,
@@ -27721,6 +27796,7 @@ mod memory_switch_tests {
             available_backends: vec!["everos".into(), "everos-cloud".into()],
             local_running: true,
             local_startable: true,
+            cloud_key_set: false,
         });
         (state, actions)
     }
@@ -27851,6 +27927,7 @@ mod memory_local_tests {
             available_backends: vec!["everos".into()],
             local_running: false,
             local_startable: true,
+            cloud_key_set: false,
         });
         (state, actions)
     }
@@ -27952,6 +28029,114 @@ mod memory_local_tests {
                 .iter()
                 .any(|action| matches!(action, Action::LoadMemory { .. }))
         );
+    }
+}
+
+#[cfg(test)]
+mod memory_cloud_tests {
+    use super::*;
+
+    fn wired() -> (State, tokio::sync::mpsc::UnboundedReceiver<Action>) {
+        let mut state = State::default();
+        let (sender, actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.memory_stats = Some(MemoryStats {
+            ok: false,
+            backend: Some("everos-cloud".into()),
+            episodes: 0,
+            profiles: 0,
+            agent_cases: 0,
+            agent_skills: 0,
+            note: None,
+            available_backends: vec!["everos-cloud".into()],
+            local_running: false,
+            local_startable: true,
+            cloud_key_set: false,
+        });
+        (state, actions)
+    }
+
+    #[test]
+    fn an_empty_key_is_not_written() {
+        let (mut state, mut actions) = wired();
+        state.memory_cloud_key = TextEdit::new("   ");
+        state.save_memory_cloud_key();
+        assert!(!state.memory_cloud_busy);
+        assert!(actions.try_recv().is_err());
+
+        state.memory_cloud_key = TextEdit::new(" sk-test ");
+        state.save_memory_cloud_key();
+        assert!(state.memory_cloud_busy);
+        let action = actions.try_recv().expect("the key is written");
+        assert!(matches!(action, Action::SaveMemoryCloudKey { key } if key == "sk-test"));
+    }
+
+    #[test]
+    fn a_key_the_probe_refused_keeps_the_panel_up() {
+        let (mut state, _actions) = wired();
+        state.memory_cloud_busy = true;
+        state.memory_cloud_editing = true;
+        state.apply(
+            Update::MemoryCloudKeyFailed {
+                rejected: true,
+                detail: "The API key is invalid.".into(),
+            },
+            &mut Tx::default(),
+        );
+        assert!(!state.memory_cloud_busy);
+        assert!(state.memory_cloud_rejected);
+        assert!(!state.memory_cloud_editing);
+        assert_eq!(
+            state.memory_cloud_error.as_deref(),
+            Some("The API key is invalid.")
+        );
+    }
+
+    #[test]
+    fn an_accepted_key_points_the_page_at_the_cloud_store() {
+        let (mut state, mut actions) = wired();
+        state.memory_cloud_busy = true;
+        state.memory_cloud_key = TextEdit::new("sk-test").secure();
+        state.memory_cloud_rejected = true;
+        state.apply(
+            Update::MemoryCloudKeyAccepted {
+                notice: Some("Saved. A turn is running.".into()),
+            },
+            &mut Tx::default(),
+        );
+        assert!(!state.memory_cloud_busy);
+        assert!(!state.memory_cloud_rejected);
+        assert!(state.memory_cloud_error.is_none());
+        assert!(state.memory_cloud_key.text.is_empty());
+        assert_eq!(
+            state.memory_switch_notice.as_deref(),
+            Some("Saved. A turn is running.")
+        );
+        let mut reread = Vec::new();
+        while let Ok(action) = actions.try_recv() {
+            reread.push(action);
+        }
+        assert!(
+            reread
+                .iter()
+                .any(|action| matches!(action, Action::LoadMemoryStats))
+        );
+        assert!(
+            reread
+                .iter()
+                .any(|action| matches!(action, Action::LoadMemory { .. }))
+        );
+    }
+
+    #[test]
+    fn asking_for_a_new_key_clears_the_refusal() {
+        let (mut state, _actions) = wired();
+        state.memory_cloud_rejected = true;
+        state.memory_cloud_error = Some("bad key".into());
+        state.edit_memory_cloud_key();
+        assert!(state.memory_cloud_editing);
+        assert!(!state.memory_cloud_rejected);
+        assert!(state.memory_cloud_error.is_none());
     }
 }
 

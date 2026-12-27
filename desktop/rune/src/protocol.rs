@@ -1962,6 +1962,8 @@ pub struct MemoryStats {
     pub local_running: bool,
     #[serde(default = "default_true")]
     pub local_startable: bool,
+    #[serde(default)]
+    pub cloud_key_set: bool,
 }
 
 #[derive(Clone, Default, Deserialize)]
@@ -1972,6 +1974,24 @@ pub struct MemorySwitchStatus {
 
 #[derive(Clone, Deserialize)]
 pub struct MemoryLocalStart {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub detail: Option<String>,
+    #[serde(default)]
+    pub state: Option<String>,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct MemoryCloudProbe {
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub hint: Option<String>,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct MemoryApplyRuntime {
     #[serde(default)]
     pub ok: bool,
     #[serde(default)]

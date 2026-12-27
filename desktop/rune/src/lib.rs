@@ -80,10 +80,20 @@ fn global_key(state: &mut State, event: &rune::KeyEvent, tx: &mut rune::Tx) -> b
     state.global_key(event, tx)
 }
 
+/// The preview scene with the memory page on the hosted store, waiting for
+/// its key: the panel a reader meets before the cloud backend answers.
+fn memory_cloud_scene(state: &mut State) {
+    state.demo();
+    if let Some(stats) = state.memory_stats.as_mut() {
+        stats.backend = Some("everos-cloud".into());
+        stats.cloud_key_set = false;
+    }
+}
+
 fn app_spec(init: fn() -> State) -> AppSpec<State> {
     AppSpec {
         min_size: Some((700.0, 510.0)),
-        scenes: &[("demo", State::demo)],
+        scenes: &[("demo", State::demo), ("memory-cloud", memory_cloud_scene)],
         poll: Some(poll),
         on_key: Some(global_key),
         ..AppSpec::new("Raven Rune", (1060.0, 730.0), init, view::build)

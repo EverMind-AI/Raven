@@ -5178,6 +5178,62 @@ fn the_local_memory_start_says_it_is_down() {
 }
 
 #[test]
+fn the_cloud_memory_store_asks_for_a_key() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-memory-cloud-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the memory cloud directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("memory-cloud.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.30, "type": "tap", "key": "memory"}]}"#,
+    )
+    .expect("write the memory cloud script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "memory-cloud".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--at".to_owned(),
+            "0.90".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted memory cloud run must finish");
+    let raw = std::fs::read_to_string(&tree).expect("read the memory cloud tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the memory cloud tree is valid JSON");
+    let keys = tree_keys(&tree);
+    for key in [
+        "memory-page",
+        "memory-cloud-panel",
+        "memory-cloud-key",
+        "memory-cloud-save",
+        "memory-cloud-get",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the cloud key panel has no {key}: {keys:?}"
+        );
+    }
+    assert_eq!(
+        tree_name(&tree, "memory-cloud-save").as_deref(),
+        Some("Save")
+    );
+    assert!(
+        tree_has_name(&tree, "Connect EverOS Cloud"),
+        "the panel asks for a key: {:?}",
+        tree_names(&tree)
+    );
+    assert!(
+        !keys.iter().any(|found| found == "memory-kind-episode"),
+        "the key panel takes the place of the list: {keys:?}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn the_window_shortcut_keys_work_wherever_focus_is() {
     let dir = std::env::temp_dir().join(format!("raven-rune-shortcuts-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the shortcuts directory");
