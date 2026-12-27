@@ -177,6 +177,7 @@ export function PickerPopover({ currentDir, owner }: {
     }
     const onKey = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') {
+        e.preventDefault()
         e.stopPropagation()
         store.closePicker()
       }

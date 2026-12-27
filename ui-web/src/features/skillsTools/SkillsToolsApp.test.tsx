@@ -720,7 +720,9 @@ describe('SkillsToolsApp', () => {
     await act(async () => { fireEvent.click(dialog.querySelector<HTMLButtonElement>('.skillsTools-proj-picker > .skillsTools-btn')!) })
     expect(store.get().pickerOpen).toBe(true)
 
-    await act(async () => { fireEvent.keyDown(dialog.querySelector('.skillsTools-proj-pop')!, { key: 'Escape' }) })
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    await act(async () => { dialog.querySelector('.skillsTools-proj-pop')!.dispatchEvent(escape) })
+    expect(escape.defaultPrevented).toBe(true)
     expect(store.get().pickerOpen).toBe(false)
     expect(store.get().hubInstallId).toBe('sh-code-review')
     expect(page.get()).toBe('skillsToolsPage')
