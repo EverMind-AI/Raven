@@ -230,6 +230,7 @@ def _kill_process_tree(proc: subprocess.Popen[bytes], *, windows: bool) -> None:
                         stderr=subprocess.DEVNULL,
                         timeout=_TASKKILL_TIMEOUT_S,
                         check=False,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                     )
                 except (OSError, subprocess.SubprocessError):
                     pass

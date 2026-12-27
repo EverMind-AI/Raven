@@ -962,6 +962,7 @@ def test_windows_timeout_kills_the_launcher_tree_with_taskkill(monkeypatch: pyte
     mp._kill_process_tree(proc, windows=True)
 
     assert calls[0][0] == ["taskkill.exe", "/T", "/F", "/PID", "4321"]
+    assert calls[0][1].get("creationflags") == getattr(mp.subprocess, "CREATE_NO_WINDOW", 0)
     assert not proc.killed
 
 
