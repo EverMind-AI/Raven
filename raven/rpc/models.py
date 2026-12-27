@@ -133,6 +133,19 @@ class SubagentInstallation(_Strict):
     operation: SubagentInstallOperation | None
 
 
+class SubagentRavenModel(_Strict):
+    """An explicit selection of a model configured under a Raven provider."""
+
+    provider: str = Field(min_length=1)
+    model: str = Field(min_length=1)
+
+
+class SubagentRavenModelChoice(SubagentRavenModel):
+    """A compatible Raven model, without connection credentials."""
+
+    name: str
+
+
 class SubagentRow(_Strict):
     """One row of the /subagents overlay.
 
@@ -255,6 +268,9 @@ class SubagentRow(_Strict):
     model: str | None = Field(
         default=None, description="The model this row sends, or null to use the agent's own default."
     )
+    raven_model: SubagentRavenModel | None = None
+    raven_model_choices: list[SubagentRavenModelChoice] = Field(default_factory=list)
+    raven_model_unavailable: str = ""
     model_choices: list["SubagentModelChoice"] = Field(
         default_factory=list, description="The models this row's agent advertised, empty when it advertised none."
     )
@@ -3547,6 +3563,7 @@ class SubagentsAddParams(_Strict):
         ),
     )
     description: str | None = None
+    raven_model: SubagentRavenModel | None = None
     model: str | None = Field(
         default=None,
         description="A model the agent itself lists, used for the readiness ping and stored on the row.",
@@ -3600,6 +3617,7 @@ class SubagentsUpdateParams(_Strict):
         default=None,
         description="The Raven providers whose key an acp agent is started with; [] lends none.",
     )
+    raven_model: SubagentRavenModel | None = None
     model: str | None = Field(
         default=None,
         description=(
@@ -3719,6 +3737,7 @@ class SubagentsRefreshModelsResult(_Strict):
         description="Whether the handshake answered and reported the menu. False leaves the recorded menu in place.",
     )
     detail: str = Field("", description="Why the menu could not be read, when it could not.")
+    raven_model_choices: list[SubagentRavenModelChoice] = Field(default_factory=list)
     models: list["SubagentModelChoice"] = Field(
         ...,
         description=(

@@ -558,6 +558,8 @@ def snapshot_fingerprint(cfg: Any) -> str:
     if (identity := _executable_identity(cfg)) is not None:
         payload["executable"] = identity
     # Only when set, so every snapshot measured before the field existed holds.
+    if getattr(cfg, "raven_model", None) is not None:
+        payload["raven_model"] = cfg.raven_model.model_dump()
     if getattr(cfg, "lend_keys", None):
         payload["lend_keys"] = list(cfg.lend_keys)
     # Same rule: a row moved to another machine is another agent install.
@@ -1434,7 +1436,9 @@ async def _reach(machine_id: str, command: str, env: dict[str, str]) -> _OnMachi
     return _OnMachine(link, target)
 
 
-async def verify_agent(cfg: Any, *, env: dict[str, str] | None = None) -> CapabilitySnapshot:
+async def verify_agent(
+    cfg: Any, *, env: dict[str, str] | None = None, expected_models: tuple[str, ...] = (), expected_version: str = ""
+) -> CapabilitySnapshot:
     """Connect once, read what the agent reports, and disconnect. Never raises.
 
     ``env`` is the environment the agent is started with, when the caller's is
@@ -1455,6 +1459,8 @@ async def verify_agent(cfg: Any, *, env: dict[str, str] | None = None) -> Capabi
     started = time.monotonic()
     fingerprint = snapshot_fingerprint(cfg)
     budget = max(1.0, (getattr(cfg, "ready_timeout_ms", None) or 30000) / 1000)
+    if expected_models and getattr(cfg, "preset", None) in {"hermes", "openclaw"}:
+        budget = max(budget, 60.0)
 
     def done(
         status: SnapshotStatus,
@@ -1579,6 +1585,11 @@ async def verify_agent(cfg: Any, *, env: dict[str, str] | None = None) -> Capabi
             return done("missing", f"handshake failed: {exc}{suffix}")
 
         handshake = _read_initialize(init)
+        if expected_version:
+            try:
+                verify_model_agent_build(expected_version, init)
+            except AcpError:
+                return done("attention", "This agent runtime build is not verified for Raven models.", handshake)
         if handshake.protocol_version != protocol.PROTOCOL_VERSION:
             handshake.warnings.append(
                 f"agent speaks ACP v{handshake.protocol_version}, raven speaks v{protocol.PROTOCOL_VERSION}"
@@ -1601,7 +1612,13 @@ async def verify_agent(cfg: Any, *, env: dict[str, str] | None = None) -> Capabi
             except remote_path.NodeCallError as exc:
                 return done("attention", str(exc), handshake)
         try:
-            session = await client.request("session/new", {"cwd": tmp, "mcpServers": []}, timeout=budget)
+            opened = {"cwd": tmp, "mcpServers": []}
+            if expected_models:
+                from raven.agent.subagent.backends.model_reuse import model_session_meta
+
+                if meta := model_session_meta(getattr(cfg, "preset", None)):
+                    opened["_meta"] = meta
+            session = await client.request("session/new", opened, timeout=budget)
         except AcpRemoteError as exc:
             # Two readings of one refusal, and they do not take the same
             # evidence. The advertisement is enough for the coarse status --
@@ -1635,6 +1652,20 @@ async def verify_agent(cfg: Any, *, env: dict[str, str] | None = None) -> Capabi
         # opens on the agent's own default. Put the row's model on the
         # throwaway session first, so a row pinned to a reasoning model records
         # the menu that model has; the set response is the one carrying it.
+        if expected_models:
+            try:
+                if getattr(cfg, "preset", None) == "openclaw":
+                    from raven.acp_client.openclaw_process import confirm_model
+
+                    await confirm_model(_dict(session).get("sessionId", ""), env or {}, expected_models[0], budget)
+                else:
+                    session = await select_raven_model(
+                        client, _dict(session).get("sessionId", ""), session, expected_models, budget=budget
+                    )
+            except AcpError:
+                return done(
+                    "attention", "The agent did not confirm the selected Raven model; no prompt was sent.", handshake
+                )
         wanted_model = getattr(cfg, "model", None)
         session_id = _dict(session).get("sessionId")
         selected_effort: tuple[str, tuple[AcpEffortChoice, ...]] | None = None
@@ -1721,3 +1752,48 @@ __all__ = [
     "steer_offered",
     "verify_agent",
 ]
+
+
+async def select_raven_model(
+    client: Any, session_id: str, menu: Any, expected: tuple[str, ...], *, budget: float
+) -> Any:
+    """Require the isolated agent session to acknowledge the selected model before prompting."""
+    from raven.acp_client.protocol import AcpConnectionError, AcpError
+
+    offered = {choice.value for choice in _read_session_model_choices(menu)}
+    current = read_session_current_model(menu)
+    if _model_option(menu) is None:
+        legacy = _dict(_dict(menu).get("models"))
+        current = legacy.get("currentModelId")
+        offered = {row.get("modelId") for row in legacy.get("availableModels", []) if isinstance(row, dict)}
+        if current in expected and current in offered:
+            return menu
+    target = next((value for value in expected if value in offered), None)
+    if target is None:
+        raise AcpConnectionError("The agent did not advertise the selected Raven model; no prompt was sent.")
+    if current == target:
+        return menu
+    try:
+        response = await client.request(
+            "session/set_config_option",
+            {
+                "sessionId": session_id,
+                "configId": "model",
+                "value": target,
+            },
+            timeout=budget,
+        )
+    except AcpError as exc:
+        raise AcpConnectionError("The agent refused the selected Raven model; no prompt was sent.") from exc
+    if read_session_current_model(response) != target:
+        raise AcpConnectionError("The agent did not confirm the selected Raven model; no prompt was sent.")
+    return response
+
+
+def verify_model_agent_build(expected: str, initialize: Any) -> None:
+    """Require the version accepted by this Raven model adapter before opening a session."""
+    from raven.acp_client.protocol import AcpConnectionError
+
+    version = handshake_of(initialize).agent_version or _dict(_dict(initialize).get("_meta")).get("agentVersion", "")
+    if version != expected:
+        raise AcpConnectionError("The agent runtime build is not verified for Raven models; no prompt was sent.")

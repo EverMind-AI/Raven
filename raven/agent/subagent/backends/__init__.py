@@ -483,7 +483,10 @@ def build_third_party_backend(
             cwd=cfg.cwd,
             # Nothing lent to an agent on another machine: the schema drops such
             # a key on load, and this keeps the two from disagreeing.
-            env={**({} if getattr(cfg, "machine", None) else lent_key_env(cfg)), **cfg.env},
+            env={
+                **({} if getattr(cfg, "machine", None) or getattr(cfg, "raven_model", None) else lent_key_env(cfg)),
+                **cfg.env,
+            },
             ready_timeout_ms=cfg.ready_timeout_ms if ready_timeout_ms is None else ready_timeout_ms,
             timeout=cfg.timeout if timeout is None else timeout,
             max_output_chars=cfg.max_output_chars,
@@ -497,6 +500,7 @@ def build_third_party_backend(
             machine=getattr(cfg, "machine", None),
             remote_cwd=getattr(cfg, "remote_cwd", None),
             preset=getattr(cfg, "preset", None),
+            raven_model=getattr(cfg, "raven_model", None),
         )
     if kind == "openai":
         return OpenAIApiBackend(

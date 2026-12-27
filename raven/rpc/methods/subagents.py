@@ -492,6 +492,8 @@ async def _rows(*, probe: bool = True) -> list[dict]:
                 "last_test_at_ms": None if last is None else last.tested_at_ms,
                 "test_running": task is not None and not task.done(),
                 "model": getattr(cfg, "model", None),
+                "raven_model": cfg.raven_model.model_dump() if getattr(cfg, "raven_model", None) else None,
+                **await asyncio.to_thread(_raven_model_menu, cfg, host),
                 "model_choices": [{"value": c.value, "name": c.name, "group": c.group} for c in meta.model_choices],
                 "effort": getattr(cfg, "effort", None),
                 "effort_choices": [{"value": c.value, "name": c.name} for c in meta.effort_choices],
@@ -630,6 +632,10 @@ async def subagents_add(params: dict, *, agent_loop_factory: "AgentLoopFactory |
     # when the agent's own default is the thing its provider refuses.
     if isinstance(params.get("model"), str) and params["model"].strip():
         entry["model"] = params["model"].strip()
+    if params.get("raven_model") is not None:
+        if entry.get("model"):
+            raise ConfigValidationError("Choose an agent model or a Raven model, not both", data={"field": "model"})
+        _set_raven_model(entry, params["raven_model"])
     if params.get("api_key") is not None:
         entry["apiKey"] = params["api_key"]
     if params.get("mcps") is not None:
@@ -974,6 +980,57 @@ async def _refuse_a_model_it_does_not_offer(entry: dict) -> None:
         raise _no_such_model(str(entry["name"]), entry["model"], choices)
 
 
+def _raven_model_menu(cfg: Any, host: Any = None) -> dict[str, Any]:
+    from raven.agent.subagent.backends.model_reuse import _PROTOCOLS, BLOCKED, model_choices, model_unavailable_reason
+    from raven.config.loader import load_config
+
+    if getattr(cfg, "preset", None) not in {*_PROTOCOLS, *BLOCKED}:
+        return {}
+    try:
+        host = host if host is not None else load_config(get_config_path())
+    except Exception:
+        return {"raven_model_choices": [], "raven_model_unavailable": "Raven provider configuration could not be read."}
+    return {
+        "raven_model_choices": model_choices(cfg, host),
+        "raven_model_unavailable": model_unavailable_reason(cfg, host),
+    }
+
+
+def _apply_model_source(target: dict, params: dict) -> tuple[bool, bool]:
+    native = bool(params.get("clear_model") or params.get("model") is not None)
+    if params.get("raven_model") is not None:
+        if native:
+            raise ConfigValidationError("Choose an agent model or a Raven model, not both", data={"field": "model"})
+        _set_raven_model(target, params["raven_model"])
+    elif native:
+        target["ravenModel"] = None
+    return native, native or params.get("raven_model") is not None
+
+
+def _set_raven_model(target: dict, requested: Any) -> None:
+    from raven.agent.subagent.backends.model_reuse import ModelReuseError, prepare_launch
+    from raven.config.loader import load_config
+    from raven.config.schema import RavenModelRef
+
+    if target.get("kind") != "acp":
+        raise ConfigValidationError(
+            "Only a local third-party ACP agent can reuse Raven models", data={"field": "raven_model"}
+        )
+    try:
+        reference = RavenModelRef.model_validate(requested)
+        selected = {**target, "model": None, "ravenModel": reference.model_dump()}
+        cfg = _as_configs([selected])[0]
+        prepare_launch(cfg, reference, load_config(get_config_path()))
+    except ModelReuseError as exc:
+        raise ConfigValidationError(str(exc), data={"field": "raven_model"}) from exc
+    except (ValueError, OSError) as exc:
+        raise ConfigValidationError(
+            "The Raven model connection could not be validated safely.", data={"field": "raven_model"}
+        ) from exc
+    target["ravenModel"] = reference.model_dump()
+    target["model"] = None
+
+
 def _host_pair(model: str) -> str | None:
     """The id a built-in row stores for ``model``, or ``None`` when no provider
     of raven's can serve it.
@@ -1056,7 +1113,7 @@ async def _measure_the_move(name: str, row_before: dict, target: dict) -> _MenuM
         logger.warning("subagents: {!r} effort menu not re-measured after a model move: {}", name, exc)
         return _MenuMove(key=cfg.name, previous=None, stamp=0, destination=None, detail=str(exc) or type(exc).__name__)
     key = str(getattr(measured, "agent", "") or cfg.name)
-    reached = bool(getattr(measured, "usable", False) and getattr(measured, "model_menu_measured", False))
+    reached = _menu_measured(cfg, measured)
     return _MenuMove(
         key=key,
         previous=before if before is not None and getattr(before, "agent", None) == key else None,
@@ -1213,6 +1270,7 @@ async def subagents_update(params: dict, *, agent_loop_factory: "AgentLoopFactor
     # was stored as.
     key_before = target.get("apiKey")
     model_before = target.get("model")
+    raven_model_before = target.get("ravenModel")
     name_before = target.get("name")
     row_before = dict(target)
     new_name = _clean_name(params.get("new_name"), field="new_name")
@@ -1263,8 +1321,8 @@ async def subagents_update(params: dict, *, agent_loop_factory: "AgentLoopFactor
                 "only an acp agent can be started with Raven's keys", data={"field": "lend_keys", "name": name}
             )
         target["lendKeys"] = _lend_keys(target.get("preset"), list(params["lend_keys"]))
-    model_moved = params.get("clear_model") or params.get("model") is not None
-    if model_moved:
+    native_model_moved, model_moved = _apply_model_source(target, params)
+    if native_model_moved:
         cfg_for_meta = _as_configs([target])[0]
         snapshot = acp_snapshot_for(cfg_for_meta) if cfg_for_meta.kind == "acp" else None
         if snapshot is None and cfg_for_meta.kind == "acp" and params.get("model") is not None:
@@ -1343,8 +1401,13 @@ async def subagents_update(params: dict, *, agent_loop_factory: "AgentLoopFactor
     # every step that can refuse runs inside one guard: a refusal puts the
     # previous record back rather than leaving the store describing a model the
     # row never moved to.
-    moved_the_row = bool(model_moved and target.get("kind") == "acp" and target.get("model") != model_before)
+    moved_the_row = bool(
+        model_moved
+        and target.get("kind") == "acp"
+        and (target.get("model") != model_before or target.get("ravenModel") != raven_model_before)
+    )
     picks_effort = params.get("effort") is not None and not params.get("clear_effort")
+    selected_model = (target.get("model"), target.get("ravenModel"))
     move: _MenuMove | None = None
     committed = False
     try:
@@ -1366,7 +1429,11 @@ async def subagents_update(params: dict, *, agent_loop_factory: "AgentLoopFactor
         # unchanged form would otherwise spend a call on every save. A row that is
         # off is left alone: nothing is serving, and the switch that turns it on is
         # already gated, so asking here would buy the same answer twice.
-        if bool(target.get("enabled")) and (target.get("apiKey") != key_before or target.get("model") != model_before):
+        if bool(target.get("enabled")) and (
+            target.get("apiKey") != key_before
+            or target.get("model") != model_before
+            or target.get("ravenModel") != raven_model_before
+        ):
             await _refuse_unless_it_answers(entries, str(target["name"]), refusal="so it was not changed")
         if moved_the_row and move is None:
             move = await _measure_the_move(name, row_before, target)
@@ -1380,6 +1447,12 @@ async def subagents_update(params: dict, *, agent_loop_factory: "AgentLoopFactor
             shipped=shipped,
             switch_row=switch is not None,
         )
+        if model_moved:
+            target["model"] = selected_model[0]
+            if selected_model[1] is None:
+                target.pop("ravenModel", None)
+            else:
+                target["ravenModel"] = selected_model[1]
         if move is not None:
             _drop_an_effort_the_move_lacks(target, move)
         try:
@@ -2113,6 +2186,17 @@ def _recorded_menu(cfg: Any) -> dict[str, Any]:
     }
 
 
+def _menu_measured(cfg: Any, snapshot: Any) -> bool:
+    """A confirmed bound model can offer effort without an ACP model picker."""
+    return bool(
+        getattr(snapshot, "usable", False)
+        and (
+            getattr(snapshot, "model_menu_measured", False)
+            or (getattr(cfg, "raven_model", None) is not None and getattr(snapshot, "effort_measured", False))
+        )
+    )
+
+
 _READ_BOOKKEEPING = ("measuredAtMs", "elapsedMs", "status", "detail")
 
 
@@ -2174,7 +2258,7 @@ async def _read_menu_and_sync(
     """
     previous = acp_snapshot_for(cfg)
     snapshot = await record_capabilities(cfg)
-    measured = bool(getattr(snapshot, "usable", False) and getattr(snapshot, "model_menu_measured", False))
+    measured = _menu_measured(cfg, snapshot)
     # Stamped for the cooldown however the read ended, with the outcome: a
     # failed read leaves the recorded menu standing, and that is what a picker
     # opening moments later takes -- told how this read went, so it repeats the
@@ -2242,7 +2326,29 @@ async def subagents_refresh_models(params: dict, *, agent_loop_factory: "AgentLo
             data={"field": "model", "name": name},
         )
 
+    if getattr(cfg, "raven_model", None) is not None:
+        before = acp_snapshot_for(cfg)
+        menu = await asyncio.to_thread(_raven_model_menu, cfg)
+        current = _find(name, source)
+        if current != cfg or acp_snapshot_for(cfg) != before:
+            return {
+                "ok": False,
+                "detail": "The Agent configuration or capabilities changed during this read; refresh again.",
+                **_recorded_menu(current),
+            }
+        if menu.get("raven_model_unavailable"):
+            return {
+                "ok": False,
+                "detail": menu["raven_model_unavailable"],
+                **_recorded_menu(cfg),
+                "raven_model_choices": menu.get("raven_model_choices", []),
+            }
+
     key = (source, name)
+    if getattr(cfg, "raven_model", None) is not None:
+        from raven.acp_client.capabilities import snapshot_fingerprint
+
+        key = (source, name + ":" + snapshot_fingerprint(cfg))
     task = _MENU_TASKS.get(key)
     if task is None or task.done():
         last = _MENU_READ_AT.get(key)
@@ -2271,7 +2377,7 @@ async def subagents_refresh_models(params: dict, *, agent_loop_factory: "AgentLo
         logger.warning("subagents: {!r} menu could not be read: {}", name, exc)
         return {"ok": False, "detail": str(exc) or type(exc).__name__, **_recorded_menu(cfg)}
 
-    measured = bool(getattr(snapshot, "usable", False) and getattr(snapshot, "model_menu_measured", False))
+    measured = _menu_measured(cfg, snapshot)
     # The measured menu is the one just recorded; the store read is only for the
     # paths where a failed read keeps the previous one in place. The effort menu
     # is sent too: for a model-specific option it moves with the model, and the
@@ -2291,6 +2397,7 @@ async def subagents_refresh_models(params: dict, *, agent_loop_factory: "AgentLo
     return {
         "ok": measured,
         "detail": getattr(snapshot, "detail", "") or "",
+        "raven_model_choices": (await asyncio.to_thread(_raven_model_menu, cfg)).get("raven_model_choices", []),
         "models": models,
         "effort_choices": effort_choices,
     }

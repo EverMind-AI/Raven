@@ -776,14 +776,16 @@ export function WhereField({ row, ms }: { row: { name: string; kind: string }; m
     <>
       <label className="extAgents-fld">
         <span className="extAgents-k">{t('gui.machine.where')}</span>
-        <select aria-label={t('gui.machine.where')} className="extAgents-in" onChange={(e) => pick(e.target.value)} value={where.machine}>
-          <option value="">{t('gui.machine.where_here')}</option>
-          {pickable.map((m) => (
-            <option disabled={!m.node_current} key={m.id} value={m.id}>
-              {m.name} ({m.id}){m.node_current ? '' : ` - ${t(m.node_version ? 'gui.machine.needs_update' : 'gui.machine.needs_node')}`}
-            </option>
-          ))}
-        </select>
+        <span className="selw extAgents-select">
+          <select aria-label={t('gui.machine.where')} className="extAgents-in" onChange={(e) => pick(e.target.value)} value={where.machine}>
+            <option value="">{t('gui.machine.where_here')}</option>
+            {pickable.map((m) => (
+              <option disabled={!m.node_current} key={m.id} value={m.id}>
+                {m.name} ({m.id}){m.node_current ? '' : ` - ${t(m.node_version ? 'gui.machine.needs_update' : 'gui.machine.needs_node')}`}
+              </option>
+            ))}
+          </select>
+        </span>
         {ms.loaded && pickable.length === 0 ? <div className="extAgents-about">{t('gui.machine.where_none')}</div> : null}
       </label>
       {where.machine && row.kind !== 'openai' ? (

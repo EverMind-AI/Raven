@@ -1,0 +1,1167 @@
+"""Local-agent model references preserve provider identity and isolate credentials."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from raven.acp_client.capabilities import select_raven_model
+from raven.agent.subagent.backends.model_reuse import (
+    _PROTOCOLS,
+    BLOCKED,
+    ModelReuseError,
+    model_agent_version,
+    model_choices,
+    model_unavailable_reason,
+    prepare_launch,
+    unsupported_reason,
+)
+from raven.agent.subagent.presets import third_party_subagent_preset
+from raven.config.schema import Config, RavenModelRef, ThirdPartyAcpSubagentConfig
+
+
+@pytest.fixture(autouse=True)
+def installed_reference_build(monkeypatch):
+    from raven.agent.subagent.backends.model_reuse import _MODEL_BUILDS
+
+    monkeypatch.setattr("raven.agent.subagent.backends.model_reuse._OPENCLAW_HOST_SUPPORTED", True)
+    monkeypatch.setattr(
+        "raven.agent.subagent.backends.model_reuse.model_agent_version", lambda cfg: _MODEL_BUILDS[cfg.preset][1]
+    )
+
+
+def configured(preset="opencode", protocol="chat", model="gpt-4.1"):
+    if preset == "antigravity":
+        model = "gemini-3.1-flash-lite"
+    agent = ThirdPartyAcpSubagentConfig(**third_party_subagent_preset(preset))
+    host = Config.model_validate(
+        {
+            "agents": {
+                "defaults": {
+                    "provider": "custom",
+                    "model": model,
+                    "contextWindowTokens": 32768,
+                }
+            },
+            "providers": {
+                ("gemini" if protocol == "gemini" else "custom"): {
+                    "apiBase": "https://models.example.test"
+                    if protocol == "gemini"
+                    else "https://models.example.test/v1",
+                    "apiKey": "synthetic-private-credential",
+                    "models": [model],
+                    "protocol": "chat" if protocol == "gemini" else protocol,
+                }
+            },
+        }
+    )
+    return agent, host, RavenModelRef(provider="gemini" if protocol == "gemini" else "custom", model=model)
+
+
+def menu(current, *values):
+    return {
+        "configOptions": [
+            {
+                "id": "model",
+                "category": "model",
+                "type": "select",
+                "currentValue": current,
+                "options": [{"value": value, "name": value} for value in values],
+            }
+        ]
+    }
+
+
+@pytest.mark.parametrize("preset", [*_PROTOCOLS, *BLOCKED])
+def test_all_sixteen_presets_have_an_explicit_compatibility_verdict(preset):
+    agent = ThirdPartyAcpSubagentConfig(**third_party_subagent_preset(preset))
+    from raven.agent.subagent.backends.model_reuse import _OPENCLAW_HOST_SUPPORTED
+
+    assert bool(unsupported_reason(agent)) == (
+        preset in BLOCKED or (preset == "openclaw" and not _OPENCLAW_HOST_SUPPORTED)
+    )
+    assert len({*_PROTOCOLS, *BLOCKED}) == 16
+
+
+@pytest.mark.parametrize(
+    ("preset", "protocol"), [(preset, protocol) for preset, protocols in _PROTOCOLS.items() for protocol in protocols]
+)
+def test_each_adapter_keeps_keys_out_of_profiles_and_uses_the_selected_connection(
+    preset, protocol, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path / "raven"))
+    model = "claude-sonnet-4-5" if protocol == "anthropic" else "gpt-4.1"
+    agent, host, ref = configured(preset, protocol, model)
+    original = tmp_path / "original-settings.json"
+    original.write_text('{"provider":"unchanged"}')
+    before = original.read_bytes()
+
+    launch = prepare_launch(agent, ref, host)
+
+    assert "synthetic-private-credential" in launch.env.values()
+    assert "synthetic-private-credential" not in launch.command
+    assert "synthetic-private-credential" not in launch.identity
+    assert "synthetic-private-credential" not in repr(launch)
+    for path in (tmp_path / "raven").rglob("*"):
+        if path.is_file():
+            assert "synthetic-private-credential" not in path.read_text()
+    assert original.read_bytes() == before
+    assert launch.wire_model == ref.model
+    assert model_choices(agent, host)
+
+
+def test_a_model_reference_never_resolves_on_the_main_models_provider(tmp_path, monkeypatch):
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    agent, host, ref = configured()
+    host.agents.defaults.provider = "openai"
+    host.providers.openai.api_key = "wrong-main-account"
+    launch = prepare_launch(agent, ref, host)
+    assert "wrong-main-account" not in launch.env.values()
+    content = json.loads(launch.env["OPENCODE_CONFIG_CONTENT"])
+    provider = next(iter(content["provider"].values()))
+    assert provider["options"]["baseURL"] == "https://models.example.test/v1"
+    assert launch.env["RAVEN_CONNECTOR_API_KEY"] == "synthetic-private-credential"
+
+
+def test_key_environment_is_resolved_again_for_each_launch(tmp_path, monkeypatch):
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    agent, host, ref = configured()
+    host.providers.custom.api_key = ""
+    host.providers.custom.api_key_env = "MODEL_REUSE_TEST_KEY"
+    monkeypatch.setenv("MODEL_REUSE_TEST_KEY", "synthetic-first")
+    first = prepare_launch(agent, ref, host)
+    monkeypatch.setenv("MODEL_REUSE_TEST_KEY", "synthetic-second")
+    second = prepare_launch(agent, ref, host)
+    assert first.identity != second.identity
+    assert second.env["RAVEN_CONNECTOR_API_KEY"] == "synthetic-second"
+    monkeypatch.delenv("MODEL_REUSE_TEST_KEY")
+    assert not model_choices(agent, host)
+    with pytest.raises(ModelReuseError, match="unavailable"):
+        prepare_launch(agent, ref, host)
+
+
+@pytest.mark.parametrize("change", ["model_removed", "provider_removed", "key_removed", "protocol_changed"])
+def test_a_changed_bound_connection_is_reported_without_rebinding(change, tmp_path, monkeypatch):
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    agent, host, _ = configured("codex", "responses")
+    data = host.model_dump(by_alias=True)
+    data["providers"]["acme"] = data["providers"].pop("custom")
+    host = Config.model_validate(data)
+    ref = RavenModelRef(provider="acme", model="gpt-4.1")
+    agent.raven_model = ref
+    assert not model_unavailable_reason(agent, host)
+    if change == "model_removed":
+        host.providers.model_extra["acme"]["models"] = []
+    elif change == "provider_removed":
+        host.providers.model_extra.pop("acme")
+    elif change == "key_removed":
+        host.providers.model_extra["acme"]["apiKey"] = ""
+    else:
+        host.providers.model_extra["acme"]["protocol"] = "chat"
+    assert model_unavailable_reason(agent, host)
+    with pytest.raises(ModelReuseError):
+        prepare_launch(agent, ref, host)
+    assert agent.raven_model == ref
+    assert not (tmp_path / "tmp" / "agent-models").exists()
+
+
+@pytest.mark.parametrize("change", ["base", "protocol"])
+def test_changed_provider_settings_get_a_new_launch_without_rewriting_the_old_profile(change, tmp_path, monkeypatch):
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    agent, host, ref = configured("opencode")
+    first = prepare_launch(agent, ref, host)
+    before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+    if change == "base":
+        host.providers.custom.api_base = "https://replacement.example.test/v1"
+    else:
+        host.providers.custom.protocol = "responses"
+    second = prepare_launch(agent, ref, host)
+    assert first.identity != second.identity
+    assert first.env["OPENCODE_CONFIG_CONTENT"] != second.env["OPENCODE_CONFIG_CONTENT"]
+    assert all(p.read_bytes() == content for p, content in before.items())
+
+
+def test_a_curated_removal_keeps_an_explicit_raven_default_configured():
+    agent, host, ref = configured()
+    agent.raven_model = ref
+    host.providers.custom.models = []
+    assert not model_unavailable_reason(agent, host)
+    host.agents.defaults.model = "another-model"
+    assert "not configured" in model_unavailable_reason(agent, host)
+
+
+@pytest.mark.parametrize(
+    "change", ["protocol", "multiple", "oauth", "unlisted", "custom_command", "remote", "headers", "conflict"]
+)
+def test_unsupported_combinations_are_hidden_and_cannot_be_submitted(change, tmp_path, monkeypatch):
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    agent, host, ref = configured("github_copilot")
+    if change == "protocol":
+        agent = ThirdPartyAcpSubagentConfig(**third_party_subagent_preset("claude_code"))
+        host.providers.custom.protocol = "chat"
+    elif change == "multiple":
+        from raven.config.schema import ProviderEndpoint
+
+        host.providers.custom.endpoints = [
+            ProviderEndpoint(label="one", api_key="one"),
+            ProviderEndpoint(label="two", api_key="two"),
+        ]
+    elif change == "oauth":
+        ref = RavenModelRef(provider="openai_codex", model="gpt-4.1")
+        host.providers.custom.models = []
+        host.agents.defaults.model = "unlisted"
+    elif change == "unlisted":
+        ref = RavenModelRef(provider="custom", model="not-configured")
+        host.providers.custom.models = []
+        host.agents.defaults.model = "not-a-tool-model"
+    elif change == "custom_command":
+        agent.command = "custom-wrapper grok"
+    elif change == "remote":
+        agent.machine = "other-computer"
+    elif change == "headers":
+        host.providers.custom.extra_headers = {"X-Private": "synthetic-header"}
+    else:
+        agent.env = {"COPILOT_PROVIDER_BASE_URL": "https://other.test/v1"}
+    assert not model_choices(agent, host)
+    with pytest.raises((ModelReuseError, ValueError)):
+        prepare_launch(agent, ref, host)
+
+
+def test_same_model_on_different_providers_keeps_both_choices():
+    agent, host, _ = configured()
+    host.providers.openai.api_key = "synthetic-other-account"
+    host.providers.openai.models = ["gpt-4.1"]
+    host.providers.openai.protocol = "chat"
+    choices = model_choices(agent, host)
+    assert {item["provider"] for item in choices} >= {"custom", "openai"}
+    assert all("key" not in key for item in choices for key in item)
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "https://account:synthetic-url-credential@models.example.test/v1",
+        "https://models.example.test/v1?api_key=synthetic-url-credential",
+        "https://models.example.test/v1#synthetic-url-credential",
+        "file:///tmp/provider",
+        "https://[synthetic-url-credential]/v1",
+    ],
+)
+def test_credentials_in_provider_addresses_never_enter_profiles(address, tmp_path, monkeypatch):
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    agent, host, ref = configured()
+    host.providers.custom.api_base = address
+    assert model_choices(agent, host) == []
+    with pytest.raises(ModelReuseError, match="provider address"):
+        prepare_launch(agent, ref, host)
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("preset", "variable"),
+    [
+        ("codex", "CODEX_HOME"),
+        ("qwen_code", "OPENAI_API_KEY"),
+        ("github_copilot", "COPILOT_PROVIDER_HEADERS"),
+        ("claude_code", "CLAUDE_CONFIG_DIR"),
+        ("kimi_code", "KIMI_CODE_CUSTOM_HEADERS"),
+        ("dsh", "DSH_HOME"),
+        ("grok", "GROK_HOME"),
+        ("hermes", "HERMES_HOME"),
+        ("codebuddy", "CODEBUDDY_AUTH_TOKEN"),
+    ],
+)
+def test_explicit_agent_configuration_conflicts_are_hidden_before_selection(preset, variable):
+    protocol = _PROTOCOLS[preset][0]
+    model = "claude-sonnet-4-5" if preset == "claude_code" else "gpt-4.1"
+    agent, host, ref = configured(preset, protocol, model)
+    agent.env = {variable: "existing-user-value"}
+    assert model_choices(agent, host) == []
+    with pytest.raises(ModelReuseError, match="conflicts"):
+        prepare_launch(agent, ref, host)
+
+
+@pytest.mark.parametrize(
+    "change", ["tls", "override", "no_key", "non_claude", "native_driver", "native_driver_v1", "no_route"]
+)
+def test_provider_features_that_cannot_be_reproduced_are_not_exported(change, monkeypatch):
+    agent, host, ref = configured()
+    if change == "tls":
+        host.providers.custom.tls_verify = False
+    elif change == "override":
+        host.agents.defaults.model_overrides = {"gpt-4.1": {"temperature": 0.2}}
+    elif change == "no_key":
+        host.providers.custom.api_key = ""
+    elif change == "non_claude":
+        agent = ThirdPartyAcpSubagentConfig(**third_party_subagent_preset("claude_code"))
+        host.providers.custom.protocol = "anthropic"
+    elif change in {"native_driver", "native_driver_v1"}:
+        monkeypatch.setattr(
+            "raven.agent.subagent.backends.model_reuse.find_by_name",
+            lambda name: SimpleNamespace(is_oauth=False, client="litellm", is_local=True),
+        )
+        host.providers.custom.api_base = (
+            "https://models.example.test/v1" if change.endswith("v1") else "https://models.example.test"
+        )
+    else:
+        monkeypatch.setattr("raven.providers.factory.section_route", lambda *args: (False, None))
+    assert model_choices(agent, host) == []
+    with pytest.raises(ModelReuseError):
+        prepare_launch(agent, ref, host)
+
+
+def test_a_symlinked_private_profile_is_refused_without_touching_the_target(tmp_path, monkeypatch):
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    agent, host, ref = configured("pi")
+    prepare_launch(agent, ref, host)
+    profile = next(tmp_path.rglob("models.json"))
+    target = tmp_path / "user-models.json"
+    target.write_text("user-owned")
+    profile.unlink()
+    profile.symlink_to(target)
+    with pytest.raises(ModelReuseError, match="symbolic link"):
+        prepare_launch(agent, ref, host)
+    assert target.read_text() == "user-owned"
+
+
+async def test_switch_requires_a_matching_acknowledgement():
+    requests = []
+
+    async def request(method, params, **kwargs):
+        requests.append((method, params))
+        return menu("selected", "default", "selected")
+
+    client = SimpleNamespace(request=request)
+    result = await select_raven_model(client, "s", menu("default", "default", "selected"), ("selected",), budget=1)
+    assert result["configOptions"][0]["currentValue"] == "selected"
+    assert requests == [("session/set_config_option", {"sessionId": "s", "configId": "model", "value": "selected"})]
+
+
+@pytest.mark.parametrize("answer", [{}, menu("default", "default", "selected")])
+async def test_an_empty_or_wrong_model_acknowledgement_never_permits_a_prompt(answer):
+    from raven.acp_client.protocol import AcpConnectionError
+
+    async def request(*args, **kwargs):
+        return answer
+
+    with pytest.raises(AcpConnectionError, match="did not confirm"):
+        await select_raven_model(
+            SimpleNamespace(request=request), "s", menu("default", "selected"), ("selected",), budget=1
+        )
+
+
+async def test_a_missing_model_never_falls_back_to_the_agents_default():
+    from raven.acp_client.protocol import AcpConnectionError
+
+    async def request(*args, **kwargs):
+        pytest.fail("No request is permitted for an unadvertised model")
+
+    with pytest.raises(AcpConnectionError, match="did not advertise"):
+        await select_raven_model(
+            SimpleNamespace(request=request), "s", menu("default", "default"), ("selected",), budget=1
+        )
+
+
+async def test_codex_uses_a_host_title_instead_of_its_fixed_auxiliary_model():
+    from raven.acp_client.acp_agent import AcpAgentBackend
+
+    calls = []
+
+    async def request(method, params, **kwargs):
+        calls.append((method, params))
+        return {"title": params["title"]}
+
+    backend = AcpAgentBackend(name="Codex", command="test-agent", preset="codex")
+    client = SimpleNamespace(request=request, raven_model_ids=("gpt-4.1",), session_identity=("title-test",))
+    backend._note_session_model(client, "selected", menu("gpt-4.1", "gpt-4.1"))
+    await backend._set_model(client, "selected", None, budget=1)
+    await backend._set_model(client, "selected", None, budget=1)
+    assert calls == [("session/set_title", {"sessionId": "selected", "title": "Codex"})]
+
+
+async def test_an_instance_native_override_never_inherits_the_rows_raven_connection():
+    from raven.acp_client.acp_agent import AcpAgentBackend
+
+    backend = AcpAgentBackend(
+        name="native-override", command="test", raven_model=RavenModelRef(provider="custom", model="gpt-4.1")
+    )
+    binding = {}
+    assert await backend._model_launch("native-model", binding) is None
+    assert binding == {}
+
+
+def test_native_package_build_is_read_without_executing_the_agent(tmp_path, monkeypatch):
+    agent, host, _ = configured("qwen_code")
+    package = tmp_path / "package.json"
+    package.write_text(json.dumps({"name": "@qwen-code/qwen-code", "version": "0.30.5"}))
+    executable = tmp_path / "qwen"
+    executable.write_text("This file must never be executed")
+    executable.chmod(0o755)
+    agent.env = {"PATH": str(tmp_path)}
+    monkeypatch.setattr("raven.agent.subagent.backends.model_reuse.model_agent_version", model_agent_version)
+    assert model_agent_version(agent) == "0.30.5"
+    assert model_choices(agent, host)
+    package.write_text(json.dumps({"name": "@qwen-code/qwen-code", "version": "0.31.0"}))
+    assert not model_choices(agent, host)
+    assert "build" in unsupported_reason(agent)
+
+
+@pytest.mark.parametrize("change", ["version", "commit", "missing_stamp"])
+def test_hermes_requires_the_bundle_receipt_and_runtime_stamp_to_agree(tmp_path, monkeypatch, change):
+    agent, host, _ = configured("hermes")
+    bundle = tmp_path / "bundle"
+    executable = bundle / "bin" / "hermes"
+    executable.parent.mkdir(parents=True)
+    executable.write_text("This file must never be executed")
+    executable.chmod(0o755)
+    commit = "a6a705983d77be85fa50121eb5f7768f4f6c321d"
+    (bundle / "manifest.json").write_text(json.dumps({"ref": commit}))
+    stamp = bundle / "hermes-agent" / "install-stamp.json"
+    stamp.parent.mkdir()
+    stamp.write_text(json.dumps({"commit": commit, "baseVersion": "1.0.8"}))
+    agent.env = {"PATH": str(executable.parent)}
+    monkeypatch.setattr("raven.agent.subagent.backends.model_reuse.model_agent_version", model_agent_version)
+    assert model_agent_version(agent) == "1.0.8"
+    if change == "missing_stamp":
+        stamp.rename(stamp.with_suffix(".saved"))
+    else:
+        stamp.write_text(
+            json.dumps(
+                {
+                    "commit": "unknown" if change == "commit" else commit,
+                    "baseVersion": "1.0.9" if change == "version" else "1.0.8",
+                }
+            )
+        )
+    assert model_choices(agent, host) == []
+    assert "build" in unsupported_reason(agent)
+
+
+def test_an_unreported_or_changed_runtime_build_is_refused():
+    from raven.acp_client.capabilities import verify_model_agent_build
+    from raven.acp_client.protocol import AcpConnectionError
+
+    for version in ("", "2.15.0"):
+        with pytest.raises(AcpConnectionError, match="no prompt"):
+            verify_model_agent_build("2.14.1", {"agentInfo": {"name": "codex-acp", "version": version}})
+    verify_model_agent_build("2.14.1", {"agentInfo": {"name": "codex-acp", "version": "2.14.1"}})
+
+
+def test_a_vendor_metadata_version_is_checked_when_the_standard_field_is_absent():
+    from raven.acp_client.capabilities import verify_model_agent_build
+    from raven.acp_client.protocol import AcpConnectionError
+
+    verify_model_agent_build("1.0.112", {"_meta": {"agentVersion": "1.0.112"}})
+    with pytest.raises(AcpConnectionError, match="no prompt"):
+        verify_model_agent_build("1.0.112", {"_meta": {"agentVersion": "1.0.113"}})
+
+
+def test_a_hermes_gateway_is_isolated_when_its_credential_changes(tmp_path, monkeypatch):
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    agent, host, ref = configured("hermes")
+    first = prepare_launch(agent, ref, host)
+    original = (Path(first.env["HERMES_HOME"]) / "config.yaml").read_bytes()
+    host.providers.custom.api_key = "synthetic-rotated-credential"
+    second = prepare_launch(agent, ref, host)
+    assert first.env["HERMES_HOME"] != second.env["HERMES_HOME"]
+    assert (Path(first.env["HERMES_HOME"]) / "config.yaml").read_bytes() == original
+    assert second.env["HERMES_DISABLE_LAZY_INSTALLS"] == "1"
+
+
+def test_a_codebuddy_project_model_conflict_is_hidden_without_changing_the_file(tmp_path, monkeypatch):
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path / "raven"))
+    agent, host, ref = configured("codebuddy")
+    project = tmp_path / "project" / ".codebuddy" / "models.json"
+    project.parent.mkdir(parents=True)
+    content = '{"models":[{"id":"gpt-4.1","url":"https://project-owned.test"}]}'
+    project.write_text(content)
+    agent.cwd = str(project.parent.parent)
+    assert model_choices(agent, host) == []
+    assert "project models" in unsupported_reason(agent)
+    with pytest.raises(ModelReuseError, match="project models"):
+        prepare_launch(agent, ref, host)
+    assert project.read_text() == content
+
+
+async def test_the_actual_task_workspace_is_checked_before_starting_codebuddy(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from raven.acp_client.acp_agent import AcpAgentBackend
+    from raven.acp_client.client import AcpClient
+    from raven.acp_client.pool import AcpConnectionPool
+
+    agent, host, ref = configured("codebuddy")
+    host.subagents.agents = [agent]
+    monkeypatch.setattr("raven.config.loader.load_config", lambda: host)
+    project = tmp_path / ".codebuddy" / "models.json"
+    project.parent.mkdir()
+    project.write_text('{"models":[]}')
+    launch = AsyncMock(side_effect=AssertionError("A conflicting workspace must receive no credential"))
+    monkeypatch.setattr(AcpClient, "launch", launch)
+    pool = AcpConnectionPool()
+    backend = AcpAgentBackend(name=agent.name, preset=agent.preset, command=agent.command, pool=pool, raven_model=ref)
+    with pytest.raises(ModelReuseError, match="project models"):
+        await backend.run("task", task_id="conflict", workspace=tmp_path, executor=None)
+    launch.assert_not_called()
+    await pool.close_all()
+
+
+@pytest.mark.parametrize("advertised", [True, False])
+async def test_legacy_model_state_must_confirm_the_selected_model_without_a_fake_switch_ack(advertised):
+    from unittest.mock import AsyncMock
+
+    from raven.acp_client.protocol import AcpConnectionError
+
+    client = SimpleNamespace(request=AsyncMock(return_value={}))
+    legacy = {"models": {"currentModelId": "chosen", "availableModels": [{"modelId": "chosen"}] if advertised else []}}
+    if advertised:
+        assert await select_raven_model(client, "session", legacy, ("chosen",), budget=1) == legacy
+        client.request.assert_not_called()
+    else:
+        with pytest.raises(AcpConnectionError, match="no prompt"):
+            await select_raven_model(client, "session", legacy, ("chosen",), budget=1)
+
+
+async def test_an_empty_stable_model_option_cannot_be_bypassed_by_legacy_state():
+    from raven.acp_client.protocol import AcpConnectionError
+
+    response = menu("chosen")
+    response["models"] = {"currentModelId": "chosen", "availableModels": [{"modelId": "chosen"}]}
+    with pytest.raises(AcpConnectionError, match="no prompt"):
+        await select_raven_model(SimpleNamespace(), "session", response, ("chosen",), budget=1)
+
+
+def test_display_tags_alone_do_not_authorize_a_tool_model(monkeypatch):
+    agent, host, _ = configured()
+    monkeypatch.setattr("raven.providers.rates.tool_model_limits", lambda model: None)
+    assert not model_choices(agent, host)
+
+
+@pytest.mark.parametrize("preset", list(_PROTOCOLS))
+def test_runtime_capacity_is_exported_through_the_agents_supported_fields(preset, tmp_path, monkeypatch):
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    monkeypatch.setattr("raven.providers.rates.tool_model_limits", lambda model: (32768, 4096))
+    agent, host, ref = configured(
+        preset, _PROTOCOLS[preset][0], "claude-sonnet-4-5" if preset == "claude_code" else "gpt-4.1"
+    )
+    launch = prepare_launch(agent, ref, host)
+    if preset == "opencode":
+        provider = next(iter(json.loads(launch.env["OPENCODE_CONFIG_CONTENT"])["provider"].values()))
+        assert provider["models"][ref.model]["limit"] == {"context": 32768, "output": 4096}
+    elif preset == "pi":
+        model = next(
+            iter(
+                json.loads((__import__("pathlib").Path(launch.env["PI_CODING_AGENT_DIR"]) / "models.json").read_text())[
+                    "providers"
+                ].values()
+            )
+        )["models"][0]
+        assert (model["contextWindow"], model["maxTokens"]) == (32768, 4096)
+    elif preset == "qwen_code":
+        settings = json.loads(next(tmp_path.rglob("settings.json")).read_text())
+        generation = next(iter(settings["modelProviders"].values()))[0]["generationConfig"]
+        assert generation["contextWindowSize"] == 32768
+    elif preset == "github_copilot":
+        registry = json.loads(next(tmp_path.rglob("providers.json")).read_text())
+        assert registry["models"][0]["maxPromptTokens"] == 28672
+        assert registry["models"][0]["maxOutputTokens"] == 4096
+    elif preset == "codex":
+        assert json.loads(launch.env["CODEX_CONFIG"])["model_context_window"] == 32768
+    elif preset in {"kimi_code", "grok"}:
+        import tomllib
+
+        settings = tomllib.loads(next(tmp_path.rglob("config.toml")).read_text())
+        section = next(iter(settings["models" if preset == "kimi_code" else "model"].values()))
+        assert section["max_context_size" if preset == "kimi_code" else "context_window"] == 32768
+        assert section["max_output_size" if preset == "kimi_code" else "max_completion_tokens"] == 4096
+    elif preset == "dsh":
+        settings = json.loads(next(tmp_path.rglob("cordis.patch.yml")).read_text())
+        model = next(iter(settings[0]["config"]["providers"].values()))["models"][0]
+        assert (model["contextWindow"], model["maxTokens"]) == (32768, 4096)
+    elif preset == "codebuddy":
+        settings = json.loads(next(tmp_path.rglob("models.json")).read_text())
+        assert settings["models"][0]["maxInputTokens"] == 28672
+        assert settings["models"][0]["maxOutputTokens"] == 4096
+    elif preset == "minimax_code":
+        settings = json.loads(next(tmp_path.rglob("config.yaml")).read_text())
+        model = next(iter(next(iter(settings["custom_provider"].values()))["models"].values()))
+        assert model["limit"] == {"context": 32768, "output": 4096}
+        assert settings["defaultLightModel"] == settings["defaultModel"]
+    elif preset == "openclaw":
+        settings = json.loads(next(tmp_path.rglob("openclaw.json")).read_text())
+        provider = next(iter(settings["models"]["providers"].values()))
+        assert provider["models"][0]["contextWindow"] == 32768
+        assert provider["models"][0]["maxTokens"] == 4096
+        assert not settings["cron"]["enabled"]
+        assert settings["agents"]["defaults"]["heartbeat"]["every"] == "0m"
+    elif preset == "antigravity":
+        assert launch.env["AGY_LLM_GATEWAY_MODELS"] == "gemini-3.1-flash-lite"
+    elif preset == "hermes":
+        settings = json.loads(next(tmp_path.rglob("config.yaml")).read_text())
+        assert settings["_config_version"] == 60
+        assert settings["model"]["context_length"] == 32768
+    else:
+        assert launch.env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "4096"
+
+
+def test_environment_for_another_agent_is_preserved_without_blocking_a_choice(tmp_path, monkeypatch):
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    agent, host, ref = configured()
+    agent.env = {"CODEX_HOME": "/user/owned/codex"}
+    assert model_choices(agent, host)
+    assert "CODEX_HOME" not in prepare_launch(agent, ref, host).env
+
+
+def test_changed_header_names_get_an_immutable_private_profile(tmp_path, monkeypatch):
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    agent, host, ref = configured("pi")
+    host.providers.custom.extra_headers = {"X-First": "synthetic-header"}
+    first = prepare_launch(agent, ref, host)
+    before = {str(p): p.read_bytes() for p in tmp_path.rglob("models.json")}
+    host.providers.custom.extra_headers = {"X-Second": "synthetic-header"}
+    second = prepare_launch(agent, ref, host)
+    assert first.env["PI_CODING_AGENT_DIR"] != second.env["PI_CODING_AGENT_DIR"]
+    assert all(Path(path).read_bytes() == content for path, content in before.items())
+
+
+def test_standalone_binary_uses_fresh_handshake_version_without_needing_native_login(tmp_path, monkeypatch):
+    from raven.acp_client.capabilities import CapabilitySnapshot, SnapshotStore, snapshot_fingerprint
+
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path / "raven"))
+    executable = tmp_path / "opencode"
+    executable.write_text("not executable test contents")
+    executable.chmod(0o755)
+    agent, host, _ = configured()
+    agent.env = {"PATH": str(tmp_path)}
+    monkeypatch.setattr("raven.agent.subagent.backends.model_reuse.model_agent_version", model_agent_version)
+    SnapshotStore().record(
+        CapabilitySnapshot(
+            agent=agent.name,
+            fingerprint=snapshot_fingerprint(agent),
+            status="attention",
+            detail="Native login unavailable",
+            measured_at_ms=1,
+            agent_version="1.18.25",
+        )
+    )
+    assert model_choices(agent, host)
+    executable.write_text("a different executable build")
+    assert not model_choices(agent, host)
+
+
+async def test_raven_probe_keeps_native_menu_and_uses_one_private_connection(tmp_path, monkeypatch):
+    from raven.acp_client.capabilities import AcpModelChoice, CapabilitySnapshot, SnapshotStore, snapshot_fingerprint
+    from raven.agent.subagent.probe import record_capabilities
+
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    agent, host, ref = configured()
+    native = CapabilitySnapshot(
+        agent=agent.name,
+        fingerprint=snapshot_fingerprint(agent),
+        status="ready",
+        detail="native",
+        measured_at_ms=1,
+        model_choices=(AcpModelChoice(value="user-native"),),
+        model_menu_measured=True,
+    )
+    SnapshotStore().record(native)
+    agent.raven_model = ref
+    monkeypatch.setattr("raven.config.loader.load_config", lambda *a, **kw: host)
+    seen = []
+
+    async def verify(cfg, **kwargs):
+        seen.append(kwargs)
+        return CapabilitySnapshot(
+            agent=cfg.name,
+            fingerprint="temporary",
+            status="ready",
+            detail="Raven",
+            measured_at_ms=2,
+            model_choices=(AcpModelChoice(value="private-only"),),
+            model_menu_measured=True,
+        )
+
+    monkeypatch.setattr("raven.acp_client.capabilities.verify_agent", verify)
+    measured = await record_capabilities(agent)
+    assert measured.model_choices == native.model_choices
+    assert measured.fingerprint == snapshot_fingerprint(agent)
+    assert seen[0]["expected_models"]
+    assert seen[0]["expected_version"] == "1.18.25"
+    assert seen[0]["env"]["RAVEN_CONNECTOR_API_KEY"] == "synthetic-private-credential"
+    assert "synthetic-private-credential" not in repr(SnapshotStore().load([agent]))
+
+
+@pytest.mark.parametrize("preset", ["pi", "opencode", "dsh", "openclaw", "kimi_code"])
+@pytest.mark.parametrize("reasoning", [False, True])
+def test_model_profiles_export_reasoning_capabilities(preset, reasoning, tmp_path, monkeypatch):
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    agent, host, ref = configured(preset, model="gpt-5.5" if reasoning else "gpt-4.1")
+    launch = prepare_launch(agent, ref, host)
+    assert bool(launch.effort_levels) is reasoning
+    if preset == "opencode":
+        document = json.loads(launch.env["OPENCODE_CONFIG_CONTENT"])
+        entry = next(iter(next(iter(document["provider"].values()))["models"].values()))
+    elif preset == "pi":
+        document = json.loads((Path(launch.env["PI_CODING_AGENT_DIR"]) / "models.json").read_text())
+        entry = next(iter(document["providers"].values()))["models"][0]
+    elif preset == "openclaw":
+        document = json.loads(Path(launch.env["OPENCLAW_CONFIG_PATH"]).read_text())
+        entry = next(iter(document["models"]["providers"].values()))["models"][0]
+    elif preset == "dsh":
+        document = json.loads((Path(launch.env["DSH_HOME"]) / "cordis.patch.yml").read_text())
+        entry = next(iter(document[0]["config"]["providers"].values()))["models"][0]
+        assert entry["reasoningEfforts"] == ({level: level for level in launch.effort_levels} if reasoning else False)
+        return
+    else:
+        import tomllib
+
+        document = tomllib.loads((Path(launch.env["KIMI_CODE_HOME"]) / "config.toml").read_text())
+        entry = next(iter(document["models"].values()))
+        assert entry.get("support_efforts", []) == list(launch.effort_levels)
+        assert ("support_efforts" in entry) is reasoning
+        assert ("thinking" in entry["capabilities"]) is reasoning
+        return
+    assert entry["reasoning"] is reasoning
+
+
+def test_model_overlay_controls_effort_export_and_connection_identity(tmp_path, monkeypatch):
+    from raven.config.schema import ModelOverlay
+
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    agent, host, ref = configured("pi", model="gpt-5.5")
+    first = prepare_launch(agent, ref, host)
+    host.providers.custom.model_overlay[ref.model] = ModelOverlay(reasoning_efforts=["low", "high", "xhigh"])
+    second = prepare_launch(agent, ref, host)
+    assert second.effort_levels == ("low", "high", "xhigh")
+    assert first.identity != second.identity
+    assert first.env["PI_CODING_AGENT_DIR"] != second.env["PI_CODING_AGENT_DIR"]
+    document = json.loads((Path(second.env["PI_CODING_AGENT_DIR"]) / "models.json").read_text())
+    mapping = next(iter(document["providers"].values()))["models"][0]["thinkingLevelMap"]
+    assert mapping["xhigh"] == "xhigh"
+    assert mapping["max"] is None and mapping["minimal"] is None
+
+
+@pytest.mark.parametrize("preset", ["pi", "dsh"])
+@pytest.mark.parametrize("model,adaptive", [("claude-opus-4-6", True), ("claude-sonnet-4-5", False)])
+def test_anthropic_thinking_mode_comes_from_ravens_existing_catalogue(preset, model, adaptive, tmp_path, monkeypatch):
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    agent, host, ref = configured(preset, "anthropic", model)
+    launch = prepare_launch(agent, ref, host)
+    if preset == "pi":
+        document = json.loads((Path(launch.env["PI_CODING_AGENT_DIR"]) / "models.json").read_text())
+        entry = next(iter(document["providers"].values()))["models"][0]
+    else:
+        document = json.loads((Path(launch.env["DSH_HOME"]) / "cordis.patch.yml").read_text())
+        entry = next(iter(document[0]["config"]["providers"].values()))["models"][0]
+    assert bool(entry.get("compat", {}).get("forceAdaptiveThinking")) is adaptive
+
+
+@pytest.mark.parametrize("preset", ["qwen_code", "hermes", "codebuddy", "openclaw"])
+@pytest.mark.parametrize("reasoning", [False, True])
+async def test_bound_probe_filters_generic_efforts_without_reviving_old_capabilities(
+    preset, reasoning, tmp_path, monkeypatch
+):
+    from raven.acp_client.capabilities import (
+        AcpEffortChoice,
+        AcpModelChoice,
+        CapabilitySnapshot,
+        SnapshotStore,
+        snapshot_fingerprint,
+    )
+    from raven.agent.subagent.probe import record_capabilities
+
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    agent, host, ref = configured(preset, model="gpt-5.5" if reasoning else "gpt-4.1")
+    agent.raven_model = ref
+    previous = CapabilitySnapshot(
+        agent=agent.name,
+        fingerprint=snapshot_fingerprint(agent),
+        status="ready",
+        detail="native",
+        measured_at_ms=1,
+        model_choices=(AcpModelChoice(value="native"),),
+        model_menu_measured=True,
+        effort_choices=(AcpEffortChoice(value="ultra", name="Ultra"),),
+        effort_option="old_option",
+    )
+    SnapshotStore().record(previous)
+    monkeypatch.setattr("raven.config.loader.load_config", lambda *a, **kw: host)
+
+    async def verify(cfg, **kwargs):
+        return CapabilitySnapshot(
+            agent=cfg.name,
+            fingerprint="private",
+            status="ready",
+            detail="Raven",
+            measured_at_ms=2,
+            model_menu_measured=False,
+            effort_choices=tuple(
+                AcpEffortChoice(value=value, name=value) for value in ("default", "low", "high", "ultra")
+            ),
+            effort_option="thought_level",
+        )
+
+    monkeypatch.setattr("raven.acp_client.capabilities.verify_agent", verify)
+    measured = await record_capabilities(agent)
+    assert [choice.value for choice in measured.effort_choices] == (["default", "low", "high"] if reasoning else [])
+    assert measured.effort_option == ("thought_level" if reasoning else "")
+    assert measured.model_choices == previous.model_choices
+    assert SnapshotStore().load([agent])[agent.name].effort_choices == measured.effort_choices
+
+
+def test_unreadable_reasoning_catalogue_refuses_model_export(tmp_path, monkeypatch):
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    monkeypatch.setattr("raven.providers.effort_levels.levels_for", lambda *a, **kw: None)
+    agent, host, ref = configured()
+    with pytest.raises(ModelReuseError, match="reasoning capabilities"):
+        prepare_launch(agent, ref, host)
+
+
+@pytest.mark.parametrize("destination", ["raven", "native", "rollback"])
+async def test_late_bound_measurement_does_not_replace_a_newer_menu(destination, tmp_path, monkeypatch):
+    import asyncio
+
+    from raven.acp_client.capabilities import AcpEffortChoice, CapabilitySnapshot, SnapshotStore, snapshot_fingerprint
+    from raven.agent.subagent.probe import record_capabilities
+
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    agent, host, ref = configured("opencode", "responses", "gpt-5.5")
+    host.providers.custom.models.append("gpt-4.1")
+    agent.raven_model = ref
+    newer = agent.model_copy(
+        update={"raven_model": None if destination == "native" else RavenModelRef(provider="custom", model="gpt-4.1")}
+    )
+    original = CapabilitySnapshot(
+        agent=agent.name,
+        fingerprint=snapshot_fingerprint(agent),
+        status="ready",
+        detail="original",
+        measured_at_ms=1,
+        effort_choices=(AcpEffortChoice("high", "High"),),
+        effort_option="effort",
+        model_menu_measured=True,
+    )
+    store = SnapshotStore()
+    store.record(original)
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def verify(cfg, **kwargs):
+        old = "gpt-5.5" in kwargs.get("env", {}).get("OPENCODE_CONFIG_CONTENT", "")
+        if old:
+            started.set()
+            await release.wait()
+        return CapabilitySnapshot(
+            agent=cfg.name,
+            fingerprint=snapshot_fingerprint(cfg),
+            status="attention" if not old and destination == "rollback" else "ready",
+            detail="failed new model" if destination == "rollback" else "measured",
+            measured_at_ms=10 if old else 20,
+            effort_choices=(AcpEffortChoice("high" if old else "low", "Effort"),),
+            effort_option="effort",
+            model_menu_measured=True,
+        )
+
+    monkeypatch.setattr("raven.config.loader.load_config", lambda *a, **kw: host)
+    monkeypatch.setattr("raven.acp_client.capabilities.verify_agent", verify)
+    pending = asyncio.create_task(record_capabilities(agent))
+    await started.wait()
+    try:
+        latest = await record_capabilities(newer)
+        if destination == "rollback":
+            store.restore(agent.name, original, only_if_stamp=latest.measured_at_ms)
+        expected = store.load([agent], allow_stale=True)[agent.name].to_row()
+    finally:
+        release.set()
+    obsolete = await pending
+    assert not obsolete.usable
+    assert store.load([agent], allow_stale=True)[agent.name].to_row() == expected
+
+
+def test_grok_uses_the_same_model_identity_for_its_catalogue_and_sampling(tmp_path, monkeypatch):
+    import tomllib
+
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    agent, host, ref = configured("grok", model="gpt-5.5")
+    launch = prepare_launch(agent, ref, host)
+    document = tomllib.loads((Path(launch.env["GROK_HOME"]) / "config.toml").read_text())
+    assert list(document["model"]) == [ref.model]
+    entry = document["model"][ref.model]
+    assert entry["model"] == document["models"]["default"] == ref.model
+    assert [choice["value"] for choice in entry["reasoning_efforts"]] == list(launch.effort_levels)
+    assert launch.models == (ref.model,)
+
+
+async def test_bound_probe_drops_off_only_modes_even_when_duplicated_in_an_option(tmp_path, monkeypatch):
+    from raven.acp_client.capabilities import AcpEffortChoice, AcpMode, CapabilitySnapshot
+    from raven.agent.subagent.backends import agent_meta
+    from raven.agent.subagent.probe import record_capabilities
+
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    agent, host, ref = configured("pi")
+    agent.raven_model = ref
+    monkeypatch.setattr("raven.config.loader.load_config", lambda *a, **kw: host)
+
+    async def verify(cfg, **kwargs):
+        return CapabilitySnapshot(
+            agent=cfg.name,
+            fingerprint="private",
+            status="ready",
+            detail="",
+            measured_at_ms=1,
+            available_modes=(AcpMode(id="off", name="Off"),),
+            effort_option="thought_level",
+            effort_choices=(AcpEffortChoice(value="off", name="Off"),),
+        )
+
+    monkeypatch.setattr("raven.acp_client.capabilities.verify_agent", verify)
+    snapshot = await record_capabilities(agent)
+    assert not agent_meta(agent, snapshot=snapshot).effort_choices
+
+
+@pytest.mark.parametrize("preset,program", [("pi", "pi"), ("dsh", "dsh"), ("codebuddy", "codebuddy")])
+@pytest.mark.parametrize(
+    "change",
+    [
+        "valid",
+        "unrelated_shim",
+        "missing_entry",
+        "wrong_package",
+        "unknown_version",
+        "malformed_manifest",
+        "upper_case_entry",
+    ],
+)
+def test_windows_npm_shim_checks_its_actual_package(preset, program, change, tmp_path, monkeypatch):
+    from raven.agent.subagent.backends.model_reuse import _MODEL_BUILDS
+
+    package, version = _MODEL_BUILDS[preset]
+    owner = tmp_path / "node_modules" / package
+    owner.mkdir(parents=True)
+    (owner / "package.json").write_text(
+        json.dumps(
+            {
+                "name": package if change != "wrong_package" else "other",
+                "version": version if change != "unknown_version" else "99.0.0",
+                "bin": {program: "bin.js"},
+            }
+        )
+    )
+    if change != "missing_entry":
+        (owner / "bin.js").write_text("synthetic runtime")
+    if change == "malformed_manifest":
+        (owner / "package.json").write_text("[]")
+    shim = tmp_path / ((program.upper() + ".CMD") if change == "upper_case_entry" else (program + ".cmd"))
+    reference = ("node_modules/" + package + "/bin.js").replace("/", "\\")
+    shim.write_text('"%dp0%\\' + (reference if change != "unrelated_shim" else "other.js") + '"')
+    shim.chmod(0o755)
+    agent, host, _ = configured(preset)
+    monkeypatch.setattr("raven.agent.subagent.backends.model_reuse.model_agent_version", model_agent_version)
+    monkeypatch.setattr("raven.agent.subagent.backends.env.resolve_program", lambda *a, **kw: [str(shim)])
+    assert bool(model_choices(agent, host)) == (change in {"valid", "upper_case_entry"})
+
+
+def test_model_listing_checks_build_once_and_normalizes_membership_linearly(monkeypatch):
+    from raven.agent.subagent.backends import model_reuse
+
+    agent, host, _ = configured("qwen_code")
+    host.providers.custom.models = [f"unregistered-model-{i}" for i in range(100)]
+    original = model_reuse.stored_model_id
+    calls = []
+    builds = []
+
+    def stored(provider, model):
+        calls.append(model)
+        return original(provider, model)
+
+    monkeypatch.setattr(model_reuse, "stored_model_id", stored)
+    monkeypatch.setattr(model_reuse, "model_agent_version", lambda cfg: builds.append(cfg.name) or "0.30.5")
+    assert model_choices(agent, host)
+    assert len(builds) == 1
+    assert len(calls) < 400
+
+
+def test_claude_private_session_disables_external_settings_and_inherited_routes(tmp_path, monkeypatch):
+    from raven.agent.subagent.backends.model_reuse import _CLAUDE_ROUTE_ENV, model_session_meta
+
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    agent, host, ref = configured("claude_code", "anthropic", "claude-sonnet-4-5")
+    launch = prepare_launch(agent, ref, host)
+    assert all(launch.env[key] == value for key, value in _CLAUDE_ROUTE_ENV.items())
+    assert model_session_meta("claude_code")["claudeCode"]["options"] == {
+        "settingSources": [],
+        "settings": {"apiKeyHelper": ""},
+    }
+    assert "synthetic-private-credential" not in json.dumps(model_session_meta("claude_code"))
+    assert model_session_meta("qwen_code") == {}
+
+
+def test_private_session_options_preserve_raw_sdk_message_reporting():
+    from raven.acp_client.acp_dialects.claude_code import ClaudeCodeDialect
+    from raven.agent.subagent.backends.model_reuse import model_session_meta
+
+    base = ClaudeCodeDialect().session_open_meta()
+    private = model_session_meta("claude_code", base)
+    assert private["claudeCode"]["emitRawSDKMessages"] == base["claudeCode"]["emitRawSDKMessages"]
+    assert private["claudeCode"]["options"]["settingSources"] == []
+    assert "options" not in base["claudeCode"]
+    assert model_session_meta(None, base) == base
+
+
+@pytest.mark.parametrize("preset", ["minimax_code", "openclaw"])
+def test_new_adapters_refuse_unverified_headers_before_listing(preset):
+    agent, host, _ = configured(preset)
+    host.providers.custom.extra_headers = {"X-Private": "synthetic-header"}
+    assert model_choices(agent, host) == []
+
+
+def test_openclaw_connections_keep_private_homes_for_workspace_binding_and_credentials(tmp_path, monkeypatch):
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    agent, host, ref = configured("openclaw")
+    first = prepare_launch(agent, ref, host, workspace=tmp_path / "a", binding={"RAVEN_PARENT_MODEL": "one"})
+    other = prepare_launch(agent, ref, host, workspace=tmp_path / "b", binding={"RAVEN_PARENT_MODEL": "one"})
+    rebound = prepare_launch(agent, ref, host, workspace=tmp_path / "a", binding={"RAVEN_PARENT_MODEL": "two"})
+    host.providers.custom.api_key = "synthetic-rotated"
+    rotated = prepare_launch(agent, ref, host, workspace=tmp_path / "a", binding={"RAVEN_PARENT_MODEL": "one"})
+    assert len({x.env["OPENCLAW_STATE_DIR"] for x in (first, other, rebound, rotated)}) == 4
+
+
+def test_openclaw_models_are_not_offered_on_an_unverified_host(monkeypatch):
+    monkeypatch.setattr("raven.agent.subagent.backends.model_reuse._OPENCLAW_HOST_SUPPORTED", False)
+    agent, host, _ = configured("openclaw")
+    assert "Linux or macOS" in unsupported_reason(agent)
+    assert not model_choices(agent, host)
+
+
+@pytest.mark.parametrize("change", ["pro_model", "api_version_path", "headers", "plain_remote_http", "other_provider"])
+def test_antigravity_only_offers_the_verified_native_gemini_route(change):
+    agent, host, ref = configured("antigravity", "gemini")
+    if change == "pro_model":
+        host.providers.gemini.models = ["gemini-2.5-flash"]
+        host.agents.defaults.model = "gemini-2.5-flash"
+    elif change == "api_version_path":
+        host.providers.gemini.api_base += "/v1beta"
+    elif change == "headers":
+        host.providers.gemini.extra_headers = {"X-Routing": "unverified"}
+    elif change == "plain_remote_http":
+        host.providers.gemini.api_base = "http://192.0.2.1"
+    else:
+        host.providers.gemini.models = []
+        host.agents.defaults.provider = "custom"
+        host.agents.defaults.model = "gpt-4.1"
+        host.providers.custom.api_base = "https://example.test/v1"
+        host.providers.custom.api_key = "synthetic"
+        host.providers.custom.models = ["gpt-4.1"]
+    assert model_choices(agent, host) == []
+
+
+def test_antigravity_default_gemini_origin_and_secret_free_configuration(tmp_path, monkeypatch):
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    agent, host, ref = configured("antigravity", "gemini")
+    host.providers.gemini.api_base = None
+    launch = prepare_launch(agent, ref, host)
+    assert launch.env["GOOGLE_GEMINI_BASE_URL"] == "https://generativelanguage.googleapis.com"
+    assert launch.env["AGY_LLM_GATEWAY_MODELS"] == ref.model
+    assert launch.env["AGY_ADC_AUTH"] == ""
+    assert "synthetic-private-credential" not in launch.command
+    for file in tmp_path.rglob("*"):
+        if file.is_file():
+            assert b"synthetic-private-credential" not in file.read_bytes()
+
+
+def test_hermes_gateway_host_locks_follow_the_private_credential_generation(tmp_path, monkeypatch):
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_GATEWAY_LOCK_DIR", str(tmp_path / "native-locks"))
+    agent, host, ref = configured("hermes")
+    first = prepare_launch(agent, ref, host)
+    host.providers.custom.api_key = "synthetic-rotated"
+    rotated = prepare_launch(agent, ref, host)
+    for launch in (first, rotated):
+        assert Path(launch.env["HERMES_GATEWAY_LOCK_DIR"]) == Path(launch.env["HERMES_HOME"]) / "gateway-locks"
+    assert first.env["HERMES_GATEWAY_LOCK_DIR"] != rotated.env["HERMES_GATEWAY_LOCK_DIR"]
+    assert not (tmp_path / "native-locks").exists()
+    agent.env["HERMES_GATEWAY_LOCK_DIR"] = str(tmp_path / "native-locks")
+    assert model_choices(agent, host) == []
+
+
+@pytest.mark.parametrize("source_kind", ["native", "corrupt", "foreign", "mirror", "symlink", "oversized"])
+def test_hermes_catalog_reuse_preserves_age_and_excludes_profile_state(source_kind, tmp_path, monkeypatch):
+    import os
+
+    from raven.agent.subagent.backends.model_reuse import _seed_hermes_catalog
+
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    agent, host, ref = configured("hermes")
+    first = prepare_launch(agent, ref, host)
+    home = Path(first.env["HERMES_HOME"])
+    source = home / "models_dev_cache.json"
+    catalog = {"openai": {"models": {"gpt-4.1": {"id": "gpt-4.1", "limit": {"context": 1047576}}}}}
+    source.write_text(json.dumps(catalog))
+    os.utime(source, (1000, 1000))
+    if source_kind == "native":
+        probe = home / "link-probe"
+        try:
+            os.link(source, probe)
+        except (OSError, NotImplementedError):
+            pytest.skip("Hard links are unavailable on this filesystem")
+        finally:
+            probe.unlink(missing_ok=True)
+    (home / "auth.json").write_text('{"token":"synthetic-native-state"}')
+    if source_kind == "corrupt":
+        source.write_text("not a catalogue")
+    elif source_kind in {"foreign", "mirror"}:
+        profile = home / "config.yaml"
+        data = json.loads(profile.read_text())
+        data.update(
+            {"_config_version": 0} if source_kind == "foreign" else {"models_dev": {"url": "https://example.test"}}
+        )
+        profile.write_text(json.dumps(data))
+    elif source_kind == "symlink":
+        original = home / "catalog-original.json"
+        source.rename(original)
+        try:
+            source.symlink_to(original)
+        except (OSError, NotImplementedError):
+            pytest.skip("Symbolic links are unavailable on this host")
+    elif source_kind == "oversized":
+        with source.open("w") as stream:
+            stream.truncate(17 * 1024 * 1024)
+    host.providers.custom.api_key = "synthetic-rotated"
+    rotated = prepare_launch(agent, ref, host)
+    target_home = Path(rotated.env["HERMES_HOME"])
+    target = target_home / source.name
+    _seed_hermes_catalog(target_home)
+    assert not (target_home / "auth.json").exists()
+    if source_kind == "native":
+        assert target.read_bytes() == source.read_bytes()
+        assert target.stat().st_mtime == source.stat().st_mtime == 1000
+        target.unlink()
+        target.write_text('{"provider":{"models":{}}}')
+        prepare_launch(agent, ref, host)
+        _seed_hermes_catalog(target_home)
+        assert target.read_text() == '{"provider":{"models":{}}}'
+        assert json.loads(source.read_text()) == catalog
+    else:
+        assert not target.exists()
+
+
+@pytest.mark.parametrize("failure", [NotImplementedError, PermissionError])
+def test_hermes_catalog_reuse_is_optional_on_unsupported_filesystems(failure, tmp_path, monkeypatch):
+    from raven.agent.subagent.backends.model_reuse import _seed_hermes_catalog
+
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    agent, host, ref = configured("hermes")
+    first = prepare_launch(agent, ref, host)
+    source = Path(first.env["HERMES_HOME"]) / "models_dev_cache.json"
+    source.write_text('{"provider":{"models":{}}}')
+    host.providers.custom.api_key = "synthetic-rotated"
+    target = prepare_launch(agent, ref, host)
+
+    def refused(*args, **kwargs):
+        raise failure("Catalogue links are unavailable")
+
+    monkeypatch.setattr("os.link", refused)
+    _seed_hermes_catalog(Path(target.env["HERMES_HOME"]))
+    assert not (Path(target.env["HERMES_HOME"]) / source.name).exists()

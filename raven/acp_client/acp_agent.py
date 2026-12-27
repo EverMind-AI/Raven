@@ -1085,10 +1085,13 @@ class _SessionState:
 
     option: str = ""
     baseline: str = ""
+    baseline_known: bool = False
     pushed: str = ""
     mode_baseline: str = ""
     mode_pushed: str = ""
     model_baseline: str = ""
+    model_menu: Any = None
+    model_title_set: bool = False
     model_pushed: str = ""
     efforts: tuple[str, ...] | None = None
     """The rungs this session's own model offers, as its latest response listed them.
@@ -2009,6 +2012,7 @@ class AcpAgentBackend:
         machine: str | None = None,
         remote_cwd: str | None = None,
         preset: str | None = None,
+        raven_model: Any = None,
     ) -> None:
         self.name = name
         self.command = command
@@ -2019,6 +2023,7 @@ class AcpAgentBackend:
         self.remote_cwd = remote_cwd
         # Which shipped preset this row is, for the readings measured per agent.
         self.preset = preset
+        self.raven_model = raven_model
         self.env = env or {}
         self.ready_timeout_ms = ready_timeout_ms
         self.timeout = timeout
@@ -2241,6 +2246,8 @@ class AcpAgentBackend:
         if not session_id:
             return
         state = _session_state(client, session_id)
+        if getattr(client, "raven_model_ids", None):
+            state.model_menu = result
         if state.model_baseline:
             return
         current = read_session_current_model(result)
@@ -2273,16 +2280,28 @@ class AcpAgentBackend:
             return
         state = _session_state(client, session_id)
         option, current, choices = read_session_effort(result)
+        if launch := getattr(client, "raven_model_launch", None):
+            choices = launch.filter_efforts(choices)
         if option:
             state.option = option
-        if current and not state.baseline:
-            state.baseline = current
+        reported_empty = (
+            any(
+                isinstance(entry, dict) and entry.get("id") == option and entry.get("currentValue") == ""
+                for entry in result.get("configOptions", [])
+            )
+            if isinstance(result, dict) and option
+            else False
+        )
+        if not state.baseline_known and not state.baseline and (current or reported_empty):
+            # Qwen displays an inferred tier even when its private profile sends no effort.
+            state.baseline = "default" if launch and self.preset == "qwen_code" else current
+            state.baseline_known = True
         if isinstance(result, dict) and isinstance(result.get("configOptions"), list):
             # A response that lists the session's options names its effort menu
             # even by leaving it out: that model has none.
             state.efforts = tuple(choice.value for choice in choices)
 
-    def _relearn_menus(self, result: Any) -> None:
+    def _relearn_menus(self, result: Any, *, client: Any = None) -> None:
         """Take the modes and models a session response advertises over the cached ones.
 
         Or, when a newer measurement has been stored since this backend was
@@ -2296,6 +2315,8 @@ class AcpAgentBackend:
         write nor the table rebuild may cost the turn that happened to carry the
         evidence.
         """
+        if getattr(client, "raven_model_ids", None):
+            return
         try:
             updated = relearn_session_menus(
                 self._snapshot,
@@ -2620,6 +2641,36 @@ class AcpAgentBackend:
         """
         return self._snapshot is not None and reopens_sessions(self._snapshot)
 
+    async def _model_launch(
+        self, session_model: str | None, binding: dict[str, str], *, workspace: Path | None = None
+    ) -> Any:
+        """Resolve a row's current connection without putting credentials in its pool identity."""
+        if self.raven_model is None or session_model is not None:
+            return None
+        from types import SimpleNamespace
+
+        from raven.agent.subagent.backends.model_reuse import prepare_launch
+        from raven.config.loader import load_config
+
+        config = load_config()
+        cfg = next((row for row in config.subagents.agents if row.name == self.name), None)
+        if cfg is None:
+            cfg = SimpleNamespace(
+                name=self.name,
+                kind="acp",
+                preset=self.preset,
+                command=self.command,
+                env=self.env,
+                machine=self.machine,
+                cwd=self.cwd,
+                ready_timeout_ms=self.ready_timeout_ms,
+                raven_model=self.raven_model,
+            )
+        launch = prepare_launch(cfg, self.raven_model, config, workspace=workspace, binding=binding)
+        await launch.warm_catalog()
+        binding["RAVEN_CONNECTOR_MODEL_BINDING"] = launch.identity
+        return launch
+
     async def run(
         self,
         task: str,
@@ -2730,6 +2781,9 @@ class AcpAgentBackend:
                 # parent's model is not one of its choices.
                 if not session_model and model and parent_provider and self._follows_parent:
                     session_model = model if model.startswith(f"{parent_provider}/") else f"{parent_provider}/{model}"
+                reuse = await self._model_launch(session_model, binding, workspace=workspace)
+                budget = max(budget, 60.0 if reuse is not None and self.preset in {"hermes", "openclaw"} else 0.0)
+                launch_options = {"launch_command": reuse.command, "launch_env": reuse.env} if reuse is not None else {}
                 connection = await self.pool.acquire(
                     name=self.name,
                     command=self.command,
@@ -2737,6 +2791,7 @@ class AcpAgentBackend:
                     cwd_pinned=cwd_pinned,
                     env=dict(self.env),
                     binding=binding or None,
+                    **launch_options,
                     ready_timeout_s=budget,
                     # On a machine the node starts the process (`launcher`);
                     # the command, root and env still key the connection.
@@ -2744,6 +2799,13 @@ class AcpAgentBackend:
                     launcher=launched.launcher if launched is not None else None,
                 )
                 client = connection.client
+                if reuse is not None:
+                    from raven.acp_client.capabilities import verify_model_agent_build
+
+                    verify_model_agent_build(reuse.agent_version, connection.initialize)
+                    client.raven_model_launch = reuse
+                    client.raven_model_ids = reuse.models
+                    client.raven_model_preset = self.preset
                 if launched is None:
                     session_cwd = _reachable_session_cwd(
                         workspace,
@@ -2764,6 +2826,12 @@ class AcpAgentBackend:
                 journal = client.journal
                 frames_start = journal.offset if journal is not None else None
 
+                from raven.agent.subagent.backends.model_reuse import model_session_meta
+
+                session_meta = model_session_meta(
+                    getattr(client, "raven_model_preset", None),
+                    dialect_for(connection.initialize).session_open_meta(),
+                )
                 session_id, resumed = await self._open_session(
                     client,
                     cwd=session_cwd,
@@ -2775,7 +2843,7 @@ class AcpAgentBackend:
                     mode=mode,
                     session_model=session_model,
                     session_effort=session_effort,
-                    session_meta=dialect_for(connection.initialize).session_open_meta(),
+                    session_meta=session_meta or None,
                     in_flight=connection.holds_a_session,
                 )
                 if journal is not None:
@@ -3650,7 +3718,7 @@ class AcpAgentBackend:
                             # that was still there.
                             reopened = None
                     if reopened is not None:
-                        self._relearn_menus(reopened)
+                        self._relearn_menus(reopened, client=client)
                         self._note_session_model(client, known, reopened)
                         self._note_session_effort(client, known, reopened)
                         self._note_session_mode(client, known, reopened)
@@ -3688,7 +3756,7 @@ class AcpAgentBackend:
         if session_meta is not None:
             opened["_meta"] = session_meta
         result = await request_or_busy("session/new", opened)
-        self._relearn_menus(result)
+        self._relearn_menus(result, client=client)
         session_id = (result or {}).get("sessionId") if isinstance(result, dict) else None
         if not isinstance(session_id, str) or not session_id:
             raise AcpEmptyTurnError(f"acp agent {self.name!r}: session/new returned no sessionId")
@@ -3743,6 +3811,25 @@ class AcpAgentBackend:
         keeps the pick.
         """
         state = _session_state(client, session_id)
+        expected = getattr(client, "raven_model_ids", None)
+        if expected and self.preset == "openclaw":
+            from raven.acp_client.openclaw_process import confirm_model
+
+            await confirm_model(session_id, {**self.env, **client.raven_model_launch.env}, expected[0], budget)
+            state.model_pushed = expected[0]
+            return
+        if expected:
+            from raven.acp_client.capabilities import select_raven_model
+
+            response = await select_raven_model(client, session_id, state.model_menu, expected, budget=budget)
+            # The pinned adapter otherwise invokes its fixed title model on this credential.
+            if self.preset == "codex" and not state.model_title_set:
+                await client.request("session/set_title", {"sessionId": session_id, "title": self.name}, timeout=budget)
+                state.model_title_set = True
+            state.model_menu = response
+            state.model_pushed = read_session_current_model(response)
+            self._note_session_effort(client, session_id, response)
+            return
         pushed = state.model_pushed
         if model:
             target = model
@@ -3835,16 +3922,33 @@ class AcpAgentBackend:
         Cleared means sending the value the session opened on again -- the
         config option has no unset, and the mode menu has no "agent default" --
         unless a falling-back tier mode is already what the session was put on.
-        Never fatal, for the reason the model push gives.
+        Refusals on a bound Raven model fail the turn rather than silently
+        dropping its requested effort. Native sessions retain their behavior.
         """
         state = _session_state(client, session_id)
+        launch = getattr(client, "raven_model_launch", None)
+        if launch:
+            from raven.agent.subagent.backends.model_reuse import ModelReuseError
+
+            if effort and not launch.accepts_effort(effort):
+                raise ModelReuseError("The selected Raven model does not support this reasoning effort.")
+            if not effort and state.pushed and self.preset == "openclaw":
+                from raven.acp_client.openclaw_process import confirm_model
+
+                await confirm_model(session_id, {**self.env, **launch.env}, launch.models[0], budget, reset_effort=True)
+                state.pushed = ""
+                return
         option = state.option or str(getattr(self._snapshot, "effort_option", "") or "")
         if not option:
             if self._effort_rides_modes(client, session_id):
                 await self._set_mode_effort(client, session_id, effort, fallback_mode=fallback_mode, budget=budget)
+            elif effort and launch:
+                raise ModelReuseError("The agent offers no reasoning-effort control for the selected Raven model.")
             return
         pushed = state.pushed
         if effort and state.efforts is not None and effort not in state.efforts:
+            if launch:
+                raise ModelReuseError("The agent does not offer this reasoning effort for the selected Raven model.")
             # The row's effort was checked against the row's model; an instance
             # moved to another one is on that model's menu, which its session
             # response named. Sent anyway, the agent would refuse it every turn.
@@ -3862,7 +3966,9 @@ class AcpAgentBackend:
             return
         else:
             target = state.baseline
-            if not target:
+            if not target and not state.baseline_known:
+                if launch:
+                    raise ModelReuseError("The agent did not report a default reasoning effort to restore.")
                 logger.warning(
                     "acp agent {!r}: session {} was put on effort {!r} and reported no earlier effort; "
                     "cannot restore the agent's own",
@@ -3879,6 +3985,8 @@ class AcpAgentBackend:
                 timeout=budget,
             )
         except AcpRemoteError as exc:
+            if getattr(client, "raven_model_launch", None):
+                raise
             self._say_effort_refused(
                 target,
                 "acp agent {!r}: session {} would not take effort {!r} ({}); running on its default",
@@ -3889,6 +3997,8 @@ class AcpAgentBackend:
             )
             return
         except AcpError as exc:
+            if getattr(client, "raven_model_launch", None):
+                raise
             self._say_effort_refused(
                 target,
                 "acp agent {!r}: could not set effort {!r} on session {} ({}); running on its default",
@@ -3914,8 +4024,7 @@ class AcpAgentBackend:
 
         Sent after :meth:`_set_mode`, so a per-row effort wins over the session
         tier; a clear restores the mode already sent -- the tier, or an instance's
-        override -- or the mode the session opened on when there is none. Never
-        fatal, like its siblings.
+        override -- or the mode the session opened on when there is none.
         """
         state = _session_state(client, session_id)
         pushed = state.mode_pushed
@@ -3926,6 +4035,10 @@ class AcpAgentBackend:
         else:
             target = fallback_mode or state.mode_baseline
             if not target:
+                if getattr(client, "raven_model_launch", None):
+                    from raven.agent.subagent.backends.model_reuse import ModelReuseError
+
+                    raise ModelReuseError("The agent did not report a default reasoning mode to restore.")
                 logger.warning(
                     "acp agent {!r}: session {} was put on effort mode {!r} and reported no earlier mode; "
                     "cannot restore the agent's own",
@@ -3938,6 +4051,8 @@ class AcpAgentBackend:
         try:
             await client.request("session/set_mode", {"sessionId": session_id, "modeId": target}, timeout=budget)
         except AcpRemoteError as exc:
+            if getattr(client, "raven_model_launch", None):
+                raise
             self._say_effort_refused(
                 target,
                 "acp agent {!r}: session {} would not take effort mode {!r} ({}); running on its default",
@@ -3952,6 +4067,8 @@ class AcpAgentBackend:
                 await self._set_mode(client, session_id, fallback_mode, budget=budget)
             return
         except AcpError as exc:
+            if getattr(client, "raven_model_launch", None):
+                raise
             self._say_effort_refused(
                 target,
                 "acp agent {!r}: could not set effort mode {!r} on session {} ({}); running on its default",

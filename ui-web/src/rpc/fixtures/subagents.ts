@@ -55,6 +55,8 @@ const ROSTER: Row[] = [
     group: 'installed', probe_status: 'ready', probe_detail: '', has_api_key: false, needs_auth: false,
     mcps: [], allow_mcp_secrets: false, test_running: false, last_test_ok: true, last_test_detail: '',
     own: false, model_source: 'agent',
+    raven_model: { provider: 'anthropic', model: 'anthropic/claude-sonnet-5' },
+    raven_model_choices: [{ provider: 'anthropic', model: 'anthropic/claude-sonnet-5', name: 'Sonnet 5' }],
     model_choices: [
       { value: 'claude-opus-5', name: 'Opus 5', group: 'Anthropic' },
       { value: 'claude-sonnet-5', name: 'Sonnet 5', group: 'Anthropic' },
@@ -133,7 +135,7 @@ export function createSubagents(env: FixtureEnv): SubagentsFixture {
 
   return {
     fixtures: {
-      'subagents.list': () => ({ rows: rows.map((r) => ({ effort: null, effort_choices: [], ...r })) }),
+      'subagents.list': () => ({ rows: rows.map((r) => ({ effort: null, effort_choices: [], raven_model: null, raven_model_choices: [], raven_model_unavailable: '', ...r })) }),
       'subagents.install': () => ({ started: false, installation: {
         availability: 'blocked', reason: 'execution_unavailable', method: null,
         candidate_version: null, prepared: null, operation: null,
@@ -146,6 +148,7 @@ export function createSubagents(env: FixtureEnv): SubagentsFixture {
           ok: true,
           detail: '',
           models: [...(row?.model_choices || [])],
+          raven_model_choices: [...(row?.raven_model_choices || [])],
           effort_choices: [...(row?.effort_choices || [])],
         }
       },
@@ -192,6 +195,7 @@ export function createSubagents(env: FixtureEnv): SubagentsFixture {
           row.configured = true
           row.enabled = row.kind !== 'openai' || row.has_api_key
           if (p.api_key) { row.has_api_key = true; row.enabled = true }
+          if (p.raven_model) { row.raven_model = p.raven_model; row.model = null }
         }
         return { added: true, name: p.name || '' }
       },
@@ -203,8 +207,12 @@ export function createSubagents(env: FixtureEnv): SubagentsFixture {
            over a pick sent beside it, and the built-in row's pick is stored
            naming its provider (the server spells it in; here it is prefixed
            unless the id already carries it). */
-        if (row && p.clear_model) row.model = null
-        else if (row && p.model) row.model = p.provider && !p.model.startsWith(`${p.provider}/`) ? `${p.provider}/${p.model}` : p.model
+        if (row && p.clear_model) { row.model = null; row.raven_model = null }
+        else if (row && p.raven_model) { row.raven_model = p.raven_model; row.model = null }
+        else if (row && p.model) {
+          row.raven_model = null
+          row.model = p.provider && !p.model.startsWith(`${p.provider}/`) ? `${p.provider}/${p.model}` : p.model
+        }
         /* And its effort, on the same terms: the clear wins over a pick sent
            beside it, and a value the agent's menu does not offer is what the
            server refuses -- this library has no refusal frame of its own, so it
@@ -247,7 +255,7 @@ export function createSubagents(env: FixtureEnv): SubagentsFixture {
         if (row) row.test_running = false
         return { cancelled: true }
       },
-      'subagents.probe': () => ({ rows: rows.map((r) => ({ effort: null, effort_choices: [], ...r })) }),
+      'subagents.probe': () => ({ rows: rows.map((r) => ({ effort: null, effort_choices: [], raven_model: null, raven_model_choices: [], raven_model_unavailable: '', ...r })) }),
       /* No delegated work and no instances: a conversation replayed with no
          server behind it has none, and the canvas never invented any -- which
          is what `?desk-demo=1` below is for. */

@@ -517,3 +517,31 @@ def test_cwd_key_rejects_bytes_and_keeps_documented_over_open_spellings() -> Non
     assert _cwd_key(r"C:\repo", machine="box") != _cwd_key("C:/repo", machine="box")
     if os.name != "nt":
         assert _cwd_key("//tmp/x") != _cwd_key("/tmp/x")
+
+
+async def test_private_model_launch_overlays_do_not_enter_session_identity_or_retire_siblings(tmp_path):
+    pool = AcpConnectionPool()
+    command = _command()
+    try:
+        first = await pool.acquire(
+            name="routed",
+            command=command,
+            cwd=str(tmp_path),
+            binding={"RAVEN_CONNECTOR_MODEL_BINDING": "opaque-one"},
+            launch_env={"RAVEN_CONNECTOR_API_KEY": "synthetic-first-credential", "ACP_STUB_MODE": "ok"},
+        )
+        second = await pool.acquire(
+            name="routed",
+            command=command,
+            cwd=str(tmp_path),
+            binding={"RAVEN_CONNECTOR_MODEL_BINDING": "opaque-two"},
+            launch_command=command + " --private-model-option",
+            launch_env={"RAVEN_CONNECTOR_API_KEY": "synthetic-second-credential", "ACP_STUB_MODE": "ok"},
+        )
+        assert first is not second
+        assert first.alive and second.alive
+        assert "synthetic-first-credential" not in repr(first.client.session_identity)
+        assert "synthetic-second-credential" not in repr(second.client.session_identity)
+        assert len(pool.connections("routed")) == 2
+    finally:
+        await pool.close_all()

@@ -233,6 +233,7 @@
   margin: 10px 0; line-height: 1.55; min-height: 3.1em; white-space: normal;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
 }
+.extAgents-cmodel { color: var(--muted); font-size: 12px; margin-bottom: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* The corner control: a quiet square, always drawn. */
 .extAgents-cbtn {
@@ -433,6 +434,9 @@
 .extAgents-stat-warn .extAgents-say-t b { color: var(--gold); }
 .extAgents-stat-bad .extAgents-say-t b { color: var(--clay); }
 .extAgents-say-when { font-size: 11.5px; color: var(--faint); }
+.extAgents-sheet-agent .extAgents-stat-good { min-height: 0; padding: 0 0 12px; background: none; border: 0; border-bottom: 1px solid var(--line-soft); border-radius: 0; }
+.extAgents-sheet-agent .extAgents-stat-good .extAgents-say { gap: 8px; }
+.extAgents-sheet-agent .extAgents-stat-good .extAgents-say-t { flex-direction: row; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
 /* The presses ride inside the strip, not in a bar under the sheet. */
 .extAgents-sheet-agent .extAgents-stat .extAgents-act,
 .extAgents-sheet-agent .extAgents-note .extAgents-act { padding: 0; border-top: 0; flex-wrap: wrap; }
@@ -478,15 +482,16 @@
 .extAgents-grp > .extAgents-fld ~ .extAgents-fld { margin-top: 0; border-top: 1px solid var(--line-soft); }
 .extAgents-grp > .extAgents-fld > .extAgents-k { flex: none; width: 76px; margin: 0; font-size: 13px; color: var(--text); }
 .extAgents-grp .extAgents-pill { flex: 1; width: auto; min-width: 0; }
-/* The model row ends in its re-read; the controls in the other rows stop where
-   the pill stops (the button's 28px and the row's 12px column gap), so the
-   framed controls of the group share one right edge. */
-.extAgents-grp:has(.extAgents-mrf) > .extAgents-fld:not(:has(.extAgents-mrf)) > .extAgents-in,
-.extAgents-grp:has(.extAgents-mrf) > .extAgents-fld:not(:has(.extAgents-mrf)) > .extAgents-rungs,
-.extAgents-grp:has(.extAgents-mrf) > .extAgents-fld:not(:has(.extAgents-mrf)) > .keyfield { margin-right: 40px; }
+/* When labels sit beside their controls, leave room for the model's refresh
+   button so the other controls share its right edge. */
+.extAgents-grp:not(:has(> .extAgents-model)):has(> .extAgents-fld > .extAgents-mrf) > .extAgents-fld:not(:has(> .extAgents-mrf)) > .extAgents-in,
+.extAgents-grp:not(:has(> .extAgents-model)):has(> .extAgents-fld > .extAgents-mrf) > .extAgents-fld:not(:has(> .extAgents-mrf)) > .extAgents-rungs,
+.extAgents-grp:not(:has(> .extAgents-model)):has(> .extAgents-fld > .extAgents-mrf) > .extAgents-fld:not(:has(> .extAgents-mrf)) > .extAgents-select,
+.extAgents-grp:not(:has(> .extAgents-model)):has(> .extAgents-fld > .extAgents-mrf) > .extAgents-fld:not(:has(> .extAgents-mrf)) > .keyfield { margin-right: 40px; }
 .extAgents-grp > .extAgents-fld > .extAgents-in, .extAgents-grp .extAgents-fld .keyfield { flex: 1; width: auto; min-width: 0; }
+.extAgents-grp > .extAgents-fld > .extAgents-select { flex: 1; width: auto; min-width: 0; }
 /* What sits under a control lines up with the control, past the label. */
-.extAgents-grp .extAgents-mnote, .extAgents-grp > .extAgents-fld > .extAgents-about { flex-basis: 100%; margin: 0 0 4px 88px; }
+.extAgents-grp .extAgents-mnote, .extAgents-grp .extAgents-mhelp, .extAgents-grp > .extAgents-fld > .extAgents-about { flex-basis: 100%; margin: 0 0 4px 88px; }
 .extAgents-mch svg {
   display: block; width: 12px; height: 12px; margin: 0 auto;
   fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round;
@@ -507,9 +512,10 @@
 
 /* Taking the agent off the roster: its own row at the foot of the list,
    apart from the presses that keep it working. */
+.extAgents-disconnect { display: flex; border-top: 1px solid var(--line-soft); padding-top: 12px; }
 .extAgents-out {
-  display: flex; align-items: center; width: 100%; height: 44px; padding: 0 14px; box-sizing: border-box;
-  background: var(--paper); border: 1px solid var(--line-soft); border-radius: 12px;
+  display: inline-flex; align-items: center; height: var(--ctl-h); margin-left: -8px; padding: 0 8px; box-sizing: border-box;
+  background: none; border: 0; border-radius: var(--ctl-r);
   font: inherit; font-size: 13px; color: var(--clay); text-align: left; cursor: pointer;
 }
 @media (hover: hover) {
@@ -610,6 +616,10 @@
 /* What the last re-read said when it did not land: the menu above it is the
    previous one, and the reader is told why rather than silently shown it. */
 .extAgents-mnote { margin-top: 6px; font-size: 12px; color: var(--clay); }
+.extAgents-mhelp { margin-top: 6px; font-size: 12px; color: var(--muted); }
+.extAgents-mrestore { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+.extAgents-mrestore:focus-visible { outline: 2px solid var(--focus-warm); outline-offset: 2px; }
+.extAgents-mrestore:disabled { opacity: .5; cursor: default; }
 
 /* The shared picker, sized to hang under the pill inside the 520px sheet: the
    settings dialog's 720x560 would neither fit below the pill nor above it. */
@@ -621,6 +631,39 @@
    still in the flow grew the centred panel by its own height, the row rose
    with it, and the picker was placed against where the row had risen to. */
 .extAgents-sheet .model-picker { position: fixed; max-width: calc(100vw - 32px); }
+
+.extAgents-model .extAgents-mid { font-family: var(--sans); font-size: 13px; font-weight: 400; }
+.extAgents-grp:has(> .extAgents-model) { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 3fr); gap: 14px 12px; background: none; border: 0; border-radius: 0; }
+.extAgents-grp:has(> .extAgents-model) > .extAgents-fld { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; align-items: start; gap: 6px; min-width: 0; min-height: 0; padding: 0; }
+.extAgents-grp:has(> .extAgents-model) > .extAgents-fld ~ .extAgents-fld { margin: 0; border: 0; }
+.extAgents-grp:has(> .extAgents-model) > .extAgents-fld > .extAgents-k { width: auto; grid-column: 1 / -1; }
+.extAgents-grp:has(> .extAgents-model):has(> .extAgents-effortfield) > .extAgents-model { grid-column: 1; }
+.extAgents-grp:has(> .extAgents-model) > .extAgents-effortfield { grid-column: 2; }
+.extAgents-grp:has(> .extAgents-model) > .extAgents-model:has(> .extAgents-mrf) { grid-template-columns: minmax(0, 1fr) 28px; }
+.extAgents-grp:has(> .extAgents-model) > .extAgents-model > .extAgents-mrf { grid-column: 2; grid-row: 2; }
+.extAgents-grp:has(> .extAgents-model) .extAgents-mnote,
+.extAgents-grp:has(> .extAgents-model) .extAgents-mhelp,
+.extAgents-grp:has(> .extAgents-model) > .extAgents-fld > .extAgents-about { grid-column: 1 / -1; flex-basis: auto; margin: 0; }
+@media (max-width: 560px) {
+  .extAgents-grp:has(> .extAgents-model) { grid-template-columns: minmax(0, 1fr); }
+  .extAgents-grp:has(> .extAgents-model):has(> .extAgents-effortfield) > .extAgents-model,
+  .extAgents-grp:has(> .extAgents-model) > .extAgents-effortfield { grid-column: 1 / -1; }
+}
+.extAgents-model .extAgents-mch { position: relative; height: 14px; }
+.extAgents-model .extAgents-mch::after, .extAgents-select::after { content: ""; position: absolute; top: 50%; right: 12px; width: 5px; height: 5px; border-right: 1px solid var(--faint); border-bottom: 1px solid var(--faint); transform: translateY(-70%) rotate(45deg); pointer-events: none; }
+.extAgents-model .extAgents-mch::after { right: 4px; }
+.extAgents-model .extAgents-pm[aria-expanded="true"] .extAgents-mch::after { transform: translateY(-30%) rotate(225deg); }
+.extAgents-modelmark { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; flex: 0 0 20px; }
+.extAgents-modelmark .agent-mark { width: 20px; height: 20px; }
+.extAgents-modelmark .provider-icon { width: 18px; height: 18px; }
+.extAgents-model .extAgents-modelsource { flex: none; font-size: 11.5px; line-height: 1.4; padding: 1px 7px; border: 1px solid var(--line-soft); border-radius: 999px; background: var(--raised); color: var(--muted); }
+.extAgents-modelrestore { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; padding: 7px 10px; font: 400 13px/1.5 var(--sans); text-align: left; background: none; border: 0; border-radius: 8px; color: var(--text); cursor: pointer; }
+.extAgents-modelrestore svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.extAgents-modelrestore:disabled { opacity: .5; cursor: default; }
+.extAgents-modelrestore:focus-visible { outline: 2px solid var(--focus-warm); outline-offset: -2px; }
+@media (hover: hover) {
+  .extAgents-modelrestore:not(:disabled):hover { background: var(--surface); }
+}
 
 /* The wizard's agents step opens on what connecting buys, in the page's words. */
 .extAgents-lede { margin: 0 0 18px; color: var(--muted); font-size: 13.5px; line-height: 1.55; }
@@ -644,17 +687,19 @@
 /* The reasoning-effort select shares the framed field look; its own class is
    the hook the sheet and its tests read it by. */
 .extAgents-effort { font-family: var(--sans); cursor: pointer; }
-.extAgents-fld > .extAgents-in {
+.extAgents-select { display: flex; width: 100%; min-width: 0; }
+.extAgents-fld > .extAgents-in, .extAgents-select > .extAgents-in {
   width: 100%; height: var(--ctl-h); padding: 0 10px; box-sizing: border-box; outline: 0;
   background: var(--paper); border: 1px solid var(--line); border-radius: var(--ctl-r);
   font: inherit; font-size: 13px; color: var(--text);
   transition: border-color .12s ease, box-shadow .12s ease;
 }
+.extAgents-select > .extAgents-in { appearance: none; padding-right: 30px; }
 .extAgents-fld > .extAgents-in-mono { font-family: var(--mono); font-size: 12.5px; }
 @media (hover: hover) {
-  .extAgents-fld > .extAgents-in:hover { border-color: color-mix(in oklab, var(--line) 50%, var(--muted)); }
+  .extAgents-fld > .extAgents-in:hover, .extAgents-select > .extAgents-in:hover { border-color: color-mix(in oklab, var(--line) 50%, var(--muted)); }
 }
-.extAgents-fld > .extAgents-in:focus { border-color: var(--focus-warm); }
+.extAgents-fld > .extAgents-in:focus, .extAgents-select > .extAgents-in:focus { border-color: var(--focus-warm); }
 .extAgents-fld > .extAgents-about { margin-top: 6px; }
 .extAgents-body > .extAgents-about + .extAgents-fld { margin-top: 16px; }
 .extAgents-tabs .extAgents-tabs-end { margin-left: auto; align-self: center; }
@@ -754,6 +799,7 @@
   :where(.extAgents-sheet-list) .extAgents-pill-busy:hover { border-color: var(--extAgents-edge); }
 }
 :where(.extAgents-grp) > .extAgents-fld > .extAgents-in { border-color: var(--extAgents-edge); }
+:where(.extAgents-grp) .extAgents-select > .extAgents-in { border-color: var(--extAgents-edge); }
 :where(.extAgents-sheet-list) .extAgents-fld .keyfield input { border-color: var(--extAgents-edge); }
 @media (hover: hover) {
   :where(.extAgents-sheet-list) .extAgents-fld .keyfield input:hover { border-color: var(--extAgents-edge-hi); }

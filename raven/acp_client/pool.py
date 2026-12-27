@@ -120,7 +120,7 @@ class AcpPoolFullError(RuntimeError):
 # hold the two in step: a parameter added to `acquire` and not to the key would
 # be silently discarded for the life of the process, which is the exact bug this
 # key exists to prevent.
-LAUNCH_PARAMS = ("command", "cwd", "env", "binding", "machine")
+LAUNCH_PARAMS = ("command", "cwd", "env", "binding", "machine", "launch_command", "launch_env")
 
 
 def _names_parent(path: str) -> bool:
@@ -196,6 +196,8 @@ def launch_key(
     env: dict[str, str] | None,
     binding: dict[str, str] | None = None,
     machine: str | None = None,
+    launch_command: str | None = None,
+    launch_env: dict[str, str] | None = None,
 ) -> str:
     """A digest of what a connection was launched from.
 
@@ -215,7 +217,12 @@ def launch_key(
     key of a local agent changes.
     """
     norm_cwd = _cwd_key(cwd, machine=machine) or None
-    params: dict[str, Any] = {"command": command, "cwd": norm_cwd, "env": env or {}, "binding": binding or {}}
+    params: dict[str, Any] = {
+        "command": launch_command or command,
+        "cwd": norm_cwd,
+        "env": {**(env or {}), **(launch_env or {})},
+        "binding": binding or {},
+    }
     if machine:
         params["machine"] = machine
     raw = json.dumps(params, sort_keys=True, default=str)
@@ -946,6 +953,8 @@ class AcpConnectionPool:
         cwd_pinned: bool = False,
         env: dict[str, str] | None = None,
         binding: dict[str, str] | None = None,
+        launch_command: str | None = None,
+        launch_env: dict[str, str] | None = None,
         on_request: Any = None,
         ready_timeout_s: float | None = None,
         machine: str | None = None,
@@ -990,7 +999,9 @@ class AcpConnectionPool:
         local one's; ``machine`` says where.
         """
         config = launch_key(command=command, cwd=cwd if cwd_pinned else None, env=env, machine=machine)
-        key = launch_key(command=command, cwd=cwd, env=env, binding=binding, machine=machine)
+        effective_command = launch_command or command
+        private_env = {**(env or {}), **(launch_env or {})}
+        key = launch_key(command=effective_command, cwd=cwd, env=private_env, binding=binding, machine=machine)
         bkey = _binding_key(binding)
         ckey = _cwd_key(cwd, machine=machine)
         loop = asyncio.get_running_loop()
@@ -1000,14 +1011,14 @@ class AcpConnectionPool:
         # edit that `config` retires. A per-dispatch `machine` would put two
         # machines of one name in a single slot to evict each other.
         slot = (bkey, ckey, token)
-        launch_env = {**(env or {}), **binding} if binding else env
+        launch_env = {**private_env, **binding} if binding else private_env
         # Before the lock: a loop that has gone leaves an agent running with
         # nobody on the other end, and this is where that is noticed.
         self._reap_gone_loops()
         if launcher is None:
             # Ahead of the lock, which `drop` waits on too: a first fetch can run for
             # minutes. Launches that overlap still share the one fetch (`npx_fetch`).
-            await npx_fetch.ensure_fetched(name, command, env=launch_env, cwd=cwd)
+            await npx_fetch.ensure_fetched(name, effective_command, env=launch_env, cwd=cwd)
         async with self._lock_for(name):
             with self._registry_lock:
                 held = self._connections.setdefault(name, {})
@@ -1087,7 +1098,7 @@ class AcpConnectionPool:
                 else:
                     client = await AcpClient.launch(
                         name=name,
-                        command=command,
+                        command=effective_command,
                         cwd=cwd,
                         env=launch_env,
                         on_request=answering,

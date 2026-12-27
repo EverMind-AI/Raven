@@ -6,6 +6,7 @@ import { AgentMark, MIRASIM_GROUP } from '../../components/AgentMark'
 import { HubHead } from '../../components/HubHead'
 import { KeyInput } from '../../components/KeyInput'
 import { ModelPicker } from '../../components/ModelPicker'
+import { ProviderIcon } from '../../components/ProviderMark'
 import { t } from '../../i18n/t'
 import { ago } from '../../lib/ago'
 import * as lang from '../../state/lang'
@@ -188,6 +189,11 @@ function InstallBlock({ row }: { row: ExtAgentRow }): JSX.Element | null {
    raven's own connected providers, each with what it offers; an acp row picks
    from the choices its handshake advertised, bucketed the way the agent
    bucketed them. Empty is "no menu", whatever the rule. */
+const ravenProviderId = (provider: string): string => JSON.stringify(['raven', provider])
+const ravenProviderName = (provider: string): string => hostProviders().find(p => p.id === provider)?.name || provider
+const agentProviderId = (row: ExtAgentRow, group: string): string =>
+  row.raven_model_choices?.length ? JSON.stringify(['agent', group]) : group
+
 function pickerProvidersFor(row: ExtAgentRow): PickerProvider[] {
   if (row.model_source === 'raven') {
     /* The text models this host offers, by the same rule the composer's column
@@ -210,10 +216,17 @@ function pickerProvidersFor(row: ExtAgentRow): PickerProvider[] {
   if (row.model_source !== 'agent') return []
   const groups = new Map<string, PickerProvider>()
   for (const c of row.model_choices || []) {
-    const id = c.group || row.name
-    const group = groups.get(id) ?? { id, name: id, models: [], labels: {} }
+    const id = agentProviderId(row, c.group || row.name)
+    const group: PickerProvider = groups.get(id) ?? { id, icon: c.group || row.name, name: c.group || row.name, section: t('gui.agent.model_group_agent'), detail: c.group && c.group !== row.name ? c.group : undefined, mark: <AgentMark preset={row.preset} agent={row.name} />, models: [], labels: {} }
     group.models.push(c.value)
     if (c.name) group.labels![c.value] = { label: c.name }
+    groups.set(id, group)
+  }
+  for (const c of row.raven_model_choices || []) {
+    const id = ravenProviderId(c.provider)
+    const group: PickerProvider = groups.get(id) ?? { id, icon: c.provider, name: `Raven · ${ravenProviderName(c.provider)}`, section: t('gui.agent.model_group_raven'), detail: ravenProviderName(c.provider), models: [], labels: {} }
+    group.models.push(c.model)
+    if (c.name) group.labels![c.model] = { label: c.name }
     groups.set(id, group)
   }
   return [...groups.values()]
@@ -223,10 +236,15 @@ function pickerProvidersFor(row: ExtAgentRow): PickerProvider[] {
    it and its group; a host id split off the provider it is stored under, the
    way the host stores it. `provider` is what the picker's tick matches. */
 function shownModel(row: ExtAgentRow): { id: string; by: string; provider: string } | null {
+  if (row.raven_model) {
+    const selected = row.raven_model
+    const choice = row.raven_model_choices?.find(c => c.provider === selected.provider && c.model === selected.model)
+    return { id: choice?.name || selected.model, by: `Raven · ${ravenProviderName(selected.provider)}`, provider: ravenProviderId(selected.provider) }
+  }
   if (!row.model) return null
   if (row.model_source === 'agent') {
     const hit = (row.model_choices || []).find((c) => c.value === row.model)
-    if (hit) return { id: hit.name || row.model, by: hit.group || '', provider: hit.group || row.name }
+    if (hit) return { id: hit.name || row.model, by: hit.group || '', provider: agentProviderId(row, hit.group || row.name) }
     /* Not one of its choices. One of Raven's own can be carrying a host id it
        took while its menu was still empty -- it is measured behind the page,
        and the id stays what the row dispatches with -- so that one is drawn
@@ -268,8 +286,9 @@ function asAsked(row: ExtAgentRow, s: ExtAgentsState): ExtAgentRow {
     return write.args.effort ? { ...row, effort: write.args.effort } : row
   }
   if (write.op !== 'model') return row
-  if (write.args.clear_model) return { ...row, model: null }
-  return write.args.model ? { ...row, model: write.args.model } : row
+  if (write.args.clear_model) return { ...row, model: null, raven_model: null }
+  if (write.args.raven_model) return { ...row, model: null, raven_model: write.args.raven_model }
+  return write.args.model ? { ...row, model: write.args.model, raven_model: null } : row
 }
 
 /* The manual re-read beside the model pill: two arcs, the way a refresh reads
@@ -348,21 +367,32 @@ function ModelPill({
      label, `anchorRow` gave it the width left of the pill and model names
      wrapped; inside the row it would stretch the row it measures. */
   const rowEl = useRef<HTMLDivElement>(null)
+  const controlEl = useRef<HTMLButtonElement>(null)
   const [open, setOpen] = useState(false)
   const refreshFailed = s.menusFailed[row.name] || ''
   const refreshing = s.menusBusy.includes(row.name)
   if (!row.model_source) return null
   const own = isOwnRow(row)
-  const provs = pickerProvidersFor(row)
+  const grouped = row.model_source === 'agent' && !own && !familyOf(row)
+  const pending = !hasEntry(row)
+  const remote = row.machine || (pending && s.wheres[row.name]?.machine)
+  const provs = pickerProvidersFor(remote ? { ...row, raven_model_choices: [] } : row)
   const fixed = row.model_source === 'fixed'
   /* The built-in row's list may simply not have landed yet; its click loads it. */
   const menuless = fixed || (row.model_source === 'agent' && !provs.length)
   /* A preset not yet added has no entry of its own to write to, so its pick
      waits for the add; a folder found on disk and Raven's own loop both have
      somewhere to land. */
-  const pending = !hasEntry(row)
-  const shown = fixed ? null : shownModel(pending && held ? { ...row, model: held } : row)
+  const draftRaven = pending ? s.pickedRaven[row.name] : undefined
+  const selectedRow = draftRaven ? { ...row, raven_model: draftRaven } : pending && held ? { ...row, model: held, raven_model: null } : row
+  const shown = fixed ? null : shownModel(selectedRow)
+  const noMenu = menuless && !(grouped && shown)
   const value = pending ? (held ?? '') : (row.model ?? '')
+  const restore = (): void => {
+    setOpen(false)
+    if (pending) store.clearPicked(row.name)
+    else void store.clearModel(row)
+  }
   /* `fixed` outranks ownership: one of raven's own whose folder carries its own
      chat credential runs on that key and the model beside it, so "follows the
      main Raven" was the one thing it does not do. */
@@ -370,9 +400,9 @@ function ModelPill({
   const rungs = rungsOf(row)
   const cls = [
     'extAgents-pill',
-    menuless ? 'extAgents-pill-fixed' : busy ? 'extAgents-pill-busy' : '',
+    noMenu ? 'extAgents-pill-fixed' : busy ? 'extAgents-pill-busy' : '',
     shown ? '' : 'extAgents-pill-dim',
-    shown ? 'extAgents-pill-clearable' : '',
+    shown && !grouped ? 'extAgents-pill-clearable' : '',
   ]
     .filter(Boolean)
     .join(' ')
@@ -386,36 +416,38 @@ function ModelPill({
        reader's provider profiles is the one that was reported. Opening the menu
        is the reader looking at it, so read it again; the cached list stays on
        screen and fills in when the answer lands. */
-    if (row.model_source === 'agent') void store.refreshMenus(row)
+    if (row.model_source === 'agent' && !(pending && draftRaven)) void store.refreshMenus(row)
   }
   return (
     <>
-      <div className="extAgents-fld" ref={rowEl}>
+      <div className={'extAgents-fld' + (grouped ? ' extAgents-model' : '')} ref={rowEl}>
         <span className="extAgents-k">{t('gui.agent.model_label')}</span>
       <span className={cls}>
         <button
           aria-expanded={open}
           aria-label={t('gui.agent.model_change')}
           className="extAgents-pm"
-          disabled={menuless || busy}
+          ref={controlEl}
+          disabled={noMenu || busy}
           onClick={() => void openPicker()}
           type="button"
         >
+          {grouped && <span className="extAgents-modelmark" aria-hidden="true">{selectedRow.raven_model ? <ProviderIcon id={selectedRow.raven_model.provider} name={ravenProviderName(selectedRow.raven_model.provider)} /> : <AgentMark preset={row.preset} agent={row.name} />}</span>}
           {shown ? (
             <>
               <span className="extAgents-mid">{shown.id}</span>
-              {shown.by ? <span className="extAgents-mpv">{shown.by}</span> : null}
+              {shown.by || grouped ? <span className={'extAgents-mpv' + (grouped ? ' extAgents-modelsource' : '')} title={shown.by}>{grouped ? (selectedRow.raven_model ? 'Raven' : t('gui.agent.model_source_agent')) : shown.by}</span> : null}
             </>
           ) : (
             <span className="extAgents-mid">{t(unset)}</span>
           )}
-          {menuless ? null : (
+          {noMenu ? null : (
             <span className="extAgents-mch">
-              <ChevronGlyph />
+              {!grouped && <ChevronGlyph />}
             </span>
           )}
         </button>
-        {shown ? (
+        {shown && !grouped ? (
           <button
             aria-label={t('gui.agent.model_clear')}
             className="extAgents-mx"
@@ -430,11 +462,7 @@ function ModelPill({
           </button>
         ) : null}
       </span>
-      {/* The re-read sits on the row it re-reads: an acp agent's menu can
-          move while its row stays the same, and a reader who came to change
-          the model should be able to read it again without opening the picker
-          first. Only for a row whose model is the agent's own menu. */}
-      {row.model_source === 'agent' ? (
+      {row.model_source === 'agent' && (!grouped || noMenu) ? (
         <button
           aria-label={t('gui.agent.model_refresh')}
           className="extAgents-mrf"
@@ -446,21 +474,38 @@ function ModelPill({
           {refreshing ? <Spin /> : <RefreshGlyph />}
         </button>
       ) : null}
-      {refreshFailed ? <div className="extAgents-mnote">{t('gui.agent.model_refresh_failed', { detail: refreshFailed })}</div> : null}
+      {row.raven_model_unavailable ? <div className={selectedRow.raven_model ? 'extAgents-mnote' : 'extAgents-mhelp'} role={selectedRow.raven_model ? 'status' : undefined}>{row.raven_model_unavailable}</div> : null}
+      {refreshFailed && refreshFailed !== row.raven_model_unavailable ? <div className="extAgents-mnote" role="status">{t('gui.agent.model_refresh_failed', { detail: refreshFailed })}</div> : null}
+      {selectedRow.raven_model && !grouped ? <div className="extAgents-mhelp">
+        {!row.raven_model_unavailable && <span>{t('gui.agent.model_raven_profile')} </span>}
+        <button className="extAgents-mrestore" disabled={busy || testing} onClick={restore} type="button">{t('gui.agent.model_restore_native')}</button>
+      </div> : null}
       </div>
       {open ? (
         <ModelPicker
-          anchor={rowEl.current}
-          current={shown ? { model: row.model_source === 'agent' ? value : shown.id, provider: shown.provider } : null}
+          anchor={grouped ? controlEl.current : rowEl.current}
+          fitContent={row.model_source === 'agent' && !own}
+          grouped={grouped}
+          footer={grouped ? <>
+            <button className="extAgents-modelrestore" disabled={busy || testing || !shown} onClick={restore} type="button">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v6h6M4 10a8 8 0 1 1 1 8" /></svg>
+              <span>{t('gui.agent.model_restore_native')}</span>
+            </button>
+            <button aria-label={t('gui.agent.model_refresh')} className="extAgents-mrf" disabled={refreshing || !!s.joining[row.name] || testing} onClick={() => void store.refreshMenus(row, { force: true })} title={t('gui.agent.model_refresh')} type="button">
+              {refreshing ? <Spin /> : <RefreshGlyph />}
+            </button>
+          </> : undefined}
+          current={shown ? { model: row.model_source === 'agent' ? (selectedRow.raven_model?.model || value) : shown.id, provider: shown.provider } : null}
           emptyNote={t(row.model_source === 'raven' ? 'gui.agent.model_no_provider' : 'gui.agent.model_managed')}
           onClose={() => setOpen(false)}
           onPick={(model, provider) => {
             setOpen(false)
-            if (pending) {
-              store.pickModel(row, model)
-              return
-            }
-            void store.setModel(row, model, row.model_source === 'raven' ? provider : undefined)
+            const raven = row.raven_model_choices?.find(c => c.model === model && ravenProviderId(c.provider) === provider)
+            if (raven) {
+              if (pending) store.pickRavenModel(row, raven)
+              else void store.setRavenModel(row, raven)
+            } else if (pending) store.pickModel(row, model)
+            else void store.setModel(row, model, row.model_source === 'raven' ? provider : undefined)
           }}
           providers={provs}
           allowTyped={false}
@@ -470,8 +515,8 @@ function ModelPill({
       {/* A preset has no row to write an effort to until Connect adds it. The
           model can ride that add (the family drawer's pick); effort cannot, so
           the field appears on the card the add writes, not on the preset. */}
-      {row.effort_choices?.length && !pending && rungs ? (
-        <div className="extAgents-fld">
+      {row.effort_choices?.length && !pending && rungs && !grouped ? (
+        <div className="extAgents-fld extAgents-effortfield">
           <span className="extAgents-k">{t('gui.agent.effort_label')}</span>
           <div aria-label={t('gui.agent.effort_label')} className="extAgents-seg extAgents-rungs" role="group">
             {rungs.map((r) => (
@@ -493,33 +538,36 @@ function ModelPill({
           </div>
         </div>
       ) : row.effort_choices?.length && !pending ? (
-        <label className="extAgents-fld">
+        <label className="extAgents-fld extAgents-effortfield">
           <span className="extAgents-k">{t('gui.agent.effort_label')}</span>
-          <select
-            aria-label={t('gui.agent.effort_label')}
-            className="extAgents-in extAgents-effort"
-            disabled={busy}
-            onChange={(e) => {
-              const choice = e.currentTarget.value
-              if (choice) void store.setEffort(row, choice)
-              else void store.clearEffort(row)
-            }}
-            value={row.effort || ''}
-          >
-            <option value="">{t('gui.agent.effort_default')}</option>
-            {row.effort_choices.map((c) => (
-              <option key={c.value} value={c.value}>
-                {c.name || c.value}
-              </option>
-            ))}
-            {/* The rung the row still sends, when the menu no longer offers it --
-                an agent whose menus moved under a stored pick. Without it the
-                controlled select has no matching option and draws blank, which
-                reads as "the agent's own" for a row that is not on it. */}
-            {row.effort && !row.effort_choices.some((c) => c.value === row.effort) ? (
-              <option value={row.effort}>{row.effort}</option>
-            ) : null}
-          </select>
+          <span className="selw extAgents-select">
+            <select
+              aria-label={t('gui.agent.effort_label')}
+              className="extAgents-in extAgents-effort"
+              disabled={busy}
+              onChange={(e) => {
+                const choice = e.currentTarget.value
+                if (choice) void store.setEffort(row, choice)
+                else void store.clearEffort(row)
+              }}
+              value={row.effort || ''}
+            >
+              <option value="">{t(grouped ? 'gui.agent.effort_default_short' : 'gui.agent.effort_default')}</option>
+              {row.effort_choices.map((c) => (
+                <option key={c.value} value={c.value}>
+                  {grouped && (c.name || c.value).toLowerCase() === t('gui.agent.effort_default_short').toLowerCase()
+                    ? `${c.name || c.value} · ${t('gui.agent.model_source_agent')}` : c.name || c.value}
+                </option>
+              ))}
+              {/* The rung the row still sends, when the menu no longer offers it --
+                  an agent whose menus moved under a stored pick. Without it the
+                  controlled select has no matching option and draws blank, which
+                  reads as "the agent's own" for a row that is not on it. */}
+              {row.effort && !row.effort_choices.some((c) => c.value === row.effort) ? (
+                <option value={row.effort}>{row.effort}</option>
+              ) : null}
+            </select>
+          </span>
         </label>
       ) : null}
     </>
@@ -742,8 +790,8 @@ function Note({
   )
 }
 
-/* The strip at the top of the sheet: the agent's state in a word, under it
-   how the last test went, and beside it the presses that change the state --
+/* The strip at the top of the sheet: the agent's state and last test,
+   beside the presses that change the state --
    Test where it is connected, Connect where it is not. Test sits with the
    state because a test is how that state is measured. Where there is
    something to explain -- a refusal with its fix, a failed test, a caveat --
@@ -848,6 +896,7 @@ function sayOf(row: ExtAgentRow, shown: Shown, s: ExtAgentsState): { tone: Tone;
    change lands as it is made, so there is no Save. The shared drawer's own
    close control floats at the top right; the head leaves it room. */
 function AgentSheet({ row, s, press }: { row: ExtAgentRow; s: ExtAgentsState; press: RefObject<string | null> }): JSX.Element {
+  if (!row.configured && s.pickedRaven[row.name]) row = { ...row, raven_model: s.pickedRaven[row.name] }
   const dHost = store.detailHost()
   const ms = useSyncExternalStore(machines.subscribe, machines.get)
   const keyRef = useRef<HTMLInputElement>(null)
@@ -1038,9 +1087,11 @@ function AgentSheet({ row, s, press }: { row: ExtAgentRow; s: ExtAgentsState; pr
                 it, like any other. Its own row, apart from the presses that
                 keep the agent working. */}
             {shown === 'on' && !row.builtin ? (
-              <button className="extAgents-out" onClick={() => store.disconnectRow(row)} type="button">
-                {t('gui.agent.disconnect')}
-              </button>
+              <div className="extAgents-disconnect">
+                <button className="extAgents-out" onClick={() => store.disconnectRow(row)} type="button">
+                  {t('gui.agent.disconnect')}
+                </button>
+              </div>
             ) : null}
           </>
         )}
@@ -1091,9 +1142,10 @@ function PickRow({ row, s }: { row: ExtAgentRow; s: ExtAgentsState }): JSX.Eleme
      the `toggle` branch, which the server answers with "no configured sub-agent
      named ...".
      After `missing`: a command this machine has never had is the earlier fact. */
-  const refused = !missing && stageOf(row) === 'unauthorized'
+  const refused = !missing && !s.pickedRaven[row.name] && stageOf(row) === 'unauthorized'
   const failed = s.failed[row.name]
-  const shown = pick ? shownModel({ ...row, model: pick }) : null
+  const ravenPick = s.pickedRaven[row.name]
+  const shown = ravenPick ? shownModel({ ...row, raven_model: ravenPick }) : pick ? shownModel({ ...row, model: pick }) : null
   /* The sheet's own pill states: no frame when there is nothing to pick, locked
      while the connect runs, the muted face while it is still the default. */
   const cls = [
@@ -1188,12 +1240,14 @@ function PickRow({ row, s }: { row: ExtAgentRow; s: ExtAgentsState }): JSX.Eleme
           allowTyped={false}
           /* The tick matches on the value the agent lists, not the name shown
              for it -- the same rule the sheet's pill follows for an acp row. */
-          current={pick && shown ? { model: pick, provider: shown.provider } : null}
+          current={shown ? { model: ravenPick?.model || pick, provider: shown.provider } : null}
           emptyNote={t('gui.agent.model_managed')}
           onClose={() => setOpen(false)}
-          onPick={(model) => {
+          onPick={(model, provider) => {
             setOpen(false)
-            store.pickModel(row, model)
+            const raven = row.raven_model_choices?.find(c => c.model === model && ravenProviderId(c.provider) === provider)
+            if (raven) store.pickRavenModel(row, raven)
+            else store.pickModel(row, model)
           }}
           providers={provs}
           title={t('gui.agent.model_label')}
@@ -1336,7 +1390,15 @@ export function ExtAgentsApp(): JSX.Element {
       </div>
       {/* Keyed by the tab, so a change of tab remounts the grid and its
           entrance plays once on the new element. */}
-      {scanning ? <WaitGrid /> : <CardGrid key={tab} empty={t(current.empty)} entries={entries[tab]} s={s} />}
+      {scanning ? <WaitGrid /> : <CardGrid key={tab} empty={t(current.empty)} entries={entries[tab]} s={s} modelOf={row => {
+        if (row.model_source !== 'agent' || isOwnRow(row)) return undefined
+        const draft = s.pickedRaven[row.name]
+        const native = s.picked[row.name]
+        const selected = draft ? { ...row, raven_model: draft } : native ? { ...row, model: native, raven_model: null } : row
+        const model = shownModel(selected)
+        if (!model) return hasEntry(row) ? t('gui.agent.model_native_default') : undefined
+        return `${selected.raven_model ? model.by : row.name} · ${model.id}`
+      }} />}
       {sheets}
     </>
   )

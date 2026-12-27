@@ -66,6 +66,9 @@ export function extAgentRowOf(r: ExtAgentRowWire): ExtAgentRow {
     test_running: !!r.test_running,
     own: !!r.own,
     model: r.model ?? null,
+    raven_model: r.raven_model ?? null,
+    raven_model_choices: r.raven_model_choices || [],
+    raven_model_unavailable: r.raven_model_unavailable || '',
     model_choices: (r.model_choices || [])
       .filter((c) => c && c.value)
       .map((c) => ({ value: c.value, name: c.name || '', group: c.group || '' })),
@@ -105,7 +108,7 @@ export function stageOf(row: ExtAgentRow): Stage {
      for a row not on the roster: a connected agent keeps Disconnect whatever
      its credential has since done. The way back is the card's Test, which
      re-measures. */
-  if (!row.enabled && (row.kind === 'cli' || row.kind === 'acp') && row.needs_auth) return 'unauthorized'
+  if (!row.enabled && (row.kind === 'cli' || row.kind === 'acp') && row.needs_auth && !row.raven_model) return 'unauthorized'
   /* Out of service and its preset has moved to another transport. Connecting it
      is a remove plus an add, not a flag, so it is its own stage rather than a
      variant of `off` -- the flag left `upgrade_to` standing and the old command
@@ -355,6 +358,7 @@ export const extAgentsSource: ExtAgentsSource = {
         machine: a.machine || undefined,
         remote_cwd: a.machine && a.remote_cwd ? a.remote_cwd : undefined,
         model: a.model || undefined,
+        raven_model: a.raven_model,
       })
     } else if (op === 'update') {
       await gateway().call('subagents.update', {
@@ -370,7 +374,7 @@ export const extAgentsSource: ExtAgentsSource = {
          stored id; an acp row's value is the agent's own and goes verbatim. */
       await gateway().call(
         'subagents.update',
-        a.clear_model ? { name: row.name, clear_model: true } : { name: row.name, model: a.model, provider: a.provider || undefined },
+        a.clear_model ? { name: row.name, clear_model: true } : a.raven_model ? { name: row.name, raven_model: a.raven_model } : { name: row.name, model: a.model, provider: a.provider || undefined },
       )
     } else if (op === 'effort') {
       /* The row's reasoning effort, set or cleared. Like the model, the value
@@ -484,6 +488,8 @@ export const extAgentsSource: ExtAgentsSource = {
     return {
       ok: !!got.ok,
       detail: got.detail || '',
+      ...(row.raven_model ? { ravenUnavailable: got.ok ? '' : got.detail || '' } : {}),
+      ...(got.raven_model_choices ? { ravenModels: got.raven_model_choices } : {}),
       models: (got.models || [])
         .filter((c) => c && c.value)
         .map((c) => ({ value: c.value, name: c.name || '', group: c.group || '' })),

@@ -25,6 +25,15 @@ export interface ExtAgentModelChoice {
 /* One reasoning effort an acp agent offers, from its thought_level option or
    from a mode menu that is its effort menu: the value the agent takes back,
    and what to show for it. */
+export interface RavenModelRef {
+  provider: string
+  model: string
+}
+
+export interface RavenModelChoice extends RavenModelRef {
+  name: string
+}
+
 export interface ExtAgentEffortChoice {
   value: string
   name: string
@@ -37,6 +46,8 @@ export interface ExtAgentMenuRefresh {
   ok: boolean
   detail: string
   models: ExtAgentModelChoice[]
+  ravenModels?: RavenModelChoice[]
+  ravenUnavailable?: string
   effortChoices: ExtAgentEffortChoice[]
 }
 
@@ -112,6 +123,9 @@ export interface ExtAgentRow {
   own?: boolean
   /* The model this row sends, or null for the agent's own default. */
   model?: string | null
+  raven_model?: RavenModelRef | null
+  raven_model_choices?: RavenModelChoice[]
+  raven_model_unavailable?: string
   model_choices?: ExtAgentModelChoice[]
   /* Absent from a server that predates the model field, which is a server
      with no model write -- so the sheet draws no pill at all. */
@@ -151,6 +165,7 @@ export interface ExtAgentActArgs {
   api_key?: string
   enabled?: boolean
   model?: string
+  raven_model?: RavenModelRef
   /* Whose credential serves `model`, for the built-in row: the server spells
      it into the stored id. An acp row's values are the agent's own. */
   provider?: string

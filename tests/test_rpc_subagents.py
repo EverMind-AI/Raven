@@ -3213,6 +3213,7 @@ async def test_refresh_models_reads_the_handshake_and_returns_that_menu(
 
     assert seen == ["OpenCode"]
     assert out == {
+        "raven_model_choices": [],
         "ok": True,
         "detail": "connected; models: 2",
         "models": [
@@ -5788,3 +5789,260 @@ async def test_install_rpc_offers_windows_kiro_only_for_the_verified_msi(
     assert (await api.subagents_install({"preset": "qwen_code"}))["started"]
     await asyncio.gather(*(a.task for a in service.attempts.values()))
     assert sorted(seen) == (["kiro", "qwen_code"] if matching_pin else ["qwen_code"])
+
+
+@pytest.mark.parametrize(
+    "preset",
+    [
+        "pi",
+        "opencode",
+        "qwen_code",
+        "claude_code",
+        "codex",
+        "github_copilot",
+        "kimi_code",
+        "dsh",
+        "grok",
+        "hermes",
+        "codebuddy",
+        "minimax_code",
+        "openclaw",
+        "antigravity",
+    ],
+)
+async def test_a_raven_model_is_stored_as_a_reference_and_can_return_to_a_native_choice(
+    config_path, monkeypatch, preset
+):
+    from raven.agent.subagent.backends.model_reuse import _MODEL_BUILDS, _OPENCLAW_HOST_SUPPORTED, _PROTOCOLS
+    from raven.agent.subagent.presets import third_party_subagent_preset
+
+    if preset == "openclaw" and not _OPENCLAW_HOST_SUPPORTED:
+        pytest.skip("The isolated OpenClaw model adapter requires Linux or macOS")
+    monkeypatch.setattr(
+        "raven.agent.subagent.backends.model_reuse.model_agent_version", lambda cfg: _MODEL_BUILDS[cfg.preset][1]
+    )
+    from raven.acp_client.capabilities import AcpModelChoice, CapabilitySnapshot, SnapshotStore, snapshot_fingerprint
+    from raven.rpc.methods.subagents import subagents_update
+
+    provider = "gemini" if preset == "antigravity" else "custom"
+    wire = {"claude_code": "claude-sonnet-4-5", "antigravity": "gemini-3.1-flash-lite"}.get(preset, "gpt-4.1")
+    data = json.loads(config_path.read_text())
+    data["providers"] = {
+        provider: {
+            "apiBase": "https://local-model.test" if preset == "antigravity" else "https://local-model.test/v1",
+            "apiKey": "synthetic-model-reuse-key",
+            "models": [wire],
+            "protocol": "chat" if preset == "antigravity" else _PROTOCOLS[preset][0],
+        }
+    }
+    data["subagents"]["agents"] = [{**third_party_subagent_preset(preset), "enabled": False, "model": "native-model"}]
+    config_path.write_text(json.dumps(data))
+    monkeypatch.setenv("RAVEN_HOME", str(config_path.parent / "host"))
+    cfg = _as_configs(data["subagents"]["agents"])[0]
+    snapshot = CapabilitySnapshot(
+        agent=cfg.name,
+        fingerprint=snapshot_fingerprint(cfg),
+        status="ready",
+        detail="ready",
+        measured_at_ms=1,
+        model_choices=(AcpModelChoice(value="native-model", name="Native", group="Own"),),
+    )
+    SnapshotStore().record(snapshot)
+
+    async def record(_cfg):
+        return snapshot
+
+    monkeypatch.setattr("raven.rpc.methods.subagents.record_capabilities", record)
+    reference = {"provider": provider, "model": provider + "/" + wire}
+    await subagents_update({"name": cfg.name, "raven_model": reference})
+    stored = json.loads(config_path.read_text())["subagents"]["agents"][0]
+    assert stored["ravenModel"] == reference
+    assert not stored.get("model")
+    assert "synthetic-model-reuse-key" not in json.dumps(stored)
+
+    rows = (await subagents_list({"probe": False}))["rows"]
+    selected = next(row for row in rows if row["name"] == cfg.name)
+    assert selected["raven_model"] == reference
+    assert selected["raven_model_choices"]
+    assert "synthetic-model-reuse-key" not in json.dumps(selected)
+
+    await subagents_update({"name": cfg.name, "model": "native-model"})
+    stored = json.loads(config_path.read_text())["subagents"]["agents"][0]
+    assert stored["model"] == "native-model"
+    assert not stored.get("ravenModel")
+
+    await subagents_update({"name": cfg.name, "raven_model": reference})
+    await subagents_update({"name": cfg.name, "clear_model": True})
+    restored = json.loads(config_path.read_text())
+    stored = restored["subagents"]["agents"][0]
+    assert not stored.get("model")
+    assert not stored.get("ravenModel")
+    assert restored["providers"][provider]["apiKey"] == "synthetic-model-reuse-key"
+
+
+async def test_a_refused_raven_connection_keeps_the_previous_row_and_provider_key(config_path, monkeypatch):
+    from raven.agent.subagent.presets import third_party_subagent_preset
+
+    monkeypatch.setattr("raven.agent.subagent.backends.model_reuse.model_agent_version", lambda cfg: "1.18.25")
+    from raven.rpc.methods.subagents import subagents_update
+
+    data = json.loads(config_path.read_text())
+    data["providers"] = {
+        "custom": {
+            "apiBase": "https://models.test/v1",
+            "apiKey": "synthetic-model-key",
+            "models": ["gpt-4.1"],
+            "protocol": "chat",
+        }
+    }
+    data["subagents"]["agents"] = [{**third_party_subagent_preset("opencode"), "enabled": True}]
+    config_path.write_text(json.dumps(data))
+    monkeypatch.setenv("RAVEN_HOME", str(config_path.parent / "host"))
+
+    async def refuse(*args, **kwargs):
+        raise SubagentNotReadyError("The agent did not use the selected Raven model")
+
+    monkeypatch.setattr("raven.rpc.methods.subagents._refuse_unless_it_answers", refuse)
+    with pytest.raises(SubagentNotReadyError):
+        await subagents_update({"name": "OpenCode", "raven_model": {"provider": "custom", "model": "custom/gpt-4.1"}})
+    stored = json.loads(config_path.read_text())
+    assert not stored["subagents"]["agents"][0].get("ravenModel")
+    assert stored["providers"]["custom"]["apiKey"] == "synthetic-model-key"
+
+
+async def test_refresh_on_a_raven_binding_keeps_native_menu_without_launching_original_profile(
+    config_path, monkeypatch
+):
+    from dataclasses import replace
+
+    from raven.acp_client.capabilities import (
+        AcpEffortChoice,
+        AcpModelChoice,
+        CapabilitySnapshot,
+        SnapshotStore,
+        snapshot_fingerprint,
+    )
+    from raven.agent.subagent.presets import third_party_subagent_preset
+
+    monkeypatch.setattr("raven.agent.subagent.backends.model_reuse.model_agent_version", lambda cfg: "1.18.25")
+    data = json.loads(config_path.read_text())
+    data["providers"] = {
+        "custom": {
+            "apiBase": "https://models.test/v1",
+            "apiKey": "synthetic-model-key",
+            "protocol": "chat",
+            "models": ["gpt-4.1"],
+        }
+    }
+    data["subagents"]["agents"] = [
+        {
+            **third_party_subagent_preset("opencode"),
+            "enabled": False,
+            "ravenModel": {"provider": "custom", "model": "custom/gpt-4.1"},
+        }
+    ]
+    config_path.write_text(json.dumps(data))
+    monkeypatch.setenv("RAVEN_HOME", str(config_path.parent / "raven"))
+    cfg = _as_configs(data["subagents"]["agents"])[0]
+    current = CapabilitySnapshot(
+        agent=cfg.name,
+        fingerprint=snapshot_fingerprint(cfg),
+        status="ready",
+        detail="Raven ready",
+        measured_at_ms=1,
+        model_menu_measured=True,
+        model_choices=(AcpModelChoice(value="native-before"),),
+        effort_choices=(AcpEffortChoice(value="raven-effort"),),
+    )
+    SnapshotStore().record(current)
+
+    seen = []
+
+    async def private(agent, **kwargs):
+        seen.append(kwargs)
+        assert kwargs["env"]["OPENCODE_CONFIG_CONTENT"]
+        return replace(current, fingerprint="private", effort_option="thought_level")
+
+    monkeypatch.setattr("raven.acp_client.capabilities.verify_agent", private)
+    result = await subagents_refresh_models({"name": cfg.name, "force": True})
+    assert result["ok"]
+    assert result["models"][0]["value"] == "native-before"
+    stored = SnapshotStore().load([cfg])[cfg.name]
+    assert not stored.effort_choices
+    assert len(seen) == 1
+    assert json.loads(config_path.read_text())["subagents"]["agents"][0]["ravenModel"]["provider"] == "custom"
+    data["providers"]["custom"]["models"] = []
+    config_path.write_text(json.dumps(data))
+    result = await subagents_refresh_models({"name": cfg.name, "force": True})
+    assert not result["ok"]
+    assert "not configured" in result["detail"]
+    assert result["models"][0]["value"] == "native-before"
+    data["providers"]["custom"]["models"] = ["gpt-4.1"]
+    config_path.write_text(json.dumps(data))
+    assert (await subagents_refresh_models({"name": cfg.name, "force": True}))["ok"]
+
+
+async def test_model_listing_runs_expensive_model_readers_off_the_rpc_thread(config_path, monkeypatch):
+    import threading
+
+    from raven.rpc.methods import subagents as api
+
+    owner = threading.get_ident()
+    seen = []
+
+    def menu(*args):
+        seen.append(threading.get_ident())
+        assert seen[-1] != owner
+        return {}
+
+    monkeypatch.setattr(api, "_raven_model_menu", menu)
+    await api.subagents_list({"probe": False})
+    assert seen
+
+
+async def test_bound_refresh_does_not_start_an_old_probe_after_its_catalogue_read(config_path, monkeypatch):
+    import asyncio
+    import threading
+
+    from raven.acp_client.capabilities import CapabilitySnapshot, SnapshotStore, snapshot_fingerprint
+    from raven.agent.subagent.presets import third_party_subagent_preset
+    from raven.config.schema import RavenModelRef, ThirdPartyAcpSubagentConfig
+    from raven.rpc.methods import subagents as api
+
+    monkeypatch.setenv("RAVEN_HOME", str(config_path.parent / "raven"))
+    old = ThirdPartyAcpSubagentConfig(**third_party_subagent_preset("opencode"))
+    old.raven_model = RavenModelRef(provider="custom", model="custom/gpt-5.5")
+    newer = old.model_copy(update={"raven_model": RavenModelRef(provider="custom", model="custom/gpt-4.1")})
+    live = [old]
+    started, release = threading.Event(), threading.Event()
+
+    def catalogue(cfg):
+        started.set()
+        assert release.wait(5)
+        return {"raven_model_choices": [], "raven_model_unavailable": ""}
+
+    async def unexpected_probe(cfg):
+        pytest.fail("The old catalogue read must not start a capability probe")
+
+    monkeypatch.setattr(api, "_find", lambda *args: live[0])
+    monkeypatch.setattr(api, "_raven_model_menu", catalogue)
+    monkeypatch.setattr(api, "record_capabilities", unexpected_probe)
+    pending = asyncio.create_task(api.subagents_refresh_models({"name": old.name, "force": True}))
+    await asyncio.to_thread(started.wait)
+    store = SnapshotStore()
+    stored = CapabilitySnapshot(
+        agent=newer.name,
+        fingerprint=snapshot_fingerprint(newer),
+        status="ready",
+        detail="new model",
+        measured_at_ms=20,
+    )
+    try:
+        live[0] = newer
+        store.record(stored)
+    finally:
+        release.set()
+    result = await pending
+    assert not result["ok"]
+    assert "changed during this read" in result["detail"]
+    assert store.load([newer])[newer.name].fingerprint == stored.fingerprint

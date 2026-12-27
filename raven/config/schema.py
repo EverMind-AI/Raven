@@ -2297,6 +2297,15 @@ class SubagentRouteConfig(Base):
         return self
 
 
+class RavenModelRef(Base):
+    """A local agent's explicit reference to an existing Raven provider and model."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    provider: str = Field(min_length=1)
+    model: str = Field(min_length=1)
+
+
 class ThirdPartyAcpSubagentConfig(Base):
     """A third-party agent reached over ACP (Agent Client Protocol), e.g. ``hermes acp``.
 
@@ -2490,6 +2499,7 @@ class ThirdPartyAcpSubagentConfig(Base):
     reads nothing from this field."""
     model: str | None = None
     """The ``model`` sent with every ``session/new``, or ``None`` to let the agent pick its own default."""
+    raven_model: RavenModelRef | None = None
     effort: str | None = None
     """The reasoning effort sent with every session, or ``None`` for the agent's own.
 
@@ -2546,6 +2556,8 @@ class ThirdPartyAcpSubagentConfig(Base):
         (``update_subagents.reject_unsupported_acp_fields``).
         """
         self.machine = _settle_machine(self)
+        if self.raven_model is not None and (self.model or self.machine):
+            raise ValueError("ravenModel requires a local agent without a native model override")
         if self.machine and self.lend_keys:
             logger.warning(
                 "sub-agent {!r} runs on machine {!r}, so Raven's keys {} are not lent to it; "

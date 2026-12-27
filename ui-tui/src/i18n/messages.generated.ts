@@ -1952,6 +1952,7 @@ export const UI_TEXT: Record<Locale, Record<string, string>> = {
     'gui.agent.model_label': 'Model',
     'gui.agent.model_follow': 'Follows the main Raven',
     'gui.agent.model_own_default': 'Its own default',
+    'gui.agent.model_raven_profile': 'Uses Raven model settings.',
     'gui.agent.model_managed': 'Managed by itself',
     'gui.agent.model_change': 'Change the model',
     'gui.agent.model_clear': 'Back to the default model',
@@ -4197,7 +4198,12 @@ export const UI_TEXT: Record<Locale, Record<string, string>> = {
     'gui.skillsTools.view.all_sub': 'Everything installed',
     'gui.skillsTools.view.aria': 'Skills view',
     'gui.skillsTools.view.hub': 'Skillhub',
-    'gui.skillsTools.view.hub_sub': 'Market'
+    'gui.skillsTools.view.hub_sub': 'Market',
+    'gui.agent.model_restore_native': 'Use agent settings',
+    'gui.agent.model_group_agent': 'Agent models',
+    'gui.agent.model_group_raven': 'Raven models',
+    'gui.agent.model_source_agent': 'Agent',
+    'gui.agent.model_native_default': 'Agent · Default settings'
   },
   zh: {
     'gui.act.ing.ask_user': '等待你回答',
@@ -5833,6 +5839,7 @@ export const UI_TEXT: Record<Locale, Record<string, string>> = {
     'gui.agent.model_label': '模型',
     'gui.agent.model_follow': '跟随主 Raven',
     'gui.agent.model_own_default': '用它自己的默认',
+    'gui.agent.model_raven_profile': '使用 Raven 模型配置。',
     'gui.agent.model_managed': '由它自己管理',
     'gui.agent.model_change': '更换模型',
     'gui.agent.model_clear': '清除，回到默认模型',
@@ -7971,6 +7978,11 @@ export const UI_TEXT: Record<Locale, Record<string, string>> = {
     'gui.skillsTools.view.all_sub': '全部已安装',
     'gui.skillsTools.view.aria': '技能视图',
     'gui.skillsTools.view.hub': 'Skillhub',
-    'gui.skillsTools.view.hub_sub': '市场'
+    'gui.skillsTools.view.hub_sub': '市场',
+    'gui.agent.model_restore_native': '恢复 Agent 原生配置',
+    'gui.agent.model_group_agent': 'Agent 模型',
+    'gui.agent.model_group_raven': 'Raven 模型',
+    'gui.agent.model_source_agent': 'Agent',
+    'gui.agent.model_native_default': 'Agent · 原生默认配置'
   }
 } as Record<Locale, Record<string, string>>

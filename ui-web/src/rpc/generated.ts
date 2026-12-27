@@ -3,7 +3,7 @@
 // Source of truth: rpc-schema/openrpc.json (OpenRPC 1.2.6).
 // Drift check: `npm run gen:check` (CI runs this; a stale file fails the build).
 //
-// 266 methods, 160 component schemas.
+// 266 methods, 162 component schemas.
 
 /* eslint-disable */
 /**
@@ -1145,6 +1145,12 @@ export interface SubagentRow {
    * Local installation capability and operation, independent of the probe. Absent on older servers.
    */
   installation?: SubagentInstallation | null;
+  raven_model_choices?: SubagentRavenModelChoice[];
+  raven_model?: {
+    provider: string;
+    model: string;
+  } | null;
+  raven_model_unavailable?: string;
 }
 /**
  * Installation capability and last attempt; neither implies authentication or readiness.
@@ -1169,6 +1175,11 @@ export interface SubagentInstallOperation {
   retryable: Retryable;
   started_at_ms: StartedAtMs;
   finished_at_ms: FinishedAtMs;
+}
+export interface SubagentRavenModelChoice {
+  provider: string;
+  model: string;
+  name: string;
 }
 export interface ModelOptionProvider {
   slug: string;
@@ -3336,6 +3347,10 @@ export interface AgentPluginProblem {
   path: string;
   reason: string;
 }
+export interface SubagentRavenModel {
+  provider: string;
+  model: string;
+}
 export interface SessionListParams {
   /**
    * Max sessions to return.
@@ -4002,6 +4017,10 @@ export interface SubagentsAddParams {
   mcps?: string[];
   allow_mcp_secrets?: boolean;
   force?: boolean;
+  raven_model?: {
+    provider: string;
+    model: string;
+  } | null;
 }
 export interface SubagentsAddResult {
   added: boolean;
@@ -4035,6 +4054,10 @@ export interface SubagentsUpdateParams {
    * Drop the row's own effort, reverting to the agent's default. Wins over effort when both are sent.
    */
   clear_effort?: boolean;
+  raven_model?: {
+    provider: string;
+    model: string;
+  } | null;
 }
 export interface SubagentsUpdateResult {
   updated: boolean;
@@ -4095,7 +4118,7 @@ export interface SubagentsRefreshModelsParams {
 }
 export interface SubagentsRefreshModelsResult {
   /**
-   * Whether the handshake answered and reported the menu. False leaves the recorded menu in place.
+   * Whether the requested choices are available. Native choices remain cached while a Raven model is selected; false retains the recorded choices with a reason.
    */
   ok: boolean;
   /**
@@ -4132,6 +4155,7 @@ export interface SubagentsRefreshModelsResult {
      */
     name?: string;
   }[];
+  raven_model_choices?: SubagentRavenModelChoice[];
 }
 export interface SubagentsInstancesParams {
   session_key: string;

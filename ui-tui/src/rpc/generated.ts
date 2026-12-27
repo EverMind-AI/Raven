@@ -1356,6 +1356,12 @@ export interface SubagentRow {
    * Local installation capability and operation, independent of the probe. Absent on older servers.
    */
   installation?: SubagentInstallation | null;
+  raven_model_choices?: SubagentRavenModelChoice[];
+  raven_model?: {
+    provider: string;
+    model: string;
+  } | null;
+  raven_model_unavailable?: string;
 }
 /**
  * Installation capability and last attempt; neither implies authentication or readiness.
@@ -1386,6 +1392,15 @@ export interface SubagentInstallOperation {
   retryable: Retryable;
   started_at_ms: StartedAtMs;
   finished_at_ms: FinishedAtMs;
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "SubagentRavenModelChoice".
+ */
+export interface SubagentRavenModelChoice {
+  provider: string;
+  model: string;
+  name: string;
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
@@ -3983,6 +3998,14 @@ export interface AgentPluginProblem {
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "SubagentRavenModel".
+ */
+export interface SubagentRavenModel {
+  provider: string;
+  model: string;
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
  * via the `definition` "SessionListParams".
  */
 export interface SessionListParams {
@@ -5026,6 +5049,10 @@ export interface SubagentsAddParams {
   mcps?: string[];
   allow_mcp_secrets?: boolean;
   force?: boolean;
+  raven_model?: {
+    provider: string;
+    model: string;
+  } | null;
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
@@ -5067,6 +5094,10 @@ export interface SubagentsUpdateParams {
    * Drop the row's own effort, reverting to the agent's default. Wins over effort when both are sent.
    */
   clear_effort?: boolean;
+  raven_model?: {
+    provider: string;
+    model: string;
+  } | null;
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
@@ -5187,7 +5218,7 @@ export interface SubagentsRefreshModelsParams {
  */
 export interface SubagentsRefreshModelsResult {
   /**
-   * Whether the handshake answered and reported the menu. False leaves the recorded menu in place.
+   * Whether the requested choices are available. Native choices remain cached while a Raven model is selected; false retains the recorded choices with a reason.
    */
   ok: boolean;
   /**
@@ -5224,6 +5255,7 @@ export interface SubagentsRefreshModelsResult {
      */
     name?: string;
   }[];
+  raven_model_choices?: SubagentRavenModelChoice[];
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema

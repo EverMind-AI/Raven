@@ -10,7 +10,7 @@ import { canInstall, installationRunning, localInstallation } from './installati
 import * as machines from './machines'
 import { hasInstallationService, isFound, remedyOf, remeasures, runsAgent, sectionOf, stageOf } from './source'
 
-import type { ExtAgentActArgs, ExtAgentOp, ExtAgentRow, ExtAgentsSource, PresetChoice, Remedy } from './types'
+import type { RavenModelRef, ExtAgentActArgs, ExtAgentOp, ExtAgentRow, ExtAgentsSource, PresetChoice, Remedy } from './types'
 
 /* Page state, outside React on purpose: two of the callers that drive this page
  * are not React. The rail opens it (chrome/Rail.tsx) and Esc closes it
@@ -124,6 +124,7 @@ export interface ExtAgentsState {
      model one write. Here rather than in the row's component, which a reload
      would reset to the agent's default without the reader touching it. */
   picked: Record<string, string>
+  pickedRaven: Record<string, RavenModelRef>
   /* The machine whose "connect an agent on this machine" form is open in the
      drawer, by registry id, or null: the fourth thing the one drawer draws,
      exclusive with the other three. */
@@ -188,6 +189,7 @@ const store = makeStore<ExtAgentsState>({
   wheres: {},
   picking: null,
   picked: {},
+  pickedRaven: {},
   mconnect: null,
   presets: null,
   presetsFailed: '',
@@ -233,6 +235,7 @@ export function _resetForTests(waits: { ceilingMs?: number; graceMs?: number } =
   connectCeilingMs = waits.ceilingMs ?? CONNECT_CEILING_MS
   stopGraceMs = waits.graceMs ?? STOP_GRACE_MS
   freshMenus.clear()
+  menuRequests.clear()
   reads = 0
 }
 
@@ -303,17 +306,33 @@ let reads = 0
    read mark it was taken under, applied to a listing that started no later than
    the patch, and dropped once a listing that started after it lands -- that one
    was fetched afterwards, so its menu is the server's record of the same read. */
-type FreshMenu = { atRead: number; models: ExtAgentRow['model_choices']; efforts: ExtAgentRow['effort_choices'] }
+type FreshMenu = { identity: string; source: ExtAgentsSource; session: number | undefined; ravenModels?: ExtAgentRow['raven_model_choices']; ravenUnavailable?: string; atRead: number; models: ExtAgentRow['model_choices']; efforts: ExtAgentRow['effort_choices'] }
 
 const freshMenus = new Map<string, FreshMenu>()
+const menuRequests = new Map<string, { source: ExtAgentsSource; session: number | undefined; identity: string }>()
+
+function modelIdentity(row: ExtAgentRow): string {
+  return JSON.stringify([row.preset, row.machine, row.model_source, row.model ?? null,
+    row.raven_model?.provider, row.raven_model?.model])
+}
+
+function invalidateMenus(name: string): void {
+  menuRequests.delete(name)
+  freshMenus.delete(name)
+  set({ menusBusy: get().menusBusy.filter(n => n !== name), menusFailed: without(get().menusFailed, name) })
+}
 
 function keepingFreshMenus(rows: ExtAgentRow[], read: number): ExtAgentRow[] {
   let patched = false
   const kept = rows.map((row) => {
     const fresh = freshMenus.get(row.name)
     if (!fresh || fresh.atRead < read) return row
+    if (fresh.identity !== modelIdentity(row) || fresh.source !== source() || fresh.session !== source().installationSession?.()) {
+      freshMenus.delete(row.name)
+      return row
+    }
     patched = true
-    return { ...row, model_choices: fresh.models, effort_choices: fresh.efforts }
+    return { ...row, model_choices: fresh.models, raven_model_choices: fresh.ravenModels ?? row.raven_model_choices, raven_model_unavailable: fresh.ravenUnavailable ?? row.raven_model_unavailable, effort_choices: fresh.efforts }
   })
   for (const [name, fresh] of freshMenus) if (fresh.atRead < read) freshMenus.delete(name)
   /* Untouched rows are the very objects the listing answered with: the page
@@ -671,7 +690,10 @@ export async function run(
   /* The row now holds the model, so the waiting pick has done its job. Left
      behind, it came back when the member was disconnected and folded into the
      card again, long after the row had moved off that model. */
-  if (!failedWith && op === 'connect' && row && get().picked[row.name]) next.picked = without(get().picked, row.name)
+  if (!failedWith && op === 'connect' && row) {
+    next.picked = without(get().picked, row.name)
+    next.pickedRaven = without(get().pickedRaven, row.name)
+  }
   /* Every write ends on a probe listing, and a Test is that measurement: the
      menu note from an earlier failed read is about a row this has just
      re-measured, so it goes with it. Only on success -- a refused write says
@@ -741,13 +763,16 @@ export function retry(row: ExtAgentRow): void {
    of that name to update yet -- and the agent would run on its own default
    instead of the one that was picked. */
 export function connectRow(row: ExtAgentRow): Promise<void> {
-  const stage = stageOf(row)
+  const selected = get().pickedRaven[row.name]
+  const stage = stageOf(selected ? { ...row, raven_model: selected } : row)
   if (stage === 'add') {
     const description = get().drafts[row.name]
     const held = get().picked[row.name]
     /* A pick outlives a menu that has since dropped it -- the handshake is
        re-measured behind the page -- and the add refuses a model the agent no
        longer offers. The agent's own default is the better answer. */
+    const raven = get().pickedRaven[row.name]
+    if (raven) return act(row, 'connect', { raven_model: raven, ...(description ? { description } : {}), ...whereArgs(row.name) })
     const model = held && (row.model_choices || []).some(choice => choice.value === held) ? held : ''
     return act(row, 'connect', { ...(description ? { description } : {}), ...(model ? { model } : {}), ...whereArgs(row.name) })
   }
@@ -785,6 +810,7 @@ export const whereOf = (name: string): { machine: string; remote_cwd: string } =
   get().wheres[name] || { machine: '', remote_cwd: '' }
 
 export function setWhere(name: string, machine: string, remote_cwd: string): void {
+  if (machine && get().pickedRaven[name]) clearPicked(name)
   set({ wheres: { ...get().wheres, [name]: { machine, remote_cwd } } })
 }
 
@@ -805,10 +831,17 @@ export function describe(row: ExtAgentRow, text: string): void {
    every other write: a refused pick stays in red with the pick to retry, which
    is also the one place the reader can see it did not land. */
 export function setModel(row: ExtAgentRow, model: string, provider?: string): Promise<void> {
+  invalidateMenus(row.name)
   return act(row, 'model', provider ? { model, provider } : { model })
 }
 
+export function setRavenModel(row: ExtAgentRow, ref: RavenModelRef): Promise<void> {
+  invalidateMenus(row.name)
+  return act(row, 'model', { raven_model: { provider: ref.provider, model: ref.model } })
+}
+
 export function clearModel(row: ExtAgentRow): Promise<void> {
+  invalidateMenus(row.name)
   return act(row, 'model', { clear_model: true })
 }
 
@@ -833,23 +866,33 @@ export function clearEffort(row: ExtAgentRow): Promise<void> {
    say why the list it shows is the old one. */
 export async function refreshMenus(row: ExtAgentRow, opts: { force?: boolean } = {}): Promise<void> {
   const name = row.name
-  if (get().menusBusy.includes(name)) return
-  set({ menusBusy: [...get().menusBusy, name], menusFailed: without(get().menusFailed, name) })
+  const src = source()
+  const session = src.installationSession?.()
+  const identity = modelIdentity(row)
+  const previous = menuRequests.get(name)
+  if (previous?.source === src && previous.session === session && previous.identity === identity) return
+  const request = { source: src, session, identity }
+  menuRequests.set(name, request)
+  const current = (): boolean => menuRequests.get(name) === request && source() === src &&
+    src.installationSession?.() === session && get().rows.some(r => r.name === name && modelIdentity(r) === identity)
+  set({ menusBusy: [...get().menusBusy.filter(n => n !== name), name], menusFailed: without(get().menusFailed, name) })
   try {
-    const got = await source().refreshMenus(row, !!opts.force)
-    /* The patch below stands until a listing that started after it lands; one
-       already in flight carries the menu as it stood before this answered. */
-    freshMenus.set(name, { atRead: reads, models: got.models, efforts: got.effortChoices })
+    const got = await src.refreshMenus(row, !!opts.force)
+    if (!current()) return
+    freshMenus.set(name, { ...request, atRead: reads, models: got.models, ravenModels: got.ravenModels, ravenUnavailable: got.ravenUnavailable, efforts: got.effortChoices })
     set({
       rows: get().rows.map((r) =>
-        r.name === name ? { ...r, model_choices: got.models, effort_choices: got.effortChoices } : r,
+        r.name === name ? { ...r, model_choices: got.models, raven_model_choices: got.ravenModels ?? r.raven_model_choices, raven_model_unavailable: got.ravenUnavailable ?? r.raven_model_unavailable, effort_choices: got.effortChoices } : r,
       ),
     })
     if (!got.ok) set({ menusFailed: { ...get().menusFailed, [name]: got.detail } })
   } catch (e) {
-    set({ menusFailed: { ...get().menusFailed, [name]: failure(e) } })
+    if (current()) set({ menusFailed: { ...get().menusFailed, [name]: failure(e) } })
   } finally {
-    set({ menusBusy: get().menusBusy.filter((n) => n !== name) })
+    if (menuRequests.get(name) === request) {
+      menuRequests.delete(name)
+      set({ menusBusy: get().menusBusy.filter((n) => n !== name) })
+    }
   }
 }
 
@@ -1276,16 +1319,24 @@ export function pickerOpen(family: string): void {
 
 /* A model chosen for a member before it is connected; see `picked`. */
 export function pickModel(row: ExtAgentRow, model: string): void {
-  set({ picked: { ...get().picked, [row.name]: model } })
+  invalidateMenus(row.name)
+  set({ picked: { ...get().picked, [row.name]: model }, pickedRaven: without(get().pickedRaven, row.name) })
 }
 
 /* That pick, put back to the agent's own default. There is no row to clear it
    from -- the agent is not on the roster yet -- so what is dropped is the pick
    itself, and the add that follows runs the agent on its own default. */
+export function pickRavenModel(row: ExtAgentRow, ref: RavenModelRef): void {
+  if (row.machine || whereOf(row.name).machine) return
+  invalidateMenus(row.name)
+  set({ pickedRaven: { ...get().pickedRaven, [row.name]: { provider: ref.provider, model: ref.model } }, picked: without(get().picked, row.name) })
+}
+
 export function clearPicked(name: string): void {
+  invalidateMenus(name)
   const picked = { ...get().picked }
   delete picked[name]
-  set({ picked })
+  set({ picked, pickedRaven: without(get().pickedRaven, name) })
 }
 
 export function pickerClose(): void {

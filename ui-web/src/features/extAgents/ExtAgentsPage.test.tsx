@@ -2308,7 +2308,8 @@ describe('the model pill', () => {
     await mount()
     await openSheet('Coded')
 
-    await click(sheet()!.querySelector('.extAgents-pill button[aria-label="gui.agent.model_clear"]'))
+    await click(pill())
+    await click(sheet()!.querySelector('.extAgents-modelrestore'))
 
     expect(pill()!.textContent).not.toContain('Opus')
     expect(pill()!.textContent).toContain('gui.agent.model_own_default')
@@ -2320,6 +2321,163 @@ describe('the model pill', () => {
   const picker = (): HTMLElement | null => sheet()?.querySelector('.model-picker') ?? null
   const modelButton = (label: string): HTMLButtonElement | undefined =>
     [...(picker()?.querySelectorAll<HTMLButtonElement>('.model-picker-model') ?? [])].find((b) => b.textContent!.includes(label))
+
+  it.each(['claude_code', 'minimax_code', 'openclaw', 'antigravity'])('keeps %s native models beside Raven models and sends the explicit provider reference', async preset => {
+    const { acts } = install([row({ name: preset, preset, model_source: 'agent', model_choices: choices,
+      raven_model_choices: [{ provider: 'custom', model: 'custom/shared', name: 'Raven shared' }] })])
+    await mount()
+    await openSheet(preset)
+    await click(pill())
+    expect(picker()!.querySelectorAll('.model-picker-section h3')).toHaveLength(2)
+    expect(modelButton('Sonnet')).toBeDefined()
+    expect(modelButton('Raven shared')!.querySelector('.model-picker-detail')!.textContent).toBe('custom')
+    await click(modelButton('Raven shared'))
+    expect(acts).toEqual([['model', preset, { raven_model: { provider: 'custom', model: 'custom/shared' } }]])
+  })
+
+  it('enables a Raven menu when the native agent advertises no models', async () => {
+    install([row({ model_source: 'agent', model_choices: [],
+      raven_model_choices: [{ provider: 'custom', model: 'custom/model', name: 'Configured model' }] })])
+    await mount()
+    await openSheet('claude_code')
+    expect(pill()!.disabled).toBe(false)
+    await click(pill())
+    expect(modelButton('Configured model')).toBeDefined()
+  })
+
+  it('shows and clears a Raven selection without treating its id as an agent model', async () => {
+    const { acts } = install([row({ model_source: 'agent', model: null,
+      raven_model: { provider: 'custom', model: 'custom/model' },
+      raven_model_choices: [{ provider: 'custom', model: 'custom/model', name: 'Configured model' }] })])
+    await mount()
+    await openSheet('claude_code')
+    expect(pill()!.textContent).toContain('Configured model')
+    expect(pill()!.querySelector('.extAgents-modelsource')!.textContent).toBe('Raven')
+    expect(pill()!.querySelector('.extAgents-modelsource')!.getAttribute('title')).toBe('Raven · custom')
+    expect(sheet()!.querySelector('.extAgents-mhelp')).toBeNull()
+    expect(sheet()!.querySelector('.extAgents-mnote')).toBeNull()
+    await click(pill())
+    await click([...sheet()!.querySelectorAll('button')].find(b => b.textContent === 'gui.agent.model_restore_native'))
+    expect(acts).toEqual([['model', 'claude_code', { clear_model: true }]])
+  })
+
+  it('clears a local Raven draft and hides Raven models when Runs on changes to a machine', async () => {
+    const original = row({ configured: false, enabled: false, model_source: 'agent', model_choices: choices,
+      raven_model_choices: [{ provider: 'custom', model: 'custom/model', name: 'Configured model' }] })
+    const { acts } = install([original], { machines: [mrow({ node_version: '0.2.4', node_current: true, state: 'idle' })] })
+    await mount()
+    await openSheet(original.name)
+    act(() => store.pickRavenModel(original, { provider: 'custom', model: 'custom/model' }))
+    const where = sheet()!.querySelector<HTMLSelectElement>('select[aria-label="gui.machine.where"]')!
+    await act(async () => {
+      where.value = 'box'
+      where.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(store.get().pickedRaven[original.name]).toBeUndefined()
+    await click(pill())
+    expect(modelButton('Configured model')).toBeUndefined()
+    await act(async () => store.connectRow(original))
+    expect(acts).toEqual([['connect', original.name, { machine: 'box' }]])
+  })
+
+  it('ignores a stale Raven pick after selecting a remote machine and permits it again locally', () => {
+    const original = row({ configured: false, enabled: false })
+    const reference = { provider: 'custom', model: 'custom/model' }
+    store.setWhere(original.name, 'box', '/workspace')
+    store.pickRavenModel(original, reference)
+    expect(store.get().pickedRaven[original.name]).toBeUndefined()
+    store.setWhere(original.name, '', '')
+    store.pickRavenModel(original, reference)
+    expect(store.get().pickedRaven[original.name]).toEqual(reference)
+  })
+
+  it('preserves an agent-native draft when Runs on changes', () => {
+    const original = row({ configured: false, enabled: false })
+    store.pickModel(original, 'native-model')
+    store.setWhere(original.name, 'box', '/workspace')
+    expect(store.get().picked[original.name]).toBe('native-model')
+  })
+
+  it.each(['raven', 'native', 'clear'])('discards native refresh errors after a draft %s selection', async selection => {
+    const original = row({ configured: false, enabled: false, model_source: 'agent' })
+    let finish!: (value: Awaited<ReturnType<ExtAgentsSource['refreshMenus']>>) => void
+    install([original], { refreshMenus: () => new Promise(resolve => { finish = resolve }) })
+    store.set({ rows: [original] })
+    const pending = store.refreshMenus(original)
+    if (selection === 'raven') store.pickRavenModel(original, { provider: 'custom', model: 'model' })
+    else if (selection === 'native') store.pickModel(original, 'native')
+    else store.clearPicked(original.name)
+    finish({ ok: false, detail: 'Native login required', models: [], effortChoices: [] })
+    await pending
+    expect(store.get().menusFailed).toEqual({})
+    expect(store.get().menusBusy).toEqual([])
+  })
+
+  it.each(['changed', 'native', 'source', 'rejected'])(
+    'discards a stale refresh after the model or source is %s', async scenario => {
+      const original = row({ model_source: 'agent', raven_model: { provider: 'custom', model: 'old' } })
+      let complete!: (value: Awaited<ReturnType<ExtAgentsSource['refreshMenus']>>) => void
+      let reject!: (reason: Error) => void
+      install([original], { refreshMenus: () => new Promise((yes, no) => { complete = yes; reject = no }) })
+      store.set({ rows: [original] })
+      const pending = store.refreshMenus(original)
+      const changed = { ...original, raven_model: scenario === 'native' ? null : { provider: 'custom', model: 'new' } }
+      store.set({ rows: [changed] })
+      if (scenario === 'source') install([changed])
+      if (scenario === 'rejected') reject(new Error('Old binding failed'))
+      else complete({ ok: false, detail: 'Old binding failed', ravenUnavailable: 'Old binding failed',
+        ravenModels: [], models: [], effortChoices: [] })
+      await pending
+      expect(store.get().rows[0]!.raven_model_unavailable).toBeUndefined()
+      expect(store.get().menusFailed).toEqual({})
+      expect(store.get().menusBusy).toEqual([])
+    })
+
+  it('does not let an old refresh clear a new refresh busy state', async () => {
+    const original = row({ model_source: 'agent', raven_model: { provider: 'custom', model: 'old' } })
+    const finish: Array<(value: Awaited<ReturnType<ExtAgentsSource['refreshMenus']>>) => void> = []
+    install([original], { refreshMenus: () => new Promise(resolve => { finish.push(resolve) }) })
+    store.set({ rows: [original] })
+    const first = store.refreshMenus(original)
+    const changed = { ...original, raven_model: { provider: 'custom', model: 'new' } }
+    store.set({ rows: [changed] })
+    const second = store.refreshMenus(changed)
+    finish[0]!({ ok: false, detail: 'Old failure', ravenUnavailable: 'Old failure', models: [], effortChoices: [] })
+    await first
+    expect(store.get().menusBusy).toEqual([original.name])
+    finish[1]!({ ok: true, detail: '', ravenUnavailable: '', models: [], effortChoices: [] })
+    await second
+    expect(store.get().rows[0]!.raven_model_unavailable).toBe('')
+    expect(store.get().menusBusy).toEqual([])
+  })
+
+  it('updates the bound-model failure after refresh and clears it after the provider is repaired', async () => {
+    let unavailable = 'The model is not configured under the selected Raven provider.'
+    const reference = { provider: 'custom', model: 'custom/model' }
+    install([row({ model_source: 'agent', raven_model: reference })], {
+      refreshMenus: async () => ({ ok: !unavailable, detail: unavailable, ravenUnavailable: unavailable,
+        ravenModels: unavailable ? [] : [{ ...reference, name: 'Repaired model' }], models: choices, effortChoices: [] }),
+    })
+    await mount()
+    await openSheet('claude_code')
+    await click(pill())
+    await click(sheet()!.querySelector('.extAgents-mrf'))
+    expect(sheet()!.querySelector('.extAgents-mnote')!.textContent).toContain(unavailable)
+    expect(pill()!.textContent).toContain('custom/model')
+    unavailable = ''
+    await click(sheet()!.querySelector('.extAgents-mrf'))
+    expect(sheet()!.querySelector('.extAgents-mnote')).toBeNull()
+    expect(pill()!.textContent).toContain('Repaired model')
+  })
+
+  it('shows model and source on the existing card without opening the sheet', async () => {
+    install([row({ model_source: 'agent', raven_model: { provider: 'custom', model: 'custom/model' },
+      raven_model_choices: [{ provider: 'custom', model: 'custom/model', name: 'Configured model' }] })])
+    await mount()
+    const summary = document.querySelector('.extAgents-cmodel')!
+    expect(summary.textContent).toBe('Raven · custom · Configured model')
+    expect(summary.getAttribute('title')).toBe(summary.textContent)
+  })
 
   it('is not drawn for a server that has no model field', async () => {
     install([row()])
@@ -2336,10 +2494,8 @@ describe('the model pill', () => {
     expect(pill()!.disabled).toBe(false)
     expect(sheet()!.querySelector('.extAgents-mx')).toBeNull()
     await click(pill())
-    expect(picker()!.textContent).toContain('Anthropic')
-    expect(picker()!.textContent).toContain('OpenAI')
-    /* Beside the model's row, not inside it: placed against the whole row, so
-       it opens as wide as the sheet rather than from the pill's left edge. */
+    expect(modelButton('Sonnet')).toBeDefined()
+    expect(modelButton('GPT')).toBeDefined()
     expect(picker()!.closest('.extAgents-fld')).toBeNull()
     expect(picker()!.previousElementSibling!.contains(pill())).toBe(true)
     await click(modelButton('Sonnet'))
@@ -2372,11 +2528,11 @@ describe('the model pill', () => {
     await act(async () => {})
 
     expect(calls).toEqual([['claude_code', false]])
-    expect(picker()!.textContent).toContain('Anthropic')
-    expect(picker()!.textContent).toContain('Own key')
+    expect(modelButton('Sonnet')).toBeDefined()
+    expect(modelButton('deepseek-flash')).toBeDefined()
   })
 
-  it('re-reads from the button on the model row, forced, without opening the picker', async () => {
+  it('forces a re-read from the picker footer without selecting a model', async () => {
     const calls: boolean[] = []
     const r = row({ model_source: 'agent', model_choices: choices })
     install([r], {
@@ -2393,17 +2549,15 @@ describe('the model pill', () => {
     await mount()
     await openSheet('claude_code')
 
-    /* The re-read sits on the row of the list it re-reads, beside the pill,
-       not in the head beside the drawer's close control. */
-    const refresh = sheet()!.querySelector('.extAgents-grp .extAgents-fld .extAgents-mrf')
+    await click(pill())
+    const refresh = picker()!.querySelector('.model-picker-footer .extAgents-mrf')
     expect(refresh).toBeTruthy()
     expect(sheet()!.querySelector('.extAgents-head .extAgents-mrf')).toBeNull()
     await click(refresh)
     await act(async () => {})
 
-    expect(calls).toEqual([true])
-    await click(pill())
-    expect(picker()!.textContent).toContain('Own key')
+    expect(calls).toEqual([false, true])
+    expect(modelButton('deepseek-flash')).toBeDefined()
   })
 
   it('keeps the recorded menu when the re-read fails, and says why', async () => {
@@ -2419,14 +2573,14 @@ describe('the model pill', () => {
     await mount()
     await openSheet('claude_code')
 
+    await click(pill())
     await click(sheet()!.querySelector('.extAgents-mrf'))
     await act(async () => {})
 
     expect(sheet()!.textContent).toContain(
       'gui.agent.model_refresh_failed ' + JSON.stringify({ detail: 'the Mira host is down' }),
     )
-    await click(pill())
-    expect(picker()!.textContent).toContain('Anthropic')
+    expect(modelButton('Sonnet')).toBeDefined()
   })
 
   it('offers the agent\'s reasoning effort as its own field, and writes the pick or the clear', async () => {
@@ -2442,21 +2596,19 @@ describe('the model pill', () => {
         ],
       }),
     ])
+    setTranslator(key => key === 'gui.agent.effort_default_short' ? 'Default' : key === 'gui.agent.model_source_agent' ? 'Agent' : key)
     await mount()
     await openSheet('claude_code')
 
-    /* The agent's own "Default" rung would stand beside the segment that
-       clears to the agent's default under the same word, so this ladder keeps
-       the select. */
     expect(sheet()!.querySelector('.extAgents-rungs')).toBeNull()
     const select = sheet()!.querySelector<HTMLSelectElement>('.extAgents-effort')!
     expect(select).toBeTruthy()
     expect(select.value).toBe('low')
     expect([...select.options].map((o) => o.textContent)).toEqual([
-      'gui.agent.effort_default',
+      'Default',
       'Low',
       'High',
-      'Default',
+      'Default · Agent',
     ])
 
     const pick = async (value: string): Promise<void> => {
@@ -2467,16 +2619,19 @@ describe('the model pill', () => {
       })
     }
     await pick('high')
+    await pick('default')
     await pick('')
     expect(acts).toEqual([
       ['effort', 'claude_code', { effort: 'high' }],
+      ['effort', 'claude_code', { effort: 'default' }],
       ['effort', 'claude_code', { clear_effort: true }],
     ])
   })
 
-  it('draws a short effort ladder as one row of rungs, and writes the pick or the clear', async () => {
+  it('keeps a Raven-owned agent short effort ladder and writes the pick or the clear', async () => {
     const { acts } = install([
       row({
+        name: 'Raven-Code', preset: undefined, kind: 'acp', own: true,
         model_source: 'agent',
         model_choices: choices,
         effort: 'high',
@@ -2488,7 +2643,7 @@ describe('the model pill', () => {
       }),
     ])
     await mount()
-    await openSheet('claude_code')
+    await openSheet('Raven-Code')
     expect(sheet()!.querySelector('.extAgents-effort')).toBeNull()
     const rungs = (): HTMLButtonElement[] => [...sheet()!.querySelectorAll<HTMLButtonElement>('.extAgents-rungs button')]
     expect(rungs().map((b) => b.textContent)).toEqual(['gui.agent.effort_default_short', 'Low', 'High', 'Max'])
@@ -2499,16 +2654,17 @@ describe('the model pill', () => {
     await click(rungs()[3])
     await click(rungs()[0])
     expect(acts).toEqual([
-      ['effort', 'claude_code', { effort: 'max' }],
-      ['effort', 'claude_code', { clear_effort: true }],
+      ['effort', 'Raven-Code', { effort: 'max' }],
+      ['effort', 'Raven-Code', { clear_effort: true }],
     ])
   })
 
   /* The cap counts the agent's own rungs; the Default segment rides on top.
      Four offered rungs are the last that fit, and draw as five buttons. */
-  it('draws four offered rungs plus the Default segment at the boundary', async () => {
+  it('keeps four offered rungs plus Default for a Raven-owned agent', async () => {
     install([
       row({
+        name: 'Raven-Code', preset: undefined, kind: 'acp', own: true,
         model_source: 'agent',
         model_choices: choices,
         effort: 'low',
@@ -2516,7 +2672,7 @@ describe('the model pill', () => {
       }),
     ])
     await mount()
-    await openSheet('claude_code')
+    await openSheet('Raven-Code')
     expect(sheet()!.querySelector('.extAgents-effort')).toBeNull()
     const rungs = [...sheet()!.querySelectorAll<HTMLButtonElement>('.extAgents-rungs button')]
     expect(rungs.map((b) => b.textContent)).toEqual([
@@ -2548,6 +2704,17 @@ describe('the model pill', () => {
       'high',
       'xhigh',
     ])
+  })
+
+  it('uses the compact effort select even for a short third-party ladder', async () => {
+    install([row({ model_source: 'agent', model_choices: choices,
+      effort_choices: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }] })])
+    await mount()
+    await openSheet('claude_code')
+    expect(sheet()!.querySelector('.extAgents-rungs')).toBeNull()
+    const select = sheet()!.querySelector<HTMLSelectElement>('.extAgents-effort')!
+    expect([...select.options].map(o => o.value)).toEqual(['', 'low', 'high'])
+    expect(select.options[0]!.textContent).toBe('gui.agent.effort_default_short')
   })
 
   it('leaves effort to the row Connect writes, not to the preset', async () => {
@@ -2582,7 +2749,7 @@ describe('the model pill', () => {
 
     const select = sheet()!.querySelector<HTMLSelectElement>('.extAgents-effort')!
     expect(select.value).toBe('max')
-    expect([...select.options].map((o) => o.textContent)).toEqual(['gui.agent.effort_default', 'Low', 'max'])
+    expect([...select.options].map((o) => o.textContent)).toEqual(['gui.agent.effort_default_short', 'Low', 'max'])
   })
 
   it('draws no effort field for an agent that advertises none', async () => {
@@ -2590,6 +2757,25 @@ describe('the model pill', () => {
     await mount()
     await openSheet('claude_code')
     expect(sheet()!.querySelector('.extAgents-effort')).toBeNull()
+  })
+
+  it.each([false, true])('keeps OpenCode effort hidden without advertised levels, with Raven binding %s', async bound => {
+    const reference = { provider: 'custom', model: 'custom/gpt-4.1' }
+    const models = [{ value: 'native-local/gpt-4.1', name: 'Native GPT-4.1', group: '' }]
+    const ravenModels = [{ ...reference, name: 'Raven GPT-4.1' }]
+    const { acts } = install([row({ name: 'OpenCode', preset: 'opencode', kind: 'acp', model_source: 'agent',
+      model_choices: models, raven_model: bound ? reference : null, raven_model_choices: ravenModels, effort_choices: [] })], {
+      refreshMenus: async () => ({ ok: true, detail: '', models, ravenModels, effortChoices: [] }),
+    })
+    await mount()
+    await openSheet('OpenCode')
+    expect(sheet()!.textContent).not.toContain('gui.agent.effort_label')
+    expect(pill()!.textContent).toContain(bound ? 'Raven GPT-4.1' : 'gui.agent.model_own_default')
+    await click(pill())
+    expect(modelButton('Native GPT-4.1')).toBeDefined()
+    expect(modelButton('Raven GPT-4.1')).toBeDefined()
+    expect(sheet()!.textContent).not.toContain('gui.agent.effort_label')
+    expect(acts).toEqual([])
   })
 
   it('a menuless row can still be re-read, and the pill opens once it has a menu', async () => {
@@ -2606,7 +2792,7 @@ describe('the model pill', () => {
 
     expect(pill()!.disabled).toBe(false)
     await click(pill())
-    expect(picker()!.textContent).toContain('Anthropic')
+    expect(modelButton('Sonnet')).toBeDefined()
   })
 
   it('shows the chosen model by the name the agent gave it, and clears back to the default', async () => {
@@ -2614,8 +2800,10 @@ describe('the model pill', () => {
     await mount()
     await openSheet('claude_code')
     expect(pill()!.querySelector('.extAgents-mid')!.textContent).toBe('Sonnet')
-    expect(pill()!.querySelector('.extAgents-mpv')!.textContent).toBe('Anthropic')
-    await click(sheet()!.querySelector('.extAgents-mx'))
+    expect(pill()!.querySelector('.extAgents-modelsource')!.textContent).toBe('gui.agent.model_source_agent')
+    expect(pill()!.querySelector('.extAgents-modelsource')!.getAttribute('title')).toBe('Anthropic')
+    await click(pill())
+    await click(picker()!.querySelector('.extAgents-modelrestore'))
     expect(acts).toEqual([['model', 'claude_code', { clear_model: true }]])
   })
 
@@ -2844,8 +3032,9 @@ describe('the model pill', () => {
     await openSheet('quiet')
     expect(sheetName()).toBe('quiet')
     expect(pill()!.querySelector('.extAgents-mid')!.textContent).toBe('v/old')
-    expect(pill()!.disabled).toBe(true)
-    await click(sheet()!.querySelector('.extAgents-mx'))
+    expect(pill()!.disabled).toBe(false)
+    await click(pill())
+    await click(picker()!.querySelector('.extAgents-modelrestore'))
     expect(acts).toEqual([['model', 'quiet', { clear_model: true }]])
   })
 

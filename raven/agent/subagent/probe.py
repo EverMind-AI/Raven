@@ -1403,7 +1403,21 @@ def _launch_kw(cfg: Any) -> dict[str, Any]:
     return {"env": {**lent, **(getattr(cfg, "env", None) or {})}} if lent else {}
 
 
+_CAPABILITY_READS: dict[str, object] = {}
+
+
 async def record_capabilities(cfg: Any) -> Any:
+    """Publish only the latest capability read for an Agent row."""
+    token = object()
+    _CAPABILITY_READS[cfg.name] = token
+    try:
+        return await _record_capabilities(cfg, token)
+    finally:
+        if _CAPABILITY_READS.get(cfg.name) is token:
+            _CAPABILITY_READS.pop(cfg.name)
+
+
+async def _record_capabilities(cfg: Any, token: object) -> Any:
     """Measure an acp entry's capabilities live and write them down; the snapshot.
 
     The one writer the manual test, the connect and the model-menu refresh
@@ -1415,12 +1429,56 @@ async def record_capabilities(cfg: Any) -> Any:
     that had just replied. The handshake this records costs no tokens, so the
     connect and the menu read can afford it.
     """
-    from raven.acp_client.capabilities import SnapshotStore, verify_agent
+    from raven.acp_client.capabilities import SnapshotStore, mode_effort_choices, verify_agent
 
-    snapshot = await verify_agent(cfg, **_launch_kw(cfg))
+    if getattr(cfg, "raven_model", None) is not None:
+        from raven.agent.subagent.backends.model_reuse import prepare_launch
+        from raven.config.loader import load_config
+
+        launch = prepare_launch(cfg, cfg.raven_model, load_config())
+        await launch.warm_catalog()
+        measured_cfg = cfg.model_copy(update={"command": launch.command})
+        snapshot = await verify_agent(
+            measured_cfg,
+            env={**launch.env, **cfg.env},
+            expected_models=launch.models,
+            expected_version=launch.agent_version,
+        )
+        from raven.acp_client.capabilities import snapshot_fingerprint
+
+        snapshot = replace(snapshot, fingerprint=snapshot_fingerprint(cfg))
+    else:
+        snapshot = await verify_agent(cfg, **_launch_kw(cfg))
+    if _CAPABILITY_READS.get(cfg.name) is not token:
+        return replace(
+            snapshot, status="attention", stale=True, detail="A newer capability read superseded this result."
+        )
     _note_menu_re_measured(snapshot, getattr(cfg, "name", "") or "")
     store = SnapshotStore()
-    store.record(_test_record(snapshot, store.load([cfg], allow_stale=True).get(cfg.name)))
+    previous = store.load([cfg], allow_stale=True).get(cfg.name)
+    if getattr(cfg, "raven_model", None) is not None:
+        snapshot = replace(
+            snapshot,
+            model_choices=getattr(previous, "model_choices", ()),
+            available_models=getattr(previous, "available_models", ()),
+        )
+        if snapshot.usable:
+            modes = snapshot.available_modes
+            if mode_efforts := mode_effort_choices(snapshot.available_modes):
+                allowed = {choice.value for choice in launch.filter_efforts(mode_efforts)}
+                modes = tuple(mode for mode in modes if mode.id in allowed)
+            efforts = launch.filter_efforts(snapshot.effort_choices)
+            snapshot = replace(
+                snapshot,
+                effort_choices=efforts,
+                effort_option=snapshot.effort_option if efforts else "",
+                available_modes=modes,
+                model_menu_measured=snapshot.model_menu_measured
+                or bool(getattr(previous, "model_menu_measured", False)),
+            )
+            store.record(snapshot)
+            return snapshot
+    store.record(_test_record(snapshot, previous))
     return snapshot
 
 

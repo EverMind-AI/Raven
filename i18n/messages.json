@@ -6793,6 +6793,10 @@
       "en": "Its own default",
       "zh": "用它自己的默认"
     },
+    "gui.agent.model_raven_profile": {
+      "en": "Uses Raven model settings.",
+      "zh": "使用 Raven 模型配置。"
+    },
     "gui.agent.model_managed": {
       "en": "Managed by itself",
       "zh": "由它自己管理"
@@ -15308,6 +15312,26 @@
     "gui.skillsTools.view.hub_sub": {
       "en": "Market",
       "zh": "市场"
+    },
+    "gui.agent.model_restore_native": {
+      "en": "Use agent settings",
+      "zh": "恢复 Agent 原生配置"
+    },
+    "gui.agent.model_group_agent": {
+      "en": "Agent models",
+      "zh": "Agent 模型"
+    },
+    "gui.agent.model_group_raven": {
+      "en": "Raven models",
+      "zh": "Raven 模型"
+    },
+    "gui.agent.model_source_agent": {
+      "en": "Agent",
+      "zh": "Agent"
+    },
+    "gui.agent.model_native_default": {
+      "en": "Agent · Default settings",
+      "zh": "Agent · 原生默认配置"
     }
   }
 }
