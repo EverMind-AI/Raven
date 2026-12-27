@@ -16275,6 +16275,9 @@
     "They build up as you work with Raven.": "和 Raven 一起干点活，这里会慢慢攒起来。",
     "No memories match \"{q}\"": "没有和「{q}」相关的记忆",
     "Load more": "加载更多",
-    "Loading": "加载中"
+    "Loading": "加载中",
+    "By session": "按会话",
+    "Find memories by": "记忆查找方式",
+    "Raven session ID": "Raven 会话 ID"
   }
 }

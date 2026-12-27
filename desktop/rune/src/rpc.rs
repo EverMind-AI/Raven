@@ -2625,7 +2625,12 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     Err(error) => return Err(error),
                 }
             }
-            Action::LoadMemory { kind, query, page } => {
+            Action::LoadMemory {
+                kind,
+                query,
+                page,
+                conversation_id,
+            } => {
                 let mut params = json!({
                     "kind": kind,
                     "page": page,
@@ -2633,6 +2638,9 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 });
                 if !query.is_empty() {
                     params["q"] = json!(query);
+                }
+                if let Some(id) = conversation_id.filter(|id| !id.is_empty()) {
+                    params["conversation_id"] = json!(id);
                 }
                 match self.rpc.call::<MemoryList>("memory.list", params).await {
                     Ok(reply) => (self.notify)(Update::MemoryList {

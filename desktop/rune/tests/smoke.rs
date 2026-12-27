@@ -5698,6 +5698,65 @@ fn the_memory_list_turns_its_pages() {
 }
 
 #[test]
+fn everme_memories_can_be_found_by_session() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-memory-lookup-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the memory lookup directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("memory-lookup.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.30, "type": "tap", "key": "memory"}, {"t": 0.90, "type": "tap", "key": "memory-lookup-session"}]}"#,
+    )
+    .expect("write the memory lookup script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "memory-everme-ready".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.70,1.50".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted memory lookup run must finish");
+    let read = |index: usize| -> serde_json::Value {
+        let raw = std::fs::read_to_string(dir.join(format!("tree.{index}.json")))
+            .unwrap_or_else(|err| panic!("read tree {index}: {err}"));
+        serde_json::from_str(&raw).expect("the tree is valid JSON")
+    };
+    let topic = read(0);
+    let keys = tree_keys(&topic);
+    for key in [
+        "memory-lookup",
+        "memory-lookup-search",
+        "memory-lookup-session",
+        "memory-search",
+        "memory-ev-1",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the lookup row has no {key}: {keys:?}"
+        );
+    }
+    assert_eq!(
+        tree_name(&topic, "memory-lookup-session").as_deref(),
+        Some("By session")
+    );
+    assert_eq!(
+        tree_name(&topic, "memory-search").as_deref(),
+        Some("Search memories")
+    );
+    let session = read(1);
+    assert_eq!(
+        tree_name(&session, "memory-search").as_deref(),
+        Some("Raven session ID")
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn pressing_a_task_step_opens_the_turn_it_belongs_to() {
     let dir = std::env::temp_dir().join(format!("raven-rune-step-turn-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the step turn directory");

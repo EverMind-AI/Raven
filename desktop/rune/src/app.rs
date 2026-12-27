@@ -2748,6 +2748,8 @@ pub enum Action {
         kind: String,
         query: String,
         page: u64,
+        /// The Raven session to read EverMe memories by, instead of a query.
+        conversation_id: Option<String>,
     },
     /// Ask whether a memory backend switch waits for a running turn.
     CheckMemorySwitch {
@@ -5813,6 +5815,8 @@ pub struct State {
     pub memory_total: u64,
     pub memory_page: u64,
     pub memory_kind: String,
+    /// Whether EverMe is read by session id instead of by topic.
+    pub memory_by_session: bool,
     pub memory_query: TextEdit,
     pub memory_busy: bool,
     pub memory_selected: Option<String>,
@@ -6448,6 +6452,7 @@ impl Default for State {
             memory_total: 0,
             memory_page: 1,
             memory_kind: "episode".into(),
+            memory_by_session: false,
             memory_query: TextEdit::new(""),
             memory_busy: false,
             memory_selected: None,
@@ -10589,10 +10594,17 @@ impl State {
             return;
         }
         self.memory_error = None;
+        let typed = self.memory_query.text.trim().to_owned();
+        let (query, conversation_id) = if self.memory_by_session {
+            (String::new(), Some(typed))
+        } else {
+            (typed, None)
+        };
         self.memory_busy = self.dispatch(Action::LoadMemory {
             kind: self.memory_kind.clone(),
-            query: self.memory_query.text.trim().to_owned(),
+            query,
             page: self.memory_page,
+            conversation_id,
         });
     }
 
@@ -10601,6 +10613,18 @@ impl State {
             return;
         }
         self.memory_kind = kind.to_owned();
+        self.memory_selected = None;
+        self.memory_items = None;
+        self.memory_page = 1;
+        self.load_memory();
+    }
+
+    /// Search EverMe by session id instead of by topic, or back.
+    pub fn set_memory_by_session(&mut self, on: bool) {
+        if self.memory_by_session == on {
+            return;
+        }
+        self.memory_by_session = on;
         self.memory_selected = None;
         self.memory_items = None;
         self.memory_page = 1;
@@ -28716,6 +28740,35 @@ mod memory_paging_tests {
         assert_eq!(state.memory_page, 1);
         let action = actions.try_recv().expect("the search is read");
         assert!(matches!(action, Action::LoadMemory { page: 1, .. }));
+    }
+
+    #[test]
+    fn reading_by_session_sends_the_conversation_instead_of_a_query() {
+        let (mut state, mut actions) = wired();
+        state.memory_query = TextEdit::new("conv-7");
+        state.set_memory_by_session(true);
+        assert!(state.memory_by_session);
+        let action = actions.try_recv().expect("the session read is sent");
+        assert!(matches!(
+            action,
+            Action::LoadMemory {
+                query,
+                conversation_id: Some(id),
+                page: 1,
+                ..
+            } if query.is_empty() && id == "conv-7"
+        ));
+        state.memory_busy = false;
+        state.set_memory_by_session(false);
+        let action = actions.try_recv().expect("the topic search is sent");
+        assert!(matches!(
+            action,
+            Action::LoadMemory {
+                query,
+                conversation_id: None,
+                ..
+            } if query == "conv-7"
+        ));
     }
 }
 

@@ -20640,17 +20640,47 @@ fn memory_page(state: &State) -> El {
         ));
     }
     panel = panel.child(tabs);
+    let can_read_session = state
+        .memory_stats
+        .as_ref()
+        .is_some_and(|stats| stats.backend.as_deref() == Some("everme"))
+        && (state.memory_kind == "episode" || state.memory_kind == "agent_case");
+    if can_read_session {
+        panel = panel.child(
+            row()
+                .key("memory-lookup")
+                .role("group")
+                .label(crate::i18n::localize("Find memories by".into()))
+                .gap(4.0)
+                .child(button(
+                    "memory-lookup-search",
+                    "Search",
+                    !state.memory_by_session,
+                    !state.memory_busy,
+                    |s| s.set_memory_by_session(false),
+                ))
+                .child(button(
+                    "memory-lookup-session",
+                    "By session",
+                    state.memory_by_session,
+                    !state.memory_busy,
+                    |s| s.set_memory_by_session(true),
+                )),
+        );
+    }
+    let search_name = if state.memory_by_session {
+        "Raven session ID"
+    } else {
+        "Search memories"
+    };
     let mut search = text_input(&state.memory_query, TextStyle::new(12.5, 450.0))
         .key("memory-search")
-        .label(crate::i18n::localize("Search memories".into()))
+        .label(crate::i18n::localize(search_name.into()))
         .w_full()
         .h(32.0)
         .px(9.0)
         .color(color(TEXT))
-        .placeholder(
-            crate::i18n::localize("Search memories".into()),
-            color(MUTED),
-        )
+        .placeholder(crate::i18n::localize(search_name.into()), color(MUTED))
         .on_edit(|s: &mut State| &mut s.memory_query)
         .on_submit(|s: &mut State, _| s.search_memory());
     if state.memory_busy {
@@ -20695,7 +20725,7 @@ fn memory_page(state: &State) -> El {
         .gap(6.0)
         .child(list);
     let searching = !query.is_empty();
-    if !items.is_empty() {
+    if !items.is_empty() && !state.memory_by_session {
         let total = state.memory_total.to_string();
         let said = if searching {
             crate::i18n::fill("{n} matches", &[("n", &total)])
@@ -20711,7 +20741,7 @@ fn memory_page(state: &State) -> El {
         );
     }
     let pages = state.memory_page_count();
-    if !searching && pages > 1 {
+    if !searching && !state.memory_by_session && pages > 1 {
         let position = crate::i18n::fill(
             "Page {p} of {n}",
             &[

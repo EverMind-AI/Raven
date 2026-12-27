@@ -161,6 +161,33 @@ fn memory_store_scene(state: &mut State) {
     state.memory_selected = Some("ep-1".into());
 }
 
+/// The preview scene with EverMe connected and its memories browsable, so
+/// the lookup can be tried by topic or by session.
+fn memory_everme_ready_scene(state: &mut State) {
+    state.demo();
+    if let Some(stats) = state.memory_stats.as_mut() {
+        stats.backend = Some("everme".into());
+        stats.everme_status = Some("ready".into());
+        stats.available_backends.push("everme".into());
+    }
+    state.memory_items = Some(vec![crate::protocol::MemoryItem {
+        id: "ev-1".into(),
+        kind: "episode".into(),
+        subject: "A release on EverMe".into(),
+        summary: "Stored in the hosted memory.".into(),
+        body: String::new(),
+        key_insight: String::new(),
+        timestamp: Some("2026-12-27 09:30".into()),
+        score: None,
+        session_id: Some("demo:checks".into()),
+        profile_data: None,
+        quality_score: None,
+        confidence: None,
+        maturity_score: None,
+    }]);
+    state.memory_total = 1;
+}
+
 fn app_spec(init: fn() -> State) -> AppSpec<State> {
     AppSpec {
         min_size: Some((700.0, 510.0)),
@@ -171,6 +198,7 @@ fn app_spec(init: fn() -> State) -> AppSpec<State> {
             ("memory-note", memory_note_scene),
             ("memory-error", memory_error_scene),
             ("memory-store", memory_store_scene),
+            ("memory-everme-ready", memory_everme_ready_scene),
         ],
         poll: Some(poll),
         on_key: Some(global_key),
