@@ -3522,6 +3522,8 @@ pub enum Update {
         total: u64,
         note: Option<String>,
     },
+    /// The memory store could not be read: the gateway's sentence.
+    MemoryFailed(String),
     /// The switch waits for a running turn; the reader may still go ahead.
     MemorySwitchWaits {
         backend: String,
@@ -5790,6 +5792,7 @@ pub struct State {
     pub memory_switch_error: Option<String>,
     pub memory_local_busy: bool,
     pub memory_local_error: Option<String>,
+    pub memory_error: Option<String>,
     pub memory_cloud_key: TextEdit,
     pub memory_cloud_busy: bool,
     pub memory_cloud_error: Option<String>,
@@ -6416,6 +6419,7 @@ impl Default for State {
             memory_switch_error: None,
             memory_local_busy: false,
             memory_local_error: None,
+            memory_error: None,
             memory_cloud_key: TextEdit::new("").secure(),
             memory_cloud_busy: false,
             memory_cloud_error: None,
@@ -10530,6 +10534,7 @@ impl State {
         if self.memory_busy {
             return;
         }
+        self.memory_error = None;
         self.memory_busy = self.dispatch(Action::LoadMemory {
             kind: self.memory_kind.clone(),
             query: self.memory_query.text.trim().to_owned(),
@@ -10595,6 +10600,7 @@ impl State {
     /// Read the memory store again: the start panel's check again.
     pub fn recheck_memory(&mut self) {
         self.memory_local_error = None;
+        self.memory_error = None;
         self.dispatch(Action::LoadMemoryStats);
         self.memory_busy = false;
         self.load_memory();
@@ -15705,6 +15711,11 @@ impl State {
                 self.memory_total = total;
                 self.memory_note = note;
                 self.memory_busy = false;
+                self.memory_error = None;
+            }
+            Update::MemoryFailed(detail) => {
+                self.memory_busy = false;
+                self.memory_error = Some(detail);
             }
             Update::MemorySwitchWaits { backend } => {
                 self.memory_switch_busy = false;
@@ -28227,6 +28238,49 @@ mod memory_local_tests {
                 .iter()
                 .any(|action| matches!(action, Action::LoadMemory { .. }))
         );
+    }
+
+    #[test]
+    fn a_failed_read_says_so_and_a_recheck_tries_again() {
+        let (mut state, mut actions) = wired();
+        state.memory_busy = true;
+        state.apply(
+            Update::MemoryFailed("connection refused".into()),
+            &mut Tx::default(),
+        );
+        assert!(!state.memory_busy);
+        assert_eq!(state.memory_error.as_deref(), Some("connection refused"));
+        state.recheck_memory();
+        assert!(state.memory_error.is_none());
+        let mut reread = Vec::new();
+        while let Ok(action) = actions.try_recv() {
+            reread.push(action);
+        }
+        assert!(
+            reread
+                .iter()
+                .any(|action| matches!(action, Action::LoadMemoryStats))
+        );
+        assert!(
+            reread
+                .iter()
+                .any(|action| matches!(action, Action::LoadMemory { .. }))
+        );
+    }
+
+    #[test]
+    fn a_list_that_answers_again_clears_the_failure() {
+        let mut state = State::default();
+        state.memory_error = Some("connection refused".into());
+        state.apply(
+            Update::MemoryList {
+                items: Vec::new(),
+                total: 0,
+                note: None,
+            },
+            &mut Tx::default(),
+        );
+        assert!(state.memory_error.is_none());
     }
 }
 

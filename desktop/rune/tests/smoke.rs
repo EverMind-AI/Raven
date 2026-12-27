@@ -5305,6 +5305,72 @@ fn the_memory_page_says_when_its_store_cannot_be_read() {
 }
 
 #[test]
+fn the_memory_page_says_when_the_store_could_not_be_read() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-memory-error-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the memory error directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("memory-error.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.30, "type": "tap", "key": "memory"}, {"t": 1.00, "type": "tap", "key": "memory-error-retry"}]}"#,
+    )
+    .expect("write the memory error script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "memory-error".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.70,1.60".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted memory error run must finish");
+    let read = |index: usize| -> serde_json::Value {
+        let raw = std::fs::read_to_string(dir.join(format!("tree.{index}.json")))
+            .unwrap_or_else(|err| panic!("read tree {index}: {err}"));
+        serde_json::from_str(&raw).expect("the tree is valid JSON")
+    };
+    let failed = read(0);
+    let keys = tree_keys(&failed);
+    for key in ["memory-page", "memory-error-panel", "memory-error-retry"] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the memory error panel has no {key}: {keys:?}"
+        );
+    }
+    assert_eq!(
+        tree_name(&failed, "memory-error-retry").as_deref(),
+        Some("Retry")
+    );
+    for said in [
+        "Can't reach the memory service",
+        "The memory service did not answer.",
+        "Retry once it is back up.",
+    ] {
+        assert!(
+            tree_has_name(&failed, said),
+            "the error panel does not say {said:?}: {:?}",
+            tree_names(&failed)
+        );
+    }
+    assert!(
+        !keys.iter().any(|found| found == "memory-kind-episode"),
+        "the error panel takes the place of the list: {keys:?}"
+    );
+    let retried = read(1);
+    let keys = tree_keys(&retried);
+    assert!(
+        !keys.iter().any(|found| found == "memory-error-panel")
+            && keys.iter().any(|found| found == "memory-kind-episode"),
+        "a retry reads the store again: {keys:?}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn pressing_a_task_step_opens_the_turn_it_belongs_to() {
     let dir = std::env::temp_dir().join(format!("raven-rune-step-turn-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the step turn directory");

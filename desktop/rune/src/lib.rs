@@ -108,6 +108,16 @@ fn memory_note_scene(state: &mut State) {
     }
 }
 
+/// The preview scene whose memory store could not be read.
+fn memory_error_scene(state: &mut State) {
+    state.demo();
+    if let Some(stats) = state.memory_stats.as_mut() {
+        stats.local_running = true;
+    }
+    state.memory_items = Some(Vec::new());
+    state.memory_error = Some("The memory service did not answer.".into());
+}
+
 fn app_spec(init: fn() -> State) -> AppSpec<State> {
     AppSpec {
         min_size: Some((700.0, 510.0)),
@@ -116,6 +126,7 @@ fn app_spec(init: fn() -> State) -> AppSpec<State> {
             ("memory-cloud", memory_cloud_scene),
             ("memory-everme", memory_everme_scene),
             ("memory-note", memory_note_scene),
+            ("memory-error", memory_error_scene),
         ],
         poll: Some(poll),
         on_key: Some(global_key),

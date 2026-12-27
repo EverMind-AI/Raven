@@ -2612,20 +2612,34 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 self.load_dag(run_id).await?;
             }
             Action::LoadMemoryStats => {
-                let reply: MemoryStats = self.rpc.call("memory.stats", json!({})).await?;
-                (self.notify)(Update::MemoryStats(reply));
+                match self
+                    .rpc
+                    .call::<MemoryStats>("memory.stats", json!({}))
+                    .await
+                {
+                    Ok(reply) => (self.notify)(Update::MemoryStats(reply)),
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::MemoryFailed(error.message()));
+                    }
+                    Err(error) => return Err(error),
+                }
             }
             Action::LoadMemory { kind, query } => {
                 let mut params = json!({"kind": kind, "page": 1, "page_size": 50});
                 if !query.is_empty() {
                     params["q"] = json!(query);
                 }
-                let reply: MemoryList = self.rpc.call("memory.list", params).await?;
-                (self.notify)(Update::MemoryList {
-                    items: reply.items,
-                    total: reply.total,
-                    note: reply.note,
-                });
+                match self.rpc.call::<MemoryList>("memory.list", params).await {
+                    Ok(reply) => (self.notify)(Update::MemoryList {
+                        items: reply.items,
+                        total: reply.total,
+                        note: reply.note,
+                    }),
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::MemoryFailed(error.message()));
+                    }
+                    Err(error) => return Err(error),
+                }
             }
             Action::CheckMemorySwitch { backend } => {
                 let status = match self

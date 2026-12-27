@@ -16235,6 +16235,8 @@
     "Enable the everme-memory plugin in Raven and restart the app.": "请在 Raven 中启用 everme-memory 插件，然后重启应用。",
     "Reconnect EverMe": "重新连接 EverMe",
     "Connect EverMe": "连接 EverMe",
-    "Long-term memory is not connected": "长期记忆没有接上"
+    "Long-term memory is not connected": "长期记忆没有接上",
+    "Can't reach the memory service": "连不上记忆服务",
+    "Retry once it is back up.": "服务恢复后点重试即可。"
   }
 }

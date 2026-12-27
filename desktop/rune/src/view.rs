@@ -20203,6 +20203,31 @@ fn memory_note_panel(state: &State) -> El {
     )
 }
 
+/// The memory store could not be read: the service's own sentence, and the
+/// one retry that reads it again.
+fn memory_error_panel(detail: &str) -> El {
+    let inner = col()
+        .key("memory-error-panel")
+        .w_full()
+        .max_w(460.0)
+        .padding(22.0)
+        .gap(10.0)
+        .radius(12.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .child(label("Can't reach the memory service", 16.0, 620.0, TEXT))
+        .child(label(detail, 12.0, 450.0, ERROR).wrap_anywhere())
+        .child(label("Retry once it is back up.", 12.0, 450.0, MUTED).wrap_anywhere())
+        .child(button(
+            "memory-error-retry",
+            "Retry",
+            false,
+            true,
+            State::recheck_memory,
+        ));
+    col().w_full().grow(1.0).center().child(inner)
+}
+
 fn memory_page(state: &State) -> El {
     let mut panel = col()
         .key("memory-page")
@@ -20333,6 +20358,9 @@ fn memory_page(state: &State) -> El {
         MemoryPane::EverMeSetup => return panel.child(memory_everme_panel(state)),
         MemoryPane::Note => return panel.child(memory_note_panel(state)),
         MemoryPane::Store => {}
+    }
+    if let Some(detail) = &state.memory_error {
+        return panel.child(memory_error_panel(detail));
     }
     let kinds = ["episode", "profile", "agent_case", "agent_skill"];
     let mut tabs = row().w_full().gap(6.0);
