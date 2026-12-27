@@ -1964,6 +1964,8 @@ pub struct MemoryStats {
     pub local_startable: bool,
     #[serde(default)]
     pub cloud_key_set: bool,
+    #[serde(default)]
+    pub everme_status: Option<String>,
 }
 
 #[derive(Clone, Default, Deserialize)]

@@ -5234,6 +5234,77 @@ fn the_cloud_memory_store_asks_for_a_key() {
 }
 
 #[test]
+fn the_memory_page_says_when_its_store_cannot_be_read() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-memory-panes-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the memory panes directory");
+    let script = dir.join("memory-panes.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.30, "type": "tap", "key": "memory"}]}"#,
+    )
+    .expect("write the memory panes script");
+    let read = |name: &str| -> serde_json::Value {
+        let tree = dir.join(format!("{name}.json"));
+        App::new(raven_rune::spec())
+            .args([
+                "--scene".to_owned(),
+                name.to_owned(),
+                "--script".to_owned(),
+                script.to_string_lossy().into_owned(),
+                "--at".to_owned(),
+                "0.90".to_owned(),
+                "--tree".to_owned(),
+                tree.to_string_lossy().into_owned(),
+            ])
+            .try_run()
+            .unwrap_or_else(|err| panic!("the scripted {name} run must finish: {err}"));
+        let raw = std::fs::read_to_string(&tree)
+            .unwrap_or_else(|err| panic!("read the {name} tree: {err}"));
+        serde_json::from_str(&raw).expect("the tree is valid JSON")
+    };
+    let everme = read("memory-everme");
+    let keys = tree_keys(&everme);
+    for key in [
+        "memory-page",
+        "memory-everme-panel",
+        "memory-everme-recheck",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the everme panel has no {key}: {keys:?}"
+        );
+    }
+    assert!(
+        tree_has_name(&everme, "Can't reach EverMe"),
+        "the everme panel names why it cannot read: {:?}",
+        tree_names(&everme)
+    );
+    assert_eq!(
+        tree_name(&everme, "memory-everme-recheck").as_deref(),
+        Some("Check again")
+    );
+    let noted = read("memory-note");
+    let keys = tree_keys(&noted);
+    for key in ["memory-page", "memory-note-panel"] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the note panel has no {key}: {keys:?}"
+        );
+    }
+    assert!(
+        tree_has_name(&noted, "Long-term memory is not connected"),
+        "the note panel says the store is not connected: {:?}",
+        tree_names(&noted)
+    );
+    assert!(
+        tree_has_name(&noted, "The memory plugin is not installed."),
+        "the note panel shows the gateway's note: {:?}",
+        tree_names(&noted)
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn the_window_shortcut_keys_work_wherever_focus_is() {
     let dir = std::env::temp_dir().join(format!("raven-rune-shortcuts-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the shortcuts directory");

@@ -18345,6 +18345,7 @@ impl State {
             local_running: false,
             local_startable: true,
             cloud_key_set: false,
+            everme_status: None,
         });
         self.knowledge_status = Some(KnowledgeStatus {
             configured: true,
@@ -27797,6 +27798,7 @@ mod memory_switch_tests {
             local_running: true,
             local_startable: true,
             cloud_key_set: false,
+            everme_status: None,
         });
         (state, actions)
     }
@@ -27928,6 +27930,7 @@ mod memory_local_tests {
             local_running: false,
             local_startable: true,
             cloud_key_set: false,
+            everme_status: None,
         });
         (state, actions)
     }
@@ -28052,6 +28055,7 @@ mod memory_cloud_tests {
             local_running: false,
             local_startable: true,
             cloud_key_set: false,
+            everme_status: None,
         });
         (state, actions)
     }

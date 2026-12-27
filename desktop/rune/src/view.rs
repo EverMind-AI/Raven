@@ -19919,6 +19919,8 @@ enum MemoryPane {
     Store,
     LocalStart,
     CloudKey,
+    EverMeSetup,
+    Note,
 }
 
 fn memory_pane(
@@ -19929,6 +19931,10 @@ fn memory_pane(
     let Some(stats) = stats else {
         return MemoryPane::Store;
     };
+    if stats.backend.as_deref() == Some("everme") && stats.everme_status.as_deref() != Some("ready")
+    {
+        return MemoryPane::EverMeSetup;
+    }
     if stats.backend.as_deref() == Some("everos")
         && stats.available_backends.iter().any(|name| name == "everos")
         && !stats.local_running
@@ -19944,7 +19950,35 @@ fn memory_pane(
     {
         return MemoryPane::CloudKey;
     }
+    if stats.note.is_some() {
+        return MemoryPane::Note;
+    }
     MemoryPane::Store
+}
+
+/// A pane the memory page shows in place of the store: a title, the
+/// sentence that says why there is nothing to read, and an optional way out.
+fn memory_pane_shell(
+    key: &str,
+    title: &str,
+    detail: &str,
+    action: Option<(&str, &str, fn(&mut State))>,
+) -> El {
+    let mut inner = col()
+        .key(key)
+        .w_full()
+        .max_w(460.0)
+        .padding(22.0)
+        .gap(10.0)
+        .radius(12.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .child(label(title, 16.0, 620.0, TEXT))
+        .child(label(detail, 12.0, 450.0, MUTED).wrap_anywhere());
+    if let Some((key, title, action)) = action {
+        inner = inner.child(button(key, title, false, true, action));
+    }
+    col().w_full().grow(1.0).center().child(inner)
 }
 
 /// The local backend with no server: the one action that brings it back.
@@ -20103,6 +20137,59 @@ fn memory_cloud_panel(state: &State) -> El {
     col().w_full().grow(1.0).center().child(inner)
 }
 
+/// EverMe selected but not connected yet: what stands in for the store and
+/// the one check that reads it again.
+fn memory_everme_panel(state: &State) -> El {
+    let status = state
+        .memory_stats
+        .as_ref()
+        .and_then(|stats| stats.everme_status.as_deref());
+    let (title, detail) = match status {
+        Some("unavailable") => (
+            "Can't reach EverMe",
+            "Check your connection. If you use local memory, make sure EverMe Desktop is running.",
+        ),
+        Some("disabled") => (
+            "EverMe is disabled",
+            "Enable the everme-memory plugin in Raven and restart the app.",
+        ),
+        Some("unauthorized") => (
+            "Reconnect EverMe",
+            "Run evercli plugin install raven in a terminal, then restart Raven.",
+        ),
+        _ => (
+            "Connect EverMe",
+            "Run evercli plugin install raven in a terminal, then restart Raven.",
+        ),
+    };
+    memory_pane_shell(
+        "memory-everme-panel",
+        title,
+        detail,
+        Some((
+            "memory-everme-recheck",
+            "Check again",
+            State::recheck_memory,
+        )),
+    )
+}
+
+/// The store was consulted but this page has nothing to read: the gateway's
+/// note says where the memories live instead.
+fn memory_note_panel(state: &State) -> El {
+    let note = state
+        .memory_stats
+        .as_ref()
+        .and_then(|stats| stats.note.as_deref())
+        .unwrap_or("");
+    memory_pane_shell(
+        "memory-note-panel",
+        "Long-term memory is not connected",
+        note,
+        None,
+    )
+}
+
 fn memory_page(state: &State) -> El {
     let mut panel = col()
         .key("memory-page")
@@ -20230,6 +20317,8 @@ fn memory_page(state: &State) -> El {
     ) {
         MemoryPane::LocalStart => return panel.child(memory_local_panel(state)),
         MemoryPane::CloudKey => return panel.child(memory_cloud_panel(state)),
+        MemoryPane::EverMeSetup => return panel.child(memory_everme_panel(state)),
+        MemoryPane::Note => return panel.child(memory_note_panel(state)),
         MemoryPane::Store => {}
     }
     let kinds = ["episode", "profile", "agent_case", "agent_skill"];
@@ -25246,6 +25335,7 @@ mod memory_pane_tests {
             local_running,
             local_startable: true,
             cloud_key_set,
+            everme_status: None,
         }
     }
 
@@ -25275,5 +25365,25 @@ mod memory_pane_tests {
         let missing = stats("everos-cloud", &["everos"], false, false);
         assert_eq!(memory_pane(Some(&missing), false, false), MemoryPane::Store);
         assert_eq!(memory_pane(None, false, false), MemoryPane::Store);
+    }
+
+    #[test]
+    fn an_everme_store_that_is_not_connected_asks_to_connect() {
+        let mut down = stats("everme", &["everos", "everme"], false, false);
+        down.everme_status = Some("unavailable".into());
+        assert_eq!(
+            memory_pane(Some(&down), false, false),
+            MemoryPane::EverMeSetup
+        );
+        let mut ready = stats("everme", &["everos", "everme"], false, false);
+        ready.everme_status = Some("ready".into());
+        assert_eq!(memory_pane(Some(&ready), false, false), MemoryPane::Store);
+    }
+
+    #[test]
+    fn a_store_with_a_note_says_where_the_memories_live() {
+        let mut noted = stats("everos", &["everos"], true, false);
+        noted.note = Some("The memory plugin is not installed.".into());
+        assert_eq!(memory_pane(Some(&noted), false, false), MemoryPane::Note);
     }
 }

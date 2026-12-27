@@ -90,10 +90,33 @@ fn memory_cloud_scene(state: &mut State) {
     }
 }
 
+/// The preview scene with memory on EverMe, not yet connected.
+fn memory_everme_scene(state: &mut State) {
+    state.demo();
+    if let Some(stats) = state.memory_stats.as_mut() {
+        stats.backend = Some("everme".into());
+        stats.everme_status = Some("unavailable".into());
+    }
+}
+
+/// The preview scene whose memory store says where the memories live.
+fn memory_note_scene(state: &mut State) {
+    state.demo();
+    if let Some(stats) = state.memory_stats.as_mut() {
+        stats.local_running = true;
+        stats.note = Some("The memory plugin is not installed.".into());
+    }
+}
+
 fn app_spec(init: fn() -> State) -> AppSpec<State> {
     AppSpec {
         min_size: Some((700.0, 510.0)),
-        scenes: &[("demo", State::demo), ("memory-cloud", memory_cloud_scene)],
+        scenes: &[
+            ("demo", State::demo),
+            ("memory-cloud", memory_cloud_scene),
+            ("memory-everme", memory_everme_scene),
+            ("memory-note", memory_note_scene),
+        ],
         poll: Some(poll),
         on_key: Some(global_key),
         ..AppSpec::new("Raven Rune", (1060.0, 730.0), init, view::build)
