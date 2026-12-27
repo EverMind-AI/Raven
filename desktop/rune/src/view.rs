@@ -19852,6 +19852,67 @@ fn memory_row(state: &State, item: &MemoryItem) -> El {
     row
 }
 
+/// The memory page's source switch: the backends this install can read, with
+/// the one the page reads marked and the rest offered only when installed.
+fn memory_source_switch(state: &State) -> Option<El> {
+    let stats = state.memory_stats.as_ref()?;
+    if stats.backend.is_none() && stats.available_backends.is_empty() {
+        return None;
+    }
+    let mut group = row()
+        .key("memory-backends")
+        .role("group")
+        .label(crate::i18n::localize("Memory source".into()))
+        .gap(4.0);
+    for (name, title) in [
+        ("everos", "Local EverOS"),
+        ("everos-cloud", "EverOS Cloud"),
+        ("everme", "EverMe"),
+    ] {
+        let available = stats.available_backends.iter().any(|other| other == name);
+        let selected = stats.backend.as_deref() == Some(name);
+        let enabled = available && !state.memory_switch_busy;
+        let (bg, ink) = if selected {
+            (GOLD, BASE)
+        } else if enabled {
+            (PANEL, TEXT)
+        } else {
+            ("#24201b", "#8e8374")
+        };
+        let mut control = row()
+            .key(format!("memory-backend-{name}"))
+            .role("button")
+            .label(crate::i18n::localize(title.into()))
+            .checked(selected)
+            .focusable(enabled)
+            .disabled(!enabled)
+            .h(30.0)
+            .px(10.0)
+            .center()
+            .radius(7.0)
+            .fill(color(bg))
+            .child(label(title, 12.0, 600.0, ink));
+        if enabled {
+            control = control.on_press(move |s: &mut State| {
+                s.switch_memory_backend(name);
+            });
+            if !selected {
+                control = control.hover_fill(color("#332b21"));
+            }
+        }
+        if !available {
+            let help = if name == "everme" {
+                "Run evercli plugin install raven in a terminal, then restart Raven."
+            } else {
+                "Not installed in this Raven"
+            };
+            control = control.help(crate::i18n::localize(help.into()));
+        }
+        group = group.child(control);
+    }
+    Some(group)
+}
+
 fn memory_page(state: &State) -> El {
     let mut panel = col()
         .key("memory-page")
@@ -19860,21 +19921,80 @@ fn memory_page(state: &State) -> El {
         .padding(28.0)
         .gap(14.0)
         .fill(color(BASE));
-    panel = panel.child(
-        row()
-            .w_full()
-            .center_y()
-            .justify_between()
-            .child(label("Memory", 24.0, 650.0, TEXT))
-            .child(icon_button(
-                "memory-close",
-                &icons::CLOSE,
-                "Close",
-                false,
-                true,
-                State::close_memory,
-            )),
-    );
+    let mut header = row()
+        .w_full()
+        .center_y()
+        .justify_between()
+        .child(label("Memory", 24.0, 650.0, TEXT));
+    let mut end = row().center_y().gap(10.0);
+    if let Some(switch) = memory_source_switch(state) {
+        end = end.child(switch);
+    }
+    end = end.child(icon_button(
+        "memory-close",
+        &icons::CLOSE,
+        "Close",
+        false,
+        true,
+        State::close_memory,
+    ));
+    header = header.child(end);
+    panel = panel.child(header);
+    if state.memory_switch_confirm.is_some() {
+        panel = panel.child(
+            row()
+                .key("memory-switch-confirm")
+                .w_full()
+                .center_y()
+                .gap(10.0)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(label("A session is in progress", 13.0, 600.0, TEXT))
+                        .child(
+                            label(
+                                "Long-term memory switches when that turn finishes. Continue?",
+                                12.0,
+                                450.0,
+                                MUTED,
+                            )
+                            .wrap_anywhere(),
+                        ),
+                )
+                .child(button(
+                    "memory-switch-go",
+                    "Switch anyway",
+                    true,
+                    true,
+                    State::confirm_memory_backend,
+                ))
+                .child(button(
+                    "memory-switch-cancel",
+                    "Cancel",
+                    false,
+                    true,
+                    State::cancel_memory_backend,
+                )),
+        );
+    }
+    if let Some(notice) = &state.memory_switch_notice {
+        panel = panel.child(
+            row()
+                .key("memory-switch-notice")
+                .role("status")
+                .child(label(notice, 12.0, 450.0, MUTED).wrap_anywhere()),
+        );
+    }
+    if let Some(error) = &state.memory_switch_error {
+        panel = panel.child(
+            row()
+                .key("memory-switch-error")
+                .role("alert")
+                .child(label(error, 12.0, 450.0, ERROR).wrap_anywhere()),
+        );
+    }
     if let Some(error) = &state.error {
         panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
     }

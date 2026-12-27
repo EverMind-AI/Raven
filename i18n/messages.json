@@ -16202,6 +16202,15 @@
     "Searching messages...": "正在搜索消息...",
     "No conversation matches that.": "没有匹配的会话。",
     "{sessions} conversations, {hits} messages": "会话 {sessions} 个 · 消息 {hits} 条",
-    "Not available in an imported session": "导入会话中不可用"
+    "Not available in an imported session": "导入会话中不可用",
+    "Memory source": "记忆位置",
+    "Local EverOS": "本地 EverOS",
+    "EverOS Cloud": "EverOS 云端",
+    "EverMe": "EverMe",
+    "Not installed in this Raven": "这个 Raven 未安装",
+    "Run evercli plugin install raven in a terminal, then restart Raven.": "在终端运行 evercli plugin install raven，然后重启 Raven。",
+    "A session is in progress": "有会话正在进行",
+    "Long-term memory switches when that turn finishes. Continue?": "切换会在本轮结束后生效。继续吗？",
+    "Switch anyway": "仍然切换"
   }
 }

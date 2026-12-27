@@ -22,18 +22,18 @@ use crate::protocol::{
     KnowledgeChunksReply, KnowledgeDocuments, KnowledgeFolderReply, KnowledgeFolders,
     KnowledgePagesReply, KnowledgeSearch, KnowledgeStatus, MachineAdded, MachineInstallStarted,
     MachineProblems, MachineRemoved, MachineRows, MachinesLocalKeysReply, MemoryList, MemoryStats,
-    ModelCheckKey, ModelDisconnect, ModelFetchModelsReply, ModelOptions, ModelSaveKey,
-    OauthLoginReply, PlugReply, PlughubDetailReply, ProjectSkillsReply, ProviderKeyReply, Push,
-    Sent, Session, SessionBranch, SessionCleared, SessionCompressed, SessionDelete,
-    SessionEffortReply, SessionExport, SessionKnowledge, SessionList, SessionModeReply,
-    SessionOpen, SessionPinned, SessionSearch, SessionTitle, SettingsGet, SettingsSet,
-    SettingsUsage, SetupStatus, SkillDetail, SkillhubRemoveReply, SubagentCancelInstanceReply,
-    SubagentContext, SubagentInstanceCreateReply, SubagentInstanceForgetReply,
-    SubagentInstanceModeReply, SubagentInstanceModelReply, SubagentInstanceTurnsReply,
-    SubagentInstancesReply, SubagentList, SubagentPresetsReply, Subscription, SystemUpgrade,
-    SystemVersion, TaskBoardReply, TaskBoards, TaskList, TrajectoryBlockReply,
-    TrajectoryChangesReply, TrajectoryDetail, TrajectoryExportJob, TrajectoryExportStatus,
-    TrajectoryList, TrajectoryState, TrajectoryTurns, parse_board_reply,
+    MemorySwitchStatus, ModelCheckKey, ModelDisconnect, ModelFetchModelsReply, ModelOptions,
+    ModelSaveKey, OauthLoginReply, PlugReply, PlughubDetailReply, ProjectSkillsReply,
+    ProviderKeyReply, Push, Sent, Session, SessionBranch, SessionCleared, SessionCompressed,
+    SessionDelete, SessionEffortReply, SessionExport, SessionKnowledge, SessionList,
+    SessionModeReply, SessionOpen, SessionPinned, SessionSearch, SessionTitle, SettingsGet,
+    SettingsSet, SettingsUsage, SetupStatus, SkillDetail, SkillhubRemoveReply,
+    SubagentCancelInstanceReply, SubagentContext, SubagentInstanceCreateReply,
+    SubagentInstanceForgetReply, SubagentInstanceModeReply, SubagentInstanceModelReply,
+    SubagentInstanceTurnsReply, SubagentInstancesReply, SubagentList, SubagentPresetsReply,
+    Subscription, SystemUpgrade, SystemVersion, TaskBoardReply, TaskBoards, TaskList,
+    TrajectoryBlockReply, TrajectoryChangesReply, TrajectoryDetail, TrajectoryExportJob,
+    TrajectoryExportStatus, TrajectoryList, TrajectoryState, TrajectoryTurns, parse_board_reply,
 };
 
 /// What the host said about itself at the handshake.
@@ -613,6 +613,36 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
     async fn load_cron(&mut self) -> Result<()> {
         let reply: CronList = self.rpc.call("cron.list", json!({})).await?;
         (self.notify)(Update::Cron(reply.jobs));
+        Ok(())
+    }
+
+    /// Write the memory page's backend through settings; the page reads the
+    /// store again when the update lands.
+    async fn set_memory_backend(&mut self, backend: String) -> Result<()> {
+        match self
+            .rpc
+            .call::<SettingsSet>(
+                "settings.set",
+                json!({"key": "memory.backend", "value": backend.as_str()}),
+            )
+            .await
+        {
+            Ok(reply) if reply.applied => {
+                (self.notify)(Update::MemorySwitched {
+                    backend,
+                    warning: reply.warning,
+                });
+            }
+            Ok(reply) => {
+                (self.notify)(Update::MemorySwitchFailed(reply.warning.unwrap_or_else(
+                    || "The gateway did not apply the memory backend.".into(),
+                )));
+            }
+            Err(error @ Failure::Rejected { .. }) => {
+                (self.notify)(Update::MemorySwitchFailed(error.message()));
+            }
+            Err(error) => return Err(error),
+        }
         Ok(())
     }
 
@@ -2511,6 +2541,26 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     total: reply.total,
                     note: reply.note,
                 });
+            }
+            Action::CheckMemorySwitch { backend } => {
+                let status = match self
+                    .rpc
+                    .call::<MemorySwitchStatus>("memory.switchStatus", json!({}))
+                    .await
+                {
+                    Ok(status) => status,
+                    // The probe explains the wait; the write still guards the turn.
+                    Err(Failure::Rejected { .. }) => MemorySwitchStatus::default(),
+                    Err(error) => return Err(error),
+                };
+                if status.active {
+                    (self.notify)(Update::MemorySwitchWaits { backend });
+                } else {
+                    self.set_memory_backend(backend).await?;
+                }
+            }
+            Action::SetMemoryBackend { backend } => {
+                self.set_memory_backend(backend).await?;
             }
             Action::LoadKnowledgeBases => {
                 let bases: KnowledgeBases =

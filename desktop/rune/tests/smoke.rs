@@ -5035,6 +5035,92 @@ fn the_memory_fault_stands_over_the_conversation() {
 }
 
 #[test]
+fn the_memory_page_offers_its_sources() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-memory-switch-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the memory switch directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("memory-switch.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.30, "type": "tap", "key": "memory"}]}"#,
+    )
+    .expect("write the memory switch script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--at".to_owned(),
+            "0.90".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted memory switch run must finish");
+    let raw = std::fs::read_to_string(&tree).expect("read the memory switch tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the memory switch tree is valid JSON");
+    let keys = tree_keys(&tree);
+    for key in [
+        "memory-page",
+        "memory-backends",
+        "memory-backend-everos",
+        "memory-backend-everos-cloud",
+        "memory-backend-everme",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the memory page has no {key}: {keys:?}"
+        );
+    }
+    assert_eq!(
+        tree_name(&tree, "memory-backend-everos").as_deref(),
+        Some("Local EverOS")
+    );
+    assert_eq!(
+        tree_name(&tree, "memory-backend-everos-cloud").as_deref(),
+        Some("EverOS Cloud")
+    );
+    let accessibility = tree
+        .get("accessibility")
+        .expect("the tree carries accessibility nodes");
+    let states = |key: &str| -> Vec<String> {
+        a11y_node(accessibility, key)
+            .and_then(|node| node.get("states"))
+            .and_then(serde_json::Value::as_array)
+            .map(|states| {
+                states
+                    .iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    assert!(
+        states("memory-backend-everos")
+            .iter()
+            .any(|state| state == "checked"),
+        "the backend in use is marked: {:?}",
+        states("memory-backend-everos")
+    );
+    assert!(
+        !states("memory-backend-everos-cloud")
+            .iter()
+            .any(|state| state == "checked")
+    );
+    assert!(
+        states("memory-backend-everme")
+            .iter()
+            .any(|state| state == "disabled"),
+        "an uninstalled backend is not selectable: {:?}",
+        states("memory-backend-everme")
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn the_rail_s_notice_offers_the_newer_release() {
     let dir = std::env::temp_dir().join(format!("raven-rune-update-note-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the update notice directory");

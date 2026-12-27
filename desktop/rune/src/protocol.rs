@@ -1956,6 +1956,14 @@ pub struct MemoryStats {
     pub agent_skills: u64,
     #[serde(default)]
     pub note: Option<String>,
+    #[serde(default)]
+    pub available_backends: Vec<String>,
+}
+
+#[derive(Clone, Default, Deserialize)]
+pub struct MemorySwitchStatus {
+    #[serde(default)]
+    pub active: bool,
 }
 
 #[derive(Clone, Deserialize)]

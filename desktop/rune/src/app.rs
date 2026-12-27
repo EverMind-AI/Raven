@@ -2740,6 +2740,14 @@ pub enum Action {
         kind: String,
         query: String,
     },
+    /// Ask whether a memory backend switch waits for a running turn.
+    CheckMemorySwitch {
+        backend: String,
+    },
+    /// Write the memory page's backend through settings.
+    SetMemoryBackend {
+        backend: String,
+    },
     LoadKnowledge,
     LoadKnowledgeDocs {
         base_id: String,
@@ -3504,6 +3512,17 @@ pub enum Update {
         total: u64,
         note: Option<String>,
     },
+    /// The switch waits for a running turn; the reader may still go ahead.
+    MemorySwitchWaits {
+        backend: String,
+    },
+    /// The gateway wrote the new memory backend, with its warning if any.
+    MemorySwitched {
+        backend: String,
+        warning: Option<String>,
+    },
+    /// The gateway refused the memory backend switch.
+    MemorySwitchFailed(String),
     KnowledgeStatus(KnowledgeStatus),
     KnowledgeBases(Vec<KnowledgeBase>),
     /// The bases a conversation may search, as the gateway answers after a
@@ -5697,6 +5716,12 @@ pub struct State {
     pub memory_query: TextEdit,
     pub memory_busy: bool,
     pub memory_selected: Option<String>,
+    pub memory_switch_busy: bool,
+    /// The backend the reader picked while a running turn makes the switch
+    /// wait for their answer.
+    pub memory_switch_confirm: Option<String>,
+    pub memory_switch_notice: Option<String>,
+    pub memory_switch_error: Option<String>,
     pub knowledge_open: bool,
     pub knowledge_status: Option<KnowledgeStatus>,
     pub knowledge_bases: Option<Vec<KnowledgeBase>>,
@@ -6309,6 +6334,10 @@ impl Default for State {
             memory_query: TextEdit::new(""),
             memory_busy: false,
             memory_selected: None,
+            memory_switch_busy: false,
+            memory_switch_confirm: None,
+            memory_switch_notice: None,
+            memory_switch_error: None,
             knowledge_open: false,
             knowledge_status: None,
             knowledge_bases: None,
@@ -10429,6 +10458,39 @@ impl State {
         self.memory_selected = None;
         self.memory_items = None;
         self.load_memory();
+    }
+
+    /// Switch the memory page's store to another backend: a turn in flight
+    /// asks the reader first, the way the web client's source switch does.
+    pub fn switch_memory_backend(&mut self, backend: &str) {
+        let Some(stats) = &self.memory_stats else {
+            return;
+        };
+        if self.memory_switch_busy
+            || stats.backend.as_deref() == Some(backend)
+            || !stats.available_backends.iter().any(|name| name == backend)
+        {
+            return;
+        }
+        self.memory_switch_confirm = None;
+        self.memory_switch_notice = None;
+        self.memory_switch_error = None;
+        self.memory_switch_busy = self.dispatch(Action::CheckMemorySwitch {
+            backend: backend.to_owned(),
+        });
+    }
+
+    /// Go ahead with a switch that waits for the running turn.
+    pub fn confirm_memory_backend(&mut self) {
+        let Some(backend) = self.memory_switch_confirm.take() else {
+            return;
+        };
+        self.memory_switch_error = None;
+        self.memory_switch_busy = self.dispatch(Action::SetMemoryBackend { backend });
+    }
+
+    pub fn cancel_memory_backend(&mut self) {
+        self.memory_switch_confirm = None;
     }
 
     pub fn search_memory(&mut self) {
@@ -14592,6 +14654,7 @@ impl State {
                 self.dag_busy = false;
                 self.dag_snapshot_busy = false;
                 self.memory_busy = false;
+                self.memory_switch_busy = false;
                 self.knowledge_busy = false;
                 self.subagent_busy = false;
                 self.subagent_context_busy = false;
@@ -15411,6 +15474,31 @@ impl State {
                 self.memory_total = total;
                 self.memory_note = note;
                 self.memory_busy = false;
+            }
+            Update::MemorySwitchWaits { backend } => {
+                self.memory_switch_busy = false;
+                self.memory_switch_confirm = Some(backend);
+            }
+            Update::MemorySwitched { backend, warning } => {
+                self.memory_switch_busy = false;
+                self.memory_switch_error = None;
+                self.memory_switch_notice = warning;
+                if let Some(stats) = &mut self.memory_stats {
+                    stats.backend = Some(backend);
+                }
+                self.memory_items = None;
+                self.memory_selected = None;
+                self.memory_busy = false;
+                self.dispatch(Action::LoadMemoryStats);
+                self.load_memory();
+            }
+            Update::MemorySwitchFailed(detail) => {
+                self.memory_switch_busy = false;
+                self.memory_switch_notice = None;
+                self.memory_switch_error = Some(detail);
+                self.memory_busy = false;
+                self.dispatch(Action::LoadMemoryStats);
+                self.load_memory();
             }
             Update::KnowledgeStatus(status) => {
                 self.knowledge_status = Some(status);
@@ -18015,6 +18103,16 @@ impl State {
         self.version = Some(("1.5.0".into(), "1.5.0".into(), "1.0".into()));
         self.about_config_path = Some("~/.raven/config.json".into());
         self.about_workspace = Some("~/.raven/workspace".into());
+        self.memory_stats = Some(MemoryStats {
+            ok: true,
+            backend: Some("everos".into()),
+            episodes: 18,
+            profiles: 2,
+            agent_cases: 4,
+            agent_skills: 1,
+            note: None,
+            available_backends: vec!["everos".into(), "everos-cloud".into()],
+        });
         self.knowledge_status = Some(KnowledgeStatus {
             configured: true,
             model: "bge-m3".into(),
@@ -27366,6 +27464,134 @@ mod memory_fault_tests {
             &mut Tx::default(),
         );
         assert!(state.memory_fault.is_none());
+    }
+}
+
+#[cfg(test)]
+mod memory_switch_tests {
+    use super::*;
+
+    fn wired() -> (State, tokio::sync::mpsc::UnboundedReceiver<Action>) {
+        let mut state = State::default();
+        let (sender, actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.memory_stats = Some(MemoryStats {
+            ok: true,
+            backend: Some("everos".into()),
+            episodes: 0,
+            profiles: 0,
+            agent_cases: 0,
+            agent_skills: 0,
+            note: None,
+            available_backends: vec!["everos".into(), "everos-cloud".into()],
+        });
+        (state, actions)
+    }
+
+    #[test]
+    fn picking_another_installed_backend_asks_before_writing() {
+        let (mut state, mut actions) = wired();
+        state.switch_memory_backend("everos");
+        state.switch_memory_backend("everme");
+        assert!(
+            actions.try_recv().is_err(),
+            "the current and the uninstalled backend are not offered a switch"
+        );
+
+        state.switch_memory_backend("everos-cloud");
+        assert!(state.memory_switch_busy);
+        let action = actions.try_recv().expect("the switch is checked first");
+        assert!(matches!(
+            action,
+            Action::CheckMemorySwitch { backend } if backend == "everos-cloud"
+        ));
+    }
+
+    #[test]
+    fn a_switch_that_waits_asks_the_reader_first() {
+        let mut state = State::default();
+        state.memory_switch_busy = true;
+        state.apply(
+            Update::MemorySwitchWaits {
+                backend: "everos-cloud".into(),
+            },
+            &mut Tx::default(),
+        );
+        assert_eq!(state.memory_switch_confirm.as_deref(), Some("everos-cloud"));
+        assert!(!state.memory_switch_busy);
+    }
+
+    #[test]
+    fn going_ahead_writes_the_chosen_backend() {
+        let (mut state, mut actions) = wired();
+        state.memory_switch_confirm = Some("everos-cloud".into());
+        state.confirm_memory_backend();
+        assert!(state.memory_switch_confirm.is_none());
+        assert!(state.memory_switch_busy);
+        let action = actions.try_recv().expect("the switch is written");
+        assert!(matches!(
+            action,
+            Action::SetMemoryBackend { backend } if backend == "everos-cloud"
+        ));
+    }
+
+    #[test]
+    fn a_switched_backend_becomes_the_one_the_page_reads() {
+        let (mut state, mut actions) = wired();
+        state.memory_switch_busy = true;
+        state.memory_items = Some(Vec::new());
+        state.apply(
+            Update::MemorySwitched {
+                backend: "everos-cloud".into(),
+                warning: Some(
+                    "Saved. A turn is running; the memory backend switches when that turn finishes."
+                        .into(),
+                ),
+            },
+            &mut Tx::default(),
+        );
+        assert_eq!(
+            state
+                .memory_stats
+                .as_ref()
+                .and_then(|stats| stats.backend.as_deref()),
+            Some("everos-cloud")
+        );
+        assert_eq!(
+            state.memory_switch_notice.as_deref(),
+            Some("Saved. A turn is running; the memory backend switches when that turn finishes.")
+        );
+        assert!(!state.memory_switch_busy);
+        assert!(state.memory_items.is_none());
+        let mut reread = Vec::new();
+        while let Ok(action) = actions.try_recv() {
+            reread.push(action);
+        }
+        assert!(
+            reread
+                .iter()
+                .any(|action| matches!(action, Action::LoadMemoryStats))
+        );
+        assert!(
+            reread
+                .iter()
+                .any(|action| matches!(action, Action::LoadMemory { .. }))
+        );
+    }
+
+    #[test]
+    fn a_refused_switch_says_why() {
+        let (mut state, _actions) = wired();
+        state.memory_switch_busy = true;
+        state.apply(
+            Update::MemorySwitchFailed("unknown memory backend: 'gone'; installed: everos".into()),
+            &mut Tx::default(),
+        );
+        assert_eq!(
+            state.memory_switch_error.as_deref(),
+            Some("unknown memory backend: 'gone'; installed: everos")
+        );
+        assert!(!state.memory_switch_busy);
     }
 }
 
