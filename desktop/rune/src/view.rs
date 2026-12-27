@@ -19870,11 +19870,29 @@ fn memory_kind_label(kind: &str) -> &'static str {
 fn memory_row(state: &State, item: &MemoryItem) -> El {
     let selected = state.memory_selected.as_deref() == Some(item.id.as_str());
     let id = item.id.clone();
-    let subject = if item.subject.is_empty() {
+    let subject = if !item.subject.is_empty() {
+        item.subject.as_str()
+    } else if !item.summary.is_empty() {
         item.summary.as_str()
     } else {
-        item.subject.as_str()
+        item.id.as_str()
     };
+    let sub = if item.kind == "agent_case" {
+        if !item.key_insight.is_empty() {
+            item.key_insight.as_str()
+        } else {
+            item.body.as_str()
+        }
+    } else if !item.summary.is_empty() {
+        item.summary.as_str()
+    } else {
+        item.body.as_str()
+    };
+    let when = item
+        .timestamp
+        .as_deref()
+        .map(memory_when)
+        .unwrap_or_default();
     let mut row = row()
         .key(format!("memory-{}", item.id))
         .role("button")
@@ -19898,16 +19916,33 @@ fn memory_row(state: &State, item: &MemoryItem) -> El {
                 .min_w(0.0)
                 .gap(1.0)
                 .child(label(subject, 12.5, 550.0, if selected { TEXT } else { MUTED }).truncate())
-                .child(label(item.summary.as_str(), 11.0, 450.0, MUTED).truncate()),
+                .child(label(sub, 11.0, 450.0, MUTED).truncate()),
         )
-        .child(label(
-            item.timestamp.as_deref().unwrap_or(""),
-            10.5,
-            450.0,
-            MUTED,
-        ));
+        .child(label(when.as_str(), 10.5, 450.0, MUTED));
     row = row.on_press(move |s: &mut State| s.select_memory(&id));
     row
+}
+
+/// A memory's timestamp as the web client words it: the month and day, then
+/// the clock; a stamp that does not read stays as it came.
+fn memory_when(iso: &str) -> String {
+    let Some(when) = crate::clock::parse(iso) else {
+        return iso.to_owned();
+    };
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let month = crate::i18n::localize(MONTHS[(when.month as usize).clamp(1, 12) - 1].to_owned());
+    let day = when.day.to_string();
+    let hm = format!("{:02}:{:02}", when.hour, when.minute);
+    crate::i18n::fill(
+        "{month} {day} {hm}",
+        &[
+            ("month", month.as_str()),
+            ("day", day.as_str()),
+            ("hm", hm.as_str()),
+        ],
+    )
 }
 
 /// The memory page's source switch: the backends this install can read, with
@@ -19929,7 +19964,7 @@ fn memory_detail(item: &MemoryItem) -> El {
     };
     let mut meta = vec![memory_kind_label(&item.kind).to_owned()];
     if let Some(when) = item.timestamp.as_deref().filter(|value| !value.is_empty()) {
-        meta.push(when.to_owned());
+        meta.push(memory_when(when));
     }
     detail = detail
         .child(label(name, 16.0, 620.0, TEXT).wrap_anywhere())
@@ -20634,6 +20669,7 @@ fn memory_page(state: &State) -> El {
             MUTED,
         ));
     };
+    let query = state.memory_query.text.trim();
     let mut list = col()
         .key("memory-list")
         .w_full()
@@ -20642,18 +20678,12 @@ fn memory_page(state: &State) -> El {
         .scroll(ScrollSpec::default())
         .gap(3.0);
     if items.is_empty() {
-        list = list.child(
-            label(
-                state
-                    .memory_note
-                    .as_deref()
-                    .unwrap_or("No memories in this kind."),
-                12.0,
-                450.0,
-                MUTED,
-            )
-            .wrap_anywhere(),
-        );
+        if let Some(note) = state.memory_note.as_deref().filter(|note| !note.is_empty()) {
+            list = list.child(label(note, 12.0, 450.0, MUTED).wrap_anywhere());
+        } else if !query.is_empty() {
+            let said = crate::i18n::fill("No memories match \"{q}\"", &[("q", query)]);
+            list = list.child(label(said.as_str(), 12.0, 450.0, MUTED).wrap_anywhere());
+        }
     }
     for item in items {
         list = list.child(memory_row(state, item));
@@ -20664,7 +20694,7 @@ fn memory_page(state: &State) -> El {
         .h_full()
         .gap(6.0)
         .child(list);
-    let searching = !state.memory_query.text.trim().is_empty();
+    let searching = !query.is_empty();
     if !items.is_empty() {
         let total = state.memory_total.to_string();
         let said = if searching {
@@ -20716,10 +20746,23 @@ fn memory_page(state: &State) -> El {
         .and_then(|id| items.iter().find(|item| item.id == id))
     {
         Some(item) => memory_detail(item),
-        None => col()
+        None if items.is_empty() && query.is_empty() => col()
             .grow(1.0)
             .center()
-            .child(label("Select a memory", 13.0, 500.0, MUTED)),
+            .gap(6.0)
+            .child(label("No memories yet", 15.0, 620.0, TEXT))
+            .child(label(
+                "They build up as you work with Raven.",
+                12.0,
+                450.0,
+                MUTED,
+            )),
+        None => {
+            col()
+                .grow(1.0)
+                .center()
+                .child(label("Pick a memory on the left", 13.0, 500.0, MUTED))
+        }
     };
     panel.child(
         row()
@@ -25952,7 +25995,7 @@ mod memory_pane_tests {
 
 #[cfg(test)]
 mod memory_detail_tests {
-    use super::{memory_profile_value, score_band, score_share};
+    use super::{memory_profile_value, memory_when, score_band, score_share};
     use serde_json::json;
 
     #[test]
@@ -25962,6 +26005,13 @@ mod memory_detail_tests {
         assert_eq!(score_band(0.8).0, "High");
         assert_eq!(score_band(0.5).0, "Medium");
         assert_eq!(score_band(0.42).0, "Low");
+    }
+
+    #[test]
+    fn a_memory_timestamp_reads_as_month_day_and_clock() {
+        assert_eq!(memory_when("2026-12-27 09:30"), "Dec 27 09:30");
+        assert_eq!(memory_when("2026-01-05T08:07:11Z"), "Jan 5 08:07");
+        assert_eq!(memory_when("not a date"), "not a date");
     }
 
     #[test]

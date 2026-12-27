@@ -16256,6 +16256,23 @@
     "Derived": "推导",
     "Attribute": "属性",
     "Artifact": "记录",
-    "Show completed {n}": "显示已完成 {n}"
+    "Show completed {n}": "显示已完成 {n}",
+    "{month} {day} {hm}": "{month}{day}日 {hm}",
+    "Jan": "1月",
+    "Feb": "2月",
+    "Mar": "3月",
+    "Apr": "4月",
+    "May": "5月",
+    "Jun": "6月",
+    "Jul": "7月",
+    "Aug": "8月",
+    "Sep": "9月",
+    "Oct": "10月",
+    "Nov": "11月",
+    "Dec": "12月",
+    "Pick a memory on the left": "在左边选一条记忆",
+    "No memories yet": "暂无记忆",
+    "They build up as you work with Raven.": "和 Raven 一起干点活，这里会慢慢攒起来。",
+    "No memories match \"{q}\"": "没有和「{q}」相关的记忆"
   }
 }
