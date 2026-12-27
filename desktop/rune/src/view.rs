@@ -24703,6 +24703,79 @@ fn trajectory_entry_row(state: &State, entry: &TrajectoryEntry) -> El {
     item
 }
 
+/// The readable title of a block the gateway names by id, when the
+/// catalogue knows it; any other id stays as the gateway wrote it.
+fn trajectory_block_title(id: &str) -> &str {
+    match id {
+        "content" => "Content",
+        "media" => "Attachments",
+        "origin" => "Origin",
+        "capabilities" => "Capabilities",
+        "end" => "How the turn ended",
+        "turn" => "Turn",
+        "messages" => "Messages",
+        "system" => "System prompt",
+        "prompt" => "User input",
+        "model" => "Model and parameters",
+        "tools" => "Tool definitions",
+        "request" => "Request",
+        "thinking" => "Thinking",
+        "reasoning" => "Reasoning",
+        "thinkingBlocks" => "Thinking blocks",
+        "toolCalls" => "Tool calls",
+        "finish" => "Finish",
+        "usage" => "Usage",
+        "response" => "Response metadata",
+        "tool" => "Tool",
+        "params" => "Parameters",
+        "schema" => "Schema",
+        "result" => "Result",
+        "skill" => "Skill",
+        "skills" => "Skills",
+        "stats" => "Statistics",
+        "query" => "Query",
+        "decision" => "Decision",
+        "task" => "Task",
+        "candidates" => "Candidates",
+        "agent" => "Agent",
+        "settings" => "Settings",
+        "hits" => "Hits",
+        "injected" => "Injected skills",
+        "used" => "Used skills",
+        "position" => "Position",
+        "operation" => "Operation",
+        "qa" => "Question and answer",
+        "summary" => "Reply summary",
+        "plugin" => "Plugin",
+        "contribution" => "Contribution",
+        "transcript" => "Transcript",
+        "frames" => "Frame references",
+        "replay" => "Replay",
+        "attributes" => "Attributes",
+        "error" => "Error",
+        "timing" => "Timing",
+        "relations" => "Relations",
+        "integrity" => "Data integrity",
+        "raw" => "Raw record",
+        "outline" => "Outline",
+        other => other,
+    }
+}
+
+/// The sentence an availability code stands for; a code the catalogue does
+/// not know stays the code itself.
+fn trajectory_availability(code: &str) -> &str {
+    match code {
+        "empty" => "Recorded, but empty",
+        "missing" => "The recorded file is missing",
+        "not_recorded" => "Not recorded",
+        "truncated" => "Over the read limit; only part is shown",
+        "unreadable" => "The recorded file could not be read",
+        "unsupported" => "Not supported for this entry",
+        other => other,
+    }
+}
+
 fn trajectory_block_row(state: &State, block: &TrajectoryBlockDescriptor) -> El {
     let preview = block
         .preview
@@ -24722,13 +24795,13 @@ fn trajectory_block_row(state: &State, block: &TrajectoryBlockDescriptor) -> El 
                 .center_y()
                 .gap(8.0)
                 .child(
-                    label(block.id.as_str(), 12.0, 600.0, TEXT)
+                    label(trajectory_block_title(&block.id), 12.0, 600.0, TEXT)
                         .grow(1.0)
                         .truncate(),
                 )
                 .child(label(block.renderer.as_str(), 10.5, 450.0, MUTED))
                 .child(label(
-                    block.availability.as_str(),
+                    trajectory_availability(&block.availability),
                     10.5,
                     500.0,
                     if block.availability == "available" {
@@ -26143,5 +26216,27 @@ mod trajectory_copy_tests {
             trajectory_block_copy_text("items", &json!({"other": 1})),
             "[]"
         );
+    }
+}
+
+#[cfg(test)]
+mod trajectory_label_tests {
+    use super::{trajectory_availability, trajectory_block_title};
+
+    #[test]
+    fn a_known_block_id_reads_as_its_title() {
+        assert_eq!(trajectory_block_title("content"), "Content");
+        assert_eq!(trajectory_block_title("model"), "Model and parameters");
+        assert_eq!(trajectory_block_title("block-1"), "block-1");
+    }
+
+    #[test]
+    fn a_known_availability_code_reads_as_a_sentence() {
+        assert_eq!(trajectory_availability("not_recorded"), "Not recorded");
+        assert_eq!(
+            trajectory_availability("truncated"),
+            "Over the read limit; only part is shown"
+        );
+        assert_eq!(trajectory_availability("available"), "available");
     }
 }
