@@ -5121,6 +5121,63 @@ fn the_memory_page_offers_its_sources() {
 }
 
 #[test]
+fn the_local_memory_start_says_it_is_down() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-memory-local-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the memory local directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("memory-local.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.30, "type": "tap", "key": "memory"}, {"t": 0.90, "type": "tap", "key": "memory-local-start"}]}"#,
+    )
+    .expect("write the memory local script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.70,1.50".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted memory local run must finish");
+    let raw = std::fs::read_to_string(dir.join("tree.0.json")).expect("read the memory local tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the memory local tree is valid JSON");
+    let keys = tree_keys(&tree);
+    for key in ["memory-page", "memory-local-panel", "memory-local-start"] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the local start panel has no {key}: {keys:?}"
+        );
+    }
+    assert_eq!(
+        tree_name(&tree, "memory-local-start").as_deref(),
+        Some("Start EverOS")
+    );
+    assert!(
+        tree_has_name(&tree, "Local EverOS is not running"),
+        "the panel says the local store is down: {:?}",
+        tree_names(&tree)
+    );
+    assert!(
+        !keys.iter().any(|found| found == "memory-kind-episode"),
+        "the start panel takes the place of the list: {keys:?}"
+    );
+    let after = std::fs::read_to_string(dir.join("tree.1.json")).expect("read the tapped tree");
+    let after: serde_json::Value =
+        serde_json::from_str(&after).expect("the tapped tree is valid JSON");
+    assert_eq!(
+        tree_name(&after, "memory-local-start").as_deref(),
+        Some("Start EverOS")
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn the_window_shortcut_keys_work_wherever_focus_is() {
     let dir = std::env::temp_dir().join(format!("raven-rune-shortcuts-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the shortcuts directory");

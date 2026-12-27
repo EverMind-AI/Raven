@@ -16211,6 +16211,14 @@
     "Run evercli plugin install raven in a terminal, then restart Raven.": "在终端运行 evercli plugin install raven，然后重启 Raven。",
     "A session is in progress": "有会话正在进行",
     "Long-term memory switches when that turn finishes. Continue?": "切换会在本轮结束后生效。继续吗？",
-    "Switch anyway": "仍然切换"
+    "Switch anyway": "仍然切换",
+    "Local EverOS is not running": "本地 EverOS 没有运行",
+    "Start it here; Raven uses it to keep long-term memory on this machine.": "在这里启动它，Raven 会用它在本地保存长期记忆。",
+    "This EverOS is one you manage, so Raven does not start it. Start it yourself; Raven reads it as soon as it answers.": "这个 EverOS 由你自己管理，Raven 不会启动它。请自行启动，它一响应 Raven 就会读取。",
+    "Check again": "重新检查",
+    "Starting...": "启动中...",
+    "Start EverOS": "启动 EverOS",
+    "Could not start EverOS. See the detail below.": "无法启动 EverOS，请看下面的详情。",
+    "Saved. It applies at the next start.": "已保存。下次启动时生效。"
   }
 }

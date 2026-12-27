@@ -1958,12 +1958,26 @@ pub struct MemoryStats {
     pub note: Option<String>,
     #[serde(default)]
     pub available_backends: Vec<String>,
+    #[serde(default)]
+    pub local_running: bool,
+    #[serde(default = "default_true")]
+    pub local_startable: bool,
 }
 
 #[derive(Clone, Default, Deserialize)]
 pub struct MemorySwitchStatus {
     #[serde(default)]
     pub active: bool,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct MemoryLocalStart {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub detail: Option<String>,
+    #[serde(default)]
+    pub state: Option<String>,
 }
 
 #[derive(Clone, Deserialize)]

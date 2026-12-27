@@ -19913,6 +19913,67 @@ fn memory_source_switch(state: &State) -> Option<El> {
     Some(group)
 }
 
+/// The local backend with no server: the one action that brings it back.
+fn memory_local_panel(state: &State) -> El {
+    let theirs = state
+        .memory_stats
+        .as_ref()
+        .is_some_and(|stats| !stats.local_startable);
+    let mut inner = col()
+        .key("memory-local-panel")
+        .w_full()
+        .max_w(460.0)
+        .padding(22.0)
+        .gap(10.0)
+        .radius(12.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .child(label("Local EverOS is not running", 16.0, 620.0, TEXT))
+        .child(
+            label(
+                if theirs {
+                    "This EverOS is one you manage, so Raven does not start it. Start it yourself; Raven reads it as soon as it answers."
+                } else {
+                    "Start it here; Raven uses it to keep long-term memory on this machine."
+                },
+                12.0,
+                450.0,
+                MUTED,
+            )
+            .wrap_anywhere(),
+        );
+    if theirs {
+        inner = inner.child(button(
+            "memory-local-recheck",
+            "Check again",
+            false,
+            !state.memory_local_busy,
+            State::recheck_memory,
+        ));
+    } else {
+        inner = inner.child(button(
+            "memory-local-start",
+            if state.memory_local_busy {
+                "Starting..."
+            } else {
+                "Start EverOS"
+            },
+            true,
+            !state.memory_local_busy,
+            State::start_memory_local,
+        ));
+    }
+    if let Some(error) = &state.memory_local_error {
+        inner = inner.child(
+            row()
+                .key("memory-local-error")
+                .role("alert")
+                .child(label(error, 12.0, 450.0, ERROR).wrap_anywhere()),
+        );
+    }
+    col().w_full().grow(1.0).center().child(inner)
+}
+
 fn memory_page(state: &State) -> El {
     let mut panel = col()
         .key("memory-page")
@@ -20018,6 +20079,14 @@ fn memory_page(state: &State) -> El {
         if !meta.is_empty() {
             panel = panel.child(label(meta.join("  "), 12.0, 450.0, MUTED).wrap_anywhere());
         }
+    }
+    let local_down = state.memory_stats.as_ref().is_some_and(|stats| {
+        stats.backend.as_deref() == Some("everos")
+            && stats.available_backends.iter().any(|name| name == "everos")
+            && !stats.local_running
+    });
+    if local_down {
+        return panel.child(memory_local_panel(state));
     }
     let kinds = ["episode", "profile", "agent_case", "agent_skill"];
     let mut tabs = row().w_full().gap(6.0);

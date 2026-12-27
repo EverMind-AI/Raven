@@ -2748,6 +2748,8 @@ pub enum Action {
     SetMemoryBackend {
         backend: String,
     },
+    /// Ask the gateway to start the local EverOS server.
+    StartMemoryLocal,
     LoadKnowledge,
     LoadKnowledgeDocs {
         base_id: String,
@@ -3523,6 +3525,13 @@ pub enum Update {
     },
     /// The gateway refused the memory backend switch.
     MemorySwitchFailed(String),
+    /// The local memory server was asked to start: whether it answers, the
+    /// reply's detail and whether the start waits for a turn.
+    MemoryLocalStarted {
+        ok: bool,
+        detail: Option<String>,
+        queued: bool,
+    },
     KnowledgeStatus(KnowledgeStatus),
     KnowledgeBases(Vec<KnowledgeBase>),
     /// The bases a conversation may search, as the gateway answers after a
@@ -5722,6 +5731,8 @@ pub struct State {
     pub memory_switch_confirm: Option<String>,
     pub memory_switch_notice: Option<String>,
     pub memory_switch_error: Option<String>,
+    pub memory_local_busy: bool,
+    pub memory_local_error: Option<String>,
     pub knowledge_open: bool,
     pub knowledge_status: Option<KnowledgeStatus>,
     pub knowledge_bases: Option<Vec<KnowledgeBase>>,
@@ -6338,6 +6349,8 @@ impl Default for State {
             memory_switch_confirm: None,
             memory_switch_notice: None,
             memory_switch_error: None,
+            memory_local_busy: false,
+            memory_local_error: None,
             knowledge_open: false,
             knowledge_status: None,
             knowledge_bases: None,
@@ -10491,6 +10504,24 @@ impl State {
 
     pub fn cancel_memory_backend(&mut self) {
         self.memory_switch_confirm = None;
+    }
+
+    /// Ask the gateway to start the local EverOS server, the way the web
+    /// client's start panel does.
+    pub fn start_memory_local(&mut self) {
+        if self.memory_local_busy {
+            return;
+        }
+        self.memory_local_error = None;
+        self.memory_local_busy = self.dispatch(Action::StartMemoryLocal);
+    }
+
+    /// Read the memory store again: the start panel's check again.
+    pub fn recheck_memory(&mut self) {
+        self.memory_local_error = None;
+        self.dispatch(Action::LoadMemoryStats);
+        self.memory_busy = false;
+        self.load_memory();
     }
 
     pub fn search_memory(&mut self) {
@@ -14756,6 +14787,7 @@ impl State {
                 self.dag_snapshot_busy = false;
                 self.memory_busy = false;
                 self.memory_switch_busy = false;
+                self.memory_local_busy = false;
                 self.knowledge_busy = false;
                 self.subagent_busy = false;
                 self.subagent_context_busy = false;
@@ -15600,6 +15632,29 @@ impl State {
                 self.memory_busy = false;
                 self.dispatch(Action::LoadMemoryStats);
                 self.load_memory();
+            }
+            Update::MemoryLocalStarted { ok, detail, queued } => {
+                self.memory_local_busy = false;
+                if ok || queued {
+                    self.memory_local_error = None;
+                } else {
+                    self.memory_local_error =
+                        Some(detail.clone().unwrap_or_else(|| {
+                            "Could not start EverOS. See the detail below.".into()
+                        }));
+                }
+                if queued {
+                    self.memory_switch_notice = Some(
+                        detail.unwrap_or_else(|| "Saved. It applies at the next start.".into()),
+                    );
+                } else if ok {
+                    self.memory_switch_notice = None;
+                }
+                if ok {
+                    self.dispatch(Action::LoadMemoryStats);
+                    self.memory_busy = false;
+                    self.load_memory();
+                }
             }
             Update::KnowledgeStatus(status) => {
                 self.knowledge_status = Some(status);
@@ -18213,6 +18268,8 @@ impl State {
             agent_skills: 1,
             note: None,
             available_backends: vec!["everos".into(), "everos-cloud".into()],
+            local_running: false,
+            local_startable: true,
         });
         self.knowledge_status = Some(KnowledgeStatus {
             configured: true,
@@ -27662,6 +27719,8 @@ mod memory_switch_tests {
             agent_skills: 0,
             note: None,
             available_backends: vec!["everos".into(), "everos-cloud".into()],
+            local_running: true,
+            local_startable: true,
         });
         (state, actions)
     }
@@ -27770,6 +27829,129 @@ mod memory_switch_tests {
             Some("unknown memory backend: 'gone'; installed: everos")
         );
         assert!(!state.memory_switch_busy);
+    }
+}
+
+#[cfg(test)]
+mod memory_local_tests {
+    use super::*;
+
+    fn wired() -> (State, tokio::sync::mpsc::UnboundedReceiver<Action>) {
+        let mut state = State::default();
+        let (sender, actions) = tokio::sync::mpsc::unbounded_channel();
+        state.commands = Some(sender);
+        state.memory_stats = Some(MemoryStats {
+            ok: false,
+            backend: Some("everos".into()),
+            episodes: 0,
+            profiles: 0,
+            agent_cases: 0,
+            agent_skills: 0,
+            note: None,
+            available_backends: vec!["everos".into()],
+            local_running: false,
+            local_startable: true,
+        });
+        (state, actions)
+    }
+
+    #[test]
+    fn starting_the_local_store_asks_the_gateway() {
+        let (mut state, mut actions) = wired();
+        state.start_memory_local();
+        assert!(state.memory_local_busy);
+        let action = actions.try_recv().expect("the start is asked for");
+        assert!(matches!(action, Action::StartMemoryLocal));
+    }
+
+    #[test]
+    fn a_local_store_that_answered_says_nothing_and_reads_again() {
+        let (mut state, mut actions) = wired();
+        state.memory_local_busy = true;
+        state.memory_switch_notice = Some("old notice".into());
+        state.apply(
+            Update::MemoryLocalStarted {
+                ok: true,
+                detail: None,
+                queued: false,
+            },
+            &mut Tx::default(),
+        );
+        assert!(!state.memory_local_busy);
+        assert!(state.memory_local_error.is_none());
+        assert!(state.memory_switch_notice.is_none());
+        let mut reread = Vec::new();
+        while let Ok(action) = actions.try_recv() {
+            reread.push(action);
+        }
+        assert!(
+            reread
+                .iter()
+                .any(|action| matches!(action, Action::LoadMemoryStats))
+        );
+        assert!(
+            reread
+                .iter()
+                .any(|action| matches!(action, Action::LoadMemory { .. }))
+        );
+    }
+
+    #[test]
+    fn a_local_store_that_did_not_start_says_why() {
+        let (mut state, _actions) = wired();
+        state.memory_local_busy = true;
+        state.apply(
+            Update::MemoryLocalStarted {
+                ok: false,
+                detail: Some("connection refused".into()),
+                queued: false,
+            },
+            &mut Tx::default(),
+        );
+        assert!(!state.memory_local_busy);
+        assert_eq!(
+            state.memory_local_error.as_deref(),
+            Some("connection refused")
+        );
+    }
+
+    #[test]
+    fn a_start_queued_for_the_end_of_a_turn_is_a_notice() {
+        let (mut state, _actions) = wired();
+        state.memory_local_busy = true;
+        state.apply(
+            Update::MemoryLocalStarted {
+                ok: false,
+                detail: Some("Saved. A turn is running.".into()),
+                queued: true,
+            },
+            &mut Tx::default(),
+        );
+        assert!(state.memory_local_error.is_none());
+        assert_eq!(
+            state.memory_switch_notice.as_deref(),
+            Some("Saved. A turn is running.")
+        );
+    }
+
+    #[test]
+    fn a_recheck_reads_the_store_again() {
+        let (mut state, mut actions) = wired();
+        state.recheck_memory();
+        let mut reread = Vec::new();
+        while let Ok(action) = actions.try_recv() {
+            reread.push(action);
+        }
+        assert!(
+            reread
+                .iter()
+                .any(|action| matches!(action, Action::LoadMemoryStats))
+        );
+        assert!(
+            reread
+                .iter()
+                .any(|action| matches!(action, Action::LoadMemory { .. }))
+        );
     }
 }
 

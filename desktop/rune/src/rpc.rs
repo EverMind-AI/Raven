@@ -21,14 +21,14 @@ use crate::protocol::{
     ImportStop, ImportedUploadReply, InputHistoryList, KnowledgeBaseReply, KnowledgeBases,
     KnowledgeChunksReply, KnowledgeDocuments, KnowledgeFolderReply, KnowledgeFolders,
     KnowledgePagesReply, KnowledgeSearch, KnowledgeStatus, MachineAdded, MachineInstallStarted,
-    MachineProblems, MachineRemoved, MachineRows, MachinesLocalKeysReply, MemoryList, MemoryStats,
-    MemorySwitchStatus, ModelCheckKey, ModelDisconnect, ModelFetchModelsReply, ModelOptions,
-    ModelSaveKey, OauthLoginReply, PlugReply, PlughubDetailReply, ProjectSkillsReply,
-    ProviderKeyReply, Push, Sent, Session, SessionBranch, SessionCleared, SessionCompressed,
-    SessionDelete, SessionEffortReply, SessionExport, SessionKnowledge, SessionList,
-    SessionModeReply, SessionOpen, SessionPinned, SessionSearch, SessionTitle, SettingsGet,
-    SettingsSet, SettingsUsage, SetupStatus, SkillDetail, SkillhubRemoveReply,
-    SubagentCancelInstanceReply, SubagentContext, SubagentInstanceCreateReply,
+    MachineProblems, MachineRemoved, MachineRows, MachinesLocalKeysReply, MemoryList,
+    MemoryLocalStart, MemoryStats, MemorySwitchStatus, ModelCheckKey, ModelDisconnect,
+    ModelFetchModelsReply, ModelOptions, ModelSaveKey, OauthLoginReply, PlugReply,
+    PlughubDetailReply, ProjectSkillsReply, ProviderKeyReply, Push, Sent, Session, SessionBranch,
+    SessionCleared, SessionCompressed, SessionDelete, SessionEffortReply, SessionExport,
+    SessionKnowledge, SessionList, SessionModeReply, SessionOpen, SessionPinned, SessionSearch,
+    SessionTitle, SettingsGet, SettingsSet, SettingsUsage, SetupStatus, SkillDetail,
+    SkillhubRemoveReply, SubagentCancelInstanceReply, SubagentContext, SubagentInstanceCreateReply,
     SubagentInstanceForgetReply, SubagentInstanceModeReply, SubagentInstanceModelReply,
     SubagentInstanceTurnsReply, SubagentInstancesReply, SubagentList, SubagentPresetsReply,
     Subscription, SystemUpgrade, SystemVersion, TaskBoardReply, TaskBoards, TaskList,
@@ -2561,6 +2561,30 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             }
             Action::SetMemoryBackend { backend } => {
                 self.set_memory_backend(backend).await?;
+            }
+            Action::StartMemoryLocal => {
+                match self
+                    .rpc
+                    .call::<MemoryLocalStart>("memory.startLocal", json!({}))
+                    .await
+                {
+                    Ok(reply) => {
+                        let queued = reply.state.as_deref() == Some("queued");
+                        (self.notify)(Update::MemoryLocalStarted {
+                            ok: reply.ok,
+                            detail: reply.detail,
+                            queued,
+                        });
+                    }
+                    Err(error @ Failure::Rejected { .. }) => {
+                        (self.notify)(Update::MemoryLocalStarted {
+                            ok: false,
+                            detail: Some(error.message()),
+                            queued: false,
+                        });
+                    }
+                    Err(error) => return Err(error),
+                }
             }
             Action::LoadKnowledgeBases => {
                 let bases: KnowledgeBases =
