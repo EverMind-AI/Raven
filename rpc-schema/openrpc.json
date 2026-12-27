@@ -14754,7 +14754,7 @@
           },
           "hub": {
             "type": "boolean",
-            "description": "Always false: a project skill is not hub-installed."
+            "description": "Installed from the skill hub, so skillhub.remove can uninstall it."
           },
           "hub_id": {
             "type": "string"

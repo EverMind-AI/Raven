@@ -765,7 +765,7 @@ export interface ProjectSkillRow {
    */
   always?: boolean;
   /**
-   * Always false: a project skill is not hub-installed.
+   * Installed from the skill hub, so skillhub.remove can uninstall it.
    */
   hub?: boolean;
   hub_id?: string;
