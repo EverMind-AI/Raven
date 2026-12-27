@@ -76,11 +76,16 @@ fn poll(state: &mut State, seconds: f64, tx: &mut rune::Tx) -> bool {
     active
 }
 
+fn global_key(state: &mut State, event: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
+    state.global_key(event, tx)
+}
+
 fn app_spec(init: fn() -> State) -> AppSpec<State> {
     AppSpec {
         min_size: Some((700.0, 510.0)),
         scenes: &[("demo", State::demo)],
         poll: Some(poll),
+        on_key: Some(global_key),
         ..AppSpec::new("Raven Rune", (1060.0, 730.0), init, view::build)
     }
 }

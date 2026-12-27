@@ -13900,6 +13900,107 @@ impl State {
         }
     }
 
+    /// The window shortcuts the web client's global listeners answer: find,
+    /// the rail, a new conversation and settings, wherever focus is.
+    pub fn global_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        let mods = event.mods;
+        if !(mods.cmd || mods.ctrl) {
+            return false;
+        }
+        let chord = match &event.key {
+            Key::Command(key) => *key,
+            Key::Text(text) if text.chars().count() == 1 && !mods.alt => {
+                text.chars().next().unwrap_or(' ')
+            }
+            _ => return false,
+        };
+        match chord {
+            'k' | 'f' => {
+                self.show_conversation();
+                self.rail_open = true;
+                tx.focus("session-search", true);
+                true
+            }
+            '\\' => {
+                self.rail_open = !self.rail_open;
+                true
+            }
+            'n' if !tx.text_focused() => {
+                if self.can_open() {
+                    self.toggle_new_session_menu();
+                }
+                true
+            }
+            ',' => {
+                if self.settings_open {
+                    self.close_settings();
+                } else {
+                    self.open_settings();
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Put away whatever page is open so the conversation and its rail show.
+    fn show_conversation(&mut self) {
+        if self.lightbox.is_some() {
+            self.close_lightbox();
+        }
+        if self.export_open {
+            self.close_export();
+        }
+        if self.onboard_open {
+            self.close_onboard();
+        }
+        if self.browser_open {
+            self.close_browser();
+        }
+        if self.trajectory_open {
+            self.close_trajectory();
+        }
+        if self.extagents_open {
+            self.close_extagents();
+        }
+        if self.subagents_open {
+            self.close_subagents();
+        }
+        if self.knowledge_open {
+            self.close_knowledge();
+        }
+        if self.memory_open {
+            self.close_memory();
+        }
+        if self.dag_open {
+            self.close_dag();
+        }
+        if self.tasks_open {
+            self.close_tasks();
+        }
+        if self.workspace_open {
+            self.close_workspace();
+        }
+        if self.skill_detail_open {
+            self.close_skill_detail();
+        }
+        if self.tool_detail_open {
+            self.close_tool_detail();
+        }
+        if self.plugin_detail_open {
+            self.close_plugin_detail();
+        }
+        if self.mcp_detail_open {
+            self.close_mcp_detail();
+        }
+        if self.skills_open {
+            self.close_skills();
+        }
+        if self.settings_open {
+            self.close_settings();
+        }
+    }
+
     pub fn browser_key_event(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
         if self.connection != Connection::Online {
             return false;
@@ -27019,6 +27120,83 @@ mod imported_tests {
             Some("This package was already imported as \"Bug report\".")
         );
         assert!(state.import_again);
+    }
+}
+
+#[cfg(test)]
+mod global_key_tests {
+    use super::*;
+
+    fn command(key: char) -> KeyEvent {
+        KeyEvent {
+            key: Key::Command(key),
+            mods: rune::Mods {
+                cmd: true,
+                ..rune::Mods::default()
+            },
+        }
+    }
+
+    fn demo_state() -> State {
+        let mut state = State::default();
+        state.connection = Connection::Demo;
+        state
+    }
+
+    #[test]
+    fn the_command_comma_opens_and_closes_the_settings() {
+        let mut state = demo_state();
+        let mut tx = Tx::default();
+        assert!(state.global_key(&command(','), &mut tx));
+        assert!(state.settings_open);
+        assert!(state.global_key(&command(','), &mut tx));
+        assert!(!state.settings_open);
+    }
+
+    #[test]
+    fn the_rail_folds_and_unfolds_with_its_chord() {
+        let mut state = demo_state();
+        let mut tx = Tx::default();
+        assert!(state.rail_open);
+        assert!(state.global_key(&command('\\'), &mut tx));
+        assert!(!state.rail_open);
+        assert!(state.global_key(&command('\\'), &mut tx));
+        assert!(state.rail_open);
+    }
+
+    #[test]
+    fn a_new_conversation_menu_opens_from_the_keyboard() {
+        let mut state = demo_state();
+        let mut tx = Tx::default();
+        assert!(state.global_key(&command('n'), &mut tx));
+        assert!(state.new_session_menu_open);
+    }
+
+    #[test]
+    fn find_unfolds_the_rail_and_leaves_any_page() {
+        let mut state = demo_state();
+        state.rail_open = false;
+        state.memory_open = true;
+        let mut tx = Tx::default();
+        assert!(state.global_key(&command('k'), &mut tx));
+        assert!(state.rail_open);
+        assert!(!state.memory_open);
+        state.settings_open = true;
+        assert!(state.global_key(&command('f'), &mut tx));
+        assert!(!state.settings_open);
+        assert!(state.rail_open);
+    }
+
+    #[test]
+    fn plain_typing_is_left_alone() {
+        let mut state = demo_state();
+        let mut tx = Tx::default();
+        let plain = KeyEvent {
+            key: Key::Text("k".into()),
+            mods: rune::Mods::default(),
+        };
+        assert!(!state.global_key(&plain, &mut tx));
+        assert!(state.rail_open);
     }
 }
 

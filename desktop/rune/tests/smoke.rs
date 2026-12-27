@@ -5121,6 +5121,119 @@ fn the_memory_page_offers_its_sources() {
 }
 
 #[test]
+fn the_window_shortcut_keys_work_wherever_focus_is() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-shortcuts-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the shortcuts directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("shortcuts.json");
+    std::fs::write(
+        &script,
+        concat!(
+            r#"{"events": ["#,
+            r#"{"t": 0.30, "type": "key", "name": "n", "cmd": true},"#,
+            r#"{"t": 0.90, "type": "tap", "key": "new-session"},"#,
+            r#"{"t": 1.50, "type": "key", "name": "k", "cmd": true},"#,
+            r#"{"t": 2.10, "type": "key", "name": ",", "cmd": true},"#,
+            r#"{"t": 2.70, "type": "key", "name": ",", "cmd": true},"#,
+            r#"{"t": 3.30, "type": "key", "name": "\\", "cmd": true},"#,
+            r#"{"t": 3.90, "type": "key", "name": "\\", "cmd": true}"#,
+            r#"]}"#,
+        ),
+    )
+    .expect("write the shortcuts script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.70,1.30,1.90,2.50,3.10,3.70,4.30".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted shortcuts run must finish");
+    let read = |index: usize| -> serde_json::Value {
+        let raw = std::fs::read_to_string(dir.join(format!("tree.{index}.json")))
+            .unwrap_or_else(|err| panic!("read tree {index}: {err}"));
+        serde_json::from_str(&raw).expect("the tree is valid JSON")
+    };
+    let states = |tree: &serde_json::Value, key: &str| -> Vec<String> {
+        tree.get("accessibility")
+            .and_then(|accessibility| a11y_node(accessibility, key))
+            .and_then(|node| node.get("states"))
+            .and_then(serde_json::Value::as_array)
+            .map(|states| {
+                states
+                    .iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let draft = read(0);
+    assert!(
+        tree_keys(&draft)
+            .iter()
+            .any(|key| key == "new-session-menu"),
+        "the new conversation chord offers a new conversation: {:?}",
+        tree_keys(&draft)
+    );
+    let dismissed = read(1);
+    assert!(
+        !tree_keys(&dismissed)
+            .iter()
+            .any(|key| key == "new-session-menu"),
+        "the new conversation button puts its menu away: {:?}",
+        tree_keys(&dismissed)
+    );
+    let found = read(2);
+    assert!(
+        states(&found, "session-search")
+            .iter()
+            .any(|state| state == "focused"),
+        "the search field has the focus: {:?}",
+        tree_keys(&found)
+    );
+    let settings_open = read(3);
+    assert!(
+        tree_keys(&settings_open)
+            .iter()
+            .any(|key| key == "settings-shell"),
+        "the settings shortcut opens the settings: {:?}",
+        tree_keys(&settings_open)
+    );
+    let settings_closed = read(4);
+    assert!(
+        tree_keys(&settings_closed)
+            .iter()
+            .any(|key| key == "raven-window")
+            && !tree_keys(&settings_closed)
+                .iter()
+                .any(|key| key == "settings-shell"),
+        "the settings shortcut closes the settings again: {:?}",
+        tree_keys(&settings_closed)
+    );
+    let folded = read(5);
+    assert!(
+        tree_keys(&folded).iter().any(|key| key == "rail-expand")
+            && !tree_keys(&folded).iter().any(|key| key == "session-rail"),
+        "the rail chord folds the rail away: {:?}",
+        tree_keys(&folded)
+    );
+    let unfolded = read(6);
+    assert!(
+        tree_keys(&unfolded).iter().any(|key| key == "session-rail")
+            && !tree_keys(&unfolded).iter().any(|key| key == "rail-expand"),
+        "the rail chord brings the rail back: {:?}",
+        tree_keys(&unfolded)
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn the_rail_s_notice_offers_the_newer_release() {
     let dir = std::env::temp_dir().join(format!("raven-rune-update-note-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the update notice directory");
