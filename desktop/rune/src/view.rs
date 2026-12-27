@@ -19867,6 +19867,22 @@ fn memory_kind_label(kind: &str) -> &'static str {
     }
 }
 
+/// What a kind of memory holds, said under the kind tabs.
+fn memory_kind_hint(kind: &str) -> &'static str {
+    match kind {
+        "profile" => "What the engine gathers about you",
+        "agent_case" => "Task retrospectives",
+        "agent_skill" => "Ways of working distilled from cases",
+        _ => "What happened in your sessions",
+    }
+}
+
+/// A counter on the memory page: the number when the store answered, or a
+/// dash when its counts cannot be read as counts.
+fn memory_count(ok: bool, value: u64) -> String {
+    if ok { value.to_string() } else { "—".into() }
+}
+
 fn memory_row(state: &State, item: &MemoryItem) -> El {
     let selected = state.memory_selected.as_deref() == Some(item.id.as_str());
     let id = item.id.clone();
@@ -20598,10 +20614,22 @@ fn memory_page(state: &State) -> El {
             row()
                 .w_full()
                 .gap(10.0)
-                .child(usage_tile("Episodes", &stats.episodes.to_string()))
-                .child(usage_tile("Profiles", &stats.profiles.to_string()))
-                .child(usage_tile("Agent cases", &stats.agent_cases.to_string()))
-                .child(usage_tile("Agent skills", &stats.agent_skills.to_string())),
+                .child(usage_tile(
+                    "Episodes",
+                    &memory_count(stats.ok, stats.episodes),
+                ))
+                .child(usage_tile(
+                    "Profiles",
+                    &memory_count(stats.ok, stats.profiles),
+                ))
+                .child(usage_tile(
+                    "Agent cases",
+                    &memory_count(stats.ok, stats.agent_cases),
+                ))
+                .child(usage_tile(
+                    "Agent skills",
+                    &memory_count(stats.ok, stats.agent_skills),
+                )),
         );
         let mut meta = Vec::new();
         if let Some(backend) = &stats.backend {
@@ -20640,6 +20668,12 @@ fn memory_page(state: &State) -> El {
         ));
     }
     panel = panel.child(tabs);
+    panel = panel.child(label(
+        memory_kind_hint(&state.memory_kind),
+        11.5,
+        450.0,
+        MUTED,
+    ));
     let can_read_session = state
         .memory_stats
         .as_ref()
@@ -26037,7 +26071,9 @@ mod memory_pane_tests {
 
 #[cfg(test)]
 mod memory_detail_tests {
-    use super::{memory_profile_value, memory_when, score_band, score_share};
+    use super::{
+        memory_count, memory_kind_hint, memory_profile_value, memory_when, score_band, score_share,
+    };
     use serde_json::json;
 
     #[test]
@@ -26047,6 +26083,20 @@ mod memory_detail_tests {
         assert_eq!(score_band(0.8).0, "High");
         assert_eq!(score_band(0.5).0, "Medium");
         assert_eq!(score_band(0.42).0, "Low");
+    }
+
+    #[test]
+    fn a_kind_says_what_it_holds_and_a_missing_count_is_a_dash() {
+        assert_eq!(
+            memory_kind_hint("profile"),
+            "What the engine gathers about you"
+        );
+        assert_eq!(
+            memory_kind_hint("episode"),
+            "What happened in your sessions"
+        );
+        assert_eq!(memory_count(true, 18), "18");
+        assert_eq!(memory_count(false, 0), "—");
     }
 
     #[test]

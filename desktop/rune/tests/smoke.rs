@@ -5584,6 +5584,7 @@ fn a_memory_detail_shows_its_scores_and_sections() {
         "Detail",
         "Session · demo:checks",
         "Dec 27 09:30",
+        "What happened in your sessions",
     ] {
         assert!(
             tree_has_name(&episode, said),

@@ -16278,6 +16278,10 @@
     "Loading": "加载中",
     "By session": "按会话",
     "Find memories by": "记忆查找方式",
-    "Raven session ID": "Raven 会话 ID"
+    "Raven session ID": "Raven 会话 ID",
+    "What happened in your sessions": "与你共事的经历",
+    "What the engine gathers about you": "引擎归纳出的你的画像",
+    "Task retrospectives": "任务复盘沉淀的案例",
+    "Ways of working distilled from cases": "从案例蒸馏出的做法"
   }
 }
