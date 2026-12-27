@@ -5305,6 +5305,71 @@ fn the_memory_page_says_when_its_store_cannot_be_read() {
 }
 
 #[test]
+fn pressing_a_task_step_opens_the_turn_it_belongs_to() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-step-turn-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the step turn directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("step-turn.json");
+    std::fs::write(
+        &script,
+        concat!(
+            r#"{"events": ["#,
+            r#"{"t": 0.30, "type": "tap", "key": "tasks"},"#,
+            r#"{"t": 0.70, "type": "tap", "key": "task-open-demo:checks-g1"},"#,
+            r#"{"t": 1.20, "type": "tap", "key": "task-step-g1-s1"}"#,
+            r#"]}"#,
+        ),
+    )
+    .expect("write the step turn script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.60,1.10,1.90".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted step turn run must finish");
+    let read = |index: usize| -> serde_json::Value {
+        let raw = std::fs::read_to_string(dir.join(format!("tree.{index}.json")))
+            .unwrap_or_else(|err| panic!("read tree {index}: {err}"));
+        serde_json::from_str(&raw).expect("the tree is valid JSON")
+    };
+    let tasks = read(0);
+    assert!(
+        tree_keys(&tasks).iter().any(|key| key == "tasks-page"),
+        "the tasks page opens first: {:?}",
+        tree_keys(&tasks)
+    );
+    let thread = read(1);
+    assert!(
+        tree_keys(&thread)
+            .iter()
+            .any(|key| key == "task-step-g1-s1"),
+        "the card's thread shows its step: {:?}",
+        tree_keys(&thread)
+    );
+    let opened = read(2);
+    let keys = tree_keys(&opened);
+    assert!(
+        !keys.iter().any(|key| key == "tasks-page") && keys.iter().any(|key| key == "conversation"),
+        "the step opens the conversation: {keys:?}"
+    );
+    let conversation = element_rect(&opened, "conversation").expect("the transcript is laid out");
+    let reply = element_rect(&opened, "2").expect("the reply the step's turn ended on is mounted");
+    let offset = reply[1] - conversation[1];
+    assert!(
+        (offset - 16.0).abs() <= 6.0,
+        "the step lands the reply near the top of the transcript: offset {offset}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn the_window_shortcut_keys_work_wherever_focus_is() {
     let dir = std::env::temp_dir().join(format!("raven-rune-shortcuts-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the shortcuts directory");

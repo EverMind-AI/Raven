@@ -18766,13 +18766,26 @@ fn task_card_thread(state: &State, card: &TaskBoardCard) -> El {
     }
     for (index, step) in group.steps.iter().enumerate() {
         let asking = index + 1 == group.steps.len();
+        let reveal_session = card.session_key.clone();
+        let reveal_group = card.group_id.clone();
+        let reveal_step = step.id.clone();
         thread = thread.child(
             col()
                 .key(format!("task-step-{}-{}", card.group_id, step.id))
+                .role("button")
+                .label(step.title.as_str())
+                .focusable(true)
                 .w_full()
                 .gap(2.0)
+                .px(4.0)
+                .py(3.0)
+                .radius(5.0)
+                .hover_fill(color(WASH))
                 .child(label(step.title.as_str(), 12.0, 600.0, TEXT).wrap_anywhere())
-                .child(label(step.summary.as_str(), 11.0, 450.0, MUTED).wrap_anywhere()),
+                .child(label(step.summary.as_str(), 11.0, 450.0, MUTED).wrap_anywhere())
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                    s.reveal_task_step(&reveal_session, &reveal_group, &reveal_step, tx)
+                }),
         );
         if !asking {
             continue;

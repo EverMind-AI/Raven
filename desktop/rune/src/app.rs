@@ -1662,6 +1662,10 @@ pub const ATTACHMENT_NOTE: &str = "[attachments, saved in the workspace]";
 /// opens it.
 pub const JUMP_LEAD: f32 = 16.0;
 
+/// How far apart a task step's turn and the opening message of the turn the
+/// reader is sent to may be, in minutes.
+const TURN_NEAR_MINUTES: i64 = 5;
+
 /// The width the session rail stands at, and the bounds a drag of its edge
 /// is held between: a rail too narrow cannot show a session title, and one
 /// too wide leaves no transcript.
@@ -4582,6 +4586,33 @@ impl Entry {
     }
 }
 
+/// The row a task step's turn lands on: the opening nearest the step's
+/// clock, and the reply that turn ended on, or the opening itself when the
+/// turn said nothing.
+fn turn_entry(entries: &[Entry], at: Moment) -> Option<u64> {
+    let (index, _) = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry.opens_turn())
+        .filter_map(|(index, entry)| {
+            let when = entry.when?;
+            let apart = when.minutes_since(&at).abs();
+            (apart <= TURN_NEAR_MINUTES).then_some((index, apart))
+        })
+        .min_by_key(|(_, apart)| *apart)?;
+    let opening = entries[index].id;
+    let mut reply = None;
+    for entry in &entries[index + 1..] {
+        if entry.opens_turn() {
+            break;
+        }
+        if entry.role == Role::Raven {
+            reply = Some(entry.id);
+        }
+    }
+    Some(reply.unwrap_or(opening))
+}
+
 /// A note the runtime wrote in place of the model's answer.
 pub struct Notice {
     pub kind: String,
@@ -4803,6 +4834,14 @@ pub struct Lightbox {
 pub struct JumpTarget {
     pub session: String,
     pub message: usize,
+}
+
+/// The turn a task board step names: the conversation it ran in and when its
+/// opening message was written.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TurnReveal {
+    pub session: String,
+    pub at: Option<Moment>,
 }
 
 /// One heading of a document: where it starts in the source, how deep it
@@ -5411,6 +5450,9 @@ pub struct State {
     /// The conversation a search hit named and the message it matched: the
     /// reader is taken to that message when the conversation opens.
     pub jump: Option<JumpTarget>,
+    /// The turn a task board step named: the reader is taken to it when its
+    /// conversation is the one on the page.
+    pub turn_reveal: Option<TurnReveal>,
     /// The rows the stored messages opened, by the position of the message
     /// in the list the session resumes with.
     pub message_entries: BTreeMap<usize, u64>,
@@ -6105,6 +6147,7 @@ impl Default for State {
             task_rows: Vec::new(),
             task_fork: None,
             jump: None,
+            turn_reveal: None,
             message_entries: BTreeMap::new(),
             task_zoom: ZoomPan::new(),
             task_epoch: 0,
@@ -16528,7 +16571,7 @@ impl State {
                 self.permission_busy = self.dispatch(Action::LoadPermission);
                 let _ = self.dispatch(Action::LoadArtifacts { seed: true });
                 self.restore_messages(messages);
-                if !self.reveal_jump(tx) {
+                if !self.reveal_jump(tx) && !self.reveal_turn(tx) {
                     tx.scroll_to_bottom_instant("conversation");
                 }
                 if changed {
@@ -17214,6 +17257,63 @@ impl State {
             self.open(Action::Open(session));
         }
         self.reveal_jump(tx);
+    }
+
+    /// Take the reader to the turn a task board step names, when the
+    /// conversation holding it is the one on the page: the opening nearest
+    /// the step's clock, to the reply that turn ended on.
+    fn reveal_turn(&mut self, tx: &mut rune::Tx) -> bool {
+        let Some(target) = self.turn_reveal.take() else {
+            return false;
+        };
+        let Some(selected) = self.selected.as_ref().map(|entry| entry.id.clone()) else {
+            return false;
+        };
+        if selected != target.session {
+            return false;
+        }
+        let Some(at) = target.at else {
+            return false;
+        };
+        let Some(entry) = turn_entry(&self.entries, at) else {
+            return false;
+        };
+        tx.release_stick_bottom("conversation");
+        tx.scroll_key_to(entry.to_string(), JUMP_LEAD);
+        true
+    }
+
+    /// Open the conversation a task board step ran in and scroll to the
+    /// reply its turn ended on.
+    pub fn reveal_task_step(&mut self, session: &str, group: &str, step: &str, tx: &mut rune::Tx) {
+        let Some(at) = self
+            .board_group(session, group)
+            .and_then(|board| board.steps.iter().find(|row| row.id == step))
+            .map(|row| crate::clock::parse(&row.turn_at))
+        else {
+            return;
+        };
+        self.close_tasks();
+        self.turn_reveal = Some(TurnReveal {
+            session: session.to_owned(),
+            at,
+        });
+        if self
+            .selected
+            .as_ref()
+            .is_some_and(|entry| entry.id == session)
+        {
+            self.reveal_turn(tx);
+            return;
+        }
+        if let Some(entry) = self
+            .sessions
+            .iter()
+            .find(|entry| entry.id == session)
+            .cloned()
+        {
+            self.open(Action::Open(entry));
+        }
     }
 
     /// Ask the host to draw a picture. A picture is asked for once: a row
@@ -18611,6 +18711,19 @@ impl State {
             completed_count: 0,
             needs_you_count: 1,
         });
+        // The step happened when the first conversation began, so a press on
+        // it has a turn in this scene to land on.
+        let turn_at = self
+            .entries
+            .first()
+            .and_then(|entry| entry.when)
+            .map(|when| {
+                format!(
+                    "{:04}-{:02}-{:02}T{:02}:{:02}:00Z",
+                    when.year, when.month, when.day, when.hour, when.minute
+                )
+            })
+            .unwrap_or_else(|| "2026-12-17T06:00:00Z".into());
         self.task_boards.insert(
             "demo:checks".into(),
             TaskBoardReply {
@@ -18625,7 +18738,7 @@ impl State {
                         updated_at: 0,
                         steps: vec![TaskStepRow {
                             id: "s1".into(),
-                            turn_at: "2026-12-17T06:00:00Z".into(),
+                            turn_at,
                             turn_id: None,
                             title: "Checked the release notes".into(),
                             summary: "Which fix should I apply?".into(),
@@ -26138,6 +26251,88 @@ mod task_board_tests {
             }
             _ => panic!("the question must be set aside with the step it belongs to"),
         }
+    }
+}
+
+#[cfg(test)]
+mod turn_reveal_tests {
+    use super::*;
+
+    fn moment(hour: u32, minute: u32) -> Moment {
+        Moment {
+            year: 2026,
+            month: 12,
+            day: 27,
+            hour,
+            minute,
+        }
+    }
+
+    fn row(id: u64, role: Role, when: Option<Moment>, text: &str) -> Entry {
+        Entry {
+            id,
+            role,
+            text: text.into(),
+            tool: None,
+            delivery: None,
+            artifact: None,
+            runtime: None,
+            notice: None,
+            fold: None,
+            when,
+            mid_turn: false,
+        }
+    }
+
+    #[test]
+    fn a_step_lands_on_the_reply_its_turn_ended_on() {
+        let entries = vec![
+            row(1, Role::User, Some(moment(10, 0)), "first ask"),
+            row(2, Role::Thinking, Some(moment(10, 1)), "thinking"),
+            row(3, Role::Raven, Some(moment(10, 2)), "first answer"),
+            row(4, Role::User, Some(moment(10, 30)), "second ask"),
+            row(5, Role::Raven, Some(moment(10, 31)), "second answer"),
+        ];
+        assert_eq!(turn_entry(&entries, moment(10, 0)), Some(3));
+        assert_eq!(turn_entry(&entries, moment(10, 28)), Some(5));
+    }
+
+    #[test]
+    fn a_turn_that_said_nothing_lands_on_its_opening() {
+        let entries = vec![
+            row(1, Role::User, Some(moment(10, 0)), "ask"),
+            row(2, Role::Thinking, Some(moment(10, 1)), "thinking"),
+        ];
+        assert_eq!(turn_entry(&entries, moment(10, 0)), Some(1));
+    }
+
+    #[test]
+    fn a_step_far_from_every_turn_lands_nowhere() {
+        let entries = vec![row(1, Role::User, Some(moment(10, 0)), "ask")];
+        assert_eq!(turn_entry(&entries, moment(11, 30)), None);
+    }
+
+    #[test]
+    fn a_mid_turn_bubble_opens_no_turn_of_its_own() {
+        let mut bubble = row(2, Role::User, Some(moment(10, 3)), "wait, also this");
+        bubble.mid_turn = true;
+        let entries = vec![
+            row(1, Role::User, Some(moment(10, 0)), "ask"),
+            bubble,
+            row(3, Role::Raven, Some(moment(10, 5)), "answer"),
+        ];
+        assert_eq!(turn_entry(&entries, moment(10, 3)), Some(3));
+    }
+
+    #[test]
+    fn a_step_opens_its_conversation_and_holds_the_turn_to_show() {
+        let mut state = State::default();
+        state.demo();
+        state.tasks_open = true;
+        let mut tx = Tx::default();
+        state.reveal_task_step("demo:checks", "g1", "s1", &mut tx);
+        assert!(!state.tasks_open);
+        assert!(state.turn_reveal.is_none());
     }
 }
 
