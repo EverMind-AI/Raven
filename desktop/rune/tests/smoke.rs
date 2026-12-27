@@ -5371,6 +5371,81 @@ fn the_memory_page_says_when_the_store_could_not_be_read() {
 }
 
 #[test]
+fn a_memory_detail_shows_its_scores_and_sections() {
+    let dir = std::env::temp_dir().join(format!("raven-rune-memory-detail-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the memory detail directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("memory-detail.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.30, "type": "tap", "key": "memory"}, {"t": 1.00, "type": "tap", "key": "memory-ac-1"}]}"#,
+    )
+    .expect("write the memory detail script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "memory-store".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--tree-at".to_owned(),
+            "0.70,1.60".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted memory detail run must finish");
+    let read = |index: usize| -> serde_json::Value {
+        let raw = std::fs::read_to_string(dir.join(format!("tree.{index}.json")))
+            .unwrap_or_else(|err| panic!("read tree {index}: {err}"));
+        serde_json::from_str(&raw).expect("the tree is valid JSON")
+    };
+    let episode = read(0);
+    let keys = tree_keys(&episode);
+    for key in ["memory-page", "memory-ep-1", "memory-ac-1", "memory-scores"] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the memory page has no {key}: {keys:?}"
+        );
+    }
+    for said in [
+        "Shipped the release checks",
+        "Confidence",
+        "85%",
+        "High",
+        "Maturity",
+        "42%",
+        "Low",
+        "Quality",
+        "60%",
+        "Medium",
+        "Detail",
+        "Session · demo:checks",
+    ] {
+        assert!(
+            tree_has_name(&episode, said),
+            "the episode detail does not show {said:?}: {:?}",
+            tree_names(&episode)
+        );
+    }
+    let case = read(1);
+    for said in [
+        "Cut the release",
+        "Approach",
+        "Key insight",
+        "Bump the version, then run the checks.",
+        "The notes ship with the tag.",
+        "90%",
+    ] {
+        assert!(
+            tree_has_name(&case, said),
+            "the agent case detail does not show {said:?}: {:?}",
+            tree_names(&case)
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn pressing_a_task_step_opens_the_turn_it_belongs_to() {
     let dir = std::env::temp_dir().join(format!("raven-rune-step-turn-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the step turn directory");

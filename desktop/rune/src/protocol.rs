@@ -2019,6 +2019,16 @@ pub struct MemoryItem {
     pub timestamp: Option<String>,
     #[serde(default)]
     pub score: Option<f64>,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub profile_data: Option<Map<String, Value>>,
+    #[serde(default)]
+    pub quality_score: Option<f64>,
+    #[serde(default)]
+    pub confidence: Option<f64>,
+    #[serde(default)]
+    pub maturity_score: Option<f64>,
 }
 
 #[derive(Deserialize)]

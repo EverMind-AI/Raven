@@ -118,6 +118,49 @@ fn memory_error_scene(state: &mut State) {
     state.memory_error = Some("The memory service did not answer.".into());
 }
 
+/// The preview scene with a memory store to browse: one episode with scores
+/// and one agent case with its approach and insight.
+fn memory_store_scene(state: &mut State) {
+    state.demo();
+    if let Some(stats) = state.memory_stats.as_mut() {
+        stats.local_running = true;
+    }
+    state.memory_items = Some(vec![
+        crate::protocol::MemoryItem {
+            id: "ep-1".into(),
+            kind: "episode".into(),
+            subject: "Shipped the release checks".into(),
+            summary: "The release checks ran on the tag.".into(),
+            body: "The checks ran on every tag and the notes stayed in step.".into(),
+            key_insight: String::new(),
+            timestamp: Some("2026-12-27 09:30".into()),
+            score: Some(0.912),
+            session_id: Some("demo:checks".into()),
+            profile_data: None,
+            quality_score: Some(0.6),
+            confidence: Some(0.85),
+            maturity_score: Some(0.42),
+        },
+        crate::protocol::MemoryItem {
+            id: "ac-1".into(),
+            kind: "agent_case".into(),
+            subject: "Cut the release".into(),
+            summary: "How the release was cut.".into(),
+            body: "Bump the version, then run the checks.".into(),
+            key_insight: "The notes ship with the tag.".into(),
+            timestamp: Some("2026-12-27 10:00".into()),
+            score: None,
+            session_id: Some("demo:checks".into()),
+            profile_data: None,
+            quality_score: None,
+            confidence: Some(0.9),
+            maturity_score: None,
+        },
+    ]);
+    state.memory_total = 2;
+    state.memory_selected = Some("ep-1".into());
+}
+
 fn app_spec(init: fn() -> State) -> AppSpec<State> {
     AppSpec {
         min_size: Some((700.0, 510.0)),
@@ -127,6 +170,7 @@ fn app_spec(init: fn() -> State) -> AppSpec<State> {
             ("memory-everme", memory_everme_scene),
             ("memory-note", memory_note_scene),
             ("memory-error", memory_error_scene),
+            ("memory-store", memory_store_scene),
         ],
         poll: Some(poll),
         on_key: Some(global_key),

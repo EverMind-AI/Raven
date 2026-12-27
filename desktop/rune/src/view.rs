@@ -9,6 +9,7 @@ use rune::{
     row, text, text_input,
 };
 use rune_kit::{CodeFrame, Kit, Markdown};
+use serde_json::{Map, Value};
 
 use crate::app::{
     ASK_CLIP_LINES, Action, AgentFilter, ChannelEdit, ChannelQrPhase, ChannelShown, ChannelTab,
@@ -19867,6 +19868,192 @@ fn memory_row(state: &State, item: &MemoryItem) -> El {
 
 /// The memory page's source switch: the backends this install can read, with
 /// the one the page reads marked and the rest offered only when installed.
+/// What the picked memory is: the scores it carries as percentages and
+/// bands, where it came from, and its text as prose.
+fn memory_detail(item: &MemoryItem) -> El {
+    let mut detail = col().w_full().grow(1.0).min_w(0.0).gap(10.0);
+    if item.kind == "profile"
+        && let Some(data) = &item.profile_data
+        && !data.is_empty()
+    {
+        return detail.child(memory_profile_card(data));
+    }
+    let name = if item.subject.trim().is_empty() {
+        memory_kind_label(&item.kind)
+    } else {
+        item.subject.as_str()
+    };
+    let mut meta = vec![memory_kind_label(&item.kind).to_owned()];
+    if let Some(when) = item.timestamp.as_deref().filter(|value| !value.is_empty()) {
+        meta.push(when.to_owned());
+    }
+    detail = detail
+        .child(label(name, 16.0, 620.0, TEXT).wrap_anywhere())
+        .child(label(meta.join(" · ").as_str(), 11.0, 450.0, MUTED).wrap_anywhere());
+    if let Some(session) = item.session_id.as_deref().filter(|value| !value.is_empty()) {
+        let caption = crate::i18n::localize("Session".into());
+        detail = detail.child(label(
+            format!("{caption} · {session}").as_str(),
+            11.0,
+            450.0,
+            MUTED,
+        ));
+    }
+    if let Some(score) = item.score {
+        detail = detail.child(label(
+            crate::i18n::fill("Score: {value}", &[("value", &format!("{score:.3}"))]),
+            11.0,
+            450.0,
+            MUTED,
+        ));
+    }
+    let scores: Vec<(&str, f64)> = [
+        ("Confidence", item.confidence),
+        ("Maturity", item.maturity_score),
+        ("Quality", item.quality_score),
+    ]
+    .into_iter()
+    .filter_map(|(caption, value)| value.map(|value| (caption, value)))
+    .collect();
+    if !scores.is_empty() {
+        let mut strip = row().key("memory-scores").w_full().gap(18.0);
+        for (caption, value) in scores {
+            strip = strip.child(memory_score(caption, value));
+        }
+        detail = detail.child(strip);
+    }
+    let mut sections: Vec<(&str, &str)> = Vec::new();
+    if item.kind == "agent_case" {
+        if !item.body.trim().is_empty() {
+            sections.push(("Approach", item.body.as_str()));
+        }
+        if !item.key_insight.trim().is_empty() {
+            sections.push(("Key insight", item.key_insight.as_str()));
+        }
+    } else {
+        let text = if !item.body.trim().is_empty() {
+            item.body.as_str()
+        } else {
+            item.summary.as_str()
+        };
+        if !text.trim().is_empty() {
+            sections.push(("Detail", text));
+        }
+    }
+    if !sections.is_empty() {
+        let mut kit = Kit::neutral(!light_mode());
+        kit.c.text_base = color(TEXT);
+        kit.c.text_muted = color(MUTED);
+        kit.c.text_accent = color(GOLD);
+        kit.c.bg_base = color(BASE);
+        kit.c.layer_01 = color(PANEL);
+        let mut body = col()
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .gap(10.0)
+            .scroll(ScrollSpec::default());
+        for (caption, text) in sections {
+            body = body.child(
+                col()
+                    .w_full()
+                    .gap(3.0)
+                    .child(label(caption, 11.0, 600.0, MUTED))
+                    .child(
+                        Markdown::new(text)
+                            .selectable(true)
+                            .wrap_code(true)
+                            .build(&kit),
+                    ),
+            );
+        }
+        detail = detail.child(body);
+    }
+    detail
+}
+
+/// One score a memory carries: its name, the share as a percentage, and the
+/// word the share bands it in.
+fn memory_score(caption: &str, value: f64) -> El {
+    let share = score_share(value);
+    let pct = format!("{}%", (share * 100.0).round() as i64);
+    let (band, ink) = score_band(share);
+    col()
+        .gap(1.0)
+        .child(label(caption, 10.5, 600.0, MUTED))
+        .child(label(pct.as_str(), 16.0, 650.0, TEXT))
+        .child(label(band, 10.5, 550.0, ink))
+}
+
+/// The share a score names: a 0..1 fraction, or a 0..100 percentage.
+fn score_share(value: f64) -> f64 {
+    if value > 1.0 { value / 100.0 } else { value }
+}
+
+/// The word a share is banded in, and the ink it wears.
+fn score_band(share: f64) -> (&'static str, &'static str) {
+    if share >= 0.8 {
+        ("High", GREEN)
+    } else if share >= 0.5 {
+        ("Medium", GOLD)
+    } else {
+        ("Low", MUTED)
+    }
+}
+
+/// A profile's engine-shaped values, one line each: a millisecond stamp
+/// reads as a date and the rest as text.
+fn memory_profile_card(data: &Map<String, Value>) -> El {
+    let mut card = col().key("memory-profile").w_full().gap(6.0);
+    let now = crate::clock::now();
+    for (key, value) in data {
+        let text = if key.to_ascii_lowercase().ends_with("_ms")
+            && let Some(ms) = value.as_f64()
+            && ms > 1e12
+        {
+            crate::clock::instant_label(ms as u64, &now)
+        } else {
+            memory_profile_value(value)
+        };
+        if text.is_empty() {
+            continue;
+        }
+        card = card.child(
+            row()
+                .w_full()
+                .items_start()
+                .gap(10.0)
+                .child(label(key.as_str(), 12.0, 600.0, MUTED))
+                .child(
+                    label(text.as_str(), 12.0, 450.0, TEXT)
+                        .wrap_anywhere()
+                        .grow(1.0),
+                ),
+        );
+    }
+    card
+}
+
+fn memory_profile_value(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::String(text) => text.clone(),
+        Value::Bool(flag) => flag.to_string(),
+        Value::Number(number) => number.to_string(),
+        Value::Array(items) => items
+            .iter()
+            .map(memory_profile_value)
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Value::Object(map) => map
+            .iter()
+            .map(|(key, item)| format!("{key}: {}", memory_profile_value(item)))
+            .collect::<Vec<_>>()
+            .join(" · "),
+    }
+}
+
 fn memory_source_switch(state: &State) -> Option<El> {
     let stats = state.memory_stats.as_ref()?;
     if stats.backend.is_none() && stats.available_backends.is_empty() {
@@ -20431,57 +20618,7 @@ fn memory_page(state: &State) -> El {
         .as_deref()
         .and_then(|id| items.iter().find(|item| item.id == id))
     {
-        Some(item) => {
-            let subject = if item.subject.is_empty() {
-                item.summary.as_str()
-            } else {
-                item.subject.as_str()
-            };
-            let mut detail = col()
-                .w_full()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(8.0)
-                .child(label(subject, 16.0, 620.0, TEXT).wrap_anywhere())
-                .child(label(
-                    format!(
-                        "{} {}",
-                        memory_kind_label(&item.kind),
-                        item.timestamp.as_deref().unwrap_or("")
-                    ),
-                    11.0,
-                    450.0,
-                    MUTED,
-                ));
-            if let Some(score) = item.score {
-                detail = detail.child(label(
-                    crate::i18n::fill("Score: {value}", &[("value", &format!("{score:.3}"))]),
-                    11.0,
-                    450.0,
-                    MUTED,
-                ));
-            }
-            if !item.summary.is_empty() {
-                detail =
-                    detail.child(label(item.summary.as_str(), 12.5, 500.0, TEXT).wrap_anywhere());
-            }
-            let body = if item.body.is_empty() {
-                item.key_insight.as_str()
-            } else {
-                item.body.as_str()
-            };
-            if !body.is_empty() {
-                detail = detail.child(
-                    col()
-                        .w_full()
-                        .grow(1.0)
-                        .min_h(0.0)
-                        .scroll(ScrollSpec::default())
-                        .child(label(body, 12.5, 450.0, MUTED).wrap_anywhere()),
-                );
-            }
-            detail
-        }
+        Some(item) => memory_detail(item),
         None => col()
             .grow(1.0)
             .center()
@@ -25426,5 +25563,28 @@ mod memory_pane_tests {
         let mut noted = stats("everos", &["everos"], true, false);
         noted.note = Some("The memory plugin is not installed.".into());
         assert_eq!(memory_pane(Some(&noted), false, false), MemoryPane::Note);
+    }
+}
+
+#[cfg(test)]
+mod memory_detail_tests {
+    use super::{memory_profile_value, score_band, score_share};
+    use serde_json::json;
+
+    #[test]
+    fn a_score_reads_as_a_share_and_a_band() {
+        assert_eq!(score_share(0.85), 0.85);
+        assert_eq!(score_share(85.0), 0.85);
+        assert_eq!(score_band(0.8).0, "High");
+        assert_eq!(score_band(0.5).0, "Medium");
+        assert_eq!(score_band(0.42).0, "Low");
+    }
+
+    #[test]
+    fn a_profile_value_reads_as_prose() {
+        assert_eq!(memory_profile_value(&json!(null)), "");
+        assert_eq!(memory_profile_value(&json!("calm")), "calm");
+        assert_eq!(memory_profile_value(&json!(["a", "b"])), "a\nb");
+        assert_eq!(memory_profile_value(&json!({"name": "Ada"})), "name: Ada");
     }
 }

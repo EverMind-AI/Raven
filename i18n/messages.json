@@ -16237,6 +16237,13 @@
     "Connect EverMe": "连接 EverMe",
     "Long-term memory is not connected": "长期记忆没有接上",
     "Can't reach the memory service": "连不上记忆服务",
-    "Retry once it is back up.": "服务恢复后点重试即可。"
+    "Retry once it is back up.": "服务恢复后点重试即可。",
+    "Session": "会话",
+    "Confidence": "信心",
+    "Maturity": "成熟度",
+    "Quality": "质量",
+    "Approach": "做法",
+    "Key insight": "关键洞察",
+    "Detail": "详情"
   }
 }
