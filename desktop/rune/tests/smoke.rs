@@ -1891,6 +1891,66 @@ fn a_trajectory_block_can_be_read_in_full() {
 }
 
 #[test]
+fn a_trajectory_block_is_drawn_by_its_renderer() {
+    let dir =
+        std::env::temp_dir().join(format!("raven-rune-trajectory-body-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the trajectory body directory");
+    let tree = dir.join("tree.json");
+    let script = dir.join("trajectory-body.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.30, "type": "tap", "key": "trajectory"}]}"#,
+    )
+    .expect("write the trajectory body script");
+    App::new(raven_rune::spec())
+        .args([
+            "--scene".to_owned(),
+            "demo".to_owned(),
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--at".to_owned(),
+            "0.90".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+        ])
+        .try_run()
+        .expect("the scripted trajectory body run must finish");
+    let raw = std::fs::read_to_string(&tree).expect("read the trajectory body tree");
+    let tree: serde_json::Value =
+        serde_json::from_str(&raw).expect("the trajectory body tree is valid JSON");
+    let keys = tree_keys(&tree);
+    for key in [
+        "trajectory-block-body-block-1",
+        "trajectory-block-body-block-3",
+        "trajectory-block-body-block-4",
+        "trajectory-json",
+        "trajectory-kv-0",
+        "trajectory-kv-1",
+        "trajectory-kv-2",
+    ] {
+        assert!(
+            keys.iter().any(|found| found == key),
+            "the trajectory page has no {key}: {keys:?}"
+        );
+    }
+    for said in [
+        "model: \"raven-chat\"",
+        "tokens: 812",
+        "Derived",
+        "count: 2",
+        "kind: \"release\"",
+        "The release notes read well.",
+    ] {
+        assert!(
+            tree_has_name(&tree, said),
+            "the rendered block does not show {said:?}: {:?}",
+            tree_names(&tree)
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_task_group_can_be_opened_and_its_question_set_aside() {
     let dir = std::env::temp_dir().join(format!("raven-rune-task-board-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the task board directory");

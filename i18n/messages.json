@@ -16249,6 +16249,12 @@
     "{n} total": "共 {n} 条",
     "Page {p} of {n}": "第 {p} / {n} 页",
     "Previous page": "上一页",
-    "Next page": "下一页"
+    "Next page": "下一页",
+    "(empty list)": "（空列表）",
+    "(empty string)": "（空字符串）",
+    "{n} more not shown": "还有 {n} 项未显示",
+    "Derived": "推导",
+    "Attribute": "属性",
+    "Artifact": "记录"
   }
 }

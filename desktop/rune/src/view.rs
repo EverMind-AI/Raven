@@ -24612,14 +24612,228 @@ fn trajectory_block_row(state: &State, block: &TrajectoryBlockDescriptor) -> El 
                 .padding(6.0)
                 .radius(5.0)
                 .fill(color(BASE))
-                .child(
-                    label(body.as_str(), 11.0, 450.0, TEXT)
-                        .wrap_anywhere()
-                        .selectable(true),
-                ),
+                .child(trajectory_block_body(&block.renderer, body)),
         );
     }
     panel
+}
+
+/// A block's body in the shape its renderer names: text as it was written,
+/// key-values as rows, lists by their shape, and JSON as the tree it is.
+fn trajectory_block_body(renderer: &str, data: &Value) -> El {
+    match renderer {
+        "text" => {
+            let text = match data {
+                Value::String(text) => Some(text.as_str()),
+                _ => data.get("text").and_then(Value::as_str),
+            };
+            match text {
+                Some(text) if !text.is_empty() => col().w_full().child(
+                    label(text, 11.5, 450.0, TEXT)
+                        .wrap_anywhere()
+                        .selectable(true),
+                ),
+                _ => label("(empty string)", 11.0, 450.0, MUTED),
+            }
+        }
+        "key_values" => {
+            let Some(items) = data
+                .get("items")
+                .and_then(Value::as_array)
+                .filter(|items| !items.is_empty())
+            else {
+                return label("(empty list)", 11.0, 450.0, MUTED);
+            };
+            let mut list = col().w_full().gap(3.0);
+            for (index, item) in items.iter().enumerate() {
+                list = list.child(trajectory_kv_row(index, item));
+            }
+            list
+        }
+        "messages" | "items" | "references" => trajectory_list_body(renderer, data),
+        "json" => trajectory_json_tree("trajectory-json", data.get("value").unwrap_or(data)),
+        _ => trajectory_json_tree("trajectory-json", data),
+    }
+}
+
+/// A JSON value as an indented tree, the labels and values it holds.
+fn trajectory_json_tree(key: &str, value: &Value) -> El {
+    let mut lines = Vec::new();
+    let mut nodes = 0usize;
+    json_collect(value, 0, &mut lines, &mut nodes);
+    let mut tree = col().key(key).w_full().gap(1.0);
+    for (depth, line) in lines {
+        tree = tree.child(
+            text(line.as_str())
+                .font(TextStyle::new(11.0, 450.0).mono().lh(16.0))
+                .color(color(TEXT))
+                .ml(depth as f32 * 14.0)
+                .wrap_anywhere()
+                .selectable(true),
+        );
+    }
+    tree
+}
+
+/// One row of a key-values block: the key, what it holds, and where the
+/// value came from when the gateway said.
+fn trajectory_kv_row(index: usize, item: &Value) -> El {
+    let Some(map) = item.as_object() else {
+        return trajectory_json_tree(&format!("trajectory-kv-{index}"), item);
+    };
+    let key = map.get("key").and_then(Value::as_str).unwrap_or_default();
+    if key == "$omitted" {
+        let n = map.get("value").and_then(Value::as_u64).unwrap_or(0);
+        let said = crate::i18n::fill("{n} more not shown", &[("n", &n.to_string())]);
+        return label(said.as_str(), 10.5, 450.0, MUTED);
+    }
+    let value = map.get("value").unwrap_or(&Value::Null);
+    let source = match map.get("source").and_then(Value::as_str) {
+        Some("derived") => Some("Derived"),
+        Some("attribute") => Some("Attribute"),
+        Some("artifact") => Some("Artifact"),
+        _ => None,
+    };
+    let mut line = row()
+        .key(format!("trajectory-kv-{index}"))
+        .w_full()
+        .items_start()
+        .gap(8.0)
+        .child(label(key, 11.0, 600.0, MUTED).w(140.0).truncate());
+    line = match value {
+        Value::Null => line.child(label("null", 11.0, 450.0, MUTED)),
+        Value::String(text) if text.is_empty() => {
+            line.child(label("(empty string)", 11.0, 450.0, MUTED))
+        }
+        Value::String(text) => line.child(
+            label(text.as_str(), 11.5, 450.0, TEXT)
+                .wrap_anywhere()
+                .grow(1.0),
+        ),
+        Value::Bool(flag) => line.child(label(flag.to_string().as_str(), 11.5, 450.0, TEXT)),
+        Value::Number(number) => line.child(label(number.to_string().as_str(), 11.5, 450.0, TEXT)),
+        Value::Array(_) | Value::Object(_) => line
+            .child(trajectory_json_tree(&format!("trajectory-kv-{index}-value"), value).grow(1.0)),
+    };
+    if let Some(source) = source {
+        line = line.child(label(source, 10.5, 500.0, MUTED));
+    }
+    line
+}
+
+/// A list-shaped block: messages with their metadata and content, items
+/// with their head and JSON, references with their key, target and kind.
+fn trajectory_list_body(renderer: &str, data: &Value) -> El {
+    let Some(items) = data
+        .get("items")
+        .and_then(Value::as_array)
+        .filter(|items| !items.is_empty())
+    else {
+        return label("(empty list)", 11.0, 450.0, MUTED);
+    };
+    let mut list = col().w_full().gap(4.0);
+    for (index, item) in items.iter().enumerate() {
+        list = list.child(match renderer {
+            "messages" => trajectory_message(index, item),
+            "references" => trajectory_reference_row(index, item),
+            _ => trajectory_item(index, item),
+        });
+    }
+    list
+}
+
+fn trajectory_reference_row(index: usize, item: &Value) -> El {
+    let Some(map) = item.as_object() else {
+        return trajectory_json_tree(&format!("trajectory-ref-{index}"), item);
+    };
+    let key = map.get("key").and_then(Value::as_str).unwrap_or_default();
+    let reference = match map.get("ref") {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Number(number)) => number.to_string(),
+        _ => String::new(),
+    };
+    let kind = map.get("kind").and_then(Value::as_str).unwrap_or_default();
+    row()
+        .key(format!("trajectory-ref-{index}"))
+        .w_full()
+        .items_start()
+        .gap(8.0)
+        .child(label(key, 11.0, 600.0, MUTED))
+        .child(label(reference.as_str(), 11.5, 450.0, TEXT))
+        .child(label(kind, 10.5, 450.0, MUTED))
+}
+
+fn trajectory_item(index: usize, item: &Value) -> El {
+    let head = item.as_object().and_then(|map| {
+        ["name", "title", "id", "key"]
+            .iter()
+            .find_map(|key| map.get(*key).and_then(Value::as_str))
+    });
+    let mut entry = col()
+        .key(format!("trajectory-item-{index}"))
+        .w_full()
+        .gap(2.0);
+    if let Some(head) = head {
+        entry = entry.child(label(head, 11.5, 600.0, TEXT).wrap_anywhere());
+    }
+    entry.child(trajectory_json_tree(
+        &format!("trajectory-item-{index}-json"),
+        item,
+    ))
+}
+
+fn trajectory_message(index: usize, item: &Value) -> El {
+    let Some(map) = item.as_object() else {
+        return trajectory_json_tree(&format!("trajectory-msg-{index}"), item);
+    };
+    let meta: Vec<String> = ["role", "name", "tool_call_id", "id"]
+        .iter()
+        .filter_map(|key| {
+            map.get(*key)
+                .and_then(Value::as_str)
+                .map(|value| format!("{key}: {value}"))
+        })
+        .collect();
+    let mut entry = col()
+        .key(format!("trajectory-msg-{index}"))
+        .w_full()
+        .gap(2.0);
+    if !meta.is_empty() {
+        entry = entry.child(label(meta.join(" · ").as_str(), 10.5, 600.0, MUTED).wrap_anywhere());
+    }
+    match map.get("content") {
+        Some(Value::String(text)) if !text.is_empty() => {
+            entry = entry.child(
+                label(text.as_str(), 11.5, 450.0, TEXT)
+                    .wrap_anywhere()
+                    .selectable(true),
+            );
+        }
+        Some(Value::String(_)) | None => {}
+        Some(content) => {
+            entry = entry.child(trajectory_json_tree(
+                &format!("trajectory-msg-{index}-content"),
+                content,
+            ));
+        }
+    }
+    let rest: Map<String, Value> = map
+        .iter()
+        .filter(|(key, _)| {
+            !matches!(
+                key.as_str(),
+                "role" | "name" | "tool_call_id" | "id" | "content"
+            )
+        })
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    if !rest.is_empty() {
+        entry = entry.child(trajectory_json_tree(
+            &format!("trajectory-msg-{index}-rest"),
+            &Value::Object(rest),
+        ));
+    }
+    entry
 }
 
 fn trajectory_page(state: &State) -> El {

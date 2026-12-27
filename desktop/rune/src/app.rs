@@ -6061,7 +6061,7 @@ pub struct State {
     pub trajectory_detail: Option<TrajectoryDetail>,
     pub trajectory_detail_busy: bool,
     /// The bodies of the blocks that have been read, by the block.
-    pub trajectory_blocks: BTreeMap<String, String>,
+    pub trajectory_blocks: BTreeMap<String, Value>,
     pub trajectory_block_busy: bool,
     /// The index the snapshot on screen answers for, and the revision it
     /// ends at: the watermark the change feed starts from.
@@ -16374,8 +16374,7 @@ impl State {
                 self.trajectory_block_busy = false;
                 match data {
                     Some(value) => {
-                        let body = serde_json::to_string_pretty(&value).unwrap_or_default();
-                        self.trajectory_blocks.insert(block_id, body);
+                        self.trajectory_blocks.insert(block_id, value);
                     }
                     None => {
                         self.trajectory_blocks.remove(&block_id);
@@ -18617,12 +18616,43 @@ impl State {
                     total_items: None,
                     reason: Some("The gateway kept only a preview of this block.".into()),
                 },
+                TrajectoryBlockDescriptor {
+                    id: "block-3".into(),
+                    renderer: "key_values".into(),
+                    availability: "available".into(),
+                    preview: Some(json!([
+                        {"key": "model", "value": "raven-chat"},
+                        {"key": "tools", "value": 3}
+                    ])),
+                    total_items: Some(3),
+                    reason: None,
+                },
+                TrajectoryBlockDescriptor {
+                    id: "block-4".into(),
+                    renderer: "text".into(),
+                    availability: "available".into(),
+                    preview: Some(json!("The release notes read well.")),
+                    total_items: None,
+                    reason: None,
+                },
             ],
             truncated: false,
         });
         self.trajectory_blocks.insert(
             "block-1".into(),
-            "{\n  \"model\": \"raven-chat\",\n  \"tokens\": 812\n}".into(),
+            json!({"value": {"model": "raven-chat", "tokens": 812}}),
+        );
+        self.trajectory_blocks.insert(
+            "block-3".into(),
+            json!({"items": [
+                {"key": "model", "value": "raven-chat", "source": "derived"},
+                {"key": "tools", "value": 3},
+                {"key": "notes", "value": {"kind": "release", "count": 2}}
+            ]}),
+        );
+        self.trajectory_blocks.insert(
+            "block-4".into(),
+            json!({"text": "The release notes read well."}),
         );
         // A task group waiting on the reader, so the board has a card with a
         // question of its own.
@@ -26139,10 +26169,9 @@ mod trajectory_block_tests {
         let body = state
             .trajectory_blocks
             .get("block-1")
-            .map(String::as_str)
-            .unwrap_or_default();
-        assert!(body.contains("\"model\""));
-        assert!(body.contains("raven-chat"));
+            .expect("the block body is kept");
+        assert_eq!(body["model"], json!("raven-chat"));
+        assert_eq!(body["tokens"], json!(812));
     }
 
     #[test]
@@ -26168,9 +26197,7 @@ mod trajectory_block_tests {
         let mut state = state_with_entry();
         let (sender, _actions) = tokio::sync::mpsc::unbounded_channel();
         state.commands = Some(sender);
-        state
-            .trajectory_blocks
-            .insert("block-1".into(), "{}".into());
+        state.trajectory_blocks.insert("block-1".into(), json!({}));
         state.select_trajectory("entry-2", 1);
         assert!(state.trajectory_blocks.is_empty());
     }
